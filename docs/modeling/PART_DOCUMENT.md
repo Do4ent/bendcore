@@ -498,9 +498,11 @@ DatumCsys}`. Оси массивов и вращения принимают то
 
 JSON, `"format": "bendcore-part"`, `"version": 3`; с таблицей параметров — `"version": 4`
 (поле `"configurations"` — раздел «Таблица параметров»); со справочными сетками — `"version": 5`
-(`PartDocument::kFormatVersion`, поле `"referenceMeshes"` — раздел «Справочная сетка»). Документ
-пишется наименьшей версией, вмещающей его содержимое, поэтому прежние версии программы отказывают
-файлу с сетками («newer than the supported»), а не теряют сетку молча:
+(поле `"referenceMeshes"` — раздел «Справочная сетка»); с сохранёнными сечениями и измерениями —
+`"version": 6` (`PartDocument::kFormatVersion`, поля `"sections"` и `"measurements"` — раздел
+«Сохранённые сечения и измерения»). Документ пишется наименьшей версией, вмещающей его
+содержимое, поэтому прежние версии программы отказывают файлу с сетками, сечениями или
+измерениями («newer than the supported»), а не теряют их молча:
 
 ```json
 {"format": "bendcore-part", "version": 3,
@@ -595,6 +597,60 @@ std::string sketch = doc.addMeshSectionSketch(id, "XY", 5.0).value();
 отклоняются, документ не меняется; сечения XY (3,7) и XZ (−5) — квадрат 10×10 из 4 закреплённых
 вспомогательных отрезков, эскиз строится без ошибок; плоскость мимо — «plane XY at 50 mm does not
 cut mesh 'Mesh001'».
+
+## Сохранённые сечения и измерения
+
+Две необязательные части документа вне дерева построения (как справочные сетки): без перестроения,
+записываются в историю отмены, исходник — `src/modeling/document/saved_views.cpp`, типы —
+`include/bendcore/modeling/saved_views.hpp`. Интерфейс — `docs/ui/KERNEL_VIEWPORT.md`.
+
+```cpp
+SavedSection s;                 // id пусто: Section001…, name пусто: id
+s.axis = SectionAxis::X;        // X | Y | Z | Datum (узел DatumPlane в s.datum)
+s.offset = 12.5;                // мм: X = 12,5, либо смещение вдоль нормали вспомогательной плоскости
+s.flip = false;                 // оставить другую сторону
+s.visible = true;               // модель отсекается плоскостью
+auto id = doc.addSection(s);    // InvalidInput: нет такой плоскости, смещение не конечно, id занят
+doc.editSection(id.value(), s); doc.removeSection(id.value());
+for (const SectionInfo& i : doc.sections()) i.plane;   // {origin, normal} с учётом flip; i.dangling, i.reason
+
+auto m = doc.addMeasurement(MeasurementType::Distance, refTo(shape, faceA), refTo(shape, faceB), "Ширина");
+doc.setMeasurementLabel(m.value(), "Зазор"); doc.removeMeasurement(m.value());
+for (const MeasurementInfo& i : doc.measurements()) i.value, i.unit, i.points, i.dangling, i.reason;
+```
+
+- **Сечение.** `Datum`: плоскость узла `DatumPlane` (`FeatureInfo::datum->plane`), сдвинутая на
+  `offset` вдоль нормали; если узла нет или он не плоскость, `SectionInfo::dangling` с причиной
+  («datum plane 'Mid' no longer exists», «'Body' is not a datum plane (…)»). Плоскости X, Y, Z
+  не висят. Нормаль плоскости — направление ± оси (`flip`); остаётся сторона `(p − origin)·n ≤ 0`,
+  как у `clipByPlane`.
+- **Измерение.** `MeasurementType` — `Distance`, `Angle`, `Radius`, `Area`, `Length`; элементы —
+  `TopoReference` итоговой формы (`makeReference`: имя, вид, сигнатура). `addMeasurement` сразу
+  измеряет: недопустимое (длина грани, угол между цилиндрами, ссылка, не найденная в форме) —
+  `InvalidInput`/`Unsupported` ядра, шаг отмены не создаётся. `measurements()` на каждом вызове
+  разрешает ссылки `resolveReference` («точное имя → история → сигнатура») и измеряет функциями
+  `kernel/measure.hpp` (`measureElements`): значение следует за перестроением, отменой и
+  загрузкой. Не найденный, неоднозначный (несколько элементов) или не измеримый элемент —
+  `dangling`, `reason` (`element A 'имя' is gone: …`, `…now matches N elements`, `…the part has
+  no body`, `the elements can no longer be measured: …`), `value` — последнее найденное
+  (хранится в файле), `points` пусты. `indexA`/`indexB`/`nameA`/`nameB` — текущие индексы и
+  имена элементов в итоговой форме.
+- **Отмена.** `State` снимка отмены хранит `sections` и `measurements`: `undo()`/`redo()` и
+  `abortTransaction()` восстанавливают их вместе с деревом.
+- **Файл.** Поля `"sections": [{"id", "name", "plane": "X"|"Y"|"Z"|"datum", "datum"?, "offset",
+  "flip", "visible"}]` и `"measurements": [{"id", "label", "type", "a", "b"?, "value", "unit"}]`,
+  `a`/`b` — ссылки как у узлов (`name`, `kind`, `signature`). Версия файла — 6 (`kFormatVersion`),
+  если есть хоть одно сечение или измерение; без них документ пишется прежней наименьшей версией
+  (3–5), и файлы прежних версий читаются как раньше. Значение висячего измерения —
+  последнее найденное. Неизвестный вид, плоскость, не конечное смещение, нет второго элемента —
+  `ParseError` с идентификатором записи.
+
+Проверка — `test_modeling_document_saved_views` (раздел «Проверка» в `docs/ui/KERNEL_VIEWPORT.md`,
+«Сохранённые сечения и измерения»): расстояние между гранями ±X пластины 40 × 30 × 20 с размером
+эскиза `W` — 40, после `W = 64` — 64, угол 90°, площадь верхней грани `W · 30`; радиус и диаметр
+цилиндра `R = 7 → 11`; висячее после удаления тела, последнее значение 40, возврат после
+отмены; сечения и вспомогательная плоскость z = 5 + 3 = 8; файл v6 туда и обратно, тем же
+текстом; файл без полей.
 
 ## Ограничения
 
