@@ -199,6 +199,57 @@ export interface AssemblyState {
   configuration: { active: string; designation: string; count: number };
   /** Reference meshes (docs/assembly/ASSEMBLY_DOCUMENT.md, section 14): not parts, not in BOM. */
   referenceMeshes: ReferenceMeshInfo[];
+  /** Saved sections and measurements (docs/ui/ASSEMBLY_UI.md): in the file, recomputed per state. */
+  sections: SavedAssemblySection[];
+  measurements: SavedAssemblyMeasurement[];
+}
+
+export interface SavedAssemblySection {
+  id: string;
+  name: string;
+  plane: 'X' | 'Y' | 'Z';
+  /** world mm along the axis */
+  offset: number;
+  /** keep the other side */
+  flip: boolean;
+  /** the model is cut at the plane */
+  visible: boolean;
+  /** cutting plane in world mm (flip applied) */
+  origin: [number, number, number];
+  normal: [number, number, number];
+}
+
+export interface SavedAssemblySectionSpec {
+  name?: string;
+  plane?: 'X' | 'Y' | 'Z';
+  offset?: number;
+  flip?: boolean;
+  visible?: boolean;
+}
+
+export interface SavedAssemblyMeasurement {
+  id: string;
+  label: string;
+  type: 'distance' | 'angle' | 'radius' | 'area' | 'length';
+  unit: 'mm' | 'mm2' | 'deg';
+  /** current value; the last one found when dangling */
+  value: number;
+  /** radius only */
+  diameter: number;
+  dangling: boolean;
+  /** which element is gone and why */
+  reason: string;
+  /** what to draw, world mm (empty when dangling) */
+  points: Array<[number, number, number]>;
+  a: GeometryRef;
+  b: GeometryRef | null;
+}
+
+export interface SavedAssemblyMeasurementSpec {
+  type: 'distance' | 'angle' | 'radius' | 'area' | 'length';
+  a: GeometryRef;
+  b?: GeometryRef;
+  label?: string;
 }
 
 export interface ReferenceMeshInfo {
@@ -562,6 +613,12 @@ export class AssemblyDocumentHandle {
   element(ref: GeometryRef): ElementInfo;
   /** Measurement between elements of placed parts, world coordinates; mm and degrees. */
   measure(spec: AssemblyMeasureSpec): Measurement;
+  addSection(spec: SavedAssemblySectionSpec): string;
+  editSection(id: string, edits: SavedAssemblySectionSpec): void;
+  removeSection(id: string): void;
+  addMeasurement(spec: SavedAssemblyMeasurementSpec): string;
+  removeMeasurement(id: string): void;
+  setMeasurementLabel(id: string, label: string): void;
   /** Section of all placed parts by a plane: summed area (mm^2), contour polylines, cut parts. */
   section(plane: SectionPlane, deflection?: number, options?: ExplodeOptions): AssemblySectionResult;
   insertMesh(spec: ReferenceMeshSpec): number;

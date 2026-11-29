@@ -442,6 +442,66 @@ export interface PartMeshEdits {
   opacity?: number;
 }
 
+/** Saved section of a part (docs/ui/KERNEL_VIEWPORT.md, "Сохранённые сечения и измерения"). */
+export type SavedSectionPlane = 'X' | 'Y' | 'Z' | 'datum';
+export interface SavedSectionInfo {
+  id: string;
+  name: string;
+  plane: SavedSectionPlane;
+  /** datum plane feature (plane === 'datum') */
+  datum: string;
+  /** mm: the plane X/Y/Z = offset, or the datum plane moved along its normal */
+  offset: number;
+  /** keep the other side */
+  flip: boolean;
+  /** the model is cut at the plane */
+  visible: boolean;
+  /** the datum plane is gone; reason says why */
+  dangling: boolean;
+  reason: string;
+  /** cutting plane in part mm (flip applied); zero vectors when dangling */
+  origin: Vec3;
+  normal: Vec3;
+}
+export interface SavedSectionSpec {
+  name?: string;
+  plane?: SavedSectionPlane;
+  datum?: string;
+  offset?: number;
+  flip?: boolean;
+  visible?: boolean;
+}
+export type SavedMeasurementType = 'distance' | 'angle' | 'radius' | 'area' | 'length';
+export interface SavedMeasurementElement {
+  kind: 'face' | 'edge';
+  /** current name of the element, or the stored one when dangling */
+  name: string;
+  /** index in the final shape; null when dangling */
+  index: number | null;
+}
+export interface SavedMeasurementInfo {
+  id: string;
+  label: string;
+  type: SavedMeasurementType;
+  unit: 'mm' | 'mm2' | 'deg';
+  /** current value; the last one found when dangling */
+  value: number;
+  /** radius only */
+  diameter: number;
+  dangling: boolean;
+  reason: string;
+  /** what to draw, part mm (empty when dangling) */
+  points: Vec3[];
+  a: SavedMeasurementElement;
+  b: SavedMeasurementElement | null;
+}
+export interface SavedMeasurementSpec {
+  type: SavedMeasurementType;
+  a: { kind: 'face' | 'edge'; index: number };
+  b?: { kind: 'face' | 'edge'; index: number };
+  label?: string;
+}
+
 export class PartDocumentHandle {
   readonly handle: number;
   readonly disposed: boolean;
@@ -494,6 +554,14 @@ export class PartDocumentHandle {
   meshGeometry(id: string): MeshGeometry;
   meshSection(id: string, plane: SectionPlane): MeshSectionResult;
   meshSectionSketch(id: string, plane: 'XY' | 'XZ' | 'YZ', offset: number): string;
+  sections(): SavedSectionInfo[];
+  addSection(spec: SavedSectionSpec): string;
+  editSection(id: string, edits: SavedSectionSpec): void;
+  removeSection(id: string): void;
+  measurements(): SavedMeasurementInfo[];
+  addMeasurement(spec: SavedMeasurementSpec): string;
+  removeMeasurement(id: string): void;
+  setMeasurementLabel(id: string, label: string): void;
   solveSketch(featureId: string, sketch: SketchData, options?: { drag?: { point: number; x: number; y: number }; lite?: boolean }): SketchSolution;
   editSketch(featureId: string, sketch: SketchData, tool: SketchTool): SketchEditOutcome;
   projectToSketch(

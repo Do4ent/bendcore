@@ -210,6 +210,39 @@ export class AssemblyDocumentHandle {
   }
 
   /**
+   * Saved sections and measurements (docs/ui/ASSEMBLY_UI.md, "Сохранённые сечения и измерения"):
+   * kept in the file, listed in getState() as `sections` ({ id, name, plane: 'X'|'Y'|'Z', offset,
+   * flip, visible, origin, normal } in world mm) and `measurements` ({ id, label, type, unit, value,
+   * diameter, dangling, reason, points (world mm), a, b }), recomputed at every state. A component
+   * or element that is gone makes a measurement dangling with the reason; the last value stays.
+   * Every edit is one undo step.
+   */
+  addSection(spec) {
+    return this.#call('asmAddSection', spec);
+  }
+
+  editSection(id, edits) {
+    return this.#call('asmEditSection', id, edits);
+  }
+
+  removeSection(id) {
+    return this.#call('asmRemoveSection', id);
+  }
+
+  /** { type, a: { path, kind, index }, b?, label? } as asmMeasure -> id. The element is saved by name. */
+  addMeasurement(spec) {
+    return this.#call('asmAddMeasurement', spec);
+  }
+
+  removeMeasurement(id) {
+    return this.#call('asmRemoveMeasurement', id);
+  }
+
+  setMeasurementLabel(id, label) {
+    return this.#call('asmSetMeasurementLabel', id, label);
+  }
+
+  /**
    * Section of the whole assembly by the plane { origin, normal }: every placed part (world frame,
    * as in the view `options` {view, progress}) is cut by the kernel -> { area (sum of the part
    * sections, mm^2), polylines: Float32Array[], parts (number of cut parts) }.
