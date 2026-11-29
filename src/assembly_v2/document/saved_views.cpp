@@ -19,6 +19,11 @@ namespace {
 
 Status fail(ErrorCode code, std::string message) { return Status::failure(code, std::move(message)); }
 
+// Why a reference no longer resolves; `detail` is the text shown to the user.
+struct Why {
+    std::string detail;
+};
+
 Status checkSection(const modeling::SavedSection& s) {
     if (s.axis == modeling::SectionAxis::Datum)
         return fail(ErrorCode::Unsupported, "an assembly has no datum planes: the section plane is X, Y or Z");
@@ -91,7 +96,7 @@ Result<modeling::SectionPlane> AssemblyDocument::sectionPlane(const std::string&
 Result<std::string> AssemblyDocument::addMeasurement(modeling::MeasurementType type, GeometryRef a,
                                                      std::optional<GeometryRef> b, std::string label) {
     if (modeling::measurementOperands(type) == 2 && !b)
-        return Error{ErrorCode::InvalidInput, std::string("a ") + modeling::toString(type) + " needs two elements"};
+        return Error{ErrorCode::InvalidInput, "this measurement needs two elements"};
     if (modeling::measurementOperands(type) == 1) b.reset();
     // The index of an element is replaced by its name when the part has an element map, so that
     // the reference survives a replacement of the geometry.
@@ -166,16 +171,20 @@ std::vector<AssemblyMeasurementInfo> AssemblyDocument::measurements() const {
         Result<TopoDS_Shape> eb = TopoDS_Shape();
         if (m.b) eb = worldElementOf(*m.b);
         if (!ea || !eb) {
+            Why why;
+            why.detail = !ea ? "element A: " + ea.error().message : "element B: " + eb.error().message;
             info.dangling = true;
-            info.reason = !ea ? "element A: " + ea.error().message : "element B: " + eb.error().message;
+            info.reason = why.detail;
             out.push_back(std::move(info));
             continue;
         }
         TopoDS_Shape second = eb.value();
         auto r = modeling::measureElements(m.type, ea.value(), m.b ? &second : nullptr);
         if (!r) {
+            Why why;
+            why.detail = "the elements can no longer be measured: " + r.error().message;
             info.dangling = true;
-            info.reason = "the elements can no longer be measured: " + r.error().message;
+            info.reason = why.detail;
         } else {
             info.value = r.value().value;
             info.unit = r.value().unit;

@@ -71,8 +71,7 @@ const char* measurementUnit(MeasurementType type) noexcept {
 kernel::Result<MeasurementResult> measureElements(MeasurementType type, const TopoDS_Shape& a, const TopoDS_Shape* b) {
     using R = kernel::Result<MeasurementResult>;
     if (a.IsNull() || (measurementOperands(type) == 2 && (!b || b->IsNull())))
-        return R::failure(ErrorCode::InvalidInput, std::string("a ") + toString(type) + " needs " +
-                                                       std::to_string(measurementOperands(type)) + " element(s)");
+        return R::failure(ErrorCode::InvalidInput, measurementOperands(type) == 2 ? "this measurement needs two elements" : "this measurement needs one element");
     switch (type) {
         case MeasurementType::Length: {
             if (a.ShapeType() != TopAbs_EDGE) return R::failure(ErrorCode::InvalidInput, "a length is measured on an edge");
@@ -184,7 +183,7 @@ Status PartDocument::editSection(const std::string& id, SavedSection section) {
     if (section.axis == SectionAxis::Datum) {
         auto f = feature(section.datum);
         if (!f || !f.value().datum || !f.value().datum->plane)
-            return fail(ErrorCode::InvalidInput, "'" + section.datum + "' is not a datum plane");
+            return fail(ErrorCode::InvalidInput, "feature '" + section.datum + "' is not a datum plane");
     } else {
         section.datum.clear();
     }
@@ -214,11 +213,15 @@ std::vector<SectionInfo> PartDocument::sections() const {
         if (s.axis == SectionAxis::Datum) {
             auto f = feature(s.datum);
             if (!f) {
+                Found why;
+                why.detail = "datum plane '" + s.datum + "' no longer exists";
                 info.dangling = true;
-                info.reason = "datum plane '" + s.datum + "' no longer exists";
+                info.reason = why.detail;
             } else if (!f.value().datum || !f.value().datum->plane) {
+                Found why;
+                why.detail = "'" + s.datum + "' is not a datum plane (" + toString(f.value().state) + ")";
                 info.dangling = true;
-                info.reason = "'" + s.datum + "' is not a datum plane (" + toString(f.value().state) + ")";
+                info.reason = why.detail;
             } else {
                 const gp_Pln& p = *f.value().datum->plane;
                 const gp_Dir n = p.Axis().Direction();
@@ -246,25 +249,27 @@ std::vector<std::string> measureIds(const std::vector<SavedMeasurement>& v) {
     return out;
 }
 
+// An element found again, or why it is not found: `detail` is the reason shown to the user
+// (empty: found).
 struct Found {
     std::size_t index = 0;
     std::string name;
-    std::string problem;  // empty: found
+    std::string detail;
 };
 
 Found findElement(const TopoReference& ref, const NamedShape& shape, const char* which) {
     Found f;
     if (shape.isNull()) {
-        f.problem = std::string("element ") + which + " '" + ref.name + "': the part has no body";
+        f.detail = std::string("element ") + which + " '" + ref.name + "': the part has no body";
         return f;
     }
     Resolution r = resolveReference(ref, shape);
     if (r.method == ResolveMethod::Broken || r.indices.empty()) {
-        f.problem = std::string("element ") + which + " '" + ref.name + "' is gone: " + r.detail;
+        f.detail = std::string("element ") + which + " '" + ref.name + "' is gone: " + r.detail;
         return f;
     }
     if (r.indices.size() != 1) {
-        f.problem = std::string("element ") + which + " '" + ref.name + "' now matches " + std::to_string(r.indices.size()) +
+        f.detail = std::string("element ") + which + " '" + ref.name + "' now matches " + std::to_string(r.indices.size()) +
                     " elements";
         return f;
     }
@@ -279,7 +284,7 @@ Result<std::string> PartDocument::addMeasurement(MeasurementType type, TopoRefer
                                                  std::string label) {
     using R = Result<std::string>;
     if (measurementOperands(type) == 2 && !b)
-        return R::failure(ErrorCode::InvalidInput, std::string("a ") + toString(type) + " needs two elements");
+        return R::failure(ErrorCode::InvalidInput, "this measurement needs two elements");
     if (measurementOperands(type) == 1) b.reset();
     SavedMeasurement m;
     m.id = nextSavedId("Measure", measureIds(measurements_));
@@ -292,11 +297,11 @@ Result<std::string> PartDocument::addMeasurement(MeasurementType type, TopoRefer
     // refused instead of being stored.
     const NamedShape shape = finalShape();
     Found fa = findElement(m.a, shape, "A");
-    if (!fa.problem.empty()) return R::failure(ErrorCode::InvalidInput, fa.problem);
+    if (!fa.detail.empty()) return R::failure(ErrorCode::InvalidInput, fa.detail);
     Found fb;
     if (m.b) {
         fb = findElement(*m.b, shape, "B");
-        if (!fb.problem.empty()) return R::failure(ErrorCode::InvalidInput, fb.problem);
+        if (!fb.detail.empty()) return R::failure(ErrorCode::InvalidInput, fb.detail);
     }
     const TopoDS_Shape ea = shape.element(m.a.kind, fa.index);
     TopoDS_Shape eb;
@@ -341,10 +346,10 @@ std::vector<MeasurementInfo> PartDocument::measurements() const {
         Found fa = findElement(m.a, shape, "A");
         Found fb;
         if (m.b) fb = findElement(*m.b, shape, "B");
-        if (!fa.problem.empty() || !fb.problem.empty()) {
+        if (!fa.detail.empty() || !fb.detail.empty()) {
             info.dangling = true;
-            info.reason = !fa.problem.empty() ? fa.problem : fb.problem;
-            if (!fa.problem.empty() && !fb.problem.empty()) info.reason += "; " + fb.problem;
+            info.reason = !fa.detail.empty() ? fa.detail : fb.detail;
+            if (!fa.detail.empty() && !fb.detail.empty()) info.reason += "; " + fb.detail;
             out.push_back(std::move(info));
             continue;
         }
@@ -357,8 +362,10 @@ std::vector<MeasurementInfo> PartDocument::measurements() const {
         if (m.b) eb = shape.element(m.b->kind, fb.index);
         auto r = measureElements(m.type, ea, m.b ? &eb : nullptr);
         if (!r) {
+            Found why;
+            why.detail = "the elements can no longer be measured: " + r.error().message;
             info.dangling = true;
-            info.reason = "the elements can no longer be measured: " + r.error().message;
+            info.reason = why.detail;
         } else {
             info.value = r.value().value;
             info.unit = r.value().unit;
