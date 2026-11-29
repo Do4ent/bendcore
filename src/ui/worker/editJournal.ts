@@ -172,16 +172,19 @@ export class EditJournal {
     this.clearOperation();
   }
 
-  /** Starts the journal at `snapshot` (the document was loaded from it: no history). */
-  rebase(snapshot: string, history: string, truncated = false): void {
-    this.generation++;
+  /**
+   * Starts the journal of the same document again at `snapshot` (its first commit, or the limits
+   * were exceeded): tracked proxies keep recording.
+   */
+  private startAt(snapshot: string, history: string, truncated: boolean): void {
     this.base = snapshot;
     this.entries = [];
     this.bytes = 0;
     this.snapshot = snapshot;
     this.history = history;
     this.truncated = truncated;
-    this.clearOperation();
+    this.pending = [];
+    this.interrupted = [];
   }
 
   private clearOperation() {
@@ -248,12 +251,12 @@ export class EditJournal {
    */
   commit(snapshot: string, history: string): void {
     if (this.base === null) {
-      this.rebase(snapshot, history);
+      this.startAt(snapshot, history, false);
       return;
     }
     const added = this.pending.reduce((n, p) => n + p.bytes, 0);
     if (this.entries.length + this.pending.length > this.limits.maxEntries || this.bytes + added > this.limits.maxBytes) {
-      this.rebase(snapshot, history, true);
+      this.startAt(snapshot, history, true);
       return;
     }
     for (const p of this.pending) this.entries.push(p.entry);
