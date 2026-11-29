@@ -487,6 +487,7 @@ describe('drawing ribbon', () => {
     auxiliaryReady: true,
     canArrangeDimensions: false,
     canArrangeBalloons: false,
+    referenceOpen: false,
     modelChanged: false,
     picture: true,
     tab: 'sheet',
@@ -509,6 +510,7 @@ describe('drawing ribbon', () => {
     fit: noop,
     arrangeDimensions: noop,
     arrangeBalloons: noop,
+    toggleReference: jest.fn(),
     showTab: noop,
     exportFile: noop,
     exportSheetPdf: noop,
@@ -520,7 +522,7 @@ describe('drawing ribbon', () => {
     expect(layout(r)).toEqual([
       ['Виды', ['Главный вид', 'Проекционные виды', 'Дополнительный вид', 'Модель', 'Вид']],
       ['Разрезы', ['Разрезы и сечения', 'Выносные элементы']],
-      ['Размеры', ['Линейные размеры', 'Компоновка']],
+      ['Размеры', ['Линейные размеры', 'Компоновка', 'Справочные']],
       ['Обозначения', ['Поверхности и базы', 'Позиции']],
       ['Спецификация', ['Документ', 'Позиции']],
       ['Вывод', ['Экспорт', 'Печать']],
@@ -546,6 +548,11 @@ describe('drawing ribbon', () => {
     expect(allCommands(none).filter((c) => !c.disabled).map((c) => c.testId)).toEqual(['open-model', 'open-drawing', 'drawing-fit']);
     by(r, 'tool-roughness').onClick!();
     expect(actions.setTool).toHaveBeenCalledWith('roughness');
+    // Reference dimension from a saved model measurement: a panel switched by the command.
+    expect(by(r, 'reference-dimension')).toMatchObject({ disabled: false, active: false, label: 'Справочный размер из измерения' });
+    expect(by(drawingRibbon(t, { ...state, referenceOpen: true }, actions), 'reference-dimension')).toMatchObject({ active: true, className: 'dr-active' });
+    by(r, 'reference-dimension').onClick!();
+    expect(actions.toggleReference).toHaveBeenCalled();
   });
 });
 

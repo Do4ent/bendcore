@@ -59,6 +59,7 @@
 .dr-list li button { margin-left: auto; border: none; background: none; cursor: pointer; }
 .dr-tol { width: 46px; }
 .dr-dangling { color: var(--dr-error); }
+.dr-error-text { color: var(--dr-error); }
 .dr-stale { border-color: var(--dr-stale); }
 .dr-stale [data-testid='model-state'] { color: var(--dr-stale); font-weight: 600; }
 .dr-report ul { margin: 2px 0 4px 16px; padding: 0; }

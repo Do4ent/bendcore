@@ -41,10 +41,12 @@ std::string num(double v) {
     return s.str();
 }
 
+// Как подписи элементов в причинах висячих размеров (dimensions.cpp): «face #3 'имя'».
 std::string label(const ModelRef& r) {
     const char* kind = r.kind == RefKind::Face ? "face" : r.kind == RefKind::Edge ? "edge" : "vertex";
-    if (!r.persistent.name.empty()) return std::string(kind) + " '" + r.persistent.name + "'";
-    return std::string(kind) + " #" + std::to_string(r.index);
+    std::string s = std::string(kind) + " #" + std::to_string(r.index);
+    if (!r.persistent.name.empty()) s += " '" + r.persistent.name + "'";
+    return s;
 }
 
 Status checkRef(const ModelRef& r, const ModelBinding& m) {
@@ -150,8 +152,8 @@ Result<ReferenceDimension> finish(DimensionDef def, double measured, bool angle,
     const double got = ev.value().value;
     const double tol = angle ? kAngleTolDeg : linearTolerance(measured);
     if (std::abs(got - measured) > tol) {
-        return Error{ErrorCode::OperationFailed, "the view gives " + num(got) + (angle ? "°" : " mm") +
-                                                     ", the measurement " + num(measured) + (angle ? "°" : " mm")};
+        if (angle) return Error{ErrorCode::OperationFailed, "the view gives " + num(got) + "°, the measurement " + num(measured) + "°"};
+        return Error{ErrorCode::OperationFailed, "the view gives " + num(got) + " mm, the measurement " + num(measured) + " mm"};
     }
     ReferenceDimension out;
     out.def = std::move(def);
