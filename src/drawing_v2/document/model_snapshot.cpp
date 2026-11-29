@@ -98,6 +98,59 @@ std::optional<ModelProperties> partDocumentProperties(const modeling::PartDocume
     return p;
 }
 
+annotations::RefKind refKindOf(modeling::ElementKind k) {
+    return k == modeling::ElementKind::Face ? annotations::RefKind::Face
+           : k == modeling::ElementKind::Edge ? annotations::RefKind::Edge
+                                              : annotations::RefKind::Vertex;
+}
+
+ModelMeasurement measurementHead(const std::string& id, const std::string& label, modeling::MeasurementType type,
+                                 bool dangling, const std::string& reason, double value, const std::string& unit,
+                                 const std::vector<kernel::Point3>& points, double diameter) {
+    ModelMeasurement m;
+    m.id = id;
+    m.label = label;
+    m.type = type;
+    m.dangling = dangling;
+    m.reason = reason;
+    m.value = value;
+    m.unit = unit;
+    m.points = points;
+    m.diameter = diameter;
+    return m;
+}
+
+// Измерения документа детали. Элементы — индексы итоговой формы; если виды строятся по условной
+// форме зубчатых венцов (другая топология), ссылки разрешаются в ней заново (имя → история →
+// сигнатура).
+std::vector<ModelMeasurement> partMeasurements(const modeling::PartDocument& document, const modeling::NamedShape& shown,
+                                               bool conventional) {
+    std::vector<ModelMeasurement> out;
+    for (const modeling::MeasurementInfo& i : document.measurements()) {
+        ModelMeasurement m = measurementHead(i.saved.id, i.saved.label, i.saved.type, i.dangling, i.reason, i.value,
+                                             i.unit, i.points, i.diameter);
+        if (!m.dangling) {
+            std::vector<std::pair<const modeling::TopoReference*, std::size_t>> refs{{&i.saved.a, i.indexA}};
+            if (i.saved.b) refs.push_back({&*i.saved.b, i.indexB});
+            for (const auto& [ref, index] : refs) {
+                std::size_t at = index;
+                if (conventional) {
+                    const modeling::Resolution r = modeling::resolveReference(*ref, shown);
+                    if (r.method == modeling::ResolveMethod::Broken || r.indices.size() != 1) {
+                        m.unresolved = "element '" + ref->name + "' is not found in the conventional gear representation: " + r.detail;
+                        break;
+                    }
+                    at = r.indices[0];
+                }
+                m.elements.push_back({refKindOf(ref->kind), std::uint32_t(at)});
+            }
+            if (!m.unresolved.empty()) m.elements.clear();
+        }
+        out.push_back(std::move(m));
+    }
+    return out;
+}
+
 }  // namespace
 
 Result<ModelSnapshot> snapshotPart(const modeling::PartDocument& document, const ModelProperties& properties) {
@@ -114,6 +167,7 @@ Result<ModelSnapshot> snapshotPart(const modeling::PartDocument& document, const
         named = std::move(conv).value();
     }
     s.shape = kernel::Shape(named.shape());
+    s.measurements = partMeasurements(document, named, !s.gears.empty());
     s.named = std::make_shared<const modeling::NamedShape>(std::move(named));
     s.historyNames = true;
     s.properties = properties;
@@ -133,6 +187,88 @@ Result<ModelSnapshot> snapshotPart(const modeling::PartDocument& document, const
     return s;
 }
 
+namespace {
+
+// Индекс элемента ссылки в форме определения детали — как AssemblyDocument разрешает ссылки
+// сохранённых измерений: индекс, точное имя карты элементов, затем история и сигнатура.
+Result<std::uint32_t> definitionIndex(const assembly_v2::AssemblyDocument& doc, const assembly_v2::GeometryRef& ref) {
+    if (ref.path.empty()) return invalid("the reference has no occurrence path");
+    const assembly_v2::Occurrence* leaf = doc.findOccurrence(ref.path.back());
+    if (!leaf) return invalid("occurrence " + std::to_string(ref.path.back()) + " no longer exists");
+    const assembly_v2::Definition& d = doc.definition(leaf->definition);
+    if (!d.topology) return invalid("part '" + d.name + "' has no geometry");
+    if (ref.element.index) return *ref.element.index;
+    if (!d.elementMap) return invalid("part '" + d.name + "' has no element map for name '" + ref.element.name + "'");
+    if (auto i = d.elementMap->find(ref.element.kind, ref.element.name)) return std::uint32_t(*i);
+    const modeling::Resolution r = modeling::resolveReference({ref.element.name, ref.element.kind, {}}, *d.elementMap);
+    if (r.method != modeling::ResolveMethod::Broken && r.indices.size() == 1) return std::uint32_t(r.indices[0]);
+    return invalid("name '" + ref.element.name + "' is not found in '" + d.name + "'");
+}
+
+// Измерения сборки: элемент ссылки (путь вхождений + элемент детали) — та же подформа в
+// компаунде снимка: форма вхождения из развёртки (placed, порядок дочерних форм компаунда) имеет
+// ту же топологию, что и определение, поэтому индекс элемента в ней — индекс в определении.
+Result<std::vector<ModelMeasurement>> assemblyMeasurements(const assembly_v2::AssemblyDocument& doc,
+                                                           const std::vector<assembly_v2::PlacedOccurrence>& placed,
+                                                           const std::vector<bool>& conventional,
+                                                           const kernel::TopologyIndex& topo) {
+    std::vector<const assembly_v2::PlacedOccurrence*> children;
+    for (const assembly_v2::PlacedOccurrence& p : placed)
+        if (!p.shape.IsNull()) children.push_back(&p);
+    std::map<std::size_t, kernel::TopologyIndex> childTopo;
+    std::vector<ModelMeasurement> out;
+    for (const assembly_v2::AssemblyMeasurementInfo& i : doc.measurements()) {
+        ModelMeasurement m = measurementHead(i.saved.id, i.saved.label, i.saved.type, i.dangling, i.reason, i.value,
+                                             i.unit, i.points, i.diameter);
+        if (!m.dangling) {
+            std::vector<const assembly_v2::GeometryRef*> refs{&i.saved.a};
+            if (i.saved.b) refs.push_back(&*i.saved.b);
+            for (const assembly_v2::GeometryRef* ref : refs) {
+                std::size_t c = 0;
+                while (c < children.size() && children[c]->path != ref->path) ++c;
+                if (c == children.size()) {
+                    m.unresolved = "the component of the element is not in the drawing model";
+                    break;
+                }
+                if (conventional[c]) {
+                    m.unresolved = "part '" + doc.definition(children[c]->definition).name +
+                                   "' is drawn in the conventional gear representation (GOST 2.402)";
+                    break;
+                }
+                auto local = definitionIndex(doc, *ref);
+                if (!local) {
+                    m.unresolved = local.error().message;
+                    break;
+                }
+                auto it = childTopo.find(c);
+                if (it == childTopo.end()) {
+                    auto t = kernel::TopologyIndex::build(kernel::Shape(children[c]->shape));
+                    if (!t) return t.error();
+                    it = childTopo.emplace(c, std::move(t).value()).first;
+                }
+                const kernel::TopologyIndex& ct = it->second;
+                const std::uint32_t li = local.value();
+                std::optional<std::uint32_t> global;
+                if (ref->element.kind == modeling::ElementKind::Face && li < ct.faces().size()) global = topo.faceIndex(ct.faces()[li].face);
+                else if (ref->element.kind == modeling::ElementKind::Edge && li < ct.edges().size()) global = topo.edgeIndex(ct.edges()[li].edge);
+                else if (ref->element.kind == modeling::ElementKind::Vertex && li < ct.vertices().size())
+                    global = topo.vertexIndex(ct.vertices()[li].vertex);
+                if (!global) {
+                    m.unresolved = std::string(modeling::toString(ref->element.kind)) + " " + std::to_string(li) +
+                                   " of the component is not in the drawing model";
+                    break;
+                }
+                m.elements.push_back({refKindOf(ref->element.kind), *global});
+            }
+            if (!m.unresolved.empty()) m.elements.clear();
+        }
+        out.push_back(std::move(m));
+    }
+    return out;
+}
+
+}  // namespace
+
 Result<ModelSnapshot> snapshotAssembly(std::shared_ptr<const assembly_v2::AssemblyDocument> document) {
     if (!document) return invalid("drawing model: null assembly document");
     auto placed = document->placedParts();
@@ -149,8 +285,10 @@ Result<ModelSnapshot> snapshotAssembly(std::shared_ptr<const assembly_v2::Assemb
     std::vector<modeling::GearInfo> allGears;
     std::vector<std::size_t> gearChild;
     std::vector<annotations::BearingInfo> bearings;
+    std::vector<bool> childConventional;  // форма детали заменена условной формой венцов
     for (assembly_v2::PlacedOccurrence& p : placed.value()) {
         if (p.shape.IsNull()) continue;
+        bool replaced = false;
         const assembly_v2::Definition& def = document->definition(p.definition);
         const std::size_t childIndex = childOwner.size();
         if (def.elementMap && !def.shape.IsNull()) {
@@ -167,7 +305,10 @@ Result<ModelSnapshot> snapshotAssembly(std::shared_ptr<const assembly_v2::Assemb
             }
             // Положение вхождения относительно формы определения: оно же переносит оси венцов.
             const TopLoc_Location place = p.shape.Location() * def.shape.Location().Inverted();
-            if (!it->second.first.IsNull()) p.shape = it->second.first.Moved(place);
+            if (!it->second.first.IsNull()) {
+                p.shape = it->second.first.Moved(place);
+                replaced = true;
+            }
             for (modeling::GearInfo g : it->second.second) {
                 g.gear.axis.Transform(place.Transformation());
                 allGears.push_back(std::move(g));
@@ -180,6 +321,7 @@ Result<ModelSnapshot> snapshotAssembly(std::shared_ptr<const assembly_v2::Assemb
             bearings.push_back(*b);
         }
         builder.Add(compound, p.shape);
+        childConventional.push_back(replaced);
         childOwner.push_back(p.definition);
         std::vector<assembly_v2::DefinitionId> chain;
         for (assembly_v2::OccurrenceId id : p.path) {
@@ -219,6 +361,8 @@ Result<ModelSnapshot> snapshotAssembly(std::shared_ptr<const assembly_v2::Assemb
             if (auto i = topo.value().faceIndex(ex.Current())) s.faceChild[*i] = child;
         ++child;
     }
+    if (auto ms = assemblyMeasurements(*document, placed.value(), childConventional, topo.value()); !ms) return ms.error();
+    else s.measurements = std::move(ms).value();
     modeling::NamingRequest req;
     req.featureId = "Model";
     req.result = compound;

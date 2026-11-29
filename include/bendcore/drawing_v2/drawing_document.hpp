@@ -13,6 +13,7 @@
 #include <bendcore/assembly_v2/assembly_document.hpp>
 #include <bendcore/drawing_v2/annotations.hpp>
 #include <bendcore/drawing_v2/dimensions.hpp>
+#include <bendcore/drawing_v2/reference_dimensions.hpp>
 #include <bendcore/drawing_v2/specification.hpp>
 #include <bendcore/drawing_v2/threads.hpp>
 #include <bendcore/drawing_v2/gears.hpp>
@@ -80,6 +81,29 @@ struct ModelLink {
 
 struct ModelSnapshot;
 
+// Сохранённое измерение модели (документ детали — docs/modeling/PART_DOCUMENT.md, документ сборки —
+// docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 15) с элементами, найденными в форме снимка: источник
+// справочного размера (DrawingDocument::addReferenceDimension).
+struct ModelMeasurement {
+    std::string id;     // «Measure001»
+    std::string label;  // подпись (пусто — id)
+    modeling::MeasurementType type = modeling::MeasurementType::Distance;
+    double value = 0.0;     // мм, мм² или градусы; у висячего — последнее найденное
+    double diameter = 0.0;  // Radius
+    std::string unit;
+    std::vector<kernel::Point3> points;  // СК формы снимка (деталь — СК детали, сборка — мировая)
+    bool dangling = false;  // элемент не найден в модели (reason — почему)
+    std::string reason;
+    struct Element {
+        annotations::RefKind kind = annotations::RefKind::Face;
+        std::uint32_t index = 0;  // индекс TopologyIndex формы снимка
+    };
+    std::vector<Element> elements;  // найденные элементы (не висячее и unresolved пусто)
+    // Измерение найдено в модели, но его элемент не сопоставлен с формой снимка (деталь сборки в
+    // условном изображении зубчатого венца ГОСТ 2.402 и т. п.).
+    std::string unresolved;
+};
+
 // Исполнение детали для группового чертежа ГОСТ 2.113 (строка таблицы параметров,
 // docs/modeling/PART_DOCUMENT.md, «Таблица параметров»).
 struct ConfigurationSnapshot {
@@ -133,6 +157,8 @@ struct ModelSnapshot {
     // таблицы (id, подпись).
     std::vector<ConfigurationSnapshot> configurations;
     std::vector<std::pair<std::string, std::string>> configurationFeatures;
+    // Сохранённые измерения документа детали или сборки (в порядке документа).
+    std::vector<ModelMeasurement> measurements;
 };
 
 // Определение, номер позиции которого ставится на ребре edge: первое определение цепочки
@@ -652,6 +678,26 @@ public:
     // на прежней стороне). model — снимок последнего
     // обновления. Ошибка InvalidInput — документ не обновлён, нет листа или размера, размер висячий.
     Status moveDimension(const ModelSnapshot& model, const std::string& sheet, const std::string& id, Point2 target);
+
+    // Справочный размер (ГОСТ 2.307 «*», ISO 129-1 — в скобках) на виде view листа sheet из
+    // сохранённого измерения модели (ModelSnapshot::measurements, по ID): элементы измерения
+    // сопоставляются с геометрией вида последнего обновления (annotations::referenceDimension),
+    // значение — по виду, сверено с измерением. Новый размер (DimensionItem::measurement = ID
+    // измерения, lastValue — значение по виду) добавляется к листу; на листе ЕСКД в технические
+    // требования добавляется «* Размеры для справок.», если такого пункта нет. После вызова нужен
+    // update. Ошибки: InvalidInput — документ не обновлён, нет листа, вида, измерения, ID занят,
+    // измерение висячее; Unsupported — элемент не изображён на виде или величина не видна на нём в
+    // натуральную величину (причина в сообщении); OperationFailed — значение вида расходится с
+    // измерением.
+    struct ReferenceDimensionRequest {
+        std::string sheet;
+        std::string view;
+        std::string measurement;
+        std::string id;          // пусто — «D<n>», не занятый размерами листов
+        bool diameter = false;   // измерение радиуса — размер диаметра «⌀»
+        double offset = 10.0;    // мм листа; угол — радиус дуги (≤ 0 — 15)
+    };
+    Result<std::string> addReferenceDimension(const ModelSnapshot& model, const ReferenceDimensionRequest& request);
 
     // Метод проекций документа: проекционные виды и разрезы в проекционной связи (side) переходят
     // на противоположную сторону родителя (сверху ↔ снизу, слева ↔ справа) — изображение каждого
