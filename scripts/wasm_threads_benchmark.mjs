@@ -10,11 +10,11 @@
 // interference pairs and volume, views computed and sheet primitives).
 //
 //   node scripts/wasm_threads_benchmark.mjs --st build-wasm-st --mt build-wasm-mt \
-//        [--threads 2,4] [--runs 3] [--only tess_step,drawing] [--json out.json]
+//        [--threads 2,4] [--runs 3] [--warmup 1] [--only tess_step,drawing] [--json out.json]
 //
 // --st / --mt: build directories holding wasm_kernel, wasm_modeling, wasm_assembly, wasm_drawing.
 // Every configuration runs in its own node process (one module instance and one worker pool);
-// a step's time is the median of --runs runs after one warm-up run. Exit code 1 when the
+// a step's time is the median of --runs runs after --warmup warm-up runs (default 1). Exit code 1 when the
 // results of two configurations differ.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -40,7 +40,8 @@ function median(xs) {
 }
 
 function timed(runs, fn) {
-  fn(); // warm-up: module code compiled, pools started, caches of the JS engine filled
+  // Warm-up: module code compiled, pools started, caches of the JS engine filled.
+  for (let i = 0; i < Number(arg('warmup', '1')); ++i) fn();
   const times = [];
   let last = null;
   for (let i = 0; i < runs; ++i) {
@@ -56,10 +57,18 @@ function meshArea(m) {
   const ix = m.indices;
   let area = 0;
   for (let i = 0; i < ix.length; i += 3) {
-    const a = 3 * ix[i], b = 3 * ix[i + 1], c = 3 * ix[i + 2];
-    const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
-    const vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
-    const x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
+    const a = 3 * ix[i],
+      b = 3 * ix[i + 1],
+      c = 3 * ix[i + 2];
+    const ux = p[b] - p[a],
+      uy = p[b + 1] - p[a + 1],
+      uz = p[b + 2] - p[a + 2];
+    const vx = p[c] - p[a],
+      vy = p[c + 1] - p[a + 1],
+      vz = p[c + 2] - p[a + 2];
+    const x = uy * vz - uz * vy,
+      y = uz * vx - ux * vz,
+      z = ux * vy - uy * vx;
     area += 0.5 * Math.sqrt(x * x + y * y + z * z);
   }
   return area;
@@ -111,24 +120,34 @@ async function child() {
     document.dispose();
   }
 
-  const assemblyJson = fs.readFileSync(path.join(gearbox, 'gearbox.bcasm.json'), 'utf8');
-  if (only.includes('interference')) {
+  // The gearbox assembly with its 13 part documents registered (the standard parts carry their
+  // BRep); the drawing gets the same assembly saved with embedded geometry.
+  let assemblyEmbedded = null;
+  if (only.includes('interference') || only.includes('drawing')) {
     const { factory, api } = await importModule(path.join(build, 'wasm_assembly'), 'bendcore_assembly.mjs', 'bendcore_assembly_api.mjs');
     const kernel = await api.loadAssembly(factory, options);
     out.threads = kernel.info().threads;
-    const { document } = kernel.loadDocument(assemblyJson);
-    const r = timed(runs, () => {
-      const rep = document.interference();
-      return {
-        parts: rep.parts.length,
-        totalPairs: rep.totalPairs,
-        candidatePairs: rep.candidatePairs,
-        interference: rep.pairs.filter((p) => p.kind === 'interference').length,
-        touching: rep.pairs.filter((p) => p.kind === 'touching').length,
-        totalVolume: rep.totalVolume,
-      };
-    });
-    out.steps.interference = { seconds: r.seconds, runs: r.runs, check: r.result };
+    for (const f of fs.readdirSync(gearbox).filter((n) => n.endsWith('.bcpart.json'))) {
+      kernel.registerPartSource(f, fs.readFileSync(path.join(gearbox, f), 'utf8'));
+    }
+    const { document, report } = kernel.loadDocument(fs.readFileSync(path.join(gearbox, 'gearbox.bcasm.json'), 'utf8'));
+    const unresolved = report.sources.filter((x) => x.status !== 'Loaded' && x.status !== 'Embedded');
+    if (unresolved.length) throw new Error(`gearbox sources not loaded: ${JSON.stringify(unresolved)}`);
+    assemblyEmbedded = document.save({ embedGeometry: true });
+    if (only.includes('interference')) {
+      const r = timed(runs, () => {
+        const rep = document.interference();
+        return {
+          parts: rep.parts.length,
+          totalPairs: rep.totalPairs,
+          candidatePairs: rep.candidatePairs,
+          interference: rep.pairs.filter((p) => p.kind === 'interference').length,
+          touching: rep.pairs.filter((p) => p.kind === 'touching').length,
+          totalVolume: rep.totalVolume,
+        };
+      });
+      out.steps.interference = { seconds: r.seconds, runs: r.runs, check: r.result };
+    }
     document.dispose();
   }
 
@@ -141,7 +160,7 @@ async function child() {
     const drawingJson = fs.readFileSync(path.join(gearbox, 'gearbox.bcdrw.json'), 'utf8');
     const r = timed(runs, () => {
       // A new drawing every run: its ViewCache is empty, every view is computed (cold rebuild).
-      const { drawing, report } = kernel.load(drawingJson, assemblyJson);
+      const { drawing, report } = kernel.load(drawingJson, assemblyEmbedded);
       const sheets = drawing.describe().sheets;
       let primitives = 0;
       for (const s of sheets) {
@@ -163,10 +182,12 @@ async function child() {
 function sameCheck(a, b) {
   const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
   for (const k of keys) {
-    const x = a[k], y = b[k];
+    const x = a[k],
+      y = b[k];
     if (typeof x === 'number' && typeof y === 'number') {
       // Integers exactly; areas and volumes to 1e-9 relative (float sums in another order).
-      if (Number.isInteger(x) && Number.isInteger(y) ? x !== y : Math.abs(x - y) > 1e-9 * Math.max(1, Math.abs(x))) return `${k}: ${x} vs ${y}`;
+      if (Number.isInteger(x) && Number.isInteger(y) ? x !== y : Math.abs(x - y) > 1e-9 * Math.max(1, Math.abs(x)))
+        return `${k}: ${x} vs ${y}`;
     } else if (x !== y) return `${k}: ${x} vs ${y}`;
   }
   return null;
@@ -176,18 +197,25 @@ function driver() {
   const st = arg('st');
   const mt = arg('mt');
   if (!st) throw new Error('--st <build dir> is required');
-  const threads = (arg('threads', '2,4') || '').split(',').map(Number).filter((n) => n > 0);
+  const threads = (arg('threads', '2,4') || '')
+    .split(',')
+    .map(Number)
+    .filter((n) => n > 0);
   const runs = arg('runs', '3');
   const only = arg('only', STEPS.join(','));
   const configs = [{ label: 'single', build: st, threads: 0 }];
   if (mt) for (const n of threads) configs.push({ label: `pthreads ${n}`, build: mt, threads: n });
   const results = [];
   for (const c of configs) {
-    const p = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--child', '--build', c.build, '--threads', String(c.threads), '--runs', runs, '--only', only], {
-      encoding: 'utf8',
-      maxBuffer: 64 << 20,
-      stdio: ['ignore', 'pipe', 'inherit'],
-    });
+    const p = spawnSync(
+      process.execPath,
+      [fileURLToPath(import.meta.url), '--child', '--build', c.build, '--threads', String(c.threads), '--runs', runs, '--warmup', arg('warmup', '1'), '--only', only],
+      {
+        encoding: 'utf8',
+        maxBuffer: 64 << 20,
+        stdio: ['ignore', 'pipe', 'inherit'],
+      },
+    );
     if (p.status !== 0) throw new Error(`${c.label}: child exited with ${p.status}`);
     const line = p.stdout.trim().split('\n').pop();
     results.push({ ...c, ...JSON.parse(line), label: c.label });
@@ -217,7 +245,11 @@ function driver() {
     console.log(`  results: ${JSON.stringify(base.check)}${base.readStepSeconds ? `; readStep ${base.readStepSeconds.toFixed(2)} s` : ''}`);
   }
   const json = arg('json');
-  if (json) fs.writeFileSync(json, JSON.stringify({ machine: { cpus: cpus.length, model: cpus[0]?.model, node: process.version }, results }, null, 2));
+  if (json)
+    fs.writeFileSync(
+      json,
+      JSON.stringify({ machine: { cpus: cpus.length, model: cpus[0]?.model, node: process.version }, results }, null, 2),
+    );
   if (mismatch) process.exit(1);
 }
 

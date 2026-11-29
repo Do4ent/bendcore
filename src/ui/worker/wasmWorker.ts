@@ -68,11 +68,14 @@ async function loadFrom(
   }
 }
 
-/** Whether the build with pthreads is served at `baseUrl` (its glue answers a HEAD request). */
+/**
+ * Whether the build with pthreads is served at `baseUrl`: its glue answers a HEAD request as
+ * JavaScript (a server that answers unknown paths with the page's HTML has no such build).
+ */
 async function threadedBuildServed(module: InitRequest['module'], baseUrl: string): Promise<boolean> {
   try {
     const response = await fetch(new URL(GLUE[module], baseUrl).href, { method: 'HEAD', cache: 'no-store' });
-    return response.ok;
+    return response.ok && /javascript/i.test(response.headers.get('content-type') ?? '');
   } catch {
     return false;
   }
