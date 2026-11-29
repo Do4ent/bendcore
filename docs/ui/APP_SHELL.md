@@ -573,6 +573,10 @@ cmake --build build-wasm-mt --target bendcore_kernel_wasm bendcore_modeling_wasm
   (`readStep` гербокса — 13 с в обоих вариантах).
 - **Перестроение дерева детали.** Операции зависят друг от друга по цепочке тела; параллельны
   только алгоритмы OCCT внутри операции (булевы).
+- **Свои потоки кода bendcore и сторонних библиотек.** Каждый поток вне пула берёт воркер и стек
+  вне бюджета `wasm_threads_pre.js`. Единственный такой случай — `std::async` решателя эскизов
+  planegcs — в WebAssembly выполняется отложенно в вызывающем потоке (`third_party/planegcs/GCS.cpp`):
+  с потоками он съедал по 50 МБ на загрузку детали.
 - **`BRepCheck_Analyzer::SetParallel`.** В native не включён, выигрыш не измерялся; не включён и
   здесь.
 
@@ -617,7 +621,10 @@ types { application/javascript mjs; application/wasm wasm; }
 
 ### Замеры
 
-`scripts/wasm_threads_benchmark.mjs`, `docs/qa/PERFORMANCE.md`, раздел 6.
+`scripts/wasm_threads_benchmark.mjs`, `docs/qa/PERFORMANCE.md`, раздел 6: тесселяция ×1,7–1,8 на 2
+потоках и ×2,3–2,5 на 4; пересечения сборки редуктора — без выигрыша (5–10 %); перестроение
+сборочного чертежа — 12–17 %. Результаты (число треугольников, площади, пересечения, виды)
+совпадают с однопоточной сборкой.
 
 ## Тесты для автоматизации
 
