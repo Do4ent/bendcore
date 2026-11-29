@@ -574,6 +574,20 @@ int generate_large(const std::filesystem::path& file, double min_mb) {
   }
   j["bbox_min"] = {lo[0], lo[1], lo[2]};
   j["bbox_max"] = {hi[0], hi[1], hi[2]};
+  // Пластина-пробник для пересечений: z ∈ [0, slab_z] по всему габариту. Слой iz = 0 — тела
+  // с индексом < kLargeRow², их сечения z ∈ [0, slab_z] (slab_z меньше высоты бруска и цилиндра):
+  // брусок даёт 20·10·slab_z, цилиндр π·R²·slab_z; тела верхних слоёв начинаются с z = pitch.
+  constexpr double kSlabZ = 2.5;
+  const int layer0 = std::min(count, kLargeRow * kLargeRow);
+  const int layer0_boxes = (layer0 + 1) / 2, layer0_cyl = layer0 / 2;
+  j["slab_z"] = kSlabZ;
+  j["slab_solids"] = layer0;
+  j["slab_common_volume"] =
+      layer0_boxes * kLargeBox[0] * kLargeBox[1] * kSlabZ + layer0_cyl * kPi * kLargeCylR * kLargeCylR * kSlabZ;
+  j["pitch"] = kLargePitch;
+  j["box_size"] = {kLargeBox[0], kLargeBox[1], kLargeBox[2]};
+  j["cyl_radius"] = kLargeCylR;
+  j["cyl_height"] = kLargeCylH;
   std::ofstream mf(file.string() + ".json");
   mf << j.dump(2) << "\n";
   if (!mf) throw std::runtime_error("--large: не записан " + file.string() + ".json");
