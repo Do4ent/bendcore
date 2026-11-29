@@ -24,6 +24,8 @@ PartDocument::State PartDocument::captureState() const {
     s.table = table_;
     s.properties = properties_;
     s.meshes = meshes_;
+    s.sections = sections_;
+    s.measurements = measurements_;
     s.nodes.reserve(nodes_.size());
     for (const auto& n : nodes_) s.nodes.push_back(static_cast<const NodeDefinition&>(*n));
     return s;
@@ -51,6 +53,8 @@ void PartDocument::restoreState(State state) {
     table_ = std::move(state.table);
     properties_ = std::move(state.properties);
     meshes_ = std::move(state.meshes);
+    sections_ = std::move(state.sections);
+    measurements_ = std::move(state.measurements);
 }
 
 void PartDocument::recordEdit(const std::string& name, State before) {
