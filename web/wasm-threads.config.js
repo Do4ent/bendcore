@@ -7,6 +7,7 @@
 //
 //   BENDCORE_<MODULE>_WASM_MT_DIR   build output of the module with pthreads
 //                                   (default <repository>/build-wasm-mt/wasm_<module>)
+//   BENDCORE_WASM_MT=off            serve no build with pthreads (the pages run single-threaded)
 //
 // Cross-origin isolation (SharedArrayBuffer, the memory of a module with pthreads) needs both
 // headers on every response of the page, the worker scripts included.
@@ -30,6 +31,7 @@ const MODULES = {
 /** devServer.static entries of the -mt builds that exist (a missing build is simply not served). */
 function threadedStatic(modules) {
   const out = [];
+  if (process.env.BENDCORE_WASM_MT === 'off') return out;
   for (const name of modules) {
     const m = MODULES[name];
     if (!m) throw new Error(`unknown WASM module ${name}`);
