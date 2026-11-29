@@ -23,6 +23,11 @@ export interface InitRequest {
   threadedBaseUrl?: string | null;
   /** Thread count for the build with pthreads (module option bendcoreThreads); null: its default. */
   threads?: number | null;
+  /**
+   * Accept TestFaultRequest (the page was opened with ?bendcore-test-faults=1, startWorker.ts).
+   * Off by default: a worker started without it ignores test-fault messages.
+   */
+  testFaults?: boolean;
 }
 
 /**
@@ -53,7 +58,24 @@ export interface CallRequest {
   args: unknown[];
 }
 
-export type Request = InitRequest | CallRequest;
+/**
+ * Test hook (docs/ui/APP_SHELL.md, «Тестовый хук сбоя»): the next call of `method` in this worker
+ *   'trap'   fails with a WebAssembly.RuntimeError before reaching the kernel (as a trap in the
+ *            module: ModuleFault, the host refuses later calls);
+ *   'crash'  is not answered: an uncaught exception ends the worker (error event: WorkerFailed);
+ *   'delay'  waits `ms` milliseconds (busy, as a long kernel call) and then runs normally.
+ */
+export interface TestFaultSpec {
+  method: string;
+  mode: 'trap' | 'crash' | 'delay';
+  ms?: number;
+}
+
+export interface TestFaultRequest extends TestFaultSpec {
+  type: 'test-fault';
+}
+
+export type Request = InitRequest | CallRequest | TestFaultRequest;
 
 export interface SerializedError {
   name: string;

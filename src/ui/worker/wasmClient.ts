@@ -15,7 +15,7 @@
 
 import { KernelError } from '../../wasm/bendcore_kernel_api.mjs';
 import type { KernelErrorCode } from '../../wasm/bendcore_kernel_api.mjs';
-import { LONG_OPERATIONS, MODULE_FAULT_CODES, ModuleKind, ModuleVariant, Request, Response, isRemoteRef } from './protocol';
+import { LONG_OPERATIONS, MODULE_FAULT_CODES, ModuleKind, ModuleVariant, Request, Response, TestFaultSpec, isRemoteRef } from './protocol';
 
 /** The part of Worker the client uses (a real Worker, or an in-process one in tests). */
 export interface WorkerLike {
@@ -61,6 +61,8 @@ export type StartListener = (module: ModuleKind, variant: ModuleVariant) => void
 export interface ThreadedBuild {
   baseUrl: string | null;
   threads: number | null;
+  /** Start the worker with the test fault hook (protocol.ts TestFaultRequest). */
+  testFaults?: boolean;
 }
 export type FaultListener = (error: KernelError, module: ModuleKind) => void;
 
@@ -131,8 +133,16 @@ export class WasmClient<Root> {
         worker.terminate();
         reject(new KernelError('WorkerFailed', e.message ?? `worker of ${module} failed to start`));
       };
-      worker.postMessage({ type: 'init', module, baseUrl, threadedBaseUrl: threaded.baseUrl, threads: threaded.threads });
+      worker.postMessage({ type: 'init', module, baseUrl, threadedBaseUrl: threaded.baseUrl, threads: threaded.threads, testFaults: threaded.testFaults === true });
     });
+  }
+
+  /**
+   * Test hook: arms a fault for the next call of spec.method in this worker (protocol.ts
+   * TestFaultRequest). The worker ignores it unless it was started with testFaults.
+   */
+  armTestFault(spec: TestFaultSpec): void {
+    if (!this.closed) this.worker.postMessage({ type: 'test-fault', ...spec });
   }
 
   get terminated(): boolean {

@@ -6,6 +6,7 @@
  */
 
 import type { ModuleFaultInfo } from './faultReport';
+import type { StoredJournal } from '../worker/editJournal';
 
 export type DocKind ='part' | 'assembly' | 'drawing';
 
@@ -30,6 +31,12 @@ export interface DocumentFile {
    * the part document of a component.
    */
   parts?: PartSource[];
+  /**
+   * Edit journal of the document (src/ui/worker/editJournal.ts): the base text and the kernel calls
+   * since it, so that a restored draft keeps its undo history (docs/ui/APP_SHELL.md,
+   * «Восстановление после прерывания и сбоя»). Kept in drafts only, never in a saved file.
+   */
+  journal?: StoredJournal;
 }
 
 export interface PartSource {
@@ -59,8 +66,10 @@ export interface EditorHostProps {
   onOpenPart?: (part: DocumentFile) => void;
   /**
    * The editor's kernel module failed (a trap in a call or the worker died: its state can no
-   * longer be trusted). The shell saves the last document reported by onChange as a draft and
-   * offers to restart the module with it (docs/ui/APP_SHELL.md, "Сбой модуля").
+   * longer be trusted). With `recovering` the editor is rebuilding the document in a new worker
+   * itself: the shell writes the last document reported by onChange as a draft at once. Without
+   * it the editor could not recover: the shell shows the failure and offers to restart the
+   * module with the draft (docs/ui/APP_SHELL.md, "Сбой модуля").
    */
   onFault?: (info: ModuleFaultInfo) => void;
   /**

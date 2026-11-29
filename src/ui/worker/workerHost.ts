@@ -3,7 +3,7 @@
  * its calls return, executes calls in arrival order and posts the results.
  */
 
-import { CallRequest, MODULE_FAULT_CODES, Response, encodeResult, serializeError } from './protocol';
+import { CallRequest, MODULE_FAULT_CODES, Response, TestFaultSpec, encodeResult, serializeError } from './protocol';
 
 export type Post = (message: Response, transfer: ArrayBuffer[]) => void;
 
@@ -36,7 +36,33 @@ export class WorkerHost {
     return this.fault !== null;
   }
 
+  /** Armed test fault (TestFaultRequest; only when the worker was started with testFaults). */
+  private testFault: { spec: TestFaultSpec; crash: () => void } | null = null;
+
+  /**
+   * Arms the test hook for the next call of spec.method. `crash` is the caller's: the host only
+   * tells it that the armed call arrived (it then ends the worker from outside a call).
+   */
+  armTestFault(spec: TestFaultSpec, crash: () => void): void {
+    this.testFault = { spec, crash };
+  }
+
   handle(req: CallRequest): void {
+    const hook = this.testFault && this.testFault.spec.method === req.method ? this.testFault : null;
+    const armed = hook?.spec ?? null;
+    if (hook && armed) {
+      this.testFault = null;
+      if (armed.mode === 'crash') {
+        hook.crash();
+        return;
+      }
+      if (armed.mode === 'delay') {
+        const until = Date.now() + Math.max(0, armed.ms ?? 0);
+        while (Date.now() < until) {
+          // Busy like a long kernel call: the worker answers nothing meanwhile.
+        }
+      }
+    }
     if (this.fault !== null) {
       this.post({ type: 'error', id: req.id, error: { name: 'KernelError', code: 'ModuleFault', detail: `the module stopped at an earlier fault: ${this.fault}` } }, []);
       return;
@@ -47,6 +73,10 @@ export class WorkerHost {
       const fn = (target as Record<string, unknown>)[req.method];
       if (typeof fn !== 'function' || req.method === 'constructor' || req.method.startsWith('_')) {
         throw Object.assign(new Error(`no method ${req.method}`), { code: 'InvalidInput', detail: `no method ${req.method}` });
+      }
+      if (armed?.mode === 'trap') {
+        const RuntimeError = (globalThis as { WebAssembly?: { RuntimeError?: new (m: string) => Error } }).WebAssembly?.RuntimeError ?? Error;
+        throw Object.assign(new RuntimeError(`unreachable executed (test fault hook, ${req.method})`), { name: 'RuntimeError' });
       }
       const raw = (fn as (...a: unknown[]) => unknown).apply(target, req.args);
       if (req.method === 'dispose' && req.target !== 0) this.objects.delete(req.target);

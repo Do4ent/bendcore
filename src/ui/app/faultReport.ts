@@ -12,13 +12,20 @@ import type { ModuleKind } from '../worker/protocol';
 
 export interface ModuleFaultInfo {
   module: ModuleKind;
-  /** ModuleFault or WorkerFailed. */
+  /** ModuleFault, Fault or WorkerFailed. */
   code: string;
   detail: string;
+  /**
+   * The editor is rebuilding its document in a new worker (true), or it could not and the
+   * shell's restart is the way back (false).
+   */
+  recovering: boolean;
 }
 
+export type FaultHandler = (fault: { module: ModuleKind; code: string; detail: string }) => void;
+
 /** Calls `onFault` once when `client` fails; follows the client the editor holds now. */
-export function useFaultReport(client: WasmClient<unknown> | null, onFault: ((info: ModuleFaultInfo) => void) | undefined): void {
+export function useFaultReport(client: WasmClient<unknown> | null, onFault: FaultHandler | undefined): void {
   const ref = useRef(onFault);
   ref.current = onFault;
   useEffect(() => {

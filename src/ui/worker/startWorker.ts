@@ -4,7 +4,7 @@
  * served under `baseUrl`.
  */
 
-import type { ModuleKind } from './protocol';
+import type { ModuleKind, TestFaultSpec } from './protocol';
 import { WasmClient } from './wasmClient';
 import type { ThreadedBuild, WorkerLike } from './wasmClient';
 
@@ -33,8 +33,36 @@ export function threadedBuildFor(baseUrl: string, search: string): ThreadedBuild
   return { baseUrl: threadedBaseUrlOf(baseUrl), threads };
 }
 
+/** True when the page URL enables the test fault hook (`?bendcore-test-faults=1`). */
+export function testFaultsEnabled(search: string): boolean {
+  return new URLSearchParams(search).get('bendcore-test-faults') === '1';
+}
+
+export interface TestFaultHooks {
+  /** Arms `spec` in every running worker of `module`; returns how many were armed. */
+  arm(module: ModuleKind, spec: TestFaultSpec): number;
+}
+
+/**
+ * window.bendcoreTestFaults (docs/ui/APP_SHELL.md, «Тестовый хук сбоя»): installed only when the
+ * page was opened with ?bendcore-test-faults=1; the workers are then started with the hook.
+ */
+function installTestFaultHooks(): void {
+  const w = window as unknown as { bendcoreTestFaults?: TestFaultHooks };
+  if (w.bendcoreTestFaults) return;
+  w.bendcoreTestFaults = {
+    arm(module, spec) {
+      const clients = WasmClient.live().filter((c) => c.module === module && !c.terminated);
+      for (const c of clients) c.armTestFault(spec);
+      return clients.length;
+    },
+  };
+}
+
 export function startWasmWorker<Root>(module: ModuleKind, baseUrl: string): Promise<WasmClient<Root>> {
   const worker = new Worker(new URL(WORKER_SCRIPT, document.baseURI).href, { name: `bendcore-${module}` });
-  const threaded = threadedBuildFor(baseUrl, typeof location === 'undefined' ? '' : location.search);
+  const search = typeof location === 'undefined' ? '' : location.search;
+  const threaded = { ...threadedBuildFor(baseUrl, search), testFaults: testFaultsEnabled(search) };
+  if (threaded.testFaults) installTestFaultHooks();
   return WasmClient.start<Root>(worker as unknown as WorkerLike, module, baseUrl, threaded);
 }

@@ -110,10 +110,12 @@ async function load(req: InitRequest): Promise<{ root: object; info: unknown; va
 }
 
 let host: WorkerHost | null = null;
+let testFaults = false;
 
 scope.onmessage = (e: MessageEvent<Request>) => {
   const msg = e.data;
   if (msg.type === 'init') {
+    testFaults = msg.testFaults === true;
     load(msg).then(
       ({ root, info, variant }) => {
         host = new WorkerHost(root, (m, t) => scope.postMessage(m, t));
@@ -121,6 +123,17 @@ scope.onmessage = (e: MessageEvent<Request>) => {
       },
       (err: unknown) => scope.postMessage({ type: 'init-failed', error: serializeError(err) }, []),
     );
+    return;
+  }
+  if (msg.type === 'test-fault') {
+    // Test hook (protocol.ts TestFaultRequest): ignored unless the page asked for it at init.
+    if (testFaults && host) {
+      host.armTestFault(msg, () => {
+        setTimeout(() => {
+          throw new Error(`worker crashed in ${msg.method} (test fault hook)`);
+        }, 0);
+      });
+    }
     return;
   }
   if (!host) {

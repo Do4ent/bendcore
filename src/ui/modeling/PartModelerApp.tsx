@@ -6,9 +6,11 @@
  *
  * Every action is a part document call, executed in the WASM worker (docs/ui/APP_SHELL.md);
  * geometry shown is the kernel's tessellation of the document result. A long call shows the
- * progress indicator and can be cancelled: the worker is restarted and the document is reloaded
- * from the snapshot taken after the last completed change outside a transaction. window.bendcorePartModeler exposes the page state (read-only) and the view
- * projection for end-to-end tests.
+ * progress indicator and can be cancelled. After a cancel or a module failure the worker is
+ * restarted and the document rebuilt from its edit journal with the undo history, or from the
+ * snapshot taken after the last completed change outside a transaction (docs/ui/APP_SHELL.md,
+ * «Восстановление после прерывания и сбоя»). window.bendcorePartModeler exposes the page state
+ * (read-only) and the view projection for end-to-end tests.
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -66,7 +68,13 @@ import Ribbon from '../app/Ribbon';
 import { datumGlyphs } from './datumGlyphs';
 import { defaultModelingBaseUrl, loadModelingFrom } from './modelingLoader';
 import type { Remote, WasmClient } from '../worker/wasmClient';
-import { isCancelled } from '../worker/wasmClient';
+import { isCancelled, isModuleFault } from '../worker/wasmClient';
+import { EditJournal, READ_ONLY_METHODS, packJournal, unpackJournal } from '../worker/editJournal';
+import type { JournalRecord } from '../worker/editJournal';
+import { recoverDocument } from '../worker/recovery';
+import type { RecoveryEditor, RecoveryOutcome } from '../worker/recovery';
+import { draftRestoreNotice, recoveryFailedNotice, recoveryNotice } from '../app/recoveryNotice';
+import type { RecoveryCause } from '../app/recoveryNotice';
 import { waitIdle } from '../worker/idle';
 import BusyIndicator from '../app/BusyIndicator';
 import { useHotkeys } from '../app/hotkeys';
@@ -196,10 +204,27 @@ function materialGroups(materials: readonly LibraryMaterial[]): [string, Library
 }
 
 
+/** History key of the part (undo and redo transactions): the replay must reproduce it. */
+function historyKey(state: DocumentState): string {
+  return JSON.stringify([state.undoHistory, state.redoHistory]);
+}
+
+/** The material saved in a part file (top-level "material"), or null. */
+function materialOfText(text: string): PartMaterial | null {
+  try {
+    const m = (JSON.parse(text) as { material?: unknown }).material as PartMaterial | undefined;
+    return m && typeof m.id === 'string' && typeof m.density === 'number' ? m : null;
+  } catch {
+    return null;
+  }
+}
+
 const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = null, initialDirty = false, onChange, onFile, onCreateDrawing, onFault }) => {
   const { t } = useI18n();
   const [kernel, setKernel] = useState<WasmClient<ModelingKernel> | null>(null);
-  useFaultReport(kernel as WasmClient<unknown> | null, onFault);
+  /** The recovery after a module failure (set below; the fault listener calls the latest). */
+  const recoverRef = useRef<(cause: RecoveryCause) => Promise<void>>(async () => undefined);
+  useFaultReport(kernel as WasmClient<unknown> | null, (f) => void recoverRef.current({ kind: 'fault', ...f }));
   const [notice, setNotice] = useState<string | null>(null);
   const [status, setStatus] = useState<PartModelerState['status']>('loading');
   const [catalog, setCatalog] = useState<FeatureTypeSpec[]>([]);
@@ -246,8 +271,15 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
   const savedRef = useRef<string | null>(null);
   const fileNameRef = useRef(fileName);
   fileNameRef.current = fileName;
-  const hostRef = useRef({ onChange, onFile, onCreateDrawing });
-  hostRef.current = { onChange, onFile, onCreateDrawing };
+  const hostRef = useRef({ onChange, onFile, onCreateDrawing, onFault });
+  hostRef.current = { onChange, onFile, onCreateDrawing, onFault };
+  /** Kernel calls of the document since its base (undo history across a worker restart). */
+  const journal = useRef(new EditJournal()).current;
+  /**
+   * A module failure is recovered automatically once; again only after a completed operation
+   * (a failure right after the recovery would otherwise restart the module in a loop).
+   */
+  const autoRecoverRef = useRef(true);
   const openInputRef = useRef<HTMLInputElement | null>(null);
   /** Place of the sketch editor's ribbon (the part ribbon is hidden while a sketch is edited). */
   const [sketchRibbonHost, setSketchRibbonHost] = useState<HTMLDivElement | null>(null);
@@ -343,11 +375,13 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
 
   /** Takes the snapshot of the document when no transaction is open and reports it as a draft. */
   const takeSnapshot = useCallback(async (doc: PartDoc) => {
-    if ((await doc.state()).inTransaction) return;
+    const state = await doc.state();
+    if (state.inTransaction) return;
     const text = await saveText(doc);
     if (docRef.current !== doc) return;
     snapshotRef.current = text;
-    hostRef.current.onChange?.({ kind: 'part', name: fileNameRef.current, text }, text !== savedRef.current);
+    journal.commit(text, historyKey(state));
+    hostRef.current.onChange?.({ kind: 'part', name: fileNameRef.current, text, journal: packJournal(journal.record(), text) }, text !== savedRef.current);
   }, []);
 
   /** Runs a document call; errors go to the error bar, the view is refreshed either way. */
@@ -367,7 +401,10 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
         }
         setSelection(null);
         await refresh(p === undefined ? panelRef.current : typeof p === 'function' ? p() : p);
-        if (ok) await takeSnapshot(doc).catch(() => undefined);
+        if (ok) {
+          await takeSnapshot(doc).catch(() => undefined);
+          autoRecoverRef.current = true;
+        }
         return ok;
       });
       queueRef.current = task.catch(() => undefined);
@@ -376,9 +413,16 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     [refresh, takeSnapshot],
   );
 
+  /**
+   * Makes `raw` the editor's document. Its journal starts empty (a new or opened document), or
+   * continues `journalFrom` (the document was rebuilt from that journal).
+   */
   const replaceDocument = useCallback(
-    async (doc: PartDoc, saved: string | null, disposeOld = true) => {
+    async (raw: PartDoc, saved: string | null, disposeOld = true, journalFrom: JournalRecord | null = null) => {
       const old = docRef.current;
+      if (journalFrom) journal.adopt(journalFrom);
+      else journal.restart();
+      const doc = journal.track(raw, READ_ONLY_METHODS.part);
       docRef.current = doc;
       if (old && disposeOld) void old.dispose().catch(() => undefined);
       savedRef.current = saved;
@@ -406,7 +450,21 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       const cat = await client.root.catalog();
       const library = await client.root.materials();
       let doc: PartDoc;
-      if (initial) {
+      let restored: { record: JournalRecord | null; outcome: RecoveryOutcome } | null = null;
+      const stored = initial?.journal ? unpackJournal(initial.journal, initial.text) : null;
+      if (initial && stored) {
+        // A draft with its edit journal: rebuilt with the undo history (or loaded from its text).
+        let first: WasmClient<ModelingKernel> | null = client;
+        const r = await recoverDocument(stored, initial.text, partRecovery(async () => {
+          const c = first ?? (await loadModelingFrom(defaultModelingBaseUrl()));
+          first = null;
+          return c;
+        }));
+        client = r.client;
+        doc = r.doc as PartDoc;
+        restored = { record: r.outcome.kind === 'history' ? stored : null, outcome: r.outcome };
+        onFile?.(initial);
+      } else if (initial) {
         const loaded = await client.root.loadDocument(initial.text);
         doc = loaded.document;
         applyFileMaterial(loaded.material);
@@ -419,13 +477,19 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       setCatalog(cat);
       setMaterials(library);
       setStatus('ready');
-      await replaceDocument(doc, initial && !initialDirty ? initial.text : null);
+      await replaceDocument(doc, initial && !initialDirty ? initial.text : null, true, restored?.record ?? null);
+      if (restored) setNotice(draftRestoreNotice(t, restored.outcome));
       // A restored draft keeps its "modified" state: the saved file is unknown.
       if (initial && !initialDirty) savedRef.current = snapshotRef.current;
     })().catch((e: unknown) => {
       if (cancelled) return;
       setStatus('failed');
       setError(describeError(e));
+      // The module failed in its first call (the opened file): nothing completed to recover.
+      if (isModuleFault(e)) {
+        const f = e as { code: string; detail: string };
+        hostRef.current.onFault?.({ module: 'modeling', code: f.code, detail: f.detail, recovering: false });
+      }
     });
     return () => {
       cancelled = true;
@@ -436,40 +500,68 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /** How the recovery loads a part from text and reads it back (src/ui/worker/recovery.ts). */
+  const partRecovery = (start: () => Promise<WasmClient<ModelingKernel>>): RecoveryEditor<WasmClient<ModelingKernel>, PartDoc> => ({
+    start,
+    load: async (client, text) => {
+      const loaded = await client.root.loadDocument(text);
+      applyFileMaterial(loaded.material);
+      return loaded.document;
+    },
+    current: async (doc, target) => {
+      applyFileMaterial(materialOfText(target));
+      const state = await doc.state();
+      return { snapshot: await saveText(doc), history: historyKey(state) };
+    },
+    dispose: (doc) => doc.dispose(),
+  });
+
   /**
-   * Cancels the running kernel call: the worker is terminated (its documents are lost), a new
-   * worker is started and the document is loaded from the last snapshot. What is lost: the
-   * cancelled change, changes of an open panel or sketch (their transaction), the undo history.
+   * After a cancel (the running call is stopped by terminating the worker) or a module failure:
+   * a new worker, the document rebuilt from the journal with its undo history, or loaded from
+   * the last snapshot without it. Not restored: the interrupted operation (its calls are listed
+   * in the notice), changes of an open panel or sketch (their transaction).
    */
-  const cancelOperation = useCallback(async () => {
+  const recover = useCallback(async (cause: RecoveryCause) => {
     const old = kernelRef.current;
     if (!old) return;
-    old.cancel(t('part.cancelledByUser'));
-    setKernel(null);
-    setStatus('loading');
+    if (cause.kind === 'cancel') old.cancel(t('part.cancelledByUser'));
+    const record = journal.record();
+    const lost = journal.lost();
     const snapshot = snapshotRef.current;
     const saved = savedRef.current;
+    // Calls failing with the old worker now end quietly (their run() sees another document).
+    docRef.current = null;
+    setKernel(null);
+    setStatus('loading');
     queueRef.current = Promise.resolve();
-    try {
-      const client = await loadModelingFrom(defaultModelingBaseUrl());
-      let doc: PartDoc;
-      if (snapshot) {
-        const loaded = await client.root.loadDocument(snapshot);
-        doc = loaded.document;
-        applyFileMaterial(loaded.material);
-      } else {
-        doc = await client.root.createDocument();
+    if (cause.kind === 'fault') {
+      const info = { module: cause.module, code: cause.code, detail: cause.detail };
+      const nothing = record === null && snapshot === null;
+      if (nothing || !autoRecoverRef.current) {
+        setStatus('failed');
+        setError({ code: cause.code, message: recoveryFailedNotice(t, cause, t(nothing ? 'recovery.noSnapshot' : 'recovery.repeated')) });
+        hostRef.current.onFault?.({ ...info, recovering: false });
+        return;
       }
-      setKernel(client);
+      autoRecoverRef.current = false;
+      hostRef.current.onFault?.({ ...info, recovering: true });
+    }
+    try {
+      const r = await recoverDocument(record, snapshot, partRecovery(() => loadModelingFrom(defaultModelingBaseUrl())));
+      const doc = r.doc ?? (await r.client.root.createDocument());
+      setKernel(r.client);
       setStatus('ready');
-      await replaceDocument(doc, saved, false);
+      await replaceDocument(doc, saved, false, r.outcome.kind === 'history' ? record : null);
       savedRef.current = saved;
-      setNotice(t('busy.cancelled'));
+      setNotice(recoveryNotice(t, cause, r.outcome, lost));
     } catch (e) {
       setStatus('failed');
-      setError({ code: 'Cancelled', message: t('busy.restoreFailed', { reason: describeError(e).message }) });
+      setError({ code: cause.kind === 'cancel' ? 'Cancelled' : cause.code, message: recoveryFailedNotice(t, cause, describeError(e).message) });
+      if (cause.kind === 'fault') hostRef.current.onFault?.({ module: cause.module, code: cause.code, detail: cause.detail, recovering: false });
     }
   }, [replaceDocument, t]);
+  recoverRef.current = recover;
 
   // ------------------------------------------------------------- panel
 
@@ -936,7 +1028,11 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       const text = await saveText(doc);
       downloadText(fileName, text, 'application/json');
       savedRef.current = text;
-      if (!(await doc.state()).inTransaction) snapshotRef.current = text;
+      const state = await doc.state();
+      if (!state.inTransaction) {
+        snapshotRef.current = text;
+        journal.commit(text, historyKey(state));
+      }
       const file: DocumentFile = { kind: 'part', name: fileName, text };
       hostRef.current.onFile?.(file);
       hostRef.current.onChange?.(file, false);
@@ -1194,7 +1290,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
         tabs={ribbon.tabs}
         status={
           <>
-            <BusyIndicator client={kernel} onCancel={() => void cancelOperation()} />
+            <BusyIndicator client={kernel} onCancel={() => void recover({ kind: 'cancel' })} />
             <span className="kv-status" data-testid="modeling-status">
               {status === 'loading' && t('part.loading')}
               {status === 'ready' && t('part.ready')}

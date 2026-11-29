@@ -327,3 +327,20 @@ export async function replayEntries(doc: object, entries: readonly JournalEntry[
   }
   return { ok: true };
 }
+
+/**
+ * A journal kept with a document file (draft in IndexedDB): its snapshot is the file text, so it
+ * is left out (null) when equal, and packJournal / unpackJournal convert.
+ */
+export type StoredJournal = Omit<JournalRecord, 'snapshot'> & { snapshot: string | null };
+
+export function packJournal(record: JournalRecord | null, text: string): StoredJournal | undefined {
+  if (!record) return undefined;
+  return { ...record, snapshot: record.snapshot === text ? null : record.snapshot };
+}
+
+export function unpackJournal(stored: unknown, text: string): JournalRecord | null {
+  if (typeof stored !== 'object' || stored === null) return null;
+  const s = stored as StoredJournal;
+  return asJournalRecord({ ...s, snapshot: s.snapshot ?? text });
+}
