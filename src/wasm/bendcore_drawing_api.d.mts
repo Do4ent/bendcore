@@ -174,6 +174,25 @@ export interface DimensionInfo {
   groupSpacing?: number;
   /** Group drawing (GOST 2.113): letter set by the user (empty — assigned in order). */
   groupLetter: string;
+  /** Reference dimension (GOST 2.307: «60*»; ISO 129-1: «(60)»), no tolerance. */
+  reference: boolean;
+  /** Angle: the supplementary angle is dimensioned. */
+  supplementary: boolean;
+  /** Source measurement of a reference dimension (id in the part / assembly document); null — none. */
+  measurement: string | null;
+}
+/** Saved measurement of the model shown by the drawing (part or assembly document). */
+export interface ModelMeasurementInfo {
+  id: string;
+  label: string;
+  type: 'distance' | 'angle' | 'radius' | 'area' | 'length';
+  /** mm, mm2 or degrees; dangling — the last value found */
+  value: number;
+  diameter: number;
+  unit: string;
+  dangling: boolean;
+  /** dangling: why; otherwise non-empty when the element is not found in the drawing model */
+  reason: string;
 }
 export interface SymbolInfo {
   id: string;
@@ -301,6 +320,8 @@ export interface DrawingDescription {
   groupSpecification: { enabled: boolean; layout: GroupSpecLayout; columnHeaders: string[] } | null;
   sheets: SheetInfo[];
   history: HistoryInfo;
+  /** Saved measurements of the model (source of reference dimensions). */
+  measurements: ModelMeasurementInfo[];
 }
 
 export interface DimensionReport {
@@ -479,6 +500,13 @@ export class DrawingHandle {
   moveView(sheet: string, view: string, x: number, y: number): EditResult & { moved: string; group: boolean };
   setView(sheet: string, view: string, changes: Partial<Pick<ViewSpec, 'scale' | 'position' | 'hidden' | 'centerLines' | 'autoBalloons' | 'detailRadius' | 'balloonLine' | 'bearings' | 'bearingSymbol' | 'rotated' | 'hatchMaterial'>>): EditResult;
   addDimension(sheet: string, view: string, picks: number[], options?: { id?: string; offset?: number; tolerance?: string; leaderAngle?: number }): string;
+  /**
+   * Reference dimension on a view from a saved measurement of the model (GOST 2.307 «*», ISO 129-1
+   * parentheses). KernelError 'Unsupported' with the reason when the measured elements are not shown
+   * on the view in true size (area, curve length, edge seen as a point, distance along the line of
+   * sight); 'OperationFailed' — the view value differs from the measurement.
+   */
+  addReferenceDimension(sheet: string, view: string, measurement: string, options?: { id?: string; diameter?: boolean; offset?: number }): string;
   setDimension(sheet: string, id: string, changes: { offset?: number; textShift?: number; decimals?: number; tolerance?: string | null; toleranceDisplay?: DimensionInfo['toleranceDisplay']; textOverride?: string | null; prefix?: string; suffix?: string; groupLetter?: string }): EditResult;
   addRoughness(sheet: string, view: string, pick: number, spec?: RoughnessSpec & { id?: string; at?: number }): string;
   addTolerance(sheet: string, view: string, pick: number, spec: { characteristic: GeometricCharacteristic; tolerance: string; datums?: string[]; diameterZone?: boolean; id?: string; at?: number }): string;

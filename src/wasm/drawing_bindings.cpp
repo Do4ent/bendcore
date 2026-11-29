@@ -602,7 +602,11 @@ json describe(Session& s) {
                       {"decimals", d.def.decimals},
                       {"lastValue", d.lastValue ? json(*d.lastValue) : json(nullptr)},
                       {"group", d.group.empty() ? json(nullptr) : json(d.group)},
-                      {"groupLetter", d.groupLetter}};
+                      {"groupLetter", d.groupLetter},
+                      // Reference dimension (GOST 2.307 «*», ISO 129-1 parentheses) and its source measurement.
+                      {"reference", d.def.reference},
+                      {"supplementary", d.def.supplementary},
+                      {"measurement", d.measurement.empty() ? json(nullptr) : json(d.measurement)}};
             if (!d.group.empty()) {
                 j["groupMode"] = dd::toString(d.groupMode);
                 j["groupSpacing"] = d.groupSpacing;
@@ -725,8 +729,22 @@ json describe(Session& s) {
         }
         sheets.push_back(std::move(sheet));
     }
+    // Saved measurements of the shown model (part / assembly document): the source of reference
+    // dimensions (addReferenceDimension).
+    json measurements = json::array();
+    if (s.shown)
+        for (const dd::ModelMeasurement& mm : s.shown->measurements)
+            measurements.push_back({{"id", mm.id},
+                                    {"label", mm.label.empty() ? mm.id : mm.label},
+                                    {"type", bendcore::modeling::toString(mm.type)},
+                                    {"value", mm.value},
+                                    {"diameter", mm.diameter},
+                                    {"unit", mm.unit},
+                                    {"dangling", mm.dangling},
+                                    {"reason", mm.dangling ? mm.reason : mm.unresolved}});
     const dd::ModelLink& ml = s.doc.model();
-    return {{"model", {{"kind", dd::toString(ml.kind)}, {"path", ml.path}, {"resultHash", ml.resultHash},
+    return {{"measurements", measurements},
+            {"model", {{"kind", dd::toString(ml.kind)}, {"path", ml.path}, {"resultHash", ml.resultHash},
                        {"revision", ml.revision}, {"properties", propertiesJson(ml.properties)}}},
             {"projection", enumName(s.doc.settings().projection, kProjection)},
             {"sheetStyle", enumName(s.doc.settings().sheetStyle, kSheetStyles)},
@@ -1616,6 +1634,28 @@ std::string addDimension(std::uint32_t handle, std::string sheetId, std::string 
     });
 }
 
+// Reference dimension on a view from a saved measurement of the model (DrawingDocument::
+// addReferenceDimension): options {id?, diameter?, offset?}. A measurement that cannot be shown on
+// the view is refused with the kernel's reason (Unsupported), the drawing is unchanged.
+std::string addReferenceDimension(std::uint32_t handle, std::string sheetId, std::string viewId, std::string measurementId,
+                                  std::string optsText) {
+    return guarded([&]() -> json {
+        Session& s = session(handle);
+        const json opts = optsText.empty() ? json::object() : parseArg(optsText, "options");
+        return transaction(s, "addReferenceDimension", [&]() -> json {
+            dd::DrawingDocument::ReferenceDimensionRequest rq;
+            rq.sheet = sheetId;
+            rq.view = viewId;
+            rq.measurement = measurementId;
+            rq.id = strOr(opts, "id");
+            if (rq.id.empty()) rq.id = freshId(s.doc, "D");
+            rq.diameter = opts.contains("diameter") && opts.at("diameter").is_boolean() && opts.at("diameter").get<bool>();
+            rq.offset = numOr(opts, "offset", 10.0);
+            return {{"id", take(s.doc.addReferenceDimension(*s.shown, rq))}};
+        });
+    });
+}
+
 std::string setDimension(std::uint32_t handle, std::string sheetId, std::string id, std::string text) {
     return guarded([&]() -> json {
         Session& s = session(handle);
@@ -2264,6 +2304,7 @@ EMSCRIPTEN_BINDINGS(bendcore_drawing) {
     emscripten::function("setView", &setView);
     emscripten::function("addDimension", &addDimension);
     emscripten::function("setDimension", &setDimension);
+    emscripten::function("addReferenceDimension", &addReferenceDimension);
     emscripten::function("addSymbol", &addSymbol);
     emscripten::function("removeAnnotation", &removeAnnotation);
     emscripten::function("addBalloon", &addBalloon);

@@ -168,6 +168,11 @@ export class DrawingHandle {
     return this.#call('addDimension', sheet, view, text(picks), text(options)).id;
   }
 
+  /** Reference dimension (GOST 2.307 «*», ISO 129-1 parentheses) from a saved model measurement. */
+  addReferenceDimension(sheet, view, measurement, options = {}) {
+    return this.#call('addReferenceDimension', sheet, view, measurement, text(options)).id;
+  }
+
   setDimension(sheet, id, changes) {
     return this.#call('setDimension', sheet, id, text(changes));
   }
