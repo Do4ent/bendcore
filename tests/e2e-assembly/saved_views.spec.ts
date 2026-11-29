@@ -160,7 +160,7 @@ test('saved measurement follows the mates; section and measurement are in the fi
   await expect.poll(async () => (await pageState(page)).measurements[0].value).toBeCloseTo(Math.hypot(gap, 40), 6);
 
   // Turn the section off, delete both: the lists are empty, each step is undoable.
-  await page.getByTestId('saved-section-visible').uncheck();
+  await page.getByTestId('saved-section-visible').click();
   await expect(page.getByTestId('assembly-viewport')).toHaveAttribute('data-clipped', 'false');
   await page.getByTestId('saved-section-remove').click();
   await expect.poll(async () => (await pageState(page)).sections.length).toBe(0);

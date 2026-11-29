@@ -120,7 +120,7 @@ describe('part document', () => {
       assert.equal(json.sections.length, 1);
       assert.equal(json.measurements.length, 2);
       assert.ok(near(json.measurements[0].value, 85));
-      loaded = modeling.loadDocument(text);
+      loaded = modeling.loadDocument(text).document;
       const again = loaded.measurements();
       assert.deepEqual(again.map((m) => [m.label, m.type, m.dangling]), [['Width', 'distance', false], ['Measure002', 'area', false]]);
       assert.ok(near(again[0].value, 85));
@@ -132,7 +132,7 @@ describe('part document', () => {
       delete json.sections;
       delete json.measurements;
       json.version = 3;
-      loaded = modeling.loadDocument(JSON.stringify(json));
+      loaded = modeling.loadDocument(JSON.stringify(json)).document;
       assert.deepEqual(loaded.measurements(), []);
       assert.deepEqual(loaded.sections(), []);
       loaded.dispose();
@@ -241,7 +241,7 @@ describe('assembly document', { skip: !haveAssembly }, () => {
       doc.editSection(s, { flip: true });
       assert.deepEqual(doc.state().sections.map((x) => [x.name, x.plane, x.offset, x.flip]), [['Cut', 'Z', 10, true]]);
       assert.deepEqual(doc.state().sections[0].normal, [0, 0, -1]);
-      assert.throws(() => doc.addSection({ plane: 'datum' }), (e) => e.code === 'InvalidInput');
+      assert.throws(() => doc.addSection({ plane: 'datum' }), (e) => e.code === 'Unsupported');
 
       const text = doc.save();
       const json = JSON.parse(text);

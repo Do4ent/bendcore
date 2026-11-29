@@ -184,9 +184,9 @@ test('saved measurement and section: file, reopening, rebuild, dangling, undo', 
   await expect.poll(async () => (await state(page)).savedMeasures[0].dangling).toBe(false);
 
   // Turn the section off and on, delete both: each is one undo step.
-  await page.getByTestId('saved-section-visible').uncheck();
+  await page.getByTestId('saved-section-visible').click();
   await expect(page.getByTestId('kernel-viewport')).toHaveAttribute('data-clipped', 'false');
-  await page.getByTestId('saved-section-visible').check();
+  await page.getByTestId('saved-section-visible').click();
   await expect(page.getByTestId('kernel-viewport')).toHaveAttribute('data-clipped', 'true');
   await page.getByTestId('saved-section-remove').click();
   await expect.poll(async () => (await state(page)).savedSections.length).toBe(0);
