@@ -263,6 +263,33 @@ test('a trap in the drawing module is recovered with the undo history, the faile
   await expect(Dr.getByTestId('view-list').locator('li')).toHaveCount(2);
 });
 
+test('after a trap in the STEP viewer the last file is shown again in a new worker', async ({ page }) => {
+  const corpus = path.join(root, 'tests/corpus/generated');
+  const viewer = () =>
+    page.evaluate(async () => {
+      await window.bendcoreApp!.idle();
+      return (window as unknown as { bendcoreKernelViewer: { getState(): { kernelStatus: string; model: { fileName: string } | null } } }).bendcoreKernelViewer.getState();
+    });
+  await freshShell(page);
+  await page.getByTestId('new-viewer').click();
+  const V = activePanel(page);
+  await expect.poll(async () => (await viewer()).kernelStatus, { timeout: 120_000 }).toBe('ready');
+  await V.getByTestId('step-input').setInputFiles(path.join(corpus, 'box_100x60x20.step'));
+  await expect.poll(async () => (await viewer()).model?.fileName).toBe('box_100x60x20.step');
+  // The import of the next file traps: the module restarts and shows the box again.
+  expect(await arm(page, 'kernel', { method: 'importModel', mode: 'trap' })).toBe(1);
+  await V.getByTestId('step-input').setInputFiles(path.join(corpus, 'cylinder_r20_h50.step'));
+  const notice = V.getByTestId('kernel-notice');
+  await expect(notice).toContainText('ModuleFault', { timeout: 120_000 });
+  await expect(notice).toContainText('box_100x60x20.step');
+  await expect(notice).toContainText('importModel');
+  await expect.poll(async () => (await viewer()).model?.fileName).toBe('box_100x60x20.step');
+  await expect(V.getByTestId('fault-card')).toHaveCount(0);
+  // The new worker imports the cylinder.
+  await V.getByTestId('step-input').setInputFiles(path.join(corpus, 'cylinder_r20_h50.step'));
+  await expect.poll(async () => (await viewer()).model?.fileName).toBe('cylinder_r20_h50.step');
+});
+
 test('after a reload the draft is restored with its undo history', async ({ page }) => {
   await freshShell(page);
   const P = await buildPart(page, 40, 20, 10);
