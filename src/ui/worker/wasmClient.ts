@@ -21,7 +21,7 @@ import { LONG_OPERATIONS, MODULE_FAULT_CODES, ModuleKind, ModuleVariant, Request
 export interface WorkerLike {
   postMessage(message: Request): void;
   onmessage: ((e: { data: Response }) => void) | null;
-  onerror: ((e: { message?: string }) => void) | null;
+  onerror: ((e: { message?: string; preventDefault?: () => void }) => void) | null;
   terminate(): void;
 }
 
@@ -105,7 +105,11 @@ export class WasmClient<Root> {
     this.root = this.proxy(0, module) as Remote<Root>;
     WasmClient.running.add(this as WasmClient<unknown>);
     worker.onmessage = (e) => this.receive(e.data);
-    worker.onerror = (e) => this.close(new KernelError('WorkerFailed', e.message ?? 'worker error'));
+    worker.onerror = (e) => {
+      // Handled here: the failure is told through onFault(), not as an uncaught page error.
+      e.preventDefault?.();
+      this.close(new KernelError('WorkerFailed', e.message ?? 'worker error'));
+    };
   }
 
   /** Sends the init message and waits for the module to load in the worker. */
