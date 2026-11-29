@@ -113,6 +113,13 @@ struct DimensionDef {
     // отклонения зависят от значения исполнения. Не сохраняется в файле: ставится при обновлении
     // документа чертежа (DrawingSettings::group).
     std::string letter;
+    // Справочный размер (ГОСТ 2.307-2011, разд. 4; ISO 129-1:2018, auxiliary dimension): не выполняется по
+    // чертежу, дан для удобства. Надпись — число со знаком «*» (ЕСКД) или в скобках (ISO), по
+    // AnnotationStyle::referenceMark; допуска не имеет (tolerance при reference — InvalidInput).
+    bool reference = false;
+    // Angle: размер дополнительного угла — дуга между лучом первой прямой и продолжением второй
+    // за точку пересечения (180° − угол между лучами к рёбрам).
+    bool supplementary = false;
 };
 
 enum class DimensionState {

@@ -331,6 +331,9 @@ struct DimensionItem {
     std::string group;
     DimensionGroupMode groupMode = DimensionGroupMode::Chain;
     double groupSpacing = 7.0;  // от базы: между параллельными размерными линиями, мм (≥ 7)
+    // Справочный размер из сохранённого измерения модели (addReferenceDimension): ID измерения
+    // в документе детали или сборки (пусто — размер задан в чертеже).
+    std::string measurement;
 };
 
 // Знак шероховатости на линии вида — изображении ребра модели (ГОСТ 2.309).
@@ -421,6 +424,8 @@ struct GroupDrawingSettings {
 // ISO 5457, основная надпись ISO 7200 со знаком метода проекций ISO 5456-2).
 enum class SheetStyle { Eskd, Iso7200 };
 const char* toString(SheetStyle style) noexcept;  // "eskd", "iso7200"
+// Обозначение справочных размеров по оформлению листа: ЕСКД — «*», ISO — скобки.
+annotations::ReferenceMark referenceMarkOf(SheetStyle style) noexcept;
 
 struct ZoneSettings {
     bool enabled = false;

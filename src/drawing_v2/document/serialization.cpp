@@ -460,6 +460,11 @@ Result<std::string> DrawingDocument::toJson() const {
                           {"decimals", def.decimals},
                           {"lastValue", d.lastValue ? json(*d.lastValue) : json(nullptr)}});
             if (!d.groupLetter.empty()) ds.back()["groupLetter"] = d.groupLetter;
+            // Справочный размер и дополнительный угол — только если заданы: файлы без полей
+            // читаются как прежде (обычный размер).
+            if (def.reference) ds.back()["reference"] = true;
+            if (def.supplementary) ds.back()["supplementary"] = true;
+            if (!d.measurement.empty()) ds.back()["measurement"] = d.measurement;
             if (!d.group.empty()) {
                 ds.back()["group"] = d.group;
                 ds.back()["groupMode"] = toString(d.groupMode);
@@ -691,6 +696,12 @@ Result<DrawingDocument> DrawingDocument::fromJson(std::string_view text, int* lo
                     def.decimals = integer(jd, "decimals", 2);
                     if (jd.contains("lastValue") && !jd.at("lastValue").is_null()) di.lastValue = jd.at("lastValue").get<double>();
                     di.groupLetter = str(jd, "groupLetter");
+                    def.reference = flag(jd, "reference", false);
+                    def.supplementary = flag(jd, "supplementary", false);
+                    di.measurement = str(jd, "measurement");
+                    if (def.reference && def.tolerance) fail("dimension '" + di.id + "': a reference dimension has no tolerance");
+                    if (def.supplementary && def.type != annotations::DimensionType::Angle)
+                        fail("dimension '" + di.id + "': only an angle can be supplementary");
                     di.group = str(jd, "group");
                     if (!di.group.empty()) {
                         const std::string mode = str(jd, "groupMode");

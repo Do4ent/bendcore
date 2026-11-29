@@ -481,6 +481,9 @@ Status validateDef(const DimensionDef& d) {
         if (!(d.offset > 0)) return invalid("angle dimension: arc radius (offset) must be positive");
         if (d.tolerance) return invalid("angle dimension: ISO 286 tolerance classes apply to linear sizes only");
     }
+    if (d.supplementary && d.type != DimensionType::Angle) return invalid("dimension: only an angle can be supplementary");
+    // Справочный размер не выполняется по чертежу: предельных отклонений у него нет (ГОСТ 2.307).
+    if (d.reference && d.tolerance) return invalid("dimension: a reference dimension has no tolerance");
     if (d.type == DimensionType::Radius || d.type == DimensionType::Diameter) {
         if (d.anchors[0].ref.kind == RefKind::Vertex) return invalid("radius/diameter needs an edge or a face");
     }
@@ -683,6 +686,8 @@ Result<DimensionResult> evaluateDimension(const DimensionDef& def, const ModelBi
         const bool letter = !def.letter.empty();
         std::string number = letter ? def.letter : angle ? formatAngle(value) : formatNumber(value, def.decimals);
         std::string main = def.prefix + symbol + number;
+        // Справочный размер: «60*» (ЕСКД) или «(60)» (ISO 129-1), допуска нет (validateDef).
+        if (def.reference) main = st.referenceMark == ReferenceMark::Parentheses ? "(" + main + ")" : main + "*";
         std::optional<ToleranceText> tol;
         if (def.tolerance) {
             auto dev = limitDeviations(value, *def.tolerance);
@@ -814,7 +819,11 @@ Result<DimensionResult> evaluateDimension(const DimensionDef& def, const ModelBi
                 if (std::abs(mn) > std::abs(mx)) return Ray{mul(-1.0, d), -mx, -mn};
                 return Ray{d, mn, mx};
             };
-            const Ray r1 = ray(l1.value(), d1), r2 = ray(l2.value(), d2);
+            const Ray r1 = ray(l1.value(), d1);
+            Ray r2 = ray(l2.value(), d2);
+            // Дополнительный угол: второй луч — продолжение второй прямой за точку пересечения.
+            // Ребро лежит по другую сторону от точки пересечения: выносная линия идёт от неё.
+            if (def.supplementary) r2 = Ray{mul(-1.0, r2.v), std::max(0.0, -r2.smax), std::max(0.0, -r2.smin)};
             res.value = std::acos(std::clamp(dot2(r1.v, r2.v), -1.0, 1.0)) * 180.0 / kPi;
             auto text = makeText("", res.value, true);
             if (!text) return text.error();
