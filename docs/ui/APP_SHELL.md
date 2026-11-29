@@ -36,6 +36,8 @@
 | `src/ui/app/storage.ts` | IndexedDB: последние файлы, черновики; определение типа файла |
 | `web/app/` | webpack-конфигурация (все четыре модуля), шаблон, Playwright |
 | `web/wasm-worker.config.js` | общая для всех страниц сборка входа `wasm-worker` |
+| `web/wasm-threads.config.js`, `src/wasm/wasm_threads.{hpp,cpp}`, `src/wasm/wasm_threads_pre.js` | многопоточный вариант модулей: заголовки COOP/COEP, раздача `-mt`, число потоков и пул (раздел «Многопоточность») |
+| `src/ui/worker/__tests__/threadedBuild.test.ts`, `tests/e2e-app/wasm_threads.spec.ts` | выбор сборки с pthreads: Jest и Playwright |
 | `src/ui/worker/__tests__/workerProtocol.test.ts`, `src/ui/app/__tests__/appLogic.test.ts` | Jest |
 | `tests/e2e-app/app_shell.spec.ts` | сквозные сценарии Playwright |
 
@@ -507,6 +509,116 @@ DXF, STEP, IGES, BRep, STL, 3MF, ZIP, библиотека материалов)
 у которого во встроенном двоичном BRep изменён один байт; в WASM `loadDocument` даёт
 `RuntimeError: memory access out of bounds` (`tests/regression/fuzz/wasm/README.md`).
 
+## Многопоточность
+
+Два варианта каждого из четырёх модулей (ядро, деталь, сборка, чертёж):
+
+| Вариант | Сборка | URL на странице | Когда берётся |
+|---|---|---|---|
+| однопоточный (по умолчанию) | `BENDCORE_WASM_THREADS=OFF`, OCCT `occt-install-wasm-checked` | `/kernel/`, `/modeling/`, `/assembly-wasm/`, `/drawing-wasm/` | всегда доступен; запасной вариант |
+| с pthreads | `BENDCORE_WASM_THREADS=ON`, OCCT `occt-install-wasm-mt` | те же с суффиксом `-mt` (`/kernel-mt/`, …) | воркер изолирован (`crossOriginIsolated === true`) и glue `-mt` отвечает как JavaScript |
+
+### Сборка
+
+```bash
+# OCCT с -pthread (один раз; около 1,5 ч на -j2, установка 241 МБ):
+OCCT_WASM_THREADS=1 OCCT_JOBS=2 third_party/build_occt_wasm.sh   # → third_party/occt-install-wasm-mt
+source /root/emsdk/emsdk_env.sh
+emcmake cmake -S . -B build-wasm-mt -G Ninja -DCMAKE_BUILD_TYPE=Release -DBENDCORE_WITH_OCCT=ON \
+  -DBENDCORE_WASM_THREADS=ON -DBENDCORE_OCCT_DIR=$PWD/third_party/occt-install-wasm-mt \
+  -DBENDCORE_EIGEN_DIR=/usr/include/eigen3
+cmake --build build-wasm-mt --target bendcore_kernel_wasm bendcore_modeling_wasm \
+  bendcore_assembly_wasm bendcore_drawing_wasm
+```
+
+- Все объектные файлы модуля, включая OCCT, компилируются с `-pthread`: `wasm-ld` не связывает
+  объекты с атомиками и без них. Поэтому для потоков нужна отдельная установка OCCT;
+  `CMakeLists.txt` сверяет `threads=1` в `<OCCT>/bendcore_occt_build.txt` с
+  `BENDCORE_WASM_THREADS` и останавливает конфигурацию при несовпадении.
+- `cmake/wasm_kernel.cmake`, `bendcore_wasm_module_threads()`: каждому модулю — `src/wasm/wasm_threads.cpp`;
+  при потоках — `--pre-js src/wasm/wasm_threads_pre.js`, `-sPTHREAD_POOL_SIZE=bendcorePthreadPoolSize`,
+  `-sPTHREAD_POOL_SIZE_STRICT=2`, `-sMAXIMUM_MEMORY=2GB`.
+- Число потоков — опция фабрики модуля `bendcoreThreads` (по умолчанию
+  `min(4, navigator.hardwareConcurrency)`, ограничено 1…16); `info().threads` его возвращает
+  (1 в однопоточной сборке). Пул воркеров Emscripten — `2 · threads`: `threads − 1` потоков пула
+  OCCT (`OSD_ThreadPool`), `threads` потоков `ViewCache` одного чертежа и запас. Пул загружается
+  до старта модуля, поэтому `pthread_create` из потока модуля не ждёт цикла событий (поток модуля
+  блокируется в ожидании результата — без готового воркера это взаимоблокировка). Сверх пула
+  `pthread_create` возвращает `EAGAIN` (STRICT=2), а не зависает.
+- При старте модуля (`wasm_threads.cpp`) пул OCCT создаётся с `threads` потоками и все они
+  запускаются одним пустым заданием: `OSD_ThreadPool` запускает поток лениво, и неудачный
+  `pthread_create` позже (пул занят потоками `ViewCache`) оставил бы OCCT ждать поток, который
+  не начнётся.
+- `ViewCache` (`src/drawing_v2/annotations/view_cache.cpp`) при отказе в создании потока
+  (`std::system_error`) работает с уже созданными потоками, без единого — считает вид в
+  вызывающем потоке.
+
+### Что считается параллельно
+
+| Операция | Механизм | Почему безопасно |
+|---|---|---|
+| тесселяция (`tessellate` ядра, детали, сборки, сетка профиля эскиза) | `BRepMesh_IncrementalMesh` с `InParallel = threaded()` — грани на `OSD_ThreadPool` | грани сетятся независимо, OCCT пишет триангуляцию каждой грани в свою `BRep_TFace`; результат совпадает с однопоточным до треугольника (замеры) |
+| булевы операции (`kernel::booleanOp`, `BooleanOptions::runParallel = true` по умолчанию) | `BOPAlgo` `SetRunParallel` | параллелизм внутри алгоритма OCCT, как в native |
+| пересечения сборки | `BRepAlgoAPI_Splitter::SetRunParallel`, `BRepExtrema_DistShapeShape::SetMultiThread`, `Common` с `runParallel` | тот же код, что в native (`docs/assembly/ASSEMBLY_DOCUMENT.md`, раздел 6); пары перебираются последовательно |
+| виды чертежа | `ViewCache` с `threads` рабочими потоками: `DrawingDocument::update` ставит все виды в очередь и ждёт их | каждый вид считается HLR по своей копии формы (`BRepBuilderAPI_Copy`); как в native |
+
+Не распараллелено, и почему:
+
+- **Пары пересечений сборки на своих потоках.** `booleanOp` и `BRepExtrema` над одной и той же
+  деталью из разных потоков небезопасны: BOP дописывает в общие ребра и грани входа (допуски,
+  p-кривые), а детали сборки — общие `TopoDS_TShape` экземпляров. Нужна копия каждой детали на
+  поток; используется параллелизм внутри OCCT.
+- **Чтение и запись STEP/IGES.** Параметры `Interface_Static` и сессии `XSControl` — глобальные
+  без защиты; разбор файла в OCCT последовательный. Импорт остаётся однопоточным
+  (`readStep` гербокса — 13 с в обоих вариантах).
+- **Перестроение дерева детали.** Операции зависят друг от друга по цепочке тела; параллельны
+  только алгоритмы OCCT внутри операции (булевы).
+- **`BRepCheck_Analyzer::SetParallel`.** В native не включён, выигрыш не измерялся; не включён и
+  здесь.
+
+### Веб
+
+- Все страницы `web/*` отдают `Cross-Origin-Opener-Policy: same-origin` и
+  `Cross-Origin-Embedder-Policy: require-corp` (`webpack.web.js`, `web/wasm-threads.config.js`) на
+  каждый ответ, включая скрипт воркера: изоляция выделенного воркера определяется заголовками
+  его собственного скрипта.
+- Конфигурации страниц раздают сборку `-mt`, если каталог есть
+  (`BENDCORE_<MODULE>_WASM_MT_DIR`, по умолчанию `build-wasm-mt/wasm_<module>`);
+  `BENDCORE_WASM_MT=off` — не раздавать.
+- `startWasmWorker` передаёт в `init` `threadedBaseUrl` (`…/kernel/` → `…/kernel-mt/`) и число
+  потоков из адреса страницы: `?wasm-threads=off` — только однопоточный, `?wasm-threads=2` — два
+  потока. Воркер (`wasmWorker.ts`) берёт `-mt`, если `self.crossOriginIsolated === true` и
+  `HEAD` glue `-mt` отвечает `200` с типом JavaScript; если модуль `-mt` не запустился —
+  загружает однопоточный. Ответ `ready` несёт `ModuleVariant { kind, threads, baseUrl, detail }`;
+  `kind` — `threads`, `not-isolated`, `not-built`, `disabled` или `failed`.
+- Оболочка показывает выбор в строке статуса (`app-status-wasm`, атрибуты `data-wasm-variant`,
+  `data-wasm-threads`): «WASM: pthreads, потоков: 4» или «WASM: один поток — <причина>», и пишет
+  его в консоль (`bendcore modeling: threads, 4 thread(s), …`).
+- Вложенные воркеры: модуль с pthreads внутри Web Worker создаёт свои воркеры (`em-pthread`) из
+  этого воркера. В Chromium (Playwright, headless) это работает:
+  `tests/e2e-app/wasm_threads.spec.ts` строит деталь в модуле `-mt` с 4 и 2 потоками.
+
+### Развёртывание
+
+Сервер статики должен отдавать на **каждый** ответ (страница, `wasm-worker.js`, glue `.mjs`,
+`.wasm`, шрифт):
+
+```nginx
+add_header Cross-Origin-Opener-Policy "same-origin" always;
+add_header Cross-Origin-Embedder-Policy "require-corp" always;
+types { application/javascript mjs; application/wasm wasm; }
+```
+
+и раздавать сборку с pthreads под `<модуль>-mt/` рядом с однопоточной. С `require-corp`
+ресурсы с других источников (шрифты, картинки CDN) грузятся, только если их сервер отдаёт
+`Cross-Origin-Resource-Policy` или CORS; страницы bendcore таких ресурсов не используют.
+Хостинг без своих заголовков (GitHub Pages) не даёт изоляции — страницы работают однопоточно
+(`not-isolated`).
+
+### Замеры
+
+`scripts/wasm_threads_benchmark.mjs`, `docs/qa/PERFORMANCE.md`, раздел 6.
+
 ## Тесты для автоматизации
 
 `window.bendcoreApp.getState()` — вкладки, активная вкладка, время черновика, предложенные
@@ -565,8 +677,10 @@ BENDCORE_DOC_SCREENSHOT=$PWD/docs/ui/img/app_shell.png npm run test:e2e:app   # 
 - Отмена теряет историю отмены и незавершённую транзакцию (см. таблицу выше); перезапуск
   воркера заново загружает модуль (секунды для OCCT).
 - Каждая вкладка — отдельный экземпляр модуля (≥ 128 МБ начальной памяти WASM на вкладку).
-- Многопоточность внутри модуля (pthreads, COOP/COEP) не включена: воркер освобождает основной
-  поток, но расчёт одной операции по-прежнему однопоточный.
+- Многопоточность внутри модуля (раздел «Многопоточность») — только при cross-origin isolation
+  и собранном варианте `-mt`; иначе расчёт одной операции однопоточный. Параллельны тесселяция,
+  булевы операции OCCT, пересечения внутри алгоритмов OCCT и виды чертежа; импорт STEP/IGES и
+  дерево детали — последовательно.
 - Сообщения ядра переводятся только по шаблонам: из 1731 сообщения (`src/modeling`,
   `src/assembly_v2`, `src/drawing_v2`, `src/kernel`, `src/dxf_reader.cpp`, `src/wasm`) все 1448
   видимых пользователю имеют шаблоны RU/EN, 283 внутренних (раздел «Сообщения ядра») показываются

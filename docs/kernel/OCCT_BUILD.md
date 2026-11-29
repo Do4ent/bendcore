@@ -396,3 +396,28 @@ CI: `qa.yml` (`occt-native`, `fuzz`) и `wasm.yml` собирают и кэши�
 (`runConvertingFaults` как простой вызов), «+ защита» — с ней, OCCT ещё C++17. Оставшийся
 дефект ASan и его причина — `tests/regression/fuzz/known_defects.txt` и `docs/qa/QA.md`,
 раздел 7.
+
+## 7. WebAssembly с pthreads (`OCCT_WASM_THREADS=1`, 2026-11-29)
+
+`OCCT_WASM_THREADS=1 third_party/build_occt_wasm.sh` собирает те же 29 тулкитов с
+`-fexceptions -pthread` (атомики, bulk memory, общая память) в `third_party/occt-build-wasm-mt` →
+`third_party/occt-install-wasm-mt`; в `bendcore_occt_build.txt` пишется `threads=1`. Нужна
+отдельная установка: `wasm-ld` не связывает объекты с атомиками и без них в один модуль, а
+модули bendcore с `BENDCORE_WASM_THREADS=ON` компилируются с `-pthread` целиком.
+
+OCCT поддерживает pthreads Emscripten без правок: `OSD_Thread` — на `pthread_create`,
+`OSD_Parallel` без TBB — на `OSD_ThreadPool`, число ядер — `sysconf`
+(`navigator.hardwareConcurrency`). Пробная программа (`tests/kernel/wasm/occt_size_probe.cpp`)
+в этом режиме сетит деталь с `isInParallel = true` на пуле из 4 воркеров под node — «mesh in
+parallel: yes», объём и площадь сетки совпадают с однопоточной.
+
+| | однопоточная (`occt-install-wasm-checked`) | с pthreads (`occt-install-wasm-mt`) |
+|---|---:|---:|
+| установка | 242 МБ | 241 МБ |
+| пробная программа `-O2`, `.wasm` / gzip -9 | — | 18 706 659 / 5 068 299 |
+| пробная программа `-Oz`, `.wasm` / gzip -9 | — | 15 997 548 / 4 888 407 |
+
+Сборка: 5112 единиц, около 1 ч 30 мин на `-j2` (машина делилась с другой сборкой), 3
+предупреждения компилятора. Подключение к модулям и замеры — `docs/ui/APP_SHELL.md`,
+«Многопоточность», и `docs/qa/PERFORMANCE.md`, раздел 6.
+

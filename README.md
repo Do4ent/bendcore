@@ -88,6 +88,20 @@ cmake --build build-wasm --target bendcore_kernel_wasm bendcore_modeling_wasm \
   bendcore_assembly_wasm bendcore_drawing_wasm
 ```
 
+Многопоточный вариант модулей (Emscripten pthreads; нужен cross-origin isolation страницы,
+однопоточный остаётся по умолчанию и запасным) — `docs/ui/APP_SHELL.md`, раздел «Многопоточность»:
+
+```bash
+OCCT_WASM_THREADS=1 OCCT_JOBS=2 third_party/build_occt_wasm.sh    # OCCT с -pthread → occt-install-wasm-mt
+emcmake cmake -S . -B build-wasm-mt -G Ninja -DCMAKE_BUILD_TYPE=Release -DBENDCORE_WITH_OCCT=ON \
+  -DBENDCORE_WASM_THREADS=ON -DBENDCORE_OCCT_DIR=$PWD/third_party/occt-install-wasm-mt \
+  -DBENDCORE_EIGEN_DIR=/usr/include/eigen3
+cmake --build build-wasm-mt --target bendcore_kernel_wasm bendcore_modeling_wasm \
+  bendcore_assembly_wasm bendcore_drawing_wasm
+# страницы раздают build-wasm-mt/wasm_<модуль> под /<модуль>-mt/ (BENDCORE_<MODULE>_WASM_MT_DIR)
+node scripts/wasm_threads_benchmark.mjs --st build-wasm --mt build-wasm-mt   # замер 1 / 2 / 4 потока
+```
+
 Модуль `bendcore_wasm` (трубы и эскиз 2D) — `docs/WASM_BUILD_GUIDE.md`,
 `scripts/build_wasm.sh`.
 
