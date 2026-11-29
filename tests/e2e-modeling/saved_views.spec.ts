@@ -124,7 +124,7 @@ test('saved measurement and section: file, reopening, rebuild, dangling, undo', 
   s = await state(page);
   expect(s.savedSections[0]).toMatchObject({ plane: 'X', flip: false, visible: true, dangling: false });
   expect(s.savedSections[0].offset).toBeCloseTo(30, 6);
-  await expect(page.getByTestId('viewport')).toHaveAttribute('data-clipped', 'true');
+  await expect(page.getByTestId('kernel-viewport')).toHaveAttribute('data-clipped', 'true');
   // Rename, change the offset to 12.5.
   await page.getByTestId('saved-section-name').fill('Mid cut');
   await page.getByTestId('saved-section-name').blur();
@@ -154,7 +154,7 @@ test('saved measurement and section: file, reopening, rebuild, dangling, undo', 
   expect(s.savedMeasures[0]).toMatchObject({ label: 'Width', dangling: false });
   expect(s.savedMeasures[0].value).toBeCloseTo(60, 6);
   expect(s.savedSections[0]).toMatchObject({ name: 'Mid cut', plane: 'X', visible: true });
-  await expect(page.getByTestId('viewport')).toHaveAttribute('data-clipped', 'true');
+  await expect(page.getByTestId('kernel-viewport')).toHaveAttribute('data-clipped', 'true');
   await expect(page.getByTestId('saved-measure-value')).toHaveText('60 mm');
 
   // The sketch width changes 60 -> 80: the saved measurement follows the model.
@@ -185,12 +185,12 @@ test('saved measurement and section: file, reopening, rebuild, dangling, undo', 
 
   // Turn the section off and on, delete both: each is one undo step.
   await page.getByTestId('saved-section-visible').uncheck();
-  await expect(page.getByTestId('viewport')).toHaveAttribute('data-clipped', 'false');
+  await expect(page.getByTestId('kernel-viewport')).toHaveAttribute('data-clipped', 'false');
   await page.getByTestId('saved-section-visible').check();
-  await expect(page.getByTestId('viewport')).toHaveAttribute('data-clipped', 'true');
+  await expect(page.getByTestId('kernel-viewport')).toHaveAttribute('data-clipped', 'true');
   await page.getByTestId('saved-section-remove').click();
   await expect.poll(async () => (await state(page)).savedSections.length).toBe(0);
-  await expect(page.getByTestId('viewport')).toHaveAttribute('data-clipped', 'false');
+  await expect(page.getByTestId('kernel-viewport')).toHaveAttribute('data-clipped', 'false');
   await page.getByTestId('undo').click();
   await expect.poll(async () => (await state(page)).savedSections.length).toBe(1);
   await page.getByTestId('saved-measure-remove').click();
@@ -213,7 +213,7 @@ test('a section by a datum plane follows the plane and is dangling without it', 
   await expect.poll(async () => (await state(page)).savedSections.length).toBe(1);
   const row = (await state(page)).savedSections[0];
   expect(row).toMatchObject({ plane: 'datum', offset: 3, dangling: false });
-  await expect(page.getByTestId('viewport')).toHaveAttribute('data-clipped', 'true');
+  await expect(page.getByTestId('kernel-viewport')).toHaveAttribute('data-clipped', 'true');
   // The plane z = 5 + 3 cuts the 20 mm block: the section is the 60 x 40 rectangle.
   await expect(page.getByTestId('section-area')).toHaveCount(0);
 
@@ -222,7 +222,7 @@ test('a section by a datum plane follows the plane and is dangling without it', 
   await page.getByTestId('action-remove').click();
   await expect.poll(async () => (await state(page)).savedSections[0].dangling).toBe(true);
   await expect(page.getByTestId('saved-section-reason')).toBeVisible();
-  await expect(page.getByTestId('viewport')).toHaveAttribute('data-clipped', 'false');
+  await expect(page.getByTestId('kernel-viewport')).toHaveAttribute('data-clipped', 'false');
   await page.getByTestId('undo').click();
   await expect.poll(async () => (await state(page)).savedSections[0].dangling).toBe(false);
 });

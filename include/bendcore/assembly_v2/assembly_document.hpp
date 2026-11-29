@@ -764,7 +764,8 @@ private:
     PatternId nextPattern_ = 1;
     std::vector<ReferenceMeshComponent> meshes_;
     std::vector<modeling::SavedSection> sections_;
-    std::vector<SavedAssemblyMeasurement> measurements_;
+    // mutable: measurements() stores the last value found of each resolved measurement.
+    mutable std::vector<SavedAssemblyMeasurement> measurements_;
     ReferenceMeshId nextMesh_ = 1;
     AssemblyConfigurationTable configurations_;
     std::vector<std::string> configurationBase_;  // по столбцу configurations_

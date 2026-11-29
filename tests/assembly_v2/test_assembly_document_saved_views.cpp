@@ -116,12 +116,14 @@ TEST(AssemblySavedViews, DanglingWhenTheComponentIsGoneAndUndo) {
     AssemblyHistory history(std::move(s.doc));
     ASSERT_TRUE(history.apply("Measure", [&](AssemblyDocument& d) { return d.addMeasurement(m::MeasurementType::Distance, a, b, "Gap").ok() ? Status(std::monostate{}) : Status::failure(bendcore::kernel::ErrorCode::InvalidInput, "refused"); }).ok());
     EXPECT_EQ(history.undoLabel(), "Measure");
+    ASSERT_TRUE(history.moveComponent(s.b, Transform::fromTranslation(Vec3(110, 0, 0))).ok());
+    EXPECT_NEAR(history.document().measurements()[0].value, 50.0, 1e-6);  // the last value found is read here
     ASSERT_TRUE(history.removeComponent(s.b).ok());
     auto list = history.document().measurements();
     ASSERT_EQ(list.size(), 1u);
     EXPECT_TRUE(list[0].dangling);
     EXPECT_NE(list[0].reason.find("element B"), std::string::npos) << list[0].reason;
-    EXPECT_NEAR(list[0].value, 40.0, 1e-6) << "последнее значение сохраняется";
+    EXPECT_NEAR(list[0].value, 50.0, 1e-6) << "последнее найденное значение сохраняется";
     // Файл с висячим измерением читается, оно остаётся висячим.
     auto text = history.document().toJson({false, 1});
     ASSERT_TRUE(text.ok()) << text.error().message;
@@ -131,12 +133,14 @@ TEST(AssemblySavedViews, DanglingWhenTheComponentIsGoneAndUndo) {
     auto l = loaded.value().document.measurements();
     ASSERT_EQ(l.size(), 1u);
     EXPECT_TRUE(l[0].dangling);
-    EXPECT_NEAR(l[0].value, 40.0, 1e-6);
+    EXPECT_NEAR(l[0].value, 50.0, 1e-6);
     // Отмена возвращает компонент, измерение снова найдено.
     ASSERT_TRUE(history.undo().ok());
     list = history.document().measurements();
     EXPECT_FALSE(list[0].dangling) << list[0].reason;
-    EXPECT_NEAR(list[0].value, 40.0, 1e-6);
+    EXPECT_NEAR(list[0].value, 50.0, 1e-6);
+    ASSERT_TRUE(history.undo().ok());  // the move
+    EXPECT_NEAR(history.document().measurements()[0].value, 40.0, 1e-6);
     ASSERT_TRUE(history.undo().ok());
     EXPECT_TRUE(history.document().measurements().empty());
     ASSERT_TRUE(history.redo().ok());

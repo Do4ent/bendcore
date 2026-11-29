@@ -162,7 +162,8 @@ Status AssemblyDocument::setMeasurementLabel(const std::string& id, const std::s
 
 std::vector<AssemblyMeasurementInfo> AssemblyDocument::measurements() const {
     std::vector<AssemblyMeasurementInfo> out;
-    for (const SavedAssemblyMeasurement& m : measurements_) {
+    for (std::size_t index = 0; index < measurements_.size(); ++index) {
+        const SavedAssemblyMeasurement m = measurements_[index];
         AssemblyMeasurementInfo info;
         info.saved = m;
         info.value = m.value;
@@ -188,6 +189,9 @@ std::vector<AssemblyMeasurementInfo> AssemblyDocument::measurements() const {
         } else {
             info.value = r.value().value;
             info.unit = r.value().unit;
+            // The last value found stays in the document while the measurement is dangling.
+            measurements_[index].value = info.value;
+            measurements_[index].unit = info.unit;
             info.points = std::move(r.value().points);
             info.diameter = r.value().diameter;
         }

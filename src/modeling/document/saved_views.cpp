@@ -377,4 +377,14 @@ std::vector<MeasurementInfo> PartDocument::measurements() const {
     return out;
 }
 
+void PartDocument::refreshMeasurementValues() {
+    if (measurements_.empty()) return;
+    const std::vector<MeasurementInfo> now = measurements();
+    for (std::size_t i = 0; i < now.size() && i < measurements_.size(); ++i) {
+        if (now[i].dangling) continue;
+        measurements_[i].value = now[i].value;
+        measurements_[i].unit = now[i].unit;
+    }
+}
+
 }  // namespace bendcore::modeling

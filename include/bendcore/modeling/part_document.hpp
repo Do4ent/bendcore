@@ -530,6 +530,9 @@ private:
     const Node* node(const std::string& id) const;
     MeshEntry* meshEntry(const std::string& id);
     const MeshEntry* meshEntry(const std::string& id) const;
+    // Stores the current value of every resolved saved measurement (the last one found, kept in
+    // the file while the measurement is dangling); called at the end of rebuild().
+    void refreshMeasurementValues();
     State captureState() const;
     void restoreState(State state);
     // Records an undo entry with `before` (state before a successful edit).

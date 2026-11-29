@@ -146,13 +146,15 @@ TEST(PartSavedViews, DanglingWhenTheElementIsGone) {
     PartDocument doc = plate();
     const Faces f = facesOf(doc, 40);
     ASSERT_TRUE(doc.addMeasurement(MeasurementType::Distance, f.mx, f.px).ok());
+    setVar(doc, "W", 52);  // the last value found is the one of the last rebuild, not the one at creation
+    ASSERT_TRUE(doc.rebuild().failed.empty());
     ASSERT_TRUE(doc.removeFeature("Body").ok());
     doc.rebuild();
     auto list = doc.measurements();
     ASSERT_EQ(list.size(), 1u);
     EXPECT_TRUE(list[0].dangling);
     EXPECT_FALSE(list[0].reason.empty());
-    EXPECT_NEAR(list[0].value, 40.0, 1e-6) << "the last value is kept";
+    EXPECT_NEAR(list[0].value, 52.0, 1e-6) << "the last value is kept";
     // A dangling measurement is saved and stays dangling after loading, with its last value.
     auto json = doc.toJson();
     ASSERT_TRUE(json.ok()) << json.error().message;
@@ -161,12 +163,12 @@ TEST(PartSavedViews, DanglingWhenTheElementIsGone) {
     auto l2 = loaded.value().measurements();
     ASSERT_EQ(l2.size(), 1u);
     EXPECT_TRUE(l2[0].dangling);
-    EXPECT_NEAR(l2[0].value, 40.0, 1e-6);
+    EXPECT_NEAR(l2[0].value, 52.0, 1e-6);
     // Undo brings the body back and the measurement is resolved again.
     ASSERT_TRUE(doc.undo().ok());
     list = doc.measurements();
     EXPECT_FALSE(list[0].dangling) << list[0].reason;
-    EXPECT_NEAR(list[0].value, 40.0, 1e-6);
+    EXPECT_NEAR(list[0].value, 52.0, 1e-6);
 }
 
 TEST(PartSavedViews, SectionsPlanesAndUndo) {
