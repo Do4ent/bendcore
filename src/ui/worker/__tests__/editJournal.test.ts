@@ -16,6 +16,7 @@ import {
   estimateBytes,
   packJournal,
   replayEntries,
+  sameDocument,
   unpackJournal,
 } from '../editJournal';
 import type { JournalRecord } from '../editJournal';
@@ -368,6 +369,22 @@ describe('edit journal', () => {
     expect(Array.from(stored.bytes)).toEqual([7, 8]);
     expect(cloneArgs(stored)).not.toBe(stored);
     expect(estimateBytes({ ab: 'xyz', n: 1, b: new Uint8Array(10) })).toBe(8 + 4 + 6 + 2 + 8 + 2 + 10);
+  });
+
+  test('documents are compared as JSON up to key order, also inside embedded JSON strings', () => {
+    // The part kernel keeps a loaded file's extra field (material) in its sorted place; a part
+    // created fresh gets it appended by save({ material }).
+    const created = '{"features":[],"format":"bendcore-part","rollback":null,"version":3,"material":{"id":"custom","density":7850}}';
+    const loaded = '{"features":[],"format":"bendcore-part","material":{"id":"custom","density":7850},"rollback":null,"version":3}';
+    expect(sameDocument(created, loaded)).toBe(true);
+    expect(sameDocument(created, loaded.replace('7850', '7851'))).toBe(false);
+    expect(sameDocument('{"a":[1,2]}', '{"a":[2,1]}')).toBe(false);
+    expect(sameDocument('{"a":1}', '{"a":1,"b":null}')).toBe(false);
+    // A drawing file: the model is a JSON document inside a string.
+    const file = (model: string) => JSON.stringify({ format: 'bendcore-drawing-file', model });
+    expect(sameDocument(file(created), file(loaded))).toBe(true);
+    expect(sameDocument(file(created), file('{"x":1}'))).toBe(false);
+    expect(sameDocument('not json', 'not json ')).toBe(false);
   });
 
   test('a stored journal round-trips, its snapshot left out when it is the draft text', () => {

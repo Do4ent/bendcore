@@ -125,6 +125,8 @@ export interface PartModelerState {
   error: { code: string; message: string } | null;
   features: { id: string; type: string; label: string; state: string; messages: string[]; suppressed: boolean }[];
   doc: DocumentState | null;
+  /** Variables of the document: name, expression, value (null: the expression failed). */
+  variables: { name: string; expression: string; value: number | null }[];
   properties: PartProperties | null;
   density: number | null;
   panel: { mode: string; type: string; featureId: string | null; activeSlot: string | null; picks: Record<string, string[]> } | null;
@@ -525,9 +527,11 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
   const recover = useCallback(async (cause: RecoveryCause) => {
     const old = kernelRef.current;
     if (!old) return;
+    // Calls in flight in the worker, also queries and calls on the module object (e.g. loadDocument).
+    const inFlight = old.pendingCalls().map((c) => c.method);
     if (cause.kind === 'cancel') old.cancel(t('part.cancelledByUser'));
     const record = journal.record();
-    const lost = journal.lost();
+    const lost = [...journal.lost(), ...inFlight];
     const snapshot = snapshotRef.current;
     const saved = savedRef.current;
     // Calls failing with the old worker now end quietly (their run() sees another document).
@@ -1157,6 +1161,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       suppressed: f.suppressed,
     })),
     doc: snapshot.doc,
+    variables: snapshot.variables.map((v) => ({ name: v.name, expression: v.expression, value: v.value })),
     properties: snapshot.properties,
     density: densityValue(),
     panel: panel && {

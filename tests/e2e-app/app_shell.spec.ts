@@ -2,7 +2,8 @@
 //   - part (sketch → extrude → fillet) → save → drawing of it → PDF; assembly of two parts,
 //     "open component part";
 //   - a draft survives a page reload and is restored;
-//   - a long HLR in the drawing worker does not block the page, and can be cancelled.
+//   - a long HLR in the drawing worker does not block the page, and can be cancelled;
+//   - a module fault is recovered by the editor; a fault in its first call offers the restart.
 //
 //   npx playwright test -c web/app/playwright.config.ts
 import { expect, test } from '@playwright/test';
@@ -16,7 +17,7 @@ const out = path.join(root, 'test-results/app');
 const modelingDir = path.resolve(process.env.BENDCORE_MODELING_WASM_DIR || path.join(root, 'build-wasm-all/wasm_modeling'));
 
 interface ShellState {
-  tabs: { id: string; kind: string; title: string; dirty: boolean }[];
+  tabs: { id: string; kind: string; title: string; dirty: boolean; fault: { module: string; code: string } | null; generation: number }[];
   active: string;
   draftSavedAt: number | null;
   storage: string;
@@ -329,7 +330,7 @@ const occurrences = (page: Page) =>
     return window.bendcoreAssembly!.getState().state?.occurrences.length ?? -1;
   });
 
-test('a module fault saves a draft and the module restarts from it', async ({ page }) => {
+test('a module fault is recovered by the editor; a fault in the first call offers the restart', async ({ page }) => {
   await freshShell(page);
   await page.getByTestId('new-assembly').click();
   const A = activePanel(page);
@@ -338,34 +339,45 @@ test('a module fault saves a draft and the module restarts from it', async ({ pa
   await expect.poll(() => occurrences(page)).toBe(1);
   await expect(page.getByTestId('doc-tab-assembly').getByTestId('tab-dirty')).toHaveCount(1);
 
-  // The damaged file, opened in the same editor: the call traps inside the assembly module.
+  // The damaged file, opened in the same editor: the call traps inside the assembly module. The
+  // editor restarts the module and rebuilds the assembly from its edit journal (docs/ui/APP_SHELL.md,
+  // «Восстановление после прерывания и сбоя»); the failed call is named, not repeated.
   await A.getByTestId('open-input').setInputFiles(trapFile);
-  const card = A.getByTestId('fault-card');
-  await expect(card).toBeVisible();
+  const notice = A.getByTestId('assembly-notice');
+  await expect(notice).toContainText('ModuleFault', { timeout: 120_000 });
+  await expect(notice).toContainText('memory access out of bounds');
+  await expect(notice).toContainText('история отмены сохранена');
+  await expect(notice).toContainText('loadDocument');
+  await expect(A.getByTestId('fault-card')).toHaveCount(0);
+  await expect.poll(() => occurrences(page)).toBe(1);
+  const s = await shell(page);
+  const tab = s.tabs.find((x) => x.kind === 'assembly')!;
+  expect(tab.fault).toBeNull();
+  await expect(page.getByTestId('doc-tab-assembly').getByTestId('tab-dirty')).toHaveCount(1);
+  // The draft of the last completed state was written at once.
+  expect((await draftsInStore(page)).map((d) => [d.id, d.kind])).toEqual([[tab.id, 'assembly']]);
+  // The undo history came back: the insertion can be undone; the new module takes a second part.
+  await A.getByTestId('undo').click();
+  await expect.poll(() => occurrences(page)).toBe(0);
+  await A.getByTestId('redo').click();
+  await expect.poll(() => occurrences(page)).toBe(1);
+  await A.getByTestId('insert-part-input').setInputFiles(assemblyFixture('shaft.json'));
+  await expect.poll(() => occurrences(page)).toBe(2);
+
+  // The damaged file opened as a new tab: the first call of the editor fails, there is no completed
+  // state to rebuild, the shell shows the failure, keeps the file as the draft and offers the restart.
+  await page.getByTestId('tab-start').click();
+  await page.getByTestId('open-files').setInputFiles(trapFile);
+  const B = activePanel(page);
+  const card = B.getByTestId('fault-card');
+  await expect(card).toBeVisible({ timeout: 120_000 });
   await expect(card).toHaveAttribute('data-code', 'ModuleFault');
   await expect(card).toHaveAttribute('data-module', 'assembly');
   await expect(card).toContainText('memory access out of bounds');
   await expect(card).toContainText('может быть повреждено');
-  await expect(A.getByTestId('fault-draft')).toContainText('сохранено как черновик');
-  const s = await shell(page);
-  const tab = s.tabs.find((x) => x.kind === 'assembly')!;
-  expect(tab.fault).toMatchObject({ module: 'assembly', code: 'ModuleFault' });
-  // The draft is in IndexedDB: the assembly with one component, the last completed change.
-  const drafts = await draftsInStore(page);
-  expect(drafts.map((d) => [d.id, d.kind])).toEqual([[tab.id, 'assembly']]);
-  // The failed module refuses further calls: no kernel call is left pending.
-  await page.evaluate(() => window.bendcoreApp!.idle());
-
-  // Restart: a new worker, the document restored from the draft, still unsaved.
-  await A.getByTestId('fault-restart').click();
-  await expect(A.getByTestId('fault-card')).toHaveCount(0);
-  await expect.poll(() => occurrences(page)).toBe(1);
-  await expect(A.getByTestId('assembly-tree').locator('[data-testid^="component-"]')).toHaveCount(1);
-  const after = (await shell(page)).tabs.find((x) => x.id === tab.id)!;
-  expect(after.fault).toBeNull();
-  expect(after.generation).toBe(1);
-  await expect(page.getByTestId('doc-tab-assembly').getByTestId('tab-dirty')).toHaveCount(1);
-  // The restarted module works: a second part goes in.
-  await A.getByTestId('insert-part-input').setInputFiles(assemblyFixture('shaft.json'));
-  await expect.poll(() => occurrences(page)).toBe(2);
+  await expect(B.getByTestId('fault-draft')).toContainText('сохранено как черновик');
+  await expect(B.getByTestId('fault-restart')).toBeEnabled();
+  const failed = (await shell(page)).tabs.filter((x) => x.kind === 'assembly' && x.fault !== null);
+  expect(failed).toHaveLength(1);
+  expect(failed[0].fault).toMatchObject({ module: 'assembly', code: 'ModuleFault' });
 });

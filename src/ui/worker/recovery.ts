@@ -15,7 +15,7 @@
  */
 
 import { KernelError } from '../../wasm/bendcore_kernel_api.mjs';
-import { JournalEntry, JournalRecord, replayEntries } from './editJournal';
+import { JournalEntry, JournalRecord, replayEntries, sameDocument } from './editJournal';
 
 export interface RecoveryClient {
   readonly terminated: boolean;
@@ -79,7 +79,7 @@ export async function recoverDocument<C extends RecoveryClient, D>(
       if (!replay.ok) reason = `step ${replay.step + 1} of ${record.entries.length}: ${replay.reason}`;
       else {
         const now = await editor.current(doc, target);
-        if (now.snapshot === target) {
+        if (sameDocument(now.snapshot, target)) {
           return { client, doc, outcome: { kind: 'history', steps: record.entries.length, historyMatches: now.history === record.history, truncated } };
         }
         reason = 'the replayed document differs from the snapshot';

@@ -371,3 +371,35 @@ export function unpackJournal(stored: unknown, text: string): JournalRecord | nu
   const s = stored as StoredJournal;
   return asJournalRecord({ ...s, snapshot: s.snapshot ?? text });
 }
+
+function sameValue(a: unknown, b: unknown): boolean {
+  if (typeof a === 'string' && typeof b === 'string') return a === b || sameDocument(a, b);
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return a === b;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) {
+    const y = b as unknown[];
+    return a.length === y.length && a.every((x, i) => sameValue(x, y[i]));
+  }
+  const ka = Object.keys(a);
+  const kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  return ka.every((k) => Object.prototype.hasOwnProperty.call(b, k) && sameValue((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
+}
+
+/**
+ * Whether two document texts hold the same document: equal, or the same JSON up to the order of
+ * object keys, also inside string fields that are themselves JSON documents (the model and the
+ * drawing inside a drawing file). A document loaded from a file keeps the file's extra top-level
+ * fields where the kernel writes them (the part material), so a replayed document can differ
+ * from the original one in that order only.
+ */
+export function sameDocument(a: string, b: string): boolean {
+  if (a === b) return true;
+  const first = a.trimStart()[0];
+  if ((first !== '{' && first !== '[') || b.trimStart()[0] !== first) return false;
+  try {
+    return sameValue(JSON.parse(a), JSON.parse(b));
+  } catch {
+    return false;
+  }
+}

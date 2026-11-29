@@ -185,15 +185,20 @@ export class WasmClient<Root> {
     if (m.type !== 'result' && m.type !== 'error') return;
     const w = this.pending.get(m.id);
     if (!w) return;
-    this.pending.delete(m.id);
-    if (m.type === 'result') w.resolve(this.decode(m.value));
-    else {
+    if (m.type === 'result') {
+      this.pending.delete(m.id);
+      w.resolve(this.decode(m.value));
+    } else {
       const error = new KernelError(m.error.code as KernelErrorCode, m.error.detail);
-      w.reject(error);
       // A trap in the module or a native fault the kernel caught (code Fault): its state is
       // unknown, the client closes (every pending and later call rejects with this error) and
-      // the owner is told through onFault().
+      // the owner is told through onFault() — while the failed call is still listed in
+      // pendingCalls(), so the owner can name it.
       if (MODULE_FAULT_CODES.includes(error.code)) this.close(error);
+      else {
+        this.pending.delete(m.id);
+        w.reject(error);
+      }
     }
     this.emit();
   }

@@ -599,9 +599,11 @@ export default function DrawingEditorApp({
   const recover = async (cause: RecoveryCause) => {
     const old = kernelRef.current;
     if (!old) return;
+    // Calls in flight in the worker, also queries and calls on the module object (e.g. loadDocument).
+    const inFlight = old.pendingCalls().map((c) => c.method);
     if (cause.kind === 'cancel') old.cancel(t('drawing.cancelledByUser'));
     const record = journal.record();
-    const lost = journal.lost();
+    const lost = [...journal.lost(), ...inFlight];
     const snap = snapshotRef.current;
     const snapText = snap
       ? packDrawingFile({ drawing: snap.text, model: snap.model, modelName: snap.modelName, dissolvedAssemblies: snap.dissolvedAssemblies, groupSpecification: snap.groupSpecification ?? undefined })

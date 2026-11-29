@@ -550,10 +550,12 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   const recover = async (cause: RecoveryCause) => {
     const old = kernelRef.current;
     if (!old) return;
+    // Calls in flight in the worker, also queries and calls on the module object (e.g. loadDocument).
+    const inFlight = old.pendingCalls().map((c) => c.method);
     if (cause.kind === 'cancel') old.cancel(t('assembly.cancelledByUser'));
     dragRunner.clear();
     const record = journal.record();
-    const lost = journal.lost();
+    const lost = [...journal.lost(), ...inFlight];
     const moduleCalls = journal.moduleEntries();
     const snapshot = snapshotRef.current;
     const saved = savedRef.current;
