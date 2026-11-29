@@ -38,7 +38,7 @@ import type { TemplateModelChoice } from './TemplatePanel';
 import { downloadText } from './editorHost';
 import { migrateDrawingDocument, packDrawingFile, readDrawingFiles } from '../drawing/drawingFile';
 import type { ModuleFaultInfo } from './faultReport';
-import type { ModuleKind } from '../worker/protocol';
+import type { ModuleKind, ModuleVariant } from '../worker/protocol';
 import './AppShell.css';
 import { kernelMessageLine, localizeKernelError } from './kernelMessages';
 
@@ -165,6 +165,17 @@ const AppShell: React.FC = () => {
   const pendingDrafts = useRef(new Set<string>());
   /** Tabs that have a draft record in the store. */
   const storedDrafts = useRef(new Set<string>());
+
+  /** Build of the last module that loaded (with pthreads or single-threaded, and why). */
+  const [wasmVariant, setWasmVariant] = useState<{ module: ModuleKind; variant: ModuleVariant } | null>(null);
+  useEffect(
+    () =>
+      WasmClient.onStart((module, variant) => {
+        setWasmVariant({ module, variant });
+        console.info(`bendcore ${module}: ${variant.kind}, ${variant.threads} thread(s), ${variant.baseUrl}${variant.detail ? ` (${variant.detail})` : ''}`);
+      }),
+    [],
+  );
 
   const notify = useCallback((level: Notification['level'], text: string) => {
     setNotifications((list) => [...list.slice(-4), { id: Date.now() + Math.random(), level, text }]);
@@ -986,6 +997,20 @@ const AppShell: React.FC = () => {
               : t('status.noDocument')}
           </span>
           <span className="app-status-fill" />
+          {wasmVariant && (
+            <span
+              data-testid="app-status-wasm"
+              data-wasm-variant={wasmVariant.variant.kind}
+              data-wasm-threads={wasmVariant.variant.threads}
+              title={wasmVariant.variant.baseUrl}
+            >
+              {wasmVariant.variant.kind === 'threads'
+                ? t('status.wasmThreads', { threads: String(wasmVariant.variant.threads) })
+                : t('status.wasmSingle', {
+                    reason: t(`status.wasmReason.${wasmVariant.variant.kind}` as MessageKey, { detail: wasmVariant.variant.detail }),
+                  })}
+            </span>
+          )}
           {storage === 'unavailable' ? (
             <span className="app-hint">{t('status.draftUnavailable', { reason: storageReason ?? '' })}</span>
           ) : (

@@ -6,6 +6,7 @@ const path = require('path');
 const HtmlWebpackPlugin = require('html-webpack-plugin');
 const MiniCssExtractPlugin = require('mini-css-extract-plugin');
 const base = require('../../webpack.web.js');
+const { threadedStatic } = require('../wasm-threads.config.js');
 const { workerEntry, workerFileName, workerOptimization } = require('../wasm-worker.config.js');
 
 const root = path.resolve(__dirname, '../..');
@@ -32,7 +33,7 @@ module.exports = {
     port: Number(process.env.PORT || 3100),
     host: '127.0.0.1',
     hot: false,
-    static: [{ directory: wasmDir, publicPath: '/kernel' }],
+    static: [{ directory: wasmDir, publicPath: '/kernel' }, ...threadedStatic(['kernel'])],
   },
   plugins: [
     new HtmlWebpackPlugin({ template: path.join(__dirname, 'index.html'), filename: 'index.html', chunks: ['kernelViewer'] }),

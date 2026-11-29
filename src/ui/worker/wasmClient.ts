@@ -15,7 +15,7 @@
 
 import { KernelError } from '../../wasm/bendcore_kernel_api.mjs';
 import type { KernelErrorCode } from '../../wasm/bendcore_kernel_api.mjs';
-import { LONG_OPERATIONS, MODULE_FAULT_CODES, ModuleKind, Request, Response, isRemoteRef } from './protocol';
+import { LONG_OPERATIONS, MODULE_FAULT_CODES, ModuleKind, ModuleVariant, Request, Response, isRemoteRef } from './protocol';
 
 /** The part of Worker the client uses (a real Worker, or an in-process one in tests). */
 export interface WorkerLike {
@@ -54,6 +54,14 @@ export interface PendingCall {
 }
 
 export type ActivityListener = (pending: PendingCall[]) => void;
+/** A module finished loading in a worker: which build it is (docs/ui/APP_SHELL.md, «Многопоточность»). */
+export type StartListener = (module: ModuleKind, variant: ModuleVariant) => void;
+
+/** Where a worker may find the module built with pthreads, and with how many threads. */
+export interface ThreadedBuild {
+  baseUrl: string | null;
+  threads: number | null;
+}
 export type FaultListener = (error: KernelError, module: ModuleKind) => void;
 
 interface Waiting extends PendingCall {
@@ -69,6 +77,16 @@ export class WasmClient<Root> {
     return [...WasmClient.running];
   }
 
+  private static readonly startListeners = new Set<StartListener>();
+  private static lastStart: { module: ModuleKind; variant: ModuleVariant } | null = null;
+
+  /** Called for every module that finishes loading; at once with the last one, if any. */
+  static onStart(listener: StartListener): () => void {
+    WasmClient.startListeners.add(listener);
+    if (WasmClient.lastStart) listener(WasmClient.lastStart.module, WasmClient.lastStart.variant);
+    return () => WasmClient.startListeners.delete(listener);
+  }
+
   private readonly pending = new Map<number, Waiting>();
   private readonly listeners = new Set<ActivityListener>();
   private nextId = 1;
@@ -79,6 +97,8 @@ export class WasmClient<Root> {
     private readonly worker: WorkerLike,
     readonly module: ModuleKind,
     readonly info: unknown,
+    /** The build the worker loaded: with pthreads, or single-threaded and why. */
+    readonly variant: ModuleVariant,
   ) {
     this.root = this.proxy(0, module) as Remote<Root>;
     WasmClient.running.add(this as WasmClient<unknown>);
@@ -87,11 +107,21 @@ export class WasmClient<Root> {
   }
 
   /** Sends the init message and waits for the module to load in the worker. */
-  static start<Root>(worker: WorkerLike, module: ModuleKind, baseUrl: string): Promise<WasmClient<Root>> {
+  static start<Root>(
+    worker: WorkerLike,
+    module: ModuleKind,
+    baseUrl: string,
+    threaded: ThreadedBuild = { baseUrl: null, threads: null },
+  ): Promise<WasmClient<Root>> {
     return new Promise((resolve, reject) => {
       worker.onmessage = (e) => {
         const m = e.data;
-        if (m.type === 'ready') resolve(new WasmClient<Root>(worker, module, m.info));
+        if (m.type === 'ready') {
+          const variant: ModuleVariant = m.variant ?? { kind: 'disabled', threads: 1, baseUrl, detail: '' };
+          WasmClient.lastStart = { module, variant };
+          for (const l of WasmClient.startListeners) l(module, variant);
+          resolve(new WasmClient<Root>(worker, module, m.info, variant));
+        }
         else if (m.type === 'init-failed') {
           worker.terminate();
           reject(new KernelError(m.error.code as KernelErrorCode, m.error.detail));
@@ -101,7 +131,7 @@ export class WasmClient<Root> {
         worker.terminate();
         reject(new KernelError('WorkerFailed', e.message ?? `worker of ${module} failed to start`));
       };
-      worker.postMessage({ type: 'init', module, baseUrl });
+      worker.postMessage({ type: 'init', module, baseUrl, threadedBaseUrl: threaded.baseUrl, threads: threaded.threads });
     });
   }
 

@@ -4,6 +4,7 @@
 // Самостоятельной точки входа у неё нет.
 const path = require('path');
 const MiniCssExtractPlugin = require('mini-css-extract-plugin');
+const { CROSS_ORIGIN_ISOLATION_HEADERS } = require('./web/wasm-threads.config.js');
 
 const isProduction = process.env.NODE_ENV === 'production';
 
@@ -24,8 +25,11 @@ module.exports = {
     hot: true,
     compress: true,
     historyApiFallback: true,
+    // Cross-origin isolation (COOP/COEP) on every response: the WASM modules with pthreads need
+    // SharedArrayBuffer (docs/ui/APP_SHELL.md, «Многопоточность»).
     headers: {
       'Access-Control-Allow-Origin': '*',
+      ...CROSS_ORIGIN_ISOLATION_HEADERS,
     },
   },
 

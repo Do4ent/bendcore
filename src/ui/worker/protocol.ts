@@ -15,6 +15,34 @@ export interface InitRequest {
   module: ModuleKind;
   /** Directory URL (trailing slash) serving the Emscripten glue, the .wasm and the font. */
   baseUrl: string;
+  /**
+   * Directory URL of the same module built with pthreads (BENDCORE_WASM_THREADS=ON), or null to
+   * use only baseUrl. The worker takes it when it is cross-origin isolated and the glue answers
+   * there (docs/ui/APP_SHELL.md, «Многопоточность»).
+   */
+  threadedBaseUrl?: string | null;
+  /** Thread count for the build with pthreads (module option bendcoreThreads); null: its default. */
+  threads?: number | null;
+}
+
+/**
+ * Which build of the module the worker loaded:
+ *   'threads'       the build with pthreads (variant.threads threads);
+ *   'not-isolated'  single-threaded: the page is not cross-origin isolated (no COOP/COEP);
+ *   'not-built'     single-threaded: no build with pthreads at threadedBaseUrl;
+ *   'disabled'      single-threaded: the page asked for it (threadedBaseUrl null);
+ *   'failed'        single-threaded: the build with pthreads did not start (variant.detail).
+ */
+export type ModuleVariantKind = 'threads' | 'not-isolated' | 'not-built' | 'disabled' | 'failed';
+
+export interface ModuleVariant {
+  kind: ModuleVariantKind;
+  /** Threads the module computes with (info().threads; 1 for the single-threaded build). */
+  threads: number;
+  /** Directory URL the glue was loaded from. */
+  baseUrl: string;
+  /** Error of the build with pthreads for kind 'failed', otherwise empty. */
+  detail: string;
 }
 
 export interface CallRequest {
@@ -37,6 +65,8 @@ export interface SerializedError {
 export interface ReadyResponse {
   type: 'ready';
   info: unknown;
+  /** Optional: an in-process test worker sends none (taken as single-threaded). */
+  variant?: ModuleVariant;
 }
 
 export interface InitFailedResponse {

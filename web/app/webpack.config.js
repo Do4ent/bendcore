@@ -8,13 +8,16 @@
 //   /drawing-wasm/   BENDCORE_DRAWING_WASM_DIR   (bendcore_drawing_wasm, with the font)
 //
 // The default of each is <repository>/build-wasm-all/wasm_<module> (one emcmake build of all
-// four targets, docs/ui/APP_SHELL.md).
+// four targets, docs/ui/APP_SHELL.md). The builds with pthreads are served under the same URLs
+// with the suffix -mt (/kernel-mt/, ...; BENDCORE_<MODULE>_WASM_MT_DIR, default
+// build-wasm-mt/wasm_<module>); every response carries COOP/COEP (webpack.web.js).
 //
 //   npx webpack serve --config web/app/webpack.config.js
 const path = require('path');
 const HtmlWebpackPlugin = require('html-webpack-plugin');
 const MiniCssExtractPlugin = require('mini-css-extract-plugin');
 const base = require('../../webpack.web.js');
+const { threadedStatic } = require('../wasm-threads.config.js');
 const { workerEntry, workerFileName, workerOptimization } = require('../wasm-worker.config.js');
 
 const root = path.resolve(__dirname, '../..');
@@ -47,6 +50,8 @@ module.exports = {
       { directory: dir('BENDCORE_MODELING_WASM_DIR', 'wasm_modeling'), publicPath: '/modeling' },
       { directory: dir('BENDCORE_ASSEMBLY_WASM_DIR', 'wasm_assembly'), publicPath: '/assembly-wasm' },
       { directory: dir('BENDCORE_DRAWING_WASM_DIR', 'wasm_drawing'), publicPath: '/drawing-wasm' },
+      // The builds with pthreads, when built (web/wasm-threads.config.js): /kernel-mt/ and so on.
+      ...threadedStatic(['kernel', 'modeling', 'assembly', 'drawing']),
     ],
   },
   plugins: [

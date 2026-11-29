@@ -7,6 +7,7 @@ const path = require('path');
 const HtmlWebpackPlugin = require('html-webpack-plugin');
 const MiniCssExtractPlugin = require('mini-css-extract-plugin');
 const base = require('../../webpack.web.js');
+const { threadedStatic } = require('../wasm-threads.config.js');
 const { workerEntry, workerFileName, workerOptimization } = require('../wasm-worker.config.js');
 
 const root = path.resolve(__dirname, '../..');
@@ -35,7 +36,7 @@ module.exports = {
     port: Number(process.env.PORT || 3150),
     host: '127.0.0.1',
     hot: false,
-    static: [{ directory: wasmDir, publicPath: '/drawing-wasm' }],
+    static: [{ directory: wasmDir, publicPath: '/drawing-wasm' }, ...threadedStatic(['drawing'])],
   },
   plugins: [
     new HtmlWebpackPlugin({ template: path.join(__dirname, 'index.html'), filename: 'index.html', chunks: ['drawingEditor'] }),
