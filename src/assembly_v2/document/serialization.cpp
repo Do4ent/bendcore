@@ -756,6 +756,27 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
             doc["referenceMeshes"] = std::move(meshes);
         }
 
+        if (!sections_.empty()) {
+            json arr = json::array();
+            for (const modeling::SavedSection& e : sections_) {
+                arr.push_back({{"id", e.id}, {"name", e.name}, {"plane", modeling::toString(e.axis)},
+                               {"offset", e.offset}, {"flip", e.flip}, {"visible", e.visible}});
+            }
+            doc["sections"] = std::move(arr);
+        }
+        if (!measurements_.empty()) {
+            json arr = json::array();
+            // Значение висячего измерения — последнее найденное.
+            for (const AssemblyMeasurementInfo& i : measurements()) {
+                const SavedAssemblyMeasurement& e = i.saved;
+                json o = {{"id", e.id}, {"label", e.label}, {"type", modeling::toString(e.type)},
+                          {"a", refJson(e.a)}, {"value", i.value}, {"unit", i.unit}};
+                if (e.b) o["b"] = refJson(*e.b);
+                arr.push_back(std::move(o));
+            }
+            doc["measurements"] = std::move(arr);
+        }
+
         if (!configurations_.empty()) {
             const AssemblyConfigurationTable table = configurationTable();
             json cols = json::array();
@@ -819,6 +840,7 @@ public:
             readPatterns(j);
             readViews(j);
             readMeshes(j);
+            readSavedViews(j);
             readConfigurations(j);
             finish();
             return out;
@@ -1274,6 +1296,59 @@ private:
             }
         }
         doc_->nextMesh_ = std::max<ReferenceMeshId>(maxId + 1, next.contains("referenceMesh") ? uid(next.at("referenceMesh"), "next") : 1);
+    }
+
+    // Сохранённые сечения и измерения (v5). Ссылка на исчезнувшее вхождение — не ошибка файла:
+    // измерение читается висячим.
+    void readSavedViews(const json& j) {
+        if (j.contains("sections")) {
+            for (const json& e : j.at("sections")) {
+                modeling::SavedSection s;
+                s.id = text(e, "id");
+                s.name = text(e, "name", s.id);
+                const std::string plane = text(e, "plane", "X");
+                const auto axis = modeling::sectionAxisFromString(plane);
+                if (!axis || *axis == modeling::SectionAxis::Datum) bad("section '" + s.id + "': unknown plane '" + plane + "'");
+                s.axis = *axis;
+                s.offset = e.contains("offset") ? number(e, "offset") : 0.0;
+                if (!std::isfinite(s.offset)) bad("section '" + s.id + "': offset is not finite");
+                s.flip = e.contains("flip") ? flag(e, "flip") : false;
+                s.visible = e.contains("visible") ? flag(e, "visible") : true;
+                doc_->sections_.push_back(std::move(s));
+            }
+        }
+        if (j.contains("measurements")) {
+            for (const json& e : j.at("measurements")) {
+                SavedAssemblyMeasurement m;
+                m.id = text(e, "id");
+                m.label = text(e, "label", m.id);
+                const std::string type = text(e, "type");
+                const auto t = modeling::measurementTypeFromString(type);
+                if (!t) bad("measurement '" + m.id + "': unknown type '" + type + "'");
+                m.type = *t;
+                auto readOne = [&](const json& r) {
+                    std::string ignored;
+                    try {
+                        return readRef(r, ignored);
+                    } catch (const FormatError&) {
+                        // Вхождения верхнего уровня больше нет: путь сохраняется как есть.
+                        GeometryRef ref;
+                        for (const json& v : field(r, "path")) ref.path.push_back(uid(v, "path element"));
+                        ref.element.kind = kindFrom(text(r, "kind", "face"));
+                        if (r.contains("index") && !r.at("index").is_null()) ref.element.index = uid(r.at("index"), "element index");
+                        ref.element.name = text(r, "name");
+                        return ref;
+                    }
+                };
+                m.a = readOne(field(e, "a"));
+                if (e.contains("b")) m.b = readOne(e.at("b"));
+                if (modeling::measurementOperands(m.type) == 2 && !m.b)
+                    bad("measurement '" + m.id + "': the second element is missing");
+                m.value = e.contains("value") ? number(e, "value") : 0.0;
+                m.unit = text(e, "unit", modeling::measurementUnit(m.type));
+                doc_->measurements_.push_back(std::move(m));
+            }
+        }
     }
 
     // Таблица исполнений (v3). Состояние вхождений и сопряжений в файле — активного
