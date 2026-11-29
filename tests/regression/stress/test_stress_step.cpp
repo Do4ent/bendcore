@@ -61,6 +61,7 @@ TEST(StressStep, LargeFileImportTessellationMemory) {
     std::string text;
     timed("step_large", "read_file", 30 + mib, [&] { text = slurp(g_file); }, sizeTag);
     const double rssBefore = rssMiB();
+    double importPeak = 0.0;
 
     bendcore::kernel::Shape shape;
     timed("step_large", "import_readStep", std::max(120.0, 2.5 * mib), [&] {
@@ -70,11 +71,15 @@ TEST(StressStep, LargeFileImportTessellationMemory) {
     }, sizeTag);
     text.clear();
     text.shrink_to_fit();
+    importPeak = peakRssMiB();
     {
         // Память по этапам: после импорта (peak — пик чтения и разбора) и после тесселяции.
         char m[120];
         std::snprintf(m, sizeof(m), "\"rss_mib\":%.0f", rssMiB());
         bendcore::qa::stress::report("step_large", "memory_after_import", 0.0, 0.0, m);
+        // Сброс пика (VmHWM): дальше peak_rss_mib этапа тесселяции — пик самой тесселяции.
+        // Если запись не поддержана, пик остаётся накопленным.
+        std::ofstream("/proc/self/clear_refs") << "5";
     }
     const auto c = shape.counts();
     EXPECT_EQ(c.solids, expect["solids"].get<std::size_t>());
@@ -127,7 +132,7 @@ TEST(StressStep, LargeFileImportTessellationMemory) {
     bendcore::qa::stress::report("step_large", "memory", 0.0, 0.0, extra);
     // Порог памяти с запасом ~2,5× к базовой линии (пик ≈ 10× размера файла): не больше
     // 25× размера файла и не больше 8 ГиБ.
-    EXPECT_LT(peak, std::min(25.0 * mib, 8192.0)) << "peak RSS " << peak << " MiB for a " << mib << " MiB file";
+    EXPECT_LT(std::max(peak, importPeak), std::min(25.0 * mib, 8192.0)) << "peak RSS " << peak << " MiB for a " << mib << " MiB file";
 
     // Пересечения (BENDCORE_STRESS_STEP_ISECT=0 — пропустить; по умолчанию выполняются).
     const char* skip = std::getenv("BENDCORE_STRESS_STEP_ISECT");
