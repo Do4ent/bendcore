@@ -5,7 +5,8 @@
 // z = 20, top area 2400. On the front view the user places «Ширина» and «Угол» from the panel of
 // the command «Справочный размер из измерения»: the texts are 60* and 90°*, the dimension line on
 // the sheet is 60 × the sheet scale; «Глубина» on the front view and «Площадь» are refused with
-// the localized reason (RU, then EN) and nothing is added; «Глубина» on the top view gives 40*.
+// the localized reason (the English texts — src/ui/drawing/__tests__/referencePanel.test.ts) and
+// nothing is added; «Глубина» on the top view gives 40*.
 // The DXF of the sheet carries «60*» and the requirement «* Размеры для справок.»; Ctrl+Z removes
 // the last reference dimension.
 import { expect, test, Page } from '@playwright/test';
@@ -90,9 +91,9 @@ test('reference dimensions from the saved measurements of the part', async ({ pa
   // Depth on the front view (along the line of sight) and the area: refused with the reason.
   await panel.getByTestId(`reference-add-${id('Глубина')}`).click();
   const refusal = panel.getByTestId(`reference-error-${id('Глубина')}`);
-  await expect(refusal).toContainText('Расстояние не параллельно плоскости вида');
+  await expect(refusal).toContainText('Справочный размер из измерения «Глубина» на виде «V1»: расстояние не параллельно плоскости вида');
   await panel.getByTestId(`reference-add-${id('Площадь')}`).click();
-  await expect(panel.getByTestId(`reference-error-${id('Площадь')}`)).toContainText('Площадь не проставляется размером вида');
+  await expect(panel.getByTestId(`reference-error-${id('Площадь')}`)).toContainText('площадь не проставляется размером вида');
   s = await state(page);
   expect(s.description!.sheets[0].dimensions).toHaveLength(2);
 
@@ -117,17 +118,4 @@ test('reference dimensions from the saved measurements of the part', async ({ pa
   await expect(page.getByTestId('status')).toContainText('Отменено');
   s = await state(page);
   expect(s.description!.sheets[0].dimensions.map((d) => d.measurement)).toEqual([id('Ширина'), id('Угол')]);
-
-  // English: the panel and the kernel's reason in English.
-  await page.evaluate(() => window.localStorage.setItem('bendcore.lang', 'en'));
-  await page.reload();
-  await expect(page.getByTestId('status')).toContainText('Open', { timeout: 120_000 });
-  await page.getByTestId('open-model').setInputFiles(block);
-  await page.getByTestId('add-base').click();
-  await expect(page.getByTestId('view-V1')).toHaveCount(1);
-  await page.getByTestId('ribbon-tab-dimensions').click();
-  await expect(page.getByTestId('reference-dimension')).toContainText('Reference dimension from measurement');
-  await page.getByTestId('reference-dimension').click();
-  await page.getByTestId(`reference-add-${id('Глубина')}`).click();
-  await expect(page.getByTestId(`reference-error-${id('Глубина')}`)).toContainText('the distance is not parallel to the view plane');
 });
