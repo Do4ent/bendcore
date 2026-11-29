@@ -894,3 +894,88 @@ describe('group drawing (GOST 2.113)', () => {
     }
   });
 });
+
+// Reference dimensions from the measurements saved in the part (tests/wasm/fixtures/
+// measured_block.part.json, written by make_measured_block_part.mjs: block 60 × 40 × 20; width 60,
+// height 20, depth 40 between faces, angle 90° between the faces x = 60 and z = 20, top area 2400).
+describe('reference dimension from a saved measurement (GOST 2.307 «*», ISO 129-1 parentheses)', () => {
+  const measuredJson = fs.readFileSync(path.join(here, 'fixtures/measured_block.part.json'), 'utf8');
+  test('values from the view = the measurements, refusals with the reason, DXF/SVG/PDF, undo, save', () => {
+    const drawing = kernel.createFromPart(measuredJson, { properties: PROPS, path: 'measured_block.part.json' });
+    try {
+      const F = drawing.addView('S1', { kind: 'base', standard: 'front' });
+      const T = drawing.addView('S1', { kind: 'projected', standard: 'top' });
+      const ms = drawing.describe().measurements;
+      assert.deepEqual(ms.map((m) => [m.label, m.type, m.value]), [
+        ['Ширина', 'distance', 60], ['Высота', 'distance', 20], ['Глубина', 'distance', 40], ['Угол', 'angle', 90], ['Площадь', 'area', 2400],
+      ]);
+      assert.ok(ms.every((m) => !m.dangling && m.reason === ''));
+      const id = (label) => ms.find((m) => m.label === label).id;
+      const w = drawing.addReferenceDimension('S1', F, id('Ширина'));
+      const h = drawing.addReferenceDimension('S1', F, id('Высота'));
+      const a = drawing.addReferenceDimension('S1', F, id('Угол'));
+      const d = drawing.addReferenceDimension('S1', T, id('Глубина'));
+      const ratio = drawing.describe().sheets[0].computedScale.ratio;
+      const scale = ratio[0] / ratio[1];
+      for (const [dim, value, text, type] of [[w, 60, '60*', 'horizontal'], [h, 20, '20*', 'vertical'], [a, 90, '90°*', 'angle'], [d, 40, '40*', 'vertical']]) {
+        const info = dimensionById(drawing, 'S1', dim);
+        assert.equal(info.state, 'ok', `${dim}: ${info.reason}`);
+        assert.ok(Math.abs(info.value - value) < 1e-9, `${dim} value ${info.value}`);
+        assert.equal(info.text, text);
+        assert.equal(info.type, type);
+        assert.equal(info.reference, true);
+        assert.equal(info.tolerance, null);
+        if (type !== 'angle') {
+          // The dimension line between the extension lines: the value times the sheet scale.
+          const [p, q] = info.dimensionLine;
+          const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+          assert.ok(Math.abs(len - value * scale) < 1e-6, `${dim} line ${len} vs ${value * scale}`);
+        }
+      }
+      assert.equal(dimensionById(drawing, 'S1', w).measurement, id('Ширина'));
+      assert.deepEqual(drawing.describe().sheets[0].technicalRequirements, ['* Размеры для справок.']);
+      // Not projectable on the front view: depth along the line of sight, an area — Unsupported, nothing added.
+      const before = drawing.describe().sheets[0].dimensions.length;
+      assert.throws(() => drawing.addReferenceDimension('S1', F, id('Глубина')),
+        (e) => e instanceof api.KernelError && e.code === 'Unsupported' && e.detail.includes('not parallel to the view plane'));
+      assert.throws(() => drawing.addReferenceDimension('S1', F, id('Площадь')),
+        (e) => e instanceof api.KernelError && e.code === 'Unsupported' && e.detail.includes('an area is not a dimension'));
+      expectKernelError(() => drawing.addReferenceDimension('S1', F, 'Measure999'), 'InvalidInput', 'unknown measurement');
+      assert.equal(drawing.describe().sheets[0].dimensions.length, before);
+
+      // Export: the texts with «*».
+      const texts = dxfTexts(dxfPairs(new TextDecoder().decode(drawing.exportSheet('S1', 'dxf'))));
+      for (const want of ['60*', '20*', '40*', '90°*']) assert.ok(texts.includes(want), `DXF text ${want}`);
+      assert.ok(texts.some((t) => t.includes('Размеры для справок')), 'DXF: technical requirement');
+      const svg = new TextDecoder().decode(drawing.exportSheet('S1', 'svg'));
+      assert.ok(svg.includes('data-text="60*"'), 'SVG text 60*');
+      const pdf = drawing.exportSheet('S1', 'pdf');
+      assert.equal(new TextDecoder().decode(pdf.slice(0, 5)), '%PDF-');
+
+      // ISO 7200 sheet style: the same dimensions in parentheses; undo — back to «*».
+      drawing.setSettings({ sheetStyle: 'iso7200' });
+      assert.equal(dimensionById(drawing, 'S1', w).text, '(60)');
+      assert.equal(dimensionById(drawing, 'S1', a).text, '(90°)');
+      drawing.undo();
+      assert.equal(dimensionById(drawing, 'S1', w).text, '60*');
+      drawing.undo();  // the last reference dimension is removed
+      assert.equal(drawing.describe().sheets[0].dimensions.some((x) => x.id === d), false);
+      drawing.redo();
+      assert.equal(dimensionById(drawing, 'S1', d).text, '40*');
+
+      // Saved and loaded: the flag and the source measurement survive.
+      const back = kernel.load(drawing.save(), drawing.saveModel());
+      try {
+        const again = dimensionById(back.drawing, 'S1', w);
+        assert.equal(again.reference, true);
+        assert.equal(again.text, '60*');
+        assert.equal(again.measurement, id('Ширина'));
+        assert.equal(back.drawing.describe().measurements.length, 5);
+      } finally {
+        back.drawing.dispose();
+      }
+    } finally {
+      drawing.dispose();
+    }
+  });
+});
