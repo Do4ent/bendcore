@@ -22,6 +22,14 @@ namespace {
 
 Status fail(ErrorCode code, std::string message) { return Status::failure(code, std::move(message)); }
 
+// An element found again, or why it is not found: `detail` is the reason shown to the user
+// (empty: found).
+struct Found {
+    std::size_t index = 0;
+    std::string name;
+    std::string detail;
+};
+
 kernel::Result<MeasurementResult> make(const char* unit, double value, std::vector<kernel::Point3> points) {
     MeasurementResult r;
     r.value = value;
@@ -248,14 +256,6 @@ std::vector<std::string> measureIds(const std::vector<SavedMeasurement>& v) {
     for (const auto& m : v) out.push_back(m.id);
     return out;
 }
-
-// An element found again, or why it is not found: `detail` is the reason shown to the user
-// (empty: found).
-struct Found {
-    std::size_t index = 0;
-    std::string name;
-    std::string detail;
-};
 
 Found findElement(const TopoReference& ref, const NamedShape& shape, const char* which) {
     Found f;
