@@ -70,6 +70,12 @@ TEST(StressStep, LargeFileImportTessellationMemory) {
     }, sizeTag);
     text.clear();
     text.shrink_to_fit();
+    {
+        // Память по этапам: после импорта (peak — пик чтения и разбора) и после тесселяции.
+        char m[120];
+        std::snprintf(m, sizeof(m), "\"rss_mib\":%.0f", rssMiB());
+        bendcore::qa::stress::report("step_large", "memory_after_import", 0.0, 0.0, m);
+    }
     const auto c = shape.counts();
     EXPECT_EQ(c.solids, expect["solids"].get<std::size_t>());
     EXPECT_EQ(c.faces, expect["faces"].get<std::size_t>());
@@ -91,7 +97,9 @@ TEST(StressStep, LargeFileImportTessellationMemory) {
     bendcore::kernel::TessellationParams tp;
     tp.linearDeflection = 0.1;
     tp.angularDeflection = 0.5;
-    tp.inParallel = true;
+    // BENDCORE_STRESS_STEP_SERIAL=1 — тесселяция в одном потоке, как в WASM без pthreads.
+    const char* serial = std::getenv("BENDCORE_STRESS_STEP_SERIAL");
+    tp.inParallel = !(serial && std::string(serial) == "1");
     timed("step_large", "tessellate", std::max(60.0, 0.6 * mib), [&] {
         auto m = bendcore::kernel::tessellate(shape, tp);
         ASSERT_TRUE(m.ok()) << m.error().message;
@@ -100,6 +108,11 @@ TEST(StressStep, LargeFileImportTessellationMemory) {
     EXPECT_TRUE(mesh.missingFaces.empty());
     EXPECT_EQ(mesh.faceSpans.size(), c.faces);
     const std::size_t triangles = mesh.indices.size() / 3;
+    {
+        char m[120];
+        std::snprintf(m, sizeof(m), "\"rss_mib\":%.0f", rssMiB());
+        bendcore::qa::stress::report("step_large", "memory_after_tessellate", 0.0, 0.0, m);
+    }
     // Нижняя граница по топологии: брусок — 12 треугольников, у цилиндра торцы и боковая грань
     // при прогибе 0,1 мм на R5 дают не меньше 2·(n−2) + 2n при n ≥ 16 точках окружности.
     const std::size_t boxes = expect["boxes"].get<std::size_t>(), cyl = expect["cylinders"].get<std::size_t>();
