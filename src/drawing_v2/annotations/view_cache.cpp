@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstring>
 #include <sstream>
+#include <system_error>
 
 namespace bendcore::drawing_v2::views {
 
@@ -175,7 +176,16 @@ ViewCache::ViewCache(std::size_t capacity, unsigned threads) : capacity_(capacit
     (void)threads;
 #else
     if (threads == 0) threads = std::max(1u, std::thread::hardware_concurrency());
-    for (unsigned i = 0; i < threads; ++i) workers_.emplace_back([this] { worker(); });
+    for (unsigned i = 0; i < threads; ++i) {
+        try {
+            workers_.emplace_back([this] { worker(); });
+        } catch (const std::system_error&) {
+            // Поток не создан (WebAssembly с pthreads: пул воркеров Emscripten исчерпан,
+            // PTHREAD_POOL_SIZE_STRICT=2, src/wasm/wasm_threads_pre.js): кэш работает с уже
+            // созданными потоками, без единого — считает в вызывающем потоке (request()).
+            break;
+        }
+    }
 #endif
 }
 

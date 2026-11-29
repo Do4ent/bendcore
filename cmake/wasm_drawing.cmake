@@ -45,6 +45,7 @@ set_target_properties(bendcore_drawing_wasm PROPERTIES
   SUFFIX ".mjs"
   RUNTIME_OUTPUT_DIRECTORY "${BENDCORE_WASM_DRAWING_OUT}")
 # HLR, sections (booleans) and part rebuilds recurse deeply: 8 MB stack, as bendcore_modeling_wasm.
+bendcore_wasm_module_threads(bendcore_drawing_wasm)
 target_link_options(bendcore_drawing_wasm PRIVATE
   -lembind --no-entry -${BENDCORE_WASM_DRAWING_OPT}
   -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createBendcoreDrawing

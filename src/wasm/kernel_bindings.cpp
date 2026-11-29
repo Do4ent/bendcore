@@ -39,6 +39,8 @@
 #include <string>
 #include <utility>
 
+#include "wasm_threads.hpp"
+
 using emscripten::val;
 namespace k = bendcore::kernel;
 
@@ -133,6 +135,7 @@ val kernelInfo() {
     val out = val::object();
     out.set("occtVersion", std::string(OCC_VERSION_COMPLETE));
     out.set("liveShapes", static_cast<double>(registry().size()));
+    out.set("threads", static_cast<double>(bendcore::wasm::threadCount()));
     return out;
 }
 
@@ -345,8 +348,8 @@ val tessellate(std::uint32_t handle, val params) {
             p.relative = boolField(params, "relative", p.relative);
             p.requireAllFaces = boolField(params, "requireAllFaces", p.requireAllFaces);
         }
-        // Single-threaded build (no -pthread): BRepMesh parallel mode is not available.
-        p.inParallel = false;
+        // BRepMesh in parallel (OSD_ThreadPool) in the build with pthreads (wasm_threads.hpp).
+        p.inParallel = bendcore::wasm::threaded();
         auto mesh = k::tessellate(e.shape, p);
         if (!mesh) return failure(mesh.error());
         const k::Mesh& m = mesh.value();

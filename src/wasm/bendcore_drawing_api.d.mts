@@ -506,7 +506,7 @@ export class DrawingHandle {
 }
 
 export class DrawingKernel {
-  info(): { occtVersion: string; liveDrawings: number; formatVersion: number; font: { postScriptName: string; source: string } | null };
+  info(): { occtVersion: string; liveDrawings: number; formatVersion: number; threads: number; font: { postScriptName: string; source: string } | null };
   setFont(fontBytes: Uint8Array, source?: string): { postScriptName: string; glyphs: number };
   createFromPart(partJson: string, options?: CreateOptions): DrawingHandle;
   createFromAssembly(assemblyJson: string, options?: CreateOptions): DrawingHandle;

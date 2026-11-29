@@ -560,6 +560,9 @@ export interface ModelingInfo {
   occtVersion: string;
   liveDocuments: number;
   formatVersion: number;
+  /** Threads the module computes with: 1 in the single-threaded build; with pthreads the factory
+   * option bendcoreThreads (default min(4, hardwareConcurrency)). docs/ui/APP_SHELL.md. */
+  threads: number;
 }
 
 export class ModelingKernel {

@@ -53,6 +53,8 @@
 #include <utility>
 #include <vector>
 
+#include "wasm_threads.hpp"
+
 using emscripten::val;
 namespace k = bendcore::kernel;
 namespace a = bendcore::assembly_v2;
@@ -1060,6 +1062,7 @@ val assemblyInfo() {
     out.set("occtVersion", std::string(OCC_VERSION_COMPLETE));
     out.set("liveDocuments", static_cast<double>(sessions().size()));
     out.set("cachedMeshes", static_cast<double>(meshKeys().size()));
+    out.set("threads", static_cast<double>(bendcore::wasm::threadCount()));
     val names = val::array();
     for (const auto& [name, text] : sources()) names.call<void>("push", name);
     out.set("sources", names);
@@ -1716,7 +1719,7 @@ val asmTessellate(std::uint32_t handle, val options) {
             if (present(options["skip"]))
                 for (const val& key : arrayItems(options["skip"], "options.skip")) skip.insert(requireString(key, "options.skip[]"));
         }
-        p.inParallel = false;
+        p.inParallel = bendcore::wasm::threaded();  // BRepMesh on OSD_ThreadPool with pthreads
         p.requireAllFaces = false;
         const auto overrides = overridesFromJs(doc, options);
         const auto placed = take(doc.placedParts(overrides ? &*overrides : nullptr));

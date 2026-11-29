@@ -47,6 +47,8 @@
 #include <utility>
 #include <vector>
 
+#include "wasm_threads.hpp"
+
 using emscripten::val;
 using nlohmann::json;
 namespace k = bendcore::kernel;
@@ -331,7 +333,8 @@ struct Session {
     std::shared_ptr<asmv::AssemblyDocument> assembly;
     dd::DrawingDocument doc;
     std::optional<dd::SpecificationDocument> spec;
-    std::unique_ptr<vw::ViewCache> cache = std::make_unique<vw::ViewCache>(64, 0);
+    // Views in parallel with pthreads (bendcore::wasm::viewCacheThreads, wasm_threads.hpp).
+    std::unique_ptr<vw::ViewCache> cache = std::make_unique<vw::ViewCache>(64, bendcore::wasm::viewCacheThreads());
     std::optional<dd::ModelSnapshot> shown;  // the model state the drawing shows (last update)
     dd::UpdateReport lastReport;
     dd::DrawingHistory history{100};  // undo/redo of the drawing edits (transactions)
@@ -826,6 +829,7 @@ std::string drawingInfo() {
         return {{"occtVersion", OCC_VERSION_COMPLETE},
                 {"liveDrawings", sessions().size()},
                 {"formatVersion", dd::DrawingDocument::kFormatVersion},
+                {"threads", bendcore::wasm::threadCount()},
                 {"font", font() ? json({{"postScriptName", font()->postScriptName()}, {"source", font()->source()}}) : json(nullptr)}};
     });
 }

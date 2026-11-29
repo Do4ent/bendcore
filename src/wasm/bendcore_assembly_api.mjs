@@ -312,7 +312,7 @@ export class AssemblyKernel {
     this.#module = module;
   }
 
-  /** { occtVersion, liveDocuments, cachedMeshes, sources, formatVersion } */
+  /** { occtVersion, liveDocuments, cachedMeshes, sources, formatVersion, threads } */
   info() {
     return this.#module.assemblyInfo();
   }

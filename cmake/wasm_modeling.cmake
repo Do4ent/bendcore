@@ -35,6 +35,7 @@ set_target_properties(bendcore_modeling_wasm PROPERTIES
   SUFFIX ".mjs"
   RUNTIME_OUTPUT_DIRECTORY "${BENDCORE_WASM_MODELING_OUT}")
 # Booleans, fillets and offsets recurse deeper than STEP reading: 8 MB stack.
+bendcore_wasm_module_threads(bendcore_modeling_wasm)
 target_link_options(bendcore_modeling_wasm PRIVATE
   -lembind --no-entry -${BENDCORE_WASM_MODELING_OPT}
   -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createBendcoreModeling

@@ -15,6 +15,25 @@ if(NOT TARGET bendcore_kernel)
 endif()
 
 set(BENDCORE_WASM_KERNEL_ROOT "${CMAKE_CURRENT_LIST_DIR}/..")
+
+# Threads of a module (src/wasm/wasm_threads.hpp; docs/ui/APP_SHELL.md, «Многопоточность»): every
+# module gets wasm_threads.cpp (1 thread without pthreads). With BENDCORE_WASM_THREADS=ON the
+# root CMakeLists.txt compiles and links everything with -pthread; here the module gets the
+# pre-js that fixes its thread count (factory option bendcoreThreads) and a worker pool of that
+# size loaded before the module starts. A pthread_create beyond the pool fails (STRICT=2)
+# instead of waiting for the event loop, which a blocked caller never returns to.
+# ALLOW_MEMORY_GROWTH with shared memory needs a declared maximum: 2 GB as without threads.
+function(bendcore_wasm_module_threads target)
+  target_sources(${target} PRIVATE ${BENDCORE_WASM_KERNEL_ROOT}/src/wasm/wasm_threads.cpp)
+  if(BENDCORE_WASM_THREADS)
+    target_link_options(${target} PRIVATE
+      --pre-js ${BENDCORE_WASM_KERNEL_ROOT}/src/wasm/wasm_threads_pre.js
+      -sPTHREAD_POOL_SIZE=bendcorePthreadPoolSize -sPTHREAD_POOL_SIZE_STRICT=2
+      -sMAXIMUM_MEMORY=2GB)
+    set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS
+      ${BENDCORE_WASM_KERNEL_ROOT}/src/wasm/wasm_threads_pre.js)
+  endif()
+endfunction()
 set(BENDCORE_WASM_KERNEL_OUT "${CMAKE_BINARY_DIR}/wasm_kernel")
 # Link-time optimisation level of the module: Oz (smallest) by default, O2/O3 for speed.
 set(BENDCORE_WASM_KERNEL_OPT "Oz" CACHE STRING "Optimisation level of bendcore_kernel_wasm (O2, O3, Os, Oz)")
@@ -23,6 +42,7 @@ add_executable(bendcore_kernel_wasm ${BENDCORE_WASM_KERNEL_ROOT}/src/wasm/kernel
 # STEP/IGES with structure (xcaf) and STL/3MF, mass properties (analysis), docs/ui/DATA_EXCHANGE.md.
 target_link_libraries(bendcore_kernel_wasm PRIVATE bendcore_kernel bendcore_kernel_xcaf bendcore_kernel_analysis)
 target_compile_options(bendcore_kernel_wasm PRIVATE -${BENDCORE_WASM_KERNEL_OPT})
+bendcore_wasm_module_threads(bendcore_kernel_wasm)
 set_target_properties(bendcore_kernel_wasm PROPERTIES
   OUTPUT_NAME bendcore_kernel
   SUFFIX ".mjs"

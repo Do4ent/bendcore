@@ -49,6 +49,8 @@
 #include <utility>
 #include <vector>
 
+#include "wasm_threads.hpp"
+
 using emscripten::val;
 namespace k = bendcore::kernel;
 namespace m = bendcore::modeling;
@@ -550,6 +552,7 @@ val modelingInfo() {
     out.set("occtVersion", std::string(OCC_VERSION_COMPLETE));
     out.set("liveDocuments", static_cast<double>(documents().size()));
     out.set("formatVersion", m::PartDocument::kFormatVersion);
+    out.set("threads", static_cast<double>(bendcore::wasm::threadCount()));
     return out;
 }
 
@@ -1131,7 +1134,7 @@ val docTessellate(std::uint32_t handle, val target, val params) {
             p.relative = optionalBool(params, "relative", p.relative, "params");
             p.requireAllFaces = optionalBool(params, "requireAllFaces", p.requireAllFaces, "params");
         }
-        p.inParallel = false;  // single-threaded module (no -pthread)
+        p.inParallel = bendcore::wasm::threaded();  // BRepMesh on OSD_ThreadPool with pthreads
         val out = val::object();
         if (shape.isNull()) {
             // Empty tree or nothing built yet: an empty mesh, not an error.

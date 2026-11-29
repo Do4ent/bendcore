@@ -351,7 +351,7 @@ export class ModelingKernel {
     this.#module = module;
   }
 
-  /** { occtVersion, liveDocuments, formatVersion } */
+  /** { occtVersion, liveDocuments, formatVersion, threads } */
   info() {
     return this.#module.modelingInfo();
   }

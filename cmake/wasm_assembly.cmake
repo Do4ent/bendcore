@@ -28,6 +28,7 @@ set_target_properties(bendcore_assembly_wasm PROPERTIES
   SUFFIX ".mjs"
   RUNTIME_OUTPUT_DIRECTORY "${BENDCORE_WASM_ASSEMBLY_OUT}")
 # Booleans of the interference check and of part documents recurse deeply: 8 MB stack.
+bendcore_wasm_module_threads(bendcore_assembly_wasm)
 target_link_options(bendcore_assembly_wasm PRIVATE
   -lembind --no-entry -${BENDCORE_WASM_ASSEMBLY_OPT}
   -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createBendcoreAssembly

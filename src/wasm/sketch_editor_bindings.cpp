@@ -47,6 +47,8 @@
 #include <set>
 #include <variant>
 
+#include "wasm_threads.hpp"
+
 namespace bendcore::wasm_modeling {
 
 namespace {
@@ -493,7 +495,7 @@ val profileJs(const m::SketchData& data, const std::vector<m::SketchCurve>& curv
     k::TessellationParams tp;
     tp.linearDeflection = std::max(1e-3, tol * 1e3);
     tp.angularDeflection = 0.2;
-    tp.inParallel = false;
+    tp.inParallel = bendcore::wasm::threaded();
     val regions = val::array();
     for (std::size_t r = 0; r < pr.regions().size(); ++r) {
         const m::ProfileRegion& reg = pr.regions()[r];

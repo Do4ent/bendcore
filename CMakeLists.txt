@@ -16,6 +16,16 @@ endif()
 if(EMSCRIPTEN)
   add_compile_options(-fexceptions)
   add_link_options(-fexceptions)
+  # Emscripten pthreads (docs/ui/APP_SHELL.md, раздел «Многопоточность»): every object of the
+  # build, OCCT included, has to be compiled with -pthread (wasm-ld refuses to link objects with
+  # and without atomics into one module), so the option needs the OCCT install built with
+  # OCCT_WASM_THREADS=1 (third_party/occt-install-wasm-mt). Off by default: the single-threaded
+  # modules stay the default and the fallback for pages without cross-origin isolation.
+  option(BENDCORE_WASM_THREADS "Build the WebAssembly modules with pthreads (needs occt-install-wasm-mt)" OFF)
+  if(BENDCORE_WASM_THREADS)
+    add_compile_options(-pthread)
+    add_link_options(-pthread)
+  endif()
 endif()
 
 # Eigen (MPL-2.0, header-only) — только настоящий Eigen >= 3.3. Порядок поиска:
@@ -123,7 +133,9 @@ endif()
 # Default install: the one with OCCT's Release checks (third_party/build_occt.sh and
 # build_occt_wasm.sh with OCCT_RELEASE_CHECKS=1, docs/kernel/OCCT_BUILD.md, раздел 6), when it
 # exists next to the sources.
-if(EMSCRIPTEN)
+if(EMSCRIPTEN AND BENDCORE_WASM_THREADS)
+  set(_bendcore_occt_default_dir "${CMAKE_CURRENT_SOURCE_DIR}/third_party/occt-install-wasm-mt")
+elseif(EMSCRIPTEN)
   set(_bendcore_occt_default_dir "${CMAKE_CURRENT_SOURCE_DIR}/third_party/occt-install-wasm-checked")
 else()
   set(_bendcore_occt_default_dir "${CMAKE_CURRENT_SOURCE_DIR}/third_party/occt-install-checked")
@@ -164,6 +176,33 @@ function(bendcore_check_occt_release_checks dir)
   endif()
 endfunction()
 
+# Whether a WASM OCCT install matches BENDCORE_WASM_THREADS: build_occt_wasm.sh records
+# "threads=1" in <dir>/bendcore_occt_build.txt for an install built with -pthread. A mismatch
+# would only surface as a wasm-ld error about the atomics feature of every OCCT object.
+function(bendcore_check_occt_wasm_threads dir)
+  if(NOT EMSCRIPTEN)
+    return()
+  endif()
+  set(_stamp "${dir}/bendcore_occt_build.txt")
+  set(_occt_threads OFF)
+  if(EXISTS "${_stamp}")
+    file(STRINGS "${_stamp}" _mt REGEX "threads=1")
+    if(_mt)
+      set(_occt_threads ON)
+    endif()
+  endif()
+  if(BENDCORE_WASM_THREADS AND NOT _occt_threads)
+    message(FATAL_ERROR "BENDCORE_WASM_THREADS=ON needs OCCT built with -pthread, but ${dir} is not "
+                        "(${_stamp} has no threads=1). Build it with OCCT_WASM_THREADS=1 "
+                        "third_party/build_occt_wasm.sh (third_party/occt-install-wasm-mt).")
+  endif()
+  if(NOT BENDCORE_WASM_THREADS AND _occt_threads)
+    message(FATAL_ERROR "OCCT at ${dir} is built with -pthread (threads=1 in ${_stamp}): configure "
+                        "with -DBENDCORE_WASM_THREADS=ON or use the single-threaded install.")
+  endif()
+  message(STATUS "WASM threads: ${BENDCORE_WASM_THREADS} (OCCT ${dir})")
+endfunction()
+
 # Explicit OCCT toolkit set (docs/kernel/OCCT_BUILD.md). The list lives in
 # third_party/occt_toolkits.txt so that the native link line here and the WASM
 # OCCT build (third_party/build_occt_wasm.sh) use the same toolkits.
@@ -202,6 +241,7 @@ if(BENDCORE_OCCT_DIR)
   set(OpenCASCADE_INCLUDE_DIRS "${BENDCORE_OCCT_DIR}/include/opencascade")
   bendcore_resolve_occt_toolkits("${BENDCORE_OCCT_DIR}" OpenCASCADE_LIBRARIES)
   bendcore_check_occt_release_checks("${BENDCORE_OCCT_DIR}")
+  bendcore_check_occt_wasm_threads("${BENDCORE_OCCT_DIR}")
   message(STATUS "Using OCCT from: ${BENDCORE_OCCT_DIR}")
   message(STATUS "  Headers: ${OpenCASCADE_INCLUDE_DIRS}")
   message(STATUS "  Libraries: ${OpenCASCADE_LIBRARIES}")
