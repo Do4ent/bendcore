@@ -113,6 +113,16 @@ test('saved measurement follows the mates; section and measurement are in the fi
   await expect(page.getByTestId('saved-measure-value')).toHaveText('0 mm');
   expect((await pageState(page)).measurements[0].dangling).toBe(false);
 
+  // Undo of the two mates returns the first value, redo the second.
+  await page.getByTestId('undo').click();
+  await page.getByTestId('undo').click();
+  await expect.poll(async () => (await pageState(page)).mates.length).toBe(0);
+  await expect.poll(async () => (await pageState(page)).measurements[0].value).toBeCloseTo(Math.hypot(gap, 40), 6);
+  await page.getByTestId('redo').click();
+  await page.getByTestId('redo').click();
+  await expect.poll(async () => (await pageState(page)).mates.length).toBe(2);
+  await expect.poll(async () => (await pageState(page)).measurements[0].value).toBeCloseTo(0, 6);
+
   // A section by the plane z = 10 (through the housing and the shaft): saved, renamed, moved to 12.5.
   await page.getByTestId('section-toggle').click();
   await page.getByTestId('section-axis').selectOption('Z');
@@ -128,9 +138,9 @@ test('saved measurement follows the mates; section and measurement are in the fi
   await expect.poll(async () => (await pageState(page)).sections[0].offset).toBeCloseTo(12.5, 9);
   expect((await pageState(page)).sections[0].name).toBe('Mid plane');
   // The section is the saved plane: the area is of the plane z = 12.5 (housing minus the bore and holes, the shaft).
-  const bore = Math.PI * 10 * 10;
-  const hole = Math.PI * 5.5 * 5.5;
-  await expect.poll(async () => (await pageState(page)).tools.sectionArea, { timeout: 30_000 }).toBeCloseTo(80 * 60 - bore - 2 * hole + bore, 3);
+  const boreArea = Math.PI * 10 * 10;
+  const holeArea = Math.PI * 5.5 * 5.5;
+  await expect.poll(async () => (await pageState(page)).tools.sectionArea, { timeout: 30_000 }).toBeCloseTo(80 * 60 - boreArea - 2 * holeArea + boreArea, 3);
 
   // The file keeps both; opened again after "New", they are back.
   const [download] = await Promise.all([page.waitForEvent('download'), page.getByTestId('save').click()]);
@@ -152,12 +162,6 @@ test('saved measurement follows the mates; section and measurement are in the fi
   expect(s.measurements[0].value).toBeCloseTo(0, 6);
   expect(s.sections[0]).toMatchObject({ name: 'Mid plane', plane: 'Z', visible: true });
   await expect(page.getByTestId('assembly-viewport')).toHaveAttribute('data-clipped', 'true');
-
-  // Undo of the mates (two steps) returns the first value; redo, the second.
-  await page.getByTestId('undo').click();
-  await page.getByTestId('undo').click();
-  await expect.poll(async () => (await pageState(page)).mates.length).toBe(0);
-  await expect.poll(async () => (await pageState(page)).measurements[0].value).toBeCloseTo(Math.hypot(gap, 40), 6);
 
   // Turn the section off, delete both: the lists are empty, each step is undoable.
   await page.getByTestId('saved-section-visible').click();
