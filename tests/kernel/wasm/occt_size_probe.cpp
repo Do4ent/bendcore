@@ -111,7 +111,15 @@ int Run() {
   // 5. Tessellation.
   const double linearDeflection = 0.1;
   const double angularDeflection = 0.5;
-  BRepMesh_IncrementalMesh mesh(read, linearDeflection, false, angularDeflection, false);
+  // With Emscripten pthreads (OCCT_WASM_THREADS=1) the faces are meshed on the OSD_ThreadPool
+  // workers: the probe then checks that OCCT starts threads inside the module.
+#if defined(__EMSCRIPTEN_PTHREADS__)
+  const bool inParallel = true;
+#else
+  const bool inParallel = false;
+#endif
+  std::printf("mesh in parallel: %s\n", inParallel ? "yes" : "no");
+  BRepMesh_IncrementalMesh mesh(read, linearDeflection, false, angularDeflection, inParallel);
   if (!mesh.IsDone()) return Fail("BRepMesh_IncrementalMesh did not finish");
   long triangles = 0;
   long nodes = 0;

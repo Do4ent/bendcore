@@ -18,15 +18,28 @@
 #   OCCT_RELEASE_CHECKS 1 = keep OCCT's argument/index checks (*_Raise_if macros) in the
 #                      Release build: BUILD_RELEASE_DISABLE_EXCEPTIONS=OFF, no -DNo_Exception;
 #                      0 = OCCT's own default (checks compiled out). Default: 1.
+#   OCCT_WASM_THREADS  0 = single-threaded build (default); 1 = Emscripten pthreads: every
+#                  object is compiled with -pthread (atomics, bulk memory, shared memory), the
+#                  default build/install directories get the suffix -mt
+#                  (third_party/occt-install-wasm-mt) and the probe runs with a pthread pool.
+#                  A module links either only -pthread objects or only plain ones: wasm-ld
+#                  refuses to mix objects with and without the atomics feature, so the
+#                  multithreaded bendcore modules (BENDCORE_WASM_THREADS=ON) need this install.
 #   SKIP_OCCT_BUILD=1  reuse an existing install and only build/run the probe
 # Details, measured sizes and known issues: docs/kernel/OCCT_BUILD.md.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$ROOT/.." && pwd)"
+THREADS="${OCCT_WASM_THREADS:-0}"
+case "$THREADS" in
+  0) MT_SUFFIX="" ;;
+  1) MT_SUFFIX="-mt" ;;
+  *) echo "ERROR: OCCT_WASM_THREADS must be 0 or 1, got '$THREADS'" >&2; exit 1 ;;
+esac
 OCCT_SOURCE="${OCCT_SOURCE:-$ROOT/occt-8.0.1}"
-OCCT_WASM_BUILD="${OCCT_WASM_BUILD:-$ROOT/occt-build-wasm}"
-OCCT_WASM_INSTALL="${OCCT_WASM_INSTALL:-$ROOT/occt-install-wasm}"
+OCCT_WASM_BUILD="${OCCT_WASM_BUILD:-$ROOT/occt-build-wasm$MT_SUFFIX}"
+OCCT_WASM_INSTALL="${OCCT_WASM_INSTALL:-$ROOT/occt-install-wasm$MT_SUFFIX}"
 EMSDK="${EMSDK:-/root/emsdk}"
 JOBS="${OCCT_JOBS:-$(nproc 2>/dev/null || echo 4)}"
 RELEASE_CHECKS="${OCCT_RELEASE_CHECKS:-1}"
@@ -71,6 +84,15 @@ echo "Release checks: $RELEASE_CHECKS (BUILD_RELEASE_DISABLE_EXCEPTIONS=$DISABLE
 # build uses Emscripten's JS-based exceptions (-fexceptions, root CMakeLists.txt),
 # and both sides of a link must use the same exception model.
 EH_FLAGS="-fexceptions"
+# Threads: -pthread on every translation unit (OCCT's OSD_Thread/OSD_ThreadPool use pthreads,
+# Standard_Mutex and the atomic reference counters become real atomics). PROBE_THREAD_FLAGS
+# give the probe a pool so that BRepMesh_IncrementalMesh(isInParallel) really runs on workers.
+PROBE_THREAD_FLAGS=()
+if [[ "$THREADS" == "1" ]]; then
+  EH_FLAGS="$EH_FLAGS -pthread"
+  PROBE_THREAD_FLAGS=(-pthread -sPTHREAD_POOL_SIZE=4)
+fi
+echo "Threads: $THREADS (compile flags: $EH_FLAGS)"
 
 # --- OCCT ------------------------------------------------------------------------
 if [[ "${SKIP_OCCT_BUILD:-0}" != "1" ]]; then
@@ -122,7 +144,7 @@ if [[ "${SKIP_OCCT_BUILD:-0}" != "1" ]]; then
     tail -n 40 "$LOG_DIR/install.log" >&2
     die "OCCT install failed (full log: $LOG_DIR/install.log)"
   fi
-  printf 'OCCT 8.0.1 wasm release_checks=%s cxx=%s\n' "$RELEASE_CHECKS" "$CXX_STANDARD" >"$OCCT_WASM_INSTALL/bendcore_occt_build.txt"
+  printf 'OCCT 8.0.1 wasm release_checks=%s cxx=%s threads=%s\n' "$RELEASE_CHECKS" "$CXX_STANDARD" "$THREADS" >"$OCCT_WASM_INSTALL/bendcore_occt_build.txt"
 fi
 
 LIB_DIR="$OCCT_WASM_INSTALL/lib"
@@ -150,7 +172,7 @@ for opt in O2 Oz; do
   # The probe links only the listed toolkits: a symbol that needs an unlisted one
   # fails here, exactly as it would in the bendcore WASM kernel.
   if ! em++ -std=c++20 "-$opt" $EH_FLAGS -I"$INC_DIR" "$PROBE_SRC" -o "$out" \
-      -Wl,--start-group "${LIBS[@]}" -Wl,--end-group \
+      -Wl,--start-group "${LIBS[@]}" -Wl,--end-group "${PROBE_THREAD_FLAGS[@]}" \
       -sENVIRONMENT=node -sALLOW_MEMORY_GROWTH=1 -sEXIT_RUNTIME=1 \
       >"$PROBE_DIR/link_$opt.log" 2>&1; then
     cat "$PROBE_DIR/link_$opt.log" >&2
