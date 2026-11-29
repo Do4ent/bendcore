@@ -407,6 +407,7 @@ Result<annotations::ArrangeResult> DrawingDocument::arrangeDimensions(const Mode
     if (!bindingR) return bindingR.error();
     annotations::AnnotationStyle style;
     style.font = textMetrics(font_);
+    style.referenceMark = referenceMarkOf(settings_.sheetStyle);
     std::vector<std::size_t> items;
     std::vector<annotations::DimensionDef> defs;
     for (std::size_t i = 0; i < sd->dimensions.size(); ++i) {
@@ -484,6 +485,7 @@ Status DrawingDocument::moveDimension(const ModelSnapshot& model, const std::str
     if (!bindingR) return bindingR.error();
     annotations::AnnotationStyle style;
     style.font = textMetrics(font_);
+    style.referenceMark = referenceMarkOf(settings_.sheetStyle);
     annotations::DimensionDef lettered = it->def;
     lettered.letter = groupLetterOf(sheet, id);  // ширина надписи группового чертежа — по букве
     auto moved = annotations::moveDimensionTo(lettered, bindingR.value(), cv->sheetView, target, style);
@@ -523,6 +525,10 @@ const char* toString(ViewKind kind) noexcept {
 }
 
 const char* toString(SheetStyle style) noexcept { return style == SheetStyle::Iso7200 ? "iso7200" : "eskd"; }
+
+annotations::ReferenceMark referenceMarkOf(SheetStyle style) noexcept {
+    return style == SheetStyle::Iso7200 ? annotations::ReferenceMark::Parentheses : annotations::ReferenceMark::Asterisk;
+}
 
 std::size_t DrawingDocument::setProjectionMethod(views::ProjectionMethod method) {
     if (settings_.projection == method) return 0;
@@ -710,6 +716,7 @@ Result<UpdateReport> DrawingDocument::update(const ModelSnapshot& model, ViewCac
 
     annotations::AnnotationStyle style;
     style.font = textMetrics(font_);
+    style.referenceMark = referenceMarkOf(settings_.sheetStyle);
 
     // Привязка размеров: деталь — имена из истории операций, сборка — только сигнатуры.
     auto bindingR = model.historyNames ? ModelBinding::fromNamedShape(*model.named) : ModelBinding::fromShape(model.shape);
@@ -1886,6 +1893,7 @@ std::map<std::uint32_t, std::string> DrawingDocument::positionZones() const {
     const TextMetrics* metrics = textMetrics(font_);
     annotations::AnnotationStyle style;
     style.font = metrics;
+    style.referenceMark = referenceMarkOf(settings_.sheetStyle);
     for (const ComputedSheet& cs : computed_) {
         if (!cs.zones) continue;
         auto put = [&](const annotations::Balloon& b) {
@@ -1915,6 +1923,7 @@ Result<std::vector<Drawing>> DrawingDocument::render(const TrueTypeFont* font) c
     const TextMetrics* metrics = textMetrics(font);
     annotations::AnnotationStyle style;
     style.font = metrics;
+    style.referenceMark = referenceMarkOf(settings_.sheetStyle);
     std::vector<Drawing> out;
     for (std::size_t si = 0; si < computed_.size(); ++si) {
         const ComputedSheet& cs = computed_[si];

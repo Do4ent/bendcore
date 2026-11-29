@@ -13,6 +13,13 @@
 
 namespace bendcore::drawing_v2::annotations {
 
+// Обозначение справочного размера (DimensionDef::reference): ЕСКД — знак «*» после размерного
+// числа (ГОСТ 2.307-2011, разд. 4, справочные размеры; в технических требованиях — «* Размеры для
+// справок»), ISO —
+// размер в круглых скобках (ISO 129-1:2018, auxiliary dimensions). Номера пунктов — в
+// docs/drawing/ANNOTATIONS.md, «Справочные размеры».
+enum class ReferenceMark { Asterisk, Parentheses };
+
 struct AnnotationStyle {
     // Размерные числа — шрифт ГОСТ 2.304 высотой 3,5 (ГОСТ 2.307 рекомендует не менее 3,5).
     double textHeight = 3.5;
@@ -36,6 +43,8 @@ struct AnnotationStyle {
     double lineSpacing = 7.0;
     // Не писать нулевое предельное отклонение (ЕСКД); false — писать «0» (ISO 129-1).
     bool omitZeroDeviation = true;
+    // Справочный размер: «60*» (ЕСКД) или «(60)» (ISO).
+    ReferenceMark referenceMark = ReferenceMark::Asterisk;
     std::string layer = "DIM";
     int layerColor = 3;
     // Метрики шрифта для ширины текста (полки, рамки допусков): TrueTypeFont или

@@ -56,6 +56,8 @@ export interface DrawingRibbonState {
   canArrangeDimensions: boolean;
   /** The sheet of an assembly drawing has balloons. */
   canArrangeBalloons: boolean;
+  /** The panel "Reference dimensions from model measurements" is open. */
+  referenceOpen: boolean;
   modelChanged: boolean;
   picture: boolean;
   tab: 'sheet' | 'specification';
@@ -82,6 +84,8 @@ export interface DrawingRibbonActions {
   fit(): void;
   arrangeDimensions(): void;
   arrangeBalloons(): void;
+  /** Opens / closes the panel of reference dimensions from saved model measurements. */
+  toggleReference(): void;
   showTab(tab: 'sheet' | 'specification'): void;
   exportFile(format: 'pdf' | 'dxf' | 'svg'): void;
   exportSheetPdf(): void;
@@ -267,6 +271,24 @@ export function drawingRibbon(t: Translate, s: DrawingRibbonState, a: DrawingRib
               size: 'large',
               disabled: off || !s.canArrangeDimensions,
               onClick: a.arrangeDimensions,
+            },
+          ],
+        },
+        {
+          id: 'reference',
+          label: t('ribbon.group.reference'),
+          items: [
+            {
+              id: 'referenceDimension',
+              testId: 'reference-dimension',
+              icon: 'measure',
+              label: t('drawing.reference.command'),
+              tip: t('drawing.reference.commandHint'),
+              size: 'large',
+              active: s.referenceOpen,
+              className: s.referenceOpen ? 'dr-active' : undefined,
+              disabled: off,
+              onClick: a.toggleReference,
             },
           ],
         },

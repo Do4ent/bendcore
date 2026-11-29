@@ -34,6 +34,7 @@ import type {
 } from '../../wasm/bendcore_drawing_api.mjs';
 import SheetCanvas, { Handle, SheetCanvasHandle } from './SheetCanvas';
 import { GroupDrawingPanel, GroupSpecificationPanel } from './GroupPanels';
+import { ReferencePanel, referenceViewOf } from './ReferencePanel';
 import { FONT_FAMILY, FONT_FILE, defaultDrawingBaseUrl, loadDrawingFrom } from './drawingLoader';
 import { printDocument, printHtml } from './printSheet';
 import { CHARACTERISTICS, SCALES, SHEET_SIDES, STANDARD_VIEWS } from './labels';
@@ -273,6 +274,9 @@ export default function DrawingEditorApp({
   const [threadTol, setThreadTol] = useState('6H');
   const [auxAngle, setAuxAngle] = useState('-45');
   const [auxRotated, setAuxRotated] = useState(false);
+  const [referenceOpen, setReferenceOpen] = useState(false);
+  const [referenceView, setReferenceView] = useState('');
+  const [referenceDiameter, setReferenceDiameter] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     let cancelled = false;
@@ -980,6 +984,7 @@ export default function DrawingEditorApp({
       auxiliaryReady: auxAngle.trim() !== '' && Number.isFinite(Number(auxAngle.replace(',', '.'))),
       canArrangeDimensions: Boolean(sheet && selected && sheet.dimensions.some((x) => x.view === selected.id)),
       canArrangeBalloons: desc?.model.kind === 'assembly' && (sheet?.balloons ?? []).length > 0,
+      referenceOpen,
       modelChanged: Boolean(staleness?.modelChanged),
       picture: Boolean(picture),
       tab,
@@ -1027,6 +1032,7 @@ export default function DrawingEditorApp({
       fit: () => canvas.current?.fit(),
       arrangeDimensions,
       arrangeBalloons,
+      toggleReference: () => setReferenceOpen((o) => !o),
       showTab: setTab,
       exportFile: (format) => void onExport(format),
       exportSheetPdf: () => void onExportSheetPdf(),
@@ -1464,11 +1470,37 @@ export default function DrawingEditorApp({
                 )}
               </div>
 
+              {referenceOpen && (
+                <ReferencePanel
+                  sheet={sheet}
+                  measurements={desc.measurements ?? []}
+                  view={referenceViewOf(sheet, referenceView, selectedView)}
+                  setView={setReferenceView}
+                  diameter={referenceDiameter}
+                  setDiameter={setReferenceDiameter}
+                  run={run}
+                  t={t}
+                />
+              )}
+
               <h2>{t('drawing.annotations')}</h2>
               <ul className="dr-list" data-testid="annotation-list">
                 {sheet.dimensions.map((d) => (
-                  <li key={d.id} className={d.state === 'dangling' ? 'dr-dangling' : ''} data-testid={`dimension-${d.id}`} data-value={d.value} data-group={d.group ?? ''}>
+                  <li
+                    key={d.id}
+                    className={d.state === 'dangling' ? 'dr-dangling' : ''}
+                    data-testid={`dimension-${d.id}`}
+                    data-value={d.value}
+                    data-group={d.group ?? ''}
+                    data-reference={d.reference ? 'true' : 'false'}
+                    data-measurement={d.measurement ?? ''}
+                  >
                     <span>{d.id}</span> {t(`drawing.dimType.${d.type}`)} <strong>{d.text}</strong>
+                    {d.reference && (
+                      <span className="dr-muted">
+                        {' '}{t('drawing.reference.mark')}{d.measurement ? ` ${t('drawing.reference.fromMeasurement', { id: d.measurement })}` : ''}
+                      </span>
+                    )}
                     {d.group && (
                       <span className="dr-muted" title={t('drawing.groupHint')}>
                         {' '}{t(d.groupMode === 'baseline' ? 'drawing.groupBaseline' : 'drawing.groupChain', { group: d.group })}
@@ -1493,15 +1525,17 @@ export default function DrawingEditorApp({
                         }}
                       />
                     )}
-                    <input
-                      className="dr-tol"
-                      placeholder={t('drawing.tolerancePlaceholder')}
-                      defaultValue={d.tolerance ?? ''}
-                      title={t('drawing.toleranceHint')}
-                      onBlur={(e) => {
-                        if ((e.target.value || null) !== d.tolerance) run(t('drawing.done.dimTolerance'), (h) => h.setDimension(sheet.id, d.id, { tolerance: e.target.value || null }));
-                      }}
-                    />
+                    {!d.reference && (
+                      <input
+                        className="dr-tol"
+                        placeholder={t('drawing.tolerancePlaceholder')}
+                        defaultValue={d.tolerance ?? ''}
+                        title={t('drawing.toleranceHint')}
+                        onBlur={(e) => {
+                          if ((e.target.value || null) !== d.tolerance) run(t('drawing.done.dimTolerance'), (h) => h.setDimension(sheet.id, d.id, { tolerance: e.target.value || null }));
+                        }}
+                      />
+                    )}
                     <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.dimRemoved'), (h) => h.removeAnnotation(sheet.id, d.id))}>×</button>
                   </li>
                 ))}
