@@ -62,7 +62,7 @@ describe('WasmClient.start and the module variant', () => {
       threads: 4,
     });
     off();
-    expect(inits[0]).toEqual({ type: 'init', module: 'kernel', baseUrl: 'http://h/kernel/', threadedBaseUrl: 'http://h/kernel-mt/', threads: 4 });
+    expect(inits[0]).toEqual({ type: 'init', module: 'kernel', baseUrl: 'http://h/kernel/', threadedBaseUrl: 'http://h/kernel-mt/', threads: 4, testFaults: false });
     expect(client.variant).toEqual(variant);
     expect(seen).toEqual(['kernel:threads:4']);
     client.cancel();

@@ -37,6 +37,7 @@ import type { Remote, WasmClient } from '../worker/wasmClient';
 import { waitIdle } from '../worker/idle';
 import type { EditorHostProps } from '../app/editorHost';
 import { useFaultReport } from '../app/faultReport';
+import { lostCalls, recoveryCauseText, recoveryFailedNotice } from '../app/recoveryNotice';
 import { caption, useI18n } from '../app/i18n';
 import ExportDialog from '../exchange/ExportDialog';
 import MassSection from '../exchange/MassSection';
@@ -137,7 +138,15 @@ export interface KernelViewerProps extends Pick<EditorHostProps, 'onFault' | 'ex
 const KernelViewerApp: React.FC<KernelViewerProps> = ({ onFault, importFile = null, onAssembly, exportRequest }) => {
   const { t } = useI18n();
   const [kernel, setKernel] = useState<WasmClient<Kernel> | null>(null);
-  useFaultReport(kernel as WasmClient<unknown> | null, onFault);
+  /** The recovery after a module failure (set below; the fault listener calls the latest). */
+  const recoverRef = useRef<(fault: { module: 'kernel' | 'modeling' | 'assembly' | 'drawing'; code: string; detail: string }) => Promise<void>>(async () => undefined);
+  useFaultReport(kernel as WasmClient<unknown> | null, (f) => void recoverRef.current(f));
+  /** The last file shown: opened again in a new worker after a module failure. */
+  const lastOpenedRef = useRef<{ fileName: string; bytes: Uint8Array } | null>(null);
+  /** A module failure is recovered automatically once; again only after a file opened. */
+  const autoRecoverRef = useRef(true);
+  const onFaultRef = useRef(onFault);
+  onFaultRef.current = onFault;
   const [kernelStatus, setKernelStatus] = useState<KernelViewerState['kernelStatus']>('loading');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<KernelViewerState['error']>(null);
@@ -249,8 +258,8 @@ const KernelViewerApp: React.FC<KernelViewerProps> = ({ onFault, importFile = nu
   }, [linearDeflection, angularDeflection]);
 
   const openBytes = useCallback(
-    async (fileName: string, bytes: Uint8Array) => {
-      if (!kernel) return;
+    async (fileName: string, bytes: Uint8Array, client: WasmClient<Kernel> | null = kernel) => {
+      if (!client) return;
       const format = importFormatOf(fileName);
       if (!format) {
         setError({ code: 'InvalidInput', message: t('exchange.unknownFormat', { name: fileName }) });
@@ -260,7 +269,7 @@ const KernelViewerApp: React.FC<KernelViewerProps> = ({ onFault, importFile = nu
       setError(null);
       setNotice(null);
       try {
-        const { shape, structure } = await kernel.root.importModel(bytes, format);
+        const { shape, structure } = await client.root.importModel(bytes, format);
         try {
           const counts = await shape.counts();
           const tessellated = await shape.tessellate(tessellationParams());
@@ -276,6 +285,8 @@ const KernelViewerApp: React.FC<KernelViewerProps> = ({ onFault, importFile = nu
           };
           void shapeRef.current?.dispose();
           shapeRef.current = shape;
+          lastOpenedRef.current = { fileName, bytes };
+          autoRecoverRef.current = true;
           setModel(summary);
           setMesh(tessellated);
           setSelection(null);
@@ -297,6 +308,46 @@ const KernelViewerApp: React.FC<KernelViewerProps> = ({ onFault, importFile = nu
   );
 
   const openFile = useCallback(async (file: File) => openBytes(file.name, new Uint8Array(await file.arrayBuffer())), [openBytes]);
+
+  /**
+   * After a module failure (docs/ui/APP_SHELL.md, «Восстановление после прерывания и сбоя»): a
+   * new worker, and the last file shown is opened in it again. The viewer has no edits, so there
+   * is no history to keep; the call that failed (e.g. the import of another file) is not repeated.
+   */
+  const recover = async (fault: { module: 'kernel' | 'modeling' | 'assembly' | 'drawing'; code: string; detail: string }) => {
+    const old = kernelRef.current;
+    if (!old) return;
+    const lost = old.pendingCalls().map((c) => c.method);
+    const cause = { kind: 'fault' as const, ...fault };
+    shapeRef.current = null;
+    setKernel(null);
+    setKernelStatus('loading');
+    if (!autoRecoverRef.current) {
+      setKernelStatus('failed');
+      setError({ code: fault.code, message: recoveryFailedNotice(t, cause, t('recovery.repeated')) });
+      onFaultRef.current?.({ ...fault, recovering: false });
+      return;
+    }
+    autoRecoverRef.current = false;
+    onFaultRef.current?.({ ...fault, recovering: true });
+    try {
+      const k = await loadKernelFrom(defaultKernelBaseUrl());
+      setKernel(k);
+      setKernelStatus('ready');
+      const last = lastOpenedRef.current;
+      setModel(null);
+      setMesh(null);
+      if (last) await openBytes(last.fileName, last.bytes, k);
+      const parts = [recoveryCauseText(t, cause), last ? t('recovery.viewerReopened', { name: last.fileName }) : t('recovery.viewerEmpty')];
+      if (lost.length) parts.push(t('recovery.lost', { calls: lostCalls(lost) }));
+      setNotice(parts.join(' '));
+    } catch (e) {
+      setKernelStatus('failed');
+      setError({ code: fault.code, message: recoveryFailedNotice(t, cause, describeError(e).message) });
+      onFaultRef.current?.({ ...fault, recovering: false });
+    }
+  };
+  recoverRef.current = recover;
 
   // The file of "Import STEP/IGES" opens once the module is ready.
   const importedRef = useRef(false);

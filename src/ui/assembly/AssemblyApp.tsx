@@ -5,8 +5,10 @@
  * patterns, undo/redo (Ctrl+Z / Ctrl+Y), JSON and STEP files.
  *
  * Every action is an assembly document call, executed in the WASM worker (docs/ui/APP_SHELL.md):
- * a long one (solve, interference) shows the progress indicator and can be cancelled, then the
- * document is reloaded from the snapshot taken after the last completed change. The geometry shown is the kernel's tessellation of
+ * a long one (solve, interference) shows the progress indicator and can be cancelled. After a
+ * cancel or a module failure the worker is restarted and the document rebuilt from its edit
+ * journal with the undo history, or from the snapshot taken after the last completed change
+ * (docs/ui/APP_SHELL.md, «Восстановление после прерывания и сбоя»). The geometry shown is the kernel's tessellation of
  * the part definitions placed by the document. window.bendcoreAssembly exposes the page state
  * (read-only) and view helpers for end-to-end tests.
  */
@@ -55,7 +57,13 @@ import type { V3 } from './assemblyMath';
 import { defaultAssemblyBaseUrl, loadAssemblyFrom } from './assemblyLoader';
 import type { DragStart } from './AssemblyViewport';
 import type { Remote, WasmClient } from '../worker/wasmClient';
-import { isCancelled } from '../worker/wasmClient';
+import { isCancelled, isModuleFault } from '../worker/wasmClient';
+import { EditJournal, READ_ONLY_METHODS, packJournal, unpackJournal } from '../worker/editJournal';
+import type { JournalRecord } from '../worker/editJournal';
+import { recoverDocument } from '../worker/recovery';
+import type { RecoveryEditor, RecoveryOutcome } from '../worker/recovery';
+import { draftRestoreNotice, recoveryFailedNotice, recoveryNotice } from '../app/recoveryNotice';
+import type { RecoveryCause } from '../app/recoveryNotice';
 import { waitIdle } from '../worker/idle';
 import { LatestRunner } from '../worker/latestRunner';
 import BusyIndicator from '../app/BusyIndicator';
@@ -184,7 +192,13 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
 }) => {
   const { t, lang } = useI18n();
   const [kernel, setKernel] = useState<WasmClient<AssemblyKernel> | null>(null);
-  useFaultReport(kernel as WasmClient<unknown> | null, onFault);
+  /** The recovery after a module failure (set below; the fault listener calls the latest). */
+  const recoverRef = useRef<(cause: RecoveryCause) => Promise<void>>(async () => undefined);
+  useFaultReport(kernel as WasmClient<unknown> | null, (f) => void recoverRef.current({ kind: 'fault', ...f }));
+  /** Kernel calls of the document since its base (undo history across a worker restart). */
+  const journal = useRef(new EditJournal()).current;
+  /** A module failure is recovered automatically once; again only after a completed operation. */
+  const autoRecoverRef = useRef(true);
   const kernelRef = useRef(kernel);
   kernelRef.current = kernel;
   const docRef = useRef<AssemblyDoc | null>(null);
@@ -197,8 +211,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   const partsRef = useRef<PartSource[]>(initial?.parts ?? []);
   const defaultMaterialRef = useRef(defaultMaterial);
   defaultMaterialRef.current = defaultMaterial;
-  const hostRef = useRef({ onChange, onFile, onOpenPart });
-  hostRef.current = { onChange, onFile, onOpenPart };
+  const hostRef = useRef({ onChange, onFile, onOpenPart, onFault });
+  hostRef.current = { onChange, onFile, onOpenPart, onFault };
   const openInputRef = useRef<HTMLInputElement | null>(null);
   const dragRunner = useRef(new LatestRunner()).current;
   const [notice, setNotice] = useState<string | null>(null);
@@ -379,11 +393,19 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     if (docRef.current !== doc) return;
     snapshotRef.current = text;
     const st = await doc.state();
+    if (docRef.current !== doc) return;
+    journal.commit(text, JSON.stringify(st.history));
     hostRef.current.onChange?.(
-      { kind: 'assembly', name: `${st.name || 'assembly'}.bcasm.json`, text, parts: partsRef.current },
+      { kind: 'assembly', name: `${st.name || 'assembly'}.bcasm.json`, text, parts: partsRef.current, journal: packJournal(journal.record(), text) },
       text !== savedRef.current,
     );
   }, []);
+
+  /** Registers a subassembly source in the module; the journal keeps it for a new worker. */
+  const registerSource = async (root: Remote<AssemblyKernel>, name: string, text: string) => {
+    await root.registerSource(name, text);
+    journal.noteModuleCall('registerSource', [name, text]);
+  };
 
   /** Runs a document edit and refreshes; edits invalidate the interference report. */
   const refreshRef = useRef(refresh);
@@ -401,6 +423,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
           setSelectedPair(null);
           await refreshRef.current(opts);
           await takeSnapshot(doc).catch(() => undefined);
+          autoRecoverRef.current = true;
           return true;
         } catch (e) {
           if (isCancelled(e) || docRef.current !== doc) return false;
@@ -419,10 +442,16 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     [takeSnapshot],
   );
 
-  const replaceDocument = useCallback((doc: AssemblyDoc, saved: string | null, disposeOld = true) => {
+  /**
+   * Makes `raw` the editor's document. Its journal starts empty (the next snapshot is its base),
+   * or continues `journalFrom` (the document was rebuilt from that journal).
+   */
+  const replaceDocument = useCallback((raw: AssemblyDoc, saved: string | null, disposeOld = true, journalFrom: JournalRecord | null = null) => {
     const old = docRef.current;
     if (old && disposeOld) void old.dispose().catch(() => undefined);
-    docRef.current = doc;
+    if (journalFrom) journal.adopt(journalFrom);
+    else journal.restart();
+    docRef.current = journal.track(raw, READ_ONLY_METHODS.assembly);
     savedRef.current = saved;
     snapshotRef.current = saved;
     meshesRef.current = {};
@@ -445,8 +474,22 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
         return;
       }
       let doc: AssemblyDoc;
+      let restored: { record: JournalRecord | null; outcome: RecoveryOutcome } | null = null;
+      const stored = !importFile && initial?.journal ? unpackJournal(initial.journal, initial.text) : null;
       if (importFile) {
         doc = await importAssembly(client.root, importFile.format, importFile.text);
+      } else if (initial && stored) {
+        // A draft with its edit journal: rebuilt with the undo history (or loaded from its text).
+        let first: WasmClient<AssemblyKernel> | null = client;
+        const r = await recoverDocument(stored, initial.text, assemblyRecovery(async () => {
+          const c = first ?? (await loadAssemblyFrom(defaultAssemblyBaseUrl()));
+          first = null;
+          return c;
+        }));
+        client = r.client;
+        doc = r.doc as AssemblyDoc;
+        restored = { record: r.outcome.kind === 'history' ? stored : null, outcome: r.outcome };
+        hostRef.current.onFile?.(initial);
       } else if (initial) {
         doc = (await client.root.loadDocument(initial.text)).document;
         hostRef.current.onFile?.(initial);
@@ -455,14 +498,19 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       }
       if (cancelled) return;
       setKernel(client);
-      docRef.current = doc;
-      savedRef.current = initial && !initialDirty ? initial.text : null;
+      replaceDocument(doc, initial && !initialDirty ? initial.text : null, true, restored?.record ?? null);
       snapshotRef.current = initial?.text ?? (await doc.save());
+      if (restored) setNotice(draftRestoreNotice(t, restored.outcome));
       setStatus('ready');
     })().catch((e) => {
       if (cancelled) return;
       setStatus('failed');
       fail(e);
+      // The module failed in its first call (the opened file): nothing completed to recover.
+      if (isModuleFault(e)) {
+        const f = e as { code: string; detail: string };
+        hostRef.current.onFault?.({ module: 'assembly', code: f.code, detail: f.detail, recovering: false });
+      }
     });
     return () => {
       cancelled = true;
@@ -479,34 +527,67 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status]);
 
+  /** How the recovery loads an assembly from text and reads it back (src/ui/worker/recovery.ts). */
+  const assemblyRecovery = (start: () => Promise<WasmClient<AssemblyKernel>>): RecoveryEditor<WasmClient<AssemblyKernel>, AssemblyDoc> => ({
+    start,
+    load: async (client, text) => {
+      for (const p of partsRef.current) await client.root.registerSource(p.name, p.text);
+      return (await client.root.loadDocument(text)).document;
+    },
+    current: async (doc) => {
+      const text = await doc.save();
+      return { snapshot: text, history: JSON.stringify((await doc.state()).history) };
+    },
+    dispose: (doc) => doc.dispose(),
+  });
+
   /**
-   * Cancels the running kernel call: the worker is terminated, a new one is started and the
-   * document is loaded from the last snapshot (the cancelled change and the undo history are lost).
+   * After a cancel (the running call is stopped by terminating the worker) or a module failure:
+   * a new worker, the document rebuilt from the journal with its undo history, or loaded from
+   * the last snapshot without it. Not restored: the interrupted operation (its calls are listed
+   * in the notice), the interference report, the exploded view position.
    */
-  const cancelOperation = async () => {
+  const recover = async (cause: RecoveryCause) => {
     const old = kernelRef.current;
     if (!old) return;
-    old.cancel(t('assembly.cancelledByUser'));
+    if (cause.kind === 'cancel') old.cancel(t('assembly.cancelledByUser'));
     dragRunner.clear();
+    const record = journal.record();
+    const lost = journal.lost();
+    const moduleCalls = journal.moduleEntries();
+    const snapshot = snapshotRef.current;
+    const saved = savedRef.current;
+    // Calls failing with the old worker now end quietly (their run() sees another document).
+    docRef.current = null;
     setKernel(null);
     setStatus('loading');
     queueRef.current = Promise.resolve();
-    const snapshot = snapshotRef.current;
-    const saved = savedRef.current;
+    if (cause.kind === 'fault') {
+      const info = { module: cause.module, code: cause.code, detail: cause.detail };
+      if (!autoRecoverRef.current) {
+        setStatus('failed');
+        setError({ code: cause.code, message: recoveryFailedNotice(t, cause, t('recovery.repeated')) });
+        hostRef.current.onFault?.({ ...info, recovering: false });
+        return;
+      }
+      autoRecoverRef.current = false;
+      hostRef.current.onFault?.({ ...info, recovering: true });
+    }
     try {
-      const client = await loadAssemblyFrom(defaultAssemblyBaseUrl());
-      for (const p of partsRef.current) await client.root.registerSource(p.name, p.text);
-      const doc = snapshot ? (await client.root.loadDocument(snapshot)).document : await client.root.createDocument(t('assembly.defaultName'));
-      setKernel(client);
-      replaceDocument(doc, saved, false);
+      const r = await recoverDocument(record, snapshot, assemblyRecovery(() => loadAssemblyFrom(defaultAssemblyBaseUrl())), moduleCalls);
+      const doc = r.doc ?? (await r.client.root.createDocument(t('assembly.defaultName')));
+      setKernel(r.client);
+      replaceDocument(doc, saved, false, r.outcome.kind === 'history' ? record : null);
       snapshotRef.current = snapshot;
       setStatus('ready');
-      setNotice(t('busy.cancelled'));
+      setNotice(recoveryNotice(t, cause, r.outcome, lost));
     } catch (e) {
       setStatus('failed');
-      setError({ code: 'Cancelled', message: t('busy.restoreFailed', { reason: (e as Error).message }) });
+      setError({ code: cause.kind === 'cancel' ? 'Cancelled' : cause.code, message: recoveryFailedNotice(t, cause, (e as Error).message) });
+      if (cause.kind === 'fault') hostRef.current.onFault?.({ module: cause.module, code: cause.code, detail: cause.detail, recovering: false });
     }
   };
+  recoverRef.current = recover;
 
   // ---------------------------------------------------------------- files
 
@@ -554,7 +635,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     if (!kernel) return;
     for (const f of files) {
       await run(async (doc) => {
-        await kernel.root.registerSource(f.name, f.text);
+        await registerSource(kernel.root, f.name, f.text);
         const first = (await doc.state()).occurrences.length === 0;
         await doc.insertSubassembly({ source: f.name, name: baseName(f.name), fixed: first, beside: !first });
       });
@@ -568,7 +649,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     if (!kernel || files.length === 0) return;
     try {
       // Every chosen file is available as a subassembly source; the first one is opened.
-      for (const f of files) await kernel.root.registerSource(f.name, f.text);
+      for (const f of files) await registerSource(kernel.root, f.name, f.text);
       const { document: doc, report } = await kernel.root.loadDocument(files[0].text);
       partsRef.current = [];
       replaceDocument(doc, files[0].text);
@@ -1072,7 +1153,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
         tabs={ribbon.tabs}
         status={
           <>
-            <BusyIndicator client={kernel} onCancel={() => void cancelOperation()} />
+            <BusyIndicator client={kernel} onCancel={() => void recover({ kind: 'cancel' })} />
             <span className="kv-status" data-testid="status">
               {status === 'loading' && t('assembly.loading')}
               {status === 'failed' && t('assembly.failed')}

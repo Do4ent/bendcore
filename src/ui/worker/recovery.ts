@@ -15,10 +15,12 @@
  */
 
 import { KernelError } from '../../wasm/bendcore_kernel_api.mjs';
-import { JournalRecord, replayEntries } from './editJournal';
+import { JournalEntry, JournalRecord, replayEntries } from './editJournal';
 
 export interface RecoveryClient {
   readonly terminated: boolean;
+  /** The module object: JournalRecord.module calls are replayed on it. */
+  readonly root: object;
   dispose(): void;
 }
 
@@ -56,8 +58,15 @@ export async function recoverDocument<C extends RecoveryClient, D>(
   record: JournalRecord | null,
   snapshot: string | null,
   editor: RecoveryEditor<C, D>,
+  moduleCalls: readonly JournalEntry[] = record?.module ?? [],
 ): Promise<Recovered<C, D>> {
-  let client = await editor.start();
+  const start = async () => {
+    const c = await editor.start();
+    // Failures of these calls show up when the document that needs them is loaded.
+    if (moduleCalls.length > 0) await replayEntries(c.root, moduleCalls);
+    return c;
+  };
+  let client = await start();
   const target = record?.snapshot ?? snapshot;
   if (target === null) return { client, doc: null, outcome: { kind: 'empty' } };
   const truncated = record?.truncated ?? false;
@@ -83,7 +92,7 @@ export async function recoverDocument<C extends RecoveryClient, D>(
     if (doc !== null && !client.terminated) await editor.dispose(doc).catch(() => undefined);
     if (client.terminated) {
       client.dispose();
-      client = await editor.start();
+      client = await start();
     }
   }
   const doc = await editor.load(client, target);

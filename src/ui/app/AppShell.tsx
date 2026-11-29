@@ -38,6 +38,7 @@ import type { TemplateModelChoice } from './TemplatePanel';
 import { downloadText } from './editorHost';
 import { migrateDrawingDocument, packDrawingFile, readDrawingFiles } from '../drawing/drawingFile';
 import type { ModuleFaultInfo } from './faultReport';
+import { MODULE_KEY } from './recoveryNotice';
 import type { ModuleKind, ModuleVariant } from '../worker/protocol';
 import './AppShell.css';
 import { kernelMessageLine, localizeKernelError } from './kernelMessages';
@@ -69,7 +70,7 @@ interface Tab {
   defaultMaterial?: { name: string; density: number } | null;
 }
 
-interface TabFault extends ModuleFaultInfo {
+interface TabFault extends Omit<ModuleFaultInfo, 'recovering'> {
   /** When the draft of the last completed document was written; null — not written. */
   draftAt: number | null;
   /** Why the draft was not written (storage closed, nothing to save, write failed). */
@@ -111,12 +112,6 @@ const KIND_KEY: Record<TabKind, MessageKey> = {
   viewer: 'kind.imported',
 };
 
-const MODULE_KEY: Record<ModuleKind, MessageKey> = {
-  kernel: 'module.kernel',
-  modeling: 'module.modeling',
-  assembly: 'module.assembly',
-  drawing: 'module.drawing',
-};
 
 const timeText = (ms: number) => new Date(ms).toLocaleTimeString();
 
@@ -324,16 +319,33 @@ const AppShell: React.FC = () => {
 
   /**
    * The module of a tab failed: the last completed document of the tab (its latest onChange
-   * snapshot) is written as a draft at once, the tab shows the failure and a restart button.
+   * snapshot, with its edit journal) is written as a draft at once. While the editor recovers by
+   * itself (`recovering`) that is all; when it could not, the tab shows the failure and a
+   * restart button.
    */
   const onModuleFault = useCallback(
     (id: string, info: ModuleFaultInfo) => {
       const tab = tabsRef.current.find((x) => x.id === id);
       if (!tab || tab.fault) return;
-      const setFault = (fault: TabFault) => setTabs((list) => list.map((x) => (x.id === id ? { ...x, fault } : x)));
-      const base: TabFault = { ...info, draftAt: null, draftError: null, restarting: false };
-      notify('error', `${t('fault.title')}: ${info.code}: ${info.detail}`);
       const s = storeRef.current;
+      if (info.recovering) {
+        notify('error', `${t('fault.title')}: ${info.code}: ${info.detail}. ${t('fault.recovering')}`);
+        if (s && tab.snapshot && tab.dirty) {
+          const now = Date.now();
+          pendingDrafts.current.delete(id);
+          s.putDrafts([{ id, file: tab.snapshot, savedAt: now }]).then(
+            () => {
+              storedDrafts.current.add(id);
+              setDraftSavedAt(now);
+            },
+            (e: unknown) => notify('error', t('status.draftUnavailable', { reason: e instanceof Error ? e.message : String(e) })),
+          );
+        }
+        return;
+      }
+      const setFault = (fault: TabFault) => setTabs((list) => list.map((x) => (x.id === id ? { ...x, fault } : x)));
+      const base: TabFault = { module: info.module, code: info.code, detail: info.detail, draftAt: null, draftError: null, restarting: false };
+      notify('error', `${t('fault.title')}: ${info.code}: ${info.detail}`);
       if (!tab.snapshot) {
         setFault({ ...base, draftError: t('fault.nothingToSave') });
         return;

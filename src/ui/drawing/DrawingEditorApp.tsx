@@ -72,7 +72,13 @@ import {
   viewPointToModel,
 } from './sheetGeometry';
 import type { Remote, WasmClient } from '../worker/wasmClient';
-import { isCancelled } from '../worker/wasmClient';
+import { isCancelled, isModuleFault } from '../worker/wasmClient';
+import { EditJournal, READ_ONLY_METHODS, packJournal, unpackJournal } from '../worker/editJournal';
+import type { JournalRecord } from '../worker/editJournal';
+import { recoverDocument } from '../worker/recovery';
+import type { RecoveryEditor } from '../worker/recovery';
+import { draftRestoreNotice, recoveryFailedNotice, recoveryNotice } from '../app/recoveryNotice';
+import type { RecoveryCause } from '../app/recoveryNotice';
 import { waitIdle } from '../worker/idle';
 import BusyIndicator from '../app/BusyIndicator';
 import { useHotkeys } from '../app/hotkeys';
@@ -197,7 +203,15 @@ export default function DrawingEditorApp({
 }: EditorHostProps = {}): JSX.Element {
   const { t } = useI18n();
   const [kernel, setKernel] = useState<WasmClient<DrawingKernel> | null>(null);
-  useFaultReport(kernel as WasmClient<unknown> | null, onFault);
+  /** The recovery after a module failure (set below; the fault listener calls the latest). */
+  const recoverRef = useRef<(cause: RecoveryCause) => Promise<void>>(async () => undefined);
+  useFaultReport(kernel as WasmClient<unknown> | null, (f) => void recoverRef.current({ kind: 'fault', ...f }));
+  /** Kernel calls of the drawing since its base (undo history across a worker restart). */
+  const journal = useRef(new EditJournal()).current;
+  /** A module failure is recovered automatically once; again only after a completed operation. */
+  const autoRecoverRef = useRef(true);
+  /** Undo/redo state of the drawing from the last refresh (the journal's history key). */
+  const historyRef = useRef<unknown>(null);
   const kernelRef = useRef(kernel);
   kernelRef.current = kernel;
   /** Serialises drawing bodies: one runs at a time, in click order. */
@@ -216,8 +230,8 @@ export default function DrawingEditorApp({
   const savedRef = useRef<string | null>(null);
   /** Dissolved sub-assemblies of the session (the drawing document does not hold them). */
   const dissolvedRef = useRef<string[]>([]);
-  const hostRef = useRef({ onChange, onFile });
-  hostRef.current = { onChange, onFile };
+  const hostRef = useRef({ onChange, onFile, onFault });
+  hostRef.current = { onChange, onFile, onFault };
   const [notice, setNotice] = useState<string | null>(null);
   const [status, setStatus] = useState<DrawingEditorState['status']>('loading');
   const [error, setError] = useState<DrawingEditorState['error']>(null);
@@ -273,7 +287,7 @@ export default function DrawingEditorApp({
         setKernel(k);
         setStatus('ready');
         setMessage(t('drawing.ready'));
-        if (initial) void openInitial(k.root, initial);
+        if (initial) void openInitial(k, initial);
       })
       .catch((e) => {
         if (cancelled) return;
@@ -314,6 +328,7 @@ export default function DrawingEditorApp({
       setDesc(description);
       dissolvedRef.current = description.dissolvedAssemblies;
       groupSpecRef.current = description.groupSpecification;
+      historyRef.current = description.history;
       setSheetId(id);
       setPicture(pic);
       setVariables(vars);
@@ -333,8 +348,9 @@ export default function DrawingEditorApp({
     const groupSpecification = groupSpecRef.current;
     snapshotRef.current = { text, model, name: names.drawing, modelName: names.model, dissolvedAssemblies, groupSpecification };
     const file = packDrawingFile({ drawing: text, model, modelName: names.model, dissolvedAssemblies, groupSpecification: groupSpecification ?? undefined });
+    journal.commit(file, JSON.stringify(historyRef.current));
     hostRef.current.onChange?.(
-      { kind: 'drawing', name: names.drawing, text: file },
+      { kind: 'drawing', name: names.drawing, text: file, journal: packJournal(journal.record(), file) },
       savedKey(text, dissolvedAssemblies, groupSpecification) !== savedRef.current,
     );
   }, []);
@@ -367,7 +383,10 @@ export default function DrawingEditorApp({
         if (!keepPicks) setPickState(emptyPicks);
         try {
           await refresh(next);
-          if (ok) await takeSnapshot(d);
+          if (ok) {
+            await takeSnapshot(d);
+            autoRecoverRef.current = true;
+          }
         } catch (e) {
           if (!isCancelled(e)) setError(errorOf(e));
         }
@@ -389,13 +408,17 @@ export default function DrawingEditorApp({
     model: string,
     saved: string | null = null,
     k: DrawingModule | undefined = kernel?.root,
+    journalFrom: JournalRecord | null = null,
   ): Promise<boolean> => {
     if (!k) return false;
     try {
       const d = await make(k);
       const old = drawingRef.current;
       if (old) void old.dispose().catch(() => undefined);
-      drawingRef.current = d;
+      // The journal starts at the next snapshot (a new drawing), or continues `journalFrom`.
+      if (journalFrom) journal.adopt(journalFrom);
+      else journal.restart();
+      drawingRef.current = journal.track(d, READ_ONLY_METHODS.drawing);
       savedRef.current = saved;
       namesRef.current = { drawing: name, model };
       setModelName(model);
@@ -437,7 +460,33 @@ export default function DrawingEditorApp({
     setError({ code: 'InvalidInput', message: e.code === 'needsModel' ? t('drawing.file.needsModel') : e.detail });
 
   /** Document given by the shell: a model to draw, or a drawing file. */
-  const openInitial = async (k: DrawingModule, file: DocumentFile) => {
+  const openInitial = async (client: WasmClient<DrawingKernel>, file: DocumentFile) => {
+    const k = client.root;
+    const stored = file.kind === 'drawing' && file.journal ? unpackJournal(file.journal, file.text) : null;
+    if (stored) {
+      // A draft with its edit journal: rebuilt with the undo history (or loaded from its text).
+      let first: WasmClient<DrawingKernel> | null = client;
+      try {
+        const r = await recoverDocument(stored, file.text, drawingRecovery(async () => {
+          const c = first ?? (await loadDrawingFrom(defaultDrawingBaseUrl()));
+          first = null;
+          return c;
+        }));
+        if (r.client !== client) setKernel(r.client);
+        const doc = r.doc;
+        const content = unpackDrawingFile(file.text);
+        if (doc && content.ok) {
+          await openDrawing(async () => doc, file.name, content.content.modelName, null, r.client.root, r.outcome.kind === 'history' ? stored : null);
+          setNotice(draftRestoreNotice(t, r.outcome));
+        }
+      } catch (e) {
+        if (isCancelled(e)) return;
+        setError(errorOf(e));
+        setMessage(t('drawing.openFailed', { name: file.name }));
+        if (isModuleFault(e)) hostRef.current.onFault?.({ module: 'drawing', code: errorOf(e).code, detail: errorOf(e).message, recovering: false });
+      }
+      return;
+    }
     if (file.kind === 'drawing') {
       const r = unpackDrawingFile(file.text);
       if (!r.ok) {
@@ -515,42 +564,84 @@ export default function DrawingEditorApp({
   };
 
   /**
-   * Cancels the running kernel call (e.g. a long HLR): the worker is terminated, a new one is
-   * started and the drawing is loaded from the last snapshot with its model.
+   * How the recovery loads a drawing from its file text (drawing, model and settings) and reads
+   * it back (src/ui/worker/recovery.ts).
    */
-  const cancelOperation = async () => {
+  const drawingRecovery = (start: () => Promise<WasmClient<DrawingKernel>>): RecoveryEditor<WasmClient<DrawingKernel>, Drawing> => ({
+    start,
+    load: async (client, text) => {
+      const r = unpackDrawingFile(text);
+      if (!r.ok) throw new Error(r.error.detail);
+      const c = r.content;
+      return (await loadWithSettings(client.root, c.drawing, c.model, c.dissolvedAssemblies, c.groupSpecification)).drawing;
+    },
+    current: async (d, target) => {
+      const r = unpackDrawingFile(target);
+      const [text, model, description] = await Promise.all([d.save(), d.saveModel(), d.describe()]);
+      const snapshot = packDrawingFile({
+        drawing: text,
+        model,
+        modelName: r.ok ? r.content.modelName : namesRef.current.model,
+        dissolvedAssemblies: description.dissolvedAssemblies,
+        groupSpecification: description.groupSpecification ?? undefined,
+      });
+      return { snapshot, history: JSON.stringify(description.history) };
+    },
+    dispose: (d) => d.dispose(),
+  });
+
+  /**
+   * After a cancel (e.g. a long HLR; the worker is terminated) or a module failure: a new worker,
+   * the drawing rebuilt from the journal with its undo history, or loaded from the last snapshot
+   * with its model. Not restored: the interrupted operation (its calls are listed in the notice),
+   * the report of an update from the model.
+   */
+  const recover = async (cause: RecoveryCause) => {
     const old = kernelRef.current;
     if (!old) return;
-    old.cancel(t('drawing.cancelledByUser'));
+    if (cause.kind === 'cancel') old.cancel(t('drawing.cancelledByUser'));
+    const record = journal.record();
+    const lost = journal.lost();
+    const snap = snapshotRef.current;
+    const snapText = snap
+      ? packDrawingFile({ drawing: snap.text, model: snap.model, modelName: snap.modelName, dissolvedAssemblies: snap.dissolvedAssemblies, groupSpecification: snap.groupSpecification ?? undefined })
+      : null;
+    const saved = savedRef.current;
+    // Calls failing with the old worker now end quietly (their run() sees another drawing).
+    drawingRef.current = null;
     setKernel(null);
     setStatus('loading');
     queueRef.current = Promise.resolve();
-    const snap = snapshotRef.current;
-    const saved = savedRef.current;
-    drawingRef.current = null;
-    try {
-      const client = await loadDrawingFrom(defaultDrawingBaseUrl());
-      setKernel(client);
-      setStatus('ready');
-      if (snap) {
-        await openDrawing(
-          async (m) => (await loadWithSettings(m, snap.text, snap.model, snap.dissolvedAssemblies, snap.groupSpecification)).drawing,
-          snap.name,
-          snap.modelName,
-          saved,
-          client.root,
-        );
+    if (cause.kind === 'fault') {
+      const info = { module: cause.module, code: cause.code, detail: cause.detail };
+      if (!autoRecoverRef.current) {
+        setStatus('failed');
+        setError({ code: cause.code, message: recoveryFailedNotice(t, cause, t('recovery.repeated')) });
+        hostRef.current.onFault?.({ ...info, recovering: false });
+        return;
       }
-      else {
+      autoRecoverRef.current = false;
+      hostRef.current.onFault?.({ ...info, recovering: true });
+    }
+    try {
+      const r = await recoverDocument(record, snapText, drawingRecovery(() => loadDrawingFrom(defaultDrawingBaseUrl())));
+      setKernel(r.client);
+      setStatus('ready');
+      const doc = r.doc;
+      if (doc && snap) {
+        await openDrawing(async () => doc, snap.name, snap.modelName, saved, r.client.root, r.outcome.kind === 'history' ? record : null);
+      } else {
         setDesc(null);
         setPicture(null);
       }
-      setNotice(t('busy.cancelled'));
+      setNotice(recoveryNotice(t, cause, r.outcome, lost));
     } catch (e) {
       setStatus('failed');
-      setError({ code: 'Cancelled', message: t('busy.restoreFailed', { reason: errorOf(e).message }) });
+      setError({ code: cause.kind === 'cancel' ? 'Cancelled' : cause.code, message: recoveryFailedNotice(t, cause, errorOf(e).message) });
+      if (cause.kind === 'fault') hostRef.current.onFault?.({ module: cause.module, code: cause.code, detail: cause.detail, recovering: false });
     }
   };
+  recoverRef.current = recover;
 
   const onExport = async (format: 'pdf' | 'dxf' | 'svg') => {
     const d = drawingRef.current;
@@ -943,7 +1034,7 @@ export default function DrawingEditorApp({
 
   return (
     <div className="dr-root">
-      <Ribbon title={t('drawing.title')} testId="drawing-ribbon" quick={ribbon.quick} tabs={ribbon.tabs} status={<BusyIndicator client={kernel} onCancel={() => void cancelOperation()} />} />
+      <Ribbon title={t('drawing.title')} testId="drawing-ribbon" quick={ribbon.quick} tabs={ribbon.tabs} status={<BusyIndicator client={kernel} onCancel={() => void recover({ kind: 'cancel' })} />} />
 
       <div className="dr-main">
         <aside className="dr-left">

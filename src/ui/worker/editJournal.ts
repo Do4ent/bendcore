@@ -49,6 +49,12 @@ export interface JournalRecord {
   truncated: boolean;
   /** Estimated size of the entries' arguments, bytes. */
   bytes: number;
+  /**
+   * Calls on the module object (not the document) the document depends on, e.g. the sources an
+   * assembly registers for its subassemblies: replayed on the new module before the base is
+   * loaded. One per method and first argument (the latest), kept across documents.
+   */
+  module: JournalEntry[];
 }
 
 export interface JournalLimits {
@@ -134,6 +140,7 @@ export class EditJournal {
   private nextCall = 1;
   /** Proxies of an earlier document stop recording when the document is replaced. */
   private generation = 0;
+  private readonly moduleCalls = new Map<string, JournalEntry>();
 
   constructor(readonly limits: JournalLimits = DEFAULT_JOURNAL_LIMITS) {}
 
@@ -155,6 +162,7 @@ export class EditJournal {
   /** Continues a journal after its document was rebuilt in a new worker (or restored from a draft). */
   adopt(record: JournalRecord): void {
     this.generation++;
+    for (const e of record.module) this.noteModuleCall(e.method, e.args);
     this.base = record.base;
     this.entries = record.entries.slice();
     this.bytes = record.bytes;
@@ -256,6 +264,20 @@ export class EditJournal {
     this.interrupted = [];
   }
 
+  /**
+   * A call on the module object that succeeded and that a document may need (noted by the
+   * editor; see JournalRecord.module).
+   */
+  noteModuleCall(method: string, args: unknown[]): void {
+    const key = `${method}\u0000${String(args[0])}`;
+    this.moduleCalls.delete(key);
+    this.moduleCalls.set(key, { method, args: cloneArgs(args), ok: true });
+  }
+
+  moduleEntries(): JournalEntry[] {
+    return [...this.moduleCalls.values()];
+  }
+
   /** The committed journal, or null before the first commit. */
   record(): JournalRecord | null {
     if (this.base === null || this.snapshot === null) return null;
@@ -267,6 +289,7 @@ export class EditJournal {
       history: this.history,
       truncated: this.truncated,
       bytes: this.bytes,
+      module: this.moduleEntries(),
     };
   }
 
@@ -298,6 +321,7 @@ export function asJournalRecord(v: unknown): JournalRecord | null {
     history: typeof r.history === 'string' ? r.history : '',
     truncated: r.truncated === true,
     bytes: typeof r.bytes === 'number' ? r.bytes : estimateBytes(r.entries),
+    module: Array.isArray(r.module) ? r.module.filter((e) => e && typeof e.method === 'string' && Array.isArray(e.args)) : [],
   };
 }
 
