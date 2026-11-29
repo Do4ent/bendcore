@@ -34,6 +34,8 @@ import AssemblyConfigurationPanel from './AssemblyConfigurationPanel';
 import { assemblyTableInput } from './configurationTable';
 import AssemblyViewport, { pathKey } from './AssemblyViewport';
 import { MeasurePanel, SectionPanel } from '../kernel/ViewToolsPanel';
+import { SavedMeasurementsPanel, SavedSectionsPanel } from '../kernel/SavedViewsPanel';
+import { activeSection, liveSectionSpec, measureOfRow, savedPlane } from '../kernel/savedViews';
 import { SelectionPanel } from '../kernel/SelectionPanel';
 import { combineSelection, defaultFilter } from '../kernel/selection';
 import type { SelectOp, SelectionFilter } from '../kernel/selection';
@@ -98,6 +100,8 @@ export interface AssemblyPageState {
   selectedComponent: number | null;
   /** Measurement tool (docs/ui/KERNEL_VIEWPORT.md). */
   tools: ViewTools['state'];
+  /** Saved measurement drawn in the viewport (the lists are in state.sections and state.measurements). */
+  shownMeasureId: string | null;
   /** Type filters, box switch and the selected elements and components (docs/ui/ASSEMBLY_UI.md). */
   elements: {
     faceTypes: readonly string[];
@@ -247,7 +251,19 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       ),
     [parts, meshes],
   );
+  // Saved sections and measurements (docs/ui/ASSEMBLY_UI.md): the section that cuts replaces the live one.
+  const savedSections = state?.sections ?? [];
+  const savedMeasures = state?.measurements ?? [];
+  const [shownMeasureId, setShownMeasureId] = useState<string | null>(null);
+  const cuttingSection = useMemo(() => activeSection(savedSections), [savedSections]);
+  const forcedPlane = useMemo(() => (cuttingSection ? savedPlane(cuttingSection) : null), [cuttingSection]);
+  const shownMeasure = useMemo(() => {
+    const row = savedMeasures.find((m) => m.id === shownMeasureId);
+    return row ? measureOfRow(row) : null;
+  }, [savedMeasures, shownMeasureId]);
   const tools = useViewTools({
+    forcedPlane,
+    shownMeasure,
     measure: async (spec) => {
       const doc = docRef.current;
       if (!doc) throw new Error('no document');
@@ -274,6 +290,42 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   const [selTotal, setSelTotal] = useState<number | null>(null);
   const toolsRef = useRef(tools);
   toolsRef.current = tools;
+
+  const saveLiveSection = () => {
+    const live = toolsRef.current.savableSection;
+    if (!live || live.section.axis === undefined) return;
+    const spec = liveSectionSpec(live.section, live.position);
+    spec.visible = cuttingSection === null;
+    void run(async (d) => {
+      await d.addSection(spec as Parameters<AssemblyDoc['addSection']>[0]);
+    }).then((ok) => {
+      const sp = toolsRef.current.sectionPanel;
+      if (ok && sp) sp.onChange({ ...sp.state, enabled: false });
+    });
+  };
+  const editSection = (id: string, edits: Parameters<AssemblyDoc['editSection']>[1]) => {
+    void run(async (d) => {
+      await d.editSection(id, edits);
+    });
+  };
+  const setSectionVisible = (id: string, visible: boolean) => {
+    // One section cuts at a time: turning one on turns the visible one off; both are one history step per call.
+    const others = visible ? savedSections.filter((r) => r.id !== id && r.visible) : [];
+    void run(async (d) => {
+      for (const r of others) await d.editSection(r.id, { visible: false });
+      await d.editSection(id, { visible });
+    });
+  };
+  const saveMeasure = () => {
+    const spec = toolsRef.current.savableMeasure;
+    if (!spec) return;
+    void run(async (d) => {
+      const id = await d.addMeasurement(spec as Parameters<AssemblyDoc['addMeasurement']>[0]);
+      setShownMeasureId(id);
+    }).then((ok) => {
+      if (ok) toolsRef.current.measurePanel.onActive(false);
+    });
+  };
 
   const fail = (e: unknown) => {
     const err = e as { code?: string; detail?: string; message?: string };
@@ -886,6 +938,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     hole,
     selectedComponent,
     tools: tools.state,
+    shownMeasureId,
     elements: {
       faceTypes: selFilter.faceTypes,
       edgeTypes: selFilter.edgeTypes,
@@ -1100,6 +1153,26 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
           )}
           <MeasurePanel {...tools.measurePanel} meshHint={refMeshList.some((m) => m.visible)} />
           {tools.sectionPanel && <SectionPanel {...tools.sectionPanel} />}
+          <SavedSectionsPanel
+            rows={savedSections}
+            canSaveLive={tools.savableSection !== null}
+            onSaveLive={saveLiveSection}
+            onVisible={setSectionVisible}
+            onRename={(id, name) => editSection(id, { name })}
+            onOffset={(id, offset) => editSection(id, { offset })}
+            onFlip={(id, flip) => editSection(id, { flip })}
+            onRemove={(id) => void run((d) => d.removeSection(id))}
+          />
+          <SavedMeasurementsPanel
+            rows={savedMeasures}
+            canSave={tools.savableMeasure !== null}
+            blockedReason={tools.capturing && tools.picks.some((p) => p.kind === 'mesh') ? t('saved.measures.mesh') : null}
+            onSave={saveMeasure}
+            shownId={shownMeasureId}
+            onShow={setShownMeasureId}
+            onRename={(id, label) => void run((d) => d.setMeasurementLabel(id, label))}
+            onRemove={(id) => void run((d) => d.removeMeasurement(id))}
+          />
           <ReferenceMeshPanel
             items={refMeshList.map((m) => ({
               key: m.id,

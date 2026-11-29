@@ -728,6 +728,9 @@ val referenceMeshToJs(const a::AssemblyDocument& doc, const a::ReferenceMeshComp
     return x;
 }
 
+val savedSectionToJs(const a::AssemblyDocument& doc, const bendcore::modeling::SavedSection& e);
+val savedMeasurementToJs(const a::AssemblyMeasurementInfo& i);
+
 val stateToJs(const Session& s) {
     const a::AssemblyDocument& doc = s.active();
     const a::DocumentSolveReport report = currentReport(doc);
@@ -870,6 +873,12 @@ val stateToJs(const Session& s) {
     val meshes = val::array();
     for (const a::ReferenceMeshComponent& m : doc.referenceMeshes()) meshes.call<void>("push", referenceMeshToJs(doc, m));
     out.set("referenceMeshes", meshes);
+    val sections = val::array();
+    for (const auto& e : doc.sections()) sections.call<void>("push", savedSectionToJs(doc, e));
+    out.set("sections", sections);
+    val measurements = val::array();
+    for (const auto& i : doc.measurements()) measurements.call<void>("push", savedMeasurementToJs(i));
+    out.set("measurements", measurements);
     return out;
 }
 
@@ -1824,6 +1833,132 @@ TopoDS_Shape worldElement(const a::AssemblyDocument& doc, const val& ref, const 
     return shape.Moved(a::toLocation(world.value()));
 }
 
+// ------------------------------------------------------------------ saved sections and measurements
+
+val savedSectionToJs(const a::AssemblyDocument& doc, const bendcore::modeling::SavedSection& e) {
+    val o = val::object();
+    o.set("id", e.id);
+    o.set("name", e.name);
+    o.set("plane", std::string(bendcore::modeling::toString(e.axis)));
+    o.set("offset", e.offset);
+    o.set("flip", e.flip);
+    o.set("visible", e.visible);
+    auto plane = doc.sectionPlane(e.id);
+    if (plane) {
+        val origin = val::array(), normal = val::array();
+        for (int k = 0; k < 3; ++k) {
+            origin.call<void>("push", plane.value().origin[k]);
+            normal.call<void>("push", plane.value().normal[k]);
+        }
+        o.set("origin", origin);
+        o.set("normal", normal);
+    }
+    return o;
+}
+
+val savedMeasurementToJs(const a::AssemblyMeasurementInfo& i) {
+    val o = val::object();
+    o.set("id", i.saved.id);
+    o.set("label", i.saved.label);
+    o.set("type", std::string(bendcore::modeling::toString(i.saved.type)));
+    o.set("unit", i.unit);
+    o.set("value", i.value);
+    o.set("diameter", i.diameter);
+    o.set("dangling", i.dangling);
+    o.set("reason", i.reason);
+    val pts = val::array();
+    for (const k::Point3& p : i.points) {
+        val v = val::array();
+        for (int c = 0; c < 3; ++c) v.call<void>("push", p[c]);
+        pts.call<void>("push", v);
+    }
+    o.set("points", pts);
+    o.set("a", refToJs(i.saved.a));
+    o.set("b", i.saved.b ? refToJs(*i.saved.b) : val::null());
+    return o;
+}
+
+bendcore::modeling::SavedSection sectionFromJs(const val& spec, const bendcore::modeling::SavedSection& base) {
+    namespace bm = bendcore::modeling;
+    if (!isObject(spec)) throw InputError("section spec must be an object");
+    bm::SavedSection s = base;
+    if (present(spec["name"])) s.name = requireString(spec["name"], "spec.name");
+    if (present(spec["plane"])) {
+        const auto axis = bm::sectionAxisFromString(requireString(spec["plane"], "spec.plane"));
+        if (!axis) throw InputError("spec.plane must be 'X', 'Y' or 'Z'");
+        s.axis = *axis;
+    }
+    if (present(spec["offset"])) {
+        if (!spec["offset"].isNumber()) throw InputError("spec.offset must be a number");
+        s.offset = spec["offset"].as<double>();
+    }
+    s.flip = optionalBool(spec, "flip", s.flip, "spec");
+    s.visible = optionalBool(spec, "visible", s.visible, "spec");
+    return s;
+}
+
+// spec {name?, plane: 'X'|'Y'|'Z', offset (mm, world), flip?, visible?} -> id; one undo step.
+val asmAddSection(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        std::string id;
+        edit(s, "Add section", [&](a::AssemblyDocument& d) { id = take(d.addSection(sectionFromJs(spec, {}))); }, false);
+        return success(val(id));
+    });
+}
+
+val asmEditSection(std::uint32_t handle, val idValue, val edits) {
+    return withSession(handle, [&](Session& s) {
+        const std::string id = requireString(idValue, "id");
+        edit(s, "Edit section", [&](a::AssemblyDocument& d) {
+            for (const auto& e : d.sections())
+                if (e.id == id) return check(d.editSection(id, sectionFromJs(edits, e)));
+            throw InputError("no section '" + id + "'");
+        }, false);
+        return success(val(true));
+    });
+}
+
+val asmRemoveSection(std::uint32_t handle, val id) {
+    return withSession(handle, [&](Session& s) {
+        const std::string name = requireString(id, "id");
+        edit(s, "Remove section", [&](a::AssemblyDocument& d) { check(d.removeSection(name)); }, false);
+        return success(val(true));
+    });
+}
+
+// spec {type, a: {path, kind, index}, b?, label?} (world elements, as asmMeasure) -> id.
+val asmAddMeasurement(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const auto type = bendcore::modeling::measurementTypeFromString(requireString(spec["type"], "spec.type"));
+        if (!type) throw InputError("spec.type must be distance, angle, radius, area or length");
+        const a::GeometryRef first = refFromJs(spec["a"], "spec.a");
+        std::optional<a::GeometryRef> second;
+        if (bendcore::modeling::measurementOperands(*type) == 2) second = refFromJs(spec["b"], "spec.b");
+        const std::string label = present(spec["label"]) ? requireString(spec["label"], "spec.label") : std::string();
+        std::string id;
+        edit(s, "Add measurement", [&](a::AssemblyDocument& d) { id = take(d.addMeasurement(*type, first, second, label)); }, false);
+        return success(val(id));
+    });
+}
+
+val asmRemoveMeasurement(std::uint32_t handle, val id) {
+    return withSession(handle, [&](Session& s) {
+        const std::string name = requireString(id, "id");
+        edit(s, "Remove measurement", [&](a::AssemblyDocument& d) { check(d.removeMeasurement(name)); }, false);
+        return success(val(true));
+    });
+}
+
+val asmSetMeasurementLabel(std::uint32_t handle, val id, val label) {
+    return withSession(handle, [&](Session& s) {
+        const std::string name = requireString(id, "id");
+        const std::string text = requireString(label, "label");
+        edit(s, "Rename measurement", [&](a::AssemblyDocument& d) { check(d.setMeasurementLabel(name, text)); }, false);
+        return success(val(true));
+    });
+}
+
 // Measurement between elements of placed parts, world coordinates (analysis_common.hpp): spec
 // {type: distance | angle | length | area | radius, a: {path, kind, index}, b: {path, kind, index}};
 // a distance element may be a point on a reference mesh {kind: 'mesh', mesh: id, triangle, point}.
@@ -2399,6 +2534,12 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmRemoveMesh", &asmRemoveMesh);
     emscripten::function("asmMeshGeometry", &asmMeshGeometry);
     emscripten::function("asmMeshSection", &asmMeshSection);
+    emscripten::function("asmAddSection", &asmAddSection);
+    emscripten::function("asmEditSection", &asmEditSection);
+    emscripten::function("asmRemoveSection", &asmRemoveSection);
+    emscripten::function("asmAddMeasurement", &asmAddMeasurement);
+    emscripten::function("asmRemoveMeasurement", &asmRemoveMeasurement);
+    emscripten::function("asmSetMeasurementLabel", &asmSetMeasurementLabel);
     emscripten::function("asmMeasure", &asmMeasure);
     emscripten::function("asmSection", &asmSection);
     emscripten::function("asmInterference", &asmInterference);

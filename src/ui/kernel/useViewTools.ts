@@ -4,6 +4,7 @@
 // viewport. A change of `modelKey` (the model was rebuilt) drops the picks and recomputes the section.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { savableMeasure } from './savedViews';
 import { DEFAULT_SECTION, addPick, clipEquation, formatMeasure, measureOverlay, measureSpec, sectionPlane } from './viewTools';
 import type { Box3, MeasurePick, MeasureResult, MeasureSpecOut, MeasureType, SectionPlaneOut, SectionState, Vec3 } from './viewTools';
 import type { MeasurePanelProps, SectionPanelProps } from './ViewToolsPanel';
@@ -25,6 +26,10 @@ export interface ViewToolsOptions {
   modelKey: unknown;
   /** Delay of the section recomputation after the slider moves, ms. */
   sectionDelay?: number;
+  /** A saved section that cuts the model: it replaces the live section of the slider. */
+  forcedPlane?: { origin: Vec3; normal: Vec3; position: number } | null;
+  /** A saved measurement chosen in the list: drawn while no measurement is being collected. */
+  shownMeasure?: MeasureResult | null;
 }
 
 export interface ViewTools {
@@ -46,6 +51,10 @@ export interface ViewTools {
     sectionLines: Float32Array[];
     measure: { lines: Vec3[][]; anchor: Vec3; label: string } | null;
   };
+  /** Spec of the measurement shown, to save it in the document; null without a complete measurement of elements. */
+  savableMeasure: MeasureSpecOut | null;
+  /** The live section (axis, side) and its position on the axis (mm), to save it; null while it is off. */
+  savableSection: { section: SectionState; position: number } | null;
   /** For the page's test API. */
   state: {
     measureActive: boolean;
@@ -107,7 +116,8 @@ export function useViewTools(options: ViewToolsOptions): ViewTools {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, type, picks]);
 
-  const plane = section.enabled && options.box ? sectionPlane(section, options.box) : null;
+  const live = section.enabled && options.box ? sectionPlane(section, options.box) : null;
+  const plane = options.forcedPlane ?? live;
   const planeKey = plane ? `${plane.origin.join(',')}|${plane.normal.join(',')}` : '';
 
   // The section contour and area, after the slider rests.
@@ -151,15 +161,17 @@ export function useViewTools(options: ViewToolsOptions): ViewTools {
   );
 
   const viewport = useMemo(() => {
-    const overlay = result ? measureOverlay(result) : null;
+    const shown = result ?? options.shownMeasure ?? null;
+    const overlay = shown ? measureOverlay(shown) : null;
     return {
       clip: plane ? clipEquation(plane) : null,
       sectionLines: outcome ? outcome.polylines : NO_LINES,
-      measure: result && overlay ? { ...overlay, label: formatMeasure(result) } : null,
+      measure: shown && overlay ? { ...overlay, label: formatMeasure(shown) } : null,
     };
     // planeKey stands for the plane.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [planeKey, outcome, result]);
+  }, [planeKey, outcome, result, options.shownMeasure]);
+  const savable = active && result ? savableMeasure(type, picks, options.withPath === true) : null;
   const fixedKind = type === 'length' ? 'edge' : type === 'area' ? 'face' : null;
 
   return {
@@ -202,6 +214,8 @@ export function useViewTools(options: ViewToolsOptions): ViewTools {
         }
       : null,
     viewport,
+    savableMeasure: savable,
+    savableSection: live && !options.forcedPlane ? { section, position: live.position } : null,
     state: {
       measureActive: active,
       measureType: type,

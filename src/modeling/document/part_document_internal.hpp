@@ -92,6 +92,8 @@ struct PartDocument::State {
     ConfigurationTable table;
     DocumentProperties properties;
     std::vector<MeshEntry> meshes;
+    std::vector<SavedSection> sections;
+    std::vector<SavedMeasurement> measurements;
 };
 
 struct PartDocument::Transactions {

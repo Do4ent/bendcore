@@ -1506,6 +1506,151 @@ val docSection(std::uint32_t handle, val target, val plane, double deflection) {
     });
 }
 
+// ------------------------------------------------------------------ saved sections and measurements
+
+val sectionInfoJs(const m::SectionInfo& i) {
+    val o = val::object();
+    o.set("id", i.saved.id);
+    o.set("name", i.saved.name);
+    o.set("plane", std::string(m::toString(i.saved.axis)));
+    o.set("datum", i.saved.datum);
+    o.set("offset", i.saved.offset);
+    o.set("flip", i.saved.flip);
+    o.set("visible", i.saved.visible);
+    o.set("dangling", i.dangling);
+    o.set("reason", i.reason);
+    o.set("origin", point(i.plane.origin));
+    o.set("normal", point(i.plane.normal));
+    return o;
+}
+
+m::SavedSection sectionFromJs(const val& spec, const m::SavedSection& base) {
+    if (!isObject(spec)) throw InputError("section spec must be an object");
+    m::SavedSection s = base;
+    if (present(spec["name"])) s.name = requireString(spec["name"], "spec.name");
+    if (present(spec["plane"])) {
+        const auto axis = m::sectionAxisFromString(requireString(spec["plane"], "spec.plane"));
+        if (!axis) throw InputError("spec.plane must be 'X', 'Y', 'Z' or 'datum'");
+        s.axis = *axis;
+    }
+    if (present(spec["datum"])) s.datum = requireString(spec["datum"], "spec.datum");
+    if (present(spec["offset"])) {
+        if (!spec["offset"].isNumber()) throw InputError("spec.offset must be a number");
+        s.offset = spec["offset"].as<double>();
+    }
+    s.flip = optionalBool(spec, "flip", s.flip, "spec");
+    s.visible = optionalBool(spec, "visible", s.visible, "spec");
+    return s;
+}
+
+// Saved sections: [{id, name, plane: 'X'|'Y'|'Z'|'datum', datum, offset, flip, visible, dangling,
+// reason, origin, normal}] (docs/ui/KERNEL_VIEWPORT.md, "Сохранённые сечения и измерения").
+val docSections(std::uint32_t handle) {
+    return withDocument(handle, [](m::PartDocument& doc) {
+        val out = val::array();
+        for (const m::SectionInfo& i : doc.sections()) out.call<void>("push", sectionInfoJs(i));
+        return success(out);
+    });
+}
+
+// spec {name?, plane, datum?, offset?, flip?, visible?} -> id; one undo step.
+val docAddSection(std::uint32_t handle, val spec) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        auto id = doc.addSection(sectionFromJs(spec, m::SavedSection{}));
+        if (!id) return failure(id.error());
+        return success(val(id.value()));
+    });
+}
+
+// edits: the same fields, those given replace the saved ones; one undo step.
+val docEditSection(std::uint32_t handle, val idValue, val edits) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        const std::string id = requireString(idValue, "id");
+        for (const m::SectionInfo& i : doc.sections()) {
+            if (i.saved.id == id) return status(doc.editSection(id, sectionFromJs(edits, i.saved)));
+        }
+        return failure("InvalidInput", "no section '" + id + "'");
+    });
+}
+
+val docRemoveSection(std::uint32_t handle, val id) {
+    return withDocument(handle, [&](m::PartDocument& doc) { return status(doc.removeSection(requireString(id, "id"))); });
+}
+
+val measurementInfoJs(const m::MeasurementInfo& i) {
+    val o = val::object();
+    o.set("id", i.saved.id);
+    o.set("label", i.saved.label);
+    o.set("type", std::string(m::toString(i.saved.type)));
+    o.set("unit", i.unit);
+    o.set("value", i.value);
+    o.set("diameter", i.diameter);
+    o.set("dangling", i.dangling);
+    o.set("reason", i.reason);
+    val pts = val::array();
+    for (const k::Point3& p : i.points) pts.call<void>("push", point(p));
+    o.set("points", pts);
+    auto element = [&](const m::TopoReference& r, const std::string& name, std::size_t index) {
+        val e = val::object();
+        e.set("kind", std::string(m::toString(r.kind)));
+        e.set("name", i.dangling ? r.name : name);
+        e.set("index", i.dangling ? val::null() : val(static_cast<double>(index)));
+        return e;
+    };
+    o.set("a", element(i.saved.a, i.nameA, i.indexA));
+    o.set("b", i.saved.b ? element(*i.saved.b, i.nameB, i.indexB) : val::null());
+    return o;
+}
+
+// Saved measurements, recomputed on every call: [{id, label, type, unit, value, diameter, dangling,
+// reason, points, a: {kind, name, index}, b}]; a dangling one keeps its last value, index is null.
+val docMeasurements(std::uint32_t handle) {
+    return withDocument(handle, [](m::PartDocument& doc) {
+        val out = val::array();
+        for (const m::MeasurementInfo& i : doc.measurements()) out.call<void>("push", measurementInfoJs(i));
+        return success(out);
+    });
+}
+
+// spec {type, a: {kind, index}, b?, label?} with indices of the final shape -> id.
+val docAddMeasurement(std::uint32_t handle, val spec) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const auto type = m::measurementTypeFromString(requireString(spec["type"], "spec.type"));
+        if (!type) throw InputError("spec.type must be distance, angle, radius, area or length");
+        const m::NamedShape shape = doc.finalShape();
+        if (shape.isNull()) throw InputError("the part has no body to measure");
+        auto reference = [&](const val& ref, const std::string& what) -> m::TopoReference {
+            if (!isObject(ref)) throw InputError(what + " must be {kind, index}");
+            const auto kind = m::elementKindFromString(requireString(ref["kind"], what + ".kind"));
+            if (!kind) throw InputError(what + ".kind must be 'face' or 'edge'");
+            const int index = requireInt(ref["index"], what + ".index");
+            if (index < 0 || static_cast<std::size_t>(index) >= shape.count(*kind))
+                throw InputError(what + ": element " + std::to_string(index) + " does not exist");
+            auto r = m::makeReference(shape, shape.element(*kind, static_cast<std::size_t>(index)));
+            if (!r) throw InputError(what + ": " + r.error().message);
+            return r.value();
+        };
+        m::TopoReference a = reference(spec["a"], "spec.a");
+        std::optional<m::TopoReference> b;
+        if (m::measurementOperands(*type) == 2) b = reference(spec["b"], "spec.b");
+        const std::string label = present(spec["label"]) ? requireString(spec["label"], "spec.label") : std::string();
+        auto id = doc.addMeasurement(*type, std::move(a), std::move(b), label);
+        if (!id) return failure(id.error());
+        return success(val(id.value()));
+    });
+}
+
+val docRemoveMeasurement(std::uint32_t handle, val id) {
+    return withDocument(handle, [&](m::PartDocument& doc) { return status(doc.removeMeasurement(requireString(id, "id"))); });
+}
+
+val docSetMeasurementLabel(std::uint32_t handle, val id, val label) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        return status(doc.setMeasurementLabel(requireString(id, "id"), requireString(label, "label")));
+    });
+}
+
 // Built-in material library (bendcore_kernel_analysis).
 val materialLibrary() { return success(bendcore::wasm_analysis::materialsToJs()); }
 
@@ -1553,6 +1698,14 @@ EMSCRIPTEN_BINDINGS(bendcore_modeling) {
     emscripten::function("docMeshGeometry", &docMeshGeometry);
     emscripten::function("docMeshSection", &docMeshSection);
     emscripten::function("docMeshSectionSketch", &docMeshSectionSketch);
+    emscripten::function("docSections", &docSections);
+    emscripten::function("docAddSection", &docAddSection);
+    emscripten::function("docEditSection", &docEditSection);
+    emscripten::function("docRemoveSection", &docRemoveSection);
+    emscripten::function("docMeasurements", &docMeasurements);
+    emscripten::function("docAddMeasurement", &docAddMeasurement);
+    emscripten::function("docRemoveMeasurement", &docRemoveMeasurement);
+    emscripten::function("docSetMeasurementLabel", &docSetMeasurementLabel);
     emscripten::function("materialLibrary", &materialLibrary);
     emscripten::function("docConfigurations", &docConfigurations);
     emscripten::function("docDocumentProperties", &docDocumentProperties);

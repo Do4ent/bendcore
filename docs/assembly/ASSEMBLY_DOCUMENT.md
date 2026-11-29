@@ -578,9 +578,12 @@ load 'parts/shaft.json' …»). Сломанное сопряжение сохр
 
 ### 10.5 Версии и миграция
 
-`AssemblyDocument::kFormatVersion = 4`. Версия новее — `Unsupported`; старее — миграция при
+`AssemblyDocument::kFormatVersion = 5`. Версия новее — `Unsupported`; старее — миграция при
 загрузке (`LoadReport::migrated`), сохранение всегда в текущей версии.
 
+- **v5**: сохранённые сечения и измерения `"sections"` и `"measurements"` (раздел 15); файл без
+  них отличается от v4 только номером версии (формат всегда пишется текущей версией, прежние
+  версии программы такой файл отклоняют).
 - **v4**: справочные сетки `"referenceMeshes"` и счётчик `next.referenceMesh` (раздел 14); файл
   без сеток отличается от v3 только номером версии.
 
@@ -706,3 +709,46 @@ kernel::TriangleMesh world = doc.worldReferenceMesh(id).value();   // масшт
 {"position", "rotation"}, "visible", "opacity", "data": "<base64>"}]`, `next.referenceMesh`;
 при загрузке файл читается заново, ошибка — с кодом читателя.
 
+## 15. Сохранённые сечения и измерения
+
+Две необязательные части документа сборки (как справочные сетки): записываются в файл (версия 5),
+входят в снимок отмены `AssemblyHistory` (любая правка через `apply` — один шаг), не решаются и не
+входят в BOM, массы, STEP. Исходник — `src/assembly_v2/document/saved_views.cpp`, общие типы и
+измерение элементов — `include/bendcore/modeling/saved_views.hpp`. Интерфейс —
+`docs/ui/KERNEL_VIEWPORT.md`, «Сохранённые сечения и измерения»; `docs/ui/ASSEMBLY_UI.md`.
+
+```cpp
+modeling::SavedSection s; s.axis = modeling::SectionAxis::Z; s.offset = 12.5; s.flip = false; s.visible = true;
+std::string id = doc.addSection(s).value();           // Section001…; плоскость X, Y или Z мировой СК, мм
+modeling::SectionPlane p = doc.sectionPlane(id).value();   // origin, normal с учётом flip
+doc.editSection(id, s); doc.removeSection(id);
+
+auto m = doc.addMeasurement(modeling::MeasurementType::Distance, faceRef(a, i), faceRef(b, j), "Зазор");
+for (const AssemblyMeasurementInfo& i : doc.measurements()) i.value, i.unit, i.points /* мир, мм */, i.dangling, i.reason;
+```
+
+- **Сечение.** Только X, Y, Z (во сборке нет вспомогательных плоскостей: `Datum` — `Unsupported`).
+- **Измерение.** Ссылка — `GeometryRef`: путь вхождений и элемент. `addMeasurement` заменяет
+  индекс именем из карты имён детали (`Definition::elementMap`), поэтому ссылка переживает замену
+  и перезагрузку геометрии (`reloadPart`, `replaceOccurrenceDefinition`): имя разрешается так же,
+  как у сопряжений (точное имя → история → сигнатура); без карты имён (STEP, BRep) остаётся
+  индекс. Значение пересчитывается при каждом чтении: формы элементов берутся из определений и
+  переносятся в мировую СК положением вхождения по пути (`worldPlacement`), поэтому
+  перемещение компонента и решение сопряжений меняют значение. Исчезнувшее вхождение (удалено,
+  путь в файле не найден), подавленный компонент, элемент без имени в новой геометрии, неизмеримая
+  пара — `dangling` с причиной (`element A: …` / `element B: …`, `component 'имя' is suppressed`,
+  `occurrence N no longer exists`); `value` — последнее найденное.
+- **Файл.** `"sections": [{"id", "name", "plane": "X"|"Y"|"Z", "offset", "flip", "visible"}]`,
+  `"measurements": [{"id", "label", "type", "a", "b"?, "value", "unit"}]`, ссылка — как у
+  сопряжений (`path`, `kind`, `name` | `index`; путь внутри внешней подсборки — локальными ID её
+  файла). Версия записи — `kFormatVersion = 5`. При загрузке ссылка на вхождение, которого нет в
+  файле, — не ошибка: измерение читается висячим (путь сохраняется как есть); неизвестный вид,
+  плоскость, не конечное смещение, нет второго элемента — `ParseError` с идентификатором записи.
+
+Проверка — `test_assembly_document_saved_views`: две вхождения пластины 60 × 40 × 20, расстояние
+между гранями +X первой и −X второй при сдвиге 100 — 40, после сдвига до 130 — 70, после изменения
+размера детали в источнике на 80 и `reloadPart` — 50, значение следует и точки лежат на гранях в
+мировых координатах; ссылка хранит имя; удалённый компонент — висячее с `element B`, последнее
+значение 40, отмена возвращает; отказ (одна грань, длина грани, неизвестное вхождение, индекс вне
+диапазона); сечения — правка, отмена, `Datum` отклонён, файл версии 5; файл тем же текстом;
+файл версии 4 читается (`migrated`), путь 777 — висячее, неверный вид — ошибка.

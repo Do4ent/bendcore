@@ -543,8 +543,8 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
     try {
         // Without a configuration table the document is written as v3, readable by older versions.
         // ...and without reference meshes as v4, so that older versions refuse a file whose meshes
-        // they would drop.
-        json doc{{"format", kFormatName}, {"version", !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
+        // they would drop; likewise with saved sections and measurements as v6.
+        json doc{{"format", kFormatName}, {"version", (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
         json vars = json::array();
         for (const auto& [name, expr] : variables_) vars.push_back(json{{"name", name}, {"expression", expr}});
         doc["variables"] = vars;
@@ -628,6 +628,29 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
                                       {"data", base64Encode(std::vector<std::uint8_t>(e.data->begin(), e.data->end()))}});
             }
             doc["referenceMeshes"] = meshes;
+        }
+        if (!sections_.empty()) {
+            json arr = json::array();
+            for (const SectionInfo& i : sections()) {
+                const SavedSection& e = i.saved;
+                json o{{"id", e.id}, {"name", e.name}, {"plane", toString(e.axis)}, {"offset", e.offset},
+                       {"flip", e.flip}, {"visible", e.visible}};
+                if (e.axis == SectionAxis::Datum) o["datum"] = e.datum;
+                arr.push_back(std::move(o));
+            }
+            doc["sections"] = arr;
+        }
+        if (!measurements_.empty()) {
+            json arr = json::array();
+            // The value of a measurement that no longer resolves is the last one found.
+            for (const MeasurementInfo& i : measurements()) {
+                const SavedMeasurement& e = i.saved;
+                json o{{"id", e.id}, {"label", e.label}, {"type", toString(e.type)}, {"a", referenceToJson(e.a)},
+                       {"value", i.value}, {"unit", i.unit}};
+                if (e.b) o["b"] = referenceToJson(*e.b);
+                arr.push_back(std::move(o));
+            }
+            doc["measurements"] = arr;
         }
         // Document properties: optional fields, readers of v3-v5 without them ignore them; the
         // material keeps the shape the page has written since v3 ({"id", "density"}).
@@ -775,6 +798,41 @@ Result<PartDocument> PartDocument::fromJson(std::string_view text, std::shared_p
                 spec.data.assign(bytes->begin(), bytes->end());
                 auto id = part.addReferenceMesh(std::move(spec));
                 if (!id) return R::failure(id.error().code, "reference mesh: " + id.error().message);
+            }
+        }
+        if (doc.contains("sections")) {
+            for (const auto& j : doc.at("sections")) {
+                SavedSection e;
+                e.id = j.at("id").get<std::string>();
+                e.name = j.value("name", e.id);
+                const std::string axis = j.value("plane", std::string("X"));
+                const auto a = sectionAxisFromString(axis);
+                if (!a) return R::failure(ErrorCode::ParseError, "section '" + e.id + "': unknown plane '" + axis + "'");
+                e.axis = *a;
+                e.datum = j.value("datum", std::string());
+                e.offset = j.value("offset", 0.0);
+                e.flip = j.value("flip", false);
+                e.visible = j.value("visible", true);
+                if (!std::isfinite(e.offset)) return R::failure(ErrorCode::ParseError, "section '" + e.id + "': offset is not finite");
+                part.sections_.push_back(std::move(e));
+            }
+        }
+        if (doc.contains("measurements")) {
+            for (const auto& j : doc.at("measurements")) {
+                SavedMeasurement e;
+                e.id = j.at("id").get<std::string>();
+                e.label = j.value("label", e.id);
+                const std::string type = j.at("type").get<std::string>();
+                const auto t = measurementTypeFromString(type);
+                if (!t) return R::failure(ErrorCode::ParseError, "measurement '" + e.id + "': unknown type '" + type + "'");
+                e.type = *t;
+                e.a = referenceFromJson(j.at("a"));
+                if (j.contains("b")) e.b = referenceFromJson(j.at("b"));
+                if (measurementOperands(e.type) == 2 && !e.b)
+                    return R::failure(ErrorCode::ParseError, "measurement '" + e.id + "': the second element is missing");
+                e.value = j.value("value", 0.0);
+                e.unit = j.value("unit", std::string(measurementUnit(e.type)));
+                part.measurements_.push_back(std::move(e));
             }
         }
         if (doc.contains("cache")) {

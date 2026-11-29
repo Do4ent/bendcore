@@ -8,6 +8,7 @@
 #include <bendcore/modeling/features.hpp>
 #include <bendcore/modeling/gear.hpp>
 #include <bendcore/modeling/naming.hpp>
+#include <bendcore/modeling/saved_views.hpp>
 #include <bendcore/modeling/part_sketch.hpp>
 #include <bendcore/kernel/reference_mesh.hpp>
 
@@ -269,6 +270,38 @@ struct SaveOptions {
     bool includeCache = false;  // BRep + element map of each built feature, keyed by input hash
 };
 
+// Saved measurement of the part (docs/modeling/PART_DOCUMENT.md, "Сохранённые сечения и
+// измерения"): type and the elements measured, kept as topological references into the final
+// shape. The value follows the model; an element that no longer resolves makes it dangling.
+struct SavedMeasurement {
+    std::string id;     // "Measure001"
+    std::string label;  // empty: the id
+    MeasurementType type = MeasurementType::Distance;
+    TopoReference a;
+    std::optional<TopoReference> b;  // distance and angle
+    double value = 0.0;              // last value found (kept when dangling)
+    std::string unit;
+};
+
+struct MeasurementInfo {
+    SavedMeasurement saved;
+    bool dangling = false;
+    std::string reason;        // dangling: which element and why
+    double value = 0.0;        // current value, the last one when dangling
+    std::string unit;
+    std::vector<kernel::Point3> points;
+    double diameter = 0.0;
+    std::string nameA, nameB;  // current names of the elements (after history / signature resolution)
+    std::size_t indexA = 0, indexB = 0;  // their indices in the final shape
+};
+
+struct SectionInfo {
+    SavedSection saved;
+    bool dangling = false;  // the datum plane is gone or is not a plane
+    std::string reason;
+    SectionPlane plane;     // meaningful when not dangling; `flip` applied
+};
+
 // Reference mesh of a part (docs/modeling/PART_DOCUMENT.md, "Справочная сетка"): an STL or 3MF
 // file embedded in the document, placed in the part coordinates and shown for reference. It is
 // not part of the feature tree: no body, no mass, no boolean operations, no rebuild.
@@ -417,6 +450,23 @@ public:
     Result<std::string> addMeshSectionSketch(const std::string& meshId, const std::string& plane, double offset,
                                              std::string sketchId = "", double tolerance = 1.0e-6);
 
+    // ---- saved sections and measurements (not part of the tree; recorded for undo).
+    // Section: plane X, Y or Z at `offset` mm, or the datum plane `datum` moved by `offset`.
+    // Empty id: Section001...; empty name: the id. InvalidInput: unknown datum, offset not finite,
+    // duplicate id.
+    Result<std::string> addSection(SavedSection section);
+    Status editSection(const std::string& id, SavedSection section);  // the id stays
+    Status removeSection(const std::string& id);
+    std::vector<SectionInfo> sections() const;
+    // Measurement between elements of the final shape: references come from makeReference.
+    // The value is measured at once (InvalidInput / Unsupported of the kernel are returned) and
+    // re-measured at every call of measurements(), so it follows rebuilds and undo.
+    Result<std::string> addMeasurement(MeasurementType type, TopoReference a, std::optional<TopoReference> b = {},
+                                       std::string label = {});
+    Status removeMeasurement(const std::string& id);
+    Status setMeasurementLabel(const std::string& id, const std::string& label);
+    std::vector<MeasurementInfo> measurements() const;
+
     // ---- undo / redo. Every successful editing call (variables, features, rollback) is
     // recorded; calls between beginTransaction and commitTransaction form one entry.
     // undo/redo restore the definitions and rebuild; results of restored states are reused
@@ -450,9 +500,10 @@ public:
     std::vector<BodyInfo> bodies() const;
 
     // ---- persistence (format "bendcore-part", version kFormatVersion)
-    // Version 4 adds "configurations", version 5 "referenceMeshes"; a document is written with
+    // Version 4 adds "configurations", version 5 "referenceMeshes", version 6 "sections" and
+    // "measurements"; a document is written with
     // the lowest version that holds its content (v3 without a table and meshes).
-    static constexpr int kFormatVersion = 5;
+    static constexpr int kFormatVersion = 6;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).
@@ -479,6 +530,9 @@ private:
     const Node* node(const std::string& id) const;
     MeshEntry* meshEntry(const std::string& id);
     const MeshEntry* meshEntry(const std::string& id) const;
+    // Stores the current value of every resolved saved measurement (the last one found, kept in
+    // the file while the measurement is dangling); called at the end of rebuild().
+    void refreshMeasurementValues();
     State captureState() const;
     void restoreState(State state);
     // Records an undo entry with `before` (state before a successful edit).
@@ -492,6 +546,8 @@ private:
     ConfigurationTable table_;
     DocumentProperties properties_;
     std::vector<MeshEntry> meshes_;
+    std::vector<SavedSection> sections_;
+    std::vector<SavedMeasurement> measurements_;
     std::unique_ptr<Transactions> transactions_;
 };
 

@@ -27,6 +27,8 @@ import type {
   PartDocumentProperties,
   PartMaterial,
   PartMesh,
+  SavedMeasurementInfo,
+  SavedSectionInfo,
   PartProperties,
   SketchData,
   VariableView,
@@ -39,6 +41,8 @@ import type { BoxResult, SelectOp } from '../kernel/selection';
 import { ReferenceMeshPanel } from '../kernel/ReferenceMeshPanel';
 import type { ReferenceMeshEdits } from '../kernel/ReferenceMeshPanel';
 import { MeasurePanel, SectionPanel } from '../kernel/ViewToolsPanel';
+import { SavedMeasurementsPanel, SavedSectionsPanel } from '../kernel/SavedViewsPanel';
+import { activeSection, datumPlaneIds, liveSectionSpec, measureOfRow, savedPlane, visibilityEdits } from '../kernel/savedViews';
 import { useViewTools } from '../kernel/useViewTools';
 import type { ViewTools } from '../kernel/useViewTools';
 import { boxOfPositions, meshSnap, unionBox } from '../kernel/viewTools';
@@ -144,6 +148,11 @@ export interface PartModelerState {
   configurationChecks: ConfigurationCheck[] | null;
   /** Reference meshes of the part (docs/ui/PART_MODELING_UI.md, "Справочная сетка"). */
   meshes: PartMeshInfo[];
+  /** Saved sections and measurements, as the document lists them (docs/ui/KERNEL_VIEWPORT.md). */
+  savedSections: SavedSectionInfo[];
+  savedMeasures: SavedMeasurementInfo[];
+  /** Saved measurement drawn in the viewport. */
+  shownMeasureId: string | null;
 }
 
 export interface PartModelerTestApi {
@@ -219,6 +228,9 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
   const [sketchMode, setSketchMode] = useState<{ featureId: string; isNew: boolean; body: KernelMesh | null } | null>(null);
   const [sketchPlane, setSketchPlane] = useState('XY');
   const [meshes, setMeshes] = useState<PartMeshInfo[]>([]);
+  const [savedSections, setSavedSections] = useState<SavedSectionInfo[]>([]);
+  const [savedMeasures, setSavedMeasures] = useState<SavedMeasurementInfo[]>([]);
+  const [shownMeasureId, setShownMeasureId] = useState<string | null>(null);
   const [meshGeoms, setMeshGeoms] = useState<ReadonlyMap<string, MeshGeometry>>(new Map());
   /** Display meshes by id with the placement they were fetched for. */
   const meshCacheRef = useRef(new Map<string, { placement: string; geometry: MeshGeometry }>());
@@ -284,7 +296,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     const doc = docRef.current;
     if (!doc) return;
     try {
-      const [features, state, variables, properties, shown, configurations, meshList, documentProperties] = await Promise.all([
+      const [features, state, variables, properties, shown, configurations, meshList, documentProperties, sectionList, measureList] = await Promise.all([
         doc.features(),
         doc.state(),
         doc.variables(),
@@ -293,6 +305,8 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
         doc.configurations(),
         doc.meshes(),
         doc.documentProperties(),
+        doc.sections(),
+        doc.measurements(),
       ]);
       // Display meshes: fetched again only when the placement of a mesh changed.
       const cache = meshCacheRef.current;
@@ -316,6 +330,8 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       if (docRef.current !== doc) return;
       setSnapshot({ features, doc: state, variables, properties, configurations, documentProperties });
       setMeshes(meshList);
+      setSavedSections(sectionList);
+      setSavedMeasures(measureList);
       setMeshGeoms(geoms);
       setShownBodies(bodies);
       setMesh(shown);
@@ -610,7 +626,16 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
   );
   const visibleMeshIdsRef = useRef<string[]>([]);
   visibleMeshIdsRef.current = visibleMeshes.map((m) => m.id);
+  // The saved section that cuts the model replaces the live one; a saved measurement chosen in the list is drawn.
+  const cuttingSection = useMemo(() => activeSection(savedSections), [savedSections]);
+  const forcedPlane = useMemo(() => (cuttingSection ? savedPlane(cuttingSection) : null), [cuttingSection]);
+  const shownMeasure = useMemo(() => {
+    const row = savedMeasures.find((m) => m.id === shownMeasureId);
+    return row ? measureOfRow(row) : null;
+  }, [savedMeasures, shownMeasureId]);
   const tools = useViewTools({
+    forcedPlane,
+    shownMeasure,
     measure: async (spec) => {
       const doc = docRef.current;
       if (!doc) throw new Error('no document');
@@ -630,6 +655,56 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
   });
   const toolsRef = useRef(tools);
   toolsRef.current = tools;
+  const datumPlanes = useMemo(() => datumPlaneIds(snapshot.features), [snapshot.features]);
+
+  // Saved sections and measurements: every edit is a call to the document (file and undo).
+  const saveLiveSection = () => {
+    const live = toolsRef.current.savableSection;
+    if (!live) return;
+    const spec = liveSectionSpec(live.section, live.position);
+    spec.visible = cuttingSection === null;
+    void run(async (d) => {
+      await d.addSection(spec);
+    }).then((ok) => {
+      const sp = toolsRef.current.sectionPanel;
+      if (ok && sp) sp.onChange({ ...sp.state, enabled: false });
+    });
+  };
+  const addDatumSection = (datum: string, offset: number) => {
+    void run(async (d) => {
+      await d.addSection({ plane: 'datum', datum, offset, visible: cuttingSection === null });
+    });
+  };
+  const editSection = (id: string, edits: Parameters<PartDocumentHandle['editSection']>[1]) => {
+    void run(async (d) => {
+      await d.editSection(id, edits);
+    });
+  };
+  const setSectionVisible = (id: string, visible: boolean) => {
+    const edits = visibilityEdits(savedSections, id, visible);
+    if (edits.length === 0) return;
+    void run(async (d) => {
+      await d.beginTransaction(t('saved.tx.section'));
+      try {
+        for (const e of edits) await d.editSection(e.id, { visible: e.visible });
+        await d.commitTransaction();
+      } catch (e) {
+        await d.abortTransaction().catch(() => undefined);
+        await d.rebuild().catch(() => undefined);
+        throw e;
+      }
+    });
+  };
+  const saveMeasure = () => {
+    const spec = toolsRef.current.savableMeasure;
+    if (!spec) return;
+    void run(async (d) => {
+      const id = await d.addMeasurement(spec as Parameters<PartDocumentHandle['addMeasurement']>[0]);
+      setShownMeasureId(id);
+    }).then((ok) => {
+      if (ok) toolsRef.current.measurePanel.onActive(false);
+    });
+  };
   const sel = useElementSelection({
     modelKey: mesh,
     total: async (kind, indices) => {
@@ -1012,6 +1087,9 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     configurations: snapshot.configurations,
     configurationChecks: configChecks,
     meshes,
+    savedSections,
+    savedMeasures,
+    shownMeasureId,
   };
   useEffect(() => {
     window.bendcorePartModeler = {
@@ -1440,6 +1518,28 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
             </section>
             <MeasurePanel {...tools.measurePanel} meshHint={visibleMeshes.length > 0} />
             {tools.sectionPanel && <SectionPanel {...tools.sectionPanel} disabled={tools.sectionPanel.disabled || busyPanel} />}
+            <SavedSectionsPanel
+              rows={savedSections}
+              canSaveLive={tools.savableSection !== null && !busyPanel}
+              onSaveLive={saveLiveSection}
+              datumPlanes={busyPanel ? [] : datumPlanes}
+              onAddDatum={addDatumSection}
+              onVisible={setSectionVisible}
+              onRename={(id, name) => editSection(id, { name })}
+              onOffset={(id, offset) => editSection(id, { offset })}
+              onFlip={(id, flip) => editSection(id, { flip })}
+              onRemove={(id) => void run((d) => d.removeSection(id))}
+            />
+            <SavedMeasurementsPanel
+              rows={savedMeasures}
+              canSave={tools.savableMeasure !== null && !busyPanel}
+              blockedReason={tools.capturing && tools.picks.some((p) => p.kind === 'mesh') ? t('saved.measures.mesh') : null}
+              onSave={saveMeasure}
+              shownId={shownMeasureId}
+              onShow={setShownMeasureId}
+              onRename={(id, label) => void run((d) => d.setMeasurementLabel(id, label))}
+              onRemove={(id) => void run((d) => d.removeMeasurement(id))}
+            />
             <ReferenceMeshPanel
               items={meshes.map((m) => ({
                 key: m.id,

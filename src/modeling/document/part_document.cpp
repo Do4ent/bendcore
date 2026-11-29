@@ -1164,6 +1164,7 @@ RebuildReport PartDocument::rebuild() {
         n.pool.push_back(n.snapshot());
         while (n.pool.size() > Node::kPoolSize) n.pool.pop_front();
     }
+    refreshMeasurementValues();
     return report;
 }
 

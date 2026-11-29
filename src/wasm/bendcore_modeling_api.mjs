@@ -302,6 +302,52 @@ export class PartDocumentHandle {
   }
 
   /**
+   * Saved sections (docs/ui/KERNEL_VIEWPORT.md, "Сохранённые сечения и измерения"), kept in the
+   * file: [{ id, name, plane: 'X'|'Y'|'Z'|'datum', datum, offset, flip, visible, dangling, reason,
+   * origin, normal }]. A datum section follows the datum plane feature `datum`; it is dangling
+   * (with the reason) when the plane is gone. Edits are undo steps (`undo()` / `redo()`).
+   */
+  sections() {
+    return this.#call('docSections');
+  }
+
+  /** { name?, plane, datum?, offset?, flip?, visible? } -> id. */
+  addSection(spec) {
+    return this.#call('docAddSection', spec);
+  }
+
+  /** The same fields; those given replace the saved ones. */
+  editSection(id, edits) {
+    return this.#call('docEditSection', id, edits);
+  }
+
+  removeSection(id) {
+    return this.#call('docRemoveSection', id);
+  }
+
+  /**
+   * Saved measurements, found again by topological naming and recomputed at every call:
+   * [{ id, label, type, unit, value, diameter, dangling, reason, points, a: { kind, name, index }, b }].
+   * A dangling one (an element is gone) keeps its last value and the reason; index is null.
+   */
+  measurements() {
+    return this.#call('docMeasurements');
+  }
+
+  /** { type, a: { kind, index }, b?, label? } with element indices of the final shape -> id. */
+  addMeasurement(spec) {
+    return this.#call('docAddMeasurement', spec);
+  }
+
+  removeMeasurement(id) {
+    return this.#call('docRemoveMeasurement', id);
+  }
+
+  setMeasurementLabel(id, label) {
+    return this.#call('docSetMeasurementLabel', id, label);
+  }
+
+  /**
    * Solves sketch data in the context of sketch node `featureId` (variables, placement, projected
    * edges) without changing the document (docs/ui/SKETCH_EDITOR.md): solved points and curves,
    * intersections, dof, definition, conflicting/redundant constraints, profile regions and the

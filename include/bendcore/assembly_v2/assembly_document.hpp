@@ -14,6 +14,7 @@
 #include <bendcore/kernel/shape.hpp>
 #include <bendcore/kernel/xcaf_io.hpp>
 #include <bendcore/modeling/naming.hpp>
+#include <bendcore/modeling/saved_views.hpp>
 
 #include <TopLoc_Location.hxx>
 #include <TopoDS_Shape.hxx>
@@ -248,6 +249,32 @@ struct BoundElement {
     modeling::GeometricSignature signature;
     DefinitionId definition = 0;
     std::uint32_t revision = 0;
+};
+
+// ---- сохранённые измерения (docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 15)
+
+// Измерение между элементами деталей в мировых координатах: вид и ссылки на элементы
+// (путь вхождений и имя элемента из карты имён детали, а без карты — индекс). Значение
+// пересчитывается при каждом чтении; исчезнувший компонент или элемент делает измерение
+// висячим с причиной, последнее найденное значение сохраняется.
+struct SavedAssemblyMeasurement {
+    std::string id;     // "Measure001"
+    std::string label;  // пусто — ID
+    modeling::MeasurementType type = modeling::MeasurementType::Distance;
+    GeometryRef a;
+    std::optional<GeometryRef> b;  // расстояние и угол
+    double value = 0.0;            // последнее найденное значение
+    std::string unit;
+};
+
+struct AssemblyMeasurementInfo {
+    SavedAssemblyMeasurement saved;
+    bool dangling = false;
+    std::string reason;
+    double value = 0.0;
+    std::string unit;
+    std::vector<kernel::Point3> points;  // мировые координаты
+    double diameter = 0.0;
 };
 
 struct DocumentMate {
@@ -631,6 +658,24 @@ public:
     // Сетка в мировой СК (масштаб единиц, затем положение), мм.
     kernel::Result<kernel::TriangleMesh> worldReferenceMesh(ReferenceMeshId id) const;
 
+    // ---- сохранённые сечения и измерения (раздел 15): правки сразу в силе, отмена —
+    // AssemblyHistory::apply. Сечение — плоскость X, Y или Z мировой СК со смещением в мм
+    // (Datum не поддерживается: во сборке нет вспомогательных плоскостей).
+    kernel::Result<std::string> addSection(modeling::SavedSection section);
+    Status editSection(const std::string& id, modeling::SavedSection section);
+    Status removeSection(const std::string& id);
+    const std::vector<modeling::SavedSection>& sections() const { return sections_; }
+    // Плоскость сечения в мировой СК (flip применён).
+    kernel::Result<modeling::SectionPlane> sectionPlane(const std::string& id) const;
+    // Элементы a, b задаются индексом или именем; индекс заменяется именем из карты элементов
+    // детали (если она есть), чтобы ссылка переживала замену геометрии. Значение измеряется
+    // сразу: недопустимый запрос (угол между цилиндрами, исчезнувший компонент) отклоняется.
+    kernel::Result<std::string> addMeasurement(modeling::MeasurementType type, GeometryRef a,
+                                               std::optional<GeometryRef> b = {}, std::string label = {});
+    Status removeMeasurement(const std::string& id);
+    Status setMeasurementLabel(const std::string& id, const std::string& label);
+    std::vector<AssemblyMeasurementInfo> measurements() const;
+
     // ---- развёртка
     // overrides — мировые положения вхождений верхнего уровня вместо текущих (разнесённый вид).
     kernel::Result<std::vector<PlacedOccurrence>> placedParts(
@@ -654,9 +699,9 @@ public:
     Status saveFile(const std::string& path, const SaveOptions& options = {}) const;
     static kernel::Result<LoadedAssembly> loadFile(const std::string& path,
                                                    std::shared_ptr<const modeling::FeatureRegistry> registry);
-    // v4 — справочные сетки «referenceMeshes», v3 — таблица исполнений «configurations»
+    // v5 — сохранённые «sections» и «measurements», v4 — справочные сетки «referenceMeshes», v3 — таблица исполнений «configurations»
     // (v1–v3 читаются).
-    static constexpr int kFormatVersion = 4;
+    static constexpr int kFormatVersion = 5;
 
     // ---- обмен STEP (структура, имена, цвета, положения; сопряжения в STEP не пишутся)
     kernel::Result<kernel::AssemblyDocument> toXcaf() const;
@@ -692,6 +737,8 @@ private:
                        const std::map<OccurrenceId, Transform>* overrides,
                        std::vector<PlacedOccurrence>& out) const;
     kernel::Result<std::uint32_t> resolveIndex(const GeometryRef& ref) const;
+    // Элемент детали в мировых координатах и его индекс; ошибка — причина висячей ссылки.
+    kernel::Result<TopoDS_Shape> worldElementOf(const GeometryRef& ref) const;
     kernel::Result<Entity> entityForBound(const GeometryRef& ref, const BoundElement& bound) const;
     kernel::Result<BoundElement> remapSide(const GeometryRef& ref, const BoundElement& old,
                                            DefinitionId newDefinition) const;
@@ -716,6 +763,9 @@ private:
     MateId nextMate_ = 1;
     PatternId nextPattern_ = 1;
     std::vector<ReferenceMeshComponent> meshes_;
+    std::vector<modeling::SavedSection> sections_;
+    // mutable: measurements() stores the last value found of each resolved measurement.
+    mutable std::vector<SavedAssemblyMeasurement> measurements_;
     ReferenceMeshId nextMesh_ = 1;
     AssemblyConfigurationTable configurations_;
     std::vector<std::string> configurationBase_;  // по столбцу configurations_

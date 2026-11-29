@@ -66,6 +66,8 @@ step "node selection data" node_test tests/wasm/selection_data.test.mjs --modeli
   --kernel $W/wasm_kernel --assembly $W/wasm_assembly
 step "node part properties" node_test tests/wasm/part_properties.test.mjs --modeling $W/wasm_modeling \
   --assembly $W/wasm_assembly --drawing $W/wasm_drawing
+step "node saved views" node_test tests/wasm/saved_views.test.mjs --modeling $W/wasm_modeling \
+  --assembly $W/wasm_assembly
 step "tsc" npx tsc --noEmit -p .
 step "jest" bash -c 'npx jest 2>&1 | grep -E "^Tests:"; exit ${PIPESTATUS[0]}'
 

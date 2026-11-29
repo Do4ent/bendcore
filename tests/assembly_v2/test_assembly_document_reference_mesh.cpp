@@ -105,7 +105,7 @@ TEST(AssemblyReferenceMesh, SaveAndLoad) {
     ASSERT_TRUE(s.doc.setReferenceMeshUnit(s.mesh, "cm").ok());
     auto text = s.doc.toJson();
     ASSERT_TRUE(text.ok());
-    EXPECT_NE(text.value().find("\"version\": 4"), std::string::npos);
+    EXPECT_NE(text.value().find("\"version\": " + std::to_string(AssemblyDocument::kFormatVersion)), std::string::npos);
     EXPECT_NE(text.value().find("\"referenceMeshes\""), std::string::npos);
     auto loaded = AssemblyDocument::fromJson(text.value(), {});
     ASSERT_TRUE(loaded.ok()) << loaded.error().message;
