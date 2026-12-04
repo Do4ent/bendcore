@@ -18,10 +18,12 @@ import { loadAssembly } from '../../wasm/bendcore_assembly_api.mjs';
 import { loadDrawingKernel } from '../../wasm/bendcore_drawing_api.mjs';
 import { InitRequest, ModuleVariant, ModuleVariantKind, Request, Response, serializeError } from './protocol';
 import { WorkerHost } from './workerHost';
+import { holdLock } from './liveness';
 
 interface WorkerScope {
   onmessage: ((e: MessageEvent<Request>) => void) | null;
   postMessage(message: Response, transfer: ArrayBuffer[]): void;
+  close(): void;
 }
 
 const scope = self as unknown as WorkerScope;
@@ -116,10 +118,13 @@ scope.onmessage = (e: MessageEvent<Request>) => {
   const msg = e.data;
   if (msg.type === 'init') {
     testFaults = msg.testFaults === true;
-    load(msg).then(
-      ({ root, info, variant }) => {
+    // The lock is taken before the module loads and kept until the worker ends (liveness.ts).
+    const locks = (self as unknown as { navigator?: { locks?: LockManager } }).navigator?.locks;
+    const lock = msg.lockName && locks ? holdLock(locks, msg.lockName).then(() => true, () => false) : Promise.resolve(false);
+    lock.then((lockHeld) => load(msg).then(({ root, info, variant }) => ({ root, info, variant, lockHeld }))).then(
+      ({ root, info, variant, lockHeld }) => {
         host = new WorkerHost(root, (m, t) => scope.postMessage(m, t));
-        scope.postMessage({ type: 'ready', info, variant }, []);
+        scope.postMessage({ type: 'ready', info, variant, lockHeld }, []);
       },
       (err: unknown) => scope.postMessage({ type: 'init-failed', error: serializeError(err) }, []),
     );
@@ -128,7 +133,12 @@ scope.onmessage = (e: MessageEvent<Request>) => {
   if (msg.type === 'test-fault') {
     // Test hook (protocol.ts TestFaultRequest): ignored unless the page asked for it at init.
     if (testFaults && host) {
-      host.armTestFault(msg, () => {
+      host.armTestFault(msg, (mode) => {
+        if (mode === 'exit') {
+          // Ends the worker with no error event and no answer (the page sees the lock go).
+          scope.close();
+          return;
+        }
         setTimeout(() => {
           throw new Error(`worker crashed in ${msg.method} (test fault hook)`);
         }, 0);

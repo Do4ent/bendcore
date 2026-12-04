@@ -5,6 +5,7 @@
  */
 
 import type { ModuleKind, TestFaultSpec } from './protocol';
+import { newLockName, webLocksLiveness } from './liveness';
 import { WasmClient } from './wasmClient';
 import type { ThreadedBuild, WorkerLike } from './wasmClient';
 
@@ -62,7 +63,7 @@ function installTestFaultHooks(): void {
 export function startWasmWorker<Root>(module: ModuleKind, baseUrl: string): Promise<WasmClient<Root>> {
   const worker = new Worker(new URL(WORKER_SCRIPT, document.baseURI).href, { name: `bendcore-${module}` });
   const search = typeof location === 'undefined' ? '' : location.search;
-  const threaded = { ...threadedBuildFor(baseUrl, search), testFaults: testFaultsEnabled(search) };
+  const threaded = { ...threadedBuildFor(baseUrl, search), testFaults: testFaultsEnabled(search), liveness: webLocksLiveness(typeof navigator === 'undefined' ? undefined : navigator.locks, newLockName(module)) };
   if (threaded.testFaults) installTestFaultHooks();
   return WasmClient.start<Root>(worker as unknown as WorkerLike, module, baseUrl, threaded);
 }

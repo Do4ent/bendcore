@@ -28,6 +28,11 @@ export interface InitRequest {
    * Off by default: a worker started without it ignores test-fault messages.
    */
   testFaults?: boolean;
+  /**
+   * Name of the Web Lock the worker takes and holds for its whole life, so the page notices when
+   * the worker ends without an error event (liveness.ts). Null/absent: no detection.
+   */
+  lockName?: string | null;
 }
 
 /**
@@ -63,11 +68,13 @@ export interface CallRequest {
  *   'trap'   fails with a WebAssembly.RuntimeError before reaching the kernel (as a trap in the
  *            module: ModuleFault, the host refuses later calls);
  *   'crash'  is not answered: an uncaught exception ends the worker (error event: WorkerFailed);
+ *   'exit'   is not answered: the worker calls self.close() in the middle of the call, with no
+ *            error event (the page notices by the lost lock, liveness.ts: WorkerFailed);
  *   'delay'  waits `ms` milliseconds (busy, as a long kernel call) and then runs normally.
  */
 export interface TestFaultSpec {
   method: string;
-  mode: 'trap' | 'crash' | 'delay';
+  mode: 'trap' | 'crash' | 'exit' | 'delay';
   ms?: number;
 }
 
@@ -89,6 +96,8 @@ export interface ReadyResponse {
   info: unknown;
   /** Optional: an in-process test worker sends none (taken as single-threaded). */
   variant?: ModuleVariant;
+  /** The worker holds the lock named in the init message (liveness.ts); absent: it does not. */
+  lockHeld?: boolean;
 }
 
 export interface InitFailedResponse {

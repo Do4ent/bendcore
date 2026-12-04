@@ -37,14 +37,15 @@ export class WorkerHost {
   }
 
   /** Armed test fault (TestFaultRequest; only when the worker was started with testFaults). */
-  private testFault: { spec: TestFaultSpec; crash: () => void } | null = null;
+  private testFault: { spec: TestFaultSpec; end: (mode: 'crash' | 'exit') => void } | null = null;
 
   /**
-   * Arms the test hook for the next call of spec.method. `crash` is the caller's: the host only
-   * tells it that the armed call arrived (it then ends the worker from outside a call).
+   * Arms the test hook for the next call of spec.method. `end` is the caller's: the host only
+   * tells it that the armed call arrived and how the worker is to end ('crash': an uncaught
+   * exception outside the call; 'exit': self.close() with no event).
    */
-  armTestFault(spec: TestFaultSpec, crash: () => void): void {
-    this.testFault = { spec, crash };
+  armTestFault(spec: TestFaultSpec, end: (mode: 'crash' | 'exit') => void): void {
+    this.testFault = { spec, end };
   }
 
   handle(req: CallRequest): void {
@@ -52,8 +53,8 @@ export class WorkerHost {
     const armed = hook?.spec ?? null;
     if (hook && armed) {
       this.testFault = null;
-      if (armed.mode === 'crash') {
-        hook.crash();
+      if (armed.mode === 'crash' || armed.mode === 'exit') {
+        hook.end(armed.mode);
         return;
       }
       if (armed.mode === 'delay') {

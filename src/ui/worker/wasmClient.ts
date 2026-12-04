@@ -15,6 +15,7 @@
 
 import { KernelError } from '../../wasm/bendcore_kernel_api.mjs';
 import type { KernelErrorCode } from '../../wasm/bendcore_kernel_api.mjs';
+import type { WorkerLiveness } from './liveness';
 import { LONG_OPERATIONS, MODULE_FAULT_CODES, ModuleKind, ModuleVariant, Request, Response, TestFaultSpec, isRemoteRef } from './protocol';
 
 /** The part of Worker the client uses (a real Worker, or an in-process one in tests). */
@@ -63,6 +64,8 @@ export interface ThreadedBuild {
   threads: number | null;
   /** Start the worker with the test fault hook (protocol.ts TestFaultRequest). */
   testFaults?: boolean;
+  /** Detection of a worker that ends without an error event (liveness.ts); absent: none. */
+  liveness?: WorkerLiveness | null;
 }
 export type FaultListener = (error: KernelError, module: ModuleKind) => void;
 
@@ -101,6 +104,7 @@ export class WasmClient<Root> {
     readonly info: unknown,
     /** The build the worker loaded: with pthreads, or single-threaded and why. */
     readonly variant: ModuleVariant,
+    liveness: { watch(onGone: () => void): () => void } | null = null,
   ) {
     this.root = this.proxy(0, module) as Remote<Root>;
     WasmClient.running.add(this as WasmClient<unknown>);
@@ -110,7 +114,12 @@ export class WasmClient<Root> {
       e.preventDefault?.();
       this.close(new KernelError('WorkerFailed', e.message ?? 'worker error'));
     };
+    // The worker ended with no error event (self.close(), killed by the browser): the same
+    // failure as an error event, so the owner restarts it and replays its edit journal.
+    if (liveness) this.stopWatching = liveness.watch(() => this.close(new KernelError('WorkerFailed', 'the worker ended without an error event (its lock was released)')));
   }
+
+  private stopWatching: (() => void) | null = null;
 
   /** Sends the init message and waits for the module to load in the worker. */
   static start<Root>(
@@ -126,7 +135,7 @@ export class WasmClient<Root> {
           const variant: ModuleVariant = m.variant ?? { kind: 'disabled', threads: 1, baseUrl, detail: '' };
           WasmClient.lastStart = { module, variant };
           for (const l of WasmClient.startListeners) l(module, variant);
-          resolve(new WasmClient<Root>(worker, module, m.info, variant));
+          resolve(new WasmClient<Root>(worker, module, m.info, variant, m.lockHeld === true ? (threaded.liveness ?? null) : null));
         }
         else if (m.type === 'init-failed') {
           worker.terminate();
@@ -137,7 +146,7 @@ export class WasmClient<Root> {
         worker.terminate();
         reject(new KernelError('WorkerFailed', e.message ?? `worker of ${module} failed to start`));
       };
-      worker.postMessage({ type: 'init', module, baseUrl, threadedBaseUrl: threaded.baseUrl, threads: threaded.threads, testFaults: threaded.testFaults === true });
+      worker.postMessage({ type: 'init', module, baseUrl, threadedBaseUrl: threaded.baseUrl, threads: threaded.threads, testFaults: threaded.testFaults === true, lockName: threaded.liveness?.lockName ?? null });
     });
   }
 
@@ -256,6 +265,7 @@ export class WasmClient<Root> {
   private close(error: KernelError) {
     if (this.closed) return;
     this.closed = error;
+    this.stopWatching?.();
     if (isModuleFault(error)) for (const l of this.faultListeners) l(error, this.module);
     WasmClient.running.delete(this as WasmClient<unknown>);
     this.worker.terminate();
