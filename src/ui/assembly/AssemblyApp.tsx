@@ -59,10 +59,11 @@ import type { DragStart } from './AssemblyViewport';
 import type { Remote, WasmClient } from '../worker/wasmClient';
 import { isCancelled, isModuleFault } from '../worker/wasmClient';
 import { EditJournal, READ_ONLY_METHODS, packJournal, unpackJournal } from '../worker/editJournal';
+import { documentFromFileText, saveDocument } from '../app/documentFile';
 import type { JournalRecord } from '../worker/editJournal';
 import { recoverDocument } from '../worker/recovery';
 import type { RecoveryEditor, RecoveryOutcome } from '../worker/recovery';
-import { draftRestoreNotice, recoveryFailedNotice, recoveryNotice } from '../app/recoveryNotice';
+import { draftRestoreNotice, historySkipNotice, recoveryFailedNotice, recoveryNotice } from '../app/recoveryNotice';
 import type { RecoveryCause } from '../app/recoveryNotice';
 import { waitIdle } from '../worker/idle';
 import { LatestRunner } from '../worker/latestRunner';
@@ -500,7 +501,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       setKernel(client);
       replaceDocument(doc, initial && !initialDirty ? initial.text : null, true, restored?.record ?? null);
       snapshotRef.current = initial?.text ?? (await doc.save());
-      if (restored) setNotice(draftRestoreNotice(t, restored.outcome));
+      if (restored) setNotice(draftRestoreNotice(t, restored.outcome, initial?.journalFromFile ? 'file' : 'draft'));
+      else if (initial?.historyIgnored !== undefined) setNotice(t('history.ignored', { reason: initial.historyIgnored }));
       setStatus('ready');
     })().catch((e) => {
       if (cancelled) return;
@@ -528,11 +530,14 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   }, [status]);
 
   /** How the recovery loads an assembly from text and reads it back (src/ui/worker/recovery.ts). */
+  const loadReportRef = useRef<Awaited<ReturnType<AssemblyKernel['loadDocument']>>['report'] | null>(null);
   const assemblyRecovery = (start: () => Promise<WasmClient<AssemblyKernel>>): RecoveryEditor<WasmClient<AssemblyKernel>, AssemblyDoc> => ({
     start,
     load: async (client, text) => {
       for (const p of partsRef.current) await client.root.registerSource(p.name, p.text);
-      return (await client.root.loadDocument(text)).document;
+      const loaded = await client.root.loadDocument(text);
+      loadReportRef.current = loaded.report;
+      return loaded.document;
     },
     current: async (doc) => {
       const text = await doc.save();
@@ -595,7 +600,13 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
 
   const readFiles = async (list: FileList | null) => {
     const files = list ? [...list] : [];
-    return Promise.all(files.map(async (f) => ({ name: f.name, text: await f.text() })));
+    // The undo history a file carries is split off: the kernel gets its own text.
+    return Promise.all(
+      files.map(async (f) => {
+        const file = documentFromFileText('assembly', f.name, await f.text());
+        return { name: f.name, text: file.text, file };
+      }),
+    );
   };
 
   const onInsertParts = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -652,14 +663,38 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     try {
       // Every chosen file is available as a subassembly source; the first one is opened.
       for (const f of files) await registerSource(kernel.root, f.name, f.text);
-      const { document: doc, report } = await kernel.root.loadDocument(files[0].text);
+      const opened = files[0].file;
+      const stored = opened.journal ? unpackJournal(opened.journal, opened.text) : null;
+      let doc: AssemblyDoc;
+      let report: Awaited<ReturnType<typeof kernel.root.loadDocument>>['report'];
+      let restored: { record: JournalRecord | null; outcome: RecoveryOutcome } | null = null;
+      if (stored) {
+        // A file with its undo history: rebuilt by replaying its journal (or loaded from its text).
+        let first: WasmClient<AssemblyKernel> | null = kernel;
+        const r = await recoverDocument(stored, opened.text, assemblyRecovery(async () => {
+          const c = first ?? (await loadAssemblyFrom(defaultAssemblyBaseUrl()));
+          first = null;
+          return c;
+        }));
+        doc = r.doc as AssemblyDoc;
+        restored = { record: r.outcome.kind === 'history' ? stored : null, outcome: r.outcome };
+        if (r.client !== kernel) setKernel(r.client);
+        // The report of loading the base (sources that are missing); a snapshot load replaced it.
+        report = loadReportRef.current ?? (await r.client.root.loadDocument(opened.text)).report;
+      } else {
+        const loaded = await kernel.root.loadDocument(opened.text);
+        doc = loaded.document;
+        report = loaded.report;
+      }
       partsRef.current = [];
-      replaceDocument(doc, files[0].text);
+      replaceDocument(doc, opened.text, true, restored?.record ?? null);
       await run(() => undefined, { explode: { view: null, progress: 0 } });
       const missing = report.sources.filter((s) => s.status === 'Missing' || s.status === 'AssemblyMissing');
       if (missing.length) setError({ code: t('assembly.sourceError'), message: missing.map((s) => `${s.source}: ${s.message}`).join('; ') });
       else setError(null);
-      hostRef.current.onFile?.({ kind: 'assembly', name: files[0].name, text: files[0].text });
+      if (restored) setNotice(draftRestoreNotice(t, restored.outcome, 'file'));
+      else if (opened.historyIgnored !== undefined) setNotice(t('history.ignored', { reason: opened.historyIgnored }));
+      hostRef.current.onFile?.({ kind: 'assembly', name: files[0].name, text: files[0].text, journal: opened.journal, journalFromFile: opened.journalFromFile });
     } catch (err) {
       fail(err);
     }
@@ -701,13 +736,16 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     if (!doc) return;
     try {
       const text = await doc.save();
-      const name = `${(await doc.state()).name || 'assembly'}.json`;
-      download(name, text, 'application/json');
+      const st = await doc.state();
+      const name = `${st.name || 'assembly'}.json`;
       savedRef.current = text;
       snapshotRef.current = text;
-      const file: DocumentFile = { kind: 'assembly', name, text, parts: partsRef.current };
-      hostRef.current.onFile?.(file);
-      hostRef.current.onChange?.(file, false);
+      journal.commit(text, JSON.stringify(st.history));
+      const saved = saveDocument('assembly', name, text, journal, { parts: partsRef.current });
+      download(name, saved.fileText, 'application/json');
+      hostRef.current.onFile?.(saved.file);
+      hostRef.current.onChange?.(saved.file, false);
+      setNotice(historySkipNotice(t, saved.skip));
     } catch (e) {
       if (!isCancelled(e)) fail(e);
     }

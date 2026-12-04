@@ -34,9 +34,15 @@ export interface DocumentFile {
   /**
    * Edit journal of the document (src/ui/worker/editJournal.ts): the base text and the kernel calls
    * since it, so that a restored draft keeps its undo history (docs/ui/APP_SHELL.md,
-   * «Восстановление после прерывания и сбоя»). Kept in drafts only, never in a saved file.
+   * «Восстановление после прерывания и сбоя»). Kept in drafts and recent files; a saved file
+   * carries it as its `undoHistory` field (src/ui/worker/historyFile.ts), which the shell and the
+   * editors split off when the file is opened.
    */
   journal?: StoredJournal;
+  /** The journal came from the `undoHistory` field of an opened file (not from a draft). */
+  journalFromFile?: boolean;
+  /** An `undoHistory` field was found in the opened file but could not be used: why. */
+  historyIgnored?: string;
 }
 
 export interface PartSource {

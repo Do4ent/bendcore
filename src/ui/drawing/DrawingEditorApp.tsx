@@ -75,10 +75,12 @@ import {
 import type { Remote, WasmClient } from '../worker/wasmClient';
 import { isCancelled, isModuleFault } from '../worker/wasmClient';
 import { EditJournal, READ_ONLY_METHODS, packJournal, unpackJournal } from '../worker/editJournal';
+import { documentFromFileText, saveDocument } from '../app/documentFile';
+import { stripHistory } from '../worker/historyFile';
 import type { JournalRecord } from '../worker/editJournal';
 import { recoverDocument } from '../worker/recovery';
 import type { RecoveryEditor } from '../worker/recovery';
-import { draftRestoreNotice, recoveryFailedNotice, recoveryNotice } from '../app/recoveryNotice';
+import { draftRestoreNotice, historySkipNotice, recoveryFailedNotice, recoveryNotice } from '../app/recoveryNotice';
 import type { RecoveryCause } from '../app/recoveryNotice';
 import { waitIdle } from '../worker/idle';
 import BusyIndicator from '../app/BusyIndicator';
@@ -468,8 +470,9 @@ export default function DrawingEditorApp({
     const k = client.root;
     const stored = file.kind === 'drawing' && file.journal ? unpackJournal(file.journal, file.text) : null;
     if (stored) {
-      // A draft with its edit journal: rebuilt with the undo history (or loaded from its text).
+      // A draft or a file with its edit journal: rebuilt with the undo history (or loaded from its text).
       let first: WasmClient<DrawingKernel> | null = client;
+      const source = file.journalFromFile ? 'file' : 'draft';
       try {
         const r = await recoverDocument(stored, file.text, drawingRecovery(async () => {
           const c = first ?? (await loadDrawingFrom(defaultDrawingBaseUrl()));
@@ -479,9 +482,15 @@ export default function DrawingEditorApp({
         if (r.client !== client) setKernel(r.client);
         const doc = r.doc;
         const content = unpackDrawingFile(file.text);
-        if (doc && content.ok) {
-          await openDrawing(async () => doc, file.name, content.content.modelName, null, r.client.root, r.outcome.kind === 'history' ? stored : null);
-          setNotice(draftRestoreNotice(t, r.outcome));
+        if (!content.ok) {
+          fileError(content.error);
+          return;
+        }
+        if (doc) {
+          const saved = file.journalFromFile ? savedKey(content.content.drawing, content.content.dissolvedAssemblies ?? [], content.content.groupSpecification) : null;
+          await openDrawing(async () => doc, file.name, content.content.modelName, saved, r.client.root, r.outcome.kind === 'history' ? stored : null);
+          setNotice(draftRestoreNotice(t, r.outcome, source));
+          if (file.journalFromFile) hostRef.current.onFile?.({ ...file, journal: undefined });
         }
       } catch (e) {
         if (isCancelled(e)) return;
@@ -499,6 +508,7 @@ export default function DrawingEditorApp({
       }
       const ok = await openContent(r.content, file.name, !initialDirty, k);
       if (ok && !initialDirty) hostRef.current.onFile?.(file);
+      if (ok && file.historyIgnored !== undefined) setNotice(t('history.ignored', { reason: file.historyIgnored }));
     } else {
       // A new drawing of a part or an assembly document.
       await openDrawing((m) => fromModel(m, file.text, file.name), drawingFileName(file.name), file.name, null, k);
@@ -508,14 +518,20 @@ export default function DrawingEditorApp({
   const onOpenModel = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     const file = files[0];
-    const text = await file.text();
+    const text = stripHistory(await file.text());
     await openDrawing((k) => fromModel(k, text, file.name), drawingFileName(file.name), file.name);
   };
 
   /** A drawing file (.bcdrw.json), or an older drawing document chosen with its model file. */
   const onOpenDrawing = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
-    const texts = await Promise.all(Array.from(files).map(async (f) => ({ name: f.name, text: await f.text() })));
+    const opened = await Promise.all(Array.from(files).map(async (f) => documentFromFileText('drawing', f.name, await f.text())));
+    const texts = opened.map((f) => ({ name: f.name, text: f.text }));
+    if (opened.length === 1 && opened[0].journal && kernel) {
+      // A drawing file with its undo history.
+      await openInitial(kernel, opened[0]);
+      return;
+    }
     const r = readDrawingFiles(texts);
     if (!r.ok) {
       fileError(r.error);
@@ -535,7 +551,7 @@ export default function DrawingEditorApp({
     const d = drawingRef.current;
     if (!files || files.length === 0 || !d) return;
     const file = files[0];
-    const model = await file.text();
+    const model = stripHistory(await file.text());
     const drawingText = await d.save();
     const groupSpecification = groupSpecRef.current ?? undefined;
     if (await openContent({ drawing: drawingText, model, modelName: file.name, dissolvedAssemblies: dissolvedRef.current, groupSpecification }, namesRef.current.drawing, false)) {
@@ -555,13 +571,15 @@ export default function DrawingEditorApp({
       const dissolvedAssemblies = dissolvedRef.current;
       const groupSpecification = groupSpecRef.current;
       const fileText = packDrawingFile({ drawing: text, model, modelName: namesRef.current.model, dissolvedAssemblies, groupSpecification: groupSpecification ?? undefined });
-      download(fileText, name, 'application/json');
+      journal.commit(fileText, JSON.stringify(historyRef.current));
+      const saved = saveDocument('drawing', name, fileText, journal);
+      download(saved.fileText, name, 'application/json');
       savedRef.current = savedKey(text, dissolvedAssemblies, groupSpecification);
       namesRef.current = { ...namesRef.current, drawing: name };
-      const file: DocumentFile = { kind: 'drawing', name, text: fileText };
-      hostRef.current.onFile?.(file);
-      hostRef.current.onChange?.(file, false);
+      hostRef.current.onFile?.(saved.file);
+      hostRef.current.onChange?.(saved.file, false);
       setMessage(t('drawing.file.saved', { name }));
+      setNotice(historySkipNotice(t, saved.skip));
     } catch (e) {
       if (!isCancelled(e)) setError(errorOf(e));
     }

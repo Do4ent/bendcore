@@ -70,10 +70,11 @@ import { defaultModelingBaseUrl, loadModelingFrom } from './modelingLoader';
 import type { Remote, WasmClient } from '../worker/wasmClient';
 import { isCancelled, isModuleFault } from '../worker/wasmClient';
 import { EditJournal, READ_ONLY_METHODS, packJournal, unpackJournal } from '../worker/editJournal';
+import { documentFromFileText, saveDocument } from '../app/documentFile';
 import type { JournalRecord } from '../worker/editJournal';
 import { recoverDocument } from '../worker/recovery';
 import type { RecoveryEditor, RecoveryOutcome } from '../worker/recovery';
-import { draftRestoreNotice, recoveryFailedNotice, recoveryNotice } from '../app/recoveryNotice';
+import { draftRestoreNotice, historySkipNotice, recoveryFailedNotice, recoveryNotice } from '../app/recoveryNotice';
 import type { RecoveryCause } from '../app/recoveryNotice';
 import { waitIdle } from '../worker/idle';
 import BusyIndicator from '../app/BusyIndicator';
@@ -480,7 +481,8 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       setMaterials(library);
       setStatus('ready');
       await replaceDocument(doc, initial && !initialDirty ? initial.text : null, true, restored?.record ?? null);
-      if (restored) setNotice(draftRestoreNotice(t, restored.outcome));
+      if (restored) setNotice(draftRestoreNotice(t, restored.outcome, initial?.journalFromFile ? 'file' : 'draft'));
+      else if (initial?.historyIgnored !== undefined) setNotice(t('history.ignored', { reason: initial.historyIgnored }));
       // A restored draft keeps its "modified" state: the saved file is unknown.
       if (initial && !initialDirty) savedRef.current = snapshotRef.current;
     })().catch((e: unknown) => {
@@ -1013,13 +1015,34 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     if (!kernel || panelRef.current) return;
     setError(null);
     try {
-      const text = await file.text();
-      const { document, material } = await kernel.root.loadDocument(text);
-      applyFileMaterial(material);
+      const opened = documentFromFileText('part', file.name, await file.text());
+      const stored = opened.journal ? unpackJournal(opened.journal, opened.text) : null;
+      let document: PartDoc;
+      let restored: { record: JournalRecord | null; outcome: RecoveryOutcome } | null = null;
+      if (stored) {
+        // A file with its undo history: rebuilt by replaying its journal (or loaded from its text).
+        let first: WasmClient<ModelingKernel> | null = kernel;
+        const r = await recoverDocument(stored, opened.text, partRecovery(async () => {
+          const c = first ?? (await loadModelingFrom(defaultModelingBaseUrl()));
+          first = null;
+          return c;
+        }));
+        document = r.doc as PartDoc;
+        restored = { record: r.outcome.kind === 'history' ? stored : null, outcome: r.outcome };
+        // After a module failure during the replay the recovery replaced the client (and disposed the old one).
+        if (r.client !== kernel) setKernel(r.client);
+      } else {
+        const loaded = await kernel.root.loadDocument(opened.text);
+        document = loaded.document;
+        applyFileMaterial(loaded.material);
+      }
       setFileName(file.name);
       fileNameRef.current = file.name;
-      await replaceDocument(document, text);
-      hostRef.current.onFile?.({ kind: 'part', name: file.name, text });
+      await replaceDocument(document, opened.text, true, restored?.record ?? null);
+      savedRef.current = snapshotRef.current;
+      hostRef.current.onFile?.({ kind: 'part', name: file.name, text: opened.text, journal: opened.journal, journalFromFile: opened.journalFromFile });
+      if (restored) setNotice(draftRestoreNotice(t, restored.outcome, 'file'));
+      else if (opened.historyIgnored !== undefined) setNotice(t('history.ignored', { reason: opened.historyIgnored }));
     } catch (e) {
       if (!isCancelled(e)) setError(describeError(e));
     }
@@ -1030,16 +1053,17 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     if (!doc) return;
     try {
       const text = await saveText(doc);
-      downloadText(fileName, text, 'application/json');
-      savedRef.current = text;
       const state = await doc.state();
       if (!state.inTransaction) {
         snapshotRef.current = text;
         journal.commit(text, historyKey(state));
       }
-      const file: DocumentFile = { kind: 'part', name: fileName, text };
-      hostRef.current.onFile?.(file);
-      hostRef.current.onChange?.(file, false);
+      const saved = saveDocument('part', fileName, text, journal);
+      downloadText(fileName, saved.fileText, 'application/json');
+      savedRef.current = text;
+      hostRef.current.onFile?.(saved.file);
+      hostRef.current.onChange?.(saved.file, false);
+      setNotice(historySkipNotice(t, saved.skip));
     } catch (e) {
       if (!isCancelled(e)) setError(describeError(e));
     }
