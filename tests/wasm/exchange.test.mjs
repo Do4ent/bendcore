@@ -469,6 +469,84 @@ describe('assembly exchange', () => {
     });
   });
 
+  // Bytes (Uint8Array) are read without a copy of the file in module memory (STEP in pieces from
+  // the JS buffer, IGES as a MEMFS file over the JS buffer); the document must be the same as from
+  // text: definitions, placements and the model volume of the generator.
+  test('IGES and STEP from bytes: the same document as from text', () => {
+    const bytes = new Uint8Array(readFileSync(pins));
+    const before = Buffer.from(bytes);
+    const fromText = assembly.importIges(readFileSync(pins, 'latin1'));
+    const fromBytes = assembly.importIges(bytes);
+    try {
+      assert.ok(Buffer.from(bytes).equals(before), 'the caller bytes are not changed');
+      const shape = (doc) => ({
+        names: doc.state().definitions.map((d) => d.name).sort(),
+        positions: doc.placements().map((p) => p.world.position).sort((x, y) => x[0] - y[0] || x[1] - y[1] || x[2] - y[2]),
+      });
+      const a = shape(fromText), b = shape(fromBytes);
+      assert.deepEqual(b.names, a.names);
+      assert.equal(b.positions.length, 4);
+      b.positions.forEach((p, i) => assert.deepEqual(p, a.positions[i]));
+      relClose(fromBytes.massProperties().volume, model.volume, 1e-9, 'IGES bytes volume');
+
+      const step = fromText.exportFile('step');
+      assert.ok(step instanceof Uint8Array);
+      const stepFromBytes = assembly.importStep(step);
+      const stepFromText = assembly.importStep(Buffer.from(step).toString('latin1'));
+      try {
+        assert.deepEqual(shape(stepFromBytes), shape(stepFromText));
+        relClose(stepFromBytes.massProperties().volume, model.volume, 1e-6, 'STEP bytes volume');
+      } finally {
+        stepFromBytes.dispose();
+        stepFromText.dispose();
+      }
+
+      // insertPart: STEP and IGES data as bytes give the part the text gives.
+      for (const [format, data] of [['iges', bytes], ['step', step]]) {
+        const asText = Buffer.from(data).toString('latin1');
+        const target = assembly.createDocument();
+        try {
+          const x = target.insertPart({ name: 'A', format, data, fixed: true });
+          const y = target.insertPart({ name: 'B', format, data: asText });
+          const mass = target.massProperties();
+          relClose(mass.volume, 2 * model.volume, 1e-6, `${format} insertPart volume`);
+          assert.notEqual(x.definition, y.definition);
+        } finally {
+          target.dispose();
+        }
+      }
+    } finally {
+      fromText.dispose();
+      fromBytes.dispose();
+    }
+  });
+
+  test('bytes that are not IGES or STEP: ParseError; neither text nor bytes: InvalidInput', () => {
+    const hello = new TextEncoder().encode('hello');
+    assert.throws(() => assembly.importIges(hello), (e) => e.code === 'ParseError' && /does not start with/.test(e.message));
+    assert.throws(() => assembly.importIges(new Uint8Array(0)), (e) => e.code === 'ParseError' && /empty/.test(e.message));
+    assert.throws(() => assembly.importStep(hello), (e) => e.code === 'ParseError');
+    assert.throws(() => assembly.importStep(new Uint8Array(0)), (e) => e.code === 'ParseError' && /empty/.test(e.message));
+    assert.throws(() => assembly.importStep(42), (e) => e.code === 'InvalidInput');
+    assert.throws(() => assembly.importIges([1, 2]), (e) => e.code === 'InvalidInput');
+    const doc = assembly.createDocument();
+    try {
+      assert.throws(() => doc.insertPart({ name: 'X', format: 'iges', data: hello }), (e) => e.code === 'ParseError');
+      assert.throws(() => doc.insertPart({ name: 'X', format: 'step', data: 7 }), (e) => e.code === 'InvalidInput');
+      // Part JSON stays text.
+      assert.throws(() => doc.insertPart({ name: 'X', format: 'part-json', data: hello }), (e) => e.code === 'InvalidInput');
+    } finally {
+      doc.dispose();
+    }
+    // A failed read leaves nothing behind: the next import from bytes works.
+    const again = assembly.importIges(new Uint8Array(readFileSync(pins)));
+    try {
+      assert.equal(again.placements().length, 4);
+    } finally {
+      again.dispose();
+    }
+  });
+
   test('3MF: one object per occurrence with its colour; volume of every mesh', () => {
     withAssembly((doc) => {
       const entries = readZip(doc.exportFile('3mf', { linearDeflection: 0.02 }));
