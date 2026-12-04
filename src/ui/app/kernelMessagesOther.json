@@ -30,6 +30,7 @@
   "InvalidInput\tassembly cycle through {}": "exchange-validation",
   "InvalidInput\tassembly document has no definitions": "exchange-validation",
   "InvalidInput\tassembly document has no roots": "exchange-validation",
+  "InvalidInput\tbatchFaceLimit must be a whole number >= 0": "js-api-contract",
   "InvalidInput\tbody shape is null": "null-input",
   "InvalidInput\tchanges must be an object": "js-api-contract",
   "InvalidInput\tcolumn must be an object": "js-api-contract",
