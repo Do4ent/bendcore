@@ -78,13 +78,22 @@ auto back2 = readBrepText(text.value());
 auto step = writeStep(shape, {.fileUnit = StepLengthUnit::Metre});  // Result<std::string>
 auto read = readStep(step.value());                                 // Result<Shape>, в мм
 auto big  = readStep(text, {.maxInputBytes = std::size_t(1) << 30});  // свой предел размера
+
+// Вход не одним блоком памяти (byte_source.hpp): size() и read(offset, dst, count).
+// WASM: JsByteSource над Uint8Array из JS (src/wasm/js_byte_source.hpp).
+class FileSource : public ByteSource { /* size(), read() */ };
+auto fromPieces = readStep(FileSource(...));                         // тот же Result<Shape>
 ```
+
+`readStep(std::string_view)` = `readStep(MemoryByteSource(text))`: память читается на месте.
+Источник без `contiguous()` читается кусками по 1 МиБ дважды — лексическая проверка и разбор
+OCCT, — и целиком в памяти процесса не появляется (раздел «Чтение STEP кусками»).
 
 Запись: AP214 IS, `STEPControl_AsIs`, единица файла — мм (по умолчанию), м или дюйм.
 Чтение: все корни (`TransferRoots`), несколько корней — один компаунд
 (`OneShape`). Нечитаемый текст, файл без корней, символ вне лексем STEP → `ParseError`;
 вход больше `StepReadOptions::maxInputBytes` (по умолчанию `kStepDefaultMaxInputBytes` =
-256 МиБ) → `InvalidInput`; корни без формы после передачи или пустая форма (ни одна вершина не передана — например, все корни отвергнуты
+400 МиБ) → `InvalidInput`; корни без формы после передачи или пустая форма (ни одна вершина не передана — например, все корни отвергнуты
 из-за ссылки на сущность неверного типа) → `OperationFailed`.
 
 ### Тесселяция (`tessellation.hpp`)
@@ -142,7 +151,12 @@ for (const FaceSpan& span : mesh.value().faceSpans)
   `BRepTools_ShapeSet::ReadGeometry` (не проверяет состояние потока), а так первое
   неудачное извлечение выходит исключением и превращается в `ParseError`.
 - **STEP**: `STEPControl_Reader::ReadStream(name, istream)` (сигнатура 8.0.1), затем
-  `SetSystemLengthUnit(1.0)` — модель в мм, `TransferRoots`, `OneShape`. Запись:
+  `SetSystemLengthUnit(1.0)` — модель в мм, `TransferRoots`, `OneShape`; читатель (модель
+  STEP и результаты перевода) живёт только внутри `readStep` и освобождается до возврата формы.
+  Поток — `detail::makeStreamBuf(source)`: для памяти `MemoryStreamBuf` на месте, для
+  прочих источников `SourceStreamBuf` (буфер 1 МиБ, `underflow` дочитывает следующий кусок
+  через `ByteSource::read`, `seekg` в пределах источника). Лексер OCCT сам читает поток
+  блоками по 16 КиБ (`YY_READ_BUF_SIZE`), копии всего текста OCCT не делает. Запись:
   `STEPControl_Writer`, `Model()->SetLocalLengthUnit(1.0)`, `DESTEP_Parameters::WriteUnit`
   задаёт единицу файла, `Transfer(shape, STEPControl_AsIs, params)`, `WriteStream(ostream)`.
 - **Тесселяция**: `BRepTools::Clean` (удаляет прежнюю триангуляцию, чтобы результат зависел
@@ -243,14 +257,18 @@ for (const FaceSpan& span : mesh.value().faceSpans)
    === 'Fault'` (`src/wasm/bendcore_kernel_api.d.mts`). В WASM сигналов нет, код возникает
    только в native; интерфейс распознаёт его по коду (`docs/ui/APP_SHELL.md`, «Сбой модуля»).
 4. **Предварительная проверка STEP** (`src/kernel/step_preflight.*`) до разбора:
-   - предел размера `maxInputBytes` (256 МиБ: читателю нужно около 10× размера файла,
-     `docs/qa/PERFORMANCE.md`, — это ~2,5 ГиБ, предел 32-битного WASM-модуля 4 ГиБ);
+   - предел размера `maxInputBytes` (400 МиБ: наибольший файл, который модуль WASM с памятью
+     2 ГиБ импортирует и тесселирует с запасом; разбору нужно ≈ 4,5–4,7 × размера файла,
+     раздел «Чтение STEP кусками»);
    - лексическая проверка по ISO 10303-21: вне строк и комментариев допустимы только буквы,
      цифры, `_`, пробельные символы и `# $ & ( ) * + , - . / ; = ! "`. Лексер OCCT (`step.lex`,
      последнее правило `[^)]`) превращает любой другой символ в отдельный параметр, и строка
      из 200 000 символов `[` заставляла читатель выделить больше 8 ГиБ. Сканер повторяет
      состояния лексера OCCT (комментарий `/* */`, строка с правилом конца «апостроф, затем
-     пробелы и `,` или `)`», всё после `END-ISO-10303-21;` пропускается), поэтому любой файл,
+     пробелы и `,` или `)`», всё после `END-ISO-10303-21;` пропускается) как конечный автомат
+     `StepLexicalCheck` без заглядывания вперёд: текст подаётся кусками любой длины, вердикт,
+     строка и столбец от границ кусков не зависят (тест сверяет с прежней реализацией по всему
+     тексту на 20 000 случайных текстах при кусках 1, 2, 3, 7, 64 байта), поэтому любой файл,
      который OCCT читает по назначению, проходит проверку; сообщение называет символ, строку
      и столбец. Проверены все 49 файлов STEP репозитория и сгенерированный файл 68 МБ
      нагрузочного теста — ни один не отвергнут.
@@ -273,6 +291,29 @@ for (const FaceSpan& span : mesh.value().faceSpans)
 исходным сигналом; `ConvertedFaultsAreToldApartByCode` — SIGSEGV и SIGFPE дают `Fault`, а
 `Standard_OutOfRange`, `Standard_NumericError` и `OSD_SIGSEGV`, брошенные кодом, — `ParseError`,
 в том числе сразу после сбоя на том же потоке).
+
+## Чтение STEP кусками
+
+Зачем: в WASM байты файла приходят из JS (`Uint8Array` вне линейной памяти модуля). Прежняя
+привязка копировала их в `std::string`, `importModel` — ещё и в `std::istringstream`: одна-две
+полные копии файла в модуле на время всего импорта. Теперь `readStep(const ByteSource&)`:
+
+1. размер — `size()`, предел `maxInputBytes` проверяется до чтения;
+2. лексическая проверка — `read()` кусками по 1 МиБ в `StepLexicalCheck::feed`, до первой
+   ошибки или `END-ISO-10303-21;`;
+3. разбор — `SourceStreamBuf` (буфер 1 МиБ) под `std::istream` для `ReadStream`.
+
+Вход читается дважды (проверка и разбор), что дешевле копии: `subarray` + `set` по 1 МиБ.
+Память модуля при импорте 110,7 МиБ: 707 → 571 МиБ (`readStep`), 773 → 571 МиБ
+(`importModel`); результат (тела, грани, объём, габариты, сетка, имена и цвета XCAF) тот же.
+Пик теперь — разбор OCCT (`StepFile_Read`: текст записей `StepFile_ReadData` и его копия в
+`StepData_StepReaderData` живут одновременно, ≈ 4,2 × файла), а не копии; модель STEP после
+перевода не держится. Цифры по этапам — `docs/qa/PERFORMANCE.md`, раздел 7.
+
+Ограничения: `ByteSource::read` над `JsByteSource` вызывается только из потока, создавшего
+`emscripten::val` (разбор STEP в OCCT однопоточный, так и есть); буфер JS не должен меняться во
+время вызова. IGES (`readIgesAssembly`) и вход-строка по-прежнему копируются целиком; импорт
+STEP в модулях детали и сборки (`spec.data`, `assembly_bindings`) идёт через строку.
 
 ## Допуски и единицы
 
@@ -302,8 +343,15 @@ for (const FaceSpan& span : mesh.value().faceSpans)
 - STEP: читается только геометрия; при записи — AP214 IS без атрибутов. Имена, цвета, слои
   и структура сборки — модуль `bendcore_kernel_xcaf` (`docs/kernel/XCAF_IO.md`).
 - Повреждённые файлы: см. одноимённый раздел; в WASM нет перевода аппаратных сбоев в ошибки.
-- STEP больше 256 МиБ читается только с явно увеличенным `StepReadOptions::maxInputBytes`;
-  `readStepAssembly` использует предел по умолчанию.
+- STEP больше 400 МиБ читается только с явно увеличенным `StepReadOptions::maxInputBytes`
+  (native); `readStepAssembly` и модули WASM используют предел по умолчанию. В модуле WASM
+  (2 ГиБ) файл 457 МиБ ещё проходит (память модуля 2007 МиБ), 508 МиБ — нет: OCCT перехватывает
+  нехватку памяти в `StepFile_Read` сам и возвращает статус чтения 3, поэтому ответ —
+  `ParseError` «could not be parsed (IFSelect status 3)», а не отдельный код нехватки памяти;
+  модуль после этого работоспособен (память освобождена). Предел 400 МиБ отсекает такие файлы
+  до разбора с понятным `InvalidInput`.
+- Время импорта растёт быстрее размера файла (WASM: 1,6 с/МиБ на 110,7 МиБ, 3,5 с/МиБ на
+  406 МиБ, 4,0 с/МиБ на 457 МиБ — 30 мин); причина не исследовалась.
 - `BrepWriteOptions` не сохраняет нормали триангуляции (нормали вычисляются заново при
   тесселяции).
 - Отчёт валидности перечисляет статусы BRepCheck; исправление формы — модуль лечения

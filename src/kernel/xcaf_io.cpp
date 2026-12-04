@@ -2,6 +2,7 @@
 #include <bendcore/kernel/step_io.hpp>
 
 #include "occt_failure.hpp"
+#include "memory_stream.hpp"
 #include "occt_fault_guard.hpp"
 #include "step_preflight.hpp"
 
@@ -10,6 +11,7 @@
 #include <cctype>
 #include <cmath>
 #include <exception>
+#include <memory>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -787,12 +789,16 @@ DESTEP_Parameters::WriteMode_StepSchema toOcctSchema(StepSchema schema) {
 // ====================================================================== read
 
 Result<AssemblyDocument> readStepAssembly(std::string_view data) {
+    return readStepAssembly(MemoryByteSource(data));
+}
+
+Result<AssemblyDocument> readStepAssembly(const ByteSource& data) {
     using R = Result<AssemblyDocument>;
-    if (data.empty()) {
+    if (data.size() == 0) {
         return R::failure(ErrorCode::ParseError, "STEP input is empty");
     }
-    if (data.size() > kStepDefaultMaxInputBytes) {
-        return R::failure(ErrorCode::InvalidInput, *detail::preflightStep(data, kStepDefaultMaxInputBytes));
+    if (auto tooLarge = detail::stepSizeLimitMessage(data.size(), kStepDefaultMaxInputBytes)) {
+        return R::failure(ErrorCode::InvalidInput, std::move(*tooLarge));
     }
     if (auto invalid = detail::findInvalidStepCharacter(data)) {
         return R::failure(ErrorCode::ParseError, std::move(*invalid));
@@ -802,8 +808,13 @@ Result<AssemblyDocument> readStepAssembly(std::string_view data) {
         // dereferences without a check (docs/kernel/OCCT_BUILD.md, раздел 6).
         return detail::callConvertingFaults<R>([&]() -> R {
             TempXcafDocument xcaf;
-            std::istringstream in{std::string(data)};
-            STEPCAFControl_Reader reader;
+            // Without a copy of the whole text: in place for memory, in pieces otherwise.
+            const auto buffer = detail::makeStreamBuf(data);
+            std::istream in(buffer.get());
+            // Held by pointer: the STEP model and the transfer results are released right after
+            // the attributes are collected, before the conversion builds the document.
+            auto readerHolder = std::make_unique<STEPCAFControl_Reader>();
+            STEPCAFControl_Reader& reader = *readerHolder;
             reader.SetNameMode(true);
             reader.SetColorMode(true);
             reader.SetLayerMode(true);
@@ -837,6 +848,7 @@ Result<AssemblyDocument> readStepAssembly(std::string_view data) {
                 return R::failure(ErrorCode::OperationFailed, "STEP transfer produced no shapes");
             }
             const StepAttributes attributes = collectStepAttributes(reader, xcaf.shapes());
+            readerHolder.reset();
             XcafToDocument converter(xcaf, attributes, out);
             for (int i = 1; i <= free.Length(); ++i) {
                 auto root = converter.convert(free.Value(i));

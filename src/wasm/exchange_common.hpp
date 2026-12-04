@@ -15,6 +15,8 @@
 #include <emscripten/bind.h>
 #include <emscripten/val.h>
 
+#include "js_byte_source.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -241,6 +243,15 @@ inline k::Result<k::AssemblyDocument> readDocument(const std::string& format, co
     if (format == "step") return k::readStepAssembly(data);
     if (format == "iges") return k::readIgesAssembly(data);
     throw OptionError("import format must be 'step' or 'iges', got '" + format + "'");
+}
+
+// The same from the JS value: STEP in a Uint8Array is read straight from the JS buffer in
+// pieces (no copy of the whole file in linear memory); a string or IGES goes through a copy.
+inline k::Result<k::AssemblyDocument> readDocument(const std::string& format, const val& bytes, const char* what) {
+    if (format == "step" && bytes.instanceof(val::global("Uint8Array"))) {
+        return k::readStepAssembly(bendcore::wasm::JsByteSource(bytes));
+    }
+    return readDocument(format, bytesFromJs(bytes, what));
 }
 
 }  // namespace bendcore::wasm_exchange

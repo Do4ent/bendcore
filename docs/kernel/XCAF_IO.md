@@ -21,6 +21,7 @@ IGES вместе с тем, что OCCT хранит в документе XCAF
 using namespace bendcore::kernel;
 
 Result<AssemblyDocument> doc = readStepAssembly(stepText);      // std::string_view
+Result<AssemblyDocument> big = readStepAssembly(source);        // const ByteSource& (byte_source.hpp)
 Result<std::string> text = writeStepAssembly(doc.value(),
     {.schema = StepSchema::AP242, .fileUnit = StepLengthUnit::Millimetre});
 Result<std::vector<PlacedPart>> parts = flattenAssembly(doc.value());
@@ -58,8 +59,11 @@ Result<std::vector<PlacedPart>> parts = flattenAssembly(doc.value());
 
 **Чтение.** `XCAFApp_Application::NewDocument("MDTV-XCAF")`, единица документа — мм
 (`XCAFDoc_DocumentTool::SetLengthUnit(doc, 1, Millimeter)`): `STEPCAFControl_Reader` берёт
-её как системную и пересчитывает файл в мм. `ReadStream` из `std::istringstream`, режимы
-имён, цветов, слоёв включены, `Transfer(doc)`. Далее преобразование:
+её как системную и пересчитывает файл в мм. `ReadStream` из потока над входом без его копии
+(раздел «Чтение без копии файла»), режимы имён, цветов, слоёв включены, `Transfer(doc)`.
+Единицы файла и атрибуты PRODUCT/NAUO (`collectStepAttributes`) берутся из модели STEP, после
+чего читатель — модель STEP и результаты перевода — освобождается, и документ строится только
+из XCAF. Далее преобразование:
 
 - корни — `XCAFDoc_ShapeTool::GetFreeShapes`;
 - метка-сборка (`IsAssembly`) → `Assembly`, вхождения — `GetComponents` (без рекурсии),
@@ -113,6 +117,20 @@ NAUO — `OperationFailed` (маркеры в файл не попадают —
 `docs/modeling/PART_DOCUMENT.md`, «Свойства документа»). В сборке обозначение и наименование
 детали попадают в PRODUCT через `PartProperties` (`ASSEMBLY_DOCUMENT.md`, раздел 9). Тест —
 `assembly_document_part_properties` (`PartPropertiesInStep`), WASM — `tests/wasm/part_properties.test.mjs`.
+
+## Чтение без копии файла
+
+`readStepAssembly(std::string_view)` читает текст на месте (`MemoryStreamBuf`), а
+`readStepAssembly(const ByteSource&)` — кусками по 1 МиБ (`SourceStreamBuf`,
+`src/kernel/memory_stream.hpp`): предварительная проверка (размер, лексическая проверка
+`StepLexicalCheck`, она не зависит от границ кусков) и разбор OCCT проходят по входу по одному
+разу. В WASM `importModel(bytes, 'step')` передаёт `JsByteSource` над `Uint8Array`
+(`src/wasm/js_byte_source.hpp`): байты остаются в буфере JS вне линейной памяти модуля.
+Раньше в модуле было **две** полные копии файла (строка из `bytesFromJs` и
+`std::istringstream`, 2 × 110,7 МиБ на файле 110,7 МиБ); теперь — ни одной. Пик памяти модуля
+при импорте 110,7 МиБ: занято malloc 683 → 462 МиБ, куча модуля 776 → 571 МиБ
+(`docs/qa/PERFORMANCE.md`, раздел 7). IGES и строковый вход по-прежнему копируются целиком
+(IGES читается через временный файл).
 
 ## Допуски и единицы
 
@@ -216,7 +234,9 @@ ctest --test-dir build-occt -R '^kernel_(xcaf|iges)' --output-on-failure
   формулам, сдвиг и габарит каждого вхождения в мировой СК по построению генератора
   (`make_assembly`); круговой проход «чтение → запись AP214/AP242 → чтение» для всех
   моделей с поэлементным сравнением структуры, цветов, положений, объёмов и габаритов
-  деталей и проверкой `FILE_SCHEMA`; мусор, пустой вход, файл без данных, обрезанный файл →
+  деталей и проверкой `FILE_SCHEMA`; чтение каждой STEP-модели корпуса из источника, который
+  отдаёт по 1021 байту (`CorpusReadFromPiecesIsTheSameDocument`), даёт тот же документ, что
+  чтение из памяти (структура, имена, цвета, слои, положения, объёмы, единицы); мусор, пустой вход, файл без данных, обрезанный файл →
   `ParseError`.
 - `test_kernel_xcaf_roundtrip` — структура из памяти: вложенная подсборка, вставленная
   дважды (второй раз с поворотом на 90° вокруг Z), цвета прототипов, вхождений и грани,

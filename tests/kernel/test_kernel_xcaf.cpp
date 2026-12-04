@@ -343,6 +343,49 @@ TEST(KernelXcaf, CorpusRoundTripIsLossless) {
     }
 }
 
+// ---------------------------------------------------------------- reading in pieces
+
+// A ByteSource that is not one block of memory and hands out at most `piece` bytes per read,
+// like the JS buffer of the WebAssembly module (src/wasm/js_byte_source.hpp).
+class PiecewiseSource final : public ByteSource {
+public:
+    PiecewiseSource(const std::string& data, std::size_t piece) : data_(data), piece_(piece) {}
+    std::size_t size() const override { return data_.size(); }
+    std::size_t read(std::size_t offset, char* dst, std::size_t count) const override {
+        if (offset >= data_.size()) return 0;
+        const std::size_t n = std::min({count, piece_, data_.size() - offset});
+        std::copy_n(data_.data() + offset, n, dst);
+        return n;
+    }
+
+private:
+    const std::string& data_;
+    std::size_t piece_;
+};
+
+TEST(KernelXcaf, CorpusReadFromPiecesIsTheSameDocument) {
+    // Every STEP model of the corpus (names, colours, layers, placements, units, shapes), read
+    // from a source that gives 1021 bytes at a time, against the same file read from memory —
+    // which CorpusModelsMatchManifest and CorpusAssembly check against the generator's formulas.
+    const json m = manifest();
+    int checked = 0;
+    for (const json& model : m["models"]) {
+        const std::string file = model["file"];
+        if (file.size() < 5 || file.substr(file.size() - 5) != ".step") continue;
+        SCOPED_TRACE(file);
+        const std::string text = readFile(kCorpus + "/" + file);
+        const AssemblyDocument fromMemory = readCorpus(file);
+        auto fromPieces = readStepAssembly(PiecewiseSource(text, 1021));
+        ASSERT_TRUE(fromPieces.ok()) << fromPieces.error().message;
+        expectSameDocument(fromMemory, fromPieces.value());
+        EXPECT_EQ(fromPieces.value().fileLengthUnits, fromMemory.fileLengthUnits);
+        EXPECT_EQ(fromPieces.value().fileUnitMm, fromMemory.fileUnitMm);
+        EXPECT_EQ(fromPieces.value().warnings, fromMemory.warnings);
+        ++checked;
+    }
+    EXPECT_GE(checked, 13);
+}
+
 // ---------------------------------------------------------------- bad input
 
 TEST(KernelXcaf, GarbageIsParseError) {

@@ -282,7 +282,12 @@ export interface KernelInfo {
 
 export class Kernel {
   info(): KernelInfo;
+  /**
+   * STEP is parsed straight from `bytes` in 1 MiB pieces: the module never holds a copy of the
+   * whole file (docs/kernel/KERNEL_CORE.md). `bytes` must not change during the call.
+   */
   readStep(bytes: Uint8Array): KernelShape;
+  /** STEP in a Uint8Array is read in pieces like readStep; IGES and strings are copied whole. */
   importModel(bytes: Uint8Array, format: 'step' | 'iges'): { shape: KernelShape; structure: ImportStructure };
   exchangeInfo(): { zipMethod: 'deflate' | 'stored' };
   /** Built-in material library of the kernel. */

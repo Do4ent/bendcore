@@ -101,6 +101,8 @@ struct AssemblyWriteOptions {
 // Errors: empty input, unparsable text, no transferable roots -> ParseError; transfer that
 // yields no shape -> OperationFailed.
 Result<AssemblyDocument> readStepAssembly(std::string_view data);
+// The same from a ByteSource, read in pieces without a copy of the whole text (step_io.hpp).
+Result<AssemblyDocument> readStepAssembly(const ByteSource& data);
 
 // Errors: inconsistent structure (index out of range, cycle, a definition that is neither a
 // root nor used, null part shape, empty assembly, colour outside [0, 1], face index out of

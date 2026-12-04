@@ -4,12 +4,16 @@
 //
 //   node [--max-old-space-size=...] tests/regression/stress/wasm_step_large.mjs \
 //        --module <каталог с bendcore_kernel.mjs> --file <large.step> [--report <файл.jsonl>] \
-//        [--no-tessellate] [--batch-faces <N>]
+//        [--no-tessellate] [--batch-faces <N>] [--import-model]
+//
+// --import-model: импорт через importModel(bytes, 'step') (XCAF: структура, имена, цвета — путь
+// приложения, KernelViewerApp) вместо readStep; этап в отчёте называется так же, readStep.
 //
 // Для сверки качества между сборками строка tessellate содержит число вершин и треугольников,
 // хэш (индекс грани, число треугольников) по faceSpans и площадь сетки против точной (BRepGProp).
 //
-// Этапы: read_file (Node), readStep (копия байтов в память модуля + разбор + переход в BRep),
+// Этапы: read_file (Node), readStep (разбор прямо из буфера JS кусками по 1 МиБ, без копии файла
+// в памяти модуля, + переход в BRep),
 // counts / volume / bbox, tessellate. После каждого этапа — размер памяти модуля (WebAssembly
 // .Memory, только растёт) и RSS процесса Node; пик процесса — VmHWM из /proc/self/status.
 // Отказ readStep/tessellate — KernelError (ожидаемый исход при нехватке памяти модуля): печатается
@@ -31,6 +35,7 @@ const moduleDir = argument('module', path.join(repo, 'build-wasm-all/wasm_kernel
 const file = argument('file', undefined);
 const reportFile = argument('report', undefined);
 const doTessellate = !process.argv.includes('--no-tessellate');
+const viaImportModel = process.argv.includes('--import-model');
 // Faces per BRepMesh run (TessellationParams.batchFaceLimit); absent: the kernel default.
 const batchIdx = process.argv.indexOf('--batch-faces');
 const batchFaceLimit = batchIdx >= 0 ? Number(process.argv[batchIdx + 1]) : undefined;
@@ -47,7 +52,10 @@ function statusMiB(key) {
 
 let wasmMemory = null;
 let kernelRef = null;
-const wasmMiB = () => (wasmMemory ? wasmMemory.buffer.byteLength / MiB : 0);
+// A module with pthreads imports its (shared) memory instead of exporting it: then the heap size
+// the module reports (kernel.info().heapBytes, emscripten_get_heap_size) is the same number.
+const wasmMiB = () => (wasmMemory ? wasmMemory.buffer.byteLength / MiB
+  : kernelRef?.info().heapBytes !== undefined ? kernelRef.info().heapBytes / MiB : 0);
 
 // Память модуля: Emscripten экспортирует её из экземпляра, перехватываем его создание, чтобы
 // читать размер без экспорта HEAP* из модуля.
@@ -141,7 +149,7 @@ report('read_file', (performance.now() - t0) / 1000, { file_mib: Number(fileMiB.
 let shape;
 t0 = performance.now();
 try {
-  shape = kernel.readStep(bytes);
+  shape = viaImportModel ? kernel.importModel(bytes, 'step').shape : kernel.readStep(bytes);
 } catch (e) {
   const seconds = (performance.now() - t0) / 1000;
   const isKernel = e instanceof KernelError;
@@ -153,7 +161,7 @@ try {
   });
   process.exit(3);
 }
-report('readStep', (performance.now() - t0) / 1000, { outcome: 'ok' });
+report('readStep', (performance.now() - t0) / 1000, { outcome: 'ok', via: viaImportModel ? 'importModel' : 'readStep' });
 bytes = null;
 
 try {
@@ -213,3 +221,5 @@ if (failures.length) {
   process.exit(1);
 }
 console.log('OK');
+// The worker pool of a module with pthreads keeps the event loop alive: exit explicitly.
+process.exit(0);
