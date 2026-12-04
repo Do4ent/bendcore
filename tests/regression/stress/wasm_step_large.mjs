@@ -6,6 +6,9 @@
 //        --module <каталог с bendcore_kernel.mjs> --file <large.step> [--report <файл.jsonl>] \
 //        [--no-tessellate]
 //
+// Для сверки качества между сборками строка tessellate содержит число вершин и треугольников,
+// хэш (индекс грани, число треугольников) по faceSpans и площадь сетки против точной (BRepGProp).
+//
 // Этапы: read_file (Node), readStep (копия байтов в память модуля + разбор + переход в BRep),
 // counts / volume / bbox, tessellate. После каждого этапа — размер памяти модуля (WebAssembly
 // .Memory, только растёт) и RSS процесса Node; пик процесса — VmHWM из /proc/self/status.
@@ -87,6 +90,33 @@ function expectEqual(what, actual, expected) {
   if (actual !== expected) failures.push(`${what}: ${actual} vs ${expected}`);
 }
 
+// Mesh area in double precision and a hash of the per-face triangle counts.
+function meshFingerprint(mesh) {
+  const p = mesh.positions;
+  const ix = mesh.indices;
+  let area = 0;
+  for (let t = 0; t < ix.length; t += 3) {
+    const a = 3 * ix[t], b = 3 * ix[t + 1], c = 3 * ix[t + 2];
+    const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
+    const vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
+    const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+    area += 0.5 * Math.sqrt(cx * cx + cy * cy + cz * cz);
+  }
+  let hash = 0x811c9dc5;
+  const mix = (v) => {
+    for (let k = 0; k < 4; ++k) {
+      hash ^= (v >>> (8 * k)) & 0xff;
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+  };
+  const spans = mesh.faceSpans;
+  for (let s = 0; s < spans.length; s += 3) {
+    mix(spans[s]);
+    mix(spans[s + 2] / 3);
+  }
+  return { area, hash: hash.toString(16).padStart(8, '0') };
+}
+
 const expect = JSON.parse(readFileSync(`${file}.json`, 'utf8'));
 const fileMiB = statSync(file).size / MiB;
 
@@ -137,13 +167,26 @@ try {
   if (doTessellate) {
     t0 = performance.now();
     const mesh = shape.tessellate({ linearDeflection: 0.1, angularDeflection: 0.5 });
+    const seconds = (performance.now() - t0) / 1000;
     const triangles = mesh.indices.length / 3;
     const boxes = expect.boxes;
     const cyl = expect.cylinders;
     if (!(triangles >= 12 * boxes + (2 * 14 + 2 * 16) * cyl)) failures.push(`triangles: ${triangles} below the topological bound`);
     expectEqual('face spans', mesh.faceSpans.length / 3, expect.faces);
     expectEqual('missing faces', mesh.missingFaces?.length ?? 0, 0);
-    report('tessellate', (performance.now() - t0) / 1000, { outcome: 'ok', triangles });
+    // Quality fingerprint, to compare builds on the same file and parameters: vertex count,
+    // FNV-1a hash of (face index, triangle count) over the face spans, and the mesh area
+    // against the exact B-rep area (BRepGProp). The chord error of a 0.1 mm mesh on cylinders
+    // R5 bounds the area defect: |mesh - exact| / exact stays below 1 %.
+    const fp = meshFingerprint(mesh);
+    const exactArea = shape.surfaceProperties().area;
+    const areaRel = Math.abs(fp.area - exactArea) / exactArea;
+    if (!(areaRel < 0.01)) failures.push(`mesh area ${fp.area} vs B-rep ${exactArea} (rel ${areaRel})`);
+    report('tessellate', seconds, {
+      outcome: 'ok', triangles, vertices: mesh.positions.length / 3, spans_hash: fp.hash,
+      mesh_area: Number(fp.area.toFixed(3)), brep_area: Number(exactArea.toFixed(3)),
+      area_rel: Number(areaRel.toExponential(3)),
+    });
   }
   shape.dispose();
 } catch (e) {
