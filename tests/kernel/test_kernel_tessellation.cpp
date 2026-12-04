@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <cmath>
 #include <set>
+#include <string>
 
+#include <BRepAlgoAPI_BuilderAlgo.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -15,6 +17,8 @@
 #include <Poly_Triangulation.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Face.hxx>
+#include <gp.hxx>
+#include <gp_Ax2.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Trsf.hxx>
 
@@ -395,4 +399,102 @@ TEST(KernelTessellation, InvalidArgumentsAreRejected) {
     TopoDS_Compound empty;
     BRep_Builder().MakeCompound(empty);
     EXPECT_EQ(tessellate(Shape(empty)).error().code, ErrorCode::InvalidInput);
+}
+
+namespace {
+
+// Same mesh, element by element, as the reference.
+void expectSameMesh(const Mesh& a, const Mesh& b) {
+    EXPECT_EQ(a.positions, b.positions);
+    EXPECT_EQ(a.normals, b.normals);
+    EXPECT_EQ(a.indices, b.indices);
+    ASSERT_EQ(a.faceSpans.size(), b.faceSpans.size());
+    for (std::size_t i = 0; i < a.faceSpans.size(); ++i) {
+        EXPECT_EQ(a.faceSpans[i].faceIndex, b.faceSpans[i].faceIndex);
+        EXPECT_EQ(a.faceSpans[i].firstIndex, b.faceSpans[i].firstIndex);
+        EXPECT_EQ(a.faceSpans[i].indexCount, b.faceSpans[i].indexCount);
+    }
+    ASSERT_EQ(a.edgePolylines.size(), b.edgePolylines.size());
+    for (std::size_t i = 0; i < a.edgePolylines.size(); ++i) {
+        EXPECT_EQ(a.edgePolylines[i].edgeIndex, b.edgePolylines[i].edgeIndex);
+        EXPECT_EQ(a.edgePolylines[i].points, b.edgePolylines[i].points);
+    }
+    EXPECT_EQ(a.missingFaces, b.missingFaces);
+    EXPECT_EQ(a.missingEdges, b.missingEdges);
+}
+
+// Parts of every kind the batching must keep whole or may separate: solids sharing faces and
+// edges (general fuse of two overlapping boxes: three solids), a cylinder placed twice, two
+// spheres 16 times apart in size (relative deflection) and a free edge.
+TopoDS_Shape mixedParts() {
+    BRepAlgoAPI_BuilderAlgo fuse;
+    NCollection_List<TopoDS_Shape> arguments;
+    arguments.Append(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 20.0, 20.0, 20.0).Shape());
+    arguments.Append(BRepPrimAPI_MakeBox(gp_Pnt(10, 10, 10), 20.0, 20.0, 20.0).Shape());
+    fuse.SetArguments(arguments);
+    fuse.Build();
+    EXPECT_TRUE(fuse.IsDone());
+    gp_Trsf shift;
+    shift.SetTranslation(gp_Vec(0.0, 60.0, 0.0));
+    const TopoDS_Shape cylinder = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(50, 0, 0), gp::DZ()), 5.0, 12.0).Shape();
+    BRep_Builder builder;
+    TopoDS_Compound compound;
+    builder.MakeCompound(compound);
+    builder.Add(compound, fuse.Shape());
+    builder.Add(compound, cylinder);
+    builder.Add(compound, cylinder.Moved(TopLoc_Location(shift)));
+    builder.Add(compound, BRepPrimAPI_MakeSphere(gp_Pnt(-30, 0, 0), 0.5).Shape());
+    builder.Add(compound, BRepPrimAPI_MakeSphere(gp_Pnt(-30, 40, 0), 8.0).Shape());
+    builder.Add(compound, BRepBuilderAPI_MakeEdge(gp_Pnt(0, -20, 0), gp_Pnt(0, -20, 15)).Edge());
+    return compound;
+}
+
+}  // namespace
+
+// Reference: one BRepMesh run on the whole shape (batchFaceLimit = 0), the behaviour before
+// batching. Any batch size must give the same mesh, with absolute and relative deflection.
+TEST(KernelTessellation, BatchesGiveTheSameMeshAsOneRun) {
+    const Shape shape(mixedParts());
+    const auto index = TopologyIndex::build(shape);
+    ASSERT_TRUE(index.ok());
+    const std::size_t faces = index.value().faces().size();
+    ASSERT_GT(faces, 20u);  // more than any small batch below: the shape really is split
+    for (const bool relative : {false, true}) {
+        TessellationParams whole;
+        whole.relative = relative;
+        whole.linearDeflection = relative ? 0.002 : 0.05;
+        whole.batchFaceLimit = 0;
+        const Mesh reference = mustTessellate(shape, whole);
+        expectWellFormed(reference, faces);
+        ASSERT_TRUE(reference.missingFaces.empty());
+        for (const std::size_t limit : {std::size_t{1}, std::size_t{3}, std::size_t{7}, std::size_t{2048}}) {
+            SCOPED_TRACE("relative " + std::to_string(relative) + ", batch " + std::to_string(limit));
+            TessellationParams batched = whole;
+            batched.batchFaceLimit = limit;
+            expectSameMesh(mustTessellate(shape, batched), reference);
+        }
+    }
+}
+
+TEST(KernelTessellation, BatchedMeshMatchesAnalyticAreaAndVolume) {
+    // 30 separate unit cubes and 30 cylinders R2 x 5 in batches of 16 faces: closed, outward,
+    // area and volume as the formulas (cubes exact, cylinders within the chord error).
+    BRep_Builder builder;
+    TopoDS_Compound compound;
+    builder.MakeCompound(compound);
+    for (int i = 0; i < 30; ++i) {
+        builder.Add(compound, BRepPrimAPI_MakeBox(gp_Pnt(3.0 * i, 0, 0), 1.0, 1.0, 1.0).Shape());
+        builder.Add(compound, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(6.0 * i, 10, 0), gp::DZ()), 2.0, 5.0).Shape());
+    }
+    const Shape shape(compound);
+    TessellationParams params;
+    params.linearDeflection = 0.001;
+    params.batchFaceLimit = 16;
+    const Mesh mesh = mustTessellate(shape, params);
+    expectWellFormed(mesh, 30 * 6 + 30 * 3);
+    const double area = 30 * 6.0 + 30 * (2 * kPi * 2.0 * 5.0 + 2 * kPi * 4.0);
+    const double volume = 30 * 1.0 + 30 * kPi * 4.0 * 5.0;
+    EXPECT_NEAR(meshArea(mesh), area, area * 1e-3);
+    EXPECT_NEAR(meshSignedVolume(mesh), volume, volume * 1e-3);
+    EXPECT_LT(meshSignedVolume(mesh), volume);  // chords lie inside the cylinders
 }
