@@ -4,7 +4,7 @@
 //
 //   node [--max-old-space-size=...] tests/regression/stress/wasm_step_large.mjs \
 //        --module <каталог с bendcore_kernel.mjs> --file <large.step> [--report <файл.jsonl>] \
-//        [--no-tessellate]
+//        [--no-tessellate] [--batch-faces <N>]
 //
 // Для сверки качества между сборками строка tessellate содержит число вершин и треугольников,
 // хэш (индекс грани, число треугольников) по faceSpans и площадь сетки против точной (BRepGProp).
@@ -31,6 +31,9 @@ const moduleDir = argument('module', path.join(repo, 'build-wasm-all/wasm_kernel
 const file = argument('file', undefined);
 const reportFile = argument('report', undefined);
 const doTessellate = !process.argv.includes('--no-tessellate');
+// Faces per BRepMesh run (TessellationParams.batchFaceLimit); absent: the kernel default.
+const batchIdx = process.argv.indexOf('--batch-faces');
+const batchFaceLimit = batchIdx >= 0 ? Number(process.argv[batchIdx + 1]) : undefined;
 if (!file) {
   console.error('usage: wasm_step_large.mjs --module <dir> --file <large.step> [--report <file>] [--no-tessellate]');
   process.exit(2);
@@ -43,6 +46,7 @@ function statusMiB(key) {
 }
 
 let wasmMemory = null;
+let kernelRef = null;
 const wasmMiB = () => (wasmMemory ? wasmMemory.buffer.byteLength / MiB : 0);
 
 // Память модуля: Emscripten экспортирует её из экземпляра, перехватываем его создание, чтобы
@@ -73,6 +77,9 @@ function report(step, seconds, extra = {}) {
     step,
     seconds: Number(seconds.toFixed(3)),
     wasm_memory_mib: Math.round(wasmMiB()),
+    // Held by malloc now (modules that report it): the heap above minus this is free space.
+    allocated_mib: kernelRef?.info().allocatedBytes !== undefined
+      ? Math.round(kernelRef.info().allocatedBytes / MiB) : undefined,
     rss_mib: Math.round(statusMiB('VmRSS')),
     peak_rss_mib: Math.round(statusMiB('VmHWM')),
     ...extra,
@@ -123,6 +130,7 @@ const fileMiB = statSync(file).size / MiB;
 const factory = (await import(pathToFileURL(path.join(moduleDir, 'bendcore_kernel.mjs')).href)).default;
 const { loadKernel, KernelError } = await import(pathToFileURL(path.join(moduleDir, 'bendcore_kernel_api.mjs')).href);
 const kernel = await loadKernel(factory);
+kernelRef = kernel;
 console.log(`module ${moduleDir}; OCCT ${kernel.info().occtVersion}; file ${fileMiB.toFixed(1)} MiB, ` +
             `${expect.solids} solids; wasm memory at start ${wasmMiB().toFixed(0)} MiB`);
 
@@ -166,7 +174,7 @@ try {
 
   if (doTessellate) {
     t0 = performance.now();
-    const mesh = shape.tessellate({ linearDeflection: 0.1, angularDeflection: 0.5 });
+    const mesh = shape.tessellate({ linearDeflection: 0.1, angularDeflection: 0.5, batchFaceLimit });
     const seconds = (performance.now() - t0) / 1000;
     const triangles = mesh.indices.length / 3;
     const boxes = expect.boxes;

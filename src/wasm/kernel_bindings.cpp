@@ -15,7 +15,9 @@
 #include "exchange_common.hpp"
 
 #include <emscripten/bind.h>
+#include <emscripten/heap.h>
 #include <emscripten/val.h>
+#include <malloc.h>
 
 #include <BRepAdaptor_Surface.hxx>
 #include <BRep_Builder.hxx>
@@ -32,6 +34,7 @@
 #include <gp_Sphere.hxx>
 #include <gp_Torus.hxx>
 
+#include <cmath>
 #include <cstdint>
 #include <exception>
 #include <map>
@@ -136,6 +139,11 @@ val kernelInfo() {
     out.set("occtVersion", std::string(OCC_VERSION_COMPLETE));
     out.set("liveShapes", static_cast<double>(registry().size()));
     out.set("threads", static_cast<double>(bendcore::wasm::threadCount()));
+    // Memory of the module: the heap only grows (wasm memory is never returned), so heapBytes is
+    // the peak so far; allocatedBytes is what malloc holds now (dlmalloc's mallinfo).
+    const struct mallinfo heap = mallinfo();
+    out.set("heapBytes", static_cast<double>(emscripten_get_heap_size()));
+    out.set("allocatedBytes", static_cast<double>(static_cast<unsigned>(heap.uordblks)));
     return out;
 }
 
@@ -347,6 +355,11 @@ val tessellate(std::uint32_t handle, val params) {
             p.angularDeflection = numberField(params, "angularDeflection", p.angularDeflection);
             p.relative = boolField(params, "relative", p.relative);
             p.requireAllFaces = boolField(params, "requireAllFaces", p.requireAllFaces);
+            const double limit = numberField(params, "batchFaceLimit", static_cast<double>(p.batchFaceLimit));
+            if (!(limit >= 0.0) || limit != std::floor(limit) || limit > 4294967295.0) {
+                return failure("InvalidInput", "batchFaceLimit must be a whole number >= 0");
+            }
+            p.batchFaceLimit = static_cast<std::size_t>(limit);
         }
         // BRepMesh in parallel (OSD_ThreadPool) in the build with pthreads (wasm_threads.hpp).
         p.inParallel = bendcore::wasm::threaded();

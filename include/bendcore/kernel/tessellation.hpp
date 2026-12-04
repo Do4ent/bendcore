@@ -6,6 +6,7 @@
 #include <bendcore/kernel/result.hpp>
 #include <bendcore/kernel/shape.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -19,6 +20,11 @@ struct TessellationParams {
     // true: any face without triangulation fails the call. false: such faces are listed in
     // Mesh::missingFaces and the rest of the mesh is returned.
     bool requireAllFaces = true;
+    // The shape is meshed in batches of independent parts (faces connected through shared
+    // edges are never split) of at most this many faces; each batch is a separate
+    // BRepMesh_IncrementalMesh run whose working memory is released before the next one.
+    // The triangulation does not depend on the value. 0: the whole shape in one run.
+    std::size_t batchFaceLimit = 2048;
 };
 
 struct FaceSpan {
@@ -42,8 +48,9 @@ struct Mesh {
     std::vector<std::uint32_t> missingEdges;  // non-degenerated edges without a polygon
 };
 
-// Runs BRepMesh_IncrementalMesh on the shape (earlier triangulations are removed first, so
-// the result depends only on the parameters) and extracts the mesh. The triangulation is
+// Runs BRepMesh_IncrementalMesh on the shape, batch by batch (TessellationParams::
+// batchFaceLimit; earlier triangulations are removed first, so the result depends only on the
+// deflection parameters) and extracts the mesh. The triangulation is
 // stored on the shape's faces, as usual in OCCT.
 Result<Mesh> tessellate(const Shape& shape, const TessellationParams& params = {});
 

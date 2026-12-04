@@ -96,6 +96,10 @@ export interface TessellationParams {
   relative?: boolean;
   /** false: faces without triangulation are listed in missingFaces instead of failing. */
   requireAllFaces?: boolean;
+  /** Faces per BRepMesh run (default 2048; 0: the whole shape in one run). Parts joined by shared
+   * edges are never split, so the mesh does not depend on it; smaller batches lower the peak
+   * memory of the module (docs/kernel/TESSELLATION.md). */
+  batchFaceLimit?: number;
 }
 
 export interface EdgePolyline {
@@ -270,6 +274,10 @@ export interface KernelInfo {
   /** Threads the module computes with: 1 in the single-threaded build; with pthreads the factory
    * option bendcoreThreads (default min(4, hardwareConcurrency)). docs/ui/APP_SHELL.md. */
   threads: number;
+  /** Size of the module heap, bytes: wasm memory only grows, so this is the peak so far. */
+  heapBytes: number;
+  /** Bytes malloc holds right now (mallinfo). */
+  allocatedBytes: number;
 }
 
 export class Kernel {

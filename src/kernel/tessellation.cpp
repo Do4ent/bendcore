@@ -2,6 +2,7 @@
 
 #include "occt_failure.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <exception>
 #include <optional>
@@ -9,8 +10,18 @@
 #include <string>
 
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepBndLib.hxx>
 #include <BRepLProp_SLProps.hxx>
+#include <BRepMeshData_Model.hxx>
+#include <BRepMesh_Context.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepMesh_ModelBuilder.hxx>
+#include <BRepMesh_ShapeTool.hxx>
+#include <BRep_Builder.hxx>
+#include <Bnd_Box.hxx>
+#include <NCollection_DataMap.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS_Compound.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Tool.hxx>
 #include <IMeshTools_Parameters.hxx>
@@ -157,6 +168,160 @@ bool appendEdge(const TopoDS_Edge& edge, std::uint32_t edgeIndex,
     return true;
 }
 
+// Model builder of one batch that keeps the size of the whole shape: with relative deflection
+// BRepMesh scales the edge deflection by the largest dimension of the meshed shape
+// (BRepMesh_Deflection::ComputeAbsoluteDeflection), so a batch must use the value of the whole
+// shape to give the same edges as one call on the whole shape.
+class WholeShapeSizeModelBuilder : public BRepMesh_ModelBuilder {
+public:
+    explicit WholeShapeSizeModelBuilder(double maxSize) : maxSize_(maxSize) {}
+
+protected:
+    occ::handle<IMeshData_Model> performInternal(const TopoDS_Shape& shape,
+                                                 const IMeshTools_Parameters& parameters) override {
+        occ::handle<IMeshData_Model> model = BRepMesh_ModelBuilder::performInternal(shape, parameters);
+        if (parameters.Relative) {
+            if (auto data = occ::down_cast<BRepMeshData_Model>(model); !data.IsNull()) {
+                data->SetMaxSize(maxSize_);
+            }
+        }
+        return model;
+    }
+
+private:
+    double maxSize_;
+};
+
+// Union-find over the meshing items (faces without location, then free edges).
+struct DisjointSets {
+    std::vector<std::uint32_t> parent;
+    std::uint32_t add() {
+        parent.push_back(static_cast<std::uint32_t>(parent.size()));
+        return parent.back();
+    }
+    std::uint32_t find(std::uint32_t i) {
+        while (parent[i] != i) {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        return i;
+    }
+    void unite(std::uint32_t a, std::uint32_t b) {
+        a = find(a);
+        b = find(b);
+        if (a != b) {
+            parent[std::max(a, b)] = std::min(a, b);
+        }
+    }
+};
+
+using ShapeIdMap = NCollection_DataMap<TopoDS_Shape, std::uint32_t, TopTools_ShapeMapHasher>;
+
+// Splits the shape into batches of independent parts. Two faces belong to one part when they
+// share an edge or are one face placed twice; a free edge (not on a face) joins the part of a
+// face that has it, or is a part of its own. BRepMesh discretises an edge from all faces of
+// the model that bound it and meshes a face from its own edges only, so meshing the parts
+// separately gives the same triangulation as one run on the whole shape. Parts are packed
+// whole, in the order of their first face in the topology index, into batches of at most
+// faceLimit faces (a larger part makes a batch of its own). Each face goes in once, at its
+// first placement, as BRepMesh itself meshes a face placed twice only once.
+std::vector<TopoDS_Compound> meshingBatches(const Shape& shape, const TopologyIndex& index,
+                                            std::size_t faceLimit) {
+    const TopLoc_Location noLocation;
+    DisjointSets sets;
+    ShapeIdMap faceItem;  // face without location -> its item
+    ShapeIdMap edgeItem;  // edge without location -> item of the first face or free edge with it
+    std::vector<std::uint32_t> itemOfFace(index.faces().size(), 0);
+    std::vector<bool> firstPlacement(index.faces().size(), false);
+    for (std::size_t i = 0; i < index.faces().size(); ++i) {
+        const TopoDS_Shape key = index.faces()[i].face.Located(noLocation);
+        if (const std::uint32_t* item = faceItem.Seek(key)) {
+            itemOfFace[i] = *item;
+            continue;
+        }
+        const std::uint32_t item = sets.add();
+        faceItem.Bind(key, item);
+        itemOfFace[i] = item;
+        firstPlacement[i] = true;
+        for (TopExp_Explorer e(key, TopAbs_EDGE); e.More(); e.Next()) {
+            const TopoDS_Shape edgeKey = e.Current().Located(noLocation);
+            if (const std::uint32_t* owner = edgeItem.Seek(edgeKey)) {
+                sets.unite(item, *owner);
+            } else {
+                edgeItem.Bind(edgeKey, item);
+            }
+        }
+    }
+    std::vector<TopoDS_Shape> freeEdges;
+    std::vector<std::uint32_t> itemOfFreeEdge;
+    for (TopExp_Explorer e(shape.occt(), TopAbs_EDGE, TopAbs_FACE); e.More(); e.Next()) {
+        const TopoDS_Shape edgeKey = e.Current().Located(noLocation);
+        std::uint32_t item = 0;
+        if (const std::uint32_t* owner = edgeItem.Seek(edgeKey)) {
+            item = *owner;
+        } else {
+            item = sets.add();
+            edgeItem.Bind(edgeKey, item);
+        }
+        freeEdges.push_back(e.Current());
+        itemOfFreeEdge.push_back(item);
+    }
+
+    std::vector<std::size_t> facesOfPart(sets.parent.size(), 0);
+    for (std::size_t i = 0; i < index.faces().size(); ++i) {
+        if (firstPlacement[i]) {
+            ++facesOfPart[sets.find(itemOfFace[i])];
+        }
+    }
+    constexpr std::uint32_t unassigned = 0xFFFFFFFFu;
+    std::vector<std::uint32_t> batchOfPart(sets.parent.size(), unassigned);
+    std::vector<std::size_t> batchFaces;
+    BRep_Builder builder;
+    std::vector<TopoDS_Compound> batches;
+    auto add = [&](std::uint32_t item, const TopoDS_Shape& member) {
+        const std::uint32_t part = sets.find(item);
+        if (batchOfPart[part] == unassigned) {
+            const std::size_t faces = facesOfPart[part];
+            if (batches.empty() || (batchFaces.back() > 0 && batchFaces.back() + faces > faceLimit)) {
+                batches.emplace_back();
+                builder.MakeCompound(batches.back());
+                batchFaces.push_back(0);
+            }
+            batchOfPart[part] = static_cast<std::uint32_t>(batches.size() - 1);
+            batchFaces.back() += faces;
+        }
+        builder.Add(batches[batchOfPart[part]], member);
+    };
+    for (std::size_t i = 0; i < index.faces().size(); ++i) {
+        if (firstPlacement[i]) {
+            add(itemOfFace[i], index.faces()[i].face);
+        }
+    }
+    for (std::size_t k = 0; k < freeEdges.size(); ++k) {
+        add(itemOfFreeEdge[k], freeEdges[k]);
+    }
+    return batches;
+}
+
+// Reserves the output arrays for the triangulations of all faces, so that they are not
+// reallocated (and briefly held twice) while growing.
+void reserveMesh(const TopologyIndex& index, Mesh& mesh) {
+    std::size_t nodes = 0;
+    std::size_t triangles = 0;
+    for (const FaceInfo& info : index.faces()) {
+        TopLoc_Location location;
+        const occ::handle<Poly_Triangulation>& tri = BRep_Tool::Triangulation(info.face, location);
+        if (!tri.IsNull()) {
+            nodes += static_cast<std::size_t>(tri->NbNodes());
+            triangles += static_cast<std::size_t>(tri->NbTriangles());
+        }
+    }
+    mesh.positions.reserve(3 * nodes);
+    mesh.normals.reserve(3 * nodes);
+    mesh.indices.reserve(3 * triangles);
+    mesh.faceSpans.reserve(index.faces().size());
+}
+
 }  // namespace
 
 Result<Mesh> tessellate(const Shape& shape, const TessellationParams& params) {
@@ -186,14 +351,33 @@ Result<Mesh> tessellate(const Shape& shape, const TessellationParams& params) {
         meshParams.Angle = params.angularDeflection;
         meshParams.Relative = params.relative;
         meshParams.InParallel = params.inParallel;
-        BRepMesh_IncrementalMesh mesher(shape.occt(), meshParams);
-        if (!mesher.IsDone()) {
-            return R::failure(ErrorCode::OperationFailed,
-                              "BRepMesh_IncrementalMesh failed (status flags " +
-                                  std::to_string(mesher.GetStatusFlags()) + ")");
+        double maxSize = 0.0;
+        if (params.relative) {
+            Bnd_Box box;
+            BRepBndLib::Add(shape.occt(), box, false);  // as BRepMesh_ModelBuilder does
+            if (!box.IsVoid()) {
+                BRepMesh_ShapeTool::BoxMaxDimension(box, maxSize);
+            }
+        }
+        // One BRepMesh run per batch: its discrete model and working allocators are released
+        // before the next batch, so the peak follows the largest batch, not the whole file.
+        const std::size_t faceLimit = params.batchFaceLimit > 0 ? params.batchFaceLimit : index.faces().size();
+        for (const TopoDS_Compound& batch : meshingBatches(shape, index, faceLimit)) {
+            BRepMesh_IncrementalMesh mesher;
+            mesher.SetShape(batch);
+            mesher.ChangeParameters() = meshParams;
+            occ::handle<BRepMesh_Context> context = new BRepMesh_Context(meshParams.MeshAlgo);
+            context->SetModelBuilder(new WholeShapeSizeModelBuilder(maxSize));
+            mesher.Perform(context);
+            if (!mesher.IsDone()) {
+                return R::failure(ErrorCode::OperationFailed,
+                                  "BRepMesh_IncrementalMesh failed (status flags " +
+                                      std::to_string(mesher.GetStatusFlags()) + ")");
+            }
         }
 
         Mesh mesh;
+        reserveMesh(index, mesh);
         for (std::size_t i = 0; i < index.faces().size(); ++i) {
             if (!appendFace(index.faces()[i].face, static_cast<std::uint32_t>(i), mesh)) {
                 mesh.missingFaces.push_back(static_cast<std::uint32_t>(i));

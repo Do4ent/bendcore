@@ -133,7 +133,7 @@ export class Kernel {
     return this.#module.materials();
   }
 
-  /** { occtVersion, liveShapes, threads } */
+  /** { occtVersion, liveShapes, threads, heapBytes, allocatedBytes } */
   info() {
     return this.#module.kernelInfo();
   }
