@@ -9,7 +9,11 @@ interface ModelerState {
   status: string;
   error: { code: string; message: string } | null;
   features: { id: string; type: string; state: string; messages: string[] }[];
-  properties: { volume: number | null; counts: { solids: number } } | null;
+  properties: {
+    volume: number | null;
+    counts: { solids: number };
+    boundingBox: { min: number[]; max: number[] } | null;
+  } | null;
   panel: { type: string; featureId: string | null; activeSlot: string | null; picks: Record<string, string[]> } | null;
 }
 
@@ -39,6 +43,18 @@ async function expectBodies(page: Page, solids: number, volume: number, tol = 1e
       return rel <= tol ? `${p.counts.solids}` : `${p.counts.solids} bodies, volume ${p.volume}`;
     })
     .toBe(`${solids}`);
+}
+
+/** Bounding box of all bodies against the extents computed from the entered sizes. */
+async function expectBox(page: Page, min: number[], max: number[]) {
+  await expect
+    .poll(async () => {
+      const b = (await state(page)).properties?.boundingBox;
+      if (!b) return 'no box';
+      const near = (a: number[], e: number[]) => a.every((v, i) => Math.abs(v - e[i]) < 1e-6);
+      return near(b.min, min) && near(b.max, max) ? 'ok' : `${b.min} - ${b.max}`;
+    })
+    .toBe('ok');
 }
 
 async function clickModelPoint(page: Page, x: number, y: number, z: number) {
@@ -130,6 +146,7 @@ test('linear pattern of a body, mirror of one copy, deletion of another', async 
   await expect(page.getByTestId('option-plane')).toHaveValue('YZ');
   await previewAndOk(page);
   await expectBodies(page, 4, 4 * block);
+  await expectBox(page, [-80, 0, 0], [80, 10, 10]);
   await undoRedo(page, [3, 3 * block], [4, 4 * block]);
 
   // Delete the middle copy.
@@ -138,6 +155,7 @@ test('linear pattern of a body, mirror of one copy, deletion of another', async 
   await pickBody(page, 40, 5, 10, 1);
   await previewAndOk(page);
   await expectBodies(page, 3, 3 * block);
+  await expectBox(page, [-80, 0, 0], [80, 10, 10]);
   await undoRedo(page, [4, 4 * block], [3, 3 * block]);
   // Deletion adds no body: the view is not changed.
   expect(await frames(page)).toBe(framedMirror);
@@ -161,6 +179,8 @@ test('circular pattern of a body about Z', async ({ page }) => {
   await previewAndOk(page);
   // Four copies 90° apart, none overlapping (the block lies at x >= 20).
   await expectBodies(page, 4, 4 * block);
+  // Rotations by 0, 90, 180, 270 degrees of x in 20..30, y in 0..10: both extents are -30..30.
+  await expectBox(page, [-30, -30, 0], [30, 30, 10]);
   await undoRedo(page, [1, block], [4, 4 * block]);
 });
 
@@ -189,3 +209,49 @@ test('sweep along an edge of the model as a new body', async ({ page }) => {
   await expectBodies(page, 2, block + tube, 1e-6);
   await undoRedo(page, [1, block], [2, block + tube]);
 });
+
+/** Second block as a separate body: rectangle sketch on XY and extrusion in the "new body" mode. */
+async function newBodyBox(page: Page, x: number, y: number, length: number, width: number, height: number) {
+  await openPanel(page, 'Sketch');
+  await fill(page, { 'sketch-x': x, 'sketch-y': y, 'sketch-width': length, 'sketch-height': width });
+  await previewAndOk(page);
+  await openPanel(page, 'Extrude');
+  await page.getByTestId('option-mode').selectOption('newBody');
+  await fill(page, { 'param-distance': height });
+  await previewAndOk(page);
+}
+
+// Two overlapping blocks as separate bodies. A: x 0..20, y 0..10, z 0..10 (V = 2000); B: x 10..30,
+// y 5..15, z 0..6 (V = 1200). Overlap: x 10..20 (10) × y 5..10 (5) × z 0..6 (6) = 300.
+const VOL_A = 20 * 10 * 10;
+const VOL_B = 20 * 10 * 6;
+const OVERLAP = 10 * 5 * 6;
+
+for (const [operation, volume, min, max] of [
+  ['union', VOL_A + VOL_B - OVERLAP, [0, 0, 0], [30, 15, 10]],
+  ['intersect', OVERLAP, [10, 5, 0], [20, 10, 6]],
+  ['subtract', VOL_A - OVERLAP, [0, 0, 0], [20, 10, 10]],
+] as const) {
+  test(`boolean between bodies: ${operation}`, async ({ page }) => {
+    await box(page, 0, 0, 20, 10, 10);
+    await newBodyBox(page, 10, 5, 20, 10, 6);
+    // Two bodies: the properties sum their volumes (the overlap is counted twice).
+    await expectBodies(page, 2, VOL_A + VOL_B);
+
+    await openPanel(page, 'BodyBoolean');
+    expect((await state(page)).panel!.activeSlot).toBe('target');
+    await clickModelPoint(page, 5, 5, 10); // top face of A, outside B
+    await expect.poll(async () => (await state(page)).panel!.picks.target.length).toBe(1);
+    await page.getByTestId('slot-pick-tools').click();
+    await clickModelPoint(page, 25, 10, 6); // top face of B, outside A
+    await expect.poll(async () => (await state(page)).panel!.picks.tools.length).toBe(1);
+    await page.getByTestId('option-operation').selectOption(operation);
+    await previewAndOk(page);
+
+    await expectBodies(page, 1, volume, 1e-6);
+    await expectBox(page, [...min], [...max]);
+    await undoRedo(page, [2, VOL_A + VOL_B], [1, volume]);
+    expect((await state(page)).features.every((f) => f.state === 'ok')).toBe(true);
+    expect((await state(page)).error).toBeNull();
+  });
+}
