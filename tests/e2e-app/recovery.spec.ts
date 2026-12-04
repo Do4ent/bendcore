@@ -1,6 +1,9 @@
 // Protection against data loss when an operation is interrupted (docs/ui/APP_SHELL.md,
 // «Восстановление после прерывания и сбоя»):
 //   - a long part operation cancelled with «Прервать»: the document and its undo history are back;
+//   - the part worker ends in the middle of a call with no error event (self.close(), mode `exit`):
+//     the lost Web Lock tells the page, the editor recovers as after an error event; a call that
+//     keeps the worker busy for 25 s (mode `delay`) is not taken for a death;
 //   - the assembly worker crashes (error event), the drawing module traps (ModuleFault): the
 //     editor restarts the module by itself, the document comes back with its undo history, the
 //     call that failed is named and not replayed;
@@ -192,6 +195,52 @@ test('a cancelled part operation keeps the document and its undo history', async
   // The module works after the restart: a new change goes in.
   await addVariable(page, 'm', '7');
   await expect.poll(async () => (await modeler(page)).variables.map((v) => v.name).sort()).toEqual(['k', 'm']);
+});
+
+test('a worker that exits silently in the middle of a call is recovered with the undo history', async ({ page }) => {
+  await freshShell(page);
+  const P = await buildPart(page, 60, 40, 20);
+  const before = await modeler(page);
+  expect(undoLabels(before)).toHaveLength(3);
+
+  // The next rebuild: the worker calls self.close() — no answer, no error event.
+  expect(await arm(page, 'modeling', { method: 'rebuild', mode: 'exit' })).toBe(1);
+  await addVariable(page, 'm', '7');
+  const notice = P.getByTestId('modeling-notice');
+  await expect(notice).toContainText('WorkerFailed', { timeout: 120_000 });
+  await expect(notice).toContainText('модуль перезапущен');
+  await expect(notice).toContainText('история отмены сохранена');
+  await expect(notice).toContainText('rebuild');
+  await expect(P.getByTestId('fault-card')).toHaveCount(0);
+
+  const after = await modeler(page);
+  expect(after.status).toBe('ready');
+  expect(after.variables.map((v) => v.name)).toEqual(['k']);
+  expect(undoLabels(after)).toEqual(undoLabels(before));
+  await expectVolume(page, 60 * 40 * 20);
+  await P.getByTestId('undo').click();
+  await expect.poll(async () => (await modeler(page)).variables.length).toBe(0);
+  await P.getByTestId('redo').click();
+  await expect.poll(async () => (await modeler(page)).variables.map((v) => v.name)).toEqual(['k']);
+  // The new worker is watched too: the module works and a change goes in.
+  await addVariable(page, 'n', '2');
+  await expect.poll(async () => (await modeler(page)).variables.map((v) => v.name).sort()).toEqual(['k', 'n']);
+});
+
+test('a call that keeps the worker busy for 25 s is not taken for a dead worker', async ({ page }) => {
+  await freshShell(page);
+  const P = await buildPart(page, 60, 40, 20);
+  expect(await arm(page, 'modeling', { method: 'rebuild', mode: 'delay', ms: 25_000 })).toBe(1);
+  const started = Date.now();
+  await addVariable(page, 'm', '7');
+  await expect(P.getByTestId('busy-indicator')).toBeVisible();
+  await expect(P.getByTestId('busy-indicator')).toHaveAttribute('data-operation', 'rebuild');
+  // The call ends by itself: the variable is in, no restart, no notice about a failure.
+  await expect.poll(async () => (await modeler(page)).variables.map((v) => v.name).sort(), { timeout: 120_000 }).toEqual(['k', 'm']);
+  expect(Date.now() - started).toBeGreaterThanOrEqual(24_000);
+  await expect(P.getByTestId('modeling-notice')).toHaveCount(0);
+  await expect(P.getByTestId('fault-card')).toHaveCount(0);
+  expect(undoLabels(await modeler(page))).toHaveLength(4);
 });
 
 test('a crashed assembly worker is restarted and the assembly comes back with its undo history', async ({ page }) => {
