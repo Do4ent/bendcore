@@ -2,6 +2,7 @@
 #include <bendcore/kernel/step_io.hpp>
 
 #include "occt_failure.hpp"
+#include "memory_stream.hpp"
 #include "occt_fault_guard.hpp"
 #include "step_preflight.hpp"
 
@@ -787,12 +788,16 @@ DESTEP_Parameters::WriteMode_StepSchema toOcctSchema(StepSchema schema) {
 // ====================================================================== read
 
 Result<AssemblyDocument> readStepAssembly(std::string_view data) {
+    return readStepAssembly(MemoryByteSource(data));
+}
+
+Result<AssemblyDocument> readStepAssembly(const ByteSource& data) {
     using R = Result<AssemblyDocument>;
-    if (data.empty()) {
+    if (data.size() == 0) {
         return R::failure(ErrorCode::ParseError, "STEP input is empty");
     }
-    if (data.size() > kStepDefaultMaxInputBytes) {
-        return R::failure(ErrorCode::InvalidInput, *detail::preflightStep(data, kStepDefaultMaxInputBytes));
+    if (auto tooLarge = detail::stepSizeLimitMessage(data.size(), kStepDefaultMaxInputBytes)) {
+        return R::failure(ErrorCode::InvalidInput, std::move(*tooLarge));
     }
     if (auto invalid = detail::findInvalidStepCharacter(data)) {
         return R::failure(ErrorCode::ParseError, std::move(*invalid));
@@ -802,7 +807,9 @@ Result<AssemblyDocument> readStepAssembly(std::string_view data) {
         // dereferences without a check (docs/kernel/OCCT_BUILD.md, раздел 6).
         return detail::callConvertingFaults<R>([&]() -> R {
             TempXcafDocument xcaf;
-            std::istringstream in{std::string(data)};
+            // Without a copy of the whole text: in place for memory, in pieces otherwise.
+            const auto buffer = detail::makeStreamBuf(data);
+            std::istream in(buffer.get());
             STEPCAFControl_Reader reader;
             reader.SetNameMode(true);
             reader.SetColorMode(true);

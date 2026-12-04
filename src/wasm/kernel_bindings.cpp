@@ -13,6 +13,7 @@
 
 #include "analysis_common.hpp"
 #include "exchange_common.hpp"
+#include "js_byte_source.hpp"
 
 #include <emscripten/bind.h>
 #include <emscripten/heap.h>
@@ -151,11 +152,9 @@ val readStep(val bytes) {
     if (!bytes.instanceof(val::global("Uint8Array"))) {
         return failure("InvalidInput", "readStep expects a Uint8Array");
     }
-    const auto length = bytes["length"].as<std::size_t>();
-    std::string data(length, '\0');
-    val(emscripten::typed_memory_view(length, data.data())).call<void>("set", bytes);
     try {
-        auto shape = k::readStep(data);
+        // Read straight from the JS buffer in pieces: no copy of the whole file in linear memory.
+        auto shape = k::readStep(bendcore::wasm::JsByteSource(bytes));
         if (!shape) return failure(shape.error());
         const std::uint32_t handle = nextHandle()++;
         registry().emplace(handle, Entry{std::move(shape).value(), std::nullopt, std::nullopt});
@@ -424,8 +423,7 @@ namespace ex = bendcore::wasm_exchange;
 // single placed part, or a compound of all placed parts in world coordinates.
 val importModel(val bytes, std::string format) {
     try {
-        const std::string data = ex::bytesFromJs(bytes, "importModel bytes");
-        auto doc = ex::readDocument(format, data);
+        auto doc = ex::readDocument(format, bytes, "importModel bytes");
         if (!doc) return failure(doc.error());
         auto placed = k::flattenAssembly(doc.value());
         if (!placed) return failure(placed.error());

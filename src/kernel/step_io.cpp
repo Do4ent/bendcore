@@ -41,12 +41,16 @@ UnitsMethods_LengthUnit toOcctUnit(StepLengthUnit unit) {
 }  // namespace
 
 Result<Shape> readStep(std::string_view data, const StepReadOptions& options) {
+    return readStep(MemoryByteSource(data), options);
+}
+
+Result<Shape> readStep(const ByteSource& data, const StepReadOptions& options) {
     using R = Result<Shape>;
-    if (data.empty()) {
+    if (data.size() == 0) {
         return R::failure(ErrorCode::ParseError, "STEP input is empty");
     }
-    if (data.size() > options.maxInputBytes) {
-        return R::failure(ErrorCode::InvalidInput, *detail::preflightStep(data, options.maxInputBytes));
+    if (auto tooLarge = detail::stepSizeLimitMessage(data.size(), options.maxInputBytes)) {
+        return R::failure(ErrorCode::InvalidInput, std::move(*tooLarge));
     }
     if (auto invalid = detail::findInvalidStepCharacter(data)) {
         return R::failure(ErrorCode::ParseError, std::move(*invalid));
@@ -57,9 +61,10 @@ Result<Shape> readStep(std::string_view data, const StepReadOptions& options) {
         std::optional<R> failure;
         TopoDS_Shape shape;
         detail::runConvertingFaults([&] {
-            // Read in place, without a copy of the text (the input may be hundreds of MiB).
-            detail::MemoryStreamBuf buffer(data.data(), data.size());
-            std::istream in(&buffer);
+            // Read without a copy of the whole text (the input may be hundreds of MiB): in place
+            // for memory, in 1 MiB pieces for other sources (a JS buffer in WebAssembly).
+            const auto buffer = detail::makeStreamBuf(data);
+            std::istream in(buffer.get());
             STEPControl_Reader reader;
             const IFSelect_ReturnStatus status = reader.ReadStream("memory.step", in);
             if (status != IFSelect_RetDone) {
