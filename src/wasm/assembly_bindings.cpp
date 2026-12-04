@@ -1187,11 +1187,20 @@ val asmLoad(std::string json) {
     });
 }
 
-val asmImportStep(std::string step) {
-    return guarded([&] { return success(val(addSession(take(a::AssemblyDocument::importStep(step))))); });
-}
-
 namespace ex = bendcore::wasm_exchange;
+
+// STEP text or bytes -> session. A Uint8Array is read in pieces straight from the JS buffer (no
+// copy of the file in linear memory, docs/kernel/XCAF_IO.md, «Чтение без копии файла»); the
+// XCAF document is the one AssemblyDocument::importStep builds from a string.
+val asmImportStep(val step) {
+    return guarded([&] {
+        if (ex::isUint8Array(step)) {
+            const k::AssemblyDocument xcaf = take(k::readStepAssembly(bendcore::wasm::JsByteSource(step)));
+            return success(val(addSession(take(a::AssemblyDocument::fromXcaf(xcaf)))));
+        }
+        return success(val(addSession(take(a::AssemblyDocument::importStep(requireString(step, "STEP input"))))));
+    });
+}
 
 // Option errors of the exchange helpers are argument errors of the caller.
 template <typename Body>
@@ -1205,9 +1214,11 @@ auto withOptions(Body&& body) {
 
 // IGES through XCAF (docs/ui/DATA_EXCHANGE.md): a root of several solids becomes an assembly
 // of one part per solid; names and colours as in the file.
-val asmImportIges(std::string iges) {
+// Text or bytes; a Uint8Array without a copy of the file in linear memory (ex::readIgesFromJs).
+val asmImportIges(val iges) {
     return guarded([&] {
-        const k::AssemblyDocument xcaf = take(k::readIgesAssembly(iges));
+        const k::AssemblyDocument xcaf = take(ex::isUint8Array(iges) ? ex::readIgesFromJs(iges)
+                                                                    : k::readIgesAssembly(requireString(iges, "IGES input")));
         return success(val(addSession(take(a::AssemblyDocument::fromXcaf(xcaf)))));
     });
 }
@@ -1330,21 +1341,25 @@ void placeBeside(a::AssemblyDocument& d, a::OccurrenceId occ) {
     check(d.setPlacement(occ, t));
 }
 
-// Part data from {format: 'part-json' | 'step' | 'iges', data: text}.
+// Part data from {format: 'part-json' | 'step' | 'iges', data}: text, or for STEP and IGES also
+// a Uint8Array, read without a copy of the file in linear memory (as asmImportStep/asmImportIges).
 a::PartData partFromJs(const val& v) {
     const std::string format = optionalString(v, "format", "part-json", "part");
-    const std::string data = requireString(v["data"], "part.data");
+    const val raw = v["data"];
+    const bool bytes = format != "part-json" && ex::isUint8Array(raw);
+    const std::string data = bytes ? std::string() : requireString(raw, "part.data");
     if (format == "part-json") {
         m::PartDocument part = take(m::PartDocument::fromJson(data, registry()));
         return take(a::partDataFromDocument(part));
     }
     if (format == "step") {
-        k::Shape shape = take(k::readStep(data));
+        k::Shape shape = take(bytes ? k::readStep(bendcore::wasm::JsByteSource(raw)) : k::readStep(data));
         return a::PartData{shape.occt(), nullptr};
     }
     if (format == "iges") {
         // All placed parts of the file as one part (as readStep does for STEP).
-        const auto placed = take(k::flattenAssembly(take(k::readIgesAssembly(data))));
+        const auto placed =
+            take(k::flattenAssembly(take(bytes ? ex::readIgesFromJs(raw) : k::readIgesAssembly(data))));
         BRep_Builder builder;
         TopoDS_Compound all;
         builder.MakeCompound(all);

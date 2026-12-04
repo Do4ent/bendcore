@@ -140,13 +140,23 @@ struct IgesReadOptions {
     std::size_t maxInputBytes = kStepDefaultMaxInputBytes;
 };
 
-// The IGES reader of OCCT reads only from a file: the text is written to a temporary file
+// The IGES reader of OCCT reads only from a file by its name (C stdio, IGESFile_Read): there
+// is no stream reader (IGESSelect_WorkLibrary has no ReadStream; docs/kernel/XCAF_IO.md,
+// «IGES без копии файла»). The text is written to a temporary file
 // (std::filesystem::temp_directory_path(); MEMFS /tmp in WebAssembly) that is removed after
 // reading. Errors: empty or oversized input -> ParseError / InvalidInput; text OCCT cannot
 // load, no transferable entities -> ParseError; temporary file not writable -> IoError;
 // transfer without shapes -> OperationFailed. File unit: converted to mm, `fileLengthUnits`
 // holds the unit name of the global section.
 Result<AssemblyDocument> readIgesAssembly(std::string_view data, const IgesReadOptions& options = {});
+// The same from a ByteSource: the temporary file is written in pieces of 1 MiB, so no copy of
+// the whole text is made in this process's memory (in WebAssembly the file lives in MEMFS,
+// outside the module's linear memory).
+Result<AssemblyDocument> readIgesAssembly(const ByteSource& data, const IgesReadOptions& options = {});
+// The same from an existing file, read in place (no temporary copy). The same checks and errors;
+// a file that cannot be opened -> IoError. The WebAssembly bindings put the bytes of a JS buffer
+// into MEMFS without a copy and read them with this (src/wasm/js_byte_source.hpp).
+Result<AssemblyDocument> readIgesAssemblyFile(const std::string& path, const IgesReadOptions& options = {});
 
 // Same structural checks and errors as writeStepAssembly(); layers are not written.
 Result<std::string> writeIgesAssembly(const AssemblyDocument& document, const IgesWriteOptions& options = {});

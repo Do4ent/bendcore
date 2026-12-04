@@ -83,9 +83,10 @@ export class AssemblyDocumentHandle {
   }
 
   /**
-   * { name, format: 'part-json' | 'step', data, placement, properties, fixed, parent, source?, configuration? }
+   * { name, format: 'part-json' | 'step' | 'iges', data, placement, properties, fixed, parent, source?, configuration? }
    * → { definition, occurrence }. A part document with a configuration table is registered as a
    * part source (source, default "<name>.part.json"); configuration picks its configuration.
+   * STEP and IGES data may be a Uint8Array of the file: read without a copy in module memory.
    */
   insertPart(spec) {
     return this.#call('asmInsertPart', spec);
@@ -387,16 +388,24 @@ export class AssemblyKernel {
     return { document: new AssemblyDocumentHandle(this.#module, loaded.handle), report: loaded.report };
   }
 
-  /** New document from a STEP assembly (structure, names, colours, placements). */
-  importStep(text) {
-    if (typeof text !== 'string') throw new KernelError('InvalidInput', 'importStep expects STEP text');
-    return new AssemblyDocumentHandle(this.#module, unwrap(this.#module.asmImportStep(text)));
+  /**
+   * New document from a STEP assembly (structure, names, colours, placements). `input` is the
+   * text or the file bytes; a Uint8Array is read in pieces without a copy of the file in module
+   * memory (docs/kernel/XCAF_IO.md, «Чтение без копии файла»).
+   */
+  importStep(input) {
+    if (typeof input !== 'string' && !(input instanceof Uint8Array)) {
+      throw new KernelError('InvalidInput', 'importStep expects STEP text or a Uint8Array');
+    }
+    return new AssemblyDocumentHandle(this.#module, unwrap(this.#module.asmImportStep(input)));
   }
 
-  /** New document from IGES (XCAF): one part per solid, names and colours of the file. */
-  importIges(text) {
-    if (typeof text !== 'string') throw new KernelError('InvalidInput', 'importIges expects IGES text');
-    return new AssemblyDocumentHandle(this.#module, unwrap(this.#module.asmImportIges(text)));
+  /** New document from IGES (XCAF): one part per solid, names and colours of the file; text or bytes as importStep. */
+  importIges(input) {
+    if (typeof input !== 'string' && !(input instanceof Uint8Array)) {
+      throw new KernelError('InvalidInput', 'importIges expects IGES text or a Uint8Array');
+    }
+    return new AssemblyDocumentHandle(this.#module, unwrap(this.#module.asmImportIges(input)));
   }
 }
 

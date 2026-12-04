@@ -245,11 +245,25 @@ inline k::Result<k::AssemblyDocument> readDocument(const std::string& format, co
     throw OptionError("import format must be 'step' or 'iges', got '" + format + "'");
 }
 
-// The same from the JS value: STEP in a Uint8Array is read straight from the JS buffer in
-// pieces (no copy of the whole file in linear memory); a string or IGES goes through a copy.
+inline bool isUint8Array(const val& v) { return v.instanceof(val::global("Uint8Array")); }
+
+// IGES in a Uint8Array without a copy of the file in linear memory. OCCT reads IGES only from a
+// file by name (kernel::readIgesAssemblyFile): the JS buffer becomes the contents of a MEMFS
+// file without a copy (JsMemfsFile). Should MEMFS refuse the file, the bytes go to a temporary
+// file in pieces (readIgesAssembly over JsByteSource): a copy in MEMFS, still none in linear memory.
+inline k::Result<k::AssemblyDocument> readIgesFromJs(const val& bytes, const k::IgesReadOptions& options = {}) {
+    const bendcore::wasm::JsMemfsFile file(bytes);
+    if (!file.path().empty()) return k::readIgesAssemblyFile(file.path(), options);
+    return k::readIgesAssembly(bendcore::wasm::JsByteSource(bytes), options);
+}
+
+// The same from the JS value: STEP and IGES in a Uint8Array are read without a copy of the
+// whole file in linear memory (STEP in pieces from the JS buffer, IGES as above); a string goes
+// through a copy.
 inline k::Result<k::AssemblyDocument> readDocument(const std::string& format, const val& bytes, const char* what) {
-    if (format == "step" && bytes.instanceof(val::global("Uint8Array"))) {
-        return k::readStepAssembly(bendcore::wasm::JsByteSource(bytes));
+    if (isUint8Array(bytes)) {
+        if (format == "step") return k::readStepAssembly(bendcore::wasm::JsByteSource(bytes));
+        if (format == "iges") return readIgesFromJs(bytes);
     }
     return readDocument(format, bytesFromJs(bytes, what));
 }
