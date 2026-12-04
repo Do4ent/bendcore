@@ -19,10 +19,11 @@ struct StepWriteOptions {
     StepLengthUnit fileUnit = StepLengthUnit::Millimetre;
 };
 
-// Default limit of a STEP input: the reader needs about ten times the file size in memory
-// (docs/qa/PERFORMANCE.md), and 256 MiB is the largest file that stays within the 4 GiB of a
-// 32-bit WebAssembly module (docs/kernel/KERNEL_CORE.md, "Повреждённые файлы").
-inline constexpr std::size_t kStepDefaultMaxInputBytes = std::size_t(256) << 20;
+// Default limit of a STEP input: the largest file the 2 GiB WebAssembly module imports and
+// tessellates with a margin. Reading needs about 4.5-4.7 times the file size in module memory
+// (OCCT's parser holds the record text and its copy at once); measured: 406 MiB -> 1901 MiB,
+// 457 MiB -> 2007 MiB of 2048, 508 MiB -> out of memory (docs/qa/PERFORMANCE.md, section 7).
+inline constexpr std::size_t kStepDefaultMaxInputBytes = std::size_t(400) << 20;
 
 struct StepReadOptions {
     // Larger input is refused with InvalidInput before it is parsed.

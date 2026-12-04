@@ -185,7 +185,7 @@ TEST(KernelMalformedInput, OversizeStepIsInvalidInput) {
     EXPECT_NE(r.error().message.find("exceeds the limit"), std::string::npos) << r.error().message;
     options.maxInputBytes = step.size();
     EXPECT_TRUE(readStep(step, options).ok());
-    EXPECT_EQ(kStepDefaultMaxInputBytes, std::size_t(256) * 1024 * 1024);
+    EXPECT_EQ(kStepDefaultMaxInputBytes, std::size_t(400) * 1024 * 1024);
 }
 
 TEST(KernelMalformedInput, WrongTypeReferenceDoesNotCrash) {
