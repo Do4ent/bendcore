@@ -78,7 +78,16 @@ auto back2 = readBrepText(text.value());
 auto step = writeStep(shape, {.fileUnit = StepLengthUnit::Metre});  // Result<std::string>
 auto read = readStep(step.value());                                 // Result<Shape>, в мм
 auto big  = readStep(text, {.maxInputBytes = std::size_t(1) << 30});  // свой предел размера
+
+// Вход не одним блоком памяти (byte_source.hpp): size() и read(offset, dst, count).
+// WASM: JsByteSource над Uint8Array из JS (src/wasm/js_byte_source.hpp).
+class FileSource : public ByteSource { /* size(), read() */ };
+auto fromPieces = readStep(FileSource(...));                         // тот же Result<Shape>
 ```
+
+`readStep(std::string_view)` = `readStep(MemoryByteSource(text))`: память читается на месте.
+Источник без `contiguous()` читается кусками по 1 МиБ дважды — лексическая проверка и разбор
+OCCT, — и целиком в памяти процесса не появляется (раздел «Чтение STEP кусками»).
 
 Запись: AP214 IS, `STEPControl_AsIs`, единица файла — мм (по умолчанию), м или дюйм.
 Чтение: все корни (`TransferRoots`), несколько корней — один компаунд
@@ -142,7 +151,12 @@ for (const FaceSpan& span : mesh.value().faceSpans)
   `BRepTools_ShapeSet::ReadGeometry` (не проверяет состояние потока), а так первое
   неудачное извлечение выходит исключением и превращается в `ParseError`.
 - **STEP**: `STEPControl_Reader::ReadStream(name, istream)` (сигнатура 8.0.1), затем
-  `SetSystemLengthUnit(1.0)` — модель в мм, `TransferRoots`, `OneShape`. Запись:
+  `SetSystemLengthUnit(1.0)` — модель в мм, `TransferRoots`, `OneShape`; читатель (модель
+  STEP и результаты перевода) живёт только внутри `readStep` и освобождается до возврата формы.
+  Поток — `detail::makeStreamBuf(source)`: для памяти `MemoryStreamBuf` на месте, для
+  прочих источников `SourceStreamBuf` (буфер 1 МиБ, `underflow` дочитывает следующий кусок
+  через `ByteSource::read`, `seekg` в пределах источника). Лексер OCCT сам читает поток
+  блоками по 16 КиБ (`YY_READ_BUF_SIZE`), копии всего текста OCCT не делает. Запись:
   `STEPControl_Writer`, `Model()->SetLocalLengthUnit(1.0)`, `DESTEP_Parameters::WriteUnit`
   задаёт единицу файла, `Transfer(shape, STEPControl_AsIs, params)`, `WriteStream(ostream)`.
 - **Тесселяция**: `BRepTools::Clean` (удаляет прежнюю триангуляцию, чтобы результат зависел
