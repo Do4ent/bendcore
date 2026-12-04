@@ -52,7 +52,10 @@ function statusMiB(key) {
 
 let wasmMemory = null;
 let kernelRef = null;
-const wasmMiB = () => (wasmMemory ? wasmMemory.buffer.byteLength / MiB : 0);
+// A module with pthreads imports its (shared) memory instead of exporting it: then the heap size
+// the module reports (kernel.info().heapBytes, emscripten_get_heap_size) is the same number.
+const wasmMiB = () => (wasmMemory ? wasmMemory.buffer.byteLength / MiB
+  : kernelRef?.info().heapBytes !== undefined ? kernelRef.info().heapBytes / MiB : 0);
 
 // Память модуля: Emscripten экспортирует её из экземпляра, перехватываем его создание, чтобы
 // читать размер без экспорта HEAP* из модуля.
@@ -218,3 +221,5 @@ if (failures.length) {
   process.exit(1);
 }
 console.log('OK');
+// The worker pool of a module with pthreads keeps the event loop alive: exit explicitly.
+process.exit(0);
