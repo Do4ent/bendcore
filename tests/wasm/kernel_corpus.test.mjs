@@ -169,6 +169,50 @@ describe('STEP corpus', () => {
   }
 });
 
+describe('tessellation in batches', () => {
+  // Reference: one BRepMesh run on the whole shape (batchFaceLimit 0, the behaviour before
+  // batching). Batches of 1 face put every solid (a part joined by shared edges) in its own run;
+  // the mesh must be the same array for array. The heap of the module stays a whole number of
+  // 64 KiB pages and holds at least what malloc reports.
+  for (const name of ['multibody_two_boxes', 'assembly_bracket_pins_ap214']) {
+    test(`${name}: batches of 1 face give the mesh of one run`, () => {
+      const model = manifest.models.find((m) => m.name === name);
+      const shape = kernel.readStep(new Uint8Array(readFileSync(path.join(corpusDir, model.file))));
+      try {
+        const params = { linearDeflection: 0.01, angularDeflection: 0.1 };
+        const whole = shape.tessellate({ ...params, batchFaceLimit: 0 });
+        const batched = shape.tessellate({ ...params, batchFaceLimit: 1 });
+        for (const key of ['positions', 'normals', 'indices', 'faceSpans', 'missingFaces', 'missingEdges']) {
+          assert.deepEqual(batched[key], whole[key], key);
+        }
+        assert.equal(batched.edges.length, whole.edges.length);
+        batched.edges.forEach((e, i) => {
+          assert.equal(e.edgeIndex, whole.edges[i].edgeIndex);
+          assert.deepEqual(e.points, whole.edges[i].points);
+        });
+        assert.equal(whole.faceSpans.length / 3, model.faces);
+        relClose(meshVolume(batched), model.volume, 5e-3, 'mesh volume');
+        const info = kernel.info();
+        assert.equal(info.heapBytes % 65536, 0);
+        assert.ok(info.allocatedBytes > 0 && info.allocatedBytes <= info.heapBytes);
+      } finally {
+        shape.dispose();
+      }
+    });
+  }
+
+  test('batchFaceLimit must be a whole number >= 0', () => {
+    const shape = kernel.readStep(new Uint8Array(readFileSync(path.join(corpusDir, 'box_100x60x20.step'))));
+    try {
+      for (const bad of [-1, 1.5, Number.NaN]) {
+        assert.throws(() => shape.tessellate({ batchFaceLimit: bad }), (e) => e.code === 'InvalidInput');
+      }
+    } finally {
+      shape.dispose();
+    }
+  });
+});
+
 describe('face parameters', () => {
   test('box_100x60x20: plane normals point out of the material', () => {
     const shape = kernel.readStep(new Uint8Array(readFileSync(path.join(corpusDir, 'box_100x60x20.step'))));

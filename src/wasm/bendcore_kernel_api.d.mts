@@ -98,7 +98,7 @@ export interface TessellationParams {
   requireAllFaces?: boolean;
   /** Faces per BRepMesh run (default 2048; 0: the whole shape in one run). Parts joined by shared
    * edges are never split, so the mesh does not depend on it; smaller batches lower the peak
-   * memory of the module (docs/kernel/TESSELLATION.md). */
+   * memory of the module (docs/kernel/KERNEL_CORE.md, «Тесселяция»). */
   batchFaceLimit?: number;
 }
 
