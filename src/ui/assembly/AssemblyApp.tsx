@@ -208,6 +208,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   /** Document JSON after the last completed change (cancel restores it). */
   const snapshotRef = useRef<string | null>(null);
   const savedRef = useRef<string | null>(null);
+  /** The next snapshot is the saved state (a file opened with its history: replayed text may differ in key order). */
+  const baselineRef = useRef(false);
   /** Part JSON of definitions inserted from bendcore parts ("open component part"). */
   const partsRef = useRef<PartSource[]>(initial?.parts ?? []);
   const defaultMaterialRef = useRef(defaultMaterial);
@@ -395,6 +397,10 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     snapshotRef.current = text;
     const st = await doc.state();
     if (docRef.current !== doc) return;
+    if (baselineRef.current) {
+      baselineRef.current = false;
+      savedRef.current = text;
+    }
     journal.commit(text, JSON.stringify(st.history));
     hostRef.current.onChange?.(
       { kind: 'assembly', name: `${st.name || 'assembly'}.bcasm.json`, text, parts: partsRef.current, journal: packJournal(journal.record(), text) },
@@ -499,6 +505,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       }
       if (cancelled) return;
       setKernel(client);
+      baselineRef.current = !!initial && !initialDirty && restored !== null;
       replaceDocument(doc, initial && !initialDirty ? initial.text : null, true, restored?.record ?? null);
       snapshotRef.current = initial?.text ?? (await doc.save());
       if (restored) setNotice(draftRestoreNotice(t, restored.outcome, initial?.journalFromFile ? 'file' : 'draft'));
@@ -687,6 +694,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
         report = loaded.report;
       }
       partsRef.current = [];
+      baselineRef.current = restored !== null;
       replaceDocument(doc, opened.text, true, restored?.record ?? null);
       await run(() => undefined, { explode: { view: null, progress: 0 } });
       const missing = report.sources.filter((s) => s.status === 'Missing' || s.status === 'AssemblyMissing');

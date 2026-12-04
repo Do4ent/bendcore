@@ -231,6 +231,8 @@ export default function DrawingEditorApp({
   // Group specification of GOST 2.113 (assembly): kept beside the documents in the file.
   const groupSpecRef = useRef<GroupSpecificationSettings | null>(null);
   const savedRef = useRef<string | null>(null);
+  /** The next snapshot is the saved state (a file opened with its history: replayed text may differ in key order). */
+  const baselineRef = useRef(false);
   /** Dissolved sub-assemblies of the session (the drawing document does not hold them). */
   const dissolvedRef = useRef<string[]>([]);
   const hostRef = useRef({ onChange, onFile, onFault });
@@ -354,6 +356,10 @@ export default function DrawingEditorApp({
     const groupSpecification = groupSpecRef.current;
     snapshotRef.current = { text, model, name: names.drawing, modelName: names.model, dissolvedAssemblies, groupSpecification };
     const file = packDrawingFile({ drawing: text, model, modelName: names.model, dissolvedAssemblies, groupSpecification: groupSpecification ?? undefined });
+    if (baselineRef.current) {
+      baselineRef.current = false;
+      savedRef.current = savedKey(text, dissolvedAssemblies, groupSpecification);
+    }
     journal.commit(file, JSON.stringify(historyRef.current));
     hostRef.current.onChange?.(
       { kind: 'drawing', name: names.drawing, text: file, journal: packJournal(journal.record(), file) },
@@ -488,6 +494,7 @@ export default function DrawingEditorApp({
         }
         if (doc) {
           const saved = file.journalFromFile ? savedKey(content.content.drawing, content.content.dissolvedAssemblies ?? [], content.content.groupSpecification) : null;
+          baselineRef.current = saved !== null;
           await openDrawing(async () => doc, file.name, content.content.modelName, saved, r.client.root, r.outcome.kind === 'history' ? stored : null);
           setNotice(draftRestoreNotice(t, r.outcome, source));
           if (file.journalFromFile) hostRef.current.onFile?.({ ...file, journal: undefined });

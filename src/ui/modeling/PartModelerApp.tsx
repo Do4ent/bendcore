@@ -272,6 +272,11 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
   const snapshotRef = useRef<string | null>(null);
   /** JSON of the last saved or opened file (dirty = snapshot differs). */
   const savedRef = useRef<string | null>(null);
+  /**
+   * The next snapshot is the saved state: a file opened with its undo history was rebuilt by replay,
+   * and the replayed text may differ from the file's in key order only.
+   */
+  const baselineRef = useRef(false);
   const fileNameRef = useRef(fileName);
   fileNameRef.current = fileName;
   const hostRef = useRef({ onChange, onFile, onCreateDrawing, onFault });
@@ -383,6 +388,10 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     const text = await saveText(doc);
     if (docRef.current !== doc) return;
     snapshotRef.current = text;
+    if (baselineRef.current) {
+      baselineRef.current = false;
+      savedRef.current = text;
+    }
     journal.commit(text, historyKey(state));
     hostRef.current.onChange?.({ kind: 'part', name: fileNameRef.current, text, journal: packJournal(journal.record(), text) }, text !== savedRef.current);
   }, []);
@@ -480,6 +489,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       setCatalog(cat);
       setMaterials(library);
       setStatus('ready');
+      baselineRef.current = !!initial && !initialDirty && restored !== null;
       await replaceDocument(doc, initial && !initialDirty ? initial.text : null, true, restored?.record ?? null);
       if (restored) setNotice(draftRestoreNotice(t, restored.outcome, initial?.journalFromFile ? 'file' : 'draft'));
       else if (initial?.historyIgnored !== undefined) setNotice(t('history.ignored', { reason: initial.historyIgnored }));
@@ -1038,6 +1048,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       }
       setFileName(file.name);
       fileNameRef.current = file.name;
+      baselineRef.current = restored !== null;
       await replaceDocument(document, opened.text, true, restored?.record ?? null);
       savedRef.current = snapshotRef.current;
       hostRef.current.onFile?.({ kind: 'part', name: file.name, text: opened.text, journal: opened.journal, journalFromFile: opened.journalFromFile });
