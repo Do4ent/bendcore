@@ -91,7 +91,7 @@ try {
 } finally {
   shape.dispose();
 }
-kernel.info();                // { occtVersion: '8.0.1', liveShapes }
+kernel.info();                // { occtVersion: '8.0.1', liveShapes, threads, heapBytes, allocatedBytes }
 ```
 
 Индексы граней и рёбер — `TopologyIndex` ядра: одинаковы в `faceTypes()`, `face(i)`,
@@ -106,7 +106,9 @@ kernel.info();                // { occtVersion: '8.0.1', liveShapes }
 `Other` — пустой объект. `area` грани — `BRepGProp` по этой грани.
 
 Параметры `tessellate`: `linearDeflection` (мм, по умолчанию 0,1), `angularDeflection`
-(рад, 0,5), `relative` (false), `requireAllFaces` (true). Тесселяция однопоточная
+(рад, 0,5), `relative` (false), `requireAllFaces` (true), `batchFaceLimit` (2048: граней на
+прогон BRepMesh, 0 — вся форма за один прогон; сетка от него не зависит, меньше пакет — ниже
+пик памяти модуля; `docs/kernel/KERNEL_CORE.md`, «Пакеты тесселяции»). Тесселяция однопоточная
 (`inParallel` всегда false: модуль без `-pthread`).
 
 ### Время жизни форм
