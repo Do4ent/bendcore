@@ -7,6 +7,7 @@
 
 import type { ModuleFaultInfo } from './faultReport';
 import type { StoredJournal } from '../worker/editJournal';
+import type { PartPending } from '../modeling/pending';
 
 export type DocKind ='part' | 'assembly' | 'drawing';
 
@@ -39,6 +40,11 @@ export interface DocumentFile {
    * editors split off when the file is opened.
    */
   journal?: StoredJournal;
+  /**
+   * Part only: the open operation panel and the sketch being edited (src/ui/modeling/pending.ts),
+   * kept in drafts so that a reloaded page or a new worker gets them back.
+   */
+  pending?: PartPending;
   /** The journal came from the `undoHistory` field of an opened file (not from a draft). */
   journalFromFile?: boolean;
   /** An `undoHistory` field was found in the opened file but could not be used: why. */

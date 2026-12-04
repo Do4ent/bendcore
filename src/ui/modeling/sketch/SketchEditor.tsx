@@ -122,6 +122,14 @@ export interface SketchEditorProps {
   onCancel: () => void;
   /** Element the sketch ribbon is rendered into (in place of the part ribbon); inline when null. */
   ribbonHost?: HTMLElement | null;
+  /**
+   * A sketch restored after a restart or a reload: the editor starts from these data and its own
+   * undo steps instead of the node's saved sketch (docs/ui/APP_SHELL.md, «Незавершённая панель
+   * и эскиз»).
+   */
+  restore?: { data: SketchData; history: SketchData[] } | null;
+  /** Called with the sketch data and the editor's undo steps after each change (draft of the unfinished sketch). */
+  onDraft?: (draft: { data: SketchData; history: SketchData[] }) => void;
 }
 
 interface PendingDimension {
@@ -136,7 +144,7 @@ interface PendingDimension {
 }
 
 
-const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, body, onExit, onCancel, ribbonHost = null }) => {
+const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, body, onExit, onCancel, ribbonHost = null, restore = null, onDraft }) => {
   const { t } = useI18n();
   /** Kernel errors in the interface language (docs/ui/APP_SHELL.md, "Сообщения ядра"). */
   const errorText = (e: unknown): string => kernelMessageLine(localizeKernelError(t, e));
@@ -245,15 +253,21 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
   };
 
   // Enter: the sketch data of the node.
+  const enteredRef = useRef(false);
+  const restoreRef = useRef(restore);
   useEffect(() => {
     let cancelled = false;
+    enteredRef.current = false;
     doc.feature(featureId).then(
       (f) => {
         if (cancelled) return;
-        const initial = f.sketch ?? emptySketch();
+        const restored = restoreRef.current;
+        restoreRef.current = null;
+        const initial = restored ? restored.data : (f.sketch ?? emptySketch());
         dataRef.current = initial;
+        enteredRef.current = true;
         setData(initial);
-        setHistory([]);
+        setHistory(restored ? restored.history : []);
         void commit(initial, false);
       },
       (e: unknown) => !cancelled && setMessage(errorText(e)),
@@ -262,6 +276,13 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
       cancelled = true;
     };
   }, [doc, featureId, commit]);
+
+  // The unfinished sketch is reported as a draft after every change.
+  const onDraftRef = useRef(onDraft);
+  onDraftRef.current = onDraft;
+  useEffect(() => {
+    if (enteredRef.current) onDraftRef.current?.({ data, history });
+  }, [data, history]);
 
   const setTool = (next: EditorTool) => {
     setToolState(next);
