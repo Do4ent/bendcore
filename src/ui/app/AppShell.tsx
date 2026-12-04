@@ -313,7 +313,12 @@ const AppShell: React.FC = () => {
   };
 
   const onEditorChange = useCallback((id: string, file: DocumentFile, dirty: boolean) => {
-    setTabs((list) => list.map((x) => (x.id === id ? { ...x, snapshot: file, dirty, title: file.name || x.title } : x)));
+    const update = (list: Tab[]) =>
+      list.map((x) => (x.id === id ? { ...x, snapshot: file, dirty, title: file.name || x.title } : x));
+    setTabs(update);
+    // flushDrafts reads tabsRef; the autosave timer or pagehide can fire before the next render,
+    // and the draft would then hold the previous snapshot while the change is marked written.
+    tabsRef.current = update(tabsRef.current);
     pendingDrafts.current.add(id);
   }, []);
 

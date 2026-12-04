@@ -82,6 +82,28 @@ async function freshShell(page: Page) {
 }
 
 /** New part tab: rectangle sketch W×D, extrusion H. */
+/** Feature types of the part draft stored in IndexedDB (empty when there is none). */
+const storedFeatureTypes = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<string[]>((resolve, reject) => {
+        const req = indexedDB.open('bendcore-app');
+        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+          const all = req.result.transaction('drafts', 'readonly').objectStore('drafts').getAll();
+          all.onsuccess = () => {
+            type Row = { file: { kind: string; text?: string } };
+            const part = (all.result as Row[]).find((d) => d.file.kind === 'part');
+            req.result.close();
+            if (!part || typeof part.file.text !== 'string') return resolve([]);
+            const doc = JSON.parse(part.file.text) as { features?: { type: string }[] };
+            resolve((doc.features ?? []).map((f) => f.type));
+          };
+          all.onerror = () => reject(all.error);
+        };
+      }),
+  );
+
 async function buildBlock(page: Page, W: number, D: number, H: number) {
   await page.getByTestId('tab-start').click();
   await page.getByTestId('new-part').click();
@@ -215,8 +237,11 @@ test('part with a fillet, its drawing in PDF, an assembly of two parts', async (
 test('a draft is restored after the page is reloaded', async ({ page }) => {
   await freshShell(page);
   await buildBlock(page, 50, 30, 10);
-  // Autosave writes the draft of the modified document within AUTOSAVE_MS.
+  // Autosave writes the draft of the modified document within AUTOSAVE_MS. The status line can
+  // already show an earlier write (the sketch alone), so the test waits for the stored draft to
+  // hold the extrusion.
   await expect(page.getByTestId('draft-saved')).toBeVisible();
+  await expect.poll(() => storedFeatureTypes(page), { timeout: 30_000 }).toEqual(['Sketch', 'Extrude']);
   await page.reload();
   await expect(page.getByTestId('drafts-offer')).toBeVisible();
   const offered = (await shell(page)).offeredDrafts;
