@@ -11,6 +11,7 @@
 #include <cctype>
 #include <cmath>
 #include <exception>
+#include <memory>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -810,7 +811,10 @@ Result<AssemblyDocument> readStepAssembly(const ByteSource& data) {
             // Without a copy of the whole text: in place for memory, in pieces otherwise.
             const auto buffer = detail::makeStreamBuf(data);
             std::istream in(buffer.get());
-            STEPCAFControl_Reader reader;
+            // Held by pointer: the STEP model and the transfer results are released right after
+            // the attributes are collected, before the conversion builds the document.
+            auto readerHolder = std::make_unique<STEPCAFControl_Reader>();
+            STEPCAFControl_Reader& reader = *readerHolder;
             reader.SetNameMode(true);
             reader.SetColorMode(true);
             reader.SetLayerMode(true);
@@ -844,6 +848,7 @@ Result<AssemblyDocument> readStepAssembly(const ByteSource& data) {
                 return R::failure(ErrorCode::OperationFailed, "STEP transfer produced no shapes");
             }
             const StepAttributes attributes = collectStepAttributes(reader, xcaf.shapes());
+            readerHolder.reset();
             XcafToDocument converter(xcaf, attributes, out);
             for (int i = 1; i <= free.Length(); ++i) {
                 auto root = converter.convert(free.Value(i));
