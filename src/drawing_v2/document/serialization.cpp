@@ -306,6 +306,90 @@ annotations::RoughnessSpec roughFrom(const json& j) {
     return r;
 }
 
+// Подложка DXF (underlay.hpp): примитивы в мм DXF, тип — "t".
+const std::vector<std::pair<LineType, const char*>> kUnderlayLineTypes = {
+    {LineType::SolidThin, "solidThin"}, {LineType::Dashed, "dashed"}, {LineType::DashDotThin, "dashDot"},
+    {LineType::DashDotDot, "dashDotDot"}};
+const std::vector<std::pair<HAlign, const char*>> kHAligns = {{HAlign::Left, "left"}, {HAlign::Center, "center"}, {HAlign::Right, "right"}};
+const std::vector<std::pair<VAlign, const char*>> kVAligns = {{VAlign::Baseline, "baseline"}, {VAlign::Middle, "middle"}, {VAlign::Top, "top"}};
+
+json underlayJson(const UnderlayItem& u) {
+    json es = json::array();
+    for (const Entity& e : u.entities) {
+        json o;
+        std::visit(
+            [&](const auto& g) {
+                using T = std::decay_t<decltype(g)>;
+                if constexpr (std::is_same_v<T, LineSeg>) {
+                    o = {{"t", "line"}, {"a", pt(g.a)}, {"b", pt(g.b)}};
+                } else if constexpr (std::is_same_v<T, Arc>) {
+                    o = {{"t", "arc"}, {"c", pt(g.center)}, {"r", g.radius}, {"start", g.startDeg}, {"end", g.endDeg}};
+                } else if constexpr (std::is_same_v<T, Circle>) {
+                    o = {{"t", "circle"}, {"c", pt(g.center)}, {"r", g.radius}};
+                } else if constexpr (std::is_same_v<T, Polyline>) {
+                    json ps = json::array();
+                    for (const Point2& p : g.points) ps.push_back(pt(p));
+                    o = {{"t", "polyline"}, {"points", std::move(ps)}, {"closed", g.closed}};
+                } else if constexpr (std::is_same_v<T, Text>) {
+                    o = {{"t", "text"}, {"at", pt(g.position)}, {"text", g.utf8}, {"h", g.height}, {"rot", g.rotationDeg},
+                         {"slanted", g.slanted}, {"width", g.widthFactor}, {"hAlign", enumName(g.hAlign, kHAligns)},
+                         {"vAlign", enumName(g.vAlign, kVAligns)}};
+                } else {
+                    fail("underlay '" + u.id + "': unsupported entity");
+                }
+            },
+            e.geometry);
+        o["layer"] = e.layer;
+        if (e.lineType != LineType::SolidThin) o["lt"] = enumName(e.lineType, kUnderlayLineTypes);
+        es.push_back(std::move(o));
+    }
+    return {{"id", u.id}, {"source", u.source}, {"position", pt(u.position)}, {"scale", u.scale}, {"entities", std::move(es)}};
+}
+
+UnderlayItem underlayFrom(const json& j) {
+    UnderlayItem u;
+    u.id = str(j, "id");
+    u.source = str(j, "source");
+    if (j.contains("position")) u.position = ptFrom(j.at("position"));
+    u.scale = num(j, "scale", 1.0);
+    const json& es = field(j, "entities");
+    if (!es.is_array()) fail("underlay '" + u.id + "': 'entities' must be an array");
+    for (const json& o : es) {
+        Entity e;
+        e.layer = str(o, "layer", "0");
+        e.lineType = o.contains("lt") ? enumValue(o.at("lt"), kUnderlayLineTypes, "underlay line type") : LineType::SolidThin;
+        const std::string t = str(o, "t");
+        if (t == "line") {
+            e.geometry = LineSeg{ptFrom(field(o, "a")), ptFrom(field(o, "b"))};
+        } else if (t == "arc") {
+            e.geometry = Arc{ptFrom(field(o, "c")), num(o, "r", 0.0), num(o, "start", 0.0), num(o, "end", 0.0)};
+        } else if (t == "circle") {
+            e.geometry = Circle{ptFrom(field(o, "c")), num(o, "r", 0.0)};
+        } else if (t == "polyline") {
+            Polyline g;
+            for (const json& p : field(o, "points")) g.points.push_back(ptFrom(p));
+            g.closed = flag(o, "closed", false);
+            e.geometry = std::move(g);
+        } else if (t == "text") {
+            Text g;
+            g.position = ptFrom(field(o, "at"));
+            g.utf8 = str(o, "text");
+            g.height = num(o, "h", 3.5);
+            if (!(g.height > 0)) fail("underlay '" + u.id + "': text height must be positive");
+            g.rotationDeg = num(o, "rot", 0.0);
+            g.slanted = flag(o, "slanted", false);
+            g.widthFactor = num(o, "width", 1.0);
+            if (o.contains("hAlign")) g.hAlign = enumValue(o.at("hAlign"), kHAligns, "hAlign");
+            if (o.contains("vAlign")) g.vAlign = enumValue(o.at("vAlign"), kVAligns, "vAlign");
+            e.geometry = std::move(g);
+        } else {
+            fail("underlay '" + u.id + "': unknown entity type '" + t + "'");
+        }
+        u.entities.push_back(std::move(e));
+    }
+    return u;
+}
+
 json linkJson(const ModelLink& m) {
     json p{{"designation", m.properties.designation}, {"name", m.properties.name}, {"material", m.properties.material},
            {"density", m.properties.density ? json(*m.properties.density) : json(nullptr)}};
@@ -515,6 +599,11 @@ Result<std::string> DrawingDocument::toJson() const {
         js["roughnessRemainder"] = s.roughnessRemainder ? roughJson(*s.roughnessRemainder) : json(nullptr);
         js["technicalRequirements"] = s.technicalRequirements;
         js["partsList"] = s.partsList;
+        if (!s.underlays.empty()) {
+            json us = json::array();
+            for (const UnderlayItem& u : s.underlays) us.push_back(underlayJson(u));
+            js["underlays"] = std::move(us);
+        }
         sheets.push_back(std::move(js));
     }
     j["sheets"] = std::move(sheets);
@@ -798,6 +887,8 @@ Result<DrawingDocument> DrawingDocument::fromJson(std::string_view text, int* lo
             if (js.contains("technicalRequirements"))
                 s.technicalRequirements = js.at("technicalRequirements").get<std::vector<std::string>>();
             s.partsList = flag(js, "partsList", false);
+            if (js.contains("underlays"))
+                for (const json& ju : js.at("underlays")) s.underlays.push_back(underlayFrom(ju));
             d.sheets_.push_back(std::move(s));
         }
         if (auto st = d.validate(); !st) return Error{ErrorCode::ParseError, st.error().message};

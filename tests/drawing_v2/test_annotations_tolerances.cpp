@@ -7,7 +7,9 @@
 
 #include <gtest/gtest.h>
 
+#include <cctype>
 #include <cmath>
+#include <string>
 #include <cstdio>
 #include <cstdlib>
 
@@ -91,7 +93,10 @@ TEST(Iso286, ParseAndErrors) {
     EXPECT_FALSE(c.value().hole());
     EXPECT_EQ(c.value().label(), "js6");
     EXPECT_TRUE(parseToleranceClass("H7").value().hole());
-    EXPECT_FALSE(parseToleranceClass("cd7").ok());  // CD не поддерживается
+    EXPECT_TRUE(parseToleranceClass("cd7").ok());
+    EXPECT_TRUE(parseToleranceClass("EF8").ok());
+    EXPECT_FALSE(parseToleranceClass("Cd7").ok());  // смешанный регистр
+    EXPECT_FALSE(parseToleranceClass("de7").ok());  // нет такого основного отклонения
     EXPECT_FALSE(parseToleranceClass("H").ok());
     EXPECT_FALSE(parseToleranceClass("H19").ok());
     EXPECT_FALSE(parseToleranceClass("Js6").ok());
@@ -162,11 +167,90 @@ TEST(Iso286Ext, JAndHoleJ) {
     };
     expectRefs(refs, sizeof refs / sizeof refs[0]);
     EXPECT_FALSE(limitDeviations(25, "j4").ok());
-    EXPECT_FALSE(limitDeviations(25, "j8").ok());
+    EXPECT_FALSE(limitDeviations(25, "j8").ok());  // j8 — только до 3 мм
     EXPECT_FALSE(limitDeviations(25, "J5").ok());
     EXPECT_FALSE(limitDeviations(25, "J9").ok());
     EXPECT_FALSE(limitDeviations(600, "j6").ok());
     EXPECT_FALSE(limitDeviations(600, "J7").ok());
+}
+
+// cd, ef, fg (CD, EF, FG): табличные значения до 10 мм — среднее геометрическое формул соседних
+// букв (ISO 286-1, табл. 4), округлённое по правилу стандарта; отверстия — EI = −es. j8 —
+// ei = −6 мкм до 3 мм. Значения требуют сверки (STANDARDS_VERIFICATION.md).
+TEST(Iso286Ext, CdEfFgAndJ8) {
+    const char* letters[] = {"cd", "ef", "fg"};
+    for (const char* l : letters) {
+        for (double D : {2.0, 5.0, 8.0}) {
+            auto f = shaftFundamentalFormulaUm(D, l);
+            ASSERT_TRUE(f.ok()) << l << " " << D;
+            auto dev = limitDeviations(D, std::string(l) + "7");
+            ASSERT_TRUE(dev.ok()) << l << " " << D << ": " << dev.error().message;
+            // Таблица — формула, округлённая до целого мкм (значения до 45 мкм); для интервала до
+            // 3 мм формулы малых размеров приближённые (fg: формула 4,56, таблица 4) — допуск 1 мкм.
+            EXPECT_NEAR(dev.value().fundamentalUm, f.value(), D <= 3 ? 1.0 : 0.5 + 1e-9) << l << " " << D;
+            EXPECT_DOUBLE_EQ(dev.value().upperUm, dev.value().fundamentalUm);
+            EXPECT_DOUBLE_EQ(dev.value().lowerUm, dev.value().upperUm - standardToleranceUm(D, 7).value());
+            std::string upper = l;
+            for (char& c : upper) c = char(std::toupper(static_cast<unsigned char>(c)));
+            auto hole = limitDeviations(D, upper + "8");
+            ASSERT_TRUE(hole.ok());
+            EXPECT_DOUBLE_EQ(hole.value().lowerUm, -dev.value().upperUm);  // EI = −es
+            EXPECT_DOUBLE_EQ(hole.value().upperUm, hole.value().lowerUm + standardToleranceUm(D, 8).value());
+        }
+        EXPECT_FALSE(limitDeviations(12, std::string(l) + "7").ok()) << l;  // только до 10 мм
+        EXPECT_FALSE(limitDeviations(600, std::string(l) + "7").ok()) << l;
+    }
+    // Порядок полей: c < cd < d, e < ef < f, f < fg < g (es ближе к нулю).
+    const Ref refs[] = {{5, "cd6", -46, -54}, {5, "ef7", -14, -26}, {5, "fg6", -6, -14}, {2, "CD8", 48, 34},
+                        {8, "EF9", 54, 18},   {8, "FG7", 23, 8},    {2, "j8", 8, -6},    {3, "j8", 8, -6}};
+    expectRefs(refs, sizeof refs / sizeof refs[0]);
+    EXPECT_FALSE(limitDeviations(3.5, "j8").ok());
+}
+
+// r, s, t, u свыше 500 мм: значение — формула ISO 286-1, табл. 4 (s = IT7 + 0,4D, t = IT7 + 0,63D,
+// u = IT7 + D, r = √(p·s)), округлённая по правилу округления основных отклонений: кратно шагу
+// и отличается от формулы не больше чем на половину шага; отверстия R…U — ES = −ei (IT8+).
+TEST(Iso286Ext, RstuOver500ByFormula) {
+    int checked = 0;
+    for (std::size_t fi = 25; fi < 41; ++fi) {
+        const double lo = kFineBounds[fi - 1], hi = kFineBounds[fi];
+        const double mid = 0.5 * (lo + hi);
+        for (const char* l : {"s", "t", "u", "r"}) {
+            auto dev = limitDeviations(mid, std::string(l) + "8");
+            ASSERT_TRUE(dev.ok()) << l << " " << mid;
+            const double table = dev.value().fundamentalUm;
+            double formula = 0.0;
+            if (std::string(l) == "r") {
+                // r — по табличным (округлённым) p и s.
+                const double p = limitDeviations(mid, "p8").value().fundamentalUm;
+                const double s = limitDeviations(mid, "s8").value().fundamentalUm;
+                formula = std::sqrt(p * s);
+            } else {
+                formula = shaftFundamentalFormulaUm(mid, l).value();
+            }
+            const double step = fundamentalDeviationRoundingStepUm(formula);
+            EXPECT_NEAR(table, formula, step / 2 + 1e-9) << l << " " << lo << "-" << hi;
+            EXPECT_NEAR(std::fmod(table, step), 0.0, 1e-9) << l << " " << lo << "-" << hi;
+            auto hole = limitDeviations(mid, std::string(1, char(std::toupper(l[0]))) + "8");
+            ASSERT_TRUE(hole.ok());
+            EXPECT_DOUBLE_EQ(hole.value().upperUm, -table);
+            ++checked;
+        }
+    }
+    EXPECT_EQ(checked, 64);
+    // Независимая проверка правила на числах: формула u для 500…560 — 70 + √(500·560) = 599,2 → 600.
+    EXPECT_DOUBLE_EQ(limitDeviations(530, "u8").value().fundamentalUm, 600);
+    // 800…900: IT7 = 90, D = √(800·900) = 848,5 → 938,5 → шаг 20 → 940.
+    EXPECT_DOUBLE_EQ(limitDeviations(850, "u8").value().fundamentalUm, 940);
+    // 2000…2240: IT7 = 175, D = 2116,6 → 2291,6 → шаг 100 → 2300.
+    EXPECT_DOUBLE_EQ(limitDeviations(2100, "u8").value().fundamentalUm, 2300);
+    // Шаги правила округления.
+    EXPECT_DOUBLE_EQ(fundamentalDeviationRoundingStepUm(30), 1);
+    EXPECT_DOUBLE_EQ(fundamentalDeviationRoundingStepUm(150), 5);
+    EXPECT_DOUBLE_EQ(fundamentalDeviationRoundingStepUm(400), 10);
+    EXPECT_DOUBLE_EQ(fundamentalDeviationRoundingStepUm(700), 20);
+    EXPECT_DOUBLE_EQ(fundamentalDeviationRoundingStepUm(1500), 50);
+    EXPECT_DOUBLE_EQ(fundamentalDeviationRoundingStepUm(3000), 100);
 }
 
 TEST(Iso286Ext, ShaftTtoZc) {

@@ -125,6 +125,28 @@ export interface ViewInfo {
   /** Auxiliary view: arrow on the parent view, sheet mm. */
   arrow?: { tip: Point; tail: Point; direction: Point; letterPosition: Point };
 }
+/** DXF underlay of a sheet (docs/drawing/DXF_IMPORT.md, "Подложка листа чертежа"). */
+export interface UnderlayInfo {
+  id: string;
+  /** File name of the DXF (for display). */
+  source: string;
+  /** Sheet point the DXF origin is placed at, mm. */
+  position: Point;
+  /** Sheet mm per DXF mm. */
+  scale: number;
+  entities: number;
+  /** Bounds on the sheet, mm. */
+  bounds?: { min: Point; max: Point };
+}
+export interface UnderlayImportResult {
+  id: string;
+  /** Entities taken by kind: LINE, ARC, CIRCLE, POLYLINE, SPLINE, TEXT. */
+  counts: Record<string, number>;
+  /** Not taken: entity kinds bendcore does not read, "paper space", "layer off", "empty text". */
+  skipped: Record<string, number>;
+  dxfWarnings: string[];
+  underlay: UnderlayInfo;
+}
 export interface LocalSectionInfo {
   points: Point[];
   spline: boolean;
@@ -243,6 +265,7 @@ export interface SheetInfo {
     shelf?: Point;
   }[];
   threadNotes: ThreadNoteInfo[];
+  underlays: UnderlayInfo[];
   name?: string;
   width?: number;
   height?: number;
@@ -517,6 +540,13 @@ export class DrawingHandle {
   removeAnnotation(sheet: string, id: string): EditResult;
   addLocalSection(sheet: string, view: string, spec: { points: Point[]; spline?: boolean; depth: number }): EditResult & { view: string; index: number };
   removeLocalSection(sheet: string, view: string, index: number): EditResult;
+  addUnderlay(
+    sheet: string,
+    bytes: Uint8Array,
+    options?: { id?: string; source?: string; unitMm?: number; layers?: string[]; tolerance?: number; position?: Point; scale?: number },
+  ): EditResult & UnderlayImportResult;
+  setUnderlay(sheet: string, id: string, changes: { position?: Point; scale?: number; source?: string }): EditResult & { underlay: UnderlayInfo };
+  removeUnderlay(sheet: string, id: string): EditResult;
   moveDimension(sheet: string, id: string, x: number, y: number): EditResult & { offset: number; textShift: number; leaderAngle: number };
   /** Arranges the dimensions of a view (ГОСТ 2.307); counts of moved dimensions and of what is left to fix by hand. */
   arrangeDimensions(sheet: string, view: string): EditResult & { arranged: number; crossings: number; collisions: number };

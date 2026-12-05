@@ -12,10 +12,12 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -244,4 +246,91 @@ TEST(DxfReaderRoundTrip, EzdxfWrittenFiles) {
     const char* py = std::getenv("BENDCORE_PYTHON_EZDXF");
     if (!py || !*py) GTEST_SKIP() << "set BENDCORE_PYTHON_EZDXF to a python with ezdxf installed";
     for (const char* v : {"R12", "R2000", "R2018"}) checkAgainstEzdxf(v);
+}
+
+// SPLINE: девять сплайнов, записанных ezdxf (tests/dxf/ezdxf_spline_fixture.py) — зажатый и
+// незажатый по управляющим точкам, рациональная окружность, периодический замкнутый, по
+// определяющим точкам с касательными и без, квадратичный с кратным узлом. Точки кривой
+// bendcore (splineCurve + evaluate) при тех же параметрах совпадают с точками кривой, которую
+// строит ezdxf (construction_tool), до 1e-9 мм; ломаная flatten проходит не дальше допуска от
+// 400 точек кривой ezdxf.
+TEST(DxfReaderRoundTrip, EzdxfSplines) {
+    const char* py = std::getenv("BENDCORE_PYTHON_EZDXF");
+    if (!py || !*py) GTEST_SKIP() << "set BENDCORE_PYTHON_EZDXF to a python with ezdxf installed";
+    std::string fixture = BENDCORE_EZDXF_FIXTURE;
+    fixture = fixture.substr(0, fixture.rfind('/') + 1) + "ezdxf_spline_fixture.py";
+    const std::string dxfPath = dv2test::outPath("ezdxf_splines.dxf");
+    const std::string expPath = dv2test::outPath("ezdxf_splines.txt");
+    int code = 0;
+    const std::string out =
+        dv2test::runCommand(std::string(py) + " -I " + fixture + " " + dxfPath + " " + expPath + " 2>&1", &code);
+    ASSERT_EQ(code, 0) << out;
+    auto parsed = dx::readDxfFile(dxfPath);
+    ASSERT_TRUE(parsed.ok()) << parsed.error().message;
+    const dx::Document& r = parsed.value();
+    EXPECT_TRUE(r.skipped.empty());
+    ASSERT_EQ(r.splines.size(), 9u);
+
+    std::ifstream ef(expPath);
+    std::size_t si = 0;
+    std::optional<dx::NurbsCurve> curve;
+    for (std::string line; std::getline(ef, line);) {
+        const auto f = split(line);
+        if (f.empty()) continue;
+        if (f[0] == "SPLINE") {
+            ASSERT_LT(si, r.splines.size());
+            const dx::Spline& sp = r.splines[si++];
+            SCOPED_TRACE(f[1]);
+            EXPECT_EQ(sp.props.layer, f[1]);
+            auto c = dx::splineCurve(sp);
+            ASSERT_TRUE(c.ok()) << c.error().message;
+            curve = c.value();
+            // Зажатый вид: кратность концов degree + 1, концы кривой — крайние полюсы.
+            const std::size_t p = std::size_t(curve->degree);
+            ASSERT_EQ(curve->knots.size(), curve->poles.size() + p + 1);
+            for (std::size_t k = 1; k <= p; ++k) {
+                EXPECT_EQ(curve->knots[k], curve->knots[0]);
+                EXPECT_EQ(curve->knots[curve->knots.size() - 1 - k], curve->knots.back());
+            }
+            const std::size_t n = std::stoul(f[2]);
+            for (std::size_t k = 0; k < n; ++k) {
+                const double u = std::stod(f[3 + 3 * k]);
+                const dx::Point2D q = dx::evaluate(*curve, u);
+                EXPECT_NEAR(q.x, std::stod(f[4 + 3 * k]), 1e-9) << "u = " << u;
+                EXPECT_NEAR(q.y, std::stod(f[5 + 3 * k]), 1e-9) << "u = " << u;
+            }
+            EXPECT_NEAR(curve->poles.front().x, std::stod(f[4]), 1e-9);
+            EXPECT_NEAR(curve->poles.front().y, std::stod(f[5]), 1e-9);
+            EXPECT_NEAR(curve->poles.back().x, std::stod(f[4 + 3 * (n - 1)]), 1e-9);
+            EXPECT_NEAR(curve->poles.back().y, std::stod(f[5 + 3 * (n - 1)]), 1e-9);
+        } else if (f[0] == "DENSE") {
+            ASSERT_TRUE(curve.has_value());
+            const double tol = 0.01;
+            const auto poly = dx::flatten(*curve, tol);
+            ASSERT_GE(poly.size(), 2u);
+            const std::size_t n = std::stoul(f[1]);
+            double worst = 0.0;
+            for (std::size_t k = 0; k < n; ++k) {
+                const dx::Point2D q{std::stod(f[2 + 2 * k]), std::stod(f[3 + 2 * k])};
+                double best = 1e300;
+                for (std::size_t s = 0; s + 1 < poly.size(); ++s) {
+                    const double ex = poly[s + 1].x - poly[s].x, ey = poly[s + 1].y - poly[s].y;
+                    const double l2 = ex * ex + ey * ey;
+                    double t = l2 > 0 ? ((q.x - poly[s].x) * ex + (q.y - poly[s].y) * ey) / l2 : 0.0;
+                    t = std::clamp(t, 0.0, 1.0);
+                    best = std::min(best, std::hypot(poly[s].x + t * ex - q.x, poly[s].y + t * ey - q.y));
+                }
+                worst = std::max(worst, best);
+            }
+            EXPECT_LE(worst, 1.5 * tol) << r.splines[si - 1].props.layer;
+        }
+    }
+    EXPECT_EQ(si, r.splines.size());
+    // Периодический сплайн замкнут: концы совпадают.
+    const dx::Spline& periodic = r.splines[3];
+    EXPECT_TRUE(periodic.closed());
+    auto pc = dx::splineCurve(periodic);
+    ASSERT_TRUE(pc.ok());
+    EXPECT_NEAR(pc.value().poles.front().x, pc.value().poles.back().x, 1e-9);
+    EXPECT_NEAR(pc.value().poles.front().y, pc.value().poles.back().y, 1e-9);
 }

@@ -15,6 +15,7 @@
 | Экспорт сборки | «Экспорт…» редактора сборки и оболочки | `AssemblyDocumentHandle.exportFile(format, options)` |
 | Экспорт импортированной модели | «Экспорт…» просмотрщика и оболочки | `KernelShape.exportFile(format, options)` |
 | Импорт DXF в эскиз детали | «Импорт DXF…» редактора эскиза (`SKETCH_EDITOR.md`, «Импорт DXF») | `ModelingKernel.dxfSketch(bytes, options)` |
+| Подложка DXF листа чертежа | «Виды → Подложка → Подложка DXF» редактора чертежа (`DRAWING_UI.md`, «Подложка DXF») | `DrawingHandle.addUnderlay(sheet, bytes, options)` |
 | Массовые характеристики детали | «Массовые характеристики» в полосе вкладок оболочки (вкладка детали) | `PartDocumentHandle.massProperties(density)` |
 | … импортированной модели | панель «Модель» просмотрщика | `KernelShape.massProperties(density)` |
 | … сборки | вкладка «Свойства» правой панели сборки | `AssemblyDocumentHandle.massProperties()` |
@@ -116,11 +117,9 @@ npx playwright test -c web/app/playwright.config.ts exchange
 ## Ограничения
 
 - Экспорт и массы детали только в оболочке (см. выше); транзакция редактора не экспортируется.
-- DXF импортируется в эскиз детали (`SKETCH_EDITOR.md`, «Импорт DXF»), но не подложкой листа
-  чертежа: подложка требует правки редактора чертежа (`src/ui/drawing/`, зона инженера чертежей)
-  и сущности «подложка» в документе чертежа (`src/drawing_v2/document/`), которой нет; чтение
-  для неё уже есть — `ModelingKernel.dxfSketch` (геометрия в мм листа) или `bendcore_dxf`
-  в модуле чертежа. STL как опорная сетка не импортируется.
+- DXF импортируется в эскиз детали (`SKETCH_EDITOR.md`, «Импорт DXF») и подложкой листа
+  чертежа (`DRAWING_UI.md`, «Подложка DXF»; `docs/drawing/DXF_IMPORT.md`, «Подложка листа
+  чертежа»). STL как опорная сетка не импортируется.
 - IGES без структуры изделия: сборка читается списком деталей; слои не пишутся.
 - 3MF в WASM без сжатия; STL одной сетью для всей сборки (без цветов).
 - Файлы сторонних CAD не проверялись: корпус — синтетический (`tests/corpus/README.md`).

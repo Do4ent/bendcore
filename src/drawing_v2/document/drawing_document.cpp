@@ -256,8 +256,27 @@ void addPolylineObstacles(annotations::BalloonObstacles& obs, const std::vector<
     if (closed && pts.size() > 2) obs.lines.push_back({pts.back(), pts.front()});
 }
 
+// Дуга против часовой стрелки от startDeg до endDeg (endDeg ≤ startDeg — через 360°; полная
+// окружность — sweep 360) хордами не длиннее 10°: хорда отстоит от дуги на r·(1 − cos 5°) ≈
+// 0,004·r — меньше зазора, который оставляет раскладка полок.
+void addArcObstacles(annotations::BalloonObstacles& obs, Point2 c, double r, double startDeg, double sweepDeg) {
+    const int n = std::max(1, int(std::ceil(sweepDeg / 10.0 - 1e-9)));
+    const double a0 = startDeg * 3.14159265358979323846 / 180.0, da = sweepDeg * 3.14159265358979323846 / 180.0 / n;
+    Point2 prev{c.x + r * std::cos(a0), c.y + r * std::sin(a0)};
+    for (int k = 1; k <= n; ++k) {
+        const Point2 q{c.x + r * std::cos(a0 + k * da), c.y + r * std::sin(a0 + k * da)};
+        obs.lines.push_back({prev, q});
+        prev = q;
+    }
+}
+double arcSweepDeg(const Arc& a) {
+    double sweep = std::fmod(a.endDeg - a.startDeg, 360.0);
+    if (sweep <= 1e-12) sweep += 360.0;
+    return sweep;
+}
+
 // Примитив обозначения как препятствие полкам и выноскам позиций: текст — габарит, линии —
-// отрезками, окружность — 36 хордами.
+// отрезками, дуги и окружности — хордами через 10°, заливка (стрелка) — контуром.
 void addEntityObstacles(annotations::BalloonObstacles& obs, const Entity& e, const TextMetrics* font) {
     if (const auto* t = std::get_if<Text>(&e.geometry)) {
         obs.boxes.push_back(textBox(t->position, t->utf8, t->height, t->rotationDeg, t->hAlign, t->vAlign, font));
@@ -266,13 +285,11 @@ void addEntityObstacles(annotations::BalloonObstacles& obs, const Entity& e, con
     } else if (const auto* p = std::get_if<Polyline>(&e.geometry)) {
         addPolylineObstacles(obs, p->points, p->closed);
     } else if (const auto* c = std::get_if<Circle>(&e.geometry)) {
-        Point2 prev{c->center.x + c->radius, c->center.y};
-        for (int k = 1; k <= 36; ++k) {
-            const double a = k * 3.14159265358979323846 / 18.0;
-            const Point2 q{c->center.x + c->radius * std::cos(a), c->center.y + c->radius * std::sin(a)};
-            obs.lines.push_back({prev, q});
-            prev = q;
-        }
+        addArcObstacles(obs, c->center, c->radius, 0.0, 360.0);
+    } else if (const auto* a = std::get_if<Arc>(&e.geometry)) {
+        addArcObstacles(obs, a->center, a->radius, a->startDeg, arcSweepDeg(*a));
+    } else if (const auto* f = std::get_if<SolidFill>(&e.geometry)) {
+        addPolylineObstacles(obs, f->points, true);
     }
 }
 
@@ -281,6 +298,8 @@ void addSymbolObstacles(annotations::BalloonObstacles& obs, const annotations::S
     for (const LineSeg& l : g.lines) obs.lines.push_back(l);
     for (const Polyline& p : g.polylines) addPolylineObstacles(obs, p.points, p.closed);
     for (const SolidFill& f : g.fills) addPolylineObstacles(obs, f.points, true);
+    for (const Arc& a : g.arcs) addArcObstacles(obs, a.center, a.radius, a.startDeg, arcSweepDeg(a));
+    for (const Circle& c : g.circles) addArcObstacles(obs, c.center, c.radius, 0.0, 360.0);
     for (const annotations::DimensionLabel& lb : g.labels)
         obs.boxes.push_back(textBox(lb.position, lb.text, lb.height, lb.rotationDeg, lb.hAlign, VAlign::Baseline, font));
 }
@@ -670,6 +689,14 @@ Status DrawingDocument::validate() const {
             if (b.edge.kind != modeling::ElementKind::Edge) return invalid("drawing: position '" + b.id + "' must reference an edge");
             if (b.at && (!std::isfinite(b.at->x) || !std::isfinite(b.at->y)))
                 return invalid("drawing: position '" + b.id + "' has a non-finite shelf point");
+        }
+        std::set<std::string> underlayIds;
+        for (const UnderlayItem& u : s.underlays) {
+            if (u.id.empty() || !underlayIds.insert(u.id).second) return invalid("drawing: empty or duplicate underlay id '" + u.id + "'");
+            if (!(std::isfinite(u.scale) && u.scale > 0)) return invalid("drawing: underlay '" + u.id + "': scale must be positive");
+            if (!std::isfinite(u.position.x) || !std::isfinite(u.position.y))
+                return invalid("drawing: underlay '" + u.id + "' has a non-finite position");
+            if (u.entities.empty()) return invalid("drawing: underlay '" + u.id + "' has no entities");
         }
     }
     return okStatus();
@@ -1951,6 +1978,9 @@ Result<std::vector<Drawing>> DrawingDocument::render(const TrueTypeFont* font) c
             if (!zm) return Error{zm.error().code, "sheet '" + cs.id + "': " + zm.error().message};
             if (auto st = addZoneMarking(d, zm.value(), metrics); !st) return Error{st.error().code, "sheet '" + cs.id + "': " + st.error().message};
         }
+        // Подложки DXF — первыми после рамки: виды и аннотации ложатся поверх (underlay.hpp).
+        for (const UnderlayItem& u : sd.underlays)
+            if (auto st = addUnderlay(d, u, metrics); !st) return Error{st.error().code, "sheet '" + cs.id + "': " + st.error().message};
         if (auto st = ensureViewLayers(d); !st) return st.error();
         std::map<std::string, const ComputedView*> byId;
         for (const ComputedView& cv : cs.views) byId[cv.id] = &cv;
