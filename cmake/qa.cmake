@@ -47,13 +47,46 @@ if(TARGET bendcore_import)
   add_test(NAME corpus_step_fresh COMMAND test_step_corpus ${_qa_fresh})
   set_tests_properties(corpus_step_fresh PROPERTIES FIXTURES_REQUIRED corpus_fresh)
 
-  # 3) Внешние модели (tests/corpus/external) — только если каталог с манифестом есть.
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus/external/manifest.json")
-    add_test(NAME corpus_step_external
-      COMMAND test_step_corpus ${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus/external)
-  endif()
 else()
   message(STATUS "qa: цели bendcore_import нет — test_step_corpus не собирается")
+endif()
+
+# --- Внешний корпус STEP сторонних CAD (tests/corpus/external, docs/qa/CORPUS_EXTERNAL.md) ---
+# Эталон — данные самих файлов (структура, validation properties), извлечённые независимо от
+# OCCT скриптом step_extract.py. Файлы с подтверждённой лицензией лежат в git (набор
+# corpus_external_committed), остальные скачивает fetch.py в кэш вне git (corpus_external_fetched;
+# без сети тест пропускается с причиной, код 77).
+set(_qa_ext "${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus/external")
+if(TARGET bendcore_kernel_xcaf AND TARGET bendcore_kernel_analysis AND EXISTS "${_qa_ext}/corpus.json")
+  add_executable(test_step_external tests/corpus/test_step_external.cpp)
+  target_compile_features(test_step_external PRIVATE cxx_std_20)
+  target_include_directories(test_step_external SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
+  target_link_libraries(test_step_external PRIVATE bendcore_kernel_xcaf bendcore_kernel_analysis)
+  set(_qa_ext_args --corpus ${_qa_ext}/corpus.json --known ${_qa_ext}/known_issues.json)
+  add_test(NAME corpus_external_committed COMMAND test_step_external ${_qa_ext_args} --set committed)
+  set_tests_properties(corpus_external_committed PROPERTIES TIMEOUT 900)
+  find_program(BENDCORE_QA_PYTHON NAMES python3)
+  if(BENDCORE_QA_PYTHON AND NOT EMSCRIPTEN)
+    add_test(NAME corpus_external_fetch
+      COMMAND ${BENDCORE_QA_PYTHON} -I ${_qa_ext}/fetch.py sync --best-effort)
+    set_tests_properties(corpus_external_fetch PROPERTIES FIXTURES_SETUP corpus_external_cache TIMEOUT 900)
+    add_test(NAME corpus_external_fetched COMMAND test_step_external ${_qa_ext_args} --set fetched)
+    set_tests_properties(corpus_external_fetched PROPERTIES FIXTURES_REQUIRED corpus_external_cache
+      SKIP_RETURN_CODE 77 TIMEOUT 1800)
+    # Независимый разбор текста STEP: самопроверка на аналитических примерах и соответствие
+    # corpus.json свежему разбору файлов, которые есть локально.
+    add_test(NAME corpus_external_extract_selftest
+      COMMAND ${BENDCORE_QA_PYTHON} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/qa/test_step_extract.py)
+  endif()
+endif()
+
+# WASM-подмножество внешнего корпуса (файлы из git) под node: регистрируется в сборке Emscripten,
+# каталог модуля ядра — wasm_kernel в каталоге сборки (cmake/wasm_kernel.cmake).
+if(EMSCRIPTEN AND BENDCORE_NODE AND EXISTS "${_qa_ext}/corpus.json")
+  add_test(NAME wasm_kernel_external
+    COMMAND ${BENDCORE_NODE} "${_qa_ext}/kernel_external.test.mjs"
+            --module "${CMAKE_BINARY_DIR}/wasm_kernel" --set committed)
+  set_tests_properties(wasm_kernel_external PROPERTIES TIMEOUT 600)
 endif()
 
 # --- Нагрузочные тесты и fuzz-проверка загрузчиков (фаза 5, docs/qa/PERFORMANCE.md, QA.md) ---
