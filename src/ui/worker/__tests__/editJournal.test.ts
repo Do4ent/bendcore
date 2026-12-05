@@ -354,6 +354,19 @@ describe('edit journal', () => {
     expect(clients[0].calls).toEqual(['register p2', 'register p1']);
   });
 
+  test('a call whose bytes are moved to the worker keeps its own copy in the journal', async () => {
+    const journal = new EditJournal();
+    const target = { insert: async (spec: { data: Uint8Array }) => structuredClone(spec, { transfer: [spec.data.buffer] }), save: async () => '' };
+    const doc = journal.track(target, new Set(['save']));
+    journal.commit('', '');
+    const data = new Uint8Array([4, 5, 6]);
+    await doc.insert({ data });
+    expect(data.byteLength).toBe(0); // moved: the caller's array is empty
+    journal.commit('s', '');
+    const stored = journal.record()!.entries[0].args[0] as { data: Uint8Array };
+    expect(Array.from(stored.data)).toEqual([4, 5, 6]); // a replay after a restart still has the bytes
+  });
+
   test('arguments are copied: later changes of the caller do not reach the journal', async () => {
     const journal = new EditJournal();
     const target = { set: async (_v: { list: number[]; bytes: Uint8Array }) => undefined, save: async () => '' };

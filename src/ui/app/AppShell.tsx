@@ -64,7 +64,7 @@ interface Tab {
   generation: number;
   /** "Import STEP/IGES": the file of a viewer tab, or the assembly text of an assembly tab. */
   importFile?: ImportedFile | null;
-  importAssembly?: { name: string; format: ImportFormat; text: string } | null;
+  importAssembly?: { name: string; format: ImportFormat; bytes: Uint8Array } | null;
   /** Incremented by "Export…" of the shell (EditorHostProps.exportRequest). */
   exportRequest: number;
   /** Assembly made from a template: material and density of inserted parts that have none. */
@@ -455,7 +455,7 @@ const AppShell: React.FC = () => {
     }
   };
 
-  const viewerIsAssembly = (id: string, file: { name: string; format: ImportFormat; text: string; parts: number }) => {
+  const viewerIsAssembly = (id: string, file: { name: string; format: ImportFormat; bytes: Uint8Array; parts: number }) => {
     setTabs((list) =>
       list.map((x) =>
         x.id === id

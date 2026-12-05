@@ -12,7 +12,7 @@ import { KernelError } from '../../../wasm/bendcore_kernel_api.mjs';
 import { WorkerHost } from '../workerHost';
 import { WasmClient, isCancelled, isModuleFault } from '../wasmClient';
 import type { WorkerLike } from '../wasmClient';
-import { encodeResult, serializeError } from '../protocol';
+import { encodeResult, handOver, handedOverBuffers, serializeError } from '../protocol';
 import type { Request, Response } from '../protocol';
 
 const heap = new ArrayBuffer(64);
@@ -39,6 +39,11 @@ class Doc {
 class Api {
   info() {
     return { version: 'test' };
+  }
+  /** File bytes as the assembly module takes them: the sum shows the worker got them whole. */
+  readBytes(input: { data: Uint8Array } | Uint8Array) {
+    const data = input instanceof Uint8Array ? input : input.data;
+    return { length: data.length, sum: data.reduce((a, b) => a + b, 0) };
   }
   createDocument(size: number) {
     if (!(size > 0)) throw new KernelError('InvalidInput', `size must be positive, got ${size}`);
@@ -96,8 +101,8 @@ async function rig(): Promise<Rig> {
   });
   let terminated = false;
   const worker: WorkerLike = {
-    postMessage: (m) => {
-      if (!terminated) channel.port1.postMessage(m);
+    postMessage: (m, transfer) => {
+      if (!terminated) channel.port1.postMessage(m, transfer);
     },
     onmessage: null,
     onerror: null,
@@ -132,6 +137,24 @@ describe('worker protocol', () => {
   test('the client starts with the info of the module', () => {
     expect(r.client.info).toEqual({ version: 'test' });
     expect(r.client.module).toBe('modeling');
+  });
+
+  test('file bytes marked with handOver are moved to the worker, unmarked ones are copied', async () => {
+    const moved = handOver(new Uint8Array([1, 2, 3, 250]));
+    expect(await r.client.root.readBytes(moved)).toEqual({ length: 4, sum: 256 });
+    expect(moved.byteLength).toBe(0); // the buffer is in the worker now
+    const inObject = handOver(new Uint8Array([5, 6]));
+    expect(await r.client.root.readBytes({ data: inObject })).toEqual({ length: 2, sum: 11 });
+    expect(inObject.byteLength).toBe(0);
+    const copied = new Uint8Array([9, 9]);
+    expect(await r.client.root.readBytes(copied)).toEqual({ length: 2, sum: 18 });
+    expect(copied.byteLength).toBe(2);
+    // A view that does not own its whole buffer is never moved (it could be a part of a larger file).
+    const whole = new Uint8Array([1, 2, 3, 4]);
+    const part = handOver(whole.subarray(1, 3));
+    expect(handedOverBuffers([{ data: part }])).toEqual([]);
+    expect(await r.client.root.readBytes(part)).toEqual({ length: 2, sum: 5 });
+    expect(whole.byteLength).toBe(4);
   });
 
   test('plain results and remote documents', async () => {

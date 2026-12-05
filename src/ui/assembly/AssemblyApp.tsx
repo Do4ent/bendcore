@@ -79,6 +79,7 @@ import MassSection from '../exchange/MassSection';
 import type { MassResult } from '../exchange/MassSection';
 import { IMPORT_ACCEPT, importFormatOf } from '../exchange/exchange';
 import type { ImportFormat } from '../exchange/exchange';
+import { handOver } from '../worker/protocol';
 import { dofText } from './labels';
 import { allowedMateTypes, nextMateSlots } from './mateRules';
 import type { MateType } from '../../wasm/bendcore_assembly_api.mjs';
@@ -171,12 +172,18 @@ export interface AssemblyAppProps extends EditorHostProps {
   /** Assembly template: material and density of inserted parts that have none of their own. */
   defaultMaterial?: { name: string; density: number } | null;
   /** STEP/IGES assembly opened at start ("Import STEP/IGES" of the shell) instead of `initial`. */
-  importFile?: { name: string; format: ImportFormat; text: string } | null;
+  importFile?: { name: string; format: ImportFormat; bytes: Uint8Array } | null;
 }
 
-/** Imports a STEP or IGES text as a new assembly document (structure, names, colours). */
-const importAssembly = (kernel: Remote<AssemblyKernel>, format: ImportFormat, text: string) =>
-  format === 'iges' ? kernel.importIges(text) : kernel.importStep(text);
+/**
+ * Imports STEP or IGES file bytes as a new assembly document (structure, names, colours); the
+ * module reads them without a copy. `own`: the buffer is the caller's to give away, it is moved
+ * to the worker (docs/ui/APP_SHELL.md, «Байты файла в ядро»).
+ */
+const importAssembly = (kernel: Remote<AssemblyKernel>, format: ImportFormat, bytes: Uint8Array, own = false) => {
+  const data = own ? handOver(bytes) : bytes;
+  return format === 'iges' ? kernel.importIges(data) : kernel.importStep(data);
+};
 
 const AssemblyApp: React.FC<AssemblyAppProps> = ({
   active = true,
@@ -484,7 +491,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       let restored: { record: JournalRecord | null; outcome: RecoveryOutcome } | null = null;
       const stored = !importFile && initial?.journal ? unpackJournal(initial.journal, initial.text) : null;
       if (importFile) {
-        doc = await importAssembly(client.root, importFile.format, importFile.text);
+        doc = await importAssembly(client.root, importFile.format, importFile.bytes);
       } else if (initial && stored) {
         // A draft with its edit journal: rebuilt with the undo history (or loaded from its text).
         let first: WasmClient<AssemblyKernel> | null = client;
@@ -605,13 +612,20 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
 
   // ---------------------------------------------------------------- files
 
+  /**
+   * Reads the chosen files. STEP/IGES stay bytes (the buffer is read once and later moved to the
+   * worker, never decoded to text); the other files are text, the undo history a file carries is
+   * split off: the kernel gets its own text.
+   */
   const readFiles = async (list: FileList | null) => {
     const files = list ? [...list] : [];
-    // The undo history a file carries is split off: the kernel gets its own text.
     return Promise.all(
       files.map(async (f) => {
+        if (importFormatOf(f.name)) {
+          return { name: f.name, text: '', bytes: new Uint8Array(await f.arrayBuffer()), file: null };
+        }
         const file = documentFromFileText('assembly', f.name, await f.text());
-        return { name: f.name, text: file.text, file };
+        return { name: f.name, text: file.text, bytes: null, file };
       }),
     );
   };
@@ -619,18 +633,21 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   const onInsertParts = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = await readFiles(e.target.files);
     e.target.value = '';
-    for (const f of files) await insertPart(f.name, f.text);
+    for (const f of files) await insertPart(f.name, f.bytes ?? f.text);
     setFrameKey((k) => k + 1);
   };
 
   /** Inserts a part file (bendcore part JSON or STEP); the first part is fixed. */
-  const insertPart = (fileName: string, text: string) =>
+  const insertPart = (fileName: string, source: string | Uint8Array) =>
     run(async (doc) => {
       const exchange = importFormatOf(fileName);
       const first = (await doc.state()).occurrences.length === 0;
       const name = baseName(fileName.replace(/\.bcpart\.json$/i, '.json'));
+      const text = typeof source === 'string' ? source : '';
       const properties = defaultComponentProperties(text, defaultMaterialRef.current ?? null);
-      const r = await doc.insertPart({ name, format: exchange ?? 'part-json', data: text, fixed: first, beside: !first, ...(properties ? { properties } : {}) });
+      // STEP/IGES: the file bytes, moved to the worker and read by the module without a copy.
+      const data = typeof source === 'string' ? source : handOver(source);
+      const r = await doc.insertPart({ name, format: exchange ?? 'part-json', data, fixed: first, beside: !first, ...(properties ? { properties } : {}) });
       if (!exchange) partsRef.current = [...partsRef.current.filter((p) => p.definition !== r.definition), { definition: r.definition, name: fileName, text }];
     });
 
@@ -654,6 +671,10 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     e.target.value = '';
     if (!kernel) return;
     for (const f of files) {
+      if (f.bytes) {
+        setError({ code: 'InvalidInput', message: t('exchange.unknownFormat', { name: f.name }) });
+        continue;
+      }
       await run(async (doc) => {
         await registerSource(kernel.root, f.name, f.text);
         const first = (await doc.state()).occurrences.length === 0;
@@ -669,8 +690,9 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     if (!kernel || files.length === 0) return;
     try {
       // Every chosen file is available as a subassembly source; the first one is opened.
-      for (const f of files) await registerSource(kernel.root, f.name, f.text);
+      for (const f of files) if (!f.bytes) await registerSource(kernel.root, f.name, f.text);
       const opened = files[0].file;
+      if (!opened) throw new Error(t('exchange.unknownFormat', { name: files[0].name }));
       const stored = opened.journal ? unpackJournal(opened.journal, opened.text) : null;
       let doc: AssemblyDoc;
       let report: Awaited<ReturnType<typeof kernel.root.loadDocument>>['report'];
@@ -719,7 +741,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     }
     try {
       partsRef.current = [];
-      replaceDocument(await importAssembly(kernel.root, format, files[0].text), null);
+      replaceDocument(await importAssembly(kernel.root, format, files[0].bytes ?? new Uint8Array(), true), null);
       setError(null);
       await run(() => undefined, { explode: { view: null, progress: 0 } });
     } catch (err) {

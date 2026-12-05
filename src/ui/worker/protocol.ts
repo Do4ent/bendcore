@@ -169,6 +169,36 @@ function isPlain(v: object): boolean {
   return proto === Object.prototype || proto === null;
 }
 
+const handedOver = new WeakSet<ArrayBufferView>();
+
+/**
+ * Marks file bytes as given to the worker: the call that carries them moves the buffer instead of
+ * copying it (the caller's array is empty afterwards, docs/ui/APP_SHELL.md, «Байты файла в
+ * ядро»). Only a view that owns its whole buffer is moved; any other is copied as before. The
+ * edit journal keeps its own copy of the arguments, so a replay does not need the moved buffer.
+ */
+export function handOver<T extends ArrayBufferView>(bytes: T): T {
+  handedOver.add(bytes);
+  return bytes;
+}
+
+/** The buffers of the marked arrays in call arguments (plain objects and arrays are searched). */
+export function handedOverBuffers(args: unknown): ArrayBuffer[] {
+  const out: ArrayBuffer[] = [];
+  const walk = (v: unknown, depth: number) => {
+    if (v === null || typeof v !== 'object' || depth > 4) return;
+    if (ArrayBuffer.isView(v)) {
+      const b = v.buffer;
+      if (handedOver.has(v) && b instanceof ArrayBuffer && v.byteOffset === 0 && v.byteLength === b.byteLength && !out.includes(b)) out.push(b);
+      return;
+    }
+    if (Array.isArray(v)) v.forEach((x) => walk(x, depth + 1));
+    else if (isPlain(v)) Object.values(v).forEach((x) => walk(x, depth + 1));
+  };
+  walk(args, 0);
+  return out;
+}
+
 /**
  * Prepares a result for postMessage: class instances are registered (register returns the id)
  * and replaced by RemoteRef; typed arrays that own their whole buffer are listed for transfer,

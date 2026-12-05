@@ -132,7 +132,7 @@ export interface KernelViewerProps extends Pick<EditorHostProps, 'onFault' | 'ex
    * The opened file is an assembly (several parts or an assembly root): the shell opens it in the
    * assembly editor instead. Without this callback the viewer shows the assembly as one model.
    */
-  onAssembly?: (file: { name: string; format: ImportFormat; text: string; parts: number }) => void;
+  onAssembly?: (file: { name: string; format: ImportFormat; bytes: Uint8Array; parts: number }) => void;
 }
 
 const KernelViewerApp: React.FC<KernelViewerProps> = ({ onFault, importFile = null, onAssembly, exportRequest }) => {
@@ -292,7 +292,7 @@ const KernelViewerApp: React.FC<KernelViewerProps> = ({ onFault, importFile = nu
           setSelection(null);
           if (structure.warnings.length) setNotice(t('exchange.importWarnings', { list: structure.warnings.map((w) => localizeKernelMessage(t, 'message', w).text ?? w).join('; ') }));
           if (structure.assembly && onAssemblyRef.current) {
-            onAssemblyRef.current({ name: fileName, format, text: new TextDecoder().decode(bytes), parts: structure.parts });
+            onAssemblyRef.current({ name: fileName, format, bytes, parts: structure.parts });
           }
         } catch (e) {
           void shape.dispose();

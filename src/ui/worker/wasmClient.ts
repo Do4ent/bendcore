@@ -16,11 +16,11 @@
 import { KernelError } from '../../wasm/bendcore_kernel_api.mjs';
 import type { KernelErrorCode } from '../../wasm/bendcore_kernel_api.mjs';
 import type { WorkerLiveness } from './liveness';
-import { LONG_OPERATIONS, MODULE_FAULT_CODES, ModuleKind, ModuleVariant, Request, Response, TestFaultSpec, isRemoteRef } from './protocol';
+import { LONG_OPERATIONS, MODULE_FAULT_CODES, ModuleKind, ModuleVariant, Request, Response, TestFaultSpec, handedOverBuffers, isRemoteRef } from './protocol';
 
 /** The part of Worker the client uses (a real Worker, or an in-process one in tests). */
 export interface WorkerLike {
-  postMessage(message: Request): void;
+  postMessage(message: Request, transfer?: ArrayBuffer[]): void;
   onmessage: ((e: { data: Response }) => void) | null;
   onerror: ((e: { message?: string; preventDefault?: () => void }) => void) | null;
   terminate(): void;
@@ -189,7 +189,9 @@ export class WasmClient<Root> {
         resolve,
         reject,
       });
-      this.worker.postMessage({ type: 'call', id, target, method, args });
+      const moved = handedOverBuffers(args);
+      if (moved.length) this.worker.postMessage({ type: 'call', id, target, method, args }, moved);
+      else this.worker.postMessage({ type: 'call', id, target, method, args });
       this.emit();
     });
   }
