@@ -22,7 +22,7 @@ spline_mm.dxf   R2018, mm. NURBS: full circle R 15 at (30, 30) as a rational qua
                 (9 control points, weights 1 and √2/2). CAM: closed periodic cubic SPLINE at
                 x = 100 (unclamped knot vector). D: LINE (200, 0)–(260, 0) and a SPLINE by fit
                 points from (260, 0) back to (200, 0) with end tangents. spline_mm.json — the
-                areas of CAM and D computed by ezdxf (flattening to 1e-6 mm, shoelace formula):
+                areas of CAM and D computed by ezdxf (200000 points over the curve domain, shoelace):
                 the expected values of the node test for the curves without a closed formula.
 """
 import json
@@ -119,7 +119,13 @@ def shoelace(pts):
 rd = ezdxf.readfile(os.path.join(out, "spline_mm.dxf")).modelspace()
 areas = {}
 for e in rd.query("SPLINE"):
-    pts = list(e.construction_tool().flattening(1e-6))
+    # Points over the curve domain [U_p, U_n+1]: for the closed periodic spline ezdxf's
+    # flattening() runs over the whole knot vector, past the ends of the curve.
+    bs = e.construction_tool()
+    kv = bs.knots()
+    t0, t1 = kv[bs.order - 1], kv[bs.count]
+    n = 200000
+    pts = list(bs.points([t0 + (t1 - t0) * i / n for i in range(n + 1)]))
     # D: the spline runs from (260, 0) to (200, 0); the closing side of the polygon is the line.
     areas[e.dxf.layer] = shoelace(pts[:-1] if pts[0].isclose(pts[-1]) else pts)
 with open(os.path.join(out, "spline_mm.json"), "w", encoding="ascii") as f:
