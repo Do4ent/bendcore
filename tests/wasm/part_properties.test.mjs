@@ -1,8 +1,9 @@
 // Node check of the part document properties through the WebAssembly modules
 // (docs/modeling/PART_DOCUMENT.md, "Свойства документа"; docs/ui/PART_MODELING_UI.md): editing and
 // undo, the file, STEP (PRODUCT id), the component name and BOM properties in the assembly, the
-// pattern features the assembly sees, fine-pitch fasteners with a strength class, and the title
-// block of a part drawing.
+// pattern features the assembly sees, fine-pitch fasteners with a strength class, the title
+// block of a part drawing; library materials, component mass and centre of mass (V·ρ), the
+// library material of a drawing and the part mass in the specification.
 //
 //   node tests/wasm/part_properties.test.mjs --modeling <dir> --assembly <dir> --drawing <dir>
 //
@@ -177,6 +178,45 @@ describe('in the assembly', () => {
     }
   });
 
+  test('library materials, component mass and centre of mass (V·ρ)', (t) => {
+    if (!assembly) return t.skip('no assembly module');
+    const lib = assembly.materials();
+    const s235 = lib.find((m) => m.id === 'steel_s235');
+    assert.equal(s235.name, 'S235 (EN 10025-2)');
+    assert.equal(s235.density, 7850);
+    const doc = assembly.createDocument('Unit');
+    try {
+      const r = doc.insertPart({ name: 'plate.bcpart', format: 'part-json', data: plateText(), fixed: true });
+      const second = doc.insertOccurrence({ definition: r.definition, placement: { position: [0, 200, 0] }, fixed: true });
+      const V = 100 * 60 * 10;
+      let mp = doc.massProperties();
+      assert.equal(mp.components.length, 2);
+      for (const c of mp.components) {
+        assert.equal(c.material, '6061-T6');
+        assert.equal(c.density, 2700);
+        assert.ok(Math.abs(c.volume - V) < 1e-6 * V);
+        assert.ok(Math.abs(c.mass.mass - V * 1e-9 * 2700) < 1e-12);
+      }
+      // The second occurrence is 200 mm further along Y: its centre of mass moves with it.
+      const [a, b] = [r.occurrence, second.occurrence ?? second].map((id) => mp.components.find((c) => c.path.at(-1) === id));
+      assert.ok(Math.abs(b.mass.centerOfMass[1] - a.mass.centerOfMass[1] - 200) < 1e-6);
+      assert.ok(Math.abs(b.mass.centerOfMass[0] - a.mass.centerOfMass[0]) < 1e-6);
+      // Assembly centre of mass: the middle of the two.
+      assert.ok(Math.abs(mp.mass.centerOfMass[1] - (a.mass.centerOfMass[1] + b.mass.centerOfMass[1]) / 2) < 1e-6);
+
+      // The library material by name, without a density: the library density (S235 — 7850).
+      doc.setProperties(r.definition, { material: s235.name, density: null });
+      mp = doc.massProperties();
+      for (const c of mp.components) assert.equal(c.mass, null, 'no density, no mass: the assembly keeps what it is given');
+      doc.setProperties(r.definition, { material: s235.name, density: s235.density });
+      mp = doc.massProperties();
+      for (const c of mp.components) assert.ok(Math.abs(c.mass.mass - V * 1e-9 * 7850) < 1e-12);
+      assert.ok(Math.abs(mp.mass.mass - 2 * V * 1e-9 * 7850) < 1e-12);
+    } finally {
+      doc.dispose();
+    }
+  });
+
   test('fine pitch and strength class of a fastener', (t) => {
     if (!assembly) return t.skip('no assembly module');
     const bolt = assembly.describeFastener({ standard: 'gost-7798', size: 12, length: 60, pitch: 1.25, strengthClass: '8.8' });
@@ -207,6 +247,68 @@ describe('in the drawing', () => {
       assert.equal(title.mass, '0,162');
     } finally {
       d.dispose();
+    }
+  });
+
+  test('library material of the drawing: title material and mass; specification mass', (t) => {
+    if (!drawing || !assembly) return t.skip('no drawing or assembly module');
+    const lib = drawing.materials();
+    assert.ok(lib.some((m) => m.id === 'steel_s235' && m.density === 7850));
+    const bare = modeling.createDocument();
+    let text;
+    try {
+      bare.addFeature({ type: 'Box', id: 'Body', parameters: { length: '100', width: '60', height: '10' } });
+      bare.rebuild();
+      text = bare.save();
+    } finally {
+      bare.dispose();
+    }
+    const d = drawing.createFromPart(text, { path: 'bare.bcpart.json' });
+    try {
+      assert.equal(d.describe().sheets[0].titleShown.mass ?? '', '');
+      d.setModelProperties({ material: 'S235 (EN 10025-2)' });  // by name, no density
+      d.updateFromModel();
+      const title = d.describe().sheets[0].titleShown;
+      assert.equal(title.material, 'S235 (EN 10025-2)');
+      assert.equal(title.mass, '0,471');  // 60000·1e-9·7850
+      assert.throws(() => d.setSettings({ specificationMassInNote: true }), /needs an assembly model/);
+    } finally {
+      d.dispose();
+    }
+
+    const unit = assembly.createDocument('Unit');
+    let unitText;
+    try {
+      const p = modeling.createDocument();
+      let part;
+      try {
+        p.addFeature({ type: 'Box', id: 'Body', parameters: { length: '100', width: '60', height: '10' } });
+        p.rebuild();
+        p.setDocumentProperties({ designation: 'ABVG.715311.002', name: 'Плита', material: 'al_6061_t6' });
+        part = p.save();
+      } finally {
+        p.dispose();
+      }
+      const r = unit.insertPart({ name: 'plate.bcpart', format: 'part-json', data: part, fixed: true });
+      unit.insertOccurrence({ definition: r.definition, placement: { position: [0, 80, 0] }, fixed: true });
+      unitText = unit.save({ embedGeometry: true });
+    } finally {
+      unit.dispose();
+    }
+    const u = drawing.createFromAssembly(unitText, { path: 'unit.bcasm.json' });
+    try {
+      const item = () => u.specification().sections.flatMap((s) => s.items).find((i) => i.designation === 'ABVG.715311.002');
+      assert.ok(Math.abs(item().mass - 60000 * 1e-9 * 2700) < 1e-12);
+      assert.equal(item().note, '');
+      u.setSettings({ specificationMassInNote: true });
+      assert.equal(u.describe().specificationMassInNote, true);
+      u.updateFromModel();
+      assert.equal(item().note, '0,162 кг');
+      const saved = u.save();
+      assert.match(saved, /"specificationMassInNote": *true/);
+      assert.throws(() => u.setSettings({ specificationMassInNote: 1 }), /must be a boolean/);
+    } finally {
+      u.dispose();
     }
   });
 });

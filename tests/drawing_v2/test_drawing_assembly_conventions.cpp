@@ -1080,6 +1080,7 @@ TEST(DrawingAssemblyConventions, RollerBearingsInAssemblySection) {
     ASSERT_TRUE(doc->setFixed(ho, true).ok());
     doc->addOccurrence(bt, Transform::identity(), "П1").value();
     doc->addOccurrence(bn, Transform::fromTranslation(bendcore::assembly_v2::Vec3(0, 0, 25)), "П2").value();
+    ASSERT_TRUE(doc->setProperties(doc->root(), {"ОП.02.000", "Опора", "", std::nullopt}).ok());
     auto snap = snapshotAssembly(doc);
     ASSERT_TRUE(snap.ok()) << snap.error().message;
     const ModelSnapshot& m = snap.value();
