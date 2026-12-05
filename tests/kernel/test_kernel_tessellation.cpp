@@ -476,6 +476,27 @@ TEST(KernelTessellation, BatchesGiveTheSameMeshAsOneRun) {
     }
 }
 
+// inParallel (batches on the OCCT pool, faces and edge polylines written in parallel into their
+// prefix-sum slots) against the same parameters in one thread: the same arrays element by
+// element, for one batch and for batches of 1, 3 and 7 faces; and repeated parallel runs agree.
+TEST(KernelTessellation, ParallelGivesTheSameMeshAsSequential) {
+    const Shape shape(mixedParts());
+    const auto index = TopologyIndex::build(shape);
+    ASSERT_TRUE(index.ok());
+    for (const std::size_t limit : {std::size_t{0}, std::size_t{1}, std::size_t{3}, std::size_t{7}}) {
+        SCOPED_TRACE("batch " + std::to_string(limit));
+        TessellationParams sequential;
+        sequential.linearDeflection = 0.02;
+        sequential.batchFaceLimit = limit;
+        const Mesh reference = mustTessellate(shape, sequential);
+        expectWellFormed(reference, index.value().faces().size());
+        TessellationParams parallel = sequential;
+        parallel.inParallel = true;
+        expectSameMesh(mustTessellate(shape, parallel), reference);
+        expectSameMesh(mustTessellate(shape, parallel), reference);
+    }
+}
+
 TEST(KernelTessellation, BatchedMeshMatchesAnalyticAreaAndVolume) {
     // 30 separate unit cubes and 30 cylinders R2 x 5 in batches of 16 faces: closed, outward,
     // area and volume as the formulas (cubes exact, cylinders within the chord error).
