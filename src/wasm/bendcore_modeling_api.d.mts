@@ -609,7 +609,8 @@ export interface DxfSketchImport {
   units: number;
   mmPerUnit: number;
   tolerance: number;
-  imported: { lines: number; arcs: number; circles: number; polylines: number; polylineSegments: number; degenerate: number };
+  /** splines: SPLINE entities imported as clamped B-splines of the same degree, knots and weights */
+  imported: { lines: number; arcs: number; circles: number; polylines: number; polylineSegments: number; splines: number; degenerate: number };
   /** ids of the imported entities in sketch */
   entities: Int32Array;
   /** new points, and end points merged into an existing point */
@@ -618,7 +619,7 @@ export interface DxfSketchImport {
   /** points that end exactly one imported line or arc */
   openEnds: Int32Array;
   ignored: { texts: number; paperSpace: number; otherLayers: number };
-  /** entity types the DXF reader does not read (SPLINE, ELLIPSE, INSERT, ...) -> count */
+  /** entity types the DXF reader does not read (ELLIPSE, INSERT, "SPLINE (invalid)", ...) -> count */
   skipped: Record<string, number>;
   warnings: string[];
   bounds: { min: [number, number]; max: [number, number] } | null;

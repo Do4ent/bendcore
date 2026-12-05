@@ -4,7 +4,10 @@
 //     (make_sketch_fixtures.py): inches, separate LINE entities with gaps below the tolerance,
 //     LWPOLYLINE stadiums with bulges in both directions, LINE + ARC rounded rectangle, R12
 //     POLYLINE with a bulge and a Cyrillic layer name in ANSI_1251, layers (frozen, paper space),
-//     SPLINE/ELLIPSE reported as skipped, missing $INSUNITS;
+//     ELLIPSE reported as skipped, missing $INSUNITS;
+//   - tests/dxf/sketch/spline_mm.dxf written by ezdxf: a NURBS circle, a closed periodic cubic SPLINE
+//     and a contour of a LINE and a SPLINE by fit points, extruded; areas against the formula
+//     (circle) and against the areas ezdxf computes (spline_mm.json);
 //   - tests/dxf/sketch/plate_drawing.dxf written by the bendcore_drawing_v2 DXF writer
 //     (make_drawing_fixture.mjs): the top view of a plate with two holes on its sheet.
 // Every imported profile is extruded in a part document; the region area and the volume are
@@ -140,12 +143,13 @@ describe('ezdxf files', () => {
     assert.ok(fixed.sketch.points.every((p) => p.fixed));
   });
 
-  test('stadiums from LWPOLYLINE bulges (both directions), rounded rectangle from LINE + ARC, SPLINE skipped', () => {
+  test('stadiums from LWPOLYLINE bulges (both directions), rounded rectangle from LINE + ARC, SPLINE read', () => {
     const r = modeling.dxfSketch(bytes('slot_mm.dxf'));
     assert.equal(r.fileUnits, 4);
-    assert.equal(r.skipped.SPLINE, 1);
+    assert.equal(r.skipped.SPLINE, undefined);
     assert.equal(r.skipped.ELLIPSE, 1);
-    assert.equal(layer(r, 'CURVES').curves, 0);
+    assert.equal(layer(r, 'CURVES').curves, 1, 'the spline is a curve, the ellipse is skipped');
+    assert.equal(r.imported.splines, 1);
     const slot = 50 * 20 + PI * 10 * 10;
     for (const name of ['SLOT', 'SLOT_CW']) {
       const s = modeling.dxfSketch(bytes('slot_mm.dxf'), { layers: [name] });
@@ -179,6 +183,57 @@ describe('ezdxf files', () => {
     assert.equal(all.regions.length, 3);
     close(all.area, 2 * slot + area, 1e-5, 'three regions');
     assert.equal(all.solids, 3);
+  });
+
+  test('SPLINE: NURBS circle, closed periodic spline, LINE + SPLINE by fit points', () => {
+    const expected = JSON.parse(fs.readFileSync(path.join(fixtures, 'spline_mm.json'), 'utf8')).areas;
+    // Rational quadratic circle R 15: exact representation, area pi r^2.
+    const circle = modeling.dxfSketch(bytes('spline_mm.dxf'), { layers: ['NURBS'] });
+    assert.equal(circle.imported.splines, 1);
+    assert.equal(circle.openEnds.length, 0, 'the first and last poles are one point');
+    const g = circle.sketch.geometry[0];
+    assert.equal(g.type, 'bspline');
+    assert.equal(g.degree, 2);
+    assert.equal(g.poles.length, 9);
+    assert.equal(g.poles[0], g.poles[8]);
+    assert.deepEqual(g.multiplicities, [3, 2, 2, 2, 3]);
+    close(Math.min(...g.weights), Math.SQRT1_2, 1e-12, 'weight of the corner poles');
+    close(circle.bounds.min[0], 15, 1e-6, 'circle min x');
+    close(circle.bounds.max[1], 45, 1e-6, 'circle max y');
+    let e = extrude(circle.sketch, 4);
+    assert.ok(e.states.every((x) => /:ok:/.test(x)), e.states.join(', '));
+    assert.equal(e.regions.length, 1);
+    close(e.area, PI * 15 * 15, 1e-6, 'NURBS circle area');
+    close(e.volume, PI * 15 * 15 * 4, 1e-5, 'NURBS circle volume');
+    // Closed periodic cubic: clamped by knot insertion, a closed profile.
+    const cam = modeling.dxfSketch(bytes('spline_mm.dxf'), { layers: ['CAM'] });
+    assert.equal(cam.imported.splines, 1);
+    assert.equal(cam.openEnds.length, 0);
+    const cg = cam.sketch.geometry[0];
+    assert.equal(cg.degree, 3);
+    assert.equal(cg.multiplicities[0], 4);
+    assert.equal(cg.multiplicities[cg.multiplicities.length - 1], 4);
+    e = extrude(cam.sketch, 2);
+    assert.ok(e.states.every((x) => /:ok:/.test(x)), e.states.join(', '));
+    assert.equal(e.regions.length, 1);
+    close(e.area, expected.CAM, 2e-3, 'periodic spline area (ezdxf)');
+    // LINE + SPLINE by fit points with end tangents: both ends merged, one region.
+    const d = modeling.dxfSketch(bytes('spline_mm.dxf'), { layers: ['D'] });
+    assert.equal(d.imported.lines, 1);
+    assert.equal(d.imported.splines, 1);
+    assert.equal(d.merged, 2, 'the spline ends are the line ends');
+    assert.equal(d.openEnds.length, 0);
+    e = extrude(d.sketch, 3);
+    assert.ok(e.states.every((x) => /:ok:/.test(x)), e.states.join(', '));
+    assert.equal(e.regions.length, 1);
+    close(e.area, expected.D, 2e-3, 'line + fit spline area (ezdxf)');
+    close(e.volume, expected.D * 3, 6e-3, 'line + fit spline volume');
+    // All three: three regions, three solids.
+    const all = modeling.dxfSketch(bytes('spline_mm.dxf'));
+    assert.equal(all.imported.splines, 3);
+    e = extrude(all.sketch, 1);
+    assert.equal(e.regions.length, 3);
+    assert.equal(e.solids, 3);
   });
 
   test('R12 POLYLINE with a bulge, ANSI_1251 layer name, no $INSUNITS', () => {

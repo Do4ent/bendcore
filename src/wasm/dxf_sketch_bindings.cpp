@@ -8,8 +8,11 @@
 //
 // Curves: LINE -> line, ARC -> arc (counter-clockwise, as in DXF), CIRCLE -> circle, LWPOLYLINE
 // and POLYLINE -> a line per straight segment and an arc per bulge segment (bulgeToArc; a
-// clockwise segment becomes the counter-clockwise arc from its end to its start). TEXT/MTEXT are
-// not geometry; SPLINE, ELLIPSE, INSERT and the other types the reader skips are reported.
+// clockwise segment becomes the counter-clockwise arc from its end to its start), SPLINE -> a
+// clamped B-spline of the same degree, knots and weights (dxf::splineCurve: unclamped and periodic
+// knot vectors are clamped, fit-point splines interpolated as in AutoCAD); its end poles are merged
+// like line ends, the interior poles are new points. TEXT/MTEXT are not geometry; ELLIPSE, INSERT
+// and the other types the reader skips are reported.
 
 #include <bendcore/dxf_reader.hpp>
 #include <bendcore/modeling/part_sketch.hpp>
@@ -75,6 +78,15 @@ public:
         return idx;
     }
 
+    // A point that is not merged with other points and that later points do not merge into
+    // (interior poles of a spline: not on the curve).
+    int addFree(dxf::Point2D p) {
+        const int idx = static_cast<int>(data_.points.size());
+        data_.points.push_back({decimalText(p.x), decimalText(p.y), fixed_});
+        pos_.push_back(p);
+        return idx;
+    }
+
     dxf::Point2D position(int idx) const { return pos_[static_cast<std::size_t>(idx - first_)]; }
     int merged() const noexcept { return merged_; }
     int created() const noexcept { return static_cast<int>(pos_.size()); }
@@ -96,7 +108,7 @@ private:
 };
 
 struct Counts {
-    int lines = 0, arcs = 0, circles = 0, polylines = 0, degenerate = 0;
+    int lines = 0, arcs = 0, circles = 0, polylines = 0, splines = 0, degenerate = 0;
 };
 
 dxf::Point2D onCircle(dxf::Point2D c, double r, double deg) {
@@ -177,6 +189,7 @@ val dxfSketch(val bytes, val options) {
         for (const auto& e : mm.arcs) countLayer(e.props);
         for (const auto& e : mm.circles) countLayer(e.props);
         for (const auto& e : mm.polylines) countLayer(e.props);
+        for (const auto& e : mm.splines) countLayer(e.props);
 
         std::set<std::string> chosen;
         if (present(opt["layers"])) {
@@ -325,6 +338,47 @@ val dxfSketch(val bytes, val options) {
             if (any) ++counts.polylines;
         }
 
+        for (const auto& sp : mm.splines) {
+            if (!take(sp.props)) continue;
+            auto curve = dxf::splineCurve(sp);
+            if (!curve) return failure(curve.error());
+            const dxf::NurbsCurve& c = curve.value();
+            // Length of the curve (by its polyline within the tolerance): a spline shorter than
+            // the tolerance is degenerate.
+            const std::vector<dxf::Point2D> poly = dxf::flatten(c, tolerance);
+            double length = 0.0;
+            for (std::size_t i = 0; i + 1 < poly.size(); ++i) length += std::hypot(poly[i + 1].x - poly[i].x, poly[i + 1].y - poly[i].y);
+            if (length <= tolerance) {
+                ++counts.degenerate;
+                continue;
+            }
+            m::SketchGeometryDef g;
+            g.type = m::SketchGeometryType::BSpline;
+            g.degree = c.degree;
+            const std::size_t n = c.poles.size();
+            const int first = pool.add(c.poles.front());
+            for (std::size_t i = 0; i < n; ++i) {
+                if (i == 0) g.poles.push_back(first);
+                else if (i + 1 == n) g.poles.push_back(pool.add(c.poles.back()));
+                else g.poles.push_back(pool.addFree(c.poles[i]));
+            }
+            // Full knot vector -> distinct knots with multiplicities (OCCT convention of the sketch).
+            for (double u : c.knots) {
+                if (!g.knots.empty() && u == g.knots.back()) ++g.multiplicities.back();
+                else {
+                    g.knots.push_back(u);
+                    g.multiplicities.push_back(1);
+                }
+            }
+            g.weights = c.weights;
+            g.periodic = false;
+            data.geometry.push_back(g);
+            ++endUse[g.poles.front()];
+            ++endUse[g.poles.back()];
+            for (const dxf::Point2D& q : poly) grow(q);
+            ++counts.splines;
+        }
+
         std::vector<int> openEnds;
         for (const auto& [idx, uses] : endUse) {
             if (uses == 1) openEnds.push_back(idx);
@@ -361,6 +415,7 @@ val dxfSketch(val bytes, val options) {
         c.set("circles", counts.circles);
         c.set("polylines", counts.polylines);
         c.set("polylineSegments", segments);
+        c.set("splines", counts.splines);
         c.set("degenerate", counts.degenerate);
         out.set("imported", c);
         out.set("entities", typedArray("Int32Array", created));

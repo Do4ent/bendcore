@@ -9,6 +9,7 @@
 // SLOT and a tolerance below the gaps of nothing (bulged LWPOLYLINE) gives the stadium area; the
 // R12 file without units asks for them. An unknown text of the kernel is shown localized by code.
 import { expect, test, Page } from '@playwright/test';
+import fs from 'fs';
 import path from 'path';
 
 const fixtures = path.resolve(__dirname, '../dxf/sketch');
@@ -160,8 +161,10 @@ test('DXF polyline with bulges, a file without units, kernel errors localized', 
 
   // Stadium from a closed LWPOLYLINE with two bulge-1 ends, millimetres from the file.
   await openDxf(page, 'slot_mm.dxf');
-  await expect(page.getByTestId('sketch-dxf-summary')).toContainText('SPLINE × 1');
-  for (const l of ['SLOT_CW', 'ROUNDED']) await page.getByTestId(`sketch-dxf-layer-${l}`).uncheck();
+  // The SPLINE of layer CURVES is read; the ELLIPSE is reported as skipped.
+  await expect(page.getByTestId('sketch-dxf-summary')).toContainText('ELLIPSE × 1');
+  await expect(page.getByTestId('sketch-dxf-summary')).toContainText('сплайнов 1');
+  for (const l of ['SLOT_CW', 'ROUNDED', 'CURVES']) await page.getByTestId(`sketch-dxf-layer-${l}`).uncheck();
   await expect(page.getByTestId('sketch-dxf-summary')).toHaveAttribute('data-curves', '4');
   // A negative tolerance is refused by the panel before the kernel is asked.
   await page.getByTestId('sketch-dxf-tolerance').fill('-1');
@@ -175,6 +178,20 @@ test('DXF polyline with bulges, a file without units, kernel errors localized', 
   // Undo step inside the sketch removes the imported curves at once.
   await page.getByTestId('sketch-undo').click();
   expect((await editor(page)).curves).toHaveLength(0);
+
+  // A contour of a LINE and a SPLINE by fit points (ezdxf): the spline ends merge with the line,
+  // one region of the area ezdxf computes for the same curves (spline_mm.json).
+  const areas = JSON.parse(fs.readFileSync(path.join(fixtures, 'spline_mm.json'), 'utf8')).areas;
+  await openDxf(page, 'spline_mm.dxf');
+  for (const l of ['NURBS', 'CAM']) await page.getByTestId(`sketch-dxf-layer-${l}`).uncheck();
+  await expect(page.getByTestId('sketch-dxf-summary')).toContainText('Отрезков 1');
+  await expect(page.getByTestId('sketch-dxf-summary')).toContainText('сплайнов 1');
+  await expect(page.getByTestId('sketch-dxf-summary')).toHaveAttribute('data-open-ends', '0');
+  await page.getByTestId('sketch-dxf-insert').click();
+  const d = await editor(page);
+  expect(d.curves.map((c) => c.type).sort()).toEqual(['bspline', 'line']);
+  expect(d.regions).toHaveLength(1);
+  expect(Math.abs(d.regions![0].area - areas.D)).toBeLessThan(2e-3);
   await page.getByTestId('sketch-cancel').click();
   await expect(page.getByTestId('sketch-panel')).toHaveCount(0);
 });

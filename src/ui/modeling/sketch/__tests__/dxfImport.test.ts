@@ -25,7 +25,7 @@ function answer(over: Partial<DxfSketchImport> = {}): DxfSketchImport {
     units: 1,
     mmPerUnit: 25.4,
     tolerance: 0.001,
-    imported: { lines: 4, arcs: 2, circles: 1, polylines: 1, polylineSegments: 4, degenerate: 0 },
+    imported: { lines: 4, arcs: 2, circles: 1, polylines: 1, polylineSegments: 4, splines: 2, degenerate: 0 },
     entities: new Int32Array([1, 2, 3, 4, 5, 6, 7]),
     points: 9,
     merged: 8,
@@ -71,7 +71,7 @@ describe('summary of the answer', () => {
   test('counts, size, closed contours, what is left out', () => {
     const lines = dxfSummary(answer(), t);
     expect(lines).toEqual([
-      'Отрезков 4, дуг 2, окружностей 1, полилиний 1 (4 сегм.)',
+      'Отрезков 4, дуг 2, окружностей 1, полилиний 1 (4 сегм.), сплайнов 2',
       'Точек 9, совмещено концов 8',
       'Габарит 101.6 × 50.8 мм',
       'Все контуры замкнуты',
@@ -81,7 +81,7 @@ describe('summary of the answer', () => {
   });
 
   test('open ends, degenerate curves, warnings, nothing selected', () => {
-    const lines = dxfSummary(answer({ openEnds: new Int32Array([3, 5]), imported: { lines: 2, arcs: 0, circles: 0, polylines: 0, polylineSegments: 0, degenerate: 1 }, warnings: ['Z dropped'] }), t);
+    const lines = dxfSummary(answer({ openEnds: new Int32Array([3, 5]), imported: { lines: 2, arcs: 0, circles: 0, polylines: 0, polylineSegments: 0, splines: 0, degenerate: 1 }, warnings: ['Z dropped'] }), t);
     expect(lines).toContain('Незамкнутых концов: 2');
     expect(lines).toContain('Вырожденных кривых (короче допуска): 1');
     expect(lines).toContain('Предупреждения чтения: Z dropped');
