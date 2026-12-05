@@ -147,6 +147,19 @@ int legacy_bridge(int /*code*/) {  // qa-allow(literal-return): ABI shim, value 
 (`STEPCAFControl_Reader`) напрямую. Когда читатель начнёт отдавать структуру сборки, эти
 проверки нужно перевести на его API.
 
+### 3а. Внешний корпус сторонних CAD — `test_step_external`
+
+97 файлов STEP из CATIA V5, Pro/ENGINEER, NX, I-DEAS, CoCreate, Inventor, FreeCAD, Euclid,
+Open CASCADE/Datakit и NIST MBE PMI (`tests/corpus/external/`). Эталон — данные самих файлов,
+извлечённые независимым разбором текста (`step_extract.py`): число тел и граней, структура
+сборок и положения вхождений из NAUO, validation properties исходной CAD (объём, площадь,
+центр масс; допуск 0,1 %). Проверяются `readStep`, `readStepAssembly`, `flattenAssembly`,
+`computeMassProperties`, BRepCheck. Тесты ctest: `corpus_external_committed` (файлы из git),
+`corpus_external_fetched` (загрузка в кэш вне git; без сети пропуск с причиной, код 77),
+`corpus_external_extract_selftest`, `wasm_kernel_external` (WASM под node). Состав, лицензии,
+находки (K1 — неточный объём на свободных поверхностях при стандартном интегрировании),
+запуск — `docs/qa/CORPUS_EXTERNAL.md`.
+
 ## 4. CI — `.github/workflows/qa.yml`, `wasm.yml`, `production-deploy.yml`
 
 | Workflow / задача | Когда | Что делает |

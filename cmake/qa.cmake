@@ -80,6 +80,15 @@ if(TARGET bendcore_kernel_xcaf AND TARGET bendcore_kernel_analysis AND EXISTS "$
   endif()
 endif()
 
+# WASM-подмножество внешнего корпуса (файлы из git) под node: регистрируется в сборке Emscripten,
+# каталог модуля ядра — wasm_kernel в каталоге сборки (cmake/wasm_kernel.cmake).
+if(EMSCRIPTEN AND BENDCORE_NODE AND EXISTS "${_qa_ext}/corpus.json")
+  add_test(NAME wasm_kernel_external
+    COMMAND ${BENDCORE_NODE} "${_qa_ext}/kernel_external.test.mjs"
+            --module "${CMAKE_BINARY_DIR}/wasm_kernel" --set committed)
+  set_tests_properties(wasm_kernel_external PROPERTIES TIMEOUT 600)
+endif()
+
 # --- Нагрузочные тесты и fuzz-проверка загрузчиков (фаза 5, docs/qa/PERFORMANCE.md, QA.md) ---
 include(${CMAKE_CURRENT_LIST_DIR}/qa_stress.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/qa_fuzz.cmake)

@@ -67,26 +67,29 @@ build-occt/generate_corpus tests/corpus/generated
 
 ## Внешние модели
 
-Цель фазы 0 — 50–100 файлов разных CAD. Первый кандидат — NIST MBE PMI CAD models
-(NIST CTC/FTC/STC, работы правительства США, public domain по 17 U.S.C. §105).
+Каталог `tests/corpus/external/` — 97 файлов STEP сторонних CAD (CATIA V5, Pro/ENGINEER, NX,
+I-DEAS, CoCreate, Inventor, FreeCAD, Euclid, Open CASCADE/Datakit, NIST MBE PMI). Полное
+описание, эталон, находки — `docs/qa/CORPUS_EXTERNAL.md`.
 
-Попытка загрузки 2026-11-06 из рабочего окружения заблокирована сетевым прокси:
+Источник, лицензия, система-источник и SHA-256 **каждого** файла — в
+`tests/corpus/external/corpus.json` (поля `group`, `member`, `sha256`, `system`,
+`system_basis`; лицензия группы — `groups[<группа>].license` и `licenses`); способ получения —
+`sources.json` (адрес архива или репозиторий + коммит + путь).
 
-```
-$ curl -sS -o /dev/null -w "%{http_code}\n" --max-time 20 https://www.nist.gov/document/nist-pmi-step-files
-curl: (56) CONNECT tunnel failed, response 403
-# состояние прокси: "gateway answered 403 to CONNECT (policy denial or upstream failure)", host www.nist.gov:443
+| Группа | Источник (закреплённый адрес) | Лицензия | Файлов | В git |
+|---|---|---|---|---|
+| `nist-pmi` | NIST MBE PMI STEP Files, `https://www.nist.gov/document/nist-pmi-step-files` (архив, SHA-256 `8fa78429e6d8d9b0d7681d223b6aa9ec98c3772185c55b1a0e3679b21c181911`, загружен 2026-12-05) | NIST: «The test cases, CAD models, and STEP files can be used without any restrictions» | 33 | 18 (до 1,3 МБ) |
+| `nist-d2mi` | `https://www.nist.gov/system/files/documents/el/msid/infotest/NIST-D2MI-Models.zip` (SHA-256 `f20e36fb68633129dfedadf209ba4836bb0e42e18f12e7a2c28140ecdfb26cf3`) | отчёт подрядчика NIST GCR 15-1009, разрешение не подтверждено | 5 | нет |
+| `caxif` | CAx-IF STEP library, копия в `kovacsv/occt-import-js`, коммит `41e4708`, `test/testfiles/cax-if/` | явной лицензии нет | 44 | нет |
+| `occt-import-js-tests` | `kovacsv/occt-import-js`, коммит `41e4708`, `test/testfiles/` | LGPL-2.1 | 10 | нет |
+| `occt-data` | `Open-Cascade-SAS/OCCT`, коммит `4dbfdcc`, `data/step/` | LGPL-2.1 | 2 | нет |
+| `mayo-inputs` | `fougue/mayo`, коммит `6bc23c0`, `tests/inputs/` | BSD-2-Clause | 2 | да |
+| `cadquery-testdata` | `CadQuery/cadquery`, коммит `c3486d1`, `tests/testdata/` | Apache-2.0 | 1 | да |
 
-$ curl -sS -o /dev/null -w "%{http_code}\n" --max-time 20 https://s3.amazonaws.com/nist-el/mfg_digitalthread/NIST_MBE_PMI_CTC_STEP.zip
-403
-```
+Правила: в git — только файлы с подтверждённой лицензией на распространение и размером до
+1,3 МБ; остальные скачивает `fetch.py` в кэш вне git с проверкой SHA-256. В NIST-файлах система
+исходной CAD удалена самим NIST, поэтому у них система записана группой.
 
-Файлы не подменялись ничем другим. Чтобы добавить внешние модели:
-
-1. Положить файлы в `tests/corpus/external/`, в этот README — источник (URL), дату
-   загрузки, лицензию и SHA-256 каждого файла.
-2. Создать `tests/corpus/external/manifest.json` в формате `generated/manifest.json`
-   (поля `file`, `name`, `schema_keyword`, `free_shapes`, `top_name`, `solids`, `faces`,
-   `volume`, `area`, допуски, габариты; для сборок `components`). Эталонные значения —
-   из независимого источника (документация NIST, отчёт исходной CAD), не из OCCT.
-3. Тест `corpus_step_external` регистрируется автоматически при наличии манифеста.
+Эталонные значения (число тел и граней, структура сборок, положения, validation properties
+объём/площадь/центр масс) извлекает `external/step_extract.py` независимым разбором текста
+файла; генерация и проверка — `external/fetch.py update` / `sync`.
