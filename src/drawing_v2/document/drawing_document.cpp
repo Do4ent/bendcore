@@ -671,6 +671,14 @@ Status DrawingDocument::validate() const {
             if (b.at && (!std::isfinite(b.at->x) || !std::isfinite(b.at->y)))
                 return invalid("drawing: position '" + b.id + "' has a non-finite shelf point");
         }
+        std::set<std::string> underlayIds;
+        for (const UnderlayItem& u : s.underlays) {
+            if (u.id.empty() || !underlayIds.insert(u.id).second) return invalid("drawing: empty or duplicate underlay id '" + u.id + "'");
+            if (!(std::isfinite(u.scale) && u.scale > 0)) return invalid("drawing: underlay '" + u.id + "': scale must be positive");
+            if (!std::isfinite(u.position.x) || !std::isfinite(u.position.y))
+                return invalid("drawing: underlay '" + u.id + "' has a non-finite position");
+            if (u.entities.empty()) return invalid("drawing: underlay '" + u.id + "' has no entities");
+        }
     }
     return okStatus();
 }
@@ -1951,6 +1959,9 @@ Result<std::vector<Drawing>> DrawingDocument::render(const TrueTypeFont* font) c
             if (!zm) return Error{zm.error().code, "sheet '" + cs.id + "': " + zm.error().message};
             if (auto st = addZoneMarking(d, zm.value(), metrics); !st) return Error{st.error().code, "sheet '" + cs.id + "': " + st.error().message};
         }
+        // Подложки DXF — первыми после рамки: виды и аннотации ложатся поверх (underlay.hpp).
+        for (const UnderlayItem& u : sd.underlays)
+            if (auto st = addUnderlay(d, u, metrics); !st) return Error{st.error().code, "sheet '" + cs.id + "': " + st.error().message};
         if (auto st = ensureViewLayers(d); !st) return st.error();
         std::map<std::string, const ComputedView*> byId;
         for (const ComputedView& cv : cs.views) byId[cv.id] = &cv;
