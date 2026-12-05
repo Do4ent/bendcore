@@ -1609,7 +1609,7 @@ export default function DrawingEditorApp({
                       <li key={u.id} data-testid={`underlay-${u.id}`} data-entities={u.entities} data-scale={u.scale}>
                         <span>{u.id}</span> {u.source || t('drawing.underlay.title')} · {t('drawing.underlay.entities', { count: u.entities })}
                         {(['x', 'y', 'scale'] as const).map((field) => (
-                          <label key={field} className="dr-inline">
+                          <label key={`${field}-${u.scale}-${u.position.join(',')}`} className="dr-inline">
                             {t(`drawing.underlay.${field}`)}
                             <input
                               className="dr-tol"
