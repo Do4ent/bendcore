@@ -209,3 +209,70 @@ TEST(AssemblyDocumentInterference, LocalAlgorithmMatchesWholeShapeReference) {
     EXPECT_NEAR(in->volume, 8.0, 1e-9);
     EXPECT_NEAR(rep.totalVolume, 2 * ring + 8.0, 1e-6);
 }
+
+// Пары на потоках пула OCCT против последовательного расчёта (parallelPairs = false): тот же
+// отчёт — те же пары в том же порядке, виды, объёмы и расстояния бит в бит — и аналитика.
+// Плита 100 × 80 × 10 с 30 отверстиями r = 3 (крупная деталь: куски строятся на потоке по своей
+// копии); в каждом отверстии штифт одного из трёх определений — экземпляры одного определения
+// делят TShape, и их пары идут на разных потоках одновременно: с натягом r = 3,5 (кольцо
+// π·(3,5² − 3²)·10), точно по отверстию (касание), с зазором r = 2,5 (пары нет). В стороне ряд
+// кубов 10³ с шагом 5 мм по X: соседи пересекаются (500 мм³), через один касаются гранью.
+TEST(AssemblyDocumentInterference, ParallelPairsMatchSequential) {
+    TopoDS_Shape plate = box(0, 0, 0, 100, 80, 10);
+    std::vector<std::pair<double, double>> holes;
+    for (int j = 0; j < 5; ++j)
+        for (int i = 0; i < 6; ++i) holes.emplace_back(10 + 16 * i, 8 + 16 * j);
+    for (const auto& [x, y] : holes) plate = cut(plate, cylinder(x, y, -1, 3, 12));
+
+    AssemblyDocument doc;
+    const DefinitionId plateDef = doc.addPart("Plate", {plate, nullptr}).value();
+    const DefinitionId pinDefs[3] = {doc.addPart("Tight", {cylinder(0, 0, -5, 3.5, 20), nullptr}).value(),
+                                     doc.addPart("Fit", {cylinder(0, 0, -5, 3, 20), nullptr}).value(),
+                                     doc.addPart("Loose", {cylinder(0, 0, -5, 2.5, 20), nullptr}).value()};
+    const DefinitionId cube = doc.addPart("Cube", {box(0, 0, 0, 10, 10, 10), nullptr}).value();
+    ASSERT_TRUE(doc.addOccurrence(plateDef, Transform::identity(), "Plate").ok());
+    int tight = 0, fit = 0;
+    for (std::size_t h = 0; h < holes.size(); ++h) {
+        const int kind = static_cast<int>(h % 3);
+        tight += kind == 0;
+        fit += kind == 1;
+        const Transform at = Transform::fromTranslation(Vec3(holes[h].first, holes[h].second, 0));
+        ASSERT_TRUE(doc.addOccurrence(pinDefs[kind], at, "Pin" + std::to_string(h)).ok());
+    }
+    const int cubes = 8;
+    for (int c = 0; c < cubes; ++c)
+        ASSERT_TRUE(doc.addOccurrence(cube, Transform::fromTranslation(Vec3(5.0 * c, 200, 0)), "Cube" + std::to_string(c)).ok());
+
+    InterferenceOptions sequential;
+    sequential.parallelPairs = false;
+    auto seq = checkInterference(doc, sequential);
+    ASSERT_TRUE(seq.ok()) << seq.error().message;
+    auto par = checkInterference(doc);
+    ASSERT_TRUE(par.ok()) << par.error().message;
+    auto again = checkInterference(doc);
+    ASSERT_TRUE(again.ok()) << again.error().message;
+
+    const double ring = kPi * (3.5 * 3.5 - 3.0 * 3.0) * 10.0;
+    int interference = 0, touching = 0;
+    for (const InterferencePair& p : seq.value().pairs) ++(p.kind == ContactKind::Interference ? interference : touching);
+    EXPECT_EQ(interference, tight + (cubes - 1));
+    EXPECT_EQ(touching, fit + (cubes - 2));
+    const double expectedVolume = tight * ring + (cubes - 1) * 500.0;
+    EXPECT_NEAR(seq.value().totalVolume, expectedVolume, 1e-6 * expectedVolume);
+
+    for (const InterferenceReport* r : {&par.value(), &again.value()}) {
+        EXPECT_EQ(r->totalPairs, seq.value().totalPairs);
+        EXPECT_EQ(r->candidatePairs, seq.value().candidatePairs);
+        ASSERT_EQ(r->pairs.size(), seq.value().pairs.size());
+        for (std::size_t k = 0; k < r->pairs.size(); ++k) {
+            const InterferencePair& a = r->pairs[k];
+            const InterferencePair& b = seq.value().pairs[k];
+            EXPECT_EQ(a.a, b.a) << k;
+            EXPECT_EQ(a.b, b.b) << k;
+            EXPECT_EQ(a.kind, b.kind) << k;
+            EXPECT_EQ(a.volume, b.volume) << k;
+            EXPECT_EQ(a.distance, b.distance) << k;
+        }
+        EXPECT_EQ(r->totalVolume, seq.value().totalVolume);
+    }
+}

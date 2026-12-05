@@ -2148,6 +2148,7 @@ val asmInterference(std::uint32_t handle, val options) {
             o.includeSameTopLevel = optionalBool(options, "includeSameTopLevel", true, "options");
             o.volumeTolerance = optionalNumber(options, "volumeTolerance", o.volumeTolerance, "options");
             o.contactTolerance = optionalNumber(options, "contactTolerance", o.contactTolerance, "options");
+            o.parallelPairs = optionalBool(options, "parallelPairs", true, "options");
         }
         const a::InterferenceReport r = take(a::checkInterference(s.active(), o));
         val parts = val::array();

@@ -25,6 +25,9 @@ struct InterferenceOptions {
     bool reportTouching = true;
     // Проверять пары деталей внутри одного вхождения верхнего уровня (подсборки).
     bool includeSameTopLevel = true;
+    // Пары на потоках пула OCCT (OSD_ThreadPool::DefaultPool()), каждый поток — по своим копиям
+    // деталей; отчёт тот же, что при false (последовательно, в вызывающем потоке, без копий).
+    bool parallelPairs = true;
     kernel::BooleanOptions boolean = defaultBooleanOptions();
 
     static kernel::BooleanOptions defaultBooleanOptions() {

@@ -645,6 +645,8 @@ export class AssemblyDocumentHandle {
     includeSameTopLevel?: boolean;
     volumeTolerance?: number;
     contactTolerance?: number;
+    /** Pairs on the module's threads (default true; the report is the same with false). */
+    parallelPairs?: boolean;
   }): InterferenceReport;
   bom(mode?: 'flat' | 'structured'): Bom;
   /** Assembly configuration table with current values (docs/assembly/ASSEMBLY_DOCUMENT.md, 8.2). */

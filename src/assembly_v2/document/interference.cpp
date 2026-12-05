@@ -3,6 +3,8 @@
 #include <bendcore/assembly_v2/interference.hpp>
 
 #include <BRepAlgoAPI_Splitter.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
+#include <OSD_ThreadPool.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
@@ -23,6 +25,10 @@
 #include <limits>
 #include <numeric>
 #include <optional>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace bendcore::assembly_v2 {
 
@@ -160,6 +166,61 @@ std::vector<Piece> splitByGrid(const TopoDS_Shape& shape, const Bnd_Box& box, in
     return pieces;
 }
 
+// Параллельный перебор для проверки пересечений (docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 6,
+// «Параллельный расчёт»): индексы [0, count) на потоках пула OCCT по умолчанию
+// (OSD_ThreadPool::DefaultPool(): в native — по числу ядер, в WebAssembly с pthreads —
+// wasm::threadCount(), в однопоточной сборке — только вызывающий поток). Задания раздаются по
+// одному (атомарный счётчик пула): тяжёлые пары не ждут друг друга. Вложенные параллельные
+// алгоритмы OCCT (BOP, BRepExtrema) внутри задания не находят свободных потоков пула и считаются
+// в потоке задания.
+//
+// privateShape(thread, shape) — копия формы (BRepBuilderAPI_Copy вместе с геометрией), одна на
+// поток и форму: булева операция и расстояние одного потока не касаются топологии, которую в это
+// время читает другой (экземпляры одной детали — общие TShape). Без параллельного запуска
+// (thread = -1) копий нет — форма как есть.
+class PairRunner {
+public:
+    explicit PairRunner(bool parallel) {
+        const occ::handle<OSD_ThreadPool>& pool = OSD_ThreadPool::DefaultPool();
+        if (parallel && !pool.IsNull() && pool->NbThreads() > 1) pool_ = pool.get();
+        copies_.resize(pool_ ? static_cast<std::size_t>(pool_->NbThreads()) : 0);
+    }
+
+    template <typename Fn>
+    void forEach(std::size_t count, Fn&& fn) {
+        if (count == 0) return;
+        if (pool_ && count > 1) {
+            OSD_ThreadPool::Launcher launcher(*pool_, static_cast<int>(std::min<std::size_t>(count, pool_->NbThreads())));
+            if (launcher.NbThreads() > 1) {
+                launcher.Perform(0, static_cast<int>(count),
+                                 [&fn](int thread, int k) { fn(thread, static_cast<std::size_t>(k)); });
+                return;
+            }
+        }
+        for (std::size_t k = 0; k < count; ++k) fn(-1, k);
+    }
+
+    const TopoDS_Shape& privateShape(int thread, const TopoDS_Shape& shape) {
+        if (thread < 0 || static_cast<std::size_t>(thread) >= copies_.size()) return shape;
+        auto& mine = copies_[static_cast<std::size_t>(thread)];
+        const auto [first, last] = mine.equal_range(shape.TShape().get());
+        for (auto it = first; it != last; ++it)
+            if (it->second.original.IsEqual(shape)) return it->second.copy;
+        BRepBuilderAPI_Copy copy(shape, true, false);
+        if (!copy.IsDone()) throw Standard_Failure("BRepBuilderAPI_Copy failed for a part of the interference check");
+        return mine.emplace(shape.TShape().get(), Copied{shape, copy.Shape()})->second.copy;
+    }
+
+private:
+    struct Copied {
+        TopoDS_Shape original;  // держит TShape: адрес ключа не переиспользуется
+        TopoDS_Shape copy;
+    };
+    OSD_ThreadPool* pool_ = nullptr;
+    // По потоку: TShape исходной формы -> копии (одна на размещение и ориентацию).
+    std::vector<std::unordered_multimap<const TopoDS_TShape*, Copied>> copies_;
+};
+
 }  // namespace
 
 Result<InterferenceReport> checkInterference(const AssemblyDocument& document, const InterferenceOptions& options) {
@@ -178,13 +239,16 @@ Result<InterferenceReport> checkInterference(std::vector<PlacedOccurrence> parts
         return !rep.parts[i].path.empty() && !rep.parts[j].path.empty() &&
                rep.parts[i].path[0] == rep.parts[j].path[0];
     };
+    // Каждый этап ниже пишет только в свои ячейки (по детали или по кандидату); итог собирается
+    // в порядке кандидатов — отчёт не зависит от числа потоков.
+    PairRunner runner(options.parallelPairs);
     try {
         // Габариты, расширенные на допуск касания: касающиеся детали остаются кандидатами.
         std::vector<Bnd_Box> boxes(n);
-        for (std::size_t i = 0; i < n; ++i) {
+        runner.forEach(n, [&](int, std::size_t i) {
             BRepBndLib::AddOptimal(rep.parts[i].shape, boxes[i], false, false);
             boxes[i].Enlarge(std::max(options.contactTolerance, 1e-9));
-        }
+        });
         for (std::size_t i = 0; i < n; ++i)
             for (std::size_t j = i + 1; j < n; ++j)
                 if (options.includeSameTopLevel || !sameTop(i, j)) ++rep.totalPairs;
@@ -218,6 +282,7 @@ Result<InterferenceReport> checkInterference(std::vector<PlacedOccurrence> parts
         }
         std::sort(candidates.begin(), candidates.end());
         rep.candidatePairs = candidates.size();
+        const std::size_t nc = candidates.size();
 
         // Для каждого кандидата (docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 6):
         //  1) отбор по габаритам граней: если ни одна грань одной детали не подходит к габариту
@@ -228,73 +293,134 @@ Result<InterferenceReport> checkInterference(std::vector<PlacedOccurrence> parts
         //  3) объём — сумма Common по парам кусков с пересекающимися габаритами (куски не
         //     перекрываются), касание — минимум BRepExtrema_DistShapeShape по тем же парам.
         const double faceEnlarge = std::max(options.contactTolerance, 1e-9);
-        std::vector<PartFaces> faces(n);
         std::vector<std::size_t> pairsOf(n, 0);
         for (const auto& [i, j] : candidates) { ++pairsOf[i]; ++pairsOf[j]; }
-        std::vector<std::optional<std::vector<Piece>>> grids(n);
-        std::vector<Piece> whole(n);
-        for (const auto& [i, j] : candidates) {
-            const TopoDS_Shape& A = rep.parts[i].shape;
-            const TopoDS_Shape& B = rep.parts[j].shape;
-            prepareFaces(A, faceEnlarge, faces[i]);
-            prepareFaces(B, faceEnlarge, faces[j]);
-            if (faces[i].onlySolids && faces[j].onlySolids) {
-                const bool aNearB = anyFaceTouches(faces[i], boxes[j]);
-                const bool bNearA = anyFaceTouches(faces[j], boxes[i]);
-                // Граница A далеко от B: B целиком внутри A или вне его (и дальше допуска).
-                if (!aNearB && !pointInside(B, A)) continue;
-                if (!bNearA && !pointInside(A, B)) continue;
-            }
+        std::vector<std::size_t> used;  // детали хотя бы одного кандидата
+        for (std::size_t p = 0; p < n; ++p)
+            if (pairsOf[p] > 0) used.push_back(p);
 
-            // Куски обеих деталей рядом с другой деталью (мелкая деталь — один кусок, она сама).
-            auto local = [&](std::size_t p, const Bnd_Box& other) {
-                if (faces[p].count > kClipFaceCount && pairsOf[p] > 1 && !grids[p]) {
-                    grids[p] = splitByGrid(rep.parts[p].shape, boxes[p], faces[p].count, faceEnlarge);
-                }
-                std::vector<const Piece*> out;
-                if (grids[p] && !grids[p]->empty()) {
-                    for (const Piece& pc : *grids[p])
-                        if (!pc.box.IsOut(other)) out.push_back(&pc);
-                } else {
-                    whole[p] = Piece{rep.parts[p].shape, boxes[p]};
-                    out.push_back(&whole[p]);
-                }
-                return out;
-            };
-            const auto pa = local(i, boxes[j]);
-            const auto pb = local(j, boxes[i]);
-            double volume = 0.0;
-            std::vector<std::pair<const Piece*, const Piece*>> near;
-            for (const Piece* x : pa)
-                for (const Piece* y : pb) {
-                    if (x->box.IsOut(y->box)) continue;  // дальше допуска: ни объёма, ни касания
-                    near.emplace_back(x, y);
-                    auto common = kernel::booleanOp(kernel::BooleanType::Common, x->shape, y->shape, options.boolean);
-                    if (!common)
-                        return Error{common.error().code, "intersection of '" + rep.parts[i].pathName + "' and '" +
-                                                              rep.parts[j].pathName + "': " + common.error().message};
-                    volume += common.value().volume;
-                }
-            if (volume > options.volumeTolerance) {
-                rep.pairs.push_back({i, j, ContactKind::Interference, volume, 0.0});
-                rep.totalVolume += volume;
-                continue;
+        // Этап 1: габариты граней (только чтение формы).
+        std::vector<PartFaces> faces(n);
+        runner.forEach(used.size(), [&](int, std::size_t k) {
+            prepareFaces(rep.parts[used[k]].shape, faceEnlarge, faces[used[k]]);
+        });
+
+        // Этап 2: отбор по габаритам граней (классификация точки — только чтение).
+        std::vector<char> kept(nc, 1);
+        runner.forEach(nc, [&](int, std::size_t k) {
+            const auto [i, j] = candidates[k];
+            if (!faces[i].onlySolids || !faces[j].onlySolids) return;
+            // Граница A далеко от B: B целиком внутри A или вне его (и дальше допуска).
+            if (!anyFaceTouches(faces[i], boxes[j]) && !pointInside(rep.parts[j].shape, rep.parts[i].shape)) kept[k] = 0;
+            else if (!anyFaceTouches(faces[j], boxes[i]) && !pointInside(rep.parts[i].shape, rep.parts[j].shape)) kept[k] = 0;
+        });
+
+        // Этап 3: куски крупных деталей, оставшихся хотя бы в одной паре.
+        std::vector<std::size_t> gridParts;
+        {
+            std::vector<char> need(n, 0);
+            for (std::size_t k = 0; k < nc; ++k) {
+                if (!kept[k]) continue;
+                for (const std::size_t p : {candidates[k].first, candidates[k].second})
+                    if (faces[p].count > kClipFaceCount && pairsOf[p] > 1) need[p] = 1;
             }
-            if (!options.reportTouching || near.empty()) continue;
-            double distance = std::numeric_limits<double>::infinity();
-            for (const auto& [x, y] : near) {
-                BRepExtrema_DistShapeShape dist;
-                dist.SetMultiThread(true);
-                dist.LoadS1(x->shape);
-                dist.LoadS2(y->shape);
-                dist.Perform();
-                if (!dist.IsDone())
-                    return Error{ErrorCode::OperationFailed, "distance between '" + rep.parts[i].pathName + "' and '" +
-                                                                 rep.parts[j].pathName + "' failed"};
-                distance = std::min(distance, dist.Value());
+            for (std::size_t p = 0; p < n; ++p)
+                if (need[p]) gridParts.push_back(p);
+        }
+        std::vector<std::vector<Piece>> grids(n);
+        std::vector<std::optional<std::string>> gridFailures(gridParts.size());
+        runner.forEach(gridParts.size(), [&](int thread, std::size_t k) {
+            const std::size_t p = gridParts[k];
+            try {
+                // Копия детали этого потока: Splitter двух экземпляров одной детали не идёт по
+                // общей топологии на двух потоках.
+                grids[p] = splitByGrid(runner.privateShape(thread, rep.parts[p].shape), boxes[p], faces[p].count,
+                                       faceEnlarge);
+            } catch (const Standard_Failure& e) {
+                gridFailures[k] = e.what();
+            } catch (const std::exception& e) {
+                gridFailures[k] = e.what();
             }
-            if (distance <= options.contactTolerance)
-                rep.pairs.push_back({i, j, ContactKind::Touching, std::max(volume, 0.0), distance});
+        });
+        for (const auto& f : gridFailures)
+            if (f) return Error{ErrorCode::OperationFailed, "OCCT exception in interference check: " + *f};
+        std::vector<Piece> whole(n);
+        for (const std::size_t p : used) whole[p] = Piece{rep.parts[p].shape, boxes[p]};
+
+        // Этап 4: объём и расстояние каждой оставшейся пары — на своём потоке, по копиям кусков
+        // этого потока.
+        struct Outcome {
+            std::optional<InterferencePair> pair;
+            std::optional<Error> error;
+        };
+        std::vector<Outcome> outcomes(nc);
+        runner.forEach(nc, [&](int thread, std::size_t k) {
+            if (!kept[k]) return;
+            const auto [i, j] = candidates[k];
+            Outcome& out = outcomes[k];
+            try {
+                // Куски обеих деталей рядом с другой деталью (мелкая деталь — один кусок, она сама).
+                auto local = [&](std::size_t p, const Bnd_Box& other) {
+                    std::vector<const Piece*> pieces;
+                    if (grids[p].empty()) {
+                        pieces.push_back(&whole[p]);
+                        return pieces;
+                    }
+                    for (const Piece& pc : grids[p])
+                        if (!pc.box.IsOut(other)) pieces.push_back(&pc);
+                    return pieces;
+                };
+                const auto pa = local(i, boxes[j]);
+                const auto pb = local(j, boxes[i]);
+                double volume = 0.0;
+                std::vector<std::pair<const Piece*, const Piece*>> near;
+                for (const Piece* x : pa)
+                    for (const Piece* y : pb) {
+                        if (x->box.IsOut(y->box)) continue;  // дальше допуска: ни объёма, ни касания
+                        near.emplace_back(x, y);
+                        auto common = kernel::booleanOp(kernel::BooleanType::Common, runner.privateShape(thread, x->shape),
+                                                        runner.privateShape(thread, y->shape), options.boolean);
+                        if (!common) {
+                            out.error = Error{common.error().code, "intersection of '" + rep.parts[i].pathName + "' and '" +
+                                                                       rep.parts[j].pathName + "': " + common.error().message};
+                            return;
+                        }
+                        volume += common.value().volume;
+                    }
+                if (volume > options.volumeTolerance) {
+                    out.pair = InterferencePair{i, j, ContactKind::Interference, volume, 0.0};
+                    return;
+                }
+                if (!options.reportTouching || near.empty()) return;
+                double distance = std::numeric_limits<double>::infinity();
+                for (const auto& [x, y] : near) {
+                    BRepExtrema_DistShapeShape dist;
+                    dist.SetMultiThread(true);
+                    dist.LoadS1(runner.privateShape(thread, x->shape));
+                    dist.LoadS2(runner.privateShape(thread, y->shape));
+                    dist.Perform();
+                    if (!dist.IsDone()) {
+                        out.error = Error{ErrorCode::OperationFailed, "distance between '" + rep.parts[i].pathName +
+                                                                          "' and '" + rep.parts[j].pathName + "' failed"};
+                        return;
+                    }
+                    distance = std::min(distance, dist.Value());
+                }
+                if (distance <= options.contactTolerance)
+                    out.pair = InterferencePair{i, j, ContactKind::Touching, std::max(volume, 0.0), distance};
+            } catch (const Standard_Failure& e) {
+                out.error = Error{ErrorCode::OperationFailed, std::string("OCCT exception in interference check: ") + e.what()};
+            } catch (const std::exception& e) {
+                out.error = Error{ErrorCode::OperationFailed, std::string("exception in interference check: ") + e.what()};
+            }
+        });
+
+        // Отчёт в порядке кандидатов, как у последовательного расчёта; ошибка — первая по этому порядку.
+        for (const Outcome& o : outcomes) {
+            if (o.error) return *o.error;
+            if (!o.pair) continue;
+            rep.pairs.push_back(*o.pair);
+            if (o.pair->kind == ContactKind::Interference) rep.totalVolume += o.pair->volume;
         }
     } catch (const Standard_Failure& e) {
         return Error{ErrorCode::OperationFailed, std::string("OCCT exception in interference check: ") + e.what()};
