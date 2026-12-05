@@ -291,6 +291,8 @@ describe('in the drawing', () => {
       }
       const r = unit.insertPart({ name: 'plate.bcpart', format: 'part-json', data: part, fixed: true });
       unit.insertOccurrence({ definition: r.definition, placement: { position: [0, 80, 0] }, fixed: true });
+      const root = unit.state().definitions.find((x) => x.kind === 'assembly');
+      unit.setProperties(root.id, { designation: 'UP.02.000', name: 'Unit' });
       unitText = unit.save({ embedGeometry: true });
     } finally {
       unit.dispose();
