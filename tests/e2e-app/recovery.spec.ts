@@ -283,6 +283,33 @@ test('a crashed assembly worker is restarted and the assembly comes back with it
   await expect.poll(async () => (await assembly(page)).state?.occurrences.length).toBe(1);
 });
 
+test('a STEP part inserted as bytes survives a crashed assembly worker (restored from the snapshot)', async ({ page }) => {
+  await freshShell(page);
+  await page.getByTestId('new-assembly').click();
+  const A = activePanel(page);
+  await expect.poll(() => page.evaluate(() => window.bendcoreAssembly?.getState().status), { timeout: 120_000 }).toBe('ready');
+  await A.getByTestId('insert-part-input').setInputFiles(path.join(root, 'tests/corpus/generated/box_100x60x20.step'));
+  await expect.poll(async () => (await assembly(page)).state?.occurrences.length).toBe(1);
+  await A.getByTestId('insert-part-input').setInputFiles(assemblyFixture('shaft.json'));
+  await expect.poll(async () => (await assembly(page)).state?.occurrences.length).toBe(2);
+  // The worker dies in the next insertPart (the buffer of the STEP file was moved to the first
+  // worker). The replay of a STEP insertion does not reproduce the document text byte for byte,
+  // so the editor falls back to the snapshot of the last finished operation (the notice says so):
+  // both components, the STEP body whole, the failed insertion not repeated.
+  expect(await arm(page, 'assembly', { method: 'insertPart', mode: 'crash' })).toBe(1);
+  await A.getByTestId('insert-part-input').setInputFiles(assemblyFixture('block.json'));
+  const notice = A.getByTestId('assembly-notice');
+  await expect(notice).toContainText('WorkerFailed', { timeout: 120_000 });
+  await expect(notice).toContainText('модуль перезапущен');
+  await expect(A.getByTestId('fault-card')).toHaveCount(0);
+  await expect.poll(async () => (await assembly(page)).state?.occurrences.length).toBe(2);
+  await A.getByTestId('tab-properties').click();
+  const volume = A.getByTestId('mass-volume');
+  await expect(volume).toHaveAttribute('data-value', /\d/);
+  // 100 x 60 x 20 of the box plus the shaft.
+  expect(Number(await volume.getAttribute('data-value'))).toBeGreaterThan(120000);
+});
+
 test('a trap in the drawing module is recovered with the undo history, the failed view is not replayed', async ({ page }) => {
   await freshShell(page);
   const P = await buildPart(page, 50, 30, 10);

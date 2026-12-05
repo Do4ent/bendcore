@@ -59,10 +59,11 @@ import type { DragStart } from './AssemblyViewport';
 import type { Remote, WasmClient } from '../worker/wasmClient';
 import { isCancelled, isModuleFault } from '../worker/wasmClient';
 import { EditJournal, READ_ONLY_METHODS, packJournal, unpackJournal } from '../worker/editJournal';
+import { documentFromFileText, saveDocument } from '../app/documentFile';
 import type { JournalRecord } from '../worker/editJournal';
 import { recoverDocument } from '../worker/recovery';
 import type { RecoveryEditor, RecoveryOutcome } from '../worker/recovery';
-import { draftRestoreNotice, recoveryFailedNotice, recoveryNotice } from '../app/recoveryNotice';
+import { draftRestoreNotice, historySkipNotice, recoveryFailedNotice, recoveryNotice } from '../app/recoveryNotice';
 import type { RecoveryCause } from '../app/recoveryNotice';
 import { waitIdle } from '../worker/idle';
 import { LatestRunner } from '../worker/latestRunner';
@@ -78,6 +79,7 @@ import MassSection from '../exchange/MassSection';
 import type { MassResult } from '../exchange/MassSection';
 import { IMPORT_ACCEPT, importFormatOf } from '../exchange/exchange';
 import type { ImportFormat } from '../exchange/exchange';
+import { handOver } from '../worker/protocol';
 import { dofText } from './labels';
 import { allowedMateTypes, nextMateSlots } from './mateRules';
 import type { MateType } from '../../wasm/bendcore_assembly_api.mjs';
@@ -170,12 +172,18 @@ export interface AssemblyAppProps extends EditorHostProps {
   /** Assembly template: material and density of inserted parts that have none of their own. */
   defaultMaterial?: { name: string; density: number } | null;
   /** STEP/IGES assembly opened at start ("Import STEP/IGES" of the shell) instead of `initial`. */
-  importFile?: { name: string; format: ImportFormat; text: string } | null;
+  importFile?: { name: string; format: ImportFormat; bytes: Uint8Array } | null;
 }
 
-/** Imports a STEP or IGES text as a new assembly document (structure, names, colours). */
-const importAssembly = (kernel: Remote<AssemblyKernel>, format: ImportFormat, text: string) =>
-  format === 'iges' ? kernel.importIges(text) : kernel.importStep(text);
+/**
+ * Imports STEP or IGES file bytes as a new assembly document (structure, names, colours); the
+ * module reads them without a copy. `own`: the buffer is the caller's to give away, it is moved
+ * to the worker (docs/ui/APP_SHELL.md, «Байты файла в ядро»).
+ */
+const importAssembly = (kernel: Remote<AssemblyKernel>, format: ImportFormat, bytes: Uint8Array, own = false) => {
+  const data = own ? handOver(bytes) : bytes;
+  return format === 'iges' ? kernel.importIges(data) : kernel.importStep(data);
+};
 
 const AssemblyApp: React.FC<AssemblyAppProps> = ({
   active = true,
@@ -207,6 +215,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   /** Document JSON after the last completed change (cancel restores it). */
   const snapshotRef = useRef<string | null>(null);
   const savedRef = useRef<string | null>(null);
+  /** The next snapshot is the saved state (a file opened with its history: replayed text may differ in key order). */
+  const baselineRef = useRef(false);
   /** Part JSON of definitions inserted from bendcore parts ("open component part"). */
   const partsRef = useRef<PartSource[]>(initial?.parts ?? []);
   const defaultMaterialRef = useRef(defaultMaterial);
@@ -394,6 +404,10 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     snapshotRef.current = text;
     const st = await doc.state();
     if (docRef.current !== doc) return;
+    if (baselineRef.current) {
+      baselineRef.current = false;
+      savedRef.current = text;
+    }
     journal.commit(text, JSON.stringify(st.history));
     hostRef.current.onChange?.(
       { kind: 'assembly', name: `${st.name || 'assembly'}.bcasm.json`, text, parts: partsRef.current, journal: packJournal(journal.record(), text) },
@@ -477,7 +491,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       let restored: { record: JournalRecord | null; outcome: RecoveryOutcome } | null = null;
       const stored = !importFile && initial?.journal ? unpackJournal(initial.journal, initial.text) : null;
       if (importFile) {
-        doc = await importAssembly(client.root, importFile.format, importFile.text);
+        doc = await importAssembly(client.root, importFile.format, importFile.bytes);
       } else if (initial && stored) {
         // A draft with its edit journal: rebuilt with the undo history (or loaded from its text).
         let first: WasmClient<AssemblyKernel> | null = client;
@@ -498,9 +512,11 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       }
       if (cancelled) return;
       setKernel(client);
+      baselineRef.current = !!initial && !initialDirty && restored !== null;
       replaceDocument(doc, initial && !initialDirty ? initial.text : null, true, restored?.record ?? null);
       snapshotRef.current = initial?.text ?? (await doc.save());
-      if (restored) setNotice(draftRestoreNotice(t, restored.outcome));
+      if (restored) setNotice(draftRestoreNotice(t, restored.outcome, initial?.journalFromFile ? 'file' : 'draft'));
+      else if (initial?.historyIgnored !== undefined) setNotice(t('history.ignored', { reason: initial.historyIgnored }));
       setStatus('ready');
     })().catch((e) => {
       if (cancelled) return;
@@ -528,11 +544,14 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   }, [status]);
 
   /** How the recovery loads an assembly from text and reads it back (src/ui/worker/recovery.ts). */
+  const loadReportRef = useRef<Awaited<ReturnType<AssemblyKernel['loadDocument']>>['report'] | null>(null);
   const assemblyRecovery = (start: () => Promise<WasmClient<AssemblyKernel>>): RecoveryEditor<WasmClient<AssemblyKernel>, AssemblyDoc> => ({
     start,
     load: async (client, text) => {
       for (const p of partsRef.current) await client.root.registerSource(p.name, p.text);
-      return (await client.root.loadDocument(text)).document;
+      const loaded = await client.root.loadDocument(text);
+      loadReportRef.current = loaded.report;
+      return loaded.document;
     },
     current: async (doc) => {
       const text = await doc.save();
@@ -593,26 +612,42 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
 
   // ---------------------------------------------------------------- files
 
+  /**
+   * Reads the chosen files. STEP/IGES stay bytes (the buffer is read once and later moved to the
+   * worker, never decoded to text); the other files are text, the undo history a file carries is
+   * split off: the kernel gets its own text.
+   */
   const readFiles = async (list: FileList | null) => {
     const files = list ? [...list] : [];
-    return Promise.all(files.map(async (f) => ({ name: f.name, text: await f.text() })));
+    return Promise.all(
+      files.map(async (f) => {
+        if (importFormatOf(f.name)) {
+          return { name: f.name, text: '', bytes: new Uint8Array(await f.arrayBuffer()), file: null };
+        }
+        const file = documentFromFileText('assembly', f.name, await f.text());
+        return { name: f.name, text: file.text, bytes: null, file };
+      }),
+    );
   };
 
   const onInsertParts = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = await readFiles(e.target.files);
     e.target.value = '';
-    for (const f of files) await insertPart(f.name, f.text);
+    for (const f of files) await insertPart(f.name, f.bytes ?? f.text);
     setFrameKey((k) => k + 1);
   };
 
   /** Inserts a part file (bendcore part JSON or STEP); the first part is fixed. */
-  const insertPart = (fileName: string, text: string) =>
+  const insertPart = (fileName: string, source: string | Uint8Array) =>
     run(async (doc) => {
       const exchange = importFormatOf(fileName);
       const first = (await doc.state()).occurrences.length === 0;
       const name = baseName(fileName.replace(/\.bcpart\.json$/i, '.json'));
+      const text = typeof source === 'string' ? source : '';
       const properties = defaultComponentProperties(text, defaultMaterialRef.current ?? null);
-      const r = await doc.insertPart({ name, format: exchange ?? 'part-json', data: text, fixed: first, beside: !first, ...(properties ? { properties } : {}) });
+      // STEP/IGES: the file bytes, moved to the worker and read by the module without a copy.
+      const data = typeof source === 'string' ? source : handOver(source);
+      const r = await doc.insertPart({ name, format: exchange ?? 'part-json', data, fixed: first, beside: !first, ...(properties ? { properties } : {}) });
       if (!exchange) partsRef.current = [...partsRef.current.filter((p) => p.definition !== r.definition), { definition: r.definition, name: fileName, text }];
     });
 
@@ -636,6 +671,10 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     e.target.value = '';
     if (!kernel) return;
     for (const f of files) {
+      if (f.bytes) {
+        setError({ code: 'InvalidInput', message: t('exchange.unknownFormat', { name: f.name }) });
+        continue;
+      }
       await run(async (doc) => {
         await registerSource(kernel.root, f.name, f.text);
         const first = (await doc.state()).occurrences.length === 0;
@@ -651,15 +690,41 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     if (!kernel || files.length === 0) return;
     try {
       // Every chosen file is available as a subassembly source; the first one is opened.
-      for (const f of files) await registerSource(kernel.root, f.name, f.text);
-      const { document: doc, report } = await kernel.root.loadDocument(files[0].text);
+      for (const f of files) if (!f.bytes) await registerSource(kernel.root, f.name, f.text);
+      const opened = files[0].file;
+      if (!opened) throw new Error(t('exchange.unknownFormat', { name: files[0].name }));
+      const stored = opened.journal ? unpackJournal(opened.journal, opened.text) : null;
+      let doc: AssemblyDoc;
+      let report: Awaited<ReturnType<typeof kernel.root.loadDocument>>['report'];
+      let restored: { record: JournalRecord | null; outcome: RecoveryOutcome } | null = null;
+      if (stored) {
+        // A file with its undo history: rebuilt by replaying its journal (or loaded from its text).
+        let first: WasmClient<AssemblyKernel> | null = kernel;
+        const r = await recoverDocument(stored, opened.text, assemblyRecovery(async () => {
+          const c = first ?? (await loadAssemblyFrom(defaultAssemblyBaseUrl()));
+          first = null;
+          return c;
+        }));
+        doc = r.doc as AssemblyDoc;
+        restored = { record: r.outcome.kind === 'history' ? stored : null, outcome: r.outcome };
+        if (r.client !== kernel) setKernel(r.client);
+        // The report of loading the base (sources that are missing); a snapshot load replaced it.
+        report = loadReportRef.current ?? (await r.client.root.loadDocument(opened.text)).report;
+      } else {
+        const loaded = await kernel.root.loadDocument(opened.text);
+        doc = loaded.document;
+        report = loaded.report;
+      }
       partsRef.current = [];
-      replaceDocument(doc, files[0].text);
+      baselineRef.current = restored !== null;
+      replaceDocument(doc, opened.text, true, restored?.record ?? null);
       await run(() => undefined, { explode: { view: null, progress: 0 } });
       const missing = report.sources.filter((s) => s.status === 'Missing' || s.status === 'AssemblyMissing');
       if (missing.length) setError({ code: t('assembly.sourceError'), message: missing.map((s) => `${s.source}: ${s.message}`).join('; ') });
       else setError(null);
-      hostRef.current.onFile?.({ kind: 'assembly', name: files[0].name, text: files[0].text });
+      if (restored) setNotice(draftRestoreNotice(t, restored.outcome, 'file'));
+      else if (opened.historyIgnored !== undefined) setNotice(t('history.ignored', { reason: opened.historyIgnored }));
+      hostRef.current.onFile?.({ kind: 'assembly', name: files[0].name, text: files[0].text, journal: opened.journal, journalFromFile: opened.journalFromFile });
     } catch (err) {
       fail(err);
     }
@@ -676,7 +741,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     }
     try {
       partsRef.current = [];
-      replaceDocument(await importAssembly(kernel.root, format, files[0].text), null);
+      replaceDocument(await importAssembly(kernel.root, format, files[0].bytes ?? new Uint8Array(), true), null);
       setError(null);
       await run(() => undefined, { explode: { view: null, progress: 0 } });
     } catch (err) {
@@ -701,13 +766,16 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     if (!doc) return;
     try {
       const text = await doc.save();
-      const name = `${(await doc.state()).name || 'assembly'}.json`;
-      download(name, text, 'application/json');
+      const st = await doc.state();
+      const name = `${st.name || 'assembly'}.json`;
       savedRef.current = text;
       snapshotRef.current = text;
-      const file: DocumentFile = { kind: 'assembly', name, text, parts: partsRef.current };
-      hostRef.current.onFile?.(file);
-      hostRef.current.onChange?.(file, false);
+      journal.commit(text, JSON.stringify(st.history));
+      const saved = saveDocument('assembly', name, text, journal, { parts: partsRef.current });
+      download(name, saved.fileText, 'application/json');
+      hostRef.current.onFile?.(saved.file);
+      hostRef.current.onChange?.(saved.file, false);
+      setNotice(historySkipNotice(t, saved.skip));
     } catch (e) {
       if (!isCancelled(e)) fail(e);
     }

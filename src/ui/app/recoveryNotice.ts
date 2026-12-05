@@ -8,6 +8,7 @@
 import type { MessageKey, Translate } from './i18n';
 import type { ModuleKind } from '../worker/protocol';
 import type { RecoveryOutcome } from '../worker/recovery';
+import type { HistorySkip } from '../worker/historyFile';
 
 export const MODULE_KEY: Record<ModuleKind, MessageKey> = {
   kernel: 'module.kernel',
@@ -51,10 +52,27 @@ export function recoveryFailedNotice(t: Translate, cause: RecoveryCause, reason:
 }
 
 /** Notice after a draft with its edit journal was opened (the page was reloaded or had crashed). */
-export function draftRestoreNotice(t: Translate, outcome: RecoveryOutcome): string {
+export function draftRestoreNotice(t: Translate, outcome: RecoveryOutcome, source: 'draft' | 'file' = 'draft'): string {
   const parts: string[] = [];
-  if (outcome.kind === 'history') parts.push(t(outcome.historyMatches ? 'recovery.draftHistory' : 'recovery.draftHistoryDiffers', { steps: outcome.steps }));
-  else if (outcome.kind === 'snapshot') parts.push(t('recovery.draftSnapshot', { reason: outcome.reason ?? t('recovery.journalEmpty') }));
+  const key = (name: 'History' | 'HistoryDiffers' | 'Snapshot') => `recovery.${source === 'file' ? 'file' : 'draft'}${name}` as MessageKey;
+  if (outcome.kind === 'history') parts.push(t(key(outcome.historyMatches ? 'History' : 'HistoryDiffers'), { steps: outcome.steps }));
+  else if (outcome.kind === 'snapshot') parts.push(t(key('Snapshot'), { reason: outcome.reason ?? t('recovery.journalEmpty') }));
   if (outcome.kind !== 'empty' && outcome.truncated) parts.push(t('recovery.truncated'));
   return parts.join(' ');
+}
+
+/** Notice when a saved file was written without its undo history for a reason the user should know; null otherwise. */
+export function historySkipNotice(t: Translate, skip: HistorySkip | null): string | null {
+  if (!skip) return null;
+  const mib = (n: number) => (n / (1024 * 1024)).toFixed(1);
+  switch (skip.reason) {
+    case 'tooLarge':
+      return t('history.skipTooLarge', { size: mib(skip.bytes), limit: mib(skip.limit) });
+    case 'stale':
+      return t('history.skipStale');
+    case 'unwritable':
+      return t('history.skipUnwritable', { detail: skip.detail });
+    default:
+      return null;
+  }
 }

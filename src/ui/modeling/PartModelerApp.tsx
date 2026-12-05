@@ -70,10 +70,13 @@ import { defaultModelingBaseUrl, loadModelingFrom } from './modelingLoader';
 import type { Remote, WasmClient } from '../worker/wasmClient';
 import { isCancelled, isModuleFault } from '../worker/wasmClient';
 import { EditJournal, READ_ONLY_METHODS, packJournal, unpackJournal } from '../worker/editJournal';
+import { documentFromFileText, saveDocument } from '../app/documentFile';
+import { asPending, buildPending } from './pending';
+import type { PartPending } from './pending';
 import type { JournalRecord } from '../worker/editJournal';
 import { recoverDocument } from '../worker/recovery';
 import type { RecoveryEditor, RecoveryOutcome } from '../worker/recovery';
-import { draftRestoreNotice, recoveryFailedNotice, recoveryNotice } from '../app/recoveryNotice';
+import { draftRestoreNotice, historySkipNotice, recoveryFailedNotice, recoveryNotice } from '../app/recoveryNotice';
 import type { RecoveryCause } from '../app/recoveryNotice';
 import { waitIdle } from '../worker/idle';
 import BusyIndicator from '../app/BusyIndicator';
@@ -252,7 +255,15 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
   const [frameKey, setFrameKey] = useState(0);
   const [fileName, setFileName] = useState(() => initial?.name ?? t('part.newFile'));
   const [newVar, setNewVar] = useState({ name: '', expression: '' });
-  const [sketchMode, setSketchMode] = useState<{ featureId: string; isNew: boolean; body: KernelMesh | null } | null>(null);
+  const [sketchMode, setSketchMode] = useState<{
+    featureId: string;
+    isNew: boolean;
+    body: KernelMesh | null;
+    /** New sketch: how its node was added, to add it again after a restart. */
+    origin: { spec: Parameters<PartDocumentHandle['addFeature']>[0]; position: number } | null;
+    /** Sketch data and undo steps of a restored sketch. */
+    restore: { data: SketchData; history: SketchData[] } | null;
+  } | null>(null);
   const [sketchPlane, setSketchPlane] = useState('XY');
   const [meshes, setMeshes] = useState<PartMeshInfo[]>([]);
   const [savedSections, setSavedSections] = useState<SavedSectionInfo[]>([]);
@@ -271,6 +282,11 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
   const snapshotRef = useRef<string | null>(null);
   /** JSON of the last saved or opened file (dirty = snapshot differs). */
   const savedRef = useRef<string | null>(null);
+  /**
+   * The next snapshot is the saved state: a file opened with its undo history was rebuilt by replay,
+   * and the replayed text may differ from the file's in key order only.
+   */
+  const baselineRef = useRef(false);
   const fileNameRef = useRef(fileName);
   fileNameRef.current = fileName;
   const hostRef = useRef({ onChange, onFile, onCreateDrawing, onFault });
@@ -293,12 +309,56 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
   materialRef.current = materialId;
   const sketchModeRef = useRef(sketchMode);
   sketchModeRef.current = sketchMode;
+  /** A sketch editor is open (set when it opens and closes, ahead of the render). */
+  const sketchOpenRef = useRef(false);
   const selectedRef = useRef(selectedId);
   selectedRef.current = selectedId;
+
+  const catalogRef = useRef(catalog);
+  catalogRef.current = catalog;
+  /** Last snapshot reported to the host (without the unfinished work) and whether it differs from the file. */
+  const lastFileRef = useRef<{ file: DocumentFile; dirty: boolean } | null>(null);
+  /** Data and undo steps of the sketch being edited (reported by the sketch editor). */
+  const sketchDraftRef = useRef<{ data: SketchData; history: SketchData[] } | null>(null);
+  const reportTimer = useRef<number | null>(null);
+  const reportedAt = useRef(0);
+
+  /** The unfinished work: the open panel and the sketch being edited. */
+  const currentPending = (): PartPending | undefined => {
+    const sm = sketchModeRef.current;
+    const draft = sketchDraftRef.current;
+    const sketch =
+      sm && draft && sketchOpenRef.current
+        ? { featureId: sm.featureId, isNew: sm.isNew, origin: sm.origin, position: sm.origin?.position ?? 0 }
+        : null;
+    return buildPending(panelRef.current, sketch, draft);
+  };
+
+  /** Reports the last snapshot with the unfinished work to the host (draft, "modified" mark). */
+  const publish = (file: DocumentFile, dirty: boolean) => {
+    lastFileRef.current = { file, dirty };
+    const pending = currentPending();
+    hostRef.current.onChange?.(pending ? { ...file, pending } : file, dirty || pending !== undefined);
+    reportedAt.current = Date.now();
+  };
+
+  /** The panel or the sketch changed: the draft is updated, at most every 250 ms (sketch drags). */
+  const reportPending = () => {
+    if (reportTimer.current !== null) return;
+    const wait = 250 - (Date.now() - reportedAt.current);
+    const emit = () => {
+      reportTimer.current = null;
+      const last = lastFileRef.current;
+      if (last) publish(last.file, last.dirty);
+    };
+    if (wait <= 0) emit();
+    else reportTimer.current = window.setTimeout(emit, wait);
+  };
 
   const setPanel = (p: PanelState | null) => {
     panelRef.current = p;
     setPanelState(p);
+    reportPending();
   };
 
   const densityValue = (): number | null => {
@@ -382,8 +442,12 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     const text = await saveText(doc);
     if (docRef.current !== doc) return;
     snapshotRef.current = text;
+    if (baselineRef.current) {
+      baselineRef.current = false;
+      savedRef.current = text;
+    }
     journal.commit(text, historyKey(state));
-    hostRef.current.onChange?.({ kind: 'part', name: fileNameRef.current, text, journal: packJournal(journal.record(), text) }, text !== savedRef.current);
+    publish({ kind: 'part', name: fileNameRef.current, text, journal: packJournal(journal.record(), text) }, text !== savedRef.current);
   }, []);
 
   /** Runs a document call; errors go to the error bar, the view is refreshed either way. */
@@ -430,6 +494,8 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       savedRef.current = saved;
       snapshotRef.current = null;
       setPanel(null);
+      sketchOpenRef.current = false;
+      sketchDraftRef.current = null;
       setSketchMode(null);
       setSelectedId(null);
       setSelection(null);
@@ -479,10 +545,17 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       setCatalog(cat);
       setMaterials(library);
       setStatus('ready');
+      baselineRef.current = !!initial && !initialDirty && restored !== null;
       await replaceDocument(doc, initial && !initialDirty ? initial.text : null, true, restored?.record ?? null);
-      if (restored) setNotice(draftRestoreNotice(t, restored.outcome));
+      if (restored) setNotice(draftRestoreNotice(t, restored.outcome, initial?.journalFromFile ? 'file' : 'draft'));
+      else if (initial?.historyIgnored !== undefined) setNotice(t('history.ignored', { reason: initial.historyIgnored }));
       // A restored draft keeps its "modified" state: the saved file is unknown.
       if (initial && !initialDirty) savedRef.current = snapshotRef.current;
+      const pend = asPending(initial?.pending);
+      if (pend) {
+        const text = await restorePendingRef.current(pend, cat);
+        if (text) setNotice((n) => [n, text].filter(Boolean).join(' '));
+      }
     })().catch((e: unknown) => {
       if (cancelled) return;
       setStatus('failed');
@@ -496,6 +569,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     return () => {
       cancelled = true;
       docRef.current = null;
+      if (reportTimer.current !== null) window.clearTimeout(reportTimer.current);
       client?.dispose();
     };
     // The kernel loads once per editor; `initial` is a mount-time choice.
@@ -532,6 +606,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     if (cause.kind === 'cancel') old.cancel(t('part.cancelledByUser'));
     const record = journal.record();
     const lost = [...journal.lost(), ...inFlight];
+    const pendingNow = currentPending();
     const snapshot = snapshotRef.current;
     const saved = savedRef.current;
     // Calls failing with the old worker now end quietly (their run() sees another document).
@@ -559,6 +634,11 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       await replaceDocument(doc, saved, false, r.outcome.kind === 'history' ? record : null);
       savedRef.current = saved;
       setNotice(recoveryNotice(t, cause, r.outcome, lost));
+      if (pendingNow) {
+        // The open panel or sketch was in the transaction the old worker took with it.
+        const text = await restorePendingRef.current(pendingNow, catalogRef.current);
+        if (text) setNotice((n) => [n, text].filter(Boolean).join(' '));
+      }
     } catch (e) {
       setStatus('failed');
       setError({ code: cause.kind === 'cancel' ? 'Cancelled' : cause.code, message: recoveryFailedNotice(t, cause, describeError(e).message) });
@@ -660,6 +740,70 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     setPanel(next);
     void refresh(next);
   };
+
+  /**
+   * Puts the unfinished work of a lost session back (docs/ui/APP_SHELL.md, «Незавершённая панель и
+   * эскиз»): a new transaction, then the panel with the typed values or the sketch editor with its
+   * data and undo steps. Returns the notice text.
+   */
+  const restorePending = async (p: PartPending, cat: FeatureTypeSpec[]): Promise<string> => {
+    const doc = docRef.current;
+    if (!doc) return '';
+    const failed = (reason: string) => t('recovery.pendingFailed', { reason });
+    try {
+      const features = await doc.features();
+      if (p.sketch) {
+        const sk = p.sketch;
+        const position = Math.min(sk.position, features.length);
+        let id = sk.featureId;
+        if (sk.isNew) {
+          const spec = sk.spec;
+          if (!spec) return failed(t('recovery.pendingNoSpec'));
+          let added: string | null = null;
+          const ok = await run(async (d) => {
+            await d.beginTransaction(t('part.tx.sketch'));
+            try {
+              added = await d.addFeature({ ...spec, sketch: sk.data }, position);
+              await d.rebuild();
+            } catch (e) {
+              if (!isCancelled(e)) {
+                await d.abortTransaction();
+                await d.rebuild();
+              }
+              throw e;
+            }
+          }, null);
+          if (!ok || !added) return failed(t('recovery.pendingSketchFailed'));
+          id = added;
+        } else {
+          const node = features.find((f) => f.id === id);
+          if (!node) return failed(t('recovery.pendingNodeGone', { id }));
+          if (!(await run((d) => d.beginTransaction(t('part.tx.editSketch', { feature: node.label })), null))) return failed(t('recovery.pendingSketchFailed'));
+        }
+        await enterSketch(id, sk.isNew, sk.isNew && sk.spec ? { spec: sk.spec, position } : null, { data: sk.data, history: sk.history });
+        return t('recovery.pendingSketch', { points: sk.data.points.length, steps: sk.history.length });
+      }
+      const panel = p.panel;
+      if (!panel) return '';
+      if (!cat.some((c) => c.type === panel.type)) return failed(t('recovery.pendingNoType', { type: panel.type }));
+      let txName: string;
+      if (panel.mode === 'edit') {
+        const node = features.find((f) => f.id === panel.featureId);
+        if (!node) return failed(t('recovery.pendingNodeGone', { id: panel.featureId ?? '' }));
+        txName = t('part.tx.edit', { feature: node.label });
+      } else {
+        txName = t('part.tx.add', { feature: caption(t, 'part.feature.', panel.type) });
+      }
+      const restored: PanelState = { ...panel, position: panel.mode === 'add' ? Math.min(panel.position, features.length) : panel.position };
+      if (!(await run((d) => d.beginTransaction(txName), restored))) return failed(t('recovery.pendingPanelFailed'));
+      setPanel(restored);
+      return t('recovery.pendingPanel', { name: caption(t, 'part.feature.', panel.type) });
+    } catch (e) {
+      return isCancelled(e) ? '' : failed(describeError(e).message);
+    }
+  };
+  const restorePendingRef = useRef(restorePending);
+  restorePendingRef.current = restorePending;
 
   // ------------------------------------------------------------- material
 
@@ -1013,13 +1157,35 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     if (!kernel || panelRef.current) return;
     setError(null);
     try {
-      const text = await file.text();
-      const { document, material } = await kernel.root.loadDocument(text);
-      applyFileMaterial(material);
+      const opened = documentFromFileText('part', file.name, await file.text());
+      const stored = opened.journal ? unpackJournal(opened.journal, opened.text) : null;
+      let document: PartDoc;
+      let restored: { record: JournalRecord | null; outcome: RecoveryOutcome } | null = null;
+      if (stored) {
+        // A file with its undo history: rebuilt by replaying its journal (or loaded from its text).
+        let first: WasmClient<ModelingKernel> | null = kernel;
+        const r = await recoverDocument(stored, opened.text, partRecovery(async () => {
+          const c = first ?? (await loadModelingFrom(defaultModelingBaseUrl()));
+          first = null;
+          return c;
+        }));
+        document = r.doc as PartDoc;
+        restored = { record: r.outcome.kind === 'history' ? stored : null, outcome: r.outcome };
+        // After a module failure during the replay the recovery replaced the client (and disposed the old one).
+        if (r.client !== kernel) setKernel(r.client);
+      } else {
+        const loaded = await kernel.root.loadDocument(opened.text);
+        document = loaded.document;
+        applyFileMaterial(loaded.material);
+      }
       setFileName(file.name);
       fileNameRef.current = file.name;
-      await replaceDocument(document, text);
-      hostRef.current.onFile?.({ kind: 'part', name: file.name, text });
+      baselineRef.current = restored !== null;
+      await replaceDocument(document, opened.text, true, restored?.record ?? null);
+      savedRef.current = snapshotRef.current;
+      hostRef.current.onFile?.({ kind: 'part', name: file.name, text: opened.text, journal: opened.journal, journalFromFile: opened.journalFromFile });
+      if (restored) setNotice(draftRestoreNotice(t, restored.outcome, 'file'));
+      else if (opened.historyIgnored !== undefined) setNotice(t('history.ignored', { reason: opened.historyIgnored }));
     } catch (e) {
       if (!isCancelled(e)) setError(describeError(e));
     }
@@ -1030,16 +1196,17 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     if (!doc) return;
     try {
       const text = await saveText(doc);
-      downloadText(fileName, text, 'application/json');
-      savedRef.current = text;
       const state = await doc.state();
       if (!state.inTransaction) {
         snapshotRef.current = text;
         journal.commit(text, historyKey(state));
       }
-      const file: DocumentFile = { kind: 'part', name: fileName, text };
-      hostRef.current.onFile?.(file);
-      hostRef.current.onChange?.(file, false);
+      const saved = saveDocument('part', fileName, text, journal);
+      downloadText(fileName, saved.fileText, 'application/json');
+      savedRef.current = text;
+      hostRef.current.onFile?.(saved.file);
+      publish(saved.file, false);
+      setNotice(historySkipNotice(t, saved.skip));
     } catch (e) {
       if (!isCancelled(e)) setError(describeError(e));
     }
@@ -1065,7 +1232,12 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
   // ------------------------------------------------------------- sketch editor
 
   /** Opens the sketch editor on node `id` inside a transaction (docs/ui/SKETCH_EDITOR.md). */
-  const enterSketch = async (id: string, isNew: boolean) => {
+  const enterSketch = async (
+    id: string,
+    isNew: boolean,
+    origin: { spec: Parameters<PartDocumentHandle['addFeature']>[0]; position: number } | null = null,
+    restore: { data: SketchData; history: SketchData[] } | null = null,
+  ) => {
     const doc = docRef.current;
     if (!doc) return;
     let body: KernelMesh | null = null;
@@ -1075,7 +1247,10 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       if (isCancelled(e)) return;
       setError(describeError(e));
     }
-    setSketchMode({ featureId: id, isNew, body });
+    sketchDraftRef.current = restore;
+    sketchOpenRef.current = true;
+    setSketchMode({ featureId: id, isNew, body, origin, restore });
+    reportPending();
   };
 
   const newSketch = async () => {
@@ -1083,6 +1258,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     if (!doc || panelRef.current || sketchMode) return;
     const position = snapshot.doc?.rollback ?? snapshot.features.length;
     let id: string | null = null;
+    let origin: { spec: Parameters<PartDocumentHandle['addFeature']>[0]; position: number } | null = null;
     await run(async (d) => {
       await d.beginTransaction(t('part.tx.sketch'));
       const spec: Parameters<PartDocumentHandle['addFeature']>[0] = {
@@ -1097,6 +1273,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       try {
         id = await d.addFeature(spec, position);
         await d.rebuild();
+        origin = { spec, position };
       } catch (e) {
         if (isCancelled(e)) throw e;
         await d.abortTransaction();
@@ -1104,7 +1281,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
         throw e;
       }
     }, null);
-    if (id) await enterSketch(id, true);
+    if (id) await enterSketch(id, true, origin);
   };
 
   const editSketch = async (f: FeatureView) => {
@@ -1112,10 +1289,17 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     if (await run((d) => d.beginTransaction(t('part.tx.editSketch', { feature: f.label })), null)) await enterSketch(f.id, false);
   };
 
+  const closeSketch = () => {
+    sketchOpenRef.current = false;
+    sketchDraftRef.current = null;
+    setSketchMode(null);
+    reportPending();
+  };
+
   const exitSketch = (data: SketchData) => {
     const mode = sketchMode;
     if (!mode) return;
-    setSketchMode(null);
+    closeSketch();
     setSelectedId(mode.featureId);
     selectedRef.current = mode.featureId;
     void run(async (d) => {
@@ -1126,7 +1310,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
   };
 
   const cancelSketch = () => {
-    setSketchMode(null);
+    closeSketch();
     void run(async (d) => {
       await d.abortTransaction();
       await d.rebuild();
@@ -1486,6 +1670,11 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
             onExit={exitSketch}
             onCancel={cancelSketch}
             ribbonHost={sketchRibbonHost}
+            restore={sketchMode.restore}
+            onDraft={(draft) => {
+              sketchDraftRef.current = draft;
+              reportPending();
+            }}
           />
         ) : (
           <>

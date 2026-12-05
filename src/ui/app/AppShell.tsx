@@ -36,6 +36,7 @@ import { buildAssembly, buildDrawing, buildPart, settingsOfDocument } from './te
 import { SaveTemplateDialog, TemplatePanel, templateTitle } from './TemplatePanel';
 import type { TemplateModelChoice } from './TemplatePanel';
 import { downloadText } from './editorHost';
+import { HISTORY_SIZE_CHOICES_MIB, MIB, historySettings, splitHistory, writeHistorySettings } from '../worker/historyFile';
 import { migrateDrawingDocument, packDrawingFile, readDrawingFiles } from '../drawing/drawingFile';
 import type { ModuleFaultInfo } from './faultReport';
 import { MODULE_KEY } from './recoveryNotice';
@@ -63,7 +64,7 @@ interface Tab {
   generation: number;
   /** "Import STEP/IGES": the file of a viewer tab, or the assembly text of an assembly tab. */
   importFile?: ImportedFile | null;
-  importAssembly?: { name: string; format: ImportFormat; text: string } | null;
+  importAssembly?: { name: string; format: ImportFormat; bytes: Uint8Array } | null;
   /** Incremented by "Export…" of the shell (EditorHostProps.exportRequest). */
   exportRequest: number;
   /** Assembly made from a template: material and density of inserted parts that have none. */
@@ -141,6 +142,10 @@ const AppShell: React.FC = () => {
   const [storageReason, setStorageReason] = useState<string | null>(null);
   const [recent, setRecent] = useState<RecentEntry[]>([]);
   const [offered, setOffered] = useState<DraftEntry[]>([]);
+  const [historyChoice, setHistoryChoice] = useState(() => {
+    const h = historySettings();
+    return h.enabled ? String(Math.round(h.maxBytes / MIB)) : 'off';
+  });
   const [userTemplates, setUserTemplates] = useState<AnyTemplate[]>([]);
   const [templateBusy, setTemplateBusy] = useState<string | null>(null);
   const [saveTemplateFor, setSaveTemplateFor] = useState<string | null>(null);
@@ -398,9 +403,21 @@ const AppShell: React.FC = () => {
   };
 
   const openFiles = async (list: FileList | null) => {
-    const files = list ? await Promise.all([...list].map(async (f) => ({ name: f.name, text: await f.text() }))) : [];
+    // The undo history a file carries (`undoHistory`) is split off: the kernel gets its own text.
+    const files = list
+      ? await Promise.all(
+          [...list].map(async (f) => {
+            const split = splitHistory(await f.text());
+            return { name: f.name, text: split.text, journal: split.journal, ignored: split.ignored };
+          }),
+        )
+      : [];
     if (files.length === 0) return;
     const typed = files.map((f) => ({ ...f, detected: detectKind(f.text) }));
+    const history = (f: (typeof typed)[number]): Partial<DocumentFile> => ({
+      ...(f.journal ? { journal: f.journal, journalFromFile: true } : {}),
+      ...(f.ignored !== undefined ? { historyIgnored: f.ignored } : {}),
+    });
     // Model files used by drawings of the earlier two-file format are not tabs of their own.
     const consumed = new Set<string>();
     for (const f of typed) {
@@ -412,7 +429,7 @@ const AppShell: React.FC = () => {
         continue;
       }
       if (r.migrated) consumed.add(models[0].name);
-      openTab('drawing', { kind: 'drawing', name: r.name, text: r.migrated ? packDrawingFile(r.content) : f.text });
+      openTab('drawing', { kind: 'drawing', name: r.name, text: r.migrated ? packDrawingFile(r.content) : f.text, ...(r.migrated ? {} : history(f)) });
       notify('info', r.migrated ? t('notify.drawingMigrated', { name: f.name, file: r.name }) : t('notify.opened', { name: f.name }));
     }
     for (const f of typed) {
@@ -422,7 +439,7 @@ const AppShell: React.FC = () => {
       }
       const kind = f.detected.kind;
       if (kind === 'drawing' || consumed.has(f.name)) continue;
-      openTab(kind, { kind, name: f.name, text: f.text });
+      openTab(kind, { kind, name: f.name, text: f.text, ...history(f) });
       notify('info', t('notify.opened', { name: f.name }));
     }
   };
@@ -438,7 +455,7 @@ const AppShell: React.FC = () => {
     }
   };
 
-  const viewerIsAssembly = (id: string, file: { name: string; format: ImportFormat; text: string; parts: number }) => {
+  const viewerIsAssembly = (id: string, file: { name: string; format: ImportFormat; bytes: Uint8Array; parts: number }) => {
     setTabs((list) =>
       list.map((x) =>
         x.id === id
@@ -786,6 +803,25 @@ const AppShell: React.FC = () => {
               {t('exchange.mass')}
             </button>
           )}
+          <label className="app-lang">
+            {t('history.setting')}
+            <select
+              value={historyChoice}
+              onChange={(e) => {
+                const v = e.target.value;
+                writeHistorySettings(v === 'off' ? { enabled: false, maxBytes: historySettings().maxBytes } : { enabled: true, maxBytes: Number(v) * MIB });
+                setHistoryChoice(v);
+              }}
+              data-testid="history-setting"
+            >
+              <option value="off">{t('history.off')}</option>
+              {HISTORY_SIZE_CHOICES_MIB.map((n) => (
+                <option key={n} value={String(n)}>
+                  {t('history.limit', { size: n })}
+                </option>
+              ))}
+            </select>
+          </label>
           <label className="app-lang">
             {t('app.language')}
             <select value={lang} onChange={(e) => i18n.setLang(e.target.value as Lang)} data-testid="lang">

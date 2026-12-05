@@ -7,6 +7,7 @@
 
 import type { ModuleFaultInfo } from './faultReport';
 import type { StoredJournal } from '../worker/editJournal';
+import type { PartPending } from '../modeling/pending';
 
 export type DocKind ='part' | 'assembly' | 'drawing';
 
@@ -34,9 +35,20 @@ export interface DocumentFile {
   /**
    * Edit journal of the document (src/ui/worker/editJournal.ts): the base text and the kernel calls
    * since it, so that a restored draft keeps its undo history (docs/ui/APP_SHELL.md,
-   * «Восстановление после прерывания и сбоя»). Kept in drafts only, never in a saved file.
+   * «Восстановление после прерывания и сбоя»). Kept in drafts and recent files; a saved file
+   * carries it as its `undoHistory` field (src/ui/worker/historyFile.ts), which the shell and the
+   * editors split off when the file is opened.
    */
   journal?: StoredJournal;
+  /**
+   * Part only: the open operation panel and the sketch being edited (src/ui/modeling/pending.ts),
+   * kept in drafts so that a reloaded page or a new worker gets them back.
+   */
+  pending?: PartPending;
+  /** The journal came from the `undoHistory` field of an opened file (not from a draft). */
+  journalFromFile?: boolean;
+  /** An `undoHistory` field was found in the opened file but could not be used: why. */
+  historyIgnored?: string;
 }
 
 export interface PartSource {
