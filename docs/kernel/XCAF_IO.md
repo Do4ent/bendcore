@@ -129,8 +129,11 @@ NAUO — `OperationFailed` (маркеры в файл не попадают —
 Раньше в модуле было **две** полные копии файла (строка из `bytesFromJs` и
 `std::istringstream`, 2 × 110,7 МиБ на файле 110,7 МиБ); теперь — ни одной. Пик памяти модуля
 при импорте 110,7 МиБ: занято malloc 683 → 462 МиБ, куча модуля 776 → 571 МиБ
-(`docs/qa/PERFORMANCE.md`, раздел 7). IGES и строковый вход по-прежнему копируются целиком
-(IGES читается через временный файл).
+(`docs/qa/PERFORMANCE.md`, раздел 7). Тем же путём (`JsByteSource`) читают байты STEP модули
+сборки: `importStep(Uint8Array)` (`asmImportStep`) и `insertPart({format: 'step', data:
+Uint8Array})`; строковый вход (`importStep(text)`, `data: text`) по-прежнему копируется в
+`std::string` модуля. IGES из байтов — без копии в линейной памяти, см. «IGES без копии файла»
+в разделе IGES.
 
 ## Допуски и единицы
 
@@ -166,6 +169,8 @@ NAUO — `OperationFailed` (маркеры в файл не попадают —
 
 ```cpp
 Result<AssemblyDocument> doc = readIgesAssembly(igesText);              // IgesReadOptions
+Result<AssemblyDocument> d2 = readIgesAssembly(byteSource);             // ByteSource, кусками
+Result<AssemblyDocument> d3 = readIgesAssemblyFile("/path/model.igs");  // файл на месте
 Result<std::string> text = writeIgesAssembly(doc.value(),
     {.mode = IgesWriteMode::BRep, .fileUnit = StepLengthUnit::Millimetre});
 ```
@@ -209,8 +214,40 @@ PRODUCT/NAUO — в IGES их нет; `productId` пустой). Единица 
 (шаг 2), общий прототип не восстанавливается.
 
 Ошибки: пустой вход, не IGES, OCCT не разобрал файл, нет передаваемых сущностей —
-`ParseError`; превышен предел размера — `InvalidInput`; временный файл не создан —
-`IoError`; передача без форм — `OperationFailed`; запись — как у STEP.
+`ParseError`; превышен предел размера — `InvalidInput`; временный файл не создан или источник
+кончился раньше заявленного размера («source ended at byte N of M») — `IoError`; файл
+`readIgesAssemblyFile` не открывается — `IoError` («IGES file '…' cannot be read»); передача
+без форм — `OperationFailed`; запись — как у STEP.
+
+### IGES без копии файла
+
+OCCT 8.0.1 не читает IGES из потока: `IGESFile_Read` → `igesread()` (C, `igesread.c`)
+открывает файл по имени `fopen` и читает записи `fgets` (`liriges.c`);
+`IGESSelect_WorkLibrary` переопределяет только `ReadFile`, а `IFSelect_WorkLibrary::ReadStream`
+по умолчанию возвращает 1 (не поддерживается), так что `XSControl_Reader::ReadStream` для IGES
+не работает. Поэтому путь «как у STEP» (`SourceStreamBuf`) для IGES невозможен без правки
+OCCT, и вход всегда проходит через файл. Три входа:
+
+| Функция | Что делает с текстом | Копий файла в памяти процесса |
+|---|---|---|
+| `readIgesAssembly(std::string_view)` | временный файл одной записью | 0 сверх переданной строки (+ файл) |
+| `readIgesAssembly(const ByteSource&)` | временный файл: размер задаётся сразу (`resize_file`), затем куски по 1 МиБ | 0 (+ файл) |
+| `readIgesAssemblyFile(path)` | читает существующий файл на месте | 0 |
+
+Проверки до OCCT (пустой вход, предел `maxInputBytes`, первая запись S/G) у всех трёх общие
+(`igesInputProblem`, по первым 96 байтам и размеру) и дают те же коды и тексты.
+
+В WASM (`src/wasm/exchange_common.hpp`, `readIgesFromJs`) байты `Uint8Array` становятся
+содержимым файла MEMFS **без копии**: `FS.writeFile(path, bytes, {canOwn: true})`
+(`JsMemfsFile`, `src/wasm/js_byte_source.hpp`) — узел MEMFS хранит представление буфера
+вызывающего, а `stdio` читает его через свой буфер в несколько КиБ; файл удаляется после
+чтения. Буфер из собственной памяти модуля MEMFS всё же копирует (рост памяти отсоединяет
+его). Если MEMFS файл не принял, байты пишутся во временный файл кусками
+(`readIgesAssembly(JsByteSource)`): копия в MEMFS (куча JS), но не в линейной памяти. Так
+читают `importModel(bytes, 'iges')` (модуль ядра), `importIges(Uint8Array)` и `insertPart({format:
+'iges', data: Uint8Array})` (модуль сборки). Раньше файл копировался дважды: в `std::string`
+модуля (линейная память) и в MEMFS (`ofstream` → `buffer.slice`, куча JS). Замер на 105,8 МиБ —
+`docs/qa/PERFORMANCE.md`, раздел 7, «Импорт в сборку и в деталь».
 
 Ограничения IGES: нет структуры изделия, атрибутов PRODUCT/NAUO и слоёв при записи; сборка
 читается плоским списком деталей; статические параметры OCCT (`Interface_Static`) общие для
@@ -225,6 +262,16 @@ cmake -S . -B build-occt -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
 cmake --build build-occt --target test_kernel_xcaf test_kernel_xcaf_roundtrip test_kernel_iges
 ctest --test-dir build-occt -R '^kernel_(xcaf|iges)' --output-on-failure
 ```
+
+- `test_kernel_iges`, `Iges.ByteSourceAndFileReadTheSameModel` — каждый файл IGES корпуса
+  читается из памяти, из `ByteSource` кусками по 37 байт и по 1 МиБ и из файла на месте: тела и
+  грани — по манифесту, объём — по формуле и побитно равен чтению из памяти, имена определений
+  совпадают; `Iges.ByteSourceAndFileErrors` — те же коды ошибок у новых входов, источник,
+  кончившийся раньше размера, — `IoError`, отсутствующий файл — `IoError`.
+- `tests/wasm/exchange.test.mjs`, «IGES and STEP from bytes» — `importIges`/`importStep`/`insertPart`
+  из `Uint8Array` дают тот же документ, что из текста (имена, положения, объём по эталону), байты
+  вызывающего не меняются; ошибки из байтов — те же коды, после ошибки импорт из байтов снова
+  работает.
 
 - `test_kernel_xcaf` — корпус `tests/corpus/generated` (эталоны из `manifest.json`,
   вычисленные генератором по формулам): для всех 13 моделей — число корней, имя верхней

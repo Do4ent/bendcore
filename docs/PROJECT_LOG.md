@@ -2,6 +2,33 @@
 
 Новые записи — сверху. Формат: дата, фаза, что сделано, решения, следующий шаг.
 
+## 2026-12-05 — Ядро: импорт STEP/IGES в сборку без копии файла, причина сверхлинейного времени (инженер ядра)
+
+- Модуль сборки: `importStep`, `importIges` и `insertPart({format: 'step' | 'iges'})` принимают
+  `Uint8Array`: STEP — кусками из буфера JS (`JsByteSource`), как `readStep` модуля ядра; строка
+  принимается по-прежнему. Модуль детали STEP/IGES не импортирует (`spec.data` у `docAddMesh` —
+  STL/3MF, хранится в документе), менять там нечего.
+- IGES: OCCT 8.0.1 читает IGES только из файла по имени (`igesread()` — `fopen`/`fgets`;
+  `IGESSelect_WorkLibrary` без `ReadStream`, базовый `ReadStream` возвращает «не поддерживается»).
+  Решение: в ядре `readIgesAssembly(const ByteSource&)` (временный файл, размер заранее, куски по
+  1 МиБ) и `readIgesAssemblyFile(path)` (файл на месте); в WASM байты становятся файлом MEMFS без
+  копии — `FS.writeFile(..., {canOwn: true})` (`JsMemfsFile`), при отказе MEMFS — запись кусками.
+  Так же читает `importModel(bytes, 'iges')` модуля ядра. Раньше было две копии: строка в
+  линейной памяти и файл MEMFS.
+- Замер (`tests/regression/stress/wasm_import_large.mjs`, один модуль, строка против байтов):
+  STEP 110,7 МиБ — память модуля 680 → 551 МиБ и для `importStep`, и для `insertPart`; IGES
+  105,8 МиБ (новый режим `generate_corpus --large <файл>.igs`) — 462 → 293 МиБ; объёмы совпали с
+  эталоном генератора, время в пределах шума.
+- Сверхлинейное время импорта STEP — OCCT: `ReadStream` линеен, `TransferRoots` растёт как N²
+  по числу компонентов плоской сборки (4,4·10⁻⁷ с × N² native); 45 % выборок стеков — в
+  `STEPConstruct_Assembly::CheckSRRReversesNAUO` (`Sharings` представления сборки на каждый
+  NAUO). Наш код в этом цикле не участвует; патч OCCT не делался (три установки OCCT).
+- Тесты: `kernel_iges` (+2: ByteSource кусками по 37 байт и 1 МиБ, файл на месте — тот же
+  документ; ошибки), `exchange.test.mjs` (+2: байты против текста у `importStep`, `importIges`,
+  `insertPart`; ошибки). Новое сообщение `IGES file '…' cannot be read` — шаблон RU/EN.
+- Не сделано: интерфейс (`AssemblyApp.tsx`, `KernelViewerApp.tsx`) передаёт сборке текст, а не
+  байты — пользователь выигрыша пока не видит; это задача фронтенда.
+
 ## 2026-12-05 — Импорт STEP без копии файла принят
 
 Принята ветка инженера ядра (запись ниже). Приёмка: native, нагрузка, check_no_stubs, сборка
