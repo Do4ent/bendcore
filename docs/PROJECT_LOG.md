@@ -9,6 +9,25 @@ check_no_stubs, WASM, node-тесты, tsc, Jest 772/772, Playwright app 30, dra
 assembly 18, modeling 33, kernel 13 — 0 упавших шагов. Строки V1_READINESS «Библиотека
 крепежа» и «Материал…» обновлены, статус «частично» (сверка таблиц и `verified=false` — за человеком).
 
+## 2026-12-05 — QA: экспорт PDF/DXF/SVG в сторонних программах (1:1)
+
+Тест `qa_export_interop` (`cmake/qa_interop.cmake`, `tests/qa/export_sheets.cpp`,
+`tests/qa/check_export_interop.py`, `docs/qa/QA.md` раздел 8, `docs/drawing/EXPORT.md` «Проверено в
+сторонних программах»): комплект редуктора `examples/gearbox/` (7 листов А1–А3) выпускается в
+DXF, SVG и PDF, файлы читают независимые программы, длины края листа, рамки (поле подшивки 20/5 мм)
+и основной надписи 185 x 55 мм сверяются с эталоном ГОСТ 2.301/2.104 (не из проверяемого кода).
+DXF: ezdxf, GDAL/OGR 3.8.4, LibreCAD 2.2.0.2 (`dxf2pdf -s 1`), импорт DXF Inkscape 1.2.2
+(`dxf_input.py`); PDF: pypdf, pdfinfo, pdfium, qpdf, pdfminer, MuPDF (trace, draw), Ghostscript
+(bbox, растр), poppler (растр), Inkscape (импорт); SVG: rsvg-convert, Inkscape. 68 проверок, 0
+расхождений; ошибок экспорта не найдено. Отрицательный контроль (лист растянут по X в 1,01 раза)
+даёт FAIL. Нет программы — SKIP с командой установки (код 77); в `qa.yml` программы ставятся,
+`BENDCORE_QA_REQUIRE_TOOLS=1` делает отсутствие ошибкой. Не проверено: AutoCAD, nanoCAD, КОМПАС,
+Acrobat (человек); LibreDWG нет в пакетах Ubuntu 24.04; ODA File Converter, QCAD не ставились.
+Подвохи среды: Inkscape без дисплея не открывает DXF (окно параметров), `librecad --version` не
+завершается, `dxf2pdf -p` игнорируется (страница А4), mutool пишет предупреждение об ICC.
+Следующий шаг: человек проверяет AutoCAD/КОМПАС/Acrobat; формулировки двух строк
+`docs/V1_READINESS.md` — в отчёте инженера качества.
+
 ## 2026-12-05 — Сборки: роликовые подшипники; материал библиотеки и масса в сборке и на чертеже
 
 **Роликовые подшипники** (`docs/assembly/FASTENERS.md`, раздел 8.7; `roller_bearings.hpp/.cpp`):
