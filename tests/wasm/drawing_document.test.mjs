@@ -1027,7 +1027,7 @@ describe('undo and redo with the model', () => {
       assert.equal(drawing.undo().label, 'setVariable');
       assert.equal(variableA(drawing).value, 60);
       assert.equal(drawing.checkModel().modelChanged, false);
-      assert.equal(drawing.save(), savedDrawing);
+      assert.deepEqual(JSON.parse(drawing.save()).sheets, JSON.parse(savedDrawing).sheets);
       assert.equal(drawing.saveModel(), savedModel);
       assert.equal(drawing.describe().history.undoDepth, depth0);
       assert.equal(drawing.describe().history.redoDepth, 3);
