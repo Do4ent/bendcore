@@ -21,7 +21,9 @@
 #include <gp_Ax2.hxx>
 #include <gp_Trsf.hxx>
 
+#include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <numbers>
 #include <sstream>
@@ -222,6 +224,125 @@ TEST(Iges, Errors) {
     EXPECT_EQ(readIgesAssembly(std::string(200, ' '), {.maxInputBytes = 100}).error().code, ErrorCode::InvalidInput);
     AssemblyDocument empty;
     EXPECT_EQ(writeIgesAssembly(empty).error().code, ErrorCode::InvalidInput);
+}
+
+// A ByteSource that is not one block of memory and hands out at most `piece` bytes per read (as
+// the JS buffer source of the WebAssembly bindings, which copies in pieces); `limit` < size makes
+// the source end early.
+class PiecewiseSource final : public ByteSource {
+public:
+    PiecewiseSource(std::string data, std::size_t piece, std::size_t limit = std::string::npos)
+        : data_(std::move(data)), piece_(piece), limit_(std::min(limit, data_.size())) {}
+    std::size_t size() const override { return data_.size(); }
+    std::size_t read(std::size_t offset, char* dst, std::size_t count) const override {
+        if (offset >= limit_) return 0;
+        const std::size_t n = std::min({count, piece_, limit_ - offset});
+        std::copy_n(data_.data() + offset, n, dst);
+        bytesRead_ += n;
+        return n;
+    }
+    std::size_t bytesRead() const { return bytesRead_; }
+
+private:
+    std::string data_;
+    std::size_t piece_;
+    std::size_t limit_;
+    mutable std::size_t bytesRead_ = 0;
+};
+
+// A file in the temporary directory, removed at the end of the test.
+struct ScratchFile {
+    explicit ScratchFile(const std::string& name, const std::string& text)
+        : path((std::filesystem::temp_directory_path() / name).string()) {
+        std::ofstream(path, std::ios::binary) << text;
+    }
+    ~ScratchFile() {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+    std::string path;
+};
+
+// Bodies of the corpus file iges_assembly (or the box round trip) read three ways: from memory,
+// from a ByteSource in pieces (temporary file written piece by piece), from a file in place. The
+// totals are the formulas of the model; all three must agree exactly (the same text reaches OCCT).
+TEST(Iges, ByteSourceAndFileReadTheSameModel) {
+    const json manifest = json::parse(readFile(kCorpus + "/manifest.json"));
+    for (const json& entry : manifest["iges"]) {
+        const std::string file = entry["file"];
+        const std::string text = readFile(kCorpus + "/" + file);
+        ASSERT_FALSE(text.empty()) << file;
+        const json* model = nullptr;
+        for (const json& m : manifest["models"])
+            if (m["name"] == entry["model"]) model = &m;
+        ASSERT_NE(model, nullptr) << file;
+
+        auto inMemory = readIgesAssembly(text);
+        ASSERT_TRUE(inMemory.ok()) << file << ": " << inMemory.error().message;
+        // Pieces smaller than a record, and of 1 MiB (the size the reader asks for).
+        for (std::size_t piece : {std::size_t(37), std::size_t(1) << 20}) {
+            const PiecewiseSource source(text, piece);
+            auto pieces = readIgesAssembly(source);
+            ASSERT_TRUE(pieces.ok()) << file << ": " << pieces.error().message;
+            EXPECT_GE(source.bytesRead(), text.size()) << file;  // every byte went to the file
+            const Totals a = totals(inMemory.value()), b = totals(pieces.value());
+            EXPECT_EQ(b.parts, a.parts) << file;
+            EXPECT_EQ(b.solids, int((*model)["solids"])) << file;
+            EXPECT_EQ(b.faces, int((*model)["faces"])) << file;
+            EXPECT_DOUBLE_EQ(b.volume, a.volume) << file;
+            ASSERT_EQ(pieces.value().definitions.size(), inMemory.value().definitions.size()) << file;
+            for (std::size_t i = 0; i < inMemory.value().definitions.size(); ++i)
+                EXPECT_EQ(pieces.value().definitions[i].name, inMemory.value().definitions[i].name) << file;
+        }
+        const ScratchFile onDisk("bendcore-test-iges-in-place.igs", text);
+        auto inPlace = readIgesAssemblyFile(onDisk.path);
+        ASSERT_TRUE(inPlace.ok()) << file << ": " << inPlace.error().message;
+        const Totals t = totals(inPlace.value());
+        const double v = (*model)["volume"];
+        EXPECT_NEAR(t.volume, v, double((*model)["volume_rel_tol"]) * v * 10.0) << file;
+        EXPECT_DOUBLE_EQ(t.volume, totals(inMemory.value()).volume) << file;
+        EXPECT_EQ(t.solids, int((*model)["solids"])) << file;
+        EXPECT_EQ(inPlace.value().fileUnitMm, inMemory.value().fileUnitMm) << file;
+    }
+}
+
+// The checks of the memory reader apply to the ByteSource and file readers with the same codes.
+TEST(Iges, ByteSourceAndFileErrors) {
+    auto box = writeIgesAssembly(singlePart("BOX", BRepPrimAPI_MakeBox(10, 20, 30).Shape()));
+    ASSERT_TRUE(box.ok());
+    std::string notIges(80, ' ');
+    notIges[72] = 'X';
+
+    EXPECT_EQ(readIgesAssembly(PiecewiseSource("", 7)).error().code, ErrorCode::ParseError);
+    EXPECT_EQ(readIgesAssembly(PiecewiseSource(notIges + "\n", 7)).error().code, ErrorCode::ParseError);
+    EXPECT_EQ(readIgesAssembly(PiecewiseSource(box.value(), 7), {.maxInputBytes = 100}).error().code,
+              ErrorCode::InvalidInput);
+    // A source that ends before its declared size: the temporary file cannot be completed.
+    auto shortSource = readIgesAssembly(PiecewiseSource(box.value(), 4096, box.value().size() / 2));
+    ASSERT_FALSE(shortSource.ok());
+    EXPECT_EQ(shortSource.error().code, ErrorCode::IoError);
+    EXPECT_NE(shortSource.error().message.find("source ended at byte"), std::string::npos)
+        << shortSource.error().message;
+
+    EXPECT_EQ(readIgesAssemblyFile((std::filesystem::temp_directory_path() / "bendcore-no-such-file.igs").string())
+                  .error()
+                  .code,
+              ErrorCode::IoError);
+    {
+        const ScratchFile empty("bendcore-test-iges-empty.igs", "");
+        EXPECT_EQ(readIgesAssemblyFile(empty.path).error().code, ErrorCode::ParseError);
+    }
+    {
+        const ScratchFile wrong("bendcore-test-iges-wrong.igs", notIges + "\n");
+        EXPECT_EQ(readIgesAssemblyFile(wrong.path).error().code, ErrorCode::ParseError);
+    }
+    {
+        const ScratchFile big("bendcore-test-iges-big.igs", box.value());
+        EXPECT_EQ(readIgesAssemblyFile(big.path, {.maxInputBytes = 100}).error().code, ErrorCode::InvalidInput);
+        auto ok = readIgesAssemblyFile(big.path);
+        ASSERT_TRUE(ok.ok()) << ok.error().message;
+        EXPECT_NEAR(totals(ok.value()).volume, 10.0 * 20.0 * 30.0, 1e-6 * 6000.0);
+    }
 }
 
 // Committed IGES files of the corpus (tests/corpus/generate_corpus.cpp): totals against the

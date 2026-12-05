@@ -15,9 +15,11 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <utility>
+#include <vector>
 
 #include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
@@ -929,10 +931,14 @@ Result<std::string> writeStepAssembly(const AssemblyDocument& document, const As
 
 namespace {
 
-// Temporary file holding the IGES text for the reader (OCCT reads IGES only from a file).
+// Temporary file holding the IGES text for the reader (OCCT reads IGES only from a file by
+// name). The text is copied from the source in pieces of kIgesCopyChunk bytes into a file sized
+// in advance (one allocation of the MEMFS node in WebAssembly instead of repeated growth).
+constexpr std::size_t kIgesCopyChunk = std::size_t(1) << 20;
+
 class TempIgesFile {
 public:
-    explicit TempIgesFile(std::string_view data) {
+    explicit TempIgesFile(const ByteSource& data) {
         static std::atomic<unsigned long> counter{0};
         std::error_code ec;
         const std::filesystem::path dir = std::filesystem::temp_directory_path(ec);
@@ -947,19 +953,11 @@ public:
             if (std::filesystem::exists(candidate, ec)) {
                 continue;
             }
-            std::ofstream out(candidate, std::ios::binary | std::ios::trunc);
-            if (!out) {
-                error_ = "cannot create " + candidate.string();
-                continue;
-            }
-            out.write(data.data(), static_cast<std::streamsize>(data.size()));
-            out.close();
-            if (!out) {
-                error_ = "cannot write " + candidate.string();
+            if (write(candidate, data)) {
+                path_ = candidate.string();
+            } else {
                 std::filesystem::remove(candidate, ec);
-                continue;
             }
-            path_ = candidate.string();
         }
     }
     ~TempIgesFile() {
@@ -975,9 +973,74 @@ public:
     const std::string& error() const { return error_; }
 
 private:
+    bool write(const std::filesystem::path& file, const ByteSource& data) {
+        {
+            std::ofstream create(file, std::ios::binary | std::ios::trunc);
+            if (!create) {
+                error_ = "cannot create " + file.string();
+                return false;
+            }
+        }
+        std::error_code ec;
+        std::filesystem::resize_file(file, data.size(), ec);
+        if (ec) {
+            error_ = "cannot size " + file.string() + ": " + ec.message();
+            return false;
+        }
+        std::ofstream out(file, std::ios::binary | std::ios::in | std::ios::out);
+        if (!out) {
+            error_ = "cannot open " + file.string();
+            return false;
+        }
+        if (auto whole = data.contiguous()) {
+            out.write(whole->data(), static_cast<std::streamsize>(whole->size()));
+        } else {
+            std::vector<char> piece(std::min(kIgesCopyChunk, data.size()));
+            for (std::size_t at = 0; at < data.size() && out;) {
+                const std::size_t n = data.read(at, piece.data(), piece.size());
+                if (n == 0) {
+                    error_ = "source ended at byte " + std::to_string(at) + " of " + std::to_string(data.size());
+                    return false;
+                }
+                out.write(piece.data(), static_cast<std::streamsize>(n));
+                at += n;
+            }
+        }
+        out.close();
+        if (!out) {
+            error_ = "cannot write " + file.string();
+            return false;
+        }
+        return true;
+    }
+
     std::string path_;
     std::string error_;
 };
+
+// Checks of IGES input before OCCT sees it: empty, over the limit, first record not a start or
+// global section record. `head` is the start of the input (at least its first 81 bytes when the
+// input is that long).
+std::optional<Error> igesInputProblem(std::size_t size, std::string_view head, std::size_t maxInputBytes) {
+    if (size == 0) {
+        return Error{ErrorCode::ParseError, "IGES input is empty"};
+    }
+    if (size > maxInputBytes) {
+        return Error{ErrorCode::InvalidInput, "IGES input of " + std::to_string(size) + " bytes exceeds the limit of " +
+                                                  std::to_string(maxInputBytes) + " bytes"};
+    }
+    // IGES is fixed-format text of 80-column records; column 73 holds the section letter. A
+    // first record that is not a start (S) or global (G) record is not IGES.
+    const std::size_t eol = head.find_first_of("\r\n");
+    const std::string_view first = head.substr(0, eol);
+    if (first.size() < 73 || (first[72] != 'S' && first[72] != 'G')) {
+        return Error{ErrorCode::ParseError, "IGES input does not start with a start or global section record"};
+    }
+    return std::nullopt;
+}
+
+// Bytes of the input needed by igesInputProblem().
+constexpr std::size_t kIgesHeadBytes = 96;
 
 // Millimetres per unit of the IGES global section unit flag (IGES 5.3, global parameter 14).
 std::optional<double> igesUnitFlagToMm(int flag) {
@@ -1157,39 +1220,17 @@ void splitSolidsIntoParts(AssemblyDocument& out, std::size_t index, const TDF_La
     assembly.components = std::move(components);
 }
 
-}  // namespace
-
-Result<AssemblyDocument> readIgesAssembly(std::string_view data, const IgesReadOptions& options) {
+// OCCT reading and transfer of a checked IGES file.
+Result<AssemblyDocument> readIgesFile(const std::string& path, const IgesReadOptions& options) {
     using R = Result<AssemblyDocument>;
-    if (data.empty()) {
-        return R::failure(ErrorCode::ParseError, "IGES input is empty");
-    }
-    if (data.size() > options.maxInputBytes) {
-        return R::failure(ErrorCode::InvalidInput, "IGES input of " + std::to_string(data.size()) +
-                                                       " bytes exceeds the limit of " +
-                                                       std::to_string(options.maxInputBytes) + " bytes");
-    }
-    // IGES is fixed-format text of 80-column records; column 73 holds the section letter. A
-    // first record that is not a start (S) or global (G) record is not IGES.
-    {
-        const std::size_t eol = data.find_first_of("\r\n");
-        const std::string_view first = data.substr(0, eol);
-        if (first.size() < 73 || (first[72] != 'S' && first[72] != 'G')) {
-            return R::failure(ErrorCode::ParseError, "IGES input does not start with a start or global section record");
-        }
-    }
     try {
         return detail::callConvertingFaults<R>([&]() -> R {
-            TempIgesFile file(data);
-            if (file.path().empty()) {
-                return R::failure(ErrorCode::IoError, "IGES temporary file: " + file.error());
-            }
             TempXcafDocument xcaf;
             IGESCAFControl_Reader reader;
             reader.SetNameMode(true);
             reader.SetColorMode(true);
             reader.SetLayerMode(true);
-            const IFSelect_ReturnStatus status = reader.ReadFile(file.path().c_str());
+            const IFSelect_ReturnStatus status = reader.ReadFile(path.c_str());
             if (status != IFSelect_RetDone) {
                 return R::failure(ErrorCode::ParseError,
                                   "IGES input could not be parsed (IFSelect status " + std::to_string(status) + ")");
@@ -1245,6 +1286,55 @@ Result<AssemblyDocument> readIgesAssembly(std::string_view data, const IgesReadO
     } catch (const std::exception& e) {
         return R::failure(ErrorCode::ParseError, std::string("IGES input is malformed: ") + e.what());
     }
+}
+
+}  // namespace
+
+Result<AssemblyDocument> readIgesAssembly(std::string_view data, const IgesReadOptions& options) {
+    return readIgesAssembly(MemoryByteSource(data), options);
+}
+
+Result<AssemblyDocument> readIgesAssembly(const ByteSource& data, const IgesReadOptions& options) {
+    using R = Result<AssemblyDocument>;
+    char head[kIgesHeadBytes];
+    std::size_t headSize = 0;
+    while (headSize < sizeof head) {
+        const std::size_t n = data.read(headSize, head + headSize, sizeof head - headSize);
+        if (n == 0) break;
+        headSize += n;
+    }
+    if (auto problem = igesInputProblem(data.size(), std::string_view(head, headSize), options.maxInputBytes)) {
+        return R(std::move(*problem));
+    }
+    std::optional<TempIgesFile> file;
+    try {
+        file.emplace(data);
+    } catch (const std::exception& e) {
+        return R::failure(ErrorCode::IoError, std::string("IGES temporary file: ") + e.what());
+    }
+    if (file->path().empty()) {
+        return R::failure(ErrorCode::IoError, "IGES temporary file: " + file->error());
+    }
+    return readIgesFile(file->path(), options);
+}
+
+Result<AssemblyDocument> readIgesAssemblyFile(const std::string& path, const IgesReadOptions& options) {
+    using R = Result<AssemblyDocument>;
+    std::error_code ec;
+    const std::uintmax_t size = std::filesystem::file_size(path, ec);
+    std::ifstream in(path, std::ios::binary);
+    if (ec || !in) {
+        return R::failure(ErrorCode::IoError, "IGES file '" + path + "' cannot be read");
+    }
+    char head[kIgesHeadBytes];
+    in.read(head, sizeof head);
+    const auto headSize = static_cast<std::size_t>(in.gcount());
+    in.close();
+    if (auto problem = igesInputProblem(static_cast<std::size_t>(size), std::string_view(head, headSize),
+                                        options.maxInputBytes)) {
+        return R(std::move(*problem));
+    }
+    return readIgesFile(path, options);
 }
 
 Result<std::string> writeIgesAssembly(const AssemblyDocument& document, const IgesWriteOptions& options) {

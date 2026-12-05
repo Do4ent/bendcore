@@ -543,7 +543,8 @@ export interface LoadReport {
 export interface InsertPartSpec {
   name?: string;
   format?: 'part-json' | 'step' | 'iges';
-  data: string;
+  /** Part JSON text; STEP/IGES as text or file bytes (a Uint8Array is read without a copy in module memory). */
+  data: string | Uint8Array;
   placement?: PlacementInput;
   properties?: Partial<PartProperties>;
   fixed?: boolean;
@@ -668,8 +669,10 @@ export class AssemblyKernel {
   registerPartSource(name: string, text: string): { configurations: PartConfigurationInfo[] };
   createDocument(name?: string): AssemblyDocumentHandle;
   loadDocument(json: string): { document: AssemblyDocumentHandle; report: LoadReport };
-  importStep(text: string): AssemblyDocumentHandle;
-  importIges(text: string): AssemblyDocumentHandle;
+  /** STEP text or file bytes; bytes are read without a copy of the file in module memory. */
+  importStep(input: string | Uint8Array): AssemblyDocumentHandle;
+  /** IGES text or file bytes; bytes are read without a copy of the file in module memory. */
+  importIges(input: string | Uint8Array): AssemblyDocumentHandle;
 }
 
 export type AssemblyModuleFactory = (options?: Record<string, unknown>) => Promise<unknown>;

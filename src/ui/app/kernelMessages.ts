@@ -1122,6 +1122,7 @@ export const KERNEL_TEMPLATES: readonly (readonly [string, string])[] = [
   ['igesTooBig', 'IGES input of {n:num} bytes exceeds the limit of {max:num} bytes'],
   ['igesNoSection', 'IGES input does not start with a start or global section record'],
   ['igesTempFile', 'IGES temporary file: {what}'],
+  ['igesFileUnreadable', 'IGES file \'{file}\' cannot be read'],
   ['igesParse', 'IGES input could not be parsed (IFSelect status {s})'],
   ['igesNoEntities', 'IGES input has no transferable entities'],
   ['igesTransferXcaf', 'IGES entities could not be transferred to XCAF'],
