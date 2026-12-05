@@ -10,6 +10,7 @@
 #include <TopTools_ShapeMapHasher.hxx>
 #include <NCollection_IndexedDataMap.hxx>
 #include <NCollection_List.hxx>
+#include <OSD_Parallel.hxx>
 
 #include <algorithm>
 #include <cmath>
@@ -17,14 +18,25 @@
 #include <cstdio>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
+#include <vector>
 
 namespace bendcore::modeling {
 
 namespace {
 
 constexpr std::array<ElementKind, 3> kKinds{ElementKind::Face, ElementKind::Edge, ElementKind::Vertex};
+
+// Fewer new elements than this are measured in the calling thread: waking the pool costs more
+// than a few BRepGProp integrals.
+// WebAssembly without pthreads: always in the calling thread.
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+constexpr std::size_t kParallelSignatures = static_cast<std::size_t>(-1);
+#else
+constexpr std::size_t kParallelSignatures = 16;
+#endif
 
 std::size_t ki(ElementKind kind) { return static_cast<std::size_t>(kind); }
 
@@ -409,13 +421,34 @@ Result<NamedShape> buildNamedShape(const NamingRequest& request) {
                     if (j > 0 && out.maps_[ki(kind)].FindKey(j).IsEqual(e)) known[static_cast<std::size_t>(j - 1)] = &r.signature;
                 }
             }
+            // New elements are measured in parallel (OSD_Parallel on OCCT's default pool: the
+            // cores in native, the module's threads in WebAssembly with pthreads): each signature
+            // only reads its element and goes to its own slot, so the map does not depend on the
+            // thread count; the first failure in index order is reported.
+            std::vector<int> todo;
+            for (int i = 1; i <= n; ++i)
+                if (!known[static_cast<std::size_t>(i - 1)]) todo.push_back(i);
+            std::vector<std::optional<Result<GeometricSignature>>> measured(todo.size());
+            const auto& map = out.maps_[ki(kind)];
+            OSD_Parallel::For(
+                0, static_cast<int>(todo.size()),
+                [&](int k) {
+                    try {
+                        measured[static_cast<std::size_t>(k)] = computeSignature(map.FindKey(todo[static_cast<std::size_t>(k)]));
+                    } catch (const std::exception& e) {
+                        measured[static_cast<std::size_t>(k)] = Result<GeometricSignature>::failure(
+                            ErrorCode::OperationFailed, std::string("signature computation failed: ") + e.what());
+                    }
+                },
+                todo.size() < kParallelSignatures);
             sigs[ki(kind)].reserve(static_cast<std::size_t>(n));
+            std::size_t next = 0;
             for (int i = 1; i <= n; ++i) {
                 if (const GeometricSignature* k = known[static_cast<std::size_t>(i - 1)]) {
                     sigs[ki(kind)].push_back(*k);
                     continue;
                 }
-                auto sig = computeSignature(out.maps_[ki(kind)].FindKey(i));
+                auto& sig = *measured[next++];
                 if (!sig) return Result<NamedShape>::failure(sig.error().code, sig.error().message);
                 sigs[ki(kind)].push_back(std::move(sig).value());
             }

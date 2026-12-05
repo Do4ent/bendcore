@@ -181,6 +181,9 @@ std::vector<Piece> splitByGrid(const TopoDS_Shape& shape, const Bnd_Box& box, in
 class PairRunner {
 public:
     explicit PairRunner(bool parallel) {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+        parallel = false;  // WebAssembly without pthreads: no threads to start
+#endif
         const occ::handle<OSD_ThreadPool>& pool = OSD_ThreadPool::DefaultPool();
         if (parallel && !pool.IsNull() && pool->NbThreads() > 1) pool_ = pool.get();
         copies_.resize(pool_ ? static_cast<std::size_t>(pool_->NbThreads()) : 0);

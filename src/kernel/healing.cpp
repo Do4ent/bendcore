@@ -125,7 +125,7 @@ double maxToleranceOf(const TopoDS_Shape& shape) {
 }
 
 bool isValid(const TopoDS_Shape& shape) {
-    return !shape.IsNull() && BRepCheck_Analyzer(shape).IsValid();
+    return !shape.IsNull() && BRepCheck_Analyzer(shape, true, true).IsValid();  // sub-shapes in parallel
 }
 
 int countIndirectFaces(const TopoDS_Shape& shape) {

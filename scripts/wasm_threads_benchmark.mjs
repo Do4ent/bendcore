@@ -6,6 +6,12 @@
 //   tess_housing   tessellation of the housing part (bendcore_modeling, PartDocument.tessellate)
 //   interference   interference check of the gearbox assembly (bendcore_assembly)
 //   drawing        load and full rebuild of the gearbox assembly drawing (bendcore_drawing)
+//   interference_seq  the same interference check with parallelPairs: false (pairs one after
+//                  another in the calling thread, the algorithm before pairs went to threads)
+//   import_step    importModel of the gearbox STEP with its XCAF structure (bendcore_kernel)
+//   validity       checkValidity (BRepCheck_Analyzer) of the whole gearbox STEP (bendcore_kernel)
+//   part_rebuild   load of every gearbox part document = full rebuild of its feature tree
+//                  (bendcore_modeling; no BRep cache in the files)
 // and checks that every configuration gives the same results (triangle counts, mesh areas,
 // interference pairs and volume, views computed and sheet primitives).
 //
@@ -33,6 +39,8 @@ function arg(name, fallback = null) {
 }
 
 const STEPS = ['tess_step', 'tess_housing', 'interference', 'drawing'];
+// Steps run only when named in --only.
+const EXTRA_STEPS = ['interference_seq', 'import_step', 'validity', 'part_rebuild'];
 
 function median(xs) {
   const s = [...xs].sort((a, b) => a - b);
@@ -87,6 +95,7 @@ async function child() {
   const threads = Number(arg('threads', '0'));
   const runs = Number(arg('runs', '3'));
   const only = (arg('only', STEPS.join(',')) || '').split(',');
+  for (const o of only) if (!STEPS.includes(o) && !EXTRA_STEPS.includes(o)) throw new Error(`unknown step ${o}`);
   const options = threads > 0 ? { bendcoreThreads: threads } : {};
   const out = { build, threads: null, steps: {} };
 
@@ -106,6 +115,51 @@ async function child() {
     shape.dispose();
   }
 
+  if (only.includes('import_step') || only.includes('validity')) {
+    const { factory, api } = await importModule(path.join(build, 'wasm_kernel'), 'bendcore_kernel.mjs', 'bendcore_kernel_api.mjs');
+    const kernel = await api.loadKernel(factory, options);
+    out.threads = kernel.info().threads;
+    const bytes = new Uint8Array(fs.readFileSync(path.join(gearbox, 'gearbox.step')));
+    if (only.includes('import_step')) {
+      const r = timed(runs, () => {
+        const { shape, structure } = kernel.importModel(bytes, 'step');
+        const counts = shape.counts();
+        shape.dispose();
+        return { parts: structure.parts.length, solids: counts.solids, faces: counts.faces };
+      });
+      out.steps.import_step = { seconds: r.seconds, runs: r.runs, check: r.result };
+    }
+    if (only.includes('validity')) {
+      const shape = kernel.readStep(bytes);
+      const r = timed(runs, () => {
+        const v = shape.checkValidity();
+        return { valid: v.valid ? 1 : 0, issues: v.issues.length };
+      });
+      out.steps.validity = { seconds: r.seconds, runs: r.runs, check: r.result };
+      shape.dispose();
+    }
+  }
+
+  if (only.includes('part_rebuild')) {
+    const { factory, api } = await importModule(path.join(build, 'wasm_modeling'), 'bendcore_modeling.mjs', 'bendcore_modeling_api.mjs');
+    const kernel = await api.loadModeling(factory, options);
+    out.threads = kernel.info().threads;
+    const files = fs.readdirSync(gearbox).filter((n) => n.endsWith('.bcpart.json')).sort();
+    const texts = files.map((f) => fs.readFileSync(path.join(gearbox, f), 'utf8'));
+    const r = timed(runs, () => {
+      let features = 0,
+        volume = 0;
+      for (const text of texts) {
+        const { document } = kernel.loadDocument(text);
+        features += document.features().length;
+        volume += document.massProperties(1000).volume ?? 0;
+        document.dispose();
+      }
+      return { parts: texts.length, features, volume };
+    });
+    out.steps.part_rebuild = { seconds: r.seconds, runs: r.runs, check: r.result };
+  }
+
   if (only.includes('tess_housing')) {
     const { factory, api } = await importModule(path.join(build, 'wasm_modeling'), 'bendcore_modeling.mjs', 'bendcore_modeling_api.mjs');
     const kernel = await api.loadModeling(factory, options);
@@ -123,7 +177,7 @@ async function child() {
   // The gearbox assembly with its 13 part documents registered (the standard parts carry their
   // BRep); the drawing gets the same assembly saved with embedded geometry.
   let assemblyEmbedded = null;
-  if (only.includes('interference') || only.includes('drawing')) {
+  if (only.includes('interference') || only.includes('interference_seq') || only.includes('drawing')) {
     const { factory, api } = await importModule(path.join(build, 'wasm_assembly'), 'bendcore_assembly.mjs', 'bendcore_assembly_api.mjs');
     const kernel = await api.loadAssembly(factory, options);
     out.threads = kernel.info().threads;
@@ -147,6 +201,20 @@ async function child() {
         };
       });
       out.steps.interference = { seconds: r.seconds, runs: r.runs, check: r.result };
+    }
+    if (only.includes('interference_seq')) {
+      const r = timed(runs, () => {
+        const rep = document.interference({ parallelPairs: false });
+        return {
+          parts: rep.parts.length,
+          totalPairs: rep.totalPairs,
+          candidatePairs: rep.candidatePairs,
+          interference: rep.pairs.filter((p) => p.kind === 'interference').length,
+          touching: rep.pairs.filter((p) => p.kind === 'touching').length,
+          totalVolume: rep.totalVolume,
+        };
+      });
+      out.steps.interference_seq = { seconds: r.seconds, runs: r.runs, check: r.result };
     }
     document.dispose();
   }

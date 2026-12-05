@@ -133,7 +133,9 @@ ValidityReport Shape::checkValidity() const {
         return report;
     }
     try {
-        BRepCheck_Analyzer analyzer(shape_, true);
+        // Sub-shapes are checked in parallel on OCCT's default pool (docs/kernel/KERNEL_CORE.md,
+        // «Многопоточность»); the report does not depend on the thread count.
+        BRepCheck_Analyzer analyzer(shape_, true, true);
         report.valid = analyzer.IsValid();
         if (report.valid) {
             return report;

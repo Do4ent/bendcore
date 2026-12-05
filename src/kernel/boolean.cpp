@@ -96,8 +96,13 @@ double areaOf(const TopoDS_Shape& s) {
 
 MassInfo massOf(const TopoDS_Shape& s) { return MassInfo{volumeOf(s), areaOf(s)}; }
 
-std::string checkInput(const TopoDS_Shape& s, const char* role, std::size_t index) {
-    BRepAlgoAPI_Check check(s, true, true);
+std::string checkInput(const TopoDS_Shape& s, const char* role, std::size_t index, bool parallel) {
+    // Self-interference check of the input on OCCT's thread pool when the operation runs in
+    // parallel (docs/kernel/KERNEL_CORE.md, «Многопоточность»): the verdict does not depend on it.
+    BRepAlgoAPI_Check check;
+    check.SetData(s, true, true);
+    check.SetRunParallel(parallel);
+    check.Perform();
     if (check.IsValid()) return {};
     std::ostringstream msg;
     msg << role << " #" << index << " failed BRepAlgoAPI_Check:";
@@ -120,7 +125,8 @@ std::string judge(BooleanType type, const TopoDS_Shape& result, const BooleanOpt
     if (result.IsNull()) return "result is null";
     const bool empty = !TopExp_Explorer(result, TopAbs_FACE).More();
     if (type == BooleanType::Fuse && empty) return "fuse result is empty";
-    if (!BRepCheck_Analyzer(result).IsValid()) return "result is invalid (BRepCheck_Analyzer)";
+    // BRepCheck of the sub-shapes on OCCT's thread pool with runParallel; the verdict is the same.
+    if (!BRepCheck_Analyzer(result, true, opt.runParallel).IsValid()) return "result is invalid (BRepCheck_Analyzer)";
     out.volume = volumeOf(result);
     out.area.reset();
 
@@ -234,11 +240,11 @@ Result<BooleanResult> booleanOp(BooleanType type, const std::vector<TopoDS_Shape
         if (options.checkInputs) {
             std::string problems;
             for (std::size_t i = 0; i < arguments.size(); ++i) {
-                const std::string p = checkInput(arguments[i], "argument", i);
+                const std::string p = checkInput(arguments[i], "argument", i, options.runParallel);
                 if (!p.empty()) problems += (problems.empty() ? "" : "; ") + p;
             }
             for (std::size_t i = 0; i < tools.size(); ++i) {
-                const std::string p = checkInput(tools[i], "tool", i);
+                const std::string p = checkInput(tools[i], "tool", i, options.runParallel);
                 if (!p.empty()) problems += (problems.empty() ? "" : "; ") + p;
             }
             if (!problems.empty()) return Error{ErrorCode::InvalidInput, problems};

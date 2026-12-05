@@ -8,6 +8,7 @@
 #include <optional>
 #include <utility>
 #include <string>
+#include <vector>
 
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
@@ -27,6 +28,7 @@
 #include <IMeshTools_Parameters.hxx>
 #include <NCollection_IndexedDataMap.hxx>
 #include <NCollection_List.hxx>
+#include <OSD_ThreadPool.hxx>
 #include <Poly_Polygon3D.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangulation.hxx>
@@ -47,66 +49,103 @@ namespace {
 
 using EdgeFaceMap = NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>;
 
+// Calls fn(thread, i) for i in [0, count): on OCCT's default thread pool when parallel (the
+// cores in native, the module's threads in WebAssembly with pthreads; the calling thread only
+// in the single-threaded module), else in order in the calling thread. Every call writes only
+// its own slot, so the result does not depend on the thread count.
+template <typename Fn>
+void forEachIndex(bool parallel, std::size_t count, Fn&& fn) {
+    if (count == 0) {
+        return;
+    }
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    parallel = false;  // WebAssembly without pthreads: no threads to start
+#endif
+    if (parallel && count > 1) {
+        const occ::handle<OSD_ThreadPool>& pool = OSD_ThreadPool::DefaultPool();
+        if (!pool.IsNull() && pool->NbThreads() > 1) {
+            OSD_ThreadPool::Launcher launcher(*pool, static_cast<int>(std::min<std::size_t>(count, pool->NbThreads())));
+            if (launcher.NbThreads() > 1) {
+                launcher.Perform(0, static_cast<int>(count), fn);
+                return;
+            }
+        }
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        fn(-1, static_cast<int>(i));
+    }
+}
+
 void appendPoint(std::vector<float>& out, const gp_XYZ& p) {
     out.push_back(static_cast<float>(p.X()));
     out.push_back(static_cast<float>(p.Y()));
     out.push_back(static_cast<float>(p.Z()));
 }
 
-// Appends the triangulation of one face. Returns false when the face has none.
-bool appendFace(const TopoDS_Face& face, std::uint32_t faceIndex, Mesh& mesh) {
+void writePoint(float* out, const gp_XYZ& p) {
+    out[0] = static_cast<float>(p.X());
+    out[1] = static_cast<float>(p.Y());
+    out[2] = static_cast<float>(p.Z());
+}
+
+// Place of one face in the output arrays: counts from its triangulation, offsets by a prefix
+// sum over the faces in TopologyIndex order (the layout does not depend on threads).
+struct FaceSlot {
+    occ::handle<Poly_Triangulation> tri;  // null: no triangulation (Mesh::missingFaces)
     TopLoc_Location location;
-    const occ::handle<Poly_Triangulation>& tri = BRep_Tool::Triangulation(face, location);
-    if (tri.IsNull() || tri->NbNodes() == 0 || tri->NbTriangles() == 0) {
-        return false;
-    }
-    const gp_Trsf trsf = location.Transformation();
+    std::size_t nodeBase = 0;   // first vertex
+    std::size_t indexBase = 0;  // first entry of Mesh::indices
+};
+
+// Writes the triangulation of one face into its slot of mesh.positions/normals/indices. Reads
+// only the face, so faces are written in parallel.
+void writeFace(const TopoDS_Face& face, const FaceSlot& slot, Mesh& mesh) {
+    const Poly_Triangulation& tri = *slot.tri;
+    const gp_Trsf trsf = slot.location.Transformation();
     const bool reversed = face.Orientation() == TopAbs_REVERSED;
-    const int nbNodes = tri->NbNodes();
-    const auto base = static_cast<std::uint32_t>(mesh.positions.size() / 3);
+    const int nbNodes = tri.NbNodes();
+    const auto base = static_cast<std::uint32_t>(slot.nodeBase);
 
     std::vector<gp_XYZ> nodes(nbNodes);
     for (int n = 1; n <= nbNodes; ++n) {
-        nodes[n - 1] = tri->Node(n).Transformed(trsf).XYZ();
+        nodes[n - 1] = tri.Node(n).Transformed(trsf).XYZ();
     }
 
     // Triangles in outward winding: the triangulation follows the surface parametrisation
     // (Du x Dv), which points inward on a REVERSED face.
-    FaceSpan span;
-    span.faceIndex = faceIndex;
-    span.firstIndex = static_cast<std::uint32_t>(mesh.indices.size());
+    std::uint32_t* index = mesh.indices.data() + slot.indexBase;
     std::vector<gp_XYZ> fanNormals(nbNodes, gp_XYZ(0.0, 0.0, 0.0));
-    for (int t = 1; t <= tri->NbTriangles(); ++t) {
+    for (int t = 1; t <= tri.NbTriangles(); ++t) {
         int n1 = 0, n2 = 0, n3 = 0;
-        tri->Triangle(t).Get(n1, n2, n3);
+        tri.Triangle(t).Get(n1, n2, n3);
         if (reversed) {
             std::swap(n2, n3);
         }
-        mesh.indices.push_back(base + static_cast<std::uint32_t>(n1 - 1));
-        mesh.indices.push_back(base + static_cast<std::uint32_t>(n2 - 1));
-        mesh.indices.push_back(base + static_cast<std::uint32_t>(n3 - 1));
+        *index++ = base + static_cast<std::uint32_t>(n1 - 1);
+        *index++ = base + static_cast<std::uint32_t>(n2 - 1);
+        *index++ = base + static_cast<std::uint32_t>(n3 - 1);
         // Area-weighted triangle normal, used where the surface normal is undefined.
         const gp_XYZ cross = (nodes[n2 - 1] - nodes[n1 - 1]).Crossed(nodes[n3 - 1] - nodes[n1 - 1]);
         fanNormals[n1 - 1] += cross;
         fanNormals[n2 - 1] += cross;
         fanNormals[n3 - 1] += cross;
     }
-    span.indexCount = static_cast<std::uint32_t>(mesh.indices.size()) - span.firstIndex;
-    mesh.faceSpans.push_back(span);
 
     // Exact normals from the surface at the node's UV; the adaptor carries the face location,
     // so they come out in global coordinates.
-    const bool useSurface = tri->HasUVNodes() && !BRep_Tool::Surface(face).IsNull();
+    const bool useSurface = tri.HasUVNodes() && !BRep_Tool::Surface(face).IsNull();
     std::optional<BRepAdaptor_Surface> surface;
     if (useSurface) {
         surface.emplace(face, false);
     }
+    float* position = mesh.positions.data() + 3 * slot.nodeBase;
+    float* normalOut = mesh.normals.data() + 3 * slot.nodeBase;
     for (int n = 1; n <= nbNodes; ++n) {
-        appendPoint(mesh.positions, nodes[n - 1]);
+        writePoint(position + 3 * (n - 1), nodes[n - 1]);
         gp_XYZ normal = fanNormals[n - 1];
         bool fromSurface = false;
         if (surface) {
-            const gp_Pnt2d uv = tri->UVNode(n);
+            const gp_Pnt2d uv = tri.UVNode(n);
             BRepLProp_SLProps props(*surface, uv.X(), uv.Y(), 1, Precision::Confusion());
             if (props.IsNormalDefined()) {
                 normal = props.Normal().XYZ();
@@ -122,15 +161,15 @@ bool appendFace(const TopoDS_Face& face, std::uint32_t faceIndex, Mesh& mesh) {
                 normal /= length;
             }
         }
-        appendPoint(mesh.normals, normal);
+        writePoint(normalOut + 3 * (n - 1), normal);
     }
-    return true;
 }
 
 // Polyline of one edge: its polygon on the triangulation of an adjacent face, or its own 3D
-// polygon for an edge without faces. Returns false when neither exists.
-bool appendEdge(const TopoDS_Edge& edge, std::uint32_t edgeIndex,
-                const EdgeFaceMap& edgeFaces, Mesh& mesh) {
+// polygon for an edge without faces. Empty when neither exists. Reads only, so edges are
+// processed in parallel.
+std::optional<EdgePolyline> edgePolyline(const TopoDS_Edge& edge, std::uint32_t edgeIndex,
+                                         const EdgeFaceMap& edgeFaces) {
     EdgePolyline polyline;
     polyline.edgeIndex = edgeIndex;
     if (const NCollection_List<TopoDS_Shape>* faces = edgeFaces.Seek(edge)) {
@@ -150,22 +189,20 @@ bool appendEdge(const TopoDS_Edge& edge, std::uint32_t edgeIndex,
             for (int i = 1; i <= polygon->NbNodes(); ++i) {
                 appendPoint(polyline.points, tri->Node(polygon->Node(i)).Transformed(trsf).XYZ());
             }
-            mesh.edgePolylines.push_back(std::move(polyline));
-            return true;
+            return polyline;
         }
     }
     TopLoc_Location location;
     const occ::handle<Poly_Polygon3D>& polygon = BRep_Tool::Polygon3D(edge, location);
     if (polygon.IsNull() || polygon->NbNodes() < 2) {
-        return false;
+        return std::nullopt;
     }
     const gp_Trsf trsf = location.Transformation();
     const NCollection_Array1<gp_Pnt>& nodes = polygon->Nodes();
     for (int i = nodes.Lower(); i <= nodes.Upper(); ++i) {
         appendPoint(polyline.points, nodes(i).Transformed(trsf).XYZ());
     }
-    mesh.edgePolylines.push_back(std::move(polyline));
-    return true;
+    return polyline;
 }
 
 // Model builder of one batch that keeps the size of the whole shape: with relative deflection
@@ -303,25 +340,6 @@ std::vector<TopoDS_Compound> meshingBatches(const Shape& shape, const TopologyIn
     return batches;
 }
 
-// Reserves the output arrays for the triangulations of all faces, so that they are not
-// reallocated (and briefly held twice) while growing.
-void reserveMesh(const TopologyIndex& index, Mesh& mesh) {
-    std::size_t nodes = 0;
-    std::size_t triangles = 0;
-    for (const FaceInfo& info : index.faces()) {
-        TopLoc_Location location;
-        const occ::handle<Poly_Triangulation>& tri = BRep_Tool::Triangulation(info.face, location);
-        if (!tri.IsNull()) {
-            nodes += static_cast<std::size_t>(tri->NbNodes());
-            triangles += static_cast<std::size_t>(tri->NbTriangles());
-        }
-    }
-    mesh.positions.reserve(3 * nodes);
-    mesh.normals.reserve(3 * nodes);
-    mesh.indices.reserve(3 * triangles);
-    mesh.faceSpans.reserve(index.faces().size());
-}
-
 }  // namespace
 
 Result<Mesh> tessellate(const Shape& shape, const TessellationParams& params) {
@@ -361,27 +379,64 @@ Result<Mesh> tessellate(const Shape& shape, const TessellationParams& params) {
         }
         // One BRepMesh run per batch: its discrete model and working allocators are released
         // before the next batch, so the peak follows the largest batch, not the whole file.
+        // With inParallel the batches themselves run on OCCT's thread pool (each batch is a set
+        // of whole parts: no face or edge is shared between batches, so the runs write to
+        // disjoint TShapes); BRepMesh inside a batch takes the pool threads left free. The mesh
+        // does not depend on the batch layout, so neither on the threads; the peak grows to at
+        // most (threads) batches at a time.
         const std::size_t faceLimit = params.batchFaceLimit > 0 ? params.batchFaceLimit : index.faces().size();
-        for (const TopoDS_Compound& batch : meshingBatches(shape, index, faceLimit)) {
-            BRepMesh_IncrementalMesh mesher;
-            mesher.SetShape(batch);
-            mesher.ChangeParameters() = meshParams;
-            occ::handle<BRepMesh_Context> context = new BRepMesh_Context(meshParams.MeshAlgo);
-            context->SetModelBuilder(new WholeShapeSizeModelBuilder(maxSize));
-            mesher.Perform(context);
-            if (!mesher.IsDone()) {
-                return R::failure(ErrorCode::OperationFailed,
-                                  "BRepMesh_IncrementalMesh failed (status flags " +
-                                      std::to_string(mesher.GetStatusFlags()) + ")");
+        const std::vector<TopoDS_Compound> batches = meshingBatches(shape, index, faceLimit);
+        std::vector<std::optional<std::string>> batchFailures(batches.size());
+        auto meshBatch = [&](int, int b) {
+            std::optional<std::string>& failure = batchFailures[static_cast<std::size_t>(b)];
+            try {
+                BRepMesh_IncrementalMesh mesher;
+                mesher.SetShape(batches[static_cast<std::size_t>(b)]);
+                mesher.ChangeParameters() = meshParams;
+                occ::handle<BRepMesh_Context> context = new BRepMesh_Context(meshParams.MeshAlgo);
+                context->SetModelBuilder(new WholeShapeSizeModelBuilder(maxSize));
+                mesher.Perform(context);
+                if (!mesher.IsDone()) {
+                    failure = "BRepMesh_IncrementalMesh failed (status flags " +
+                              std::to_string(mesher.GetStatusFlags()) + ")";
+                }
+            } catch (const Standard_Failure& f) {
+                failure = failureText(f);
+            } catch (const std::exception& e) {
+                failure = e.what();
+            }
+        };
+        forEachIndex(params.inParallel, batches.size(), meshBatch);
+        for (const auto& failure : batchFailures) {
+            if (failure) {
+                return R::failure(ErrorCode::OperationFailed, *failure);
             }
         }
 
+        // Output layout: faces in TopologyIndex order, each at its prefix-sum offset; then the
+        // faces are written in parallel (with inParallel), each into its own slice.
+        const std::size_t faceCount = index.faces().size();
+        std::vector<FaceSlot> slots(faceCount);
         Mesh mesh;
-        reserveMesh(index, mesh);
-        for (std::size_t i = 0; i < index.faces().size(); ++i) {
-            if (!appendFace(index.faces()[i].face, static_cast<std::uint32_t>(i), mesh)) {
+        std::size_t nodes = 0;
+        std::size_t indices = 0;
+        for (std::size_t i = 0; i < faceCount; ++i) {
+            FaceSlot& slot = slots[i];
+            const occ::handle<Poly_Triangulation>& tri = BRep_Tool::Triangulation(index.faces()[i].face, slot.location);
+            if (tri.IsNull() || tri->NbNodes() == 0 || tri->NbTriangles() == 0) {
                 mesh.missingFaces.push_back(static_cast<std::uint32_t>(i));
+                continue;
             }
+            slot.tri = tri;
+            slot.nodeBase = nodes;
+            slot.indexBase = indices;
+            FaceSpan span;
+            span.faceIndex = static_cast<std::uint32_t>(i);
+            span.firstIndex = static_cast<std::uint32_t>(indices);
+            span.indexCount = static_cast<std::uint32_t>(3 * tri->NbTriangles());
+            mesh.faceSpans.push_back(span);
+            nodes += static_cast<std::size_t>(tri->NbNodes());
+            indices += 3 * static_cast<std::size_t>(tri->NbTriangles());
         }
         if (params.requireAllFaces && !mesh.missingFaces.empty()) {
             std::string list;
@@ -396,15 +451,57 @@ Result<Mesh> tessellate(const Shape& shape, const TessellationParams& params) {
                                   std::to_string(index.faces().size()) +
                                   " faces have no triangulation (face indices: " + list + ")");
         }
+        mesh.positions.resize(3 * nodes);
+        mesh.normals.resize(3 * nodes);
+        mesh.indices.resize(indices);
+        std::vector<std::optional<std::string>> faceFailures(faceCount);
+        forEachIndex(params.inParallel, faceCount, [&](int, int i) {
+            const FaceSlot& slot = slots[static_cast<std::size_t>(i)];
+            if (slot.tri.IsNull()) {
+                return;
+            }
+            try {
+                writeFace(index.faces()[static_cast<std::size_t>(i)].face, slot, mesh);
+            } catch (const Standard_Failure& f) {
+                faceFailures[static_cast<std::size_t>(i)] = failureText(f);
+            } catch (const std::exception& e) {
+                faceFailures[static_cast<std::size_t>(i)] = e.what();
+            }
+        });
+        for (const auto& failure : faceFailures) {
+            if (failure) {
+                return R::failure(ErrorCode::OperationFailed, *failure);
+            }
+        }
 
         EdgeFaceMap edgeFaces;
         TopExp::MapShapesAndAncestors(shape.occt(), TopAbs_EDGE, TopAbs_FACE, edgeFaces);
-        for (std::size_t i = 0; i < index.edges().size(); ++i) {
-            const EdgeInfo& info = index.edges()[i];
+        const std::size_t edgeCount = index.edges().size();
+        std::vector<std::optional<EdgePolyline>> polylines(edgeCount);
+        std::vector<std::optional<std::string>> edgeFailures(edgeCount);
+        forEachIndex(params.inParallel, edgeCount, [&](int, int i) {
+            const EdgeInfo& info = index.edges()[static_cast<std::size_t>(i)];
             if (info.curve == CurveType::Degenerated) {
-                continue;  // collapsed to a point: nothing to draw
+                return;  // collapsed to a point: nothing to draw
             }
-            if (!appendEdge(info.edge, static_cast<std::uint32_t>(i), edgeFaces, mesh)) {
+            try {
+                polylines[static_cast<std::size_t>(i)] = edgePolyline(info.edge, static_cast<std::uint32_t>(i), edgeFaces);
+            } catch (const Standard_Failure& f) {
+                edgeFailures[static_cast<std::size_t>(i)] = failureText(f);
+            } catch (const std::exception& e) {
+                edgeFailures[static_cast<std::size_t>(i)] = e.what();
+            }
+        });
+        for (std::size_t i = 0; i < edgeCount; ++i) {
+            if (edgeFailures[i]) {
+                return R::failure(ErrorCode::OperationFailed, *edgeFailures[i]);
+            }
+            if (index.edges()[i].curve == CurveType::Degenerated) {
+                continue;
+            }
+            if (polylines[i]) {
+                mesh.edgePolylines.push_back(std::move(*polylines[i]));
+            } else {
                 mesh.missingEdges.push_back(static_cast<std::uint32_t>(i));
             }
         }
