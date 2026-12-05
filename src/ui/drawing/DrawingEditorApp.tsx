@@ -543,6 +543,24 @@ export default function DrawingEditorApp({
     }
   };
 
+  // DXF underlay of the current sheet (docs/ui/DRAWING_UI.md, "Подложка DXF"): the file is read
+  // by the kernel; scale 1, centred in the frame; the counts and DXF warnings go to the status line.
+  const onImportUnderlay = async (files: FileList | null) => {
+    const sid = sheetIdRef.current;
+    if (!files || files.length === 0 || !sid) return;
+    const file = files[0];
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    await run(t('drawing.underlay.imported', { name: file.name }), async (d) => {
+      const r = await d.addUnderlay(sid, bytes, { source: file.name });
+      const counts = Object.entries(r.counts)
+        .map(([k, n]) => `${k} × ${n}`)
+        .join(', ');
+      const skipped = Object.entries(r.skipped).map(([k, n]) => `${k} × ${n}`);
+      const notes = [t('drawing.underlay.counts', { counts }), ...(skipped.length ? [t('drawing.underlay.skipped', { list: skipped.join(', ') })] : []), ...r.dxfWarnings];
+      return { ...r, warnings: [...notes, ...r.warnings] };
+    });
+  };
+
   const onSave = async () => {
     const d = drawingRef.current;
     if (!d || !desc) return;
@@ -994,6 +1012,10 @@ export default function DrawingEditorApp({
       openDrawing: (e) => void onOpenDrawing(e.target.files),
       openDrawingRef: openDrawingInput,
       replaceModel: (e) => void onReplaceModel(e.target.files),
+      importUnderlay: (e) => {
+        void onImportUnderlay(e.target.files);
+        e.target.value = '';
+      },
       save: () => void onSave(),
       undo: () => onUndoRedo(true),
       redo: () => onUndoRedo(false),
@@ -1579,6 +1601,42 @@ export default function DrawingEditorApp({
                   </li>
                 ))}
               </ul>
+              {(sheet.underlays ?? []).length > 0 && (
+                <>
+                  <h2>{t('drawing.underlay.title')}</h2>
+                  <ul className="dr-list" data-testid="underlay-list">
+                    {(sheet.underlays ?? []).map((u) => (
+                      <li key={u.id} data-testid={`underlay-${u.id}`} data-entities={u.entities} data-scale={u.scale}>
+                        <span>{u.id}</span> {u.source || t('drawing.underlay.title')} · {t('drawing.underlay.entities', { count: u.entities })}
+                        {(['x', 'y', 'scale'] as const).map((field) => (
+                          <label key={field} className="dr-inline">
+                            {t(`drawing.underlay.${field}`)}
+                            <input
+                              className="dr-tol"
+                              data-testid={`underlay-${field}-${u.id}`}
+                              defaultValue={String(field === 'scale' ? u.scale : u.position[field === 'x' ? 0 : 1])}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                              }}
+                              onBlur={(e) => {
+                                const v = Number(e.target.value.replace(',', '.'));
+                                const old = field === 'scale' ? u.scale : u.position[field === 'x' ? 0 : 1];
+                                if (!Number.isFinite(v) || v === old) return;
+                                const changes =
+                                  field === 'scale' ? { scale: v } : { position: (field === 'x' ? [v, u.position[1]] : [u.position[0], v]) as [number, number] };
+                                run(t('drawing.underlay.changed'), (h) => h.setUnderlay(sheet.id, u.id, changes));
+                              }}
+                            />
+                          </label>
+                        ))}
+                        <button title={t('drawing.remove')} data-testid={`underlay-remove-${u.id}`} onClick={() => run(t('drawing.underlay.removed'), (h) => h.removeUnderlay(sheet.id, u.id))}>
+                          ×
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
               <TechnicalRequirements
                 key={`${sheet.id}-${sheet.technicalRequirements.join('|')}`}
                 items={sheet.technicalRequirements}

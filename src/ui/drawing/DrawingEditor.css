@@ -58,6 +58,7 @@
 .dr-list li.dr-selected { background: #e3ecf8; }
 .dr-list li button { margin-left: auto; border: none; background: none; cursor: pointer; }
 .dr-tol { width: 46px; }
+.dr-inline { display: inline-flex; align-items: center; gap: 2px; margin-left: 4px; }
 .dr-dangling { color: var(--dr-error); }
 .dr-error-text { color: var(--dr-error); }
 .dr-stale { border-color: var(--dr-stale); }
