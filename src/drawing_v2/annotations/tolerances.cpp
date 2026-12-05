@@ -82,6 +82,29 @@ constexpr double kNA = std::numeric_limits<double>::quiet_NaN();  // для да
 
 using Fine = std::array<double, 41>;
 
+}  // namespace
+
+double fundamentalDeviationRoundingStepUm(double magnitudeUm) {
+    const double v = std::abs(magnitudeUm);
+    struct Step {
+        double upTo, step;
+    };
+    static constexpr Step kSteps[] = {{45, 1},    {60, 2},    {100, 5},    {200, 5},     {300, 10},
+                                      {560, 10},  {600, 20},  {800, 20},   {1000, 20},   {2000, 50},
+                                      {5000, 100}, {10000, 200}, {20000, 500}};
+    for (const Step& s : kSteps) {
+        if (v <= s.upTo) return s.step;
+    }
+    return 1000.0;
+}
+
+double roundFundamentalDeviationUm(double valueUm) {
+    const double step = fundamentalDeviationRoundingStepUm(valueUm);
+    return std::round(valueUm / step) * step;
+}
+
+namespace {
+
 // Таблица основных отклонений буквы: 25 значений до 500 мм и 16 — свыше 500 мм (kNA — не
 // определено).
 Fine makeFine(const std::array<double, 25>& small, const std::array<double, 16>& large) {
@@ -119,6 +142,17 @@ const std::map<std::string, Fine>& upperShaft() {
         {"c", makeFine({-60, -70, -80, -95, -95, -110, -110, -120, -130, -140, -150, -170, -180,
                         -200, -210, -230, -240, -260, -280, -300, -330, -360, -400, -440, -480},
                        kLargeNA)},
+        // cd, ef, fg — для точной механики, только до 10 мм (ISO 286-1, табл. 2; формула табл. 4 —
+        // среднее геометрическое c и d, e и f, f и g). Требуют сверки (STANDARDS_VERIFICATION.md).
+        {"cd", makeFine({-34, -46, -56, kNA, kNA, kNA, kNA, kNA, kNA, kNA, kNA, kNA, kNA,
+                         kNA, kNA, kNA, kNA, kNA, kNA, kNA, kNA, kNA, kNA, kNA, kNA},
+                        kLargeNA)},
+        {"ef", makeFine({-10, -14, -18, kNA, kNA, kNA, kNA, kNA, kNA, kNA, kNA, kNA, kNA,
+                         kNA, kNA, kNA, kNA, kNA, kNA, kNA, kNA, kNA, kNA, kNA, kNA},
+                        kLargeNA)},
+        {"fg", makeFine({-4, -6, -8, kNA, kNA, kNA, kNA, kNA, kNA, kNA, kNA, kNA, kNA,
+                         kNA, kNA, kNA, kNA, kNA, kNA, kNA, kNA, kNA, kNA, kNA, kNA},
+                        kLargeNA)},
         {"d", makeFine({-20, -30, -40, -50, -50, -65, -65, -80, -80, -100, -100, -120, -120,
                         -145, -145, -145, -170, -170, -170, -190, -190, -210, -210, -230, -230},
                        {-260, -260, -290, -290, -320, -320, -350, -350, -390, -390, -430, -430, -480, -480, -520, -520})},
@@ -175,20 +209,17 @@ const std::map<std::string, Fine>& lowerShaft() {
                             kLargeNA)},
         };
         // r, s, t, u свыше 500 мм по формулам ISO 286-1, табл. 4: s = IT7 + 0,4·D, t = IT7 + 0,63·D,
-        // u = IT7 + D, r — среднее геометрическое p и s; D — среднее геометрическое границ
-        // промежуточного интервала. Округление (до 10 мкм, от 1000 мкм — до 50 мкм; r до 250 мкм —
-        // до 5 мкм) выбрано здесь и может отличаться от таблиц стандарта на шаг округления.
-        auto roundTo = [](double v, double step) { return std::round(v / step) * step; };
-        auto big = [&](double v) { return v < 1000.0 ? roundTo(v, 10.0) : roundTo(v, 50.0); };
+        // u = IT7 + D, r — среднее геометрическое p и s (табличных); D — среднее геометрическое
+        // границ промежуточного интервала. Округление — правило округления основных отклонений
+        // ISO 286-1 (fundamentalDeviationRoundingStepUm). Требуют сверки с таблицами стандарта.
         for (std::size_t fi = kFineSmall; fi < kFineSteps.size(); ++fi) {
             const double D = std::sqrt(kFineSteps[fi - 1] * kFineSteps[fi]);
             const double it7 = itAt(mainOfFine(fi), 7);
-            const double s = big(it7 + 0.4 * D);
+            const double s = roundFundamentalDeviationUm(it7 + 0.4 * D);
             t.at("s")[fi] = s;
-            t.at("t")[fi] = big(it7 + 0.63 * D);
-            t.at("u")[fi] = big(it7 + D);
-            const double r = std::sqrt(t.at("p")[fi] * s);
-            t.at("r")[fi] = r < 250.0 ? roundTo(r, 5.0) : big(r);
+            t.at("t")[fi] = roundFundamentalDeviationUm(it7 + 0.63 * D);
+            t.at("u")[fi] = roundFundamentalDeviationUm(it7 + D);
+            t.at("r")[fi] = roundFundamentalDeviationUm(std::sqrt(t.at("p")[fi] * s));
         }
         return t;
     }();
@@ -284,6 +315,14 @@ Result<double> shaftFundamentalFormulaUm(double nominalMm, const std::string& le
     if (l == "e") return -11.0 * std::pow(D, 0.41);
     if (l == "f") return -5.5 * std::pow(D, 0.41);
     if (l == "g") return -2.5 * std::pow(D, 0.34);
+    // cd, ef, fg — среднее геометрическое соседних букв (ISO 286-1, табл. 4).
+    if (l == "cd" || l == "ef" || l == "fg") {
+        const std::string a = l.substr(0, 1), b = l.substr(1, 1);
+        const auto fa = shaftFundamentalFormulaUm(nominalMm, a);
+        const auto fb = shaftFundamentalFormulaUm(nominalMm, b);
+        if (!fa || !fb) return invalid("ISO 286-1: no formula for '" + letter + "' at this size");
+        return -std::sqrt(fa.value() * fb.value());
+    }
     if (l == "k") return large ? 0.0 : 0.6 * std::cbrt(D);
     if (l == "m") return large ? 0.024 * D + 12.6 : it(7) - it(6);
     if (l == "n") return large ? 0.04 * D + 21.0 : 5.0 * std::pow(D, 0.34);
@@ -341,7 +380,7 @@ Result<ToleranceClass> parseToleranceClass(const std::string& text) {
     const bool known = upperShaft().count(l) || lowerShaft().count(l) || l == "js" || l == "j";
     if (!known) {
         return invalid("tolerance class '" + text +
-                       "': fundamental deviation not supported (a..h, js, j, k, m, n, p, r, s, t, u, v, x, y, z, za, zb, zc and A..H, JS, J, K, M, N, P, R, S, T, U, V, X, Y, Z, ZA, ZB, ZC)");
+                       "': fundamental deviation not supported (a, b, c, cd, d, e, ef, f, fg, g, h, js, j, k, m, n, p, r, s, t, u, v, x, y, z, za, zb, zc and the same in upper case)");
     }
     return ToleranceClass{letter, grade};
 }
@@ -376,8 +415,14 @@ Result<LimitDeviations> limitDeviations(double nominalMm, const ToleranceClass& 
     if (l == "j") {
         if (large) return invalid("ISO 286-1: fundamental deviations j, J are not defined for sizes over 500 mm");
         if (!cls.hole()) {
-            if (cls.grade < 5 || cls.grade > 7) return invalid("ISO 286-1: j is tabulated for IT5, IT6 and IT7 only");
-            d.lowerUm = (cls.grade == 7 ? kJ7 : kJ56)[*mi];
+            if (cls.grade < 5 || cls.grade > 8) return invalid("ISO 286-1: j is tabulated for IT5…IT8 only");
+            if (cls.grade == 8) {
+                // j8 — только до 3 мм: ei = −6 мкм (ISO 286-1, табл. 3; требует сверки).
+                if (*mi != 0) return invalid("ISO 286-1: j8 is tabulated only for sizes up to 3 mm");
+                d.lowerUm = -6.0;
+            } else {
+                d.lowerUm = (cls.grade == 7 ? kJ7 : kJ56)[*mi];
+            }
             d.upperUm = d.lowerUm + it;
             d.fundamentalUm = d.lowerUm;
         } else {

@@ -68,6 +68,7 @@ export function dxfSummary(r: DxfSketchImport, t: Translate): string[] {
       circles: r.imported.circles,
       polylines: r.imported.polylines,
       segments: r.imported.polylineSegments,
+      splines: r.imported.splines,
     }),
   );
   lines.push(t('sketch.dxf.points', { points: r.points, merged: r.merged }));

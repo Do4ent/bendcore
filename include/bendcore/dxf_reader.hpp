@@ -1,8 +1,8 @@
 #pragma once
 
 // Чтение DXF (ASCII): заголовок ($ACADVER, $INSUNITS, $DWGCODEPAGE), таблица слоёв и
-// примитивы LINE, ARC, CIRCLE, LWPOLYLINE (с выпуклостью), POLYLINE/VERTEX (2D), TEXT,
-// MTEXT раздела ENTITIES. Координаты возвращаются в единицах файла; перевод в мм —
+// примитивы LINE, ARC, CIRCLE, LWPOLYLINE (с выпуклостью), POLYLINE/VERTEX (2D), SPLINE
+// (B-сплайн/NURBS по управляющим точкам или по определяющим точкам), TEXT, MTEXT раздела ENTITIES. Координаты возвращаются в единицах файла; перевод в мм —
 // scaleToMillimeters. Описание, ограничения и правила: docs/drawing/DXF_IMPORT.md.
 
 #include <bendcore/kernel/result.hpp>
@@ -87,6 +87,41 @@ struct Text {
     std::string style = "STANDARD";
 };
 
+// SPLINE: B-сплайн или NURBS в мировой СК (Z отбрасывается). Задан управляющими точками
+// (10/20) с узлами (40) и весами (41) или только определяющими точками (11/21) с
+// необязательными касательными на концах (12/22, 13/23). Кривая — splineCurve.
+struct Spline {
+    EntityProps props;
+    int flags = 0;   // 70: 1 — замкнутый, 2 — периодический, 4 — рациональный, 8 — плоский, 16 — линейный
+    int degree = 3;  // 71
+    std::vector<double> knots;            // 40
+    std::vector<double> weights;          // 41; пусто — все веса 1
+    std::vector<Point2D> control_points;  // 10/20
+    std::vector<Point2D> fit_points;      // 11/21
+    std::optional<Point2D> start_tangent;  // 12/22 (направление)
+    std::optional<Point2D> end_tangent;    // 13/23 (направление)
+    double knot_tolerance = 1e-10;     // 42
+    double control_tolerance = 1e-10;  // 43
+    double fit_tolerance = 1e-10;      // 44
+
+    bool closed() const { return (flags & 1) != 0; }
+    bool periodic() const { return (flags & 2) != 0; }
+    bool rational() const { return (flags & 4) != 0; }
+};
+
+// NURBS-кривая в зажатом виде: кратность крайних узлов degree + 1, концы кривой — первый и
+// последний полюса; knots.size() == poles.size() + degree + 1. Область параметра —
+// [knots[degree], knots[poles.size()]].
+struct NurbsCurve {
+    int degree = 3;
+    std::vector<double> knots;
+    std::vector<Point2D> poles;
+    std::vector<double> weights;  // пусто — нерациональная (все веса 1)
+
+    double first() const { return knots[std::size_t(degree)]; }
+    double last() const { return knots[poles.size()]; }
+};
+
 struct Layer {
     std::string name;
     int color = 7;  // ACI; отрицательный — слой выключен
@@ -104,15 +139,17 @@ struct Document {
     std::vector<Circle> circles;
     std::vector<Arc> arcs;
     std::vector<Polyline> polylines;
+    std::vector<Spline> splines;  // только сплайны, для которых splineCurve успешна
     std::vector<Text> texts;
     // Примитивы раздела ENTITIES, которые не читаются: тип → число (например
-    // "SPLINE", "INSERT", "ARC (OCS)" — дуга в наклонной плоскости).
+    // "INSERT", "ARC (OCS)" — дуга в наклонной плоскости, "SPLINE (invalid)" — сплайн с
+    // несогласованными данными, причина — в warnings).
     std::map<std::string, int> skipped;
     // Отклонения, при которых данные прочитаны с потерей (например, Z ≠ 0 отброшена).
     std::vector<std::string> warnings;
 
     std::size_t entity_count() const {
-        return lines.size() + circles.size() + arcs.size() + polylines.size() + texts.size();
+        return lines.size() + circles.size() + arcs.size() + polylines.size() + splines.size() + texts.size();
     }
     const Layer* find_layer(const std::string& name) const;
 };
@@ -130,7 +167,8 @@ bool isDxfPath(const std::string& path);
 // Миллиметров в одной единице $INSUNITS; пусто для 0 (без единиц) и неизвестных кодов.
 std::optional<double> millimetersPerUnit(int insunits);
 
-// Копия документа в мм: координаты, радиусы, высоты текста умножены на коэффициент
+// Копия документа в мм: координаты (в том числе управляющие и определяющие точки сплайнов),
+// радиусы, высоты текста умножены на коэффициент
 // millimetersPerUnit; insunits = 4. Ошибка InvalidInput, если единицы не заданы.
 Result<Document> scaleToMillimeters(const Document& doc);
 
@@ -143,5 +181,25 @@ struct BulgeArc {
 };
 // Ошибка InvalidInput: bulge = 0 или p1 совпадает с p2.
 Result<BulgeArc> bulgeToArc(Point2D p1, Point2D p2, double bulge);
+
+// Кривая сплайна в зажатом виде (docs/drawing/DXF_IMPORT.md, «SPLINE»):
+// * по управляющим точкам — узлы из файла (без узлов — равномерный зажатый вектор), веса,
+//   если заданы; незажатый (в том числе периодический) узловой вектор приводится к зажатому
+//   вставкой узлов (алгоритм Бёма) на границах области [U_p, U_{m−p}] — кривая не меняется;
+// * по определяющим точкам — кубическая интерполяция как в AutoCAD/BricsCAD (и в ezdxf
+//   fit_points_to_cad_cv): параметры по длинам хорд, «естественные» узлы, на концах —
+//   касательные 12/13 (если заданы обе; модуль — суммарная длина хорд) или C''=0.
+// Ошибка InvalidInput: степень < 1, мало точек, число узлов ≠ полюсы + степень + 1, узлы
+// убывают, веса не положительны или их число ≠ числу полюсов, совпадающие определяющие точки.
+Result<NurbsCurve> splineCurve(const Spline& spline);
+
+// Точка кривой при параметре u (вне области — ближайший конец). Алгоритм де Бура в
+// однородных координатах.
+Point2D evaluate(const NurbsCurve& curve, double u);
+
+// Ломаная по кривой: каждый ненулевой интервал узлов делится пополам, пока отклонение
+// середины дуги от хорды больше tolerance (не меньше 4 отрезков на интервал, глубина ≤ 16).
+// Первая и последняя точки — концы кривой.
+std::vector<Point2D> flatten(const NurbsCurve& curve, double tolerance);
 
 }  // namespace bendcore::dxf

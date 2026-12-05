@@ -60,6 +60,96 @@ Document parseOk(const std::string& text) {
 
 }  // namespace
 
+// SPLINE по аналитике: квадратичная кривая Безье C(1/2) = P0/4 + P1/2 + P2/4; рациональная
+// четверть окружности (веса 1, √2/2, 1) лежит на окружности; незажатый равномерный
+// квадратичный сплайн начинается в середине первых двух полюсов (свойство равномерного
+// B-сплайна 2-й степени); дюймы переводятся в мм; неверные данные — в skipped с причиной.
+TEST(DxfReader, SplinesAnalytic) {
+    const std::string w = std::to_string(std::sqrt(0.5));
+    const P body = {
+        // Безье 2-й степени без узлов (зажатый равномерный вектор по умолчанию).
+        {0, "SPLINE"}, {8, "S"}, {70, "8"}, {71, "2"}, {73, "3"}, {10, "0"}, {20, "0"}, {30, "0"},
+        {10, "2"}, {20, "4"}, {30, "0"}, {10, "4"}, {20, "0"}, {30, "0"},
+        // Четверть окружности R 1 (рациональная).
+        {0, "SPLINE"}, {70, "12"}, {71, "2"}, {72, "6"}, {73, "3"}, {40, "0"}, {40, "0"}, {40, "0"},
+        {40, "1"}, {40, "1"}, {40, "1"}, {41, "1"}, {41, w}, {41, "1"}, {10, "1"}, {20, "0"},
+        {10, "1"}, {20, "1"}, {10, "0"}, {20, "1"},
+        // Незажатый равномерный квадратичный: узлы 0…6 для 4 полюсов.
+        {0, "SPLINE"}, {71, "2"}, {40, "0"}, {40, "1"}, {40, "2"}, {40, "3"}, {40, "4"}, {40, "5"}, {40, "6"},
+        {10, "0"}, {20, "0"}, {10, "10"}, {20, "0"}, {10, "10"}, {20, "10"}, {10, "0"}, {20, "10"},
+        // Неверный: 5 узлов на 3 полюса степени 2.
+        {0, "SPLINE"}, {71, "2"}, {40, "0"}, {40, "0"}, {40, "1"}, {40, "1"}, {40, "1"},
+        {10, "0"}, {20, "0"}, {10, "1"}, {20, "1"}, {10, "2"}, {20, "0"}};
+    const Document d = parseOk(dxf(concat({header("AC1015", 1), entities(body), kEof})));
+    ASSERT_EQ(d.splines.size(), 3u);
+    EXPECT_EQ(d.skipped.at("SPLINE (invalid)"), 1);
+    ASSERT_FALSE(d.warnings.empty());
+    EXPECT_NE(d.warnings.back().find("knots"), std::string::npos) << d.warnings.back();
+
+    auto bez = splineCurve(d.splines[0]);
+    ASSERT_TRUE(bez.ok()) << bez.error().message;
+    const Point2D m = evaluate(bez.value(), 0.5 * (bez.value().first() + bez.value().last()));
+    EXPECT_NEAR(m.x, 2.0, kTol);
+    EXPECT_NEAR(m.y, 2.0, kTol);
+
+    auto arc = splineCurve(d.splines[1]);
+    ASSERT_TRUE(arc.ok());
+    for (double u : {0.0, 0.1, 0.37, 0.5, 0.81, 1.0}) {
+        const Point2D q = evaluate(arc.value(), u);
+        EXPECT_NEAR(std::hypot(q.x, q.y), 1.0, 1e-6) << u;  // 41 записан с 6 знаками
+    }
+
+    auto open = splineCurve(d.splines[2]);
+    ASSERT_TRUE(open.ok());
+    EXPECT_NEAR(open.value().first(), 2.0, kTol);
+    EXPECT_NEAR(open.value().last(), 4.0, kTol);
+    EXPECT_NEAR(open.value().poles.front().x, 5.0, kTol);  // середина P0P1
+    EXPECT_NEAR(open.value().poles.front().y, 0.0, kTol);
+    EXPECT_NEAR(open.value().poles.back().x, 5.0, kTol);  // середина P2P3
+    EXPECT_NEAR(open.value().poles.back().y, 10.0, kTol);
+
+    // Дюймы: точки ×25,4, кривая подобна.
+    auto mm = scaleToMillimeters(d);
+    ASSERT_TRUE(mm.ok());
+    auto bezMm = splineCurve(mm.value().splines[0]);
+    ASSERT_TRUE(bezMm.ok());
+    const Point2D mm2 = evaluate(bezMm.value(), 0.5 * (bezMm.value().first() + bezMm.value().last()));
+    EXPECT_NEAR(mm2.x, 50.8, 1e-9);
+    EXPECT_NEAR(mm2.y, 50.8, 1e-9);
+
+    // Ломаная: концы — концы кривой, отклонение середин отрезков от окружности ≤ допуска.
+    const auto poly = flatten(arc.value(), 1e-4);
+    ASSERT_GE(poly.size(), 5u);
+    EXPECT_NEAR(poly.front().x, 1.0, kTol);
+    EXPECT_NEAR(poly.back().y, 1.0, kTol);
+    for (std::size_t i = 0; i + 1 < poly.size(); ++i) {
+        const double mx = 0.5 * (poly[i].x + poly[i + 1].x), my = 0.5 * (poly[i].y + poly[i + 1].y);
+        EXPECT_LE(1.0 - std::hypot(mx, my), 1.2e-4);
+    }
+}
+
+// Определяющие точки на прямой дают прямую (интерполяция воспроизводит линейные данные);
+// повторяющаяся определяющая точка — неверный сплайн.
+TEST(DxfReader, SplineFitPoints) {
+    const P body = {{0, "SPLINE"}, {71, "3"}, {74, "4"}, {11, "0"}, {21, "0"}, {11, "1"}, {21, "2"},
+                    {11, "3"}, {21, "6"}, {11, "7"}, {21, "14"},
+                    {0, "SPLINE"}, {71, "3"}, {74, "3"}, {11, "0"}, {21, "0"}, {11, "0"}, {21, "0"}, {11, "1"}, {21, "1"}};
+    const Document d = parseOk(dxf(concat({header("AC1015", 4), entities(body), kEof})));
+    ASSERT_EQ(d.splines.size(), 1u);
+    EXPECT_EQ(d.skipped.at("SPLINE (invalid)"), 1);
+    auto c = splineCurve(d.splines[0]);
+    ASSERT_TRUE(c.ok()) << c.error().message;
+    EXPECT_EQ(c.value().degree, 3);
+    EXPECT_EQ(c.value().poles.size(), 6u);  // n + 3
+    for (double u = 0.0; u <= 1.0; u += 0.05) {
+        const Point2D q = evaluate(c.value(), u);
+        EXPECT_NEAR(q.y, 2.0 * q.x, 1e-9) << u;
+    }
+    const Point2D end = evaluate(c.value(), 1.0);
+    EXPECT_NEAR(end.x, 7.0, 1e-12);
+    EXPECT_NEAR(end.y, 14.0, 1e-12);
+}
+
 TEST(DxfReader, LinesCirclesArcsAndLayersWithCrlf) {
     const P tables = {{0, "SECTION"}, {2, "TABLES"}, {0, "TABLE"}, {2, "LAYER"}, {70, "2"},
                       {0, "LAYER"},   {2, "0"},      {70, "0"},    {62, "7"},    {6, "CONTINUOUS"},
@@ -264,7 +354,7 @@ TEST(DxfReader, ExtrusionDirections) {
                     {20, "2"},     {210, "0"},  {220, "0"}, {230, "-1"},
                     // Наклонная плоскость — не читается, учитывается в skipped.
                     {0, "CIRCLE"}, {10, "0"},   {20, "0"},  {40, "1"},  {210, "0.6"}, {220, "0"}, {230, "0.8"},
-                    {0, "SPLINE"}, {8, "0"},    {0, "INSERT"}, {2, "BLOCK1"}};
+                    {0, "SPLINE"}, {8, "0"},    {0, "INSERT"}, {2, "BLOCK1"}};  // SPLINE без точек — неверный
     const Document d = parseOk(dxf(concat({header("AC1015", 4), entities(body), kEof})));
     ASSERT_EQ(d.arcs.size(), 1u);
     EXPECT_DOUBLE_EQ(d.arcs[0].center.x, -10.0);
@@ -276,7 +366,7 @@ TEST(DxfReader, ExtrusionDirections) {
     EXPECT_DOUBLE_EQ(d.polylines[0].vertices[0].bulge, -0.5);
     EXPECT_TRUE(d.circles.empty());
     EXPECT_EQ(d.skipped.at("CIRCLE (OCS)"), 1);
-    EXPECT_EQ(d.skipped.at("SPLINE"), 1);
+    EXPECT_EQ(d.skipped.at("SPLINE (invalid)"), 1);
     EXPECT_EQ(d.skipped.at("INSERT"), 1);
 }
 

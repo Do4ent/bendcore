@@ -496,6 +496,7 @@ describe('drawing ribbon', () => {
     openModel: noop,
     openDrawing: noop,
     replaceModel: noop,
+    importUnderlay: noop,
     save: noop,
     undo: noop,
     redo: noop,
@@ -520,7 +521,7 @@ describe('drawing ribbon', () => {
   test('tabs and groups of the drawing editor', () => {
     const r = drawingRibbon(t, state, actions);
     expect(layout(r)).toEqual([
-      ['Виды', ['Главный вид', 'Проекционные виды', 'Дополнительный вид', 'Модель', 'Вид']],
+      ['Виды', ['Главный вид', 'Проекционные виды', 'Дополнительный вид', 'Модель', 'Подложка', 'Вид']],
       ['Разрезы', ['Разрезы и сечения', 'Выносные элементы']],
       ['Размеры', ['Линейные размеры', 'Компоновка', 'Справочные']],
       ['Обозначения', ['Поверхности и базы', 'Позиции']],

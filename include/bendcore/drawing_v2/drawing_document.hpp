@@ -21,6 +21,7 @@
 #include <bendcore/drawing_v2/bearings.hpp>
 #include <bendcore/drawing_v2/balloon_layout.hpp>
 #include <bendcore/drawing_v2/title_block.hpp>
+#include <bendcore/drawing_v2/underlay.hpp>
 #include <bendcore/drawing_v2/view_cache.hpp>
 #include <bendcore/drawing_v2/view_sheet.hpp>
 #include <bendcore/modeling/naming.hpp>
@@ -433,6 +434,8 @@ struct SheetDef {
     std::optional<annotations::RoughnessSpec> roughnessRemainder;  // знак в правом верхнем углу
     std::vector<std::string> technicalRequirements;
     bool partsList = false;  // перечень составных частей ISO 7573 над основной надписью (сборка)
+    // Подложки из DXF (underlay.hpp): тонкие линии на слое UNDERLAY под видами листа.
+    std::vector<UnderlayItem> underlays;
 };
 
 // Групповой рабочий чертёж детали ГОСТ 2.113 (способ с таблицей исполнений): изображение

@@ -68,6 +68,8 @@ export interface DrawingRibbonActions {
   openDrawing(e: ChangeEvent<HTMLInputElement>): void;
   openDrawingRef?: Ref<HTMLInputElement>;
   replaceModel(e: ChangeEvent<HTMLInputElement>): void;
+  /** DXF file chosen as an underlay of the current sheet. */
+  importUnderlay(e: ChangeEvent<HTMLInputElement>): void;
   save(): void;
   undo(): void;
   redo(): void;
@@ -235,6 +237,23 @@ export function drawingRibbon(t: Translate, s: DrawingRibbonState, a: DrawingRib
               accept: '.json,application/json',
               disabled: off,
               onFiles: a.replaceModel,
+            },
+          ],
+        },
+        {
+          id: 'underlay',
+          label: t('ribbon.group.underlay'),
+          items: [
+            {
+              id: 'importUnderlay',
+              kind: 'file',
+              testId: 'import-underlay',
+              icon: 'import',
+              label: t('drawing.underlay.import'),
+              tip: t('drawing.underlay.importHint'),
+              accept: '.dxf,image/vnd.dxf,application/dxf',
+              disabled: off,
+              onFiles: a.importUnderlay,
             },
           ],
         },

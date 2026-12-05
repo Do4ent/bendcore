@@ -8,7 +8,6 @@
 #include "test_drawing_document_support.hpp"
 #include "balloon_checks.hpp"
 
-#include <bendcore/assembly_v2/roller_bearings.hpp>
 #include <bendcore/drawing_v2/balloon_layout.hpp>
 #include <bendcore/drawing_v2/bearings.hpp>
 #include <bendcore/drawing_v2/export.hpp>
@@ -28,6 +27,7 @@
 
 #include <cmath>
 #include <set>
+#include <bendcore/assembly_v2/roller_bearings.hpp>
 
 using namespace ddtest;
 using namespace bendcore::assembly_v2;
@@ -1058,6 +1058,112 @@ TEST(DrawingAssemblyConventions, BalloonLayoutTwelvePositionsOrderedWithoutCross
         EXPECT_TRUE(tb::crossingLeaders(bp).empty()) << tb::join(tb::crossingLeaders(bp));
         EXPECT_TRUE(tb::leadersCrossingLines(bp, dims).empty()) << tb::join(tb::leadersCrossingLines(bp, dims));
         EXPECT_TRUE(tb::shelvesHitting(bp, o.obstacles.boxes, o.obstacles.lines, st).empty()) << perm[0];
+    }
+}
+
+// Препятствия полок позиций — обозначения разрезов и знаки (ГОСТ 2.109, 2.305, 2.309): вид сверху
+// T несёт линию сечения А–А (штрихи разомкнутой линии за контуром, стрелки-заливки, буквы «А»);
+// на главном виде F — знак шероховатости на верхней кромке корпуса у правого края. Позиции обоих
+// видов — колонной справа, там, где штрих, стрелка с буквой и знак. Ни полка с номером, ни
+// линия-выноска не задевают отрезков, дуг, окружностей и заливок слоя SYMBOLS, знака
+// шероховатости и габаритов их надписей.
+TEST(DrawingAssemblyConventions, BalloonsAvoidSectionMarksAndSymbols) {
+    using namespace bendcore::drawing_v2::test_balloons;
+    namespace test_balloons = bendcore::drawing_v2::test_balloons;
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    DefinitionId housing = 0, shaft = 0;
+    auto doc = housingAndShaft(housing, shaft);
+    auto snap = snapshotAssembly(doc);
+    ASSERT_TRUE(snap.ok());
+    const ModelSnapshot& m = snap.value();
+    // Позиции составной части ставятся на первом виде, где она изображена: проверяются два листа —
+    // позиции на виде сверху (линия сечения) и на главном виде (знак шероховатости).
+    for (int withBalloons : {1, 0}) {
+    SCOPED_TRACE(withBalloons == 1 ? "positions on the top view" : "positions on the front view");
+    DrawingDocument d;
+    d.model().kind = ModelKind::Assembly;
+    SheetDef s = sheetWithSection();
+    // Плоскость y = 12 (через вал и корпус): линия сечения на виде сверху — на высоте, где без
+    // препятствий встала бы полка позиции 2 (проверено: без учёта обозначений тест не проходит).
+    s.views[2].planePoint = {0, 12, 0};
+    s.views[withBalloons].autoBalloons = true;
+    s.views[withBalloons].balloonLine = an::BalloonLine::Right;
+    RoughnessItem r;
+    r.id = "Ra1";
+    r.view = "F";
+    auto top = circleEdge(m, {0, 0, 40}, 45);
+    ASSERT_TRUE(top);
+    r.edge = elementReference(m, md::ElementKind::Edge, *top).value();
+    r.at = 0.97;
+    r.spec.value = "3,2";
+    s.roughness.push_back(r);
+    d.sheets().push_back(s);
+    d.setFont(font);
+    views::ViewCache cache(16, 2);
+    auto rep = d.update(m, cache);
+    ASSERT_TRUE(rep.ok()) << rep.error().message;
+    const ComputedSheet& cs = d.computedSheets()[0];
+    ASSERT_EQ(cs.roughness.size(), 1u);
+    ASSERT_TRUE(cs.roughness[0].has_value());
+    ASSERT_EQ(cs.balloons.size(), 2u);  // корпус и вал
+
+    an::AnnotationStyle style;
+    style.font = d.textMetrics(font);
+    // Препятствия, собранные тестом независимо: примитивы обозначений на листе (слой SYMBOLS) и знак.
+    std::vector<LineSeg> segs;
+    std::vector<Rect> boxes;
+    auto arc = [&](Point2 c, double rad, double a0, double sweep) {
+        const int n = 72;
+        for (int k = 0; k < n; ++k) {
+            const double t0 = (a0 + sweep * k / n) * M_PI / 180, t1 = (a0 + sweep * (k + 1) / n) * M_PI / 180;
+            segs.push_back({{c.x + rad * std::cos(t0), c.y + rad * std::sin(t0)}, {c.x + rad * std::cos(t1), c.y + rad * std::sin(t1)}});
+        }
+    };
+    auto poly = [&](const std::vector<Point2>& p, bool closed) {
+        for (std::size_t k = 0; k + 1 < p.size(); ++k) segs.push_back({p[k], p[k + 1]});
+        if (closed && p.size() > 2) segs.push_back({p.back(), p.front()});
+    };
+    auto sheets = d.render(font);
+    ASSERT_TRUE(sheets.ok()) << sheets.error().message;
+    std::size_t marks = 0, letters = 0;
+    for (const bendcore::drawing_v2::Entity& e : sheets.value()[0].entities()) {
+        if (e.layer != "SYMBOLS") continue;
+        ++marks;
+        if (const auto* l = std::get_if<LineSeg>(&e.geometry)) segs.push_back(*l);
+        else if (const auto* p = std::get_if<Polyline>(&e.geometry)) poly(p->points, p->closed);
+        else if (const auto* f = std::get_if<SolidFill>(&e.geometry)) poly(f->points, true);
+        else if (const auto* c = std::get_if<Circle>(&e.geometry)) arc(c->center, c->radius, 0, 360);
+        else if (const auto* a = std::get_if<Arc>(&e.geometry)) {
+            double sw = std::fmod(a->endDeg - a->startDeg, 360.0);
+            arc(a->center, a->radius, a->startDeg, sw <= 0 ? sw + 360 : sw);
+        } else if (const auto* t = std::get_if<Text>(&e.geometry)) {
+            ++letters;
+            const double w = an::estimateTextWidth(t->utf8, t->height, style.font);
+            boxes.push_back({t->position.x - w, t->position.y - t->height, t->position.x + w, t->position.y + t->height});
+        }
+    }
+    EXPECT_GT(marks, 0u);
+    EXPECT_GT(letters, 0u);  // буквы «А» у стрелок и над разрезом
+    const an::SymbolGeometry& g = *cs.roughness[0];
+    for (const LineSeg& l : g.lines) segs.push_back(l);
+    for (const Polyline& p : g.polylines) poly(p.points, p.closed);
+    for (const auto& lb : g.labels) {
+        const double w = an::estimateTextWidth(lb.text, lb.height, style.font);
+        boxes.push_back({lb.position.x - 0.5, lb.position.y - 0.5, lb.position.x + w + 0.5, lb.position.y + lb.height + 0.5});
+    }
+    for (std::size_t i = 0; i < cs.balloons.size(); ++i) {
+        const an::Balloon& b = cs.balloons[i];
+        const Rect box = an::balloonShelfBox(b, {}, style);
+        for (const LineSeg& l : segs) {
+            EXPECT_FALSE(segmentHitsRect(l.a, l.b, box)) << cs.balloonViews[i] << " position " << b.text << ": shelf on a mark or symbol line";
+            EXPECT_FALSE(segmentsCross(b.target, b.at, l.a, l.b)) << cs.balloonViews[i] << " position " << b.text << ": leader crosses a mark";
+        }
+        for (const Rect& t : boxes) {
+            EXPECT_FALSE(test_balloons::rectsOverlap(box, t)) << cs.balloonViews[i] << " position " << b.text << ": shelf on a letter or symbol text";
+            EXPECT_FALSE(segmentHitsRect(b.target, b.at, t)) << cs.balloonViews[i] << " position " << b.text << ": leader through a letter";
+        }
+    }
     }
 }
 

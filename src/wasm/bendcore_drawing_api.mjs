@@ -240,6 +240,24 @@ export class DrawingHandle {
     return this.#call('removeLocalSection', sheet, view, index);
   }
 
+  /**
+   * DXF underlay of a sheet (docs/drawing/DXF_IMPORT.md): bytes - Uint8Array of the DXF file;
+   * options {id, source, unitMm, layers, tolerance, position: [x, y], scale}.
+   */
+  addUnderlay(sheet, bytes, options = {}) {
+    if (!(bytes instanceof Uint8Array)) throw new KernelError('InvalidInput', 'addUnderlay() expects a Uint8Array');
+    return this.#call('addUnderlay', sheet, bytes, text(options));
+  }
+
+  /** Moves or rescales an underlay: {position: [x, y], scale, source}. */
+  setUnderlay(sheet, id, changes) {
+    return this.#call('setUnderlay', sheet, id, text(changes));
+  }
+
+  removeUnderlay(sheet, id) {
+    return this.#call('removeUnderlay', sheet, id);
+  }
+
   /** Drags the dimension text to the sheet point (x, y): new offset / text shift / leader angle. */
   moveDimension(sheet, id, x, y) {
     return this.#call('moveDimension', sheet, id, x, y);

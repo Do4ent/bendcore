@@ -980,6 +980,103 @@ describe('reference dimension from a saved measurement (GOST 2.307 «*», ISO 12
   });
 });
 
+// DXF underlay of a sheet (docs/drawing/DXF_IMPORT.md, "Подложка листа чертежа"): the ezdxf file
+// tests/dxf/sketch/plate_inch.dxf (inches; CONTOUR 4 x 2 in of separate lines, HOLES circle
+// r 0.25 in at (1, 1), DIMS line and text, FROZEN frozen layer, a line in paper space).
+describe('DXF underlay', () => {
+  // DXF entities of a layer: {type, groups: Map code -> [values]}.
+  const entitiesOn = (pairs, layer) => {
+    const out = [];
+    let cur = null;
+    for (const [c, v] of pairs) {
+      if (c === 0) {
+        if (cur && cur.groups.get(8)?.[0] === layer) out.push(cur);
+        cur = { type: v, groups: new Map() };
+      } else if (cur) {
+        if (!cur.groups.has(c)) cur.groups.set(c, []);
+        cur.groups.get(c).push(v);
+      }
+    }
+    return out;
+  };
+  const num = (e, c) => Number(e.groups.get(c)[0]);
+  const IN = 25.4;
+  const dxfBytes = () => new Uint8Array(fs.readFileSync(path.join(repo, 'tests/dxf/sketch/plate_inch.dxf')));
+  const near = (a, b, tol = 1e-6) => Math.abs(a - b) < tol;
+  const sheetDxf = (drawing) => dxfPairs(new TextDecoder().decode(drawing.exportSheet('S1', 'dxf')));
+
+  test('import, placement in the exported DXF, move and scale, undo, save and load', () => {
+    const drawing = kernel.createFromPart(partJson, { properties: PROPS });
+    try {
+      drawing.addView('S1', { kind: 'base', standard: 'front' });
+      const r = drawing.addUnderlay('S1', dxfBytes(), { source: 'plate_inch.dxf', position: [100, 60] });
+      assert.equal(r.id, 'U1');
+      assert.deepEqual(r.counts, { CIRCLE: 1, LINE: 5, TEXT: 1 });
+      assert.equal(r.skipped['layer off'], 1);
+      assert.equal(r.skipped['paper space'], 1);
+      assert.deepEqual(r.dxfWarnings, []);
+      const u = drawing.describe().sheets[0].underlays[0];
+      assert.equal(u.source, 'plate_inch.dxf');
+      assert.equal(u.entities, 7);
+      // Bounds: the contour from x = 0, the DIMS line at y = -0.5 in.
+      assert.ok(near(u.bounds.min[0], 100) && near(u.bounds.min[1], 60 - 0.5 * IN), JSON.stringify(u.bounds));
+
+      let ents = entitiesOn(sheetDxf(drawing), 'UNDERLAY');
+      const lines = ents.filter((e) => e.type === 'LINE');
+      // The bottom side of the contour (0, 0)–(4, 0) in.
+      assert.ok(
+        lines.some((e) => near(num(e, 10), 100) && near(num(e, 20), 60) && near(num(e, 11), 100 + 4 * IN) && near(num(e, 21), 60)),
+        'contour line',
+      );
+      const circle = ents.find((e) => e.type === 'CIRCLE');
+      assert.ok(circle && near(num(circle, 10), 100 + IN) && near(num(circle, 20), 60 + IN) && near(num(circle, 40), 0.25 * IN), 'hole');
+
+      // Scale 1:2 about the DXF origin at the same sheet point.
+      drawing.setUnderlay('S1', 'U1', { scale: 0.5 });
+      ents = entitiesOn(sheetDxf(drawing), 'UNDERLAY');
+      const c2 = ents.find((e) => e.type === 'CIRCLE');
+      assert.ok(near(num(c2, 10), 100 + 0.5 * IN) && near(num(c2, 40), 0.125 * IN), 'scaled hole');
+      assert.equal(drawing.describe().history.undoLabel, 'setUnderlay');
+      assert.ok(drawing.save().includes('"underlays"'));
+
+      // Undo restores scale 1; remove; undo brings the underlay back.
+      drawing.undo();
+      assert.equal(drawing.describe().sheets[0].underlays[0].scale, 1);
+      drawing.removeUnderlay('S1', 'U1');
+      assert.equal(drawing.describe().sheets[0].underlays.length, 0);
+      assert.equal(entitiesOn(sheetDxf(drawing), 'UNDERLAY').length, 0);
+      drawing.undo();
+      assert.equal(drawing.describe().sheets[0].underlays.length, 1);
+
+      // Without a position the underlay is centred in the frame of the sheet.
+      const r2 = drawing.addUnderlay('S1', dxfBytes(), { layers: ['CONTOUR'] });
+      assert.equal(r2.id, 'U2');
+      const b = r2.underlay.bounds;
+      const sheet = drawing.describe().sheets[0];
+      assert.ok(near((b.min[0] + b.max[0]) / 2, (20 + sheet.width - 5) / 2) && near((b.min[1] + b.max[1]) / 2, sheet.height / 2), JSON.stringify(b));
+
+      // Errors: a duplicate id, not a DXF, nothing to take, unknown underlay, bad scale; nothing is recorded.
+      const depth = drawing.describe().history.undoDepth;
+      expectKernelError(() => drawing.addUnderlay('S1', dxfBytes(), { id: 'U1' }), 'InvalidInput', 'duplicate id');
+      expectKernelError(() => drawing.addUnderlay('S1', new TextEncoder().encode('not a dxf'), {}), 'ParseError', 'not a DXF');
+      expectKernelError(() => drawing.addUnderlay('S1', dxfBytes(), { layers: ['NONE'] }), 'InvalidInput', 'nothing to take');
+      expectKernelError(() => drawing.setUnderlay('S1', 'U9', { scale: 2 }), 'InvalidInput', 'unknown underlay');
+      expectKernelError(() => drawing.setUnderlay('S1', 'U1', { scale: 0 }), 'InvalidInput', 'scale 0');
+      assert.equal(drawing.describe().history.undoDepth, depth);
+
+      // The saved drawing keeps the underlays.
+      const { drawing: copy } = kernel.load(drawing.save(), partJson);
+      try {
+        assert.deepEqual(copy.describe().sheets[0].underlays, drawing.describe().sheets[0].underlays);
+      } finally {
+        copy.dispose();
+      }
+    } finally {
+      drawing.dispose();
+    }
+  });
+});
+
 // Undo and redo cover the model: a parameter change, an update by the model and the drawing edits
 // are steps of one history (docs/ui/DRAWING_UI.md, «Отмена и модель»). The bracket's length A is
 // the width of the front view: the expected widths are the typed values 60 and 80 (times the view

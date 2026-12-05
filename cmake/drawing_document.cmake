@@ -18,11 +18,14 @@ add_library(bendcore_drawing_document STATIC
   src/drawing_v2/document/section_rules.cpp
   src/drawing_v2/document/history.cpp
   src/drawing_v2/document/reference_dimension_item.cpp
+  src/drawing_v2/document/underlay.cpp
 )
 target_include_directories(bendcore_drawing_document PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # nlohmann/json (MIT) — только для формата файла (serialization.cpp).
 target_include_directories(bendcore_drawing_document PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 target_link_libraries(bendcore_drawing_document PUBLIC bendcore_drawing_annotations)
+# Подложка листа из DXF (underlay.cpp): чтение DXF — bendcore_dxf.
+target_link_libraries(bendcore_drawing_document PRIVATE bendcore_dxf)
 target_compile_features(bendcore_drawing_document PUBLIC cxx_std_20)
 if(NOT MSVC)
   target_compile_options(bendcore_drawing_document PRIVATE -Wall -Wextra)
@@ -38,6 +41,7 @@ add_executable(test_drawing_document
   tests/drawing_v2/test_support.cpp
   tests/drawing_v2/test_drawing_document_support.cpp
   tests/drawing_v2/test_drawing_document_parts.cpp
+  tests/drawing_v2/test_drawing_document_reference_kits.cpp
   tests/drawing_v2/test_drawing_document_assembly.cpp
   tests/drawing_v2/test_drawing_document_subassembly.cpp
   tests/drawing_v2/test_drawing_document_io.cpp
@@ -53,6 +57,7 @@ add_executable(test_drawing_document
   tests/drawing_v2/test_drawing_document_part_properties.cpp
   tests/drawing_v2/test_drawing_document_materials_zones.cpp
   tests/drawing_v2/test_drawing_document_reference_dims.cpp
+  tests/drawing_v2/test_drawing_document_underlay.cpp
 )
 target_include_directories(test_drawing_document PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/drawing_v2
                            ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
