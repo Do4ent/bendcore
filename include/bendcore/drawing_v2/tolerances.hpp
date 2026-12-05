@@ -29,8 +29,17 @@ Result<double> standardToleranceUm(double nominalMm, int grade);
 // для D > 500 IT1…IT4 = 2I, 2,7I, 3,7I, 5I.
 Result<double> standardToleranceFormulaUm(double nominalMm, int grade);
 
+// Правило округления основных отклонений ISO 286-1 (приложение, «Округление значений основных
+// отклонений», столбец a…g до 500 мм и d…u свыше 500 мм): шаг, мкм, по модулю значения —
+// до 45 — 1, 45…60 — 2, 60…200 — 5, 200…560 — 10, 560…1000 — 20, 1000…2000 — 50,
+// 2000…5000 — 100, 5000…10000 — 200, 10000…20000 — 500, дальше 1000. Применяется к r, s, t, u
+// свыше 500 мм. Требует сверки с текстом стандарта (STANDARDS_VERIFICATION.md).
+double fundamentalDeviationRoundingStepUm(double magnitudeUm);
+double roundFundamentalDeviationUm(double valueUm);
+
 // Основное отклонение вала по формуле ISO 286-1, табл. 4, без округления: es для a…g, ei для
-// k…zc; D — среднее геометрическое границ промежуточного интервала. Для p, r (до 500 мм) и s
+// k…zc (cd, ef, fg — среднее геометрическое c и d, e и f, f и g); D — среднее геометрическое
+// границ промежуточного интервала. Для p, r (до 500 мм) и s
 // (до 50 мм) формулы нет (в стандарте — табличные значения) — InvalidInput.
 Result<double> shaftFundamentalFormulaUm(double nominalMm, const std::string& letter);
 
@@ -43,9 +52,9 @@ struct ToleranceClass {
     std::string label() const;  // "H7"
 };
 
-// Разбор обозначения поля («H7», «js6», «K7»). Поддерживаемые буквы: валы a, b, c, d, e, f,
-// g, h, js, j, k, m, n, p, r, s, t, u, v, x, y, z, za, zb, zc; отверстия — те же прописными.
-// Не поддерживаются cd, ef, fg (CD, EF, FG).
+// Разбор обозначения поля («H7», «js6», «K7»). Поддерживаемые буквы: валы a, b, c, cd, d, e,
+// ef, f, fg, g, h, js, j, k, m, n, p, r, s, t, u, v, x, y, z, za, zb, zc; отверстия — те же
+// прописными (cd, ef, fg и CD, EF, FG — только до 10 мм).
 // Ошибка InvalidInput — неизвестная буква или квалитет вне 1…18.
 Result<ToleranceClass> parseToleranceClass(const std::string& text);
 
@@ -59,10 +68,10 @@ struct LimitDeviations {
 
 // Отклонения поля для номинального размера. Ошибки InvalidInput: размер вне 0…3150 мм,
 // комбинация, которой нет в ISO 286 (a, b, A, B — для размеров до 1 мм; N свыше IT8 для
-// размеров до 1 мм; j — только IT5…IT7, J — IT6…IT8; свыше 500 мм не определены a, b, c, j, v, x,
-// y, z, za, zb, zc и их прописные; t — только от 24 мм, v — от 14 мм, y — от 18 мм).
-// Свыше 500 мм r, s, t, u — расчёт по формулам табл. 4 с округлением реализации (см.
-// ANNOTATIONS.md, «Что требует сверки»).
+// размеров до 1 мм; j — только IT5…IT8 (j8 — до 3 мм), J — IT6…IT8; cd, ef, fg — до 10 мм;
+// свыше 500 мм не определены a, b, c, j, v, x, y, z, za, zb, zc и их прописные; t — только от
+// 24 мм, v — от 14 мм, y — от 18 мм). Свыше 500 мм r, s, t, u — по формулам табл. 4 с правилом
+// округления roundFundamentalDeviationUm (см. ANNOTATIONS.md, «Что требует сверки»).
 Result<LimitDeviations> limitDeviations(double nominalMm, const ToleranceClass& cls);
 Result<LimitDeviations> limitDeviations(double nominalMm, const std::string& cls);
 
