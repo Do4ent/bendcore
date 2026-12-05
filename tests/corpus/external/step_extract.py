@@ -480,6 +480,15 @@ def _transform_of_cdsr(model, cdsr_args):
     return rep1, rep2, tr
 
 
+def _rep_context(model, n):
+    """Контекст представления (последний аргумент REPRESENTATION и его подтипов)."""
+    for t, a in model.entities.get(n, {}).items():
+        if (t == "REPRESENTATION" or t.endswith("SHAPE_REPRESENTATION")) and len(a) >= 3 \
+           and isinstance(a[2], Ref):
+            return a[2]
+    return None
+
+
 def _structure(model):
     products = {}
     for n in model.of_type("PRODUCT"):
@@ -487,6 +496,7 @@ def _structure(model):
         products[n] = {"id": a[0] if isinstance(a[0], str) else "",
                        "name": a[1] if isinstance(a[1], str) else "",
                        "description": a[2] if isinstance(a[2], str) else ""}
+        products[n]["label"] = products[n]["name"] or products[n]["id"]
     pd_to_prod = {}
     for t in ("PRODUCT_DEFINITION", "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS"):
         for n in model.of_type(t):
@@ -524,9 +534,11 @@ def _structure(model):
                    "id": a[0] if isinstance(a[0], str) else "",
                    "name": a[1] if isinstance(a[1], str) else "",
                    "reference_designator": (a[5] if len(a) > 5 and isinstance(a[5], str) else ""),
-                   "parent": products[pp]["name"] if pp in products else None,
+                   "parent": products[pp]["label"] if pp in products else None,
+                   "parent_ref": pp,
                    "parent_id": products[pp]["id"] if pp in products else None,
-                   "child": products[cp]["name"] if cp in products else None,
+                   "child": products[cp]["label"] if cp in products else None,
+                   "child_ref": cp,
                    "child_id": products[cp]["id"] if cp in products else None,
                    "location_mm": None}
             if n in nauo_loc:
@@ -542,9 +554,7 @@ def _structure(model):
                 p = _mul(parent_f, _inv(child_f))
                 # единица длины контекста представления родителя
                 ctx = None
-                rp = model.get(Ref(r1), "SHAPE_REPRESENTATION", "REPRESENTATION")
-                if rp is not None:
-                    ctx = rp[2]
+                ctx = _rep_context(model, r1 if parent_f is f1 else r2)
                 k = _context_length_mm(model, ctx) if ctx is not None else None
                 if k is None:
                     k = 1.0
@@ -594,7 +604,7 @@ def _validation(model, products, pd_to_prod):
                 ie = model.entities.get(it.n, {}) if isinstance(it, Ref) else {}
                 if "CARTESIAN_POINT" in ie:
                     pt = [float(x) * ctx_k for x in ie["CARTESIAN_POINT"][1]]
-                    out.append({"product": products[prod]["name"], "product_id": products[prod]["id"],
+                    out.append({"product": products[prod]["label"], "product_id": products[prod]["id"],
                                 "scope": scope, "kind": "centroid", "value_mm": pt})
                     continue
                 mri = ie.get("MEASURE_REPRESENTATION_ITEM")
@@ -612,10 +622,78 @@ def _validation(model, products, pd_to_prod):
                     f = u[0]
                     if u[1] not in (None, dim):
                         continue
-                out.append({"product": products[prod]["name"], "product_id": products[prod]["id"],
+                out.append({"product": products[prod]["label"], "product_id": products[prod]["id"],
                             "scope": scope, "kind": kind,
                             "value_mm": float(mri[1].args[0]) * f})
     return out
+
+
+def _solids_by_product(model, pd_to_prod):
+    """Изделие (entity PRODUCT) -> (число тел, число граней их оболочек) по представлениям изделия."""
+    owner = _rep_owner_map(model)
+    seen = {}
+    for n, parts in model.entities.items():
+        rep_args = None
+        for t, a in parts.items():
+            if (t == "REPRESENTATION" or t.endswith("SHAPE_REPRESENTATION")) and len(a) >= 2 \
+               and isinstance(a[1], list):
+                rep_args = a
+                break
+        if rep_args is None or n not in owner:
+            continue
+        prod = pd_to_prod.get(owner[n])
+        if prod is None:
+            continue
+        for it in rep_args[1]:
+            if not isinstance(it, Ref):
+                continue
+            ie = model.entities.get(it.n, {})
+            if "MANIFOLD_SOLID_BREP" in ie:
+                shells = [ie["MANIFOLD_SOLID_BREP"][1]]
+            elif "BREP_WITH_VOIDS" in ie:
+                shells = [ie["BREP_WITH_VOIDS"][1]] + list(ie["BREP_WITH_VOIDS"][2])
+            else:
+                continue
+            nf = 0
+            for sh in shells:
+                se = model.entities.get(sh.n, {}) if isinstance(sh, Ref) else {}
+                for t in ("CLOSED_SHELL", "OPEN_SHELL", "ORIENTED_CLOSED_SHELL"):
+                    if t in se:
+                        # у ORIENTED_CLOSED_SHELL список граней берётся из исходной оболочки
+                        a = se[t]
+                        if t == "ORIENTED_CLOSED_SHELL":
+                            inner = model.entities.get(a[2].n, {}).get("CLOSED_SHELL")
+                            nf += len(inner[1]) if inner else 0
+                        else:
+                            nf += len(a[1])
+            seen[(prod, it.n)] = nf
+    res = {}
+    for (prod, _), nf in seen.items():
+        r = res.setdefault(prod, [0, 0])
+        r[0] += 1
+        r[1] += nf
+    return res
+
+
+def _expected_instances(solids_by_prod, children_by_parent, root_refs):
+    """Тела и грани с учётом вхождений: обход дерева сборки от каждого корня (по entity PRODUCT)."""
+
+    def count(pid, depth=0):
+        if depth > 64:
+            return 0, 0
+        s, f = solids_by_prod.get(pid, [0, 0])
+        for ch in children_by_parent.get(pid, []):
+            cs, cf = count(ch, depth + 1)
+            s += cs
+            f += cf
+        return s, f
+
+    s = f = 0
+    for r in root_refs:
+        a, b = count(r)
+        s += a
+        f += b
+    return s, f
 
 
 def extract(path):
@@ -630,14 +708,28 @@ def extract(path):
             r = _pd_product(model, Ref(n))
             if r:
                 pd_to_prod[n] = r[0]
-    child_set = {x["child"] for x in nauos if x["child"] is not None}
+    child_refs = {x["child_ref"] for x in nauos if x["child_ref"] is not None}
     parent_set = {x["parent"] for x in nauos if x["parent"] is not None}
-    prod_names = sorted({p["name"] for p in products.values()})
+    prod_names = sorted({p["label"] for p in products.values()})
     used_products = {pd_to_prod[n] for n in pd_to_prod}
-    roots = sorted(
-        {products[p]["name"] for p in used_products if products[p]["name"] not in child_set})
+    root_refs = sorted(p for p in used_products if p not in child_refs)
+    roots = sorted({products[p]["label"] for p in root_refs})
     solids = (len(model.of_type("MANIFOLD_SOLID_BREP")) + len(model.of_type("BREP_WITH_VOIDS")))
+    sbp = _solids_by_product(model, pd_to_prod)
+    by_parent = {}
+    for x in nauos:
+        if x["parent_ref"] is not None and x["child_ref"] is not None:
+            by_parent.setdefault(x["parent_ref"], []).append(x["child_ref"])
+    inst_solids, inst_faces = _expected_instances(sbp, by_parent, root_refs)
+    per_product = {}
+    for p, (ns, nf) in sbp.items():
+        e = per_product.setdefault(products[p]["label"], {"solids": 0, "faces": 0})
+        e["solids"] += ns
+        e["faces"] += nf
     return {
+        "instance_solids": inst_solids,
+        "instance_faces": inst_faces,
+        "own_solids": per_product,
         "header": header,
         "entity_count": len(model.entities),
         "products": [products[p] for p in sorted(used_products)],
