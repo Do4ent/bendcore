@@ -44,6 +44,9 @@ def skip(tool, why):
     record("FAIL" if REQUIRE else "SKIP", tool, "программа недоступна", why)
 
 
+# Inkscape без дисплея пишет «Failed to wrap object of type 'GtkRecentManager'» - свойство среды, а не файла
+# (фильтруется в bad ниже); импорт DXF самой программой в этом режиме ждёт окна параметров, поэтому
+# DXF читается её расширением dxf_input.py.
 def which(name):
     return shutil.which(name)
 
@@ -68,8 +71,10 @@ def standard_format(w, h, tol=0.05):
 
 
 def expected_lengths(w, h):
-    """Эталонные длины: края листа и рамка (20 мм слева, 5 мм с остальных сторон)."""
-    return {"край листа по X": w, "край листа по Y": h, "рамка по X": w - 25.0, "рамка по Y": h - 10.0}
+    """Эталонные длины: края листа, рамка (20 мм слева, 5 мм с остальных сторон) и основная надпись
+    формы 1 (185 x 55 мм, ГОСТ 2.104-2006; на листах набора она есть везде)."""
+    return {"край листа по X": w, "край листа по Y": h, "рамка по X": w - 25.0, "рамка по Y": h - 10.0,
+            "основная надпись, ширина (ГОСТ 2.104, форма 1)": 185.0, "основная надпись, высота": 55.0}
 
 
 def check_lengths(tool, what, found, w, h, tol):
@@ -82,7 +87,7 @@ def check_lengths(tool, what, found, w, h, tol):
     if bad:
         record("FAIL", tool, what, "; ".join(bad))
     else:
-        record("ok", tool, what, f"4 эталонных отрезка в пределах {tol} мм ({w:g} x {h:g}, рамка {w - 25:g} x {h - 10:g})")
+        record("ok", tool, what, f"6 эталонных отрезков в пределах {tol} мм ({w:g} x {h:g}, рамка {w - 25:g} x {h - 10:g})")
     return not bad
 
 
@@ -285,7 +290,9 @@ def dxf_librecad(sheets):
         import pdfminer  # noqa: F401
     except ImportError:
         return skip("LibreCAD", "нужен pdfminer.six для чтения PDF LibreCAD")
-    ver = (run(["librecad", "--version"]).stdout.strip().splitlines() or ["LibreCAD"])[0]
+    # librecad --version запускает графическое окно и не завершается: версия - из пакета.
+    dv = run(["dpkg-query", "-W", "-f=${Version}", "librecad"]) if which("dpkg-query") else None
+    ver = "LibreCAD " + (dv.stdout.strip() if dv and dv.returncode == 0 else "")
     for s in one_per_format(sheets):
         with tempfile.TemporaryDirectory() as t:
             p = run(["librecad", "dxf2pdf", "-s", "1", "-f", "0,0,0,0", "-t", t, s.dxf], timeout=600)
@@ -300,7 +307,7 @@ def dxf_librecad(sheets):
                 continue
             found = pdf_segments(out, 1)
             # LibreCAD уменьшает отрезок на половину ширины пера (~0,07 мм): допуск шире векторного.
-            check_lengths(f"LibreCAD {ver.split()[-1] if ver else ''}", f"{s.base} dxf2pdf -s 1 (масштаб 1:1), длины в PDF", found, s.w, s.h, 0.15)
+            check_lengths(ver.strip(), f"{s.base} dxf2pdf -s 1 (масштаб 1:1), длины в PDF", found, s.w, s.h, 0.15)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -396,8 +403,12 @@ def pdf_tools(pdf, sheets):
                 dpi = raster_dpi(w, h)
                 png = os.path.join(tmp, f"mu{i}.png")
                 p = run(["mutool", "draw", "-r", str(dpi), "-c", "gray", "-o", png, pdf, str(i)], timeout=600)
-                if p.returncode != 0 or p.stderr.strip():
-                    record("FAIL", "MuPDF draw", f"стр. {i}", p.stderr[-200:])
+                # «ICC support is not available» - свойство сборки mutool Ubuntu, к файлу не относится;
+                # «page <файл> <N>» - служебная строка mutool.
+                msgs = [l for l in p.stderr.splitlines()
+                        if l.strip() and "ICC support is not available" not in l and not l.startswith("page ")]
+                if p.returncode != 0 or msgs:
+                    record("FAIL", "MuPDF draw", f"стр. {i}", " | ".join(msgs)[-200:])
                 else:
                     measure_raster("MuPDF draw", f"стр. {i} растр", png, w, h, dpi)
     else:
@@ -468,7 +479,7 @@ def pdf_tools(pdf, sheets):
                 png = os.path.join(tmp, f"ink{i}.png")
                 p = run(["inkscape", pdf, f"--pdf-page={i}", "--export-type=png", f"--export-dpi={dpi}", "--export-background=white",
                          "--export-background-opacity=1", f"--export-filename={png}"], timeout=900)
-                bad = [l for l in p.stderr.splitlines() if re.search(r"error|warning|critical", l, re.I)]
+                bad = [l for l in p.stderr.splitlines() if re.search(r"error|warning|critical", l, re.I) and "GtkRecentManager" not in l]
                 if p.returncode != 0 or not os.path.exists(png) or bad:
                     record("FAIL", "Inkscape (PDF)", f"стр. {i} импорт", f"код {p.returncode}; {' | '.join(bad[:2]) or p.stderr[-150:]}")
                 else:
@@ -508,7 +519,7 @@ def svg_tools(sheets):
                     p = run(["inkscape", s.svg, "--export-type=png", f"--export-dpi={dpi}", "--export-background=white",
                              "--export-background-opacity=1", f"--export-filename={png}"], timeout=900)
                     label = name
-                bad = [l for l in p.stderr.splitlines() if re.search(r"error|warning|critical", l, re.I)]
+                bad = [l for l in p.stderr.splitlines() if re.search(r"error|warning|critical", l, re.I) and "GtkRecentManager" not in l]
                 if p.returncode != 0 or not os.path.exists(png) or bad:
                     record("FAIL", label, f"{s.base} открытие без ошибок/предупреждений", f"код {p.returncode}; {' | '.join(bad[:2]) or p.stderr[-150:]}")
                 else:

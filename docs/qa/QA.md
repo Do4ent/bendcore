@@ -353,3 +353,49 @@ Worker: в WASM нет сигналов, и обращение OCCT по нул�
 параллельном `ctest` под общим лимитом памяти тест может упасть из-за нехватки памяти машины,
 отдельно (`-j1`) проходит. После изменения OCCT `known_defects.txt` перегенерируется: прогон
 теста печатает строки `[fuzz] <конфигурация> <цель> #<номер>: <вид>`.
+
+## 8. Экспорт в сторонних программах — `qa_export_interop`
+
+Критерий фазы 4 `docs/V1_READINESS.md`: PDF и DXF открываются в сторонних программах в масштабе 1:1.
+Тест (`cmake/qa_interop.cmake`) выпускает `qa_export_sheets` (`tests/qa/export_sheets.cpp`) —
+DXF и SVG каждого листа и `kit.pdf` из закоммиченных документов `examples/gearbox/` (fixture
+`qa_export_interop_generate`, ~1,5 мин) — и запускает `tests/qa/check_export_interop.py`.
+Эталон не зависит от проверяемого кода: ГОСТ 2.301 (форматы), ГОСТ 2.104 (рамка 20/5/5/5 мм,
+основная надпись формы 1: 185 x 55 мм). Для каждого листа сверяются 6 длин: край листа по X и Y,
+рамка (W-25, H-10), основная надпись. Программы и допуски — `docs/drawing/EXPORT.md`, «Проверено
+в сторонних программах». Растровые проверки находят линии рамки по пикселям (254 dpi; А1 —
+127 dpi) и переводят расстояние в мм; векторные — по координатам отрезков.
+
+**Пропуск.** Программы нет — её проверки пишутся как SKIP с командой установки; ни одна не
+запускалась — код 77 (ctest: пропуск). `BENDCORE_QA_REQUIRE_TOOLS=1` (в `qa.yml` задан) —
+отсутствие программы считается ошибкой.
+
+**Установка (Ubuntu 24.04):**
+
+```bash
+sudo apt-get install -y --no-install-recommends librecad gdal-bin inkscape mupdf-tools ghostscript qpdf \
+  poppler-utils librsvg2-bin python3-pip python3-lxml python3-cssselect python3-numpy python3-pil
+sudo python3 -m pip install --break-system-packages ezdxf pypdf pdfminer.six pypdfium2
+```
+
+**Запуск:**
+
+```bash
+cmake --build build-occt --target qa_export_sheets
+ctest --test-dir build-occt -R qa_export_interop --output-on-failure
+# или вручную, по готовому каталогу:
+build-occt/qa_export_sheets examples/gearbox /tmp/interop && python3 -I tests/qa/check_export_interop.py /tmp/interop
+```
+
+Время: ~8 мин (LibreCAD и Inkscape — самые медленные). Результат 2026-12-05: 68 проверок ok,
+0 FAIL, 0 SKIP (ezdxf, GDAL/OGR, Inkscape DXF-импорт, LibreCAD, pypdf, qpdf, pdfinfo, pdfminer,
+MuPDF, Ghostscript, pdfium, poppler, rsvg-convert, Inkscape PDF/SVG). Ошибок экспорта не найдено.
+Отрицательный контроль (лист растянут по X в 1,01 раза) даёт FAIL у ezdxf, GDAL/OGR, LibreCAD.
+
+**Ограничения.** LibreDWG нет в пакетах Ubuntu 24.04; ODA File Converter, QCAD, AutoCAD, КОМПАС,
+Acrobat не проверялись. Inkscape без дисплея не открывает DXF сам (окно параметров), читается
+расширение `dxf_input.py`; `librecad --version` не завершается (окно) — версия берётся из
+пакета; `-p` у `librecad dxf2pdf` 2.2.0.2 игнорируется (страница А4, длины сверяются в файле).
+Листы редуктора содержат только форматы А1–А3; А4 и А0 проверяются теми же функциями, но
+комплекта с ними в тесте нет.
+
