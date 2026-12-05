@@ -461,6 +461,63 @@ struct Reader {
         return true;
     }
 
+    // SPLINE: координаты — в мировой СК (направление 210 задаёт только плоскость сплайна).
+    Result<bool> spline(const Group& g) {
+        Spline sp;
+        auto o = props(g, sp.props);
+        if (!o) return o.error();
+        BENDCORE_DXF_GET(flags, integer(g, 70, 0));
+        BENDCORE_DXF_GET(degree, integer(g, 71, 3));
+        BENDCORE_DXF_GET(ktol, real(g, 42, 1e-10));
+        BENDCORE_DXF_GET(ctol, real(g, 43, 1e-10));
+        BENDCORE_DXF_GET(ftol, real(g, 44, 1e-10));
+        sp.flags = flags;
+        sp.degree = degree;
+        sp.knot_tolerance = ktol;
+        sp.control_tolerance = ctol;
+        sp.fit_tolerance = ftol;
+        std::optional<Point2D> st, et;
+        double zmax = 0.0;
+        for (const Pair& p : g.pairs) {
+            const int c = p.code;
+            const bool numeric = c == 10 || c == 20 || c == 30 || c == 11 || c == 21 || c == 31 || c == 12 ||
+                                 c == 22 || c == 13 || c == 23 || c == 40 || c == 41;
+            if (!numeric) continue;
+            auto v = toReal(p);
+            if (!v) return v.error();
+            const double x = v.value();
+            std::vector<Point2D>* pts = (c == 20) ? &sp.control_points : (c == 21) ? &sp.fit_points : nullptr;
+            if (pts && pts->empty()) {
+                return parseError(p.line, "SPLINE: group " + std::to_string(c) + " before its X coordinate");
+            }
+            switch (c) {
+                case 10: sp.control_points.push_back({x, 0.0}); break;
+                case 11: sp.fit_points.push_back({x, 0.0}); break;
+                case 20: case 21: pts->back().y = x; break;
+                case 30: case 31: zmax = std::max(zmax, std::fabs(x)); break;
+                case 12: st = Point2D{x, st ? st->y : 0.0}; break;
+                case 22: st = Point2D{st ? st->x : 0.0, x}; break;
+                case 13: et = Point2D{x, et ? et->y : 0.0}; break;
+                case 23: et = Point2D{et ? et->x : 0.0, x}; break;
+                case 40: sp.knots.push_back(x); break;
+                case 41: sp.weights.push_back(x); break;
+                default: break;
+            }
+        }
+        noteZ(zmax);
+        sp.start_tangent = st;
+        sp.end_tangent = et;
+        auto curve = splineCurve(sp);
+        if (!curve) {
+            skip("SPLINE (invalid)");
+            doc.warnings.push_back("SPLINE at line " + std::to_string(g.line) + " is not read: " +
+                                   curve.error().message);
+            return true;
+        }
+        doc.splines.push_back(std::move(sp));
+        return true;
+    }
+
     Result<bool> text(const Group& g) {
         Text t;
         auto o = props(g, t.props);
@@ -671,6 +728,7 @@ Result<Document> parseDxf(std::string_view text) {
                 else if (e.type == "CIRCLE") r = rd.circleOrArc(e, false);
                 else if (e.type == "ARC") r = rd.circleOrArc(e, true);
                 else if (e.type == "LWPOLYLINE") r = rd.lwpolyline(e);
+                else if (e.type == "SPLINE") r = rd.spline(e);
                 else if (e.type == "TEXT") r = rd.text(e);
                 else if (e.type == "MTEXT") r = rd.mtext(e);
                 else if (e.type == "POLYLINE") {
@@ -763,6 +821,10 @@ Result<Document> scaleToMillimeters(const Document& doc) {
     for (Polyline& p : out.polylines) {
         for (PolylineVertex& v : p.vertices) sc(v.point);  // выпуклость безразмерна
     }
+    for (Spline& sp : out.splines) {  // касательные 12/13 — направления, не масштабируются
+        for (Point2D& p : sp.control_points) sc(p);
+        for (Point2D& p : sp.fit_points) sc(p);
+    }
     for (Text& t : out.texts) {
         sc(t.insertion);
         if (t.alignment) sc(*t.alignment);
@@ -788,6 +850,339 @@ Result<BulgeArc> bulgeToArc(Point2D p1, Point2D p2, double bulge) {
     a.start_deg = normDeg(std::atan2(p1.y - a.center.y, p1.x - a.center.x) * 180.0 / kPi);
     a.sweep_deg = 4.0 * std::atan(bulge) * 180.0 / kPi;
     return a;
+}
+
+// --------------------------------------------------------------------------- SPLINE
+
+namespace {
+
+// Интервал узлов, содержащий u: k ∈ [p, n] с U[k] <= u < U[k+1] (n — число полюсов − 1);
+// на правой границе — последний ненулевой интервал (The NURBS Book, A2.1).
+std::size_t findSpan(const std::vector<double>& U, std::size_t n, int p, double u) {
+    const std::size_t lo0 = std::size_t(p);
+    if (u >= U[n + 1]) {
+        std::size_t k = n;
+        while (k > lo0 && U[k] >= U[n + 1]) --k;
+        return k;
+    }
+    if (u <= U[lo0]) {
+        std::size_t k = lo0;
+        while (k < n && U[k + 1] <= u) ++k;
+        return k;
+    }
+    std::size_t lo = lo0, hi = n + 1;
+    while (hi - lo > 1) {
+        const std::size_t mid = (lo + hi) / 2;
+        if (u < U[mid]) hi = mid;
+        else lo = mid;
+    }
+    return lo;
+}
+
+// Ненулевые базисные функции N_{k−p..k, p}(u) (A2.2).
+void basisFuns(const std::vector<double>& U, std::size_t k, int p, double u, std::vector<double>& N) {
+    const std::size_t P = std::size_t(p);
+    N.assign(P + 1, 0.0);
+    std::vector<double> left(P + 1), right(P + 1);
+    N[0] = 1.0;
+    for (std::size_t j = 1; j <= P; ++j) {
+        left[j] = u - U[k + 1 - j];
+        right[j] = U[k + j] - u;
+        double saved = 0.0;
+        for (std::size_t r = 0; r < j; ++r) {
+            const double den = right[r + 1] + left[j - r];
+            const double t = den != 0.0 ? N[r] / den : 0.0;
+            N[r] = saved + right[r + 1] * t;
+            saved = left[j - r] * t;
+        }
+        N[j] = saved;
+    }
+}
+
+struct Homog {
+    double x = 0, y = 0, w = 1;
+};
+
+// Однократная вставка узла u (алгоритм Бёма, The NURBS Book A5.1 при r = 1) в однородных
+// координатах; U[p] <= u <= U[n+1], кратность u не больше p.
+void insertKnot(std::vector<double>& U, std::vector<Homog>& P, int p, double u) {
+    const std::size_t n = P.size() - 1, Pd = std::size_t(p);
+    // k — последний узел, не больший u (U[k] <= u < U[k+1]); s — кратность u.
+    const std::size_t k = std::size_t(std::upper_bound(U.begin(), U.end(), u) - U.begin()) - 1;
+    std::size_t s = 0;
+    for (std::size_t i = k + 1; i-- > 0 && U[i] == u;) ++s;
+    std::vector<Homog> Q(P.size() + 1);
+    for (std::size_t i = 0; i + Pd <= k; ++i) Q[i] = P[i];
+    for (std::size_t i = k - s + 1; i <= n + 1; ++i) Q[i] = P[i - 1];
+    for (std::size_t i = k + 1 - Pd; i + s <= k; ++i) {
+        const double den = U[i + Pd] - U[i];
+        const double a = den != 0.0 ? (u - U[i]) / den : 0.0;
+        Q[i] = {a * P[i].x + (1 - a) * P[i - 1].x, a * P[i].y + (1 - a) * P[i - 1].y,
+                a * P[i].w + (1 - a) * P[i - 1].w};
+    }
+    U.insert(U.begin() + std::ptrdiff_t(k) + 1, u);
+    P = std::move(Q);
+}
+
+std::size_t multiplicity(const std::vector<double>& U, double u) {
+    return std::size_t(std::count(U.begin(), U.end(), u));
+}
+
+using Row = std::vector<std::pair<std::size_t, double>>;
+
+// Ленточная система A·X = B (две правые части — x и y) методом Гаусса с выбором ведущего
+// элемента по столбцу; ширина ленты — по ненулевым элементам строк.
+Result<std::vector<Point2D>> solveBanded(const std::vector<Row>& rows, std::vector<Point2D> b) {
+    const std::size_t N = rows.size();
+    std::size_t kl = 0, ku = 0;
+    for (std::size_t i = 0; i < N; ++i) {
+        for (const auto& [j, v] : rows[i]) {
+            if (v == 0.0) continue;
+            if (j < i) kl = std::max(kl, i - j);
+            else ku = std::max(ku, j - i);
+        }
+    }
+    const std::size_t W = 2 * kl + ku + 1;  // с заполнением при перестановке строк
+    std::vector<double> a(N * W, 0.0);
+    auto at = [&](std::size_t i, std::size_t j) -> double& { return a[i * W + (j + kl - i)]; };
+    for (std::size_t i = 0; i < N; ++i) {
+        for (const auto& [j, v] : rows[i]) at(i, j) += v;
+    }
+    for (std::size_t k = 0; k < N; ++k) {
+        const std::size_t last = std::min(N - 1, k + kl), jmax = std::min(N - 1, k + kl + ku);
+        std::size_t piv = k;
+        for (std::size_t i = k + 1; i <= last; ++i) {
+            if (std::fabs(at(i, k)) > std::fabs(at(piv, k))) piv = i;
+        }
+        if (!(std::fabs(at(piv, k)) > 1e-300)) {
+            return Error{ErrorCode::InvalidInput, "spline interpolation system is singular"};
+        }
+        if (piv != k) {
+            for (std::size_t j = k; j <= jmax; ++j) std::swap(at(k, j), at(piv, j));
+            std::swap(b[k], b[piv]);
+        }
+        for (std::size_t i = k + 1; i <= last; ++i) {
+            const double f = at(i, k) / at(k, k);
+            if (f == 0.0) continue;
+            for (std::size_t j = k; j <= jmax; ++j) at(i, j) -= f * at(k, j);
+            b[i].x -= f * b[k].x;
+            b[i].y -= f * b[k].y;
+        }
+    }
+    std::vector<Point2D> x(N);
+    for (std::size_t k = N; k-- > 0;) {
+        double sx = b[k].x, sy = b[k].y;
+        const std::size_t jmax = std::min(N - 1, k + kl + ku);
+        for (std::size_t j = k + 1; j <= jmax; ++j) {
+            sx -= at(k, j) * x[j].x;
+            sy -= at(k, j) * x[j].y;
+        }
+        x[k] = {sx / at(k, k), sy / at(k, k)};
+    }
+    return x;
+}
+
+// Кубическая интерполяция по определяющим точкам — как в AutoCAD/BricsCAD (ezdxf
+// fit_points_to_cad_cv): The NURBS Book 9.2.2 (касательные на концах) или формулы 3.9/3.10
+// (C'' = 0 на концах).
+Result<NurbsCurve> fitPointCurve(const Spline& sp) {
+    const std::vector<Point2D>& Q = sp.fit_points;
+    if (Q.size() < 2) return Error{ErrorCode::InvalidInput, "a spline by fit points needs at least 2 points"};
+    constexpr int p = 3;
+    constexpr std::size_t Pd = 3;
+    const std::size_t n = Q.size() - 1;
+    std::vector<double> dist(n);
+    double total = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+        dist[i] = std::hypot(Q[i + 1].x - Q[i].x, Q[i + 1].y - Q[i].y);
+        if (!(dist[i] > 0.0)) {
+            return Error{ErrorCode::InvalidInput,
+                         "spline fit points " + std::to_string(i) + " and " + std::to_string(i + 1) + " coincide"};
+        }
+        total += dist[i];
+    }
+    // Параметры по длинам хорд.
+    std::vector<double> t(n + 1, 0.0);
+    double acc = 0.0;
+    for (std::size_t i = 1; i < n; ++i) {
+        acc += dist[i - 1];
+        t[i] = acc / total;
+    }
+    t[n] = 1.0;
+    // «Естественный» вектор узлов для n + 3 полюсов: 0 ×4, t[1..n−1], 1 ×4.
+    std::vector<double> U(Pd + 1, 0.0);
+    for (std::size_t i = 1; i < n; ++i) U.push_back(t[i]);
+    U.insert(U.end(), Pd + 1, 1.0);
+    const std::size_t count = n + 3;
+    std::vector<double> N;
+    auto basisRow = [&](double u) {
+        const std::size_t k = findSpan(U, count - 1, p, u);
+        basisFuns(U, k, p, u, N);
+        Row r;
+        for (std::size_t j = 0; j <= Pd; ++j) r.push_back({k - Pd + j, N[j]});
+        return r;
+    };
+    Point2D d0{0, 0}, d1{0, 0};
+    Row row1, rowN;
+    const std::size_t m = U.size() - 1;
+    if (sp.start_tangent && sp.end_tangent) {
+        auto scaled = [&](Point2D v, double f) -> Result<Point2D> {
+            const double l = std::hypot(v.x, v.y);
+            if (!(l > 0.0)) return Error{ErrorCode::InvalidInput, "spline end tangent has zero length"};
+            return Point2D{v.x / l * total * f, v.y / l * total * f};
+        };
+        // P1 − P0 = U[p+1]/p · D0;  P(n+2) − P(n+1) = (1 − U[m−p−1])/p · Dn; |D| = длина ломаной.
+        auto a = scaled(*sp.start_tangent, U[Pd + 1] / p);
+        if (!a) return a.error();
+        auto b = scaled(*sp.end_tangent, (1.0 - U[m - Pd - 1]) / p);
+        if (!b) return b.error();
+        d0 = a.value();
+        d1 = b.value();
+        row1 = {{0, -1.0}, {1, 1.0}};
+        rowN = {{count - 2, -1.0}, {count - 1, 1.0}};
+    } else {
+        const double up1 = U[Pd + 1], up2 = U[Pd + 2];
+        const double f = p * (p - 1) / up1;
+        row1 = {{0, f / up1}, {1, -f * (up1 + up2) / (up1 * up2)}, {2, f / up2}};
+        const double ump1 = U[m - Pd - 1], ump2 = U[m - Pd - 2];
+        const double g = p * (p - 1) / (1.0 - ump1);
+        rowN = {{count - 3, g / (1.0 - ump2)},
+                {count - 2, -g * (2.0 - ump1 - ump2) / (1.0 - ump1) / (1.0 - ump2)},
+                {count - 1, g / (1.0 - ump1)}};
+    }
+    // Порядок строк: C(t0), условие в начале, C(t1) … C(t(n−1)), условие в конце, C(tn).
+    std::vector<Row> rows;
+    std::vector<Point2D> rhs;
+    for (std::size_t i = 0; i <= n; ++i) {
+        if (i == n) {
+            rows.push_back(rowN);
+            rhs.push_back(d1);
+        }
+        rows.push_back(basisRow(t[i]));
+        rhs.push_back(Q[i]);
+        if (i == 0) {
+            rows.push_back(row1);
+            rhs.push_back(d0);
+        }
+    }
+    auto x = solveBanded(rows, std::move(rhs));
+    if (!x) return x.error();
+    NurbsCurve c;
+    c.degree = p;
+    c.knots = std::move(U);
+    c.poles = std::move(x).value();
+    return c;
+}
+
+}  // namespace
+
+Result<NurbsCurve> splineCurve(const Spline& sp) {
+    if (sp.control_points.empty()) {
+        if (sp.fit_points.empty()) return Error{ErrorCode::InvalidInput, "spline has neither control nor fit points"};
+        return fitPointCurve(sp);
+    }
+    const int p = sp.degree;
+    if (p < 1) return Error{ErrorCode::InvalidInput, "spline degree must be at least 1"};
+    const std::size_t Pd = std::size_t(p);
+    const std::size_t np = sp.control_points.size();
+    if (np < Pd + 1) {
+        return Error{ErrorCode::InvalidInput, "spline of degree " + std::to_string(p) + " needs at least " +
+                                                  std::to_string(p + 1) + " control points, got " + std::to_string(np)};
+    }
+    std::vector<double> U = sp.knots;
+    if (U.empty()) {  // равномерный зажатый вектор
+        U.assign(Pd + 1, 0.0);
+        for (std::size_t i = 1; i + Pd < np; ++i) U.push_back(double(i));
+        U.insert(U.end(), Pd + 1, double(np - Pd));
+    }
+    if (U.size() != np + Pd + 1) {
+        return Error{ErrorCode::InvalidInput, "spline has " + std::to_string(U.size()) + " knots, expected " +
+                                                  std::to_string(np + Pd + 1) + " (control points + degree + 1)"};
+    }
+    for (std::size_t i = 1; i < U.size(); ++i) {
+        if (U[i] < U[i - 1]) return Error{ErrorCode::InvalidInput, "spline knots decrease at index " + std::to_string(i)};
+    }
+    const bool rational = !sp.weights.empty();
+    if (rational && sp.weights.size() != np) {
+        return Error{ErrorCode::InvalidInput, "spline has " + std::to_string(sp.weights.size()) + " weights for " +
+                                                  std::to_string(np) + " control points"};
+    }
+    for (double w : sp.weights) {
+        if (!(w > 0.0) || !std::isfinite(w)) return Error{ErrorCode::InvalidInput, "spline weights must be positive"};
+    }
+    const double a = U[Pd], b = U[np];
+    if (!(b > a)) return Error{ErrorCode::InvalidInput, "spline knot vector has an empty domain"};
+    // Узлы, отличающиеся от границ области не больше чем на допуск узлов (42), — границы.
+    const double ktol = std::max(0.0, sp.knot_tolerance);
+    for (double& u : U) {
+        if (std::fabs(u - a) <= ktol) u = a;
+        else if (std::fabs(u - b) <= ktol) u = b;
+    }
+    std::vector<Homog> P;
+    for (std::size_t i = 0; i < np; ++i) {
+        const double w = rational ? sp.weights[i] : 1.0;
+        P.push_back({sp.control_points[i].x * w, sp.control_points[i].y * w, w});
+    }
+    // Зажатие: кратность границ не меньше p, затем узлы и полюсы вне области отбрасываются.
+    while (multiplicity(U, a) < Pd) insertKnot(U, P, p, a);
+    while (multiplicity(U, b) < Pd) insertKnot(U, P, p, b);
+    const std::size_t ea = std::size_t(std::upper_bound(U.begin(), U.end(), a) - U.begin()) - 1;  // последний a
+    const std::size_t fb = std::size_t(std::lower_bound(U.begin(), U.end(), b) - U.begin());      // первый b
+    const std::size_t first = ea - Pd;
+    NurbsCurve c;
+    c.degree = p;
+    c.knots.assign(U.begin() + std::ptrdiff_t(first), U.begin() + std::ptrdiff_t(fb + Pd) + 1);
+    for (std::size_t i = 0; i <= Pd; ++i) {
+        c.knots[i] = a;
+        c.knots[c.knots.size() - 1 - i] = b;
+    }
+    for (std::size_t i = first; i < fb; ++i) {
+        c.poles.push_back({P[i].x / P[i].w, P[i].y / P[i].w});
+        if (rational) c.weights.push_back(P[i].w);
+    }
+    return c;
+}
+
+Point2D evaluate(const NurbsCurve& c, double u) {
+    const std::size_t n = c.poles.size() - 1, Pd = std::size_t(c.degree);
+    u = std::clamp(u, c.first(), c.last());
+    const std::size_t k = findSpan(c.knots, n, c.degree, u);
+    std::vector<double> N;
+    basisFuns(c.knots, k, c.degree, u, N);
+    double x = 0, y = 0, w = 0;
+    for (std::size_t j = 0; j <= Pd; ++j) {
+        const std::size_t i = k - Pd + j;
+        const double wi = c.weights.empty() ? 1.0 : c.weights[i];
+        x += N[j] * wi * c.poles[i].x;
+        y += N[j] * wi * c.poles[i].y;
+        w += N[j] * wi;
+    }
+    return {x / w, y / w};
+}
+
+std::vector<Point2D> flatten(const NurbsCurve& c, double tolerance) {
+    const double tol = tolerance > 0 ? tolerance : 1e-3;
+    std::vector<Point2D> out{evaluate(c, c.first())};
+    auto chordDev = [](Point2D a, Point2D b, Point2D m) {
+        const double dx = b.x - a.x, dy = b.y - a.y, l = std::hypot(dx, dy);
+        if (l == 0.0) return std::hypot(m.x - a.x, m.y - a.y);
+        return std::fabs((m.x - a.x) * dy - (m.y - a.y) * dx) / l;
+    };
+    auto rec = [&](auto&& self, double u0, Point2D p0, double u1, Point2D p1, int depth) -> void {
+        const double um = 0.5 * (u0 + u1);
+        const Point2D pm = evaluate(c, um);
+        if (depth < 2 || (depth < 16 && chordDev(p0, p1, pm) > tol)) {
+            self(self, u0, p0, um, pm, depth + 1);
+            self(self, um, pm, u1, p1, depth + 1);
+        } else {
+            out.push_back(p1);
+        }
+    };
+    for (std::size_t i = std::size_t(c.degree); i < c.poles.size(); ++i) {
+        const double u0 = c.knots[i], u1 = c.knots[i + 1];
+        if (u1 > u0) rec(rec, u0, out.back(), u1, evaluate(c, u1), 0);
+    }
+    return out;
 }
 
 }  // namespace bendcore::dxf
