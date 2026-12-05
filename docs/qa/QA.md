@@ -387,7 +387,7 @@ ctest --test-dir build-occt -R qa_export_interop --output-on-failure
 build-occt/qa_export_sheets examples/gearbox /tmp/interop && python3 -I tests/qa/check_export_interop.py /tmp/interop
 ```
 
-Время: ~8 мин (LibreCAD и Inkscape — самые медленные). Результат 2026-12-05: 68 проверок ok,
+Время: генерация ~90 с, проверка ~25 с (ctest, 4 ядра). Результат 2026-12-05: 68 проверок ok,
 0 FAIL, 0 SKIP (ezdxf, GDAL/OGR, Inkscape DXF-импорт, LibreCAD, pypdf, qpdf, pdfinfo, pdfminer,
 MuPDF, Ghostscript, pdfium, poppler, rsvg-convert, Inkscape PDF/SVG). Ошибок экспорта не найдено.
 Отрицательный контроль (лист растянут по X в 1,01 раза) даёт FAIL у ezdxf, GDAL/OGR, LibreCAD.
