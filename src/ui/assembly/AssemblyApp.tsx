@@ -24,6 +24,7 @@ import type {
   ElementInfo,
   InterferenceReport,
   KernelMesh,
+  LibraryMaterial,
   MateInfo,
   MateSpec,
   OccurrenceInfo,
@@ -200,6 +201,19 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
 }) => {
   const { t, lang } = useI18n();
   const [kernel, setKernel] = useState<WasmClient<AssemblyKernel> | null>(null);
+  // Kernel material library for the component properties (docs/ui/ASSEMBLY_UI.md, «Материал»).
+  const [materials, setMaterials] = useState<LibraryMaterial[]>([]);
+  useEffect(() => {
+    if (!kernel) return;
+    let live = true;
+    kernel.root.materials().then(
+      (list) => live && setMaterials(list),
+      () => live && setMaterials([]),
+    );
+    return () => {
+      live = false;
+    };
+  }, [kernel]);
   /** The recovery after a module failure (set below; the fault listener calls the latest). */
   const recoverRef = useRef<(cause: RecoveryCause) => Promise<void>>(async () => undefined);
   useFaultReport(kernel as WasmClient<unknown> | null, (f) => void recoverRef.current({ kind: 'fault', ...f }));
@@ -798,6 +812,19 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     if (r.parts === 0) return { kind: 'empty', reason: 'noBody' };
     if (!r.mass) return { kind: 'empty', reason: 'none', volume: r.volume, missing: r.partsWithoutDensity };
     return { kind: 'ok', props: r.mass, volume: r.volume, missing: r.partsWithoutDensity };
+  };
+
+  /** Mass properties of the selected part component: its material density, world coordinates. */
+  const loadComponentMass = async (): Promise<MassResult> => {
+    const doc = docRef.current;
+    if (!doc || selectedComponent === null) return { kind: 'empty', reason: 'noBody' };
+    await queueRef.current;
+    const r = await doc.massProperties();
+    const own = r.components.filter((c) => c.path[c.path.length - 1] === selectedComponent);
+    if (own.length !== 1) return { kind: 'empty', reason: 'noBody' };
+    const c = own[0];
+    if (!c.mass) return { kind: 'empty', reason: 'noDensity', volume: c.volume };
+    return { kind: 'ok', props: c.mass, volume: c.volume };
   };
 
   // ---------------------------------------------------------------- picking and drag
@@ -1465,7 +1492,11 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               onConfiguration={(configuration) =>
                 selectedOccurrence && void run((d) => d.setOccurrence(selectedOccurrence.id, { configuration }))
               }
+              materials={materials}
             />
+          )}
+          {panel === 'properties' && state && selectedOccurrence?.kind === 'part' && (
+            <MassSection key={selectedComponent} load={loadComponentMass} version={state} title={t('assembly.props.componentMass')} testId="component-mass" />
           )}
           {panel === 'properties' && state && <MassSection load={loadMass} version={state} />}
           {panel === 'configurations' && state && (

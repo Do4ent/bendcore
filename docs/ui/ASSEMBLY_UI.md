@@ -111,6 +111,7 @@ try {
 | `element(ref)` | тип геометрии элемента, имя из карты элементов, сущность сопряжения в мировой СК |
 | `interference(options)` | `checkInterference`: пары `interference` (объём) и `touching` |
 | `bom('flat' \| 'structured')` | `flatBom` / `structuredBom` с массами |
+| `materials()` | библиотека материалов ядра `[{id, name, category, density, verified, source, …}]` (как у API детали) |
 | `findHoles`, `insertFasteners` | `findHoleSites` + `insertFastenerStacks`; определения крепежа с тем же обозначением используются повторно (одна позиция BOM); `holes` — только выбранные грани отверстий |
 | `undo()`, `redo()`, `save({embedGeometry})`, `exportStep({schema})`, `dispose()` | история, файлы |
 | `configurationTable()` | таблица исполнений сборки с текущими значениями (`docs/assembly/ASSEMBLY_DOCUMENT.md`, раздел 8.2): `columns [{kind: suppression \| configuration \| mateValue, target, title (заголовок CSV), label, unit (mm, deg, ratio), options (исполнения документа компонента)}]`, `rows [{designation, fullDesignation, name, cells}]`, `active`, `base` (базовые значения), `designation` (обозначение сборки в активном исполнении) |
@@ -185,6 +186,18 @@ try {
   (`KERNEL_VIEWPORT.md`, «Автоматическое вписывание»); перетаскивание, сопряжения и
   разнесённый вид камеру не меняют.
 - **Свойства**: имя вхождения, обозначение, наименование, материал, плотность определения.
+  **Материал из библиотеки**: рядом с полем материала — список библиотеки ядра
+  (`prop-material-library`, `LibraryMaterialSelect`, группы по категориям, подсказка «не
+  сверено» у материалов с `verified = false`; `materials()` API сборки — `kernel::builtInMaterials`).
+  Выбор подставляет наименование и плотность; поле текста остаётся ручной правкой (текст не из
+  библиотеки — пункт «как введено»). «Применить» (`prop-apply`) — `setProperties`, BOM и массы
+  пересчитываются. Материал детали, записанный id или наименованием библиотеки без плотности,
+  получает плотность библиотеки (`docs/assembly/ASSEMBLY_DOCUMENT.md`, раздел 8).
+- **Масса компонента** (`component-mass`, у выбранного компонента-детали): масса = объём × плотность
+  материала его детали, центр масс и тензор инерции в мировой СК — элемент `components[]` ответа
+  `massProperties()` (`{path, pathName, definition, material, density, volume, mass}`, `mass` —
+  `null` без плотности: «плотность не задана»). Компонент-подсборка массы компонента не показывает
+  (её масса — в общей секции сборки).
 - **Исполнение компонента**: у детали, вставленной из документа детали с таблицей параметров,
   в «Свойствах» — список «Исполнение»: «как в файле детали» и исполнения с полным обозначением и
   наименованием («РЦ.080.00.010-01 — Брусок большой»). Выбор — `setOccurrence(id,

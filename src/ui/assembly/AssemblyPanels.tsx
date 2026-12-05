@@ -5,6 +5,8 @@
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
+import { LibraryMaterialSelect } from '../app/LibraryMaterialSelect';
+import type { LibraryMaterial } from '../app/LibraryMaterialSelect';
 import type { Remote } from '../worker/wasmClient';
 import type {
   Alignment,
@@ -644,9 +646,11 @@ export interface PropertiesPanelProps {
   onProperties: (p: Partial<PartProperties>) => void;
   /** Configuration of the component's part document ('' — as saved). */
   onConfiguration?: (configuration: string) => void;
+  /** Kernel material library: choosing a material fills in its name and density. */
+  materials?: readonly LibraryMaterial[];
 }
 
-export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ occurrence, definition, onRename, onProperties, onConfiguration }) => {
+export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ occurrence, definition, onRename, onProperties, onConfiguration, materials = [] }) => {
   const { t } = useI18n();
   const [name, setName] = useState('');
   const [designation, setDesignation] = useState('');
@@ -712,7 +716,16 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ occurrence, de
       </label>
       <label className="as-field">
         {t('assembly.props.material')}
-        <input value={material} onChange={(e) => setMaterial(e.target.value)} />
+        <LibraryMaterialSelect
+          materials={materials}
+          value={material}
+          testId="prop-material-library"
+          onChoose={(m) => {
+            setMaterial(m.name);
+            setDensity(String(m.density));
+          }}
+        />
+        <input value={material} onChange={(e) => setMaterial(e.target.value)} data-testid="prop-material" />
       </label>
       <label className="as-field">
         {t('assembly.props.density')}

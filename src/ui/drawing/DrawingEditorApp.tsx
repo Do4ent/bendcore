@@ -86,6 +86,8 @@ import { waitIdle } from '../worker/idle';
 import BusyIndicator from '../app/BusyIndicator';
 import { useHotkeys } from '../app/hotkeys';
 import { useI18n } from '../app/i18n';
+import { LibraryMaterialSelect } from '../app/LibraryMaterialSelect';
+import type { LibraryMaterial } from '../app/LibraryMaterialSelect';
 import type { MessageKey } from '../app/i18n';
 import type { DocumentFile, EditorHostProps } from '../app/editorHost';
 import { useFaultReport } from '../app/faultReport';
@@ -217,6 +219,19 @@ export default function DrawingEditorApp({
   const historyRef = useRef<unknown>(null);
   const kernelRef = useRef(kernel);
   kernelRef.current = kernel;
+  // Kernel material library: the model material and the title block "Material" (docs/ui/DRAWING_UI.md).
+  const [materials, setMaterials] = useState<LibraryMaterial[]>([]);
+  useEffect(() => {
+    if (!kernel) return;
+    let live = true;
+    kernel.root.materials().then(
+      (list) => live && setMaterials(list as LibraryMaterial[]),
+      () => live && setMaterials([]),
+    );
+    return () => {
+      live = false;
+    };
+  }, [kernel]);
   /** Serialises drawing bodies: one runs at a time, in click order. */
   const queueRef = useRef<Promise<unknown>>(Promise.resolve());
   /** Drawing and model JSON after the last completed change (cancel restores them). */
@@ -1658,15 +1673,19 @@ export default function DrawingEditorApp({
                         <th key={c}>{t(`drawing.spec.${c}`)}</th>
                       ))}
                       <th>{t('drawing.spec.onSheet')}</th>
+                      <th title={t('drawing.spec.massHint')}>{t('drawing.spec.mass')}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {spec.table.sections.flatMap((s) => [
-                      <tr key={`h-${s.section}`} className="dr-spec-section"><td colSpan={8}>{s.title}</td></tr>,
+                      <tr key={`h-${s.section}`} className="dr-spec-section"><td colSpan={9}>{s.title}</td></tr>,
                       ...s.items.map((it, i) => (
                         <tr key={`${s.section}-${i}`} data-testid={it.position ? `spec-position-${it.position}` : undefined} data-balloons={it.position ? balloonCount(it.position) : undefined}>
                           <td>{it.format}</td><td>{it.zone}</td><td>{it.position || ''}</td><td>{it.designation}</td><td>{it.name}</td><td>{it.quantity ?? ''}</td><td>{it.note}</td>
                           <td>{it.position ? balloonCount(it.position) : ''}</td>
+                          <td data-testid={it.position ? `spec-mass-${it.position}` : undefined} data-value={it.mass ?? ''}>
+                            {it.mass === null || it.mass === undefined ? '' : specMassText(it.mass)}
+                          </td>
                         </tr>
                       )),
                     ])}
@@ -1680,6 +1699,20 @@ export default function DrawingEditorApp({
                   {t('drawing.balloonsCount', { count: sheet.balloons.length, total: specPositions.length })}
                   {missingPositions.length > 0 && <div data-testid="balloon-missing">{t('drawing.balloonsMissing', { list: missingPositions.join(', ') })}</div>}
                 </div>
+              )}
+              {desc?.model.kind === 'assembly' && spec.table && (
+                <label className="dr-check" title={t('drawing.spec.massInNoteHint')}>
+                  <input
+                    type="checkbox"
+                    checked={desc.specificationMassInNote}
+                    data-testid="spec-mass-in-note"
+                    onChange={() => {
+                      const on = !desc.specificationMassInNote;
+                      run(t(on ? 'drawing.done.massInNoteOn' : 'drawing.done.massInNoteOff'), (d) => d.setSettings({ specificationMassInNote: on }));
+                    }}
+                  />
+                  {t('drawing.spec.massInNote')}
+                </label>
               )}
               {desc?.model.kind === 'assembly' && <GroupSpecificationPanel desc={desc} table={spec.table} run={run} t={t} />}
               {desc?.model.kind === 'assembly' && spec.table && (
@@ -1747,6 +1780,7 @@ export default function DrawingEditorApp({
                 <ModelPropertiesForm
                   key={JSON.stringify(desc.model.properties)}
                   properties={desc.model.properties}
+                  materials={materials}
                   onApply={(p) =>
                     run(t('drawing.done.properties'), async (d) => {
                       const r = await d.setModelProperties(p);
@@ -1791,6 +1825,7 @@ export default function DrawingEditorApp({
               <TitleBlockForm
                 key={`${sheet.id}-${desc.sheetStyle}-${JSON.stringify(sheet.title)}`}
                 sheet={sheet}
+                materials={materials}
                 iso={desc.sheetStyle === 'iso7200'}
                 onApply={(title) => run(t('drawing.done.title'), (d) => d.setSheet(sheet.id, { title }))}
               />
@@ -1827,8 +1862,14 @@ function TechnicalRequirements(props: { items: string[]; onApply(items: string[]
   );
 }
 
+/** Mass of a specification row, kg: 3 decimals below 1 kg, 2 below 100 kg (as the title block). */
+function specMassText(kg: number): string {
+  return kg.toFixed(kg < 1 ? 3 : kg < 100 ? 2 : 1).replace('.', ',');
+}
+
 function ModelPropertiesForm(props: {
   properties: DrawingDescription['model']['properties'];
+  materials: readonly LibraryMaterial[];
   onApply(p: Partial<DrawingDescription['model']['properties']>): void;
 }) {
   const { t } = useI18n();
@@ -1837,9 +1878,18 @@ function ModelPropertiesForm(props: {
     <div className="dr-box dr-form">
       <label>{t('drawing.prop.designation')} <input value={p.designation} onChange={(e) => setP({ ...p, designation: e.target.value })} data-testid="model-designation" /></label>
       <label>{t('drawing.prop.name')} <input value={p.name} onChange={(e) => setP({ ...p, name: e.target.value })} /></label>
-      <label>{t('drawing.prop.material')} <input value={p.material} onChange={(e) => setP({ ...p, material: e.target.value })} /></label>
-      <label>{t('drawing.prop.density')} <input value={p.density} onChange={(e) => setP({ ...p, density: e.target.value })} size={6} /></label>
-      <button onClick={() => props.onApply({ ...p, density: p.density.trim() === '' ? null : Number(p.density) })}>{t('drawing.apply')}</button>
+      <label>
+        {t('drawing.prop.material')}{' '}
+        <LibraryMaterialSelect
+          materials={props.materials}
+          value={p.material}
+          testId="model-material-library"
+          onChoose={(m) => setP({ ...p, material: m.name, density: String(m.density) })}
+        />{' '}
+        <input value={p.material} onChange={(e) => setP({ ...p, material: e.target.value })} data-testid="model-material" />
+      </label>
+      <label>{t('drawing.prop.density')} <input value={p.density} onChange={(e) => setP({ ...p, density: e.target.value })} size={6} data-testid="model-density" /></label>
+      <button onClick={() => props.onApply({ ...p, density: p.density.trim() === '' ? null : Number(p.density) })} data-testid="model-apply">{t('drawing.apply')}</button>
     </div>
   );
 }
@@ -1867,7 +1917,7 @@ const ISO_ROWS: (keyof Pick<
 >)[] = ['organization', 'designation', 'name', 'documentType', 'documentStatus', 'revision', 'issueDate', 'language', 'department'];
 const ISO_SIGNATURES: (keyof Pick<SheetInfo['title'], 'developer' | 'approver'>)[] = ['developer', 'approver'];
 
-function TitleBlockForm(props: { sheet: SheetInfo; iso: boolean; onApply(title: SheetInfo['title']): void }) {
+function TitleBlockForm(props: { sheet: SheetInfo; iso: boolean; materials: readonly LibraryMaterial[]; onApply(title: SheetInfo['title']): void }) {
   const { t } = useI18n();
   const [title, setTitle] = useState(props.sheet.title);
   const shown = props.sheet.titleShown;
@@ -1910,6 +1960,14 @@ function TitleBlockForm(props: { sheet: SheetInfo; iso: boolean; onApply(title: 
             onChange={(e) => setTitle({ ...title, [k]: e.target.value })}
             data-testid={`title-${k}`}
           />
+          {k === 'material' && (
+            <LibraryMaterialSelect
+              materials={props.materials}
+              value={title.material}
+              testId="title-material-library"
+              onChoose={(m) => setTitle({ ...title, material: m.name })}
+            />
+          )}
         </label>
       ))}
       {SIGNATURES.map((k) => (

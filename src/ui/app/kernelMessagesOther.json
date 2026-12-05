@@ -186,6 +186,7 @@
   "InvalidInput\tstepPoints must be an array of [x, y, z]": "js-api-contract",
   "InvalidInput\tstepped section: shape is null": "null-input",
   "InvalidInput\tsubassembly must be an object": "js-api-contract",
+  "InvalidInput\tspecificationMassInNote must be a boolean": "js-api-contract",
   "InvalidInput\tsuppressed must be a boolean": "js-api-contract",
   "InvalidInput\tsymbol kind must be 'roughness', 'tolerance' or 'datum'": "js-api-contract",
   "InvalidInput\ttable must be an object": "js-api-contract",

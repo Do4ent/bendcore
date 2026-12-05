@@ -150,3 +150,74 @@ TEST(PartPropertiesSpecification, DesignationNameAndNoteColumns) {
     ASSERT_TRUE(spec2.ok());
     EXPECT_EQ(spec2.value().section(annotations::SpecSection::Parts)->items[0].note, "См. ТТ");
 }
+
+// Масса составной части в спецификации — объём детали × плотность её материала (S235, 7850);
+// с massInNote она пишется в графу «Примечание» деталей без своего примечания («… кг»,
+// 3 знака после запятой до 1 кг), примечание детали остаётся.
+TEST(PartPropertiesSpecification, MassFromThePartMaterial) {
+    auto part = makeRod(kR, kL);
+    m::DocumentProperties p = rodProperties();
+    p.note.clear();
+    ASSERT_TRUE(part->setProperties(p).ok());
+    auto noted = makeRod(kR, 2 * kL);
+    m::DocumentProperties q = rodProperties();
+    q.designation = "АБВГ.711141.004";
+    ASSERT_TRUE(noted->setProperties(q).ok());
+    asmv::AssemblyDocument doc("Узел оси");
+    const auto d1 = doc.addPart("", asmv::partDataFromDocument(*part).value()).value();
+    const auto d2 = doc.addPart("", asmv::partDataFromDocument(*noted).value()).value();
+    ASSERT_TRUE(doc.addOccurrence(d1, asmv::Transform::identity()).ok());
+    ASSERT_TRUE(doc.addOccurrence(d2, asmv::Transform::fromTranslation({0, 40, 0})).ok());
+    annotations::SpecificationOptions o;
+    o.addAssemblyDrawing = false;
+    auto spec = annotations::buildSpecification(doc, o);
+    ASSERT_TRUE(spec.ok()) << spec.error().message;
+    const auto* parts = spec.value().section(annotations::SpecSection::Parts);
+    ASSERT_NE(parts, nullptr);
+    ASSERT_EQ(parts->items.size(), 2u);
+    const double m1 = kPi * kR * kR * kL * 1e-9 * 7850.0, m2 = 2 * m1;
+    ASSERT_TRUE(parts->items[0].mass && parts->items[1].mass);
+    EXPECT_NEAR(*parts->items[0].mass, m1, 1e-9 * m1);
+    EXPECT_NEAR(*parts->items[1].mass, m2, 1e-9 * m2);
+    EXPECT_EQ(parts->items[0].note, "");
+    o.massInNote = true;
+    auto spec2 = annotations::buildSpecification(doc, o);
+    ASSERT_TRUE(spec2.ok());
+    const auto* parts2 = spec2.value().section(annotations::SpecSection::Parts);
+    EXPECT_EQ(parts2->items[0].note, massText(m1) + " кг");  // 0,123 кг
+    EXPECT_EQ(parts2->items[1].note, "Закалить");
+    // Документ спецификации: настройка сохраняется в файле.
+    SpecificationDocument sd;
+    sd.settings().massInNote = true;
+    sd.model().kind = ModelKind::Assembly;
+    auto json = sd.toJson();
+    ASSERT_TRUE(json.ok()) << json.error().message;
+    auto back = SpecificationDocument::fromJson(json.value());
+    ASSERT_TRUE(back.ok()) << back.error().message;
+    EXPECT_TRUE(back.value().settings().massInNote);
+}
+
+// Материал, записанный в чертеже (модель без свойств документа детали), — по id или
+// наименованию библиотеки: графа «Материал» — наименование, масса — по плотности библиотеки.
+TEST(PartPropertiesTitle, LibraryMaterialOfTheDrawingGivesTheMass) {
+    auto part = makeRod(kR, kL);
+    DrawingDocument d = oneView();
+    views::ViewCache cache(8, 0);
+    d.model().properties.material = "al_6061_t6";
+    TitleBlockData t = titleAfterUpdate(d, *part, cache);
+    EXPECT_EQ(t.material, "6061-T6");
+    EXPECT_EQ(t.mass, massText(kPi * kR * kR * kL * 1e-9 * 2700.0));
+    d.model().properties.material = "S235 (EN 10025-2)";
+    t = titleAfterUpdate(d, *part, cache);
+    EXPECT_EQ(t.material, "S235 (EN 10025-2)");
+    EXPECT_EQ(t.mass, massText(kPi * kR * kR * kL * 1e-9 * 7850.0));
+    // Плотность, заданная вручную, важнее библиотечной; материал вне библиотеки — без массы.
+    d.model().properties.density = 1000.0;
+    t = titleAfterUpdate(d, *part, cache);
+    EXPECT_EQ(t.mass, massText(kPi * kR * kR * kL * 1e-9 * 1000.0));
+    d.model().properties.density.reset();
+    d.model().properties.material = "Сталь 45 ГОСТ 1050-2013";
+    t = titleAfterUpdate(d, *part, cache);
+    EXPECT_EQ(t.material, "Сталь 45 ГОСТ 1050-2013");
+    EXPECT_EQ(t.mass, "");
+}

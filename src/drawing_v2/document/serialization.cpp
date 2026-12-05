@@ -377,6 +377,7 @@ Result<std::string> DrawingDocument::toJson() const {
             j["settings"]["group"] = {{"enabled", g.enabled}, {"mass", g.mass}, {"material", g.material}, {"headers", g.headers}};
     }
     // Разметка зон — только включённая (прежние версии файл прочтут).
+    if (settings_.specificationMassInNote) j["settings"]["specificationMassInNote"] = true;
     if (settings_.zones.enabled || settings_.zones.fieldLength != kZoneFieldLength)
         j["settings"]["zones"] = {{"enabled", settings_.zones.enabled}, {"fieldLength", settings_.zones.fieldLength}};
     json sheets = json::array();
@@ -561,6 +562,7 @@ Result<DrawingDocument> DrawingDocument::fromJson(std::string_view text, int* lo
                 d.settings_.group.material = flag(g, "material", false);
                 d.settings_.group.headers = g.value("headers", std::map<std::string, std::string>{});
             }
+            d.settings_.specificationMassInNote = flag(s, "specificationMassInNote", false);
             if (s.contains("zones")) {
                 const json& z = s.at("zones");
                 if (!z.is_object()) fail("'zones' must be an object");

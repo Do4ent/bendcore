@@ -98,6 +98,34 @@ TEST(PartPropertiesInAssembly, DefinitionNameBomAndNote) {
     EXPECT_EQ(back.value().document.definition(def.value()).properties.note, "Анодировать");
 }
 
+// Материал детали задан наименованием библиотеки без плотности: плотность — библиотечная
+// (S235 — 7850), масса компонента V·ρ; материал вне библиотеки без плотности — массы нет.
+TEST(PartPropertiesInAssembly, LibraryMaterialByNameGivesTheDensity) {
+    m::PartDocument part = plate();
+    m::DocumentProperties p = part.properties();
+    p.material = "S235 (EN 10025-2)";
+    p.density.reset();
+    ASSERT_TRUE(part.setProperties(p).ok());
+    auto data = partDataFromDocument(part);
+    ASSERT_TRUE(data.ok()) << data.error().message;
+    EXPECT_EQ(data.value().properties->material, "S235 (EN 10025-2)");
+    EXPECT_EQ(data.value().properties->density, std::optional<double>(7850.0));
+    AssemblyDocument doc("Узел");
+    const DefinitionId def = doc.addPart("", data.value()).value();
+    ASSERT_TRUE(doc.addOccurrence(def, Transform::identity()).ok());
+    auto bom = flatBom(doc);
+    ASSERT_TRUE(bom.ok());
+    ASSERT_TRUE(bom.value().rows[0].unitMass);
+    EXPECT_NEAR(*bom.value().rows[0].unitMass, kW * kD * kH * 1e-9 * 7850.0, 1e-12);
+
+    p.material = "Сталь 45 ГОСТ 1050-2013";
+    ASSERT_TRUE(part.setProperties(p).ok());
+    auto other = partDataFromDocument(part);
+    ASSERT_TRUE(other.ok());
+    EXPECT_EQ(other.value().properties->material, "Сталь 45 ГОСТ 1050-2013");
+    EXPECT_FALSE(other.value().properties->density.has_value());
+}
+
 TEST(PartPropertiesInAssembly, FileSourceAndConfigurationSuffix) {
     const fs::path dir = fs::path(BENDCORE_ASSEMBLY_TEST_TMP) / "part_properties";
     fs::create_directories(dir);

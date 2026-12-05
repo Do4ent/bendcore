@@ -52,10 +52,19 @@
    редактора) — только для полей, пустых в документе детали: чертежи, созданные до свойств
    документа, и детали без них.
 
+Материал **библиотеки ядра** (`kernel::builtInMaterials()`): если материал (документа детали или
+записанный в чертеже) совпадает с id или наименованием материала библиотеки, графа «Материал» —
+наименование библиотеки, а при незаданной плотности масса считается по плотности библиотеки
+(«al_6061_t6» и «6061-T6» → 2700 кг/м³; плотность, заданная вручную, важнее). Материал вне
+библиотеки без плотности — графа «Материал» как записана, массы нет. В редакторе форма «Свойства
+детали» и графа «Материал» основной надписи выбирают материал из списка библиотеки
+(`materials()` API чертежа, docs/ui/DRAWING_UI.md); текст остаётся ручной правкой.
+
 `titleProperties(link, doc)` — пункты 3 и 2; пункт 1 — в `update`. В файле чертежа у
 `model.properties` — необязательные `developer`, `organization`. Тесты —
-`PartPropertiesTitle.*` (`tests/drawing_v2/test_drawing_document_part_properties.cpp`),
-Playwright `tests/e2e-drawing/part_properties.spec.ts`.
+`PartPropertiesTitle.*`, `PartPropertiesSpecification.*` (масса в спецификации)
+(`tests/drawing_v2/test_drawing_document_part_properties.cpp`), Playwright
+`tests/e2e-drawing/part_properties.spec.ts`, `tests/e2e-drawing/library_material.spec.ts`.
 
 ## Листы, виды, аннотации
 

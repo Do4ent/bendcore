@@ -23,12 +23,16 @@ export interface MassSectionProps {
   version: unknown;
   /** Part and imported model: the density field of the section (kg/m³). */
   density?: { value: string; onChange: (text: string) => void };
+  /** Heading instead of "Mass properties" (the component section of the assembly). */
+  title?: string;
+  /** data-testid of the section (default mass-section). */
+  testId?: string;
 }
 
 const num = (v: number, digits = 4) => (Number.isFinite(v) ? Number(v.toPrecision(digits + 2)).toString() : String(v));
 const triple = (v: number[], digits = 4) => v.map((x) => num(x, digits)).join('; ');
 
-const MassSection: React.FC<MassSectionProps> = ({ load, version, density }) => {
+const MassSection: React.FC<MassSectionProps> = ({ load, version, density, title, testId = 'mass-section' }) => {
   const { t } = useI18n();
   const [result, setResult] = useState<MassResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -66,8 +70,8 @@ const MassSection: React.FC<MassSectionProps> = ({ load, version, density }) => 
       : '—';
 
   return (
-    <section className="ex-mass" data-testid="mass-section">
-      <h2>{t('exchange.mass')}</h2>
+    <section className="ex-mass" data-testid={testId}>
+      <h2>{title ?? t('exchange.mass')}</h2>
       <dl>
         {density && (
           <>

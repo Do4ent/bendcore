@@ -395,6 +395,8 @@ dd::UpdateReport runUpdate(Session& s, const dd::ModelSnapshot& snap) {
     if (s.spec) {
         // The specification sheets use the text font of the drawing.
         s.spec->settings().textFont = s.doc.settings().textFont;
+        // Mass of the parts in the "Note" column: a setting kept in the drawing file.
+        s.spec->settings().massInNote = s.doc.settings().specificationMassInNote;
         take(s.spec->update(snap));
         spec = s.spec->specification();
     }
@@ -811,7 +813,7 @@ json describe(Session& s) {
             {"zones", {{"enabled", s.doc.settings().zones.enabled}, {"fieldLength", s.doc.settings().zones.fieldLength}}},
             {"textFont", dv::toString(s.doc.settings().textFont)},
             {"dissolvedAssemblies", s.spec ? json(s.spec->settings().dissolved) : json::array()},
-            {"specificationMassInNote", s.spec ? s.spec->settings().massInNote : false},
+            {"specificationMassInNote", s.doc.settings().specificationMassInNote},
             {"group", groupJson(s)},
             {"groupSpecification", s.spec ? json({{"enabled", s.spec->settings().group.enabled},
                                                   {"layout", an::toString(s.spec->settings().group.layout)},
@@ -1115,7 +1117,6 @@ std::string setSettings(std::uint32_t handle, std::string text) {
         const json j = parseArg(text, "settings");
         const dd::DrawingSettings backup = s.doc.settings();
         const std::set<std::string> dissolvedBackup = s.spec ? s.spec->settings().dissolved : std::set<std::string>{};
-        const bool massInNoteBackup = s.spec ? s.spec->settings().massInNote : false;
         const dd::GroupSpecificationSettings groupSpecBackup = s.spec ? s.spec->settings().group : dd::GroupSpecificationSettings{};
         dd::DrawingEditState before = dd::captureEditState(s.doc);
         bool resnap = false;
@@ -1203,7 +1204,7 @@ std::string setSettings(std::uint32_t handle, std::string text) {
                 // Mass of the parts in the "Note" column of the specification (GOST 2.106).
                 if (!s.spec) raise({k::ErrorCode::Unsupported, "the mass in the specification notes needs an assembly model"});
                 if (!j.at("specificationMassInNote").is_boolean()) throw InputError("specificationMassInNote must be a boolean");
-                s.spec->settings().massInNote = j.at("specificationMassInNote").get<bool>();
+                s.doc.settings().specificationMassInNote = j.at("specificationMassInNote").get<bool>();
             }
             // Switching the group drawing changes what the snapshot holds (every configuration).
             const dd::ModelSnapshot snap = resnap ? currentSnapshot(s) : *s.shown;
@@ -1214,7 +1215,6 @@ std::string setSettings(std::uint32_t handle, std::string text) {
             dd::restoreEditState(s.doc, before);
             s.doc.settings() = backup;
             if (s.spec) s.spec->settings().dissolved = dissolvedBackup;
-            if (s.spec) s.spec->settings().massInNote = massInNoteBackup;
             if (s.spec) s.spec->settings().group = groupSpecBackup;
             if (resnap) {
                 try {
