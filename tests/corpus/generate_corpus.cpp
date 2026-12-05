@@ -3,7 +3,7 @@
 // Использование: generate_corpus <каталог>
 // Пишет <каталог>/<модель>.step, IGES-копии части моделей (<модель>.igs) и <каталог>/manifest.json.
 //
-//        generate_corpus --large <файл.step> <минимум МБ>
+//        generate_corpus --large <файл.step|файл.igs> <минимум МБ>   (.igs/.iges — тот же набор тел в IGES)
 // Крупный STEP для нагрузочного теста (tests/regression/stress/test_stress_step.cpp): сетка
 // чередующихся брусков 20×10×5 и цилиндров R5×12 (каждое тело — своя топология, без общих
 // представлений), число тел подбирается так, чтобы файл был не меньше заданного размера.
@@ -31,6 +31,7 @@
 #include <DESTEP_Parameters.hxx>
 #include <IGESCAFControl_Writer.hxx>
 #include <IGESControl_Controller.hxx>
+#include <IGESControl_Writer.hxx>
 #include <Interface_Static.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <Quantity_Color.hxx>
@@ -61,6 +62,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -524,11 +526,28 @@ TopoDS_Shape large_item(int i) {
   return BRepPrimAPI_MakeCylinder(gp_Ax2(p, gp::DZ()), kLargeCylR, kLargeCylH).Shape();
 }
 
+// Файл .igs/.iges пишется в IGES, иначе — STEP.
+bool is_iges(const std::filesystem::path& file) {
+  std::string ext = file.extension().string();
+  std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) { return char(std::tolower(ch)); });
+  return ext == ".igs" || ext == ".iges";
+}
+
 std::uintmax_t write_large(const std::filesystem::path& file, int count) {
   BRep_Builder bb;
   TopoDS_Compound c;
   bb.MakeCompound(c);
   for (int i = 0; i < count; ++i) bb.Add(c, large_item(i));
+  if (is_iges(file)) {
+    // IGES 5.3, тела — manifold solid B-rep (тип 186), миллиметры: читатель ядра разбивает
+    // корень из многих тел на детали по одному телу (docs/kernel/XCAF_IO.md, «IGES»).
+    IGESControl_Controller::Init();
+    IGESControl_Writer w("MM", 1);
+    if (!w.AddShape(c)) throw std::runtime_error("--large: IGESControl_Writer::AddShape не выполнен");
+    w.ComputeModel();
+    if (!w.Write(file.string().c_str())) throw std::runtime_error("--large: не записан " + file.string());
+    return std::filesystem::file_size(file);
+  }
   STEPControl_Writer w;
   if (w.Transfer(c, STEPControl_AsIs) != IFSelect_RetDone)
     throw std::runtime_error("--large: STEPControl_Writer::Transfer не выполнен");
@@ -610,7 +629,7 @@ int main(int argc, char** argv) {
   }
   if (argc != 2) {
     std::cerr << "Использование: " << argv[0] << " <каталог для STEP-файлов и manifest.json>\n"
-              << "               " << argv[0] << " --large <файл.step> <минимум МБ>\n";
+              << "               " << argv[0] << " --large <файл.step|файл.igs> <минимум МБ>\n";
     return 2;
   }
   const std::filesystem::path out = argv[1];
