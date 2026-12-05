@@ -221,10 +221,14 @@ kernel::Result<BallBearingInternals> ballBearingInternals(const BallBearingRow& 
 std::string bearingFaceName(const std::string& role) { return std::string(bearing_roles::kFeature) + ":" + role; }
 
 modeling::ElementAttributes bearingAttributes(const BearingAttributes& a) {
-    return {{"bearing.type", a.type},       {"bearing.standard", a.standard}, {"bearing.designation", a.designation},
+    modeling::ElementAttributes out{{"bearing.type", a.type},       {"bearing.standard", a.standard}, {"bearing.designation", a.designation},
             {"bearing.number", a.number},   {"bearing.iso", a.iso},           {"bearing.d", partNum(a.d)},
             {"bearing.D", partNum(a.D)},    {"bearing.B", partNum(a.B)},      {"bearing.r", partNum(a.r)},
             {"bearing.Dw", partNum(a.Dw)},  {"bearing.Dpw", partNum(a.Dpw)},  {"bearing.Z", std::to_string(a.Z)}};
+    for (const auto& [key, value] : {std::pair{"bearing.T", a.T}, std::pair{"bearing.C", a.C}, std::pair{"bearing.Lw", a.Lw},
+                                     std::pair{"bearing.angle", a.angle}})
+        if (value) out.emplace_back(key, partNum(*value));
+    return out;
 }
 
 kernel::Result<BearingAttributes> bearingFromAttributes(const modeling::ElementAttributes& attributes) {
@@ -249,6 +253,16 @@ kernel::Result<BearingAttributes> bearingFromAttributes(const modeling::ElementA
             return kernel::Result<BearingAttributes>::failure(ErrorCode::InvalidInput,
                                                               std::string(k.key) + " is not a number: '" + m[k.key] + "'");
     a.Z = static_cast<int>(z);
+    for (const auto& [key, value] : {std::pair{"bearing.T", &a.T}, std::pair{"bearing.C", &a.C}, std::pair{"bearing.Lw", &a.Lw},
+                                     std::pair{"bearing.angle", &a.angle}}) {
+        auto it = m.find(key);
+        if (it == m.end()) continue;
+        double v = 0;
+        if (!parseNumber(it->second, v))
+            return kernel::Result<BearingAttributes>::failure(ErrorCode::InvalidInput,
+                                                              std::string(key) + " is not a number: '" + it->second + "'");
+        *value = v;
+    }
     return a;
 }
 

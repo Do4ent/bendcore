@@ -1,5 +1,5 @@
 # Библиотека стандартных изделий ГОСТ/ISO (docs/assembly/FASTENERS.md): крепёж, подшипники
-# качения ГОСТ 8338, шпонки ГОСТ 23360 — таблицы размеров, модели OCCT, свойства для BOM,
+# качения ГОСТ 8338, 8328, 27365, шпонки ГОСТ 23360 — таблицы размеров, модели OCCT, свойства для BOM,
 # именованные грани и атрибуты, постановка пакета крепежа в отверстия.
 # Подключается из корневого CMakeLists.txt после cmake/assembly_document.cmake.
 
@@ -17,6 +17,7 @@ add_library(bendcore_fasteners STATIC
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/models.cpp
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/placement.cpp
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/bearings.cpp
+  ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/roller_bearings.cpp
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/keys.cpp)
 target_compile_features(bendcore_fasteners PUBLIC cxx_std_20)
 target_include_directories(bendcore_fasteners PUBLIC "${BENDCORE_FASTENERS_ROOT}/include")
@@ -37,3 +38,7 @@ endforeach()
 add_executable(test_standard_parts ${BENDCORE_FASTENERS_ROOT}/tests/assembly_v2/test_standard_parts.cpp)
 target_link_libraries(test_standard_parts PRIVATE bendcore_fasteners GTest::gtest GTest::gtest_main)
 bendcore_add_test(fasteners_standard_parts test_standard_parts)
+
+add_executable(test_roller_bearings ${BENDCORE_FASTENERS_ROOT}/tests/assembly_v2/test_roller_bearings.cpp)
+target_link_libraries(test_roller_bearings PRIVATE bendcore_fasteners GTest::gtest GTest::gtest_main)
+bendcore_add_test(fasteners_roller_bearings test_roller_bearings)

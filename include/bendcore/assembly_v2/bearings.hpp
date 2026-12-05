@@ -91,14 +91,19 @@ std::string bearingFaceName(const std::string& role);
 
 // Атрибуты «bearing.*» — на всех гранях модели (docs/assembly/FASTENERS.md, 8.4).
 struct BearingAttributes {
-    std::string type;         // «ball-radial» — шариковый радиальный однорядный
+    // «ball-radial» — шариковый радиальный однорядный; роликовые (roller_bearings.hpp):
+    // «cylindrical-roller-n», «cylindrical-roller-nu», «tapered-roller».
     std::string standard;     // «ГОСТ 8338-75»
     std::string designation;  // «Подшипник 205 ГОСТ 8338-75»
     std::string number;       // «205»
     std::string iso;          // «6205»
     double d = 0, D = 0, B = 0, r = 0;
-    double Dw = 0, Dpw = 0;
+    double Dw = 0, Dpw = 0;   // роликовые: Dw — диаметр ролика (конический — средний)
     int Z = 0;
+    // Только у роликовых (ключи «bearing.T», «bearing.C», «bearing.Lw», «bearing.angle»;
+    // у шариковых не пишутся): монтажная высота T и ширина наружного кольца C конического
+    // (у цилиндрического T = C = B), длина ролика Lw, угол контакта α наружного кольца, °.
+    std::optional<double> T, C, Lw, angle;
 };
 modeling::ElementAttributes bearingAttributes(const BearingAttributes& a);
 // Ошибки: InvalidInput — нет ключа или значение не число.
