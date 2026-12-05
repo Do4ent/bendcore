@@ -59,3 +59,6 @@ endif()
 # --- Нагрузочные тесты и fuzz-проверка загрузчиков (фаза 5, docs/qa/PERFORMANCE.md, QA.md) ---
 include(${CMAKE_CURRENT_LIST_DIR}/qa_stress.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/qa_fuzz.cmake)
+
+# --- Проверка экспорта в сторонних программах (docs/qa/QA.md, «Сторонние программы») ---
+include(${CMAKE_CURRENT_LIST_DIR}/qa_interop.cmake)
