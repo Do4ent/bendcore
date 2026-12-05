@@ -75,6 +75,7 @@ Result<bool> SpecificationDocument::update(const ModelSnapshot& model) {
     o.addAssemblyDrawing = settings_.addAssemblyDrawing;
     o.assemblyDrawingFormat = settings_.assemblyDrawingFormat;
     o.reservePositions = settings_.reservePositions;
+    o.massInNote = settings_.massInNote;
     if (settings_.group.enabled) return updateGroup(model, o);
     group_.reset();
     auto spec = annotations::buildSpecification(doc, o);

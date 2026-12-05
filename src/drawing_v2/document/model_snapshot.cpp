@@ -62,7 +62,19 @@ views::HatchMaterial hatchMaterialOf(std::string_view material) {
 
 ModelProperties titleProperties(const ModelProperties& link, const std::optional<ModelProperties>& doc) {
     ModelProperties p = link;
-    if (!doc) return p;
+    // Материал чертежа из библиотеки (id или наименование) без плотности — плотность библиотеки.
+    auto libraryDensity = [](ModelProperties& q) {
+        if (q.density || q.material.empty()) return;
+        for (const kernel::Material& m : kernel::builtInMaterials())
+            if (m.id == q.material || m.name == q.material) {
+                q.material = m.name;
+                q.density = m.density;
+            }
+    };
+    if (!doc) {
+        libraryDensity(p);
+        return p;
+    }
     auto take = [](std::string& to, const std::string& from) {
         if (!from.empty()) to = from;
     };
@@ -72,6 +84,7 @@ ModelProperties titleProperties(const ModelProperties& link, const std::optional
     take(p.developer, doc->developer);
     take(p.organization, doc->organization);
     if (doc->density) p.density = doc->density;
+    libraryDensity(p);
     return p;
 }
 
@@ -87,10 +100,14 @@ std::optional<ModelProperties> partDocumentProperties(const modeling::PartDocume
     p.developer = document.properties().developer;
     p.organization = document.properties().organization;
     // «custom» — плотность, заданная вручную на странице детали: наименования материала нет.
+    // Материал библиотеки (по id или наименованию) без плотности в файле — плотность библиотеки.
     if (!e.material.empty() && e.material != "custom") {
         p.material = e.material;
         for (const kernel::Material& m : kernel::builtInMaterials())
-            if (m.id == e.material) p.material = m.name;
+            if (m.id == e.material || m.name == e.material) {
+                p.material = m.name;
+                if (!p.density) p.density = m.density;
+            }
     }
     if (p.designation.empty() && p.name.empty() && p.material.empty() && !p.density && p.developer.empty() &&
         p.organization.empty())

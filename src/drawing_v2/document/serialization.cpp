@@ -848,6 +848,7 @@ Result<std::string> SpecificationDocument::toJson() const {
                      {"reservePositions", settings_.reservePositions},
                      {"dissolvedAssemblies", settings_.dissolved},
                      {"textFont", toString(settings_.textFont)}};
+    if (settings_.massInNote) j["settings"]["massInNote"] = true;
     if (settings_.group.enabled || settings_.group.layout != annotations::GroupSpecLayout::Columns ||
         !settings_.group.columnHeaders.empty())
         j["settings"]["group"] = {{"enabled", settings_.group.enabled},
@@ -887,6 +888,7 @@ Result<SpecificationDocument> SpecificationDocument::fromJson(std::string_view t
         d.settings_.addAssemblyDrawing = flag(s, "addAssemblyDrawing", true);
         d.settings_.assemblyDrawingFormat = str(s, "assemblyDrawingFormat", "А3");
         d.settings_.reservePositions = integer(s, "reservePositions", 0);
+        d.settings_.massInNote = flag(s, "massInNote", false);
         d.settings_.dissolved = s.value("dissolvedAssemblies", std::set<std::string>{});
         if (s.contains("textFont")) d.settings_.textFont = textFontFrom(s.at("textFont"));
         if (s.contains("group")) {

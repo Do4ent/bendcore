@@ -804,6 +804,8 @@ struct SpecificationSettings {
     bool addAssemblyDrawing = true;
     std::string assemblyDrawingFormat = "А3";
     int reservePositions = 0;
+    // Масса деталей в графе «Примечание» (annotations::SpecificationOptions::massInNote).
+    bool massInNote = false;
     // «Разборные» подсборки (ключи составных частей): в спецификацию и позиции сборочного
     // чертежа входят их детали, а не сами подсборки (annotations::SpecificationOptions::dissolve).
     std::set<std::string> dissolved;

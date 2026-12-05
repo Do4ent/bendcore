@@ -23,6 +23,7 @@
 #include <bendcore/assembly_v2/assembly_document.hpp>
 #include <bendcore/drawing_v2/drawing_document.hpp>
 #include <bendcore/drawing_v2/export.hpp>
+#include <bendcore/kernel/material.hpp>
 #include <bendcore/modeling/part_document.hpp>
 #include <bendcore/modeling/part_features.hpp>
 
@@ -810,6 +811,7 @@ json describe(Session& s) {
             {"zones", {{"enabled", s.doc.settings().zones.enabled}, {"fieldLength", s.doc.settings().zones.fieldLength}}},
             {"textFont", dv::toString(s.doc.settings().textFont)},
             {"dissolvedAssemblies", s.spec ? json(s.spec->settings().dissolved) : json::array()},
+            {"specificationMassInNote", s.spec ? s.spec->settings().massInNote : false},
             {"group", groupJson(s)},
             {"groupSpecification", s.spec ? json({{"enabled", s.spec->settings().group.enabled},
                                                   {"layout", an::toString(s.spec->settings().group.layout)},
@@ -908,6 +910,23 @@ std::string drawingInfo() {
                 {"formatVersion", dd::DrawingDocument::kFormatVersion},
                 {"threads", bendcore::wasm::threadCount()},
                 {"font", font() ? json({{"postScriptName", font()->postScriptName()}, {"source", font()->source()}}) : json(nullptr)}};
+    });
+}
+
+// Built-in material library of the kernel (the list of the part page): the drawing picks the
+// material of the model and the title block from it (docs/drawing/DRAWING_DOCUMENT.md).
+std::string drawMaterialLibrary() {
+    return guarded([]() -> json {
+        json out = json::array();
+        for (const bendcore::kernel::Material& m : bendcore::kernel::builtInMaterials())
+            out.push_back({{"id", m.id},
+                           {"name", m.name},
+                           {"category", bendcore::kernel::toString(m.category)},
+                           {"density", m.density},
+                           {"color", {m.color.r, m.color.g, m.color.b}},
+                           {"source", m.source},
+                           {"verified", m.verified}});
+        return out;
     });
 }
 
@@ -1096,6 +1115,7 @@ std::string setSettings(std::uint32_t handle, std::string text) {
         const json j = parseArg(text, "settings");
         const dd::DrawingSettings backup = s.doc.settings();
         const std::set<std::string> dissolvedBackup = s.spec ? s.spec->settings().dissolved : std::set<std::string>{};
+        const bool massInNoteBackup = s.spec ? s.spec->settings().massInNote : false;
         const dd::GroupSpecificationSettings groupSpecBackup = s.spec ? s.spec->settings().group : dd::GroupSpecificationSettings{};
         dd::DrawingEditState before = dd::captureEditState(s.doc);
         bool resnap = false;
@@ -1179,6 +1199,12 @@ std::string setSettings(std::uint32_t handle, std::string text) {
                 }
                 s.spec->settings().dissolved = std::move(keys);
             }
+            if (j.contains("specificationMassInNote")) {
+                // Mass of the parts in the "Note" column of the specification (GOST 2.106).
+                if (!s.spec) raise({k::ErrorCode::Unsupported, "the mass in the specification notes needs an assembly model"});
+                if (!j.at("specificationMassInNote").is_boolean()) throw InputError("specificationMassInNote must be a boolean");
+                s.spec->settings().massInNote = j.at("specificationMassInNote").get<bool>();
+            }
             // Switching the group drawing changes what the snapshot holds (every configuration).
             const dd::ModelSnapshot snap = resnap ? currentSnapshot(s) : *s.shown;
             json rep = updateReportJson(runUpdate(s, snap));
@@ -1188,6 +1214,7 @@ std::string setSettings(std::uint32_t handle, std::string text) {
             dd::restoreEditState(s.doc, before);
             s.doc.settings() = backup;
             if (s.spec) s.spec->settings().dissolved = dissolvedBackup;
+            if (s.spec) s.spec->settings().massInNote = massInNoteBackup;
             if (s.spec) s.spec->settings().group = groupSpecBackup;
             if (resnap) {
                 try {
@@ -2276,7 +2303,8 @@ std::string specification(std::uint32_t handle) {
             for (const an::SpecItem& it : sec.items)
                 items.push_back({{"format", it.format}, {"zone", it.zone}, {"position", it.position},
                                  {"designation", it.designation}, {"name", it.name},
-                                 {"quantity", it.quantity ? json(*it.quantity) : json(nullptr)}, {"note", it.note}});
+                                 {"quantity", it.quantity ? json(*it.quantity) : json(nullptr)}, {"note", it.note},
+                                 {"mass", it.mass ? json(*it.mass) : json(nullptr)}});
             sections.push_back({{"section", enumName(sec.section, kSpecSections)}, {"title", an::sectionTitle(sec.section)}, {"items", items}});
         }
         json out = {{"designation", sp.designation}, {"name", sp.name}, {"sections", sections}, {"group", nullptr}};
@@ -2363,6 +2391,7 @@ val exportSheet(std::uint32_t handle, std::string sheetId, std::string format) {
 
 EMSCRIPTEN_BINDINGS(bendcore_drawing) {
     emscripten::function("drawingInfo", &drawingInfo);
+    emscripten::function("drawMaterialLibrary", &drawMaterialLibrary);
     emscripten::function("setFont", &setFont);
     emscripten::function("createDrawing", &createDrawing);
     emscripten::function("loadDrawing", &loadDrawing);

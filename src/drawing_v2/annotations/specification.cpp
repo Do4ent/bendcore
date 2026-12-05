@@ -1,6 +1,7 @@
 // Спецификация ГОСТ 2.106-96 из состава сборки и перечень составных частей ISO 7573.
 // Правила и допущения — docs/drawing/SPECIFICATION.md.
 
+#include <bendcore/drawing_v2/annotation_style.hpp>
 #include <bendcore/drawing_v2/specification.hpp>
 
 #include "spec_text.hpp"
@@ -148,12 +149,15 @@ Result<Specification> buildSpecification(const assembly_v2::AssemblyDocument& do
         item.designation = row.designation;
         item.name = row.name;
         item.material = row.material;
+        item.mass = row.unitMass;
         item.quantity = row.quantity;
         item.definition = row.definition;
         if (auto it = o.formats.find(row.definition); it != o.formats.end()) item.format = it->second;
         // Примечание: заданное в спецификации, иначе — из свойств детали (документа детали).
         item.note = doc.definition(row.definition).properties.note;
         if (auto it = o.notes.find(row.definition); it != o.notes.end()) item.note = it->second;
+        if (o.massInNote && sec == SpecSection::Parts && item.note.empty() && item.mass)
+            item.note = formatNumber(*item.mass, *item.mass < 1.0 ? 3 : (*item.mass < 100.0 ? 2 : 1)) + " кг";
         if (item.name.empty()) return invalid("specification: component without a name (definition " + std::to_string(row.definition) + ")");
         buckets[sec].push_back(std::move(item));
     }

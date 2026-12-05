@@ -272,6 +272,9 @@ export interface DrawingSettingsChanges {
   /** Zones on the sheet margins and the zone column of the specification (ГОСТ 2.106). */
   zones?: Partial<ZoneSettings>;
   dissolvedAssemblies?: string[];
+  /** Mass of the parts (part volume × density of its material) in the "Note" column of the
+   * specification where no note is given (assembly only). */
+  specificationMassInNote?: boolean;
   /** Group drawing of a part (GOST 2.113); headers: column key → text (empty or null — default). */
   group?: { enabled?: boolean; mass?: boolean; material?: boolean; headers?: Record<string, string | null> };
   /** Group specification of an assembly (GOST 2.113). */
@@ -316,6 +319,8 @@ export interface DrawingDescription {
   textFont: TextFont;
   /** Sub-assemblies listed by their parts in the specification and positions (assembly only). */
   dissolvedAssemblies: string[];
+  /** Mass of the parts in the "Note" column of the specification (assembly only). */
+  specificationMassInNote: boolean;
   group: GroupDrawingInfo;
   groupSpecification: { enabled: boolean; layout: GroupSpecLayout; columnHeaders: string[] } | null;
   sheets: SheetInfo[];
@@ -460,7 +465,8 @@ export interface SpecificationTable {
   sections: {
     section: string;
     title: string;
-    items: { format: string; zone: string; position: number; designation: string; name: string; quantity: number | null; note: string }[];
+    /** mass — of one item, kg (part volume × density of its material); null without a density. */
+    items: { format: string; zone: string; position: number; designation: string; name: string; quantity: number | null; note: string; mass: number | null }[];
   }[];
   /** Group specification (GOST 2.113): quantities per configuration. */
   group: {
@@ -536,6 +542,8 @@ export class DrawingHandle {
 export class DrawingKernel {
   info(): { occtVersion: string; liveDrawings: number; formatVersion: number; threads: number; font: { postScriptName: string; source: string } | null };
   setFont(fontBytes: Uint8Array, source?: string): { postScriptName: string; glyphs: number };
+  /** Built-in material library of the kernel (the list of the part page). */
+  materials(): { id: string; name: string; category: string; density: number; color: [number, number, number]; source: string; verified: boolean }[];
   createFromPart(partJson: string, options?: CreateOptions): DrawingHandle;
   createFromAssembly(assemblyJson: string, options?: CreateOptions): DrawingHandle;
   load(drawingJson: string, modelJson: string): { drawing: DrawingHandle; report: UpdateReport };

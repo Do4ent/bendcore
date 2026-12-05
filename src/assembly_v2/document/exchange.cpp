@@ -175,10 +175,14 @@ std::optional<PartProperties> documentProperties(const modeling::PartDocument& d
     p.density = e.density;
     p.note = document.properties().note;
     // «custom» — плотность задана вручную (страница детали): материала-наименования нет.
+    // Материал библиотеки (по id или наименованию) без плотности в файле — плотность библиотеки.
     if (!e.material.empty() && e.material != "custom") {
         p.material = e.material;  // материал не из библиотеки — как записан
         for (const kernel::Material& m : kernel::builtInMaterials())
-            if (m.id == e.material) p.material = m.name;
+            if (m.id == e.material || m.name == e.material) {
+                p.material = m.name;
+                if (!p.density) p.density = m.density;
+            }
     }
     if (p.designation.empty() && p.name.empty() && p.material.empty() && !p.density && p.note.empty()) return std::nullopt;
     return p;

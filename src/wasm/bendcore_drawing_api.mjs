@@ -316,6 +316,11 @@ export class DrawingKernel {
     return parse(this.#module.drawingInfo());
   }
 
+  /** Built-in material library: [{ id, name, category, density (kg/m3), color, source, verified }]. */
+  materials() {
+    return parse(this.#module.drawMaterialLibrary());
+  }
+
   /** TrueType font for all text (metrics, PDF embedding); bytes of the .ttf file. */
   setFont(fontBytes, source = 'font.ttf') {
     if (!(fontBytes instanceof Uint8Array)) throw new KernelError('InvalidInput', 'setFont() expects a Uint8Array');

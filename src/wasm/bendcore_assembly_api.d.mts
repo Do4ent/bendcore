@@ -2,10 +2,10 @@
 
 import { KernelError, faceOfTriangle } from './bendcore_kernel_api.mjs';
 import type { Measurement, MeshPointElement, MeshGeometry, MeshProperties, MeshReadReport, MeshSectionResult, MeshUnit, SectionPlane } from './bendcore_kernel_api.mjs';
-import type { ExportFormat, ExportOptions, KernelMesh, MassProperties, Vec3 } from './bendcore_kernel_api.mjs';
+import type { ExportFormat, ExportOptions, KernelMesh, LibraryMaterial, MassProperties, Vec3 } from './bendcore_kernel_api.mjs';
 
 export { KernelError, faceOfTriangle };
-export type { ExportFormat, ExportOptions, KernelMesh, MassProperties, Vec3 };
+export type { ExportFormat, ExportOptions, KernelMesh, LibraryMaterial, MassProperties, Vec3 };
 export type { MeshPointElement, MeshGeometry, MeshProperties, MeshReadReport, MeshSectionResult, MeshUnit };
 
 export interface AssemblyMassProperties {
@@ -16,6 +16,19 @@ export interface AssemblyMassProperties {
   /** Paths of occurrences whose part has no density (left out of the mass). */
   partsWithoutDensity: string[];
   /** Over the parts with a density; null when none has one. */
+  mass: MassProperties | null;
+  /** Every part occurrence: material and density of its definition, own mass properties (world
+   * coordinates) or null without a density. */
+  components: ComponentMass[];
+}
+
+export interface ComponentMass {
+  path: number[];
+  pathName: string;
+  definition: number;
+  material: string;
+  density: number | null;
+  volume: number;
   mass: MassProperties | null;
 }
 
@@ -663,6 +676,8 @@ export interface AssemblyInfo {
 export class AssemblyKernel {
   info(): AssemblyInfo;
   fastenerCatalog(): FastenerStandardInfo[];
+  /** Built-in material library of the kernel (the list of the part page). */
+  materials(): LibraryMaterial[];
   describeFastener(spec: FastenerSpec): FastenerDescription;
   registerSource(name: string, text: string): void;
   /** Part document whose configurations components may use. */

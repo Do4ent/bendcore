@@ -356,6 +356,11 @@ export class AssemblyKernel {
     return unwrap(this.#module.fastenerCatalog());
   }
 
+  /** Built-in material library: [{ id, name, category, density (kg/m3), color, source, verified, ... }]. */
+  materials() {
+    return unwrap(this.#module.asmMaterialLibrary());
+  }
+
   /** Model data of one fastener { standard, size, length }: designation, volume, mass, thread, dimensions. */
   describeFastener(spec) {
     return unwrap(this.#module.fastenerDescribe(spec));

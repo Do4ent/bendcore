@@ -8,6 +8,7 @@
 #include "test_drawing_document_support.hpp"
 #include "balloon_checks.hpp"
 
+#include <bendcore/assembly_v2/roller_bearings.hpp>
 #include <bendcore/drawing_v2/balloon_layout.hpp>
 #include <bendcore/drawing_v2/bearings.hpp>
 #include <bendcore/drawing_v2/export.hpp>
@@ -1057,5 +1058,85 @@ TEST(DrawingAssemblyConventions, BalloonLayoutTwelvePositionsOrderedWithoutCross
         EXPECT_TRUE(tb::crossingLeaders(bp).empty()) << tb::join(tb::crossingLeaders(bp));
         EXPECT_TRUE(tb::leadersCrossingLines(bp, dims).empty()) << tb::join(tb::leadersCrossingLines(bp, dims));
         EXPECT_TRUE(tb::shelvesHitting(bp, o.obstacles.boxes, o.obstacles.lines, st).empty()) << perm[0];
+    }
+}
+
+// Роликовые подшипники библиотеки (ГОСТ 27365 7205А и ГОСТ 8328 32205 = NU205, оба 25×52) в
+// корпусе 52×90×40: распознаются по геометрии (несоосные конусы — конические ролики, несоосные
+// цилиндры — цилиндрические), ширина конического — монтажная высота T; на разрезе А–А символ
+// тела качения — прямоугольник 0,6B × 0,3(D − d): у цилиндрического вдоль оси, у конического —
+// направлен на вершину конуса ролика (точка оси z = apexZ модели).
+TEST(DrawingAssemblyConventions, RollerBearingsInAssemblySection) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    namespace fs = bendcore::assembly_v2::fasteners;
+    const fs::RollerBearing tapered = fs::makeRollerBearing("7205А").value();
+    const fs::RollerBearing nu = fs::makeRollerBearing("NU205").value();
+    auto doc = std::make_shared<AssemblyDocument>("Опора");
+    const DefinitionId housing = doc->addPart("housing", {ring(52, 90, 40), nullptr}, {"ОП.01.001", "Корпус", "СЧ 20", 7200}).value();
+    const DefinitionId bt = fs::addBearingPart(*doc, tapered).value();
+    const DefinitionId bn = fs::addBearingPart(*doc, nu).value();
+    const OccurrenceId ho = doc->addOccurrence(housing, Transform::identity(), "Корпус").value();
+    ASSERT_TRUE(doc->setFixed(ho, true).ok());
+    doc->addOccurrence(bt, Transform::identity(), "П1").value();
+    doc->addOccurrence(bn, Transform::fromTranslation(bendcore::assembly_v2::Vec3(0, 0, 25)), "П2").value();
+    auto snap = snapshotAssembly(doc);
+    ASSERT_TRUE(snap.ok()) << snap.error().message;
+    const ModelSnapshot& m = snap.value();
+    ASSERT_EQ(m.bearings.size(), 2u);
+    for (const auto& b : m.bearings) {
+        EXPECT_TRUE(b.rollingElements);
+        EXPECT_NEAR(b.d, 25, 1e-6);
+        EXPECT_NEAR(b.D, 52, 1e-6);
+        const bool isTapered = m.childOwner[b.child] == bt;
+        EXPECT_EQ(b.rolling, isTapered ? an::BearingInfo::Rolling::TaperedRoller : an::BearingInfo::Rolling::CylindricalRoller);
+        EXPECT_NEAR(b.B, isTapered ? 16.25 : 15, 1e-6);
+        if (isTapered) {
+            // Ось +Z: вершина на apexZ от торца z = 0; ось −Z: от торца z = T.
+            const double expect = b.axis.z > 0 ? tapered.internals.apexZ : 16.25 - tapered.internals.apexZ;
+            EXPECT_NEAR(b.rollerApex, expect, 1e-6);
+        }
+    }
+
+    DrawingDocument d;
+    d.model().kind = ModelKind::Assembly;
+    d.sheets().push_back(sheetWithSection());
+    d.setFont(font);
+    views::ViewCache cache(16, 2);
+    auto rep = d.update(m, cache);
+    ASSERT_TRUE(rep.ok()) << rep.error().message;
+    const ComputedView& a = computedView(d, "A");
+    ASSERT_EQ(a.bearings.size(), 2u);
+    for (const auto& img : a.bearings) {
+        const bool isTapered = img.info.rolling == an::BearingInfo::Rolling::TaperedRoller;
+        const auto lines = an::bearingLines(img, a.sheetView, {}, an::BearingSymbol::RollingElement);
+        std::vector<LineSeg> roller;
+        for (const auto& l : lines)
+            if (l.role == an::BearingLine::Role::RollingElement) roller.push_back(std::get<LineSeg>(l.curve));
+        ASSERT_EQ(roller.size(), 8u);  // по прямоугольнику с каждой стороны оси
+        const double k = a.sheetView.scale, B = img.info.B;
+        // Ось символа (первая сторона прямоугольника — вдоль его длины 0,6B).
+        const Point2 e{(roller[0].b.x - roller[0].a.x) / (0.6 * B * k), (roller[0].b.y - roller[0].a.y) / (0.6 * B * k)};
+        EXPECT_NEAR(std::hypot(e.x, e.y), 1, 1e-9);
+        EXPECT_NEAR(std::hypot(roller[1].b.x - roller[1].a.x, roller[1].b.y - roller[1].a.y), 0.3 * 27 * k, 1e-9);
+        // Центр прямоугольника — середина сечения кольца (s = B/2, t = (d + D)/4).
+        const Point2 c{(roller[0].a.x + roller[2].a.x) / 2, (roller[0].a.y + roller[2].a.y) / 2};
+        const Point2 o = a.sheetView.toSheet(img.origin);
+        const Point2 u = img.axis, w{-img.axis.y, img.axis.x};
+        const double s = ((c.x - o.x) * u.x + (c.y - o.y) * u.y) / k, t = ((c.x - o.x) * w.x + (c.y - o.y) * w.y) / k;
+        EXPECT_NEAR(s, B / 2, 1e-9);
+        EXPECT_NEAR(std::abs(t), 77.0 / 4, 1e-9);
+        if (!isTapered) {
+            EXPECT_NEAR(std::abs(e.x * u.x + e.y * u.y), 1, 1e-9);  // вдоль оси подшипника
+        } else {
+            // Направлен на вершину конуса ролика на оси: угол с осью — atan((d + D)/4 / (apex − B/2)).
+            const double ang = std::acos(std::min(1.0, std::abs(e.x * u.x + e.y * u.y)));
+            EXPECT_NEAR(ang, std::atan(77.0 / 4 / std::abs(img.info.rollerApex - B / 2)), 1e-9);
+            const Point2 apex{o.x + u.x * img.info.rollerApex * k, o.y + u.y * img.info.rollerApex * k};
+            const double cross = e.x * (apex.y - c.y) - e.y * (apex.x - c.x);
+            EXPECT_NEAR(cross, 0, 1e-6);
+            EXPECT_GT(ang * 180 / kPi, 10);  // угол около β = 12°
+            EXPECT_LT(ang * 180 / kPi, 14);
+        }
     }
 }

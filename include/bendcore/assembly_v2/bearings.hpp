@@ -93,6 +93,7 @@ std::string bearingFaceName(const std::string& role);
 struct BearingAttributes {
     // «ball-radial» — шариковый радиальный однорядный; роликовые (roller_bearings.hpp):
     // «cylindrical-roller-n», «cylindrical-roller-nu», «tapered-roller».
+    std::string type;
     std::string standard;     // «ГОСТ 8338-75»
     std::string designation;  // «Подшипник 205 ГОСТ 8338-75»
     std::string number;       // «205»

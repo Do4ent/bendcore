@@ -10,6 +10,7 @@
 #include <Standard_Failure.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
+#include <gp_Cone.hxx>
 #include <gp_Cylinder.hxx>
 
 #include <algorithm>
@@ -77,7 +78,8 @@ Result<BearingInfo> bearingGeometry(const TopoDS_Shape& part, double tol) {
         };
         std::vector<Cyl> cyls;
         std::vector<gp_Pln> planes;
-        bool rolling = false;
+        std::vector<gp_Cone> cones;
+        bool rolling = false, ball = false;
         for (TopExp_Explorer ex(part, TopAbs_FACE); ex.More(); ex.Next()) {
             const TopoDS_Face f = TopoDS::Face(ex.Current());
             BRepAdaptor_Surface s(f, true);
@@ -89,7 +91,8 @@ Result<BearingInfo> bearingGeometry(const TopoDS_Shape& part, double tol) {
                     break;
                 }
                 case GeomAbs_Plane: planes.push_back(s.Plane()); break;
-                case GeomAbs_Sphere:
+                case GeomAbs_Cone: cones.push_back(s.Cone()); break;
+                case GeomAbs_Sphere: ball = rolling = true; break;
                 case GeomAbs_Torus: rolling = true; break;
                 default: break;
             }
@@ -99,14 +102,25 @@ Result<BearingInfo> bearingGeometry(const TopoDS_Shape& part, double tol) {
         const gp_Dir a = main.axis.Direction();
         const gp_Pnt o = main.axis.Location();
         double rIn = std::numeric_limits<double>::max(), rOut = 0.0;
+        // Смещение оси от оси подшипника (у непараллельной — бесконечность).
+        auto offset = [&](const gp_Ax1& ax) {
+            if (!ax.Direction().IsParallel(a, 1e-6)) return std::numeric_limits<double>::infinity();
+            const gp_Vec v(o, ax.Location());
+            return (v - gp_Vec(a) * v.Dot(gp_Vec(a))).Magnitude();
+        };
+        bool cylRoller = false;
         for (const Cyl& c : cyls) {
-            if (!c.axis.Direction().IsParallel(a, 1e-6)) continue;
-            const gp_Vec v(o, c.axis.Location());
-            const double off = (v - gp_Vec(a) * v.Dot(gp_Vec(a))).Magnitude();
-            if (off > tol + 1e-9 * c.r) continue;
+            const double off = offset(c.axis);
+            if (off > tol + 1e-9 * c.r) {
+                cylRoller = cylRoller || std::isfinite(off);
+                continue;
+            }
             rIn = std::min(rIn, c.r);
             rOut = std::max(rOut, c.r);
         }
+        std::optional<gp_Pnt> rollerApex;
+        for (const gp_Cone& c : cones)
+            if (!(offset(c.Axis()) <= tol)) rollerApex = c.Apex();
         if (!(rOut - rIn > tol)) return Error{ErrorCode::InvalidInput, "bearing: no inner and outer cylinders on one axis"};
         double s0 = std::numeric_limits<double>::max(), s1 = -s0;
         auto axial = [&](const gp_Pnt& p) { return gp_Vec(o, p).Dot(gp_Vec(a)); };
@@ -136,7 +150,12 @@ Result<BearingInfo> bearingGeometry(const TopoDS_Shape& part, double tol) {
         info.B = s1 - s0;
         int solids = 0;
         for (TopExp_Explorer ex(part, TopAbs_SOLID); ex.More(); ex.Next()) ++solids;
-        info.rollingElements = rolling && solids >= 3;
+        info.rollingElements = (rolling || cylRoller || rollerApex) && solids >= 3;
+        if (info.rollingElements) {
+            using R = BearingInfo::Rolling;
+            info.rolling = ball ? R::Ball : rollerApex ? R::TaperedRoller : cylRoller ? R::CylindricalRoller : R::Unknown;
+            if (rollerApex && !ball) info.rollerApex = axial(*rollerApex) - s0;
+        }
         return info;
     } catch (const Standard_Failure& e) {
         return Error{ErrorCode::OperationFailed, std::string("bearing: ") + e.what()};
@@ -193,9 +212,26 @@ std::vector<BearingLine> bearingLines(const BearingImage& img, const views::Shee
             out.push_back({BearingLine::Role::Diagonal, LineSeg{p00, p11}, LineType::SolidThin, o.thinLayer});
             out.push_back({BearingLine::Role::Diagonal, LineSeg{p10, p01}, LineType::SolidThin, o.thinLayer});
         } else {
+            using R = BearingInfo::Rolling;
             const double dw = std::min(0.3 * (img.info.D - img.info.d), 0.9 * img.info.B) * k;
-            out.push_back({BearingLine::Role::RollingElement, Circle{P(B / 2.0, (ri + ro) / 2.0), dw / 2.0},
-                           LineType::SolidThick, o.visibleLayer});
+            const Point2 c0 = P(B / 2.0, (ri + ro) / 2.0);
+            if (img.info.rolling != R::CylindricalRoller && img.info.rolling != R::TaperedRoller) {
+                out.push_back({BearingLine::Role::RollingElement, Circle{c0, dw / 2.0}, LineType::SolidThick, o.visibleLayer});
+            } else {
+                // Ось символа ролика: вдоль оси подшипника или на вершину конуса ролика.
+                Point2 e = u;
+                if (img.info.rolling == R::TaperedRoller) {
+                    const Point2 apex = P(img.info.rollerApex * k, 0.0);
+                    const double len = std::hypot(apex.x - c0.x, apex.y - c0.y);
+                    if (len > 0) e = {(apex.x - c0.x) / len, (apex.y - c0.y) / len};
+                }
+                const Point2 f{-e.y, e.x};
+                const double hl = 0.3 * B, hw = dw / 2.0;
+                auto Q = [&](double x, double y) { return add(c0, add(mul(x, e), mul(y, f))); };
+                const Point2 q[4] = {Q(-hl, -hw), Q(hl, -hw), Q(hl, hw), Q(-hl, hw)};
+                for (int i = 0; i < 4; ++i)
+                    out.push_back({BearingLine::Role::RollingElement, LineSeg{q[i], q[(i + 1) % 4]}, LineType::SolidThick, o.visibleLayer});
+            }
         }
     }
     return out;

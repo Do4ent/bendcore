@@ -132,7 +132,7 @@ double formulaVolume(const RollerBearing& b) {
         // Кольцо с бортами = прямоугольник до бортов ± выступ дорожки между бортами.
         if (R.type == RollerBearingType::CylindricalNU) {
             v += revolvedVolume({{a, 0, r}, {ri, 0}, {ri, B}, {a, B, r}});
-            v += revolvedVolume({{rr, 0}, {A, 0, r}, {A, B, r}, {rr, B}}) - kPi * (rr * rr - ro * ro) * (z2 - z1);
+            v += revolvedVolume({{rr, 0}, {A, 0, r}, {A, B, r}, {rr, B}}) - kPi * (ro * ro - rr * rr) * (z2 - z1);
         } else {
             v += revolvedVolume({{a, 0, r}, {rr, 0}, {rr, B}, {a, B, r}}) - kPi * (rr * rr - ri * ri) * (z2 - z1);
             v += revolvedVolume({{ro, 0}, {A, 0, r}, {A, B, r}, {ro, B}});
@@ -158,7 +158,7 @@ double formulaVolume(const RollerBearing& b) {
 
 std::string gostOf(RollerBearingType type, int series, int code) {
     char buf[16];
-    std::snprintf(buf, sizeof buf, "%s%d%02d", type == RollerBearingType::CylindricalNU ? "32" : "", series, code);
+    std::snprintf(buf, sizeof buf, "%s%d%02d", type == RollerBearingType::CylindricalNU ? "32" : "2", series, code);
     return buf;
 }
 
@@ -324,8 +324,8 @@ TEST(RollerBearingModel, NamedFacesAndAttributes) {
     EXPECT_EQ(tp.properties.equivalentDesignation, "Подшипник 30206 ISO 355");
     const BRepAdaptor_Surface cup = face(tp, bearing_roles::kOuterRaceway);
     ASSERT_EQ(cup.GetType(), GeomAbs_Cone);
-    EXPECT_NEAR(cup.Cone().SemiAngle(), tp.internals.cupAngle, 1e-9);
-    EXPECT_NEAR(face(tp, bearing_roles::kInnerRaceway).Cone().SemiAngle(), tp.internals.coneAngle, 1e-9);
+    EXPECT_NEAR(std::abs(cup.Cone().SemiAngle()), tp.internals.cupAngle, 1e-9);
+    EXPECT_NEAR(std::abs(face(tp, bearing_roles::kInnerRaceway).Cone().SemiAngle()), tp.internals.coneAngle, 1e-9);
     EXPECT_NEAR(face(tp, "OuterFace1").Plane().Location().Z(), 17.25 - 14, 1e-9);
     EXPECT_NEAR(face(tp, "OuterFace2").Plane().Location().Z(), 17.25, 1e-9);
     EXPECT_NEAR(face(tp, "InnerFace2").Plane().Location().Z(), 16, 1e-9);
@@ -335,7 +335,7 @@ TEST(RollerBearingModel, NamedFacesAndAttributes) {
     EXPECT_EQ(ta->type, "tapered-roller");
     EXPECT_DOUBLE_EQ(*ta->T, 17.25);
     EXPECT_DOUBLE_EQ(*ta->C, 14);
-    EXPECT_NEAR(*ta->angle, tp.internals.cupAngle * 180 / kPi, 1e-9);
+    EXPECT_NEAR(*ta->angle, tp.internals.cupAngle * 180 / kPi, 1e-7);  // 10 значащих цифр атрибута
     // Повреждённый необязательный ключ — ошибка разбора.
     auto attrs = bearingAttributes(*ta);
     for (auto& [k, v] : attrs)

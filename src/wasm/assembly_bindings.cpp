@@ -1234,8 +1234,10 @@ val asmExport(std::uint32_t handle, std::string format, val options) {
 }
 
 // Mass properties of the assembly (bendcore_kernel_analysis): every part occurrence with the
-// density of its definition, summed with the parallel axis theorem. Parts without a density
-// are listed and left out of the mass; volume and area cover all parts.
+// density of its definition (the material of the part document, or set in the assembly),
+// summed with the parallel axis theorem. Parts without a density are listed and left out of
+// the mass; volume and area cover all parts. components — per part occurrence: path, material,
+// density and its own mass properties in world coordinates (null without a density).
 val asmMassProperties(std::uint32_t handle) {
     return withSession(handle, [&](Session& s) {
         const a::AssemblyDocument& doc = s.history.document();
@@ -1243,6 +1245,7 @@ val asmMassProperties(std::uint32_t handle) {
         std::vector<k::MassProperties> withMass;
         double volume = 0.0, area = 0.0;
         val missing = val::array();
+        val components = val::array();
         for (const a::PlacedOccurrence& p : placed) {
             if (p.shape.IsNull()) continue;
             const a::Definition& def = doc.definition(p.definition);
@@ -1252,12 +1255,24 @@ val asmMassProperties(std::uint32_t handle) {
             area += mp.area;
             if (def.properties.density) withMass.push_back(mp);
             else missing.call<void>("push", p.pathName);
+            val c = val::object();
+            val path = val::array();
+            for (a::OccurrenceId id : p.path) path.call<void>("push", id);
+            c.set("path", path);
+            c.set("pathName", p.pathName);
+            c.set("definition", p.definition);
+            c.set("material", def.properties.material);
+            c.set("density", def.properties.density ? val(*def.properties.density) : val::null());
+            c.set("volume", mp.volume);
+            c.set("mass", def.properties.density ? ex::massToJs(mp) : val::null());
+            components.call<void>("push", c);
         }
         val o = val::object();
         o.set("volume", volume);
         o.set("area", area);
         o.set("parts", static_cast<double>(placed.size()));
         o.set("partsWithoutDensity", missing);
+        o.set("components", components);
         if (withMass.empty()) {
             o.set("mass", val::null());
         } else {
@@ -1267,6 +1282,10 @@ val asmMassProperties(std::uint32_t handle) {
         return success(o);
     });
 }
+
+// Built-in material library of the kernel (the same list as materialLibrary of the modeling
+// module): the component properties panel picks the material and its density from it.
+val asmMaterialLibrary() { return success(bendcore::wasm_analysis::materialsToJs()); }
 
 val asmDispose(std::uint32_t handle) {
     if (!sessions().erase(handle)) return failure("InvalidInput", "unknown assembly handle " + std::to_string(handle));
@@ -2507,6 +2526,7 @@ val asmInsertFasteners(std::uint32_t handle, val spec) {
 EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("assemblyInfo", &assemblyInfo);
     emscripten::function("fastenerCatalog", &fastenerCatalog);
+    emscripten::function("asmMaterialLibrary", &asmMaterialLibrary);
     emscripten::function("fastenerDescribe", &fastenerDescribe);
     emscripten::function("asmRegisterSource", &asmRegisterSource);
     emscripten::function("asmCreate", &asmCreate);
