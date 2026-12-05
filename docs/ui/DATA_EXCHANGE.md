@@ -73,7 +73,7 @@ const m = shape.massProperties(7850);           // { mass, volume, area, centerO
 doc.exportFile('step', { schema: 'AP242', name: 'Bracket' });   // деталь
 asm.exportFile('3mf', { linearDeflection: 0.02 });              // сборка: объект на вхождение, цвета
 asm.massProperties();                                           // { volume, area, parts, partsWithoutDensity, mass }
-assembly.importIges(text);
+assembly.importIges(bytes);                              // Uint8Array файла (или текст); интерфейс передаёт байты
 kernel.exchangeInfo().zipMethod;                                // 'stored' в WASM
 ```
 

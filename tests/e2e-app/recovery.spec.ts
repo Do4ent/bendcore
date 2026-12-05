@@ -283,6 +283,33 @@ test('a crashed assembly worker is restarted and the assembly comes back with it
   await expect.poll(async () => (await assembly(page)).state?.occurrences.length).toBe(1);
 });
 
+test('a STEP part inserted as bytes comes back after a crashed assembly worker (the journal keeps the bytes)', async ({ page }) => {
+  await freshShell(page);
+  await page.getByTestId('new-assembly').click();
+  const A = activePanel(page);
+  await expect.poll(() => page.evaluate(() => window.bendcoreAssembly?.getState().status), { timeout: 120_000 }).toBe('ready');
+  const step = path.join(root, 'tests/corpus/generated/box_100x60x20.step');
+  await A.getByTestId('insert-part-input').setInputFiles(step);
+  await expect.poll(async () => (await assembly(page)).state?.occurrences.length).toBe(1);
+  await A.getByTestId('insert-part-input').setInputFiles(assemblyFixture('shaft.json'));
+  await expect.poll(async () => (await assembly(page)).state?.occurrences.length).toBe(2);
+  // The worker dies in the next insertPart; the new worker replays both insertions, the STEP one
+  // from the bytes the journal kept (the buffer itself was moved to the first worker).
+  expect(await arm(page, 'assembly', { method: 'insertPart', mode: 'crash' })).toBe(1);
+  await A.getByTestId('insert-part-input').setInputFiles(assemblyFixture('block.json'));
+  await expect(A.getByTestId('assembly-notice')).toContainText('история отмены сохранена', { timeout: 120_000 });
+  expect((await assembly(page)).state!.occurrences).toHaveLength(2);
+  await A.getByTestId('tab-properties').click();
+  const volume = A.getByTestId('mass-volume');
+  await expect(volume).toHaveAttribute('data-value', /\d/);
+  expect((await assembly(page)).state!.definitions).toHaveLength(2);
+  // 100 x 60 x 20 of the box plus the shaft: the STEP body is in the new worker whole.
+  expect(Number(await volume.getAttribute('data-value'))).toBeGreaterThan(120000);
+  await A.getByTestId('undo').click();
+  await expect.poll(async () => (await assembly(page)).state?.occurrences.length).toBe(1);
+  await expect.poll(async () => Number(await volume.getAttribute('data-value'))).toBeCloseTo(120000, 0);
+});
+
 test('a trap in the drawing module is recovered with the undo history, the failed view is not replayed', async ({ page }) => {
   await freshShell(page);
   const P = await buildPart(page, 50, 30, 10);

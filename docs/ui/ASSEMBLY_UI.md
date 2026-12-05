@@ -66,7 +66,7 @@ import createBendcoreAssembly from './bendcore_assembly.mjs';
 import { loadAssembly } from './bendcore_assembly_api.mjs';
 
 const assembly = await loadAssembly(createBendcoreAssembly);
-const doc = assembly.createDocument('Узел');      // или loadDocument(json) → {document, report}, importStep(text)
+const doc = assembly.createDocument('Узел');      // или loadDocument(json) → {document, report}, importStep(bytes)
 try {
   const block = doc.insertPart({ name: 'Корпус', format: 'part-json', data: blockJson, fixed: true });
   const shaft = doc.insertPart({ name: 'Вал', format: 'step', data: shaftStep, beside: true });
@@ -220,16 +220,18 @@ try {
 ### Импорт и экспорт, массы сборки
 
 - «Импорт STEP/IGES…» (`import-step-input`, `.step/.stp/.igs/.iges`): `importStep` или
-  `importIges` (IGES через XCAF: по детали на тело, имена и цвета файла).
+  `importIges` (IGES через XCAF: по детали на тело, имена и цвета файла); модулю передаются байты
+  файла (`Uint8Array`), буфер переезжает в воркер без копии (`docs/ui/APP_SHELL.md`, «Байты файла
+  в ядро»).
 - «Вставить деталь…» принимает также IGES (`insertPart({format: 'iges'})`: все тела файла —
-  одной деталью, как STEP).
+  одной деталью, как STEP); STEP/IGES идут в `data` байтами, часть JSON — текстом.
 - «Экспорт…» (`export-open`) вместо прежней кнопки «Экспорт STEP»: диалог
   `src/ui/exchange/ExportDialog.tsx`, STEP AP214/AP242, IGES, STL (вся сборка одной сеткой), 3MF
   (объект на вхождение с действующим цветом); вызов `exportFile(format, options)`.
 - Вкладка «Свойства»: под свойствами компонента — `MassSection` сборки
   (`massProperties()`): масса по плотностям деталей, центр масс, тензор, главные моменты;
   детали без плотности перечислены (`mass-missing`).
-- `importFile` (свойство `AssemblyApp`): текст STEP/IGES, импортируемый при запуске вместо
+- `importFile` (свойство `AssemblyApp`): байты STEP/IGES (`{name, format, bytes}`), импортируемый при запуске вместо
   `initial` (импорт из оболочки).
 
 ## Измерения
