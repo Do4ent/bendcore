@@ -979,3 +979,97 @@ describe('reference dimension from a saved measurement (GOST 2.307 «*», ISO 12
     }
   });
 });
+
+// Undo and redo cover the model: a parameter change, an update by the model and the drawing edits
+// are steps of one history (docs/ui/DRAWING_UI.md, «Отмена и модель»). The bracket's length A is
+// the width of the front view: the expected widths are the typed values 60 and 80 (times the view
+// factor), not values read from the update report.
+describe('undo and redo with the model', () => {
+  const widthOf = (drawing, id) => {
+    const v = view(drawing.sheetPicture('S1'), id);
+    return (v.bounds.maxX - v.bounds.minX) / v.factor;
+  };
+  const variableA = (drawing) => drawing.variables().find((v) => v.name === 'A');
+
+  test('setVariable and updateFromModel are undone and redone in order with the drawing edits', () => {
+    const drawing = kernel.createFromPart(partJson, { properties: PROPS });
+    try {
+      const F = drawing.addView('S1', { kind: 'base', standard: 'front' });
+      assert.ok(Math.abs(widthOf(drawing, F) - P.A) < 1e-6, `front view is A wide: ${widthOf(drawing, F)}`);
+      const savedDrawing = drawing.save();
+      const savedModel = drawing.saveModel();
+      const depth0 = drawing.describe().history.undoDepth;
+
+      drawing.setVariable('A', 80);
+      let h = drawing.describe().history;
+      assert.equal(h.undoDepth, depth0 + 1);
+      assert.equal(h.undoLabel, 'setVariable');
+      // The drawing is not updated by a variable.
+      assert.ok(Math.abs(widthOf(drawing, F) - 60) < 1e-6);
+      drawing.updateFromModel();
+      assert.equal(drawing.describe().history.undoLabel, 'updateFromModel');
+      assert.ok(Math.abs(widthOf(drawing, F) - 80) < 1e-6);
+      // An update that changes nothing is not a step.
+      const depth2 = drawing.describe().history.undoDepth;
+      assert.equal(drawing.updateFromModel().modelChanged, false);
+      assert.equal(drawing.describe().history.undoDepth, depth2);
+      // A drawing edit after them.
+      drawing.addView('S1', { kind: 'projected', standard: 'top' });
+      assert.equal(drawing.describe().history.undoLabel, 'addView');
+
+      // Undo: the added view, the update (the drawing shows A = 60 again, the model is still 80 and
+      // the check says so), the variable (the model is 60, the check is clean).
+      assert.equal(drawing.undo().label, 'addView');
+      assert.equal(drawing.undo().label, 'updateFromModel');
+      assert.ok(Math.abs(widthOf(drawing, F) - 60) < 1e-6);
+      assert.equal(variableA(drawing).value, 80);
+      assert.equal(drawing.checkModel().modelChanged, true);
+      assert.equal(drawing.undo().label, 'setVariable');
+      assert.equal(variableA(drawing).value, 60);
+      assert.equal(drawing.checkModel().modelChanged, false);
+      assert.equal(drawing.save(), savedDrawing);
+      assert.equal(drawing.saveModel(), savedModel);
+      assert.equal(drawing.describe().history.undoDepth, depth0);
+      assert.equal(drawing.describe().history.redoDepth, 3);
+
+      // Redo in the same order.
+      assert.equal(drawing.redo().label, 'setVariable');
+      assert.equal(variableA(drawing).value, 80);
+      assert.ok(Math.abs(widthOf(drawing, F) - 60) < 1e-6, 'the drawing waits for the update');
+      assert.equal(drawing.redo().label, 'updateFromModel');
+      assert.ok(Math.abs(widthOf(drawing, F) - 80) < 1e-6);
+      assert.equal(drawing.redo().label, 'addView');
+      assert.equal(drawing.describe().sheets[0].views.length, 2);
+      // A new step after an undo clears the redo, also for model steps.
+      drawing.undo();
+      drawing.undo();
+      drawing.undo();
+      drawing.setVariable('d', 10);
+      assert.equal(drawing.describe().history.redoDepth, 0);
+      assert.equal(variableA(drawing).value, 60);
+      assert.equal(drawing.variables().find((v) => v.name === 'd').value, 10);
+      drawing.undo();
+      assert.equal(drawing.variables().find((v) => v.name === 'd').value, P.d);
+    } finally {
+      drawing.dispose();
+    }
+  });
+
+  test('a rejected parameter change is not a step; an undone one restores the model text', () => {
+    const drawing = kernel.createFromPart(partJson, { properties: PROPS });
+    try {
+      const depth = drawing.describe().history.undoDepth;
+      expectKernelError(() => drawing.setVariable('d', 0), 'OperationFailed', 'part does not rebuild');
+      assert.equal(drawing.describe().history.undoDepth, depth);
+      expectKernelError(() => drawing.setVariable('nope', 1), 'InvalidInput', 'unknown variable');
+      assert.equal(drawing.describe().history.undoDepth, depth);
+      const savedModel = drawing.saveModel();
+      drawing.setVariable('hx', 30);
+      assert.notEqual(drawing.saveModel(), savedModel);
+      drawing.undo();
+      assert.equal(drawing.saveModel(), savedModel);
+    } finally {
+      drawing.dispose();
+    }
+  });
+});

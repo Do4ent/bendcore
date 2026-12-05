@@ -327,6 +327,18 @@ void propertiesApply(dd::ModelProperties& p, const json& j) {
 
 // ------------------------------------------------------------------ sessions
 
+// A change of the model recorded in the undo history of the drawing (docs/ui/DRAWING_UI.md,
+// "Отмена и модель"). The history entry (a DrawingEditState and a label "<method>@<serial>") holds
+// the drawing as it was; this record holds the rest of what the change touched:
+//   - setVariable / setConfigurationCell: the part document before and after (JSON text);
+//   - updateFromModel: the model snapshot the drawing showed before and after.
+// Undo and redo apply it next to the drawing state and then update the drawing against the
+// snapshot it shows.
+struct ModelStep {
+    std::string partBefore, partAfter;
+    std::optional<dd::ModelSnapshot> shownBefore, shownAfter;
+};
+
 struct Session {
     dd::ModelKind kind = dd::ModelKind::Part;
     std::unique_ptr<m::PartDocument> part;
@@ -338,6 +350,9 @@ struct Session {
     std::optional<dd::ModelSnapshot> shown;  // the model state the drawing shows (last update)
     dd::UpdateReport lastReport;
     dd::DrawingHistory history{100};  // undo/redo of the drawing edits (transactions)
+    // Changes of the model that the history carries next to the drawing edits (see ModelStep).
+    std::map<std::uint64_t, ModelStep> modelSteps;
+    std::uint64_t nextModelStep = 1;
 };
 
 std::map<std::uint32_t, std::unique_ptr<Session>>& sessions() {
@@ -388,6 +403,45 @@ dd::UpdateReport runUpdate(Session& s, const dd::ModelSnapshot& snap) {
     s.shown = snap;
     s.lastReport = rep;
     return rep;
+}
+
+// Label of a history entry that carries a ModelStep: "<method>@<serial>".
+std::string stepLabel(const std::string& method, std::uint64_t serial) { return method + "@" + std::to_string(serial); }
+
+// The method name of a label and the serial of its ModelStep (0 when the entry has none).
+std::string splitStepLabel(const std::string& label, std::uint64_t& serial) {
+    serial = 0;
+    const std::size_t at = label.rfind('@');
+    if (at == std::string::npos || at + 1 >= label.size()) return label;
+    for (std::size_t i = at + 1; i < label.size(); ++i)
+        if (!std::isdigit(static_cast<unsigned char>(label[i]))) return label;
+    serial = std::stoull(label.substr(at + 1));
+    return label.substr(0, at);
+}
+
+// Records a model change in the history; the oldest steps are dropped with their entries (the
+// history keeps 100 entries).
+void recordModelStep(Session& s, dd::DrawingEditState before, const std::string& method, ModelStep step) {
+    const std::uint64_t serial = s.nextModelStep++;
+    s.modelSteps[serial] = std::move(step);
+    s.history.record(std::move(before), stepLabel(method, serial));
+    while (s.modelSteps.size() > 120) s.modelSteps.erase(s.modelSteps.begin());
+}
+
+// Replaces the part by the document `text` (rebuilt); the drawing is not touched.
+void replacePart(Session& s, const std::string& text) {
+    m::RebuildReport rep;
+    auto doc = std::make_unique<m::PartDocument>(take(m::PartDocument::fromJson(text, registry(), &rep)));
+    if (!rep.failed.empty()) raise({k::ErrorCode::OperationFailed, "part rebuild failed: feature '" + rep.failed.front() + "'"});
+    s.part = std::move(doc);
+}
+
+// Puts the model to the state before (undo) or after (redo) the step.
+void applyModelStep(Session& s, const ModelStep& st, bool forward) {
+    const std::string& text = forward ? st.partAfter : st.partBefore;
+    if (!text.empty() && s.kind == dd::ModelKind::Part) replacePart(s, text);
+    const std::optional<dd::ModelSnapshot>& shown = forward ? st.shownAfter : st.shownBefore;
+    if (shown) s.shown = *shown;
 }
 
 json updateReportJson(const dd::UpdateReport& r) {
@@ -522,9 +576,14 @@ json viewDefJson(const dd::ViewDef& v) {
 
 bool inGroup(const dd::ViewDef& v) { return v.kind == dd::ViewKind::Base || v.side.has_value(); }
 
+std::string plainLabel(const std::string& label) {
+    std::uint64_t serial = 0;
+    return splitStepLabel(label, serial);
+}
+
 json historyJson(const Session& s) {
     return {{"canUndo", s.history.canUndo()}, {"canRedo", s.history.canRedo()},
-            {"undoLabel", s.history.undoLabel()}, {"redoLabel", s.history.redoLabel()},
+            {"undoLabel", plainLabel(s.history.undoLabel())}, {"redoLabel", plainLabel(s.history.redoLabel())},
             {"undoDepth", s.history.undoDepth()}, {"redoDepth", s.history.redoDepth()}};
 }
 
@@ -918,6 +977,7 @@ std::string modelSetConfigurationCell(std::uint32_t handle, int row, int column,
         Session& s = session(handle);
         if (s.kind != dd::ModelKind::Part) raise({k::ErrorCode::Unsupported, "configurations: the drawing model is an assembly"});
         const m::ConfigurationTable before = s.part->configurationTable();
+        const std::string partBefore = take(s.part->toJson());
         if (row < 0 || std::size_t(row) >= before.rows.size()) throw InputError("no configuration row " + std::to_string(row));
         if (column < 0 || std::size_t(column) >= before.columns.size()) throw InputError("no configuration column " + std::to_string(column));
         if (auto st = s.part->setConfigurationCell(std::size_t(row), std::size_t(column), value); !st) raise(st.error());
@@ -931,6 +991,7 @@ std::string modelSetConfigurationCell(std::uint32_t handle, int row, int column,
         }
         json out = stalenessJson(s.doc.checkModel(partSnapshot(s)));
         out["configurations"] = configurationTableJson(*s.part);
+        recordModelStep(s, dd::captureEditState(s.doc), "setConfigurationCell", ModelStep{partBefore, take(s.part->toJson()), std::nullopt, std::nullopt});
         return out;
     });
 }
@@ -963,6 +1024,7 @@ std::string modelSetVariable(std::uint32_t handle, std::string name, std::string
         for (const auto& [n, e] : s.part->variables())
             if (n == name) previous = e;
         if (previous.empty()) throw InputError("unknown variable '" + name + "'");
+        const std::string partBefore = take(s.part->toJson());
         if (auto st = s.part->setVariable(name, expression); !st) raise(st.error());
         const m::RebuildReport rep = s.part->rebuild();
         if (!rep.failed.empty()) {
@@ -973,7 +1035,9 @@ std::string modelSetVariable(std::uint32_t handle, std::string name, std::string
                    "variable " + name + " = " + expression + ": the part does not rebuild (feature '" + rep.failed.front() + "')"});
         }
         const dd::ModelSnapshot snap = partSnapshot(s);
-        return stalenessJson(s.doc.checkModel(snap));
+        json out = stalenessJson(s.doc.checkModel(snap));
+        recordModelStep(s, dd::captureEditState(s.doc), "setVariable", ModelStep{partBefore, take(s.part->toJson()), std::nullopt, std::nullopt});
+        return out;
     });
 }
 
@@ -988,7 +1052,13 @@ std::string updateFromModel(std::uint32_t handle) {
     return guarded([&]() -> json {
         Session& s = session(handle);
         const dd::ModelSnapshot snap = currentSnapshot(s);
-        return updateReportJson(runUpdate(s, snap));
+        dd::DrawingEditState before = dd::captureEditState(s.doc);
+        std::optional<dd::ModelSnapshot> shownBefore = s.shown;
+        const dd::UpdateReport rep = runUpdate(s, snap);
+        // An update that changed the shown model is a step of the history: the drawing and the
+        // snapshot it shows go back together.
+        if (rep.modelChanged) recordModelStep(s, std::move(before), "updateFromModel", ModelStep{"", "", std::move(shownBefore), s.shown});
+        return updateReportJson(rep);
     });
 }
 
@@ -2098,13 +2168,26 @@ std::string undoRedo(std::uint32_t handle, bool undo) {
     return guarded([&]() -> json {
         Session& s = session(handle);
         if (!s.shown) raise({k::ErrorCode::InvalidInput, "drawing: the session has no model snapshot"});
-        const std::string label = take(undo ? s.history.undo(s.doc) : s.history.redo(s.doc));
+        const std::string entry = take(undo ? s.history.undo(s.doc) : s.history.redo(s.doc));
+        std::uint64_t serial = 0;
+        const std::string label = splitStepLabel(entry, serial);
+        const auto step = s.modelSteps.find(serial);
+        const bool hasStep = serial != 0 && step != s.modelSteps.end();
+        // The model before the step, to put back when the step cannot be applied.
+        const std::string partNow = hasStep && s.kind == dd::ModelKind::Part && !step->second.partBefore.empty() ? take(s.part->toJson()) : std::string();
+        const std::optional<dd::ModelSnapshot> shownNow = s.shown;
+        const auto revert = [&] {
+            (void)(undo ? s.history.redo(s.doc) : s.history.undo(s.doc));
+            if (!partNow.empty()) replacePart(s, partNow);
+            s.shown = shownNow;
+            if (auto r = s.doc.update(*s.shown, *s.cache, s.spec ? s.spec->specification() : nullptr); r) s.lastReport = r.value();
+        };
         try {
+            if (hasStep) applyModelStep(s, step->second, !undo);
             dd::UpdateReport rep = runUpdate(s, *s.shown);
             return {{"label", label}, {"warnings", rep.warnings}, {"dangling", rep.dangling}, {"history", historyJson(s)}};
         } catch (...) {
-            (void)(undo ? s.history.redo(s.doc) : s.history.undo(s.doc));
-            if (auto r = s.doc.update(*s.shown, *s.cache, s.spec ? s.spec->specification() : nullptr); r) s.lastReport = r.value();
+            revert();
             throw;
         }
     });
