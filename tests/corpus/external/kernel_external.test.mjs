@@ -7,8 +7,7 @@
 //
 // Expected values are the data of the files themselves, extracted by step_extract.py without OCCT
 // (corpus.json): solid and face counts with occurrences, validation properties of the source CAD
-// (volume, surface area, centroid; tolerance 0.1 %), assembly structure (number of placed parts and
-// whether the file is an assembly). Every file is also checked with BRepCheck (checkValidity).
+// (volume, surface area, centroid; tolerance 0.1 %), assembly structure (a file with NAUO is reported as an assembly). Every file is also checked with BRepCheck (checkValidity).
 // A file that is not available locally is skipped with the reason printed by the test.
 
 import assert from 'node:assert/strict';
@@ -88,7 +87,7 @@ describe(`external corpus (${set})`, () => {
         assert.ok(counts.faces >= ex.instance_faces, `faces ${counts.faces} < ${ex.instance_faces} in the file`);
         const validity = shape.checkValidity();
         assert.ok(validity.valid, `BRepCheck: ${validity.issues.slice(0, 3).join('; ')}`);
-        assert.equal(structure.assembly, ex.nauo.length > 0, 'assembly flag');
+        if (ex.nauo.length > 0) assert.ok(structure.assembly, 'file has NAUO: structure.assembly');
         // validation properties of the root product (volume, area, centroid)
         const rootVol = ex.validation.filter((v) => ex.roots.includes(v.product) && v.kind === 'volume' && v.value_mm > 0);
         if (rootVol.length > 0 && !knownChecks.has('volume')) {

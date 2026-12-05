@@ -118,6 +118,13 @@ properties и сверкой объёма/площади/центра масс �
 - **K4. `caxif/dm1-id-214.stp` (I-DEAS)**: центр масс сборки `dm1` в файле (31,905; 14,825; 50,0)
   не согласуется с его же свойствами деталей и положениями: расчёт по данным файла даёт
   (33,263; 16,949; 50,0), как bendcore (33,263; 16,949; 50,0). Объём сборки совпадает.
+- **K10. `Shape::volumeProperties()` включал свободные оболочки (исправлено)**. В файлах NIST есть
+  `MANIFOLD_SURFACE_SHAPE_REPRESENTATION` (открытая оболочка рядом с телом); `BRepGProp::
+  VolumeProperties` по всему компаунду давал лишний объём: у `nist_ctc_05_asme1_rd.stp` 12 828 991
+  мм³ вместо 12 694 915 (+1,06 %), у `nist_ctc_02_asme1_rc.stp` 47 847 994 вместо 47 101 527
+  (+1,58 %); находка в WASM-тесте (`importModel` + `volumeProperties`), в native `computeMassProperties`
+  (по телам) ошибки не имел. Исправление в `src/kernel/shape.cpp`: объём суммируется по телам
+  (`TopAbs_SOLID`); проверка `volume_whole` в `test_step_external` и node-тест держат результат.
 - **K5. `nist_stc_06_asme1_ap242-e3.stp`**: в файле validation properties объёма и площади равны
   нулю (дефект файла NIST); изделие не сверяется, проверяются тела, грани и валидность.
 - **K6. Файлы без B-Rep**: `nist_ftc_08_asme1_ap242-e1-tg.stp` (только тесселяция) —

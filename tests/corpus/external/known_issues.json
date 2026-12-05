@@ -35,6 +35,10 @@
   {
    "check": "mass",
    "reason": "стандартное интегрирование BRepGProp (computeMassProperties и Shape::volumeProperties при relativeTolerance=0) даёт ошибку на свободных (B-spline) гранях; адаптивное (1e-7) совпадает с файлом в пределах 0,1 % — docs/qa/CORPUS_EXTERNAL.md, находка K1"
+  },
+  {
+   "check": "volume_whole",
+   "reason": "стандартное интегрирование BRepGProp (computeMassProperties и Shape::volumeProperties при relativeTolerance=0) даёт ошибку на свободных (B-spline) гранях; адаптивное (1e-7) совпадает с файлом в пределах 0,1 % — docs/qa/CORPUS_EXTERNAL.md, находка K1"
   }
  ],
  "caxif/s1-tu-203/headfront.stp": [
@@ -44,6 +48,10 @@
   },
   {
    "check": "mass",
+   "reason": "стандартное интегрирование BRepGProp (computeMassProperties и Shape::volumeProperties при relativeTolerance=0) даёт ошибку на свободных (B-spline) гранях; адаптивное (1e-7) совпадает с файлом в пределах 0,1 % — docs/qa/CORPUS_EXTERNAL.md, находка K1"
+  },
+  {
+   "check": "volume_whole",
    "reason": "стандартное интегрирование BRepGProp (computeMassProperties и Shape::volumeProperties при relativeTolerance=0) даёт ошибку на свободных (B-spline) гранях; адаптивное (1e-7) совпадает с файлом в пределах 0,1 % — docs/qa/CORPUS_EXTERNAL.md, находка K1"
   }
  ]

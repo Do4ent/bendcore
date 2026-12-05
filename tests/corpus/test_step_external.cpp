@@ -409,6 +409,21 @@ void runFile(Ctx& c, const json& file, const std::string& text) {
             c.res.notes.push_back("в файле нет MANIFOLD_SOLID_BREP; прочитано тел " + std::to_string(cnt.solids) + ", граней " +
                                   std::to_string(cnt.faces));
         }
+        // объём формы файла целиком (readStep, как в интерфейсе) против свойства единственного корня
+        if (ex["roots"].size() == 1 && cnt.solids > 0) {
+            std::vector<double> rv;
+            for (const auto& v : ex["validation"])
+                if (v["product"] == ex["roots"][0] && v["kind"] == "volume" && v["value_mm"].get<double>() > 0)
+                    rv.push_back(v["value_mm"]);
+            if (!rv.empty()) {
+                const Measured mw = measure(whole);
+                double best = 1e300;
+                for (double e : rv) best = std::min(best, std::fabs(mw.volume - e) / e);
+                check(c, "volume_whole", best <= kRel,
+                      "объём формы readStep (Shape::volumeProperties) " + num(mw.volume) + " мм3, эталон корня " + num(rv[0]) +
+                          ", отклонение " + num(best) + "; по телам, адаптивно " + num(mw.volumeAd));
+            }
+        }
         if (cnt.solids + cnt.faces > 0) {
             auto v = whole.checkValidity();
             std::string detail = v.issues.empty() ? "" : v.issues.front() + " (всего " + std::to_string(v.issues.size()) + ")";
