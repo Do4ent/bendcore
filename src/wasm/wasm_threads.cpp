@@ -8,6 +8,28 @@
 
 #if defined(__EMSCRIPTEN_PTHREADS__)
 #include <emscripten.h>
+#endif
+
+#if defined(BENDCORE_WASM_MIMALLOC)
+#include <malloc.h>
+#include <mimalloc.h>
+
+// mallinfo() for the modules linked with -sMALLOC=mimalloc (cmake/wasm_kernel.cmake), which has
+// none: kernel info() and OCCT's OSD_MemInfo call it. uordblks and arena are the bytes mimalloc
+// has committed from the module's memory (mi_process_info current_commit): mimalloc keeps freed
+// pages of a thread for reuse, so this is what the allocator holds, not the live objects alone;
+// the other fields are 0.
+extern "C" struct mallinfo mallinfo(void) {
+    std::size_t elapsed = 0, user = 0, system = 0, rss = 0, peakRss = 0, commit = 0, peakCommit = 0, faults = 0;
+    mi_process_info(&elapsed, &user, &system, &rss, &peakRss, &commit, &peakCommit, &faults);
+    struct mallinfo info {};
+    info.arena = static_cast<decltype(info.arena)>(commit);
+    info.uordblks = static_cast<decltype(info.uordblks)>(commit);
+    return info;
+}
+#endif
+
+#if defined(__EMSCRIPTEN_PTHREADS__)
 
 // Module.bendcoreThreads, set and clamped by wasm_threads_pre.js before the runtime starts.
 EM_JS(int, bendcore_js_thread_count, (), { return (Module['bendcoreThreads'] | 0); });

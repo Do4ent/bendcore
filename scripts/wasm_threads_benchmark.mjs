@@ -125,7 +125,7 @@ async function child() {
         const { shape, structure } = kernel.importModel(bytes, 'step');
         const counts = shape.counts();
         shape.dispose();
-        return { parts: structure.parts.length, solids: counts.solids, faces: counts.faces };
+        return { roots: structure.roots ? structure.roots.length : 0, solids: counts.solids, faces: counts.faces };
       });
       out.steps.import_step = { seconds: r.seconds, runs: r.runs, check: r.result };
     }
