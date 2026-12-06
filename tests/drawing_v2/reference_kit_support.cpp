@@ -174,9 +174,17 @@ void checkDimensions(const DrawingDocument& doc, const KitCase& c, const Values&
         EXPECT_EQ(r->text, dimText(*r, want)) << c.base << " " << e.id;
         EXPECT_TRUE(hasText(dxf, r->text)) << c.base << " " << e.id << " text '" << r->text << "' not in " << dxfPath;
         if (texts) texts->push_back(r->text);
-        if (e.linear)  // размерная линия на листе = значение модели · масштаб листа
-            EXPECT_TRUE(dimLength(dxf, want * scale, e.horizontal))
-                << c.base << " " << e.id << ": no DIM line of " << want * scale;
+        if (e.linear) {  // размерная линия на листе = значение модели · масштаб вида размера
+            // Проекционные виды — масштаб листа; разрез вне проекционной связи может быть крупнее/мельче.
+            double viewScale = scale;
+            const auto& items = doc.sheets()[0].dimensions;
+            const auto item = std::find_if(items.begin(), items.end(), [&](const DimensionItem& d) { return d.id == e.id; });
+            if (item != items.end())
+                for (const ComputedView& cv : doc.computedSheets()[0].views)
+                    if (cv.id == item->view) viewScale = cv.sheetView.scale;
+            EXPECT_TRUE(dimLength(dxf, want * viewScale, e.horizontal))
+                << c.base << " " << e.id << ": no DIM line of " << want * viewScale;
+        }
     }
 }
 
@@ -394,6 +402,7 @@ void runKit(KitCase c) {
     checkDimensions(doc, c, v0, dxf, scale, &texts);
     const DxfContent dc = readDxf(dxf);
     checkRoughnessSigns(c.base, cs, c.rough, roughEdges, dc);
+    if (c.extra) c.extra(cs, dc);
     EXPECT_NEAR(dc.limMaxX, cs.sheet.widthMm, 1e-6);
     EXPECT_NEAR(dc.limMaxY, cs.sheet.heightMm, 1e-6);
     if (std::string err = ezdxfKit(dxf, texts, boxes); !err.empty()) ADD_FAILURE() << c.base << ": " << err;

@@ -72,6 +72,8 @@ struct KitCase {
     std::function<void(SheetDef&, const ModelSnapshot&)> annotate;
     std::vector<Expected> expected;
     std::vector<Rough> rough;              // шероховатость обработанных поверхностей (ГОСТ 2.309)
+    // Дополнительные проверки вычисленного листа и DXF комплекта (необязательно).
+    std::function<void(const ComputedSheet&, const DxfContent&)> extra;
     std::map<std::string, double> change;  // изменение параметров модели
     std::vector<std::string> changedIds;   // размеры, значения которых меняются
 };
