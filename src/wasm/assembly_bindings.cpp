@@ -1362,6 +1362,8 @@ void placeBeside(a::AssemblyDocument& d, a::OccurrenceId occ) {
 
 // Part data from {format: 'part-json' | 'step' | 'iges', data}: text, or for STEP and IGES also
 // a Uint8Array, read without a copy of the file in linear memory (as asmImportStep/asmImportIges).
+// A STEP/IGES shape goes through a::canonicalPartShape (docs/assembly/ASSEMBLY_DOCUMENT.md,
+// section 10, «Встроенный BRep»).
 a::PartData partFromJs(const val& v) {
     const std::string format = optionalString(v, "format", "part-json", "part");
     const val raw = v["data"];
@@ -1373,7 +1375,7 @@ a::PartData partFromJs(const val& v) {
     }
     if (format == "step") {
         k::Shape shape = take(bytes ? k::readStep(bendcore::wasm::JsByteSource(raw)) : k::readStep(data));
-        return a::PartData{shape.occt(), nullptr};
+        return a::PartData{take(a::canonicalPartShape(shape.occt())), nullptr};
     }
     if (format == "iges") {
         // All placed parts of the file as one part (as readStep does for STEP).
@@ -1383,8 +1385,9 @@ a::PartData partFromJs(const val& v) {
         TopoDS_Compound all;
         builder.MakeCompound(all);
         for (const k::PlacedPart& p : placed) builder.Add(all, p.shape.occt());
-        if (placed.size() == 1) return a::PartData{placed.front().shape.occt(), nullptr};
-        return a::PartData{all, nullptr};
+        // The shape as the assembly file stores it (canonicalPartShape): the insertion, its replay
+        // after a worker crash and the loaded file give one document text.
+        return a::PartData{take(a::canonicalPartShape(placed.size() == 1 ? placed.front().shape.occt() : all)), nullptr};
     }
     throw InputError("part.format must be 'part-json', 'step' or 'iges'");
 }

@@ -62,6 +62,13 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_design_table.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_design_table PROPERTIES TIMEOUT 300)
+  # STEP/IGES insertion and import give the same document text byte for byte (replay of the edit
+  # journal after a worker crash, docs/assembly/ASSEMBLY_DOCUMENT.md, section 10, «Встроенный
+  # BRep»); in a build with BENDCORE_WASM_THREADS=ON the same test runs the -mt module.
+  add_test(NAME wasm_assembly_insert_determinism
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_insert_determinism.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_insert_determinism PROPERTIES TIMEOUT 600)
 endif()
 
 # The JS API files are copied by the POST_BUILD step above, which runs only when the module

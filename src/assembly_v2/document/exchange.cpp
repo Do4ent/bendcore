@@ -118,7 +118,10 @@ Result<AssemblyDocument> AssemblyDocument::fromXcaf(const kernel::AssemblyDocume
             continue;
         }
         if (d.kind == kernel::DefinitionKind::Part) {
-            auto id = doc.addPart(d.name, PartData{d.shape.occt(), nullptr});
+            // Форма, как её хранит файл сборки: импорт и его повтор дают один текст документа.
+            auto shape = canonicalPartShape(d.shape.occt());
+            if (!shape) return Error{shape.error().code, "part '" + d.name + "': " + shape.error().message};
+            auto id = doc.addPart(d.name, PartData{shape.value(), nullptr});
             if (!id) return Error{id.error().code, "part '" + d.name + "': " + id.error().message};
             map[i] = id.value();
             doc.definitions_[map[i]].faceColors = d.faceColors;

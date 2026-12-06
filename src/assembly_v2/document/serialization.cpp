@@ -7,6 +7,9 @@
 #include <bendcore/kernel/brep_io.hpp>
 
 #include <Standard_Failure.hxx>
+#include <TopExp.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
+#include <TopoDS_TShape.hxx>
 
 #include <nlohmann/json.hpp>
 
@@ -19,6 +22,8 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 namespace bendcore::assembly_v2 {
 
@@ -343,6 +348,41 @@ Result<modeling::NamedShape> elementMapFrom(const json& j, const TopoDS_Shape& s
 
 // ---------------------------------------------------------------- отпечаток геометрии
 
+// Встроенный BRep детали в каноническом виде (ASSEMBLY_DOCUMENT.md, раздел 10, «Встроенный
+// BRep»): BinTools пишет флаги TShape, и из них Checked и Modified — служебные пометки OCCT, а не
+// геометрия. Checked — «UV-точки грани обновлены» (BRepTools::Update ставит, BRepMesh и любой
+// BRep_Builder::Update* снимают), Modified ставит любой Update*. Тесселяция, которую редактор
+// запрашивает между правками (вызов «только чтение», в журнал правок не входит), снимает Checked у
+// граней детали из STEP/IGES, и текст документа зависел от того, рисовалась ли сборка: повтор
+// журнала после сбоя воркера давал другой текст (docs/ui/APP_SHELL.md, «Восстановление»).
+// Пишутся Checked = false и Modified = true — состояние после любой правки, при чтении оно лишь
+// заставляет BRepTools::Update пересчитать UV-точки; флаги фигуры после записи возвращаются как
+// были (сохранение документ не меняет).
+Result<std::vector<std::uint8_t>> canonicalBrep(const TopoDS_Shape& shape) {
+    TopTools_IndexedMapOfShape all;
+    TopExp::MapShapes(shape, all);
+    std::vector<std::pair<Handle(TopoDS_TShape), std::pair<bool, bool>>> saved;
+    saved.reserve(static_cast<std::size_t>(all.Extent()));
+    struct Restore {
+        decltype(saved)& flags;
+        ~Restore() {
+            // В обратном порядке: TShape, встреченная с разными положениями, записана не раз.
+            for (auto it = flags.rbegin(); it != flags.rend(); ++it) {
+                const auto& [t, f] = *it;
+                t->Modified(f.second);
+                t->Checked(f.first);  // после Modified: Modified(true) сбрасывает Checked
+            }
+        }
+    } restore{saved};
+    for (int i = 1; i <= all.Extent(); ++i) {
+        const Handle(TopoDS_TShape)& t = all(i).TShape();
+        saved.push_back({t, {t->Checked(), t->Modified()}});
+        t->Modified(true);
+        t->Checked(false);
+    }
+    return kernel::writeBrepBinary(kernel::Shape(shape));
+}
+
 json fingerprintJson(const Definition& d) {
     json j;
     j["faces"] = d.topology->faces().size();
@@ -463,6 +503,14 @@ Result<LoadedAssembly> loadExternal(const std::string& sourceWithConfiguration, 
 }
 
 }  // namespace
+
+Result<TopoDS_Shape> canonicalPartShape(const TopoDS_Shape& shape) {
+    auto bytes = canonicalBrep(shape);
+    if (!bytes) return bytes.error();
+    auto read = kernel::readBrepBinary(bytes.value());
+    if (!read) return read.error();
+    return read.value().occt();
+}
 
 const char* toString(SourceStatus status) noexcept {
     switch (status) {
@@ -672,7 +720,7 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                 if (!d.shape.IsNull()) {
                     j["fingerprint"] = fingerprintJson(d);
                     if (options.embedGeometry && (options.embedSourcedGeometry || d.source.empty())) {
-                        auto bytes = kernel::writeBrepBinary(kernel::Shape(d.shape));
+                        auto bytes = canonicalBrep(d.shape);
                         if (!bytes) return Error{bytes.error().code, "part '" + d.name + "': " + bytes.error().message};
                         j["brep"] = base64Encode(bytes.value());
                         if (d.elementMap) j["elementMap"] = elementMapJson(*d.elementMap);
