@@ -19,7 +19,7 @@ target_link_libraries(bendcore_modeling_sketch PUBLIC bendcore_kernel bendcore_s
 
 find_package(GTest QUIET)
 if(GTest_FOUND)
-  foreach(sketch_test profile projection reference solver tools)
+  foreach(sketch_test profile projection reference solver tools level2)
     add_executable(test_modeling_sketch_${sketch_test}
       ${BENDCORE_MODELING_SKETCH_ROOT}/tests/modeling/test_modeling_sketch_${sketch_test}.cpp)
     target_link_libraries(test_modeling_sketch_${sketch_test}
