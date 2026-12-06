@@ -504,6 +504,14 @@ Result<LoadedAssembly> loadExternal(const std::string& sourceWithConfiguration, 
 
 }  // namespace
 
+Result<TopoDS_Shape> canonicalPartShape(const TopoDS_Shape& shape) {
+    auto bytes = canonicalBrep(shape);
+    if (!bytes) return bytes.error();
+    auto read = kernel::readBrepBinary(bytes.value());
+    if (!read) return read.error();
+    return read.value().occt();
+}
+
 const char* toString(SourceStatus status) noexcept {
     switch (status) {
         case SourceStatus::Embedded: return "Embedded";
