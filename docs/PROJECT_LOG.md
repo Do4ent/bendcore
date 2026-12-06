@@ -2,6 +2,20 @@
 
 Новые записи — сверху. Формат: дата, фаза, что сделано, решения, следующий шаг.
 
+## 2026-12-06 — Многопоточность и точная масса по умолчанию (принято); приёмка на обеих сборках WASM
+
+Принята ветка инженера ядра (запись ниже). `scripts/accept_branch.sh` теперь собирает
+`build-wasm-mt` и гоняет пять наборов Playwright дважды — однопоточные модули
+(`BENDCORE_WASM_MT=off`) и выбор страницы по умолчанию (-mt); исправлен шаг «node exchange»
+(передавал `--module`, тест читал `--kernel/--modeling/--assembly` и молча шёл на сборке по
+умолчанию). Приёмка: native 134/134, нагрузка, check_no_stubs, сборки WASM и -mt, 15 node-тестов
+(exchange 25), tsc, Playwright app 30/31 (-mt), drawing 18, assembly 18, modeling 33, kernel 13 на
+обеих сборках. Jest упал на 2 тестах покрытия сообщений ядра: новое видимое сообщение
+`exception in interference check: {}` без шаблона (добавлен RU/EN `interferenceException`) и
+запись `BRepMesh_IncrementalMesh failed (status flags {})` в `kernelMessagesOther.json`, которое
+больше не генерируется (удалена); после правки Jest 772/772. V1_READINESS: «Многопоточность» и
+«Масса против эталонной CAD» — выполнено. Итог: 70 выполнено, 10 частично, 6 требует человека.
+
 ## 2026-12-06 — K1: масса, объём и площадь точны по умолчанию на свободных гранях (инженер ядра)
 
 `src/kernel/gprop_accuracy.{hpp,cpp}` для `computeMassProperties`, `Shape::volume/surfaceProperties`,

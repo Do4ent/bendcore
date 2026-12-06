@@ -299,7 +299,6 @@
   "OperationFailed\tBRepAlgoAPI_Cut with the half-space failed": "occt-diagnostic",
   "OperationFailed\tBRepAlgoAPI_Section failed": "occt-diagnostic",
   "OperationFailed\tBRepExtrema_DistShapeShape failed": "occt-diagnostic",
-  "OperationFailed\tBRepMesh_IncrementalMesh failed (status flags {})": "occt-diagnostic",
   "OperationFailed\tGCPnts_AbscissaPoint failed": "occt-diagnostic",
   "OperationFailed\tSTEP writer has no model after the transfer": "exchange-validation",
   "OperationFailed\tXCAF assembly cycle at label {}": "exchange-validation",

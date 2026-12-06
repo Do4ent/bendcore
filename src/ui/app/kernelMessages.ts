@@ -65,6 +65,7 @@ export const KERNEL_TEMPLATES: readonly (readonly [string, string])[] = [
   ['patternNoIntersect', 'pattern instances do not intersect the target body'],
   ['occtException', 'OCCT exception in {where:id}: {what}'],
   ['occtExceptionShort', 'OCCT exception: {what}'],
+  ['interferenceException', 'exception in interference check: {what}'],
   ['booleanTwoBodies', 'body boolean needs a part with at least two bodies'],
   ['booleanToolBody', 'body boolean needs at least one tool body'],
   ['toolIsTarget', 'tool #{n} is the target body'],
