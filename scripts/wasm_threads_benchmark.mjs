@@ -82,6 +82,14 @@ function meshArea(m) {
   return area;
 }
 
+// One instance of each module per process: a second instance of the same glue fails to register
+// its embind functions again.
+const instances = new Map();
+function once(name, load) {
+  if (!instances.has(name)) instances.set(name, load());
+  return instances.get(name);
+}
+
 async function importModule(dir, glue, api) {
   const g = await import(pathToFileURL(path.join(dir, glue)).href);
   const a = await import(pathToFileURL(path.join(dir, api)).href);
@@ -101,7 +109,7 @@ async function child() {
 
   if (only.includes('tess_step')) {
     const { factory, api } = await importModule(path.join(build, 'wasm_kernel'), 'bendcore_kernel.mjs', 'bendcore_kernel_api.mjs');
-    const kernel = await api.loadKernel(factory, options);
+    const kernel = await once('kernel', () => api.loadKernel(factory, options));
     out.threads = kernel.info().threads;
     const t0 = performance.now();
     const shape = kernel.readStep(new Uint8Array(fs.readFileSync(path.join(gearbox, 'gearbox.step'))));
@@ -117,7 +125,7 @@ async function child() {
 
   if (only.includes('import_step') || only.includes('validity')) {
     const { factory, api } = await importModule(path.join(build, 'wasm_kernel'), 'bendcore_kernel.mjs', 'bendcore_kernel_api.mjs');
-    const kernel = await api.loadKernel(factory, options);
+    const kernel = await once('kernel', () => api.loadKernel(factory, options));
     out.threads = kernel.info().threads;
     const bytes = new Uint8Array(fs.readFileSync(path.join(gearbox, 'gearbox.step')));
     if (only.includes('import_step')) {
@@ -142,7 +150,7 @@ async function child() {
 
   if (only.includes('part_rebuild')) {
     const { factory, api } = await importModule(path.join(build, 'wasm_modeling'), 'bendcore_modeling.mjs', 'bendcore_modeling_api.mjs');
-    const kernel = await api.loadModeling(factory, options);
+    const kernel = await once('modeling', () => api.loadModeling(factory, options));
     out.threads = kernel.info().threads;
     const files = fs.readdirSync(gearbox).filter((n) => n.endsWith('.bcpart.json')).sort();
     const texts = files.map((f) => fs.readFileSync(path.join(gearbox, f), 'utf8'));
@@ -162,7 +170,7 @@ async function child() {
 
   if (only.includes('tess_housing')) {
     const { factory, api } = await importModule(path.join(build, 'wasm_modeling'), 'bendcore_modeling.mjs', 'bendcore_modeling_api.mjs');
-    const kernel = await api.loadModeling(factory, options);
+    const kernel = await once('modeling', () => api.loadModeling(factory, options));
     out.threads = kernel.info().threads;
     const { document } = kernel.loadDocument(fs.readFileSync(path.join(gearbox, 'housing.bcpart.json'), 'utf8'));
     const params = { linearDeflection: 0.01, angularDeflection: 0.05 };
