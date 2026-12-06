@@ -58,6 +58,8 @@ jobs:
       # Проверки OCCT в Release (BUILD_RELEASE_DISABLE_EXCEPTIONS=OFF, docs/kernel/OCCT_BUILD.md,
       # раздел 6); значение входит в ключ кэша установки.
       OCCT_RELEASE_CHECKS: "1"
+      # qa_export_interop: программа обмена не найдена - ошибка (docs/qa/QA.md, раздел 8).
+      BENDCORE_QA_REQUIRE_TOOLS: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -67,6 +69,14 @@ jobs:
       # fonts-dejavu-core — системный шрифт нативных тестов чертежа (findSystemFont).
       - name: Зависимости (Ninja, GTest, Eigen, zlib, expat, DejaVu, Python3)
         run: sudo apt-get update && sudo apt-get install -y ninja-build libgtest-dev libeigen3-dev libexpat1-dev zlib1g-dev fonts-dejavu-core python3
+
+      # Сторонние программы для теста qa_export_interop (docs/qa/QA.md, раздел 8): независимое чтение
+      # DXF/PDF/SVG. BENDCORE_QA_REQUIRE_TOOLS=1 (env job) - отсутствие программы ошибка, а не пропуск.
+      - name: Зависимости qa_export_interop (LibreCAD, GDAL, Inkscape, MuPDF, Ghostscript, qpdf, poppler, rsvg, ezdxf, pypdf, pdfminer, pdfium)
+        run: |
+          sudo apt-get install -y --no-install-recommends librecad gdal-bin inkscape mupdf-tools ghostscript qpdf \
+            poppler-utils librsvg2-bin python3-pip python3-lxml python3-cssselect python3-numpy python3-pil
+          sudo python3 -m pip install --break-system-packages ezdxf pypdf pdfminer.six pypdfium2
 
       # Ключ зависит от версии OCCT, списка тулкитов и скрипта сборки: при изменении любого из
       # них OCCT пересобирается, а также от OCCT_RELEASE_CHECKS: установка без проверок

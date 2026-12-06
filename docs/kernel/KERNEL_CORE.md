@@ -138,7 +138,10 @@ for (const FaceSpan& span : mesh.value().faceSpans)
 - **Габарит**: `BRepBndLib::AddOptimal(shape, box, useTriangulation=false,
   useShapeTolerance=false)` — точный габарит по геометрии без допусков.
 - **Свойства**: `BRepGProp::VolumeProperties` / `SurfaceProperties`. Объём знаковый:
-  у вывернутого тела (`Reversed()`) он отрицательный.
+  у вывернутого тела (`Reversed()`) он отрицательный. `volumeProperties()` суммирует по телам
+  (`TopAbs_SOLID`): свободные оболочки и грани того же компаунда (поверхностное тело в файлах NIST)
+  не вносят объёма; `surfaceProperties()` — по всей форме. Найдено внешним корпусом (+1,06 %
+  объёма у `nist_ctc_05_asme1_rd.stp`, `docs/qa/CORPUS_EXTERNAL.md`, K10).
 - **Индексация**: `TopExp::MapShapes(shape, TopAbs_FACE|EDGE|VERTEX)`; индекс = позиция в
   `NCollection_IndexedMap` минус 1. Порядок определяется обходом структуры формы
   (`TopExp_Explorer`), поэтому одна и та же форма и её круговой проход через BRep дают те же

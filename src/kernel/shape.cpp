@@ -18,6 +18,7 @@
 #include <Standard_Failure.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <TopExp.hxx>
+#include <TopExp_Explorer.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
@@ -213,8 +214,15 @@ Result<VolumeProperties> Shape::volumeProperties() const {
         return Result<VolumeProperties>::failure(ErrorCode::InvalidInput, "shape contains no solid");
     }
     try {
+        // Only solids contribute: free shells and faces of the same compound (for example the
+        // MANIFOLD_SURFACE_SHAPE_REPRESENTATION of NIST models) are open and would add a
+        // meaningless volume to BRepGProp::VolumeProperties of the whole compound.
         GProp_GProps props;
-        BRepGProp::VolumeProperties(shape_, props);
+        for (TopExp_Explorer solid(shape_, TopAbs_SOLID); solid.More(); solid.Next()) {
+            GProp_GProps one;
+            BRepGProp::VolumeProperties(solid.Current(), one);
+            props.Add(one);
+        }
         return VolumeProperties{props.Mass(), toPoint(props.CentreOfMass())};
     } catch (const Standard_Failure& failure) {
         return Result<VolumeProperties>::failure(ErrorCode::OperationFailed, failureText(failure));
