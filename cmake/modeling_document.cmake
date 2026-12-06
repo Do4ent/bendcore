@@ -17,6 +17,7 @@ add_library(bendcore_modeling_document STATIC
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/serialization.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/transactions.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/sketch_features.cpp
+  ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/sketch_system.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/part_features.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/advanced_features.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/configuration_table.cpp

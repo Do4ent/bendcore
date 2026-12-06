@@ -12,6 +12,7 @@ add_library(bendcore_modeling_sketch STATIC
   ${BENDCORE_MODELING_SKETCH_ROOT}/src/modeling/sketch/bound_sketch.cpp
   ${BENDCORE_MODELING_SKETCH_ROOT}/src/modeling/sketch/sketch_tools.cpp
   ${BENDCORE_MODELING_SKETCH_ROOT}/src/modeling/sketch/projection.cpp
+  ${BENDCORE_MODELING_SKETCH_ROOT}/src/modeling/sketch/derived.cpp
   ${BENDCORE_MODELING_SKETCH_ROOT}/src/modeling/sketch/reference_geometry.cpp)
 target_compile_features(bendcore_modeling_sketch PUBLIC cxx_std_20)
 target_include_directories(bendcore_modeling_sketch PUBLIC "${BENDCORE_MODELING_SKETCH_ROOT}/include")

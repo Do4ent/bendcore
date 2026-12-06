@@ -503,7 +503,7 @@ public:
     // Version 4 adds "configurations", version 5 "referenceMeshes", version 6 "sections" and
     // "measurements"; a document is written with
     // the lowest version that holds its content (v3 without a table and meshes).
-    static constexpr int kFormatVersion = 6;
+    static constexpr int kFormatVersion = 7;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).
