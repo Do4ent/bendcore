@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Приёмка ветки после слияния (docs/PROJECT_PROCESS.md, разделы 6–7): полный прогон, который
 # ролевые агенты не делают сами. Требует настроенных build-occt (native, OCCT) и
-# build-wasm-all (Emscripten, docs/ui/APP_SHELL.md) в корне репозитория.
+# build-wasm-all (Emscripten, docs/ui/APP_SHELL.md) в корне репозитория. Если настроен
+# build-wasm-mt (BENDCORE_WASM_THREADS=ON, docs/ui/APP_SHELL.md «Сборка»), он тоже собирается, и
+# Playwright проходит дважды: однопоточные модули (BENDCORE_WASM_MT=off) и выбор страницы по
+# умолчанию — модули -mt при изоляции (docs/PROJECT_LOG.md, 2026-12-06).
 #
 #   bash scripts/accept_branch.sh            # всё
 #   BENDCORE_ACCEPT_SKIP_E2E=1 bash ...      # без Playwright
@@ -28,6 +31,12 @@ wasm_build() {
   cmake --build build-wasm-all -j2 --target bendcore_kernel_wasm bendcore_modeling_wasm \
     bendcore_assembly_wasm bendcore_drawing_wasm >/dev/null
 }
+wasm_mt_build() {
+  # shellcheck disable=SC1091
+  source /root/emsdk/emsdk_env.sh >/dev/null 2>&1
+  cmake --build build-wasm-mt -j2 --target bendcore_kernel_wasm bendcore_modeling_wasm \
+    bendcore_assembly_wasm bendcore_drawing_wasm >/dev/null
+}
 
 # Node-тесты WASM: каталог модуля передаётся аргументом --module. Тест, который ничего не
 # проверил (pass 0), считается упавшим — так ловится неверный каталог.
@@ -46,12 +55,15 @@ step "native ctest" native_tests
 step "stress/fuzz -j1" stress_tests
 step "check_no_stubs" no_stubs
 step "wasm build" wasm_build
+MT=build-wasm-mt
+[ -f $MT/build.ninja ] && step "wasm -mt build" wasm_mt_build
 step "node kernel" node_test tests/wasm/kernel_corpus.test.mjs --module $W/wasm_kernel
 step "node modeling" node_test tests/wasm/modeling_document.test.mjs --module $W/wasm_modeling
 step "node sketch" node_test tests/wasm/sketch_editor.test.mjs --module $W/wasm_modeling
 step "node assembly" node_test tests/wasm/assembly_document.test.mjs --module $W/wasm_assembly \
   --modeling-module $W/wasm_modeling
-step "node exchange" node_test tests/wasm/exchange.test.mjs --module $W/wasm_kernel
+step "node exchange" node_test tests/wasm/exchange.test.mjs --kernel $W/wasm_kernel \
+  --modeling $W/wasm_modeling --assembly $W/wasm_assembly
 step "node drawing" node_test tests/wasm/drawing_document.test.mjs --module $W/wasm_drawing \
   --assembly-module $W/wasm_assembly
 step "node viewport tools" node_test tests/wasm/viewport_tools.test.mjs --modeling $W/wasm_modeling \
@@ -75,10 +87,16 @@ if [ "${BENDCORE_ACCEPT_SKIP_E2E:-0}" != "1" ]; then
   export PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-/opt/pw-browsers/chromium-1243/chrome-linux64/chrome}"
   export BENDCORE_KERNEL_WASM_DIR=$W/wasm_kernel BENDCORE_MODELING_WASM_DIR=$W/wasm_modeling \
     BENDCORE_ASSEMBLY_WASM_DIR=$W/wasm_assembly BENDCORE_DRAWING_WASM_DIR=$W/wasm_drawing
-  for suite in app drawing assembly modeling kernel; do
-    # The full Playwright output goes to test-results/accept-e2e-<suite>.log, so a failure keeps
-    # the test name and the error; the summary line goes to this script's output.
-    step "e2e $suite" bash -c "mkdir -p test-results; npm run -s test:e2e:$suite -- --trace off > test-results/accept-e2e-$suite.log 2>&1; rc=\$?; grep -E ' passed| failed| flaky|✘' test-results/accept-e2e-$suite.log; exit \$rc"
+  # Первый проход — однопоточные модули; второй (если собран build-wasm-mt) — как страница
+  # по умолчанию, с модулями -mt.
+  modes="st"; [ -f $MT/build.ninja ] && modes="st mt"
+  for mode in $modes; do
+    if [ "$mode" = st ]; then export BENDCORE_WASM_MT=off; sfx=""; else unset BENDCORE_WASM_MT; sfx=" (-mt)"; fi
+    for suite in app drawing assembly modeling kernel; do
+      # The full Playwright output goes to test-results/accept-e2e-<suite>-<mode>.log, so a failure
+      # keeps the test name and the error; the summary line goes to this script's output.
+      step "e2e $suite$sfx" bash -c "mkdir -p test-results; npm run -s test:e2e:$suite -- --trace off > test-results/accept-e2e-$suite-$mode.log 2>&1; rc=\$?; grep -E ' passed| failed| flaky|✘' test-results/accept-e2e-$suite-$mode.log; exit \$rc"
+    done
   done
 fi
 
