@@ -4,7 +4,8 @@
 //   - the part worker ends in the middle of a call with no error event (self.close(), mode `exit`):
 //     the lost Web Lock tells the page, the editor recovers as after an error event; a call that
 //     keeps the worker busy for 25 s (mode `delay`) is not taken for a death;
-//   - the assembly worker crashes (error event), the drawing module traps (ModuleFault): the
+//   - the assembly worker crashes (error event; also with STEP and IGES parts inserted as bytes,
+//     whose replay gives the snapshot text byte for byte), the drawing module traps (ModuleFault): the
 //     editor restarts the module by itself, the document comes back with its undo history, the
 //     call that failed is named and not replayed;
 //   - reload of the page: the draft with its edit journal is offered and restored with the history;
@@ -16,11 +17,17 @@
 //   npx playwright test -c web/app/playwright.config.ts tests/e2e-app/recovery.spec.ts
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
+import fs from 'fs';
 import path from 'path';
 
 const root = path.resolve(__dirname, '../..');
 const assemblyFixture = (name: string) => path.join(root, 'tests/assembly-fixtures', name);
 const HOOKS = '/?bendcore-test-faults=1';
+const corpus = path.join(root, 'tests/corpus/generated');
+const corpusManifest = JSON.parse(fs.readFileSync(path.join(corpus, 'manifest.json'), 'utf8')) as {
+  models: { name: string; volume: number }[];
+};
+const corpusModel = (name: string) => corpusManifest.models.find((m) => m.name === name)!;
 
 interface ShellState {
   tabs: { id: string; kind: string; dirty: boolean; fault: unknown }[];
@@ -124,6 +131,18 @@ async function expectVolume(page: Page, expected: number) {
       return v === null || v === undefined ? Infinity : Math.abs(v - expected) / expected;
     })
     .toBeLessThan(1e-9);
+}
+
+/** Volume of the assembly in the mass panel of the editor (formulas of tests/corpus/generated). */
+async function expectAssemblyVolume(page: Page, A: Locator, expected: number) {
+  await A.getByTestId('tab-properties').click();
+  await expect
+    .poll(async () => {
+      await page.evaluate(() => window.bendcoreApp!.idle());
+      const v = Number(await A.getByTestId('mass-volume').getAttribute('data-value'));
+      return Number.isFinite(v) ? Math.abs(v - expected) / expected : Infinity;
+    })
+    .toBeLessThan(1e-6);
 }
 
 /** New part: rectangle sketch W×D, extrusion H, then variable k = 5 (each a separate undo step). */
@@ -283,31 +302,51 @@ test('a crashed assembly worker is restarted and the assembly comes back with it
   await expect.poll(async () => (await assembly(page)).state?.occurrences.length).toBe(1);
 });
 
-test('a STEP part inserted as bytes survives a crashed assembly worker (restored from the snapshot)', async ({ page }) => {
+test('STEP and IGES parts inserted as bytes survive a crashed assembly worker with the undo history', async ({ page }) => {
   await freshShell(page);
   await page.getByTestId('new-assembly').click();
   const A = activePanel(page);
   await expect.poll(() => page.evaluate(() => window.bendcoreAssembly?.getState().status), { timeout: 120_000 }).toBe('ready');
-  await A.getByTestId('insert-part-input').setInputFiles(path.join(root, 'tests/corpus/generated/box_100x60x20.step'));
+  const box = corpusModel('box_100x60x20');
+  const cylinder = corpusModel('cylinder_r20_h50');
+  await A.getByTestId('insert-part-input').setInputFiles(path.join(corpus, 'box_100x60x20.step'));
   await expect.poll(async () => (await assembly(page)).state?.occurrences.length).toBe(1);
-  await A.getByTestId('insert-part-input').setInputFiles(assemblyFixture('shaft.json'));
+  await A.getByTestId('insert-part-input').setInputFiles(path.join(corpus, 'cylinder_r20_h50.igs'));
   await expect.poll(async () => (await assembly(page)).state?.occurrences.length).toBe(2);
-  // The worker dies in the next insertPart (the buffer of the STEP file was moved to the first
-  // worker). The replay of a STEP insertion does not reproduce the document text byte for byte,
-  // so the editor falls back to the snapshot of the last finished operation (the notice says so):
-  // both components, the STEP body whole, the failed insertion not repeated.
+  await expectAssemblyVolume(page, A, box.volume + cylinder.volume);
+  const depth = (await assembly(page)).state!.history.depth;
+  expect(depth).toBeGreaterThanOrEqual(2);
+
+  // The worker dies in the next insertPart. The journal holds the bytes of both files; their
+  // replay in a fresh module gives the snapshot text byte for byte (the embedded BRep is written
+  // in canonical form, docs/assembly/ASSEMBLY_DOCUMENT.md, section 10), so the document comes
+  // back with its undo history and the failed insertion is not repeated.
   expect(await arm(page, 'assembly', { method: 'insertPart', mode: 'crash' })).toBe(1);
   await A.getByTestId('insert-part-input').setInputFiles(assemblyFixture('block.json'));
   const notice = A.getByTestId('assembly-notice');
   await expect(notice).toContainText('WorkerFailed', { timeout: 120_000 });
   await expect(notice).toContainText('модуль перезапущен');
+  await expect(notice).toContainText('история отмены сохранена');
+  await expect(notice).toContainText('insertPart');
   await expect(A.getByTestId('fault-card')).toHaveCount(0);
+  const s = await assembly(page);
+  expect(s.status).toBe('ready');
+  expect(s.state!.occurrences).toHaveLength(2);
+  expect(s.state!.history.depth).toBe(depth);
+  await expectAssemblyVolume(page, A, box.volume + cylinder.volume);
+
+  // Undo and redo in the new worker, volumes by the formulas of the corpus.
+  await A.getByTestId('undo').click();
+  await expect.poll(async () => (await assembly(page)).state?.occurrences.length).toBe(1);
+  await expectAssemblyVolume(page, A, box.volume);
+  await A.getByTestId('undo').click();
+  await expect.poll(async () => (await assembly(page)).state?.occurrences.length).toBe(0);
+  await A.getByTestId('redo').click();
+  await expect.poll(async () => (await assembly(page)).state?.occurrences.length).toBe(1);
+  await expectAssemblyVolume(page, A, box.volume);
+  await A.getByTestId('redo').click();
   await expect.poll(async () => (await assembly(page)).state?.occurrences.length).toBe(2);
-  await A.getByTestId('tab-properties').click();
-  const volume = A.getByTestId('mass-volume');
-  await expect(volume).toHaveAttribute('data-value', /\d/);
-  // 100 x 60 x 20 of the box plus the shaft.
-  expect(Number(await volume.getAttribute('data-value'))).toBeGreaterThan(120000);
+  await expectAssemblyVolume(page, A, box.volume + cylinder.volume);
 });
 
 test('a trap in the drawing module is recovered with the undo history, the failed view is not replayed', async ({ page }) => {
@@ -340,7 +379,6 @@ test('a trap in the drawing module is recovered with the undo history, the faile
 });
 
 test('after a trap in the STEP viewer the last file is shown again in a new worker', async ({ page }) => {
-  const corpus = path.join(root, 'tests/corpus/generated');
   const viewer = () =>
     page.evaluate(async () => {
       await window.bendcoreApp!.idle();
