@@ -136,6 +136,9 @@ struct SheetAnalysisOptions {
     std::vector<TopoDS_Shape> bendsToUnfold;
     // Грани формующих элементов: исключаются из сторон A/B.
     std::vector<TopoDS_Shape> formFaces;
+    // Развёртка с формующими элементами: true — элементы не переносятся (их проёмы в стенках
+    // закрываются, центры — метки FlatPattern::formMarks); false — ошибка Unsupported.
+    bool dropForms = false;
 };
 
 // Распознаёт листовое тело, содержащее плоскую грань fixedFace (она становится стороной A).
@@ -240,9 +243,6 @@ struct EdgeFlangeParams {
     FlangePosition position = FlangePosition::MaterialInside;
     FlangeLength lengthType = FlangeLength::OuterVirtualSharp;
     bool flip = false;          // гиб в сторону, противоположную грани ребра
-    // Профиль фланца (эскиз в плоскости, перпендикулярной ребру): ломаная в координатах
-    // (x — от торца наружу, y — от стороны ребра), заменяет длину и угол; пусто — прямой фланец.
-    std::vector<std::pair<double, double>> profile;
 };
 
 // Фланец по ребру: ребро — прямое ребро между плоской гранью листа (сторона A или B) и торцом.
