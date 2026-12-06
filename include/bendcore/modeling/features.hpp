@@ -213,6 +213,9 @@ struct ChamferParams {
     // Опорная грань для TwoDistances / DistanceAngle: одна грань на все рёбра (должна
     // примыкать к каждому) или пусто — первая примыкающая грань ребра (предупреждение).
     TopoDS_Shape referenceFace;
+    // Переворот сторон (TwoDistances / DistanceAngle): опорной становится другая грань ребра,
+    // так что distance откладывается на ней.
+    bool flip = false;
 };
 
 Result<FeatureResult> chamfer(const TopoDS_Shape& target, const std::vector<TopoDS_Shape>& edges,
