@@ -12,6 +12,7 @@
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepCheck_Result.hxx>
 #include <BRepGProp.hxx>
+#include "gprop_accuracy.hpp"
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <GProp_GProps.hxx>
@@ -217,10 +218,11 @@ Result<VolumeProperties> Shape::volumeProperties() const {
         // Only solids contribute: free shells and faces of the same compound (for example the
         // MANIFOLD_SURFACE_SHAPE_REPRESENTATION of NIST models) are open and would add a
         // meaningless volume to BRepGProp::VolumeProperties of the whole compound.
+        // Freeform solids integrate adaptively on a NURBS copy (gprop_accuracy.hpp, K1).
         GProp_GProps props;
         for (TopExp_Explorer solid(shape_, TopAbs_SOLID); solid.More(); solid.Next()) {
             GProp_GProps one;
-            BRepGProp::VolumeProperties(solid.Current(), one);
+            detail::volumeProperties(detail::integrationShape(solid.Current()), one);
             props.Add(one);
         }
         return VolumeProperties{props.Mass(), toPoint(props.CentreOfMass())};
@@ -238,7 +240,7 @@ Result<SurfaceProperties> Shape::surfaceProperties() const {
     }
     try {
         GProp_GProps props;
-        BRepGProp::SurfaceProperties(shape_, props);
+        detail::surfaceProperties(detail::integrationShape(shape_), props);  // gprop_accuracy.hpp
         return SurfaceProperties{props.Mass(), toPoint(props.CentreOfMass())};
     } catch (const Standard_Failure& failure) {
         return Result<SurfaceProperties>::failure(ErrorCode::OperationFailed, failureText(failure));

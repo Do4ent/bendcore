@@ -1,5 +1,6 @@
 #include <bendcore/kernel/mass_properties.hpp>
 
+#include "../gprop_accuracy.hpp"
 #include "../occt_failure.hpp"
 
 #include <algorithm>
@@ -50,20 +51,17 @@ Matrix3 rotate(const Matrix3& r, const Matrix3& tensor) {
 
 Result<MassProperties> solidProperties(const TopoDS_Shape& solid, double density,
                                        const MassPropertiesOptions& options, std::size_t index) {
+    // Gauss for analytic bodies; adaptive on a NURBS copy for freeform ones or at the bound asked
+    // (src/kernel/gprop_accuracy.hpp). One copy for both integrals.
+    const detail::IntegrationShape in = detail::integrationShape(solid, options.relativeTolerance);
     GProp_GProps volume;
-    if (options.relativeTolerance > 0.0)
-        BRepGProp::VolumeProperties(solid, volume, options.relativeTolerance, true);
-    else
-        BRepGProp::VolumeProperties(solid, volume, true);
+    detail::volumeProperties(in, volume, true);
     if (!(volume.Mass() > 0.0) || !std::isfinite(volume.Mass()))
         return Result<MassProperties>::failure(
             ErrorCode::InvalidShape, "solid #" + std::to_string(index) +
                                          " has non-positive volume (inside out or open shell)");
     GProp_GProps surface;
-    if (options.relativeTolerance > 0.0)
-        BRepGProp::SurfaceProperties(solid, surface, options.relativeTolerance, true);
-    else
-        BRepGProp::SurfaceProperties(solid, surface, true);
+    detail::surfaceProperties(in, surface, true);
 
     const double k = density / kMm3PerM3;  // kg per mm^3
     MassProperties p;

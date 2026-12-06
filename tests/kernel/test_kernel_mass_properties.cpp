@@ -3,12 +3,25 @@
 // match to ~1e-9 relative, so the bounds below are much tighter than that requirement.
 
 #include <bendcore/kernel/mass_properties.hpp>
+#include <bendcore/kernel/measure.hpp>
+#include <bendcore/kernel/shape.hpp>
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepBuilderAPI_NurbsConvert.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepPrimAPI_MakeRevol.hxx>
+#include <GeomConvert.hxx>
+#include <Geom_BSplineCurve.hxx>
+#include <Geom_Circle.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepGProp.hxx>
@@ -280,4 +293,89 @@ TEST(MassProperties, Errors) {
     scale.SetScale(gp::Origin(), 2.0);
     EXPECT_EQ(transformed(part.value(), scale).error().code, ErrorCode::InvalidInput);
     EXPECT_EQ(combine(std::vector<Occurrence>{}).error().code, ErrorCode::InvalidInput);
+}
+
+// Freeform bodies (docs/kernel/ANALYSIS.md, «Точность интегрирования»; CORPUS_EXTERNAL K1). The
+// profile circle R10 is a rational B-spline (as from a DXF sketch): extruded by 5 (a surface of
+// linear extrusion and two planes bounded by the B-spline) and revolved by 90° about an axis 30
+// from its centre (a surface of revolution: a quarter torus); a sphere R10 converted to NURBS.
+// Without a tolerance computeMassProperties, Shape::volume/surfaceProperties and faceArea match
+// the formulas (volume, area, centre, inertia) to 1e-6; BRepGProp's fixed Gauss rule on the same
+// bodies is off by 4e-4 … 3e-3 (the reason for the switch). Analytic bodies keep the Gauss rule:
+// the same values as a direct BRepGProp call, bit for bit.
+TEST(MassProperties, FreeformBodiesAreAccurateByDefault) {
+    const double r = 10.0, h = 5.0, R = 30.0, sweep = kPi / 2;
+    occ::handle<Geom_BSplineCurve> circle =
+        GeomConvert::CurveToBSplineCurve(new Geom_Circle(gp_Ax2(gp::Origin(), gp::DZ()), r));
+    ASSERT_TRUE(circle->IsRational());
+    BRepBuilderAPI_MakeEdge edge(circle);
+    BRepBuilderAPI_MakeWire wire(edge.Edge());
+    BRepBuilderAPI_MakeFace face(wire.Wire(), true);
+    ASSERT_TRUE(face.IsDone());
+    const TopoDS_Shape prism = BRepPrimAPI_MakePrism(face.Face(), gp_Vec(0, 0, h)).Shape();
+    // About the line x = R, y along Y: the disk (x <= 10 < R) sweeps toward +Z.
+    const TopoDS_Shape revol = BRepPrimAPI_MakeRevol(face.Face(), gp_Ax1(gp_Pnt(R, 0, 0), gp::DY()), sweep).Shape();
+    const TopoDS_Shape nurbsSphere = BRepBuilderAPI_NurbsConvert(BRepPrimAPI_MakeSphere(r).Shape(), true).Shape();
+
+    // Torus sector: Pappus for volume and area; the centroid lies at distance
+    // (R + r²/(4R))·sin(θ/2)/(θ/2) from the axis, on the bisector of the sweep.
+    const double rc = (R + r * r / (4.0 * R)) * std::sin(sweep / 2) / (sweep / 2);
+    const double mPrism = kPi * r * r * h * kPerMm3 * kSteel;
+    const double mSphere = 4.0 / 3.0 * kPi * r * r * r * kPerMm3 * kSteel;
+    struct Case {
+        const char* name;
+        TopoDS_Shape shape;
+        double volume, area;
+        Point3 centre;
+        double izz;  // kg*mm^2 about the centre, axis Z, steel; 0: not checked
+    };
+    const Case cases[] = {
+        {"rational extrusion", prism, kPi * r * r * h, 2 * kPi * r * r + 2 * kPi * r * h, {0, 0, h / 2},
+         mPrism * r * r / 2},
+        {"rational revolution", revol, kPi * r * r * R * sweep, 2 * kPi * r * r + 2 * kPi * r * R * sweep,
+         {R - rc * std::cos(sweep / 2), 0, rc * std::sin(sweep / 2)}, 0.0},
+        {"NURBS sphere", nurbsSphere, 4.0 / 3.0 * kPi * r * r * r, 4 * kPi * r * r, {0, 0, 0}, 0.4 * mSphere * r * r},
+    };
+    double worstGauss = 0.0;
+    for (const Case& c : cases) {
+        SCOPED_TRACE(c.name);
+        auto p = computeMassProperties(Shape(c.shape), kSteel);
+        ASSERT_TRUE(p.ok()) << p.error().message;
+        expectRel(p.value().volume, c.volume, 1e-6);
+        expectRel(p.value().area, c.area, 1e-6);
+        expectRel(p.value().mass, c.volume * kPerMm3 * kSteel, 1e-6);
+        for (int k = 0; k < 3; ++k) EXPECT_NEAR(p.value().centerOfMass[k], c.centre[k], 1e-6 * R) << "axis " << k;
+        if (c.izz > 0) expectRel(p.value().inertiaAtCenter[2][2], c.izz, 1e-6);
+        auto v = Shape(c.shape).volumeProperties();
+        ASSERT_TRUE(v.ok());
+        expectRel(v.value().volume, c.volume, 1e-6);
+        for (int k = 0; k < 3; ++k) EXPECT_NEAR(v.value().centerOfMass[k], c.centre[k], 1e-6 * R) << "axis " << k;
+        auto s = Shape(c.shape).surfaceProperties();
+        ASSERT_TRUE(s.ok());
+        expectRel(s.value().area, c.area, 1e-6);
+        double faces = 0.0;
+        for (TopExp_Explorer f(c.shape, TopAbs_FACE); f.More(); f.Next()) {
+            auto a = faceArea(TopoDS::Face(f.Current()));
+            ASSERT_TRUE(a.ok());
+            faces += a.value().area;
+        }
+        expectRel(faces, c.area, 1e-6);
+
+        GProp_GProps gauss;
+        BRepGProp::VolumeProperties(c.shape, gauss, true);
+        worstGauss = std::max(worstGauss, std::abs(gauss.Mass() - c.volume) / c.volume);
+    }
+    // The fixed rule is off by far more than the bound on these bodies.
+    EXPECT_GT(worstGauss, 1e-4);
+
+    // Analytic body: the Gauss rule as before, bit for bit.
+    const TopoDS_Shape cyl = BRepPrimAPI_MakeCylinder(r, h).Shape();
+    GProp_GProps direct;
+    BRepGProp::VolumeProperties(cyl, direct, true);
+    auto p = computeMassProperties(Shape(cyl), kSteel);
+    ASSERT_TRUE(p.ok());
+    EXPECT_EQ(p.value().volume, direct.Mass());
+    auto v = Shape(cyl).volumeProperties();
+    ASSERT_TRUE(v.ok());
+    EXPECT_EQ(v.value().volume, direct.Mass());
 }

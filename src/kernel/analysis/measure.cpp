@@ -1,5 +1,6 @@
 #include <bendcore/kernel/measure.hpp>
 
+#include "../gprop_accuracy.hpp"
 #include "../occt_failure.hpp"
 
 #include <cmath>
@@ -55,7 +56,7 @@ gp_Dir planarNormal(const TopoDS_Face& face, const BRepAdaptor_Surface& surface)
 
 gp_Pnt faceCentroid(const TopoDS_Face& face) {
     GProp_GProps props;
-    BRepGProp::SurfaceProperties(face, props);
+    detail::surfaceProperties(detail::integrationShape(face), props);  // adaptive on a freeform face
     return props.CentreOfMass();
 }
 
@@ -171,7 +172,7 @@ Result<AreaResult> faceArea(const TopoDS_Face& face) {
     if (face.IsNull()) return Result<AreaResult>::failure(ErrorCode::InvalidInput, "face is null");
     return guard<AreaResult>([&]() -> Result<AreaResult> {
         GProp_GProps props;
-        BRepGProp::SurfaceProperties(face, props);
+        detail::surfaceProperties(detail::integrationShape(face), props);  // adaptive on a freeform face
         AreaResult r;
         r.area = props.Mass();
         r.centroid = toPoint(props.CentreOfMass());

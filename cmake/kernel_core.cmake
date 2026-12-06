@@ -7,6 +7,7 @@ set(BENDCORE_KERNEL_ROOT "${CMAKE_CURRENT_LIST_DIR}/..")
 add_library(bendcore_kernel STATIC
   ${BENDCORE_KERNEL_ROOT}/src/kernel/shape.cpp
   ${BENDCORE_KERNEL_ROOT}/src/kernel/brep_io.cpp
+  ${BENDCORE_KERNEL_ROOT}/src/kernel/gprop_accuracy.cpp
   ${BENDCORE_KERNEL_ROOT}/src/kernel/occt_fault_guard.cpp
   ${BENDCORE_KERNEL_ROOT}/src/kernel/step_io.cpp
   ${BENDCORE_KERNEL_ROOT}/src/kernel/step_preflight.cpp
