@@ -22,25 +22,34 @@ set(BENDCORE_WASM_KERNEL_ROOT "${CMAKE_CURRENT_LIST_DIR}/..")
 # pre-js that fixes its thread count (factory option bendcoreThreads) and a worker pool of that
 # size loaded before the module starts. A pthread_create beyond the pool fails (STRICT=2)
 # instead of waiting for the event loop, which a blocked caller never returns to.
-# ALLOW_MEMORY_GROWTH with shared memory needs a declared maximum: 2 GB as without threads.
+# ALLOW_MEMORY_GROWTH with shared memory needs a declared maximum.
 #
 # Allocator of the modules with pthreads (docs/ui/APP_SHELL.md, «Многопоточность»): OCCT
 # allocates through plain malloc (MMGT_OPT=0), and Emscripten's default dlmalloc serialises every
-# malloc/free of all threads on one lock. BENDCORE_WASM_MALLOC=mimalloc links Emscripten's
-# mimalloc (per-thread heaps) instead; dlmalloc keeps the default allocator.
+# malloc/free of all threads on one lock, so threads waited on it instead of computing.
+# BENDCORE_WASM_MALLOC=mimalloc (default) links Emscripten's mimalloc (per-thread heaps);
+# BENDCORE_WASM_MALLOC=dlmalloc keeps Emscripten's default, for comparison. mimalloc holds more
+# memory than dlmalloc (arenas are never returned; a 122 MiB STEP needs ≈ 2 GiB of module memory
+# against 0.6 GiB), so its modules may grow to 4 GB (the wasm32 maximum); dlmalloc keeps 2 GB as
+# the modules without threads.
 set(BENDCORE_WASM_MALLOC "mimalloc" CACHE STRING "malloc of the WASM modules with pthreads: mimalloc (default) or dlmalloc")
 set_property(CACHE BENDCORE_WASM_MALLOC PROPERTY STRINGS dlmalloc mimalloc)
 if(NOT BENDCORE_WASM_MALLOC MATCHES "^(dlmalloc|mimalloc)$")
   message(FATAL_ERROR "BENDCORE_WASM_MALLOC must be dlmalloc or mimalloc, not '${BENDCORE_WASM_MALLOC}'")
 endif()
 set(BENDCORE_WASM_MALLOC_FLAG "-sMALLOC=${BENDCORE_WASM_MALLOC}")
+if(BENDCORE_WASM_MALLOC STREQUAL "mimalloc")
+  set(BENDCORE_WASM_THREADS_MAX_MEMORY 4GB)
+else()
+  set(BENDCORE_WASM_THREADS_MAX_MEMORY 2GB)
+endif()
 function(bendcore_wasm_module_threads target)
   target_sources(${target} PRIVATE ${BENDCORE_WASM_KERNEL_ROOT}/src/wasm/wasm_threads.cpp)
   if(BENDCORE_WASM_THREADS)
     target_link_options(${target} PRIVATE
       --pre-js ${BENDCORE_WASM_KERNEL_ROOT}/src/wasm/wasm_threads_pre.js
       -sPTHREAD_POOL_SIZE=bendcorePthreadPoolSize -sPTHREAD_POOL_SIZE_STRICT=2
-      -sMAXIMUM_MEMORY=2GB ${BENDCORE_WASM_MALLOC_FLAG})
+      -sMAXIMUM_MEMORY=${BENDCORE_WASM_THREADS_MAX_MEMORY} ${BENDCORE_WASM_MALLOC_FLAG})
     if(BENDCORE_WASM_MALLOC STREQUAL "mimalloc")
       # mimalloc has no mallinfo(); wasm_threads.cpp provides it (kernel info(), OSD_MemInfo).
       target_compile_definitions(${target} PRIVATE BENDCORE_WASM_MIMALLOC=1)

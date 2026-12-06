@@ -371,7 +371,13 @@ for (const FaceSpan& span : mesh.value().faceSpans)
 корнями), а обработка формы `XSAlgo_ShapeProcessor` идёт внутри перевода каждого корня. OCCT не
 даёт ни параллельного разбора, ни перевода корней в отдельных процессах перевода над одной
 моделью; разделять файл на части по корням без разбора нельзя (ссылки `#n` между корнями).
-Параллельны этапы после перевода: тесселяция, проверка `checkValidity`.
+Параллельны этапы после перевода: тесселяция, проверка `checkValidity`. Импорт редуктора `examples/gearbox`
+(`importModel`, WASM) — 8,3 / 8,2 / 8,4 с при 1 / 2 / 4 потоках.
+
+В WebAssembly с pthreads модули компонуются с `mimalloc` (`cmake/wasm_kernel.cmake`): OCCT
+выделяет память простым `malloc`, и с `dlmalloc` (одна блокировка) параллельные участки выше шли
+медленнее однопоточных. Цена — в 2,5–4 раза больше памяти модуля (`docs/qa/PERFORMANCE.md`,
+раздел 8).
 
 ## Допуски и единицы
 
@@ -450,3 +456,9 @@ ctest --test-dir build-occt -R '^kernel_' --output-on-failure
   (`batchFaceLimit = 0`), с абсолютным и относительным прогибом — на компаунде из трёх тел
   общего разбиения с общими гранями, цилиндра в двух положениях, сфер R0,5 и R8 и свободного
   ребра; 60 тел в пакетах по 16 граней — площадь и объём сетки против формул.
+  `ParallelGivesTheSameMeshAsSequential` — пакеты по 0, 1, 3, 7 граней с `inParallel` и без:
+  позиции, нормали, индексы, диапазоны граней и полилинии рёбер совпадают поэлементно.
+- Многопоточность в WebAssembly: `scripts/wasm_threads_benchmark.mjs --only tess_step,validity`
+  (результаты 1, 2, 4 потоков совпадают; время — `docs/qa/PERFORMANCE.md`, раздел 8) и
+  `tests/regression/stress/wasm_step_large.mjs --module build-wasm-mt/wasm_kernel` (STEP 122 МиБ
+  проходит в модуле с mimalloc).

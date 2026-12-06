@@ -755,8 +755,19 @@ STEP и IGES доходят до модуля сборки байтами, а н
 
 | Вариант | Сборка | URL на странице | Когда берётся |
 |---|---|---|---|
-| однопоточный (по умолчанию) | `BENDCORE_WASM_THREADS=OFF`, OCCT `occt-install-wasm-checked` | `/kernel/`, `/modeling/`, `/assembly-wasm/`, `/drawing-wasm/` | всегда доступен; запасной вариант |
-| с pthreads | `BENDCORE_WASM_THREADS=ON`, OCCT `occt-install-wasm-mt` | те же с суффиксом `-mt` (`/kernel-mt/`, …) | воркер изолирован (`crossOriginIsolated === true`) и glue `-mt` отвечает как JavaScript |
+| однопоточный | `BENDCORE_WASM_THREADS=OFF` (значение CMake по умолчанию), OCCT `occt-install-wasm-checked` | `/kernel/`, `/modeling/`, `/assembly-wasm/`, `/drawing-wasm/` | всегда доступен; запасной вариант |
+| с pthreads (выбор страницы по умолчанию) | `BENDCORE_WASM_THREADS=ON`, OCCT `occt-install-wasm-mt`, `-sMALLOC=mimalloc` | те же с суффиксом `-mt` (`/kernel-mt/`, …) | воркер изолирован (`crossOriginIsolated === true`) и glue `-mt` отвечает как JavaScript |
+
+**Решение о варианте по умолчанию (2026-12-06).** Страница берёт `-mt` всегда, когда он раздаётся
+и страница изолирована, и откатывается на однопоточный при любом отказе (`ModuleVariant.kind`).
+Выигрыш после замены аллокатора стабилен и результаты совпадают до знака (`docs/qa/PERFORMANCE.md`,
+раздел 8: тесселяция ×2,5–3,4, пересечения сборки ×3,1, проверка валидности ×2,3, перестроение
+деталей и чертёж ×1,4 на 4 потоках), Playwright-наборы оболочки проходят с `-mt`. Поэтому
+развёртывание и приёмка собирают **оба** варианта (`build-wasm-mt` рядом с однопоточным), а
+однопоточный остаётся запасным: страницы без изоляции (`not-isolated`), `?wasm-threads=off` и
+файлы, которым не хватает памяти `-mt` (mimalloc держит в 2,5–4 раза больше памяти модуля; STEP
+122 МиБ — 2,0–2,2 ГиБ против 0,6). Значение CMake `BENDCORE_WASM_THREADS` остаётся `OFF`: вариант
+с потоками требует своей установки OCCT (`occt-install-wasm-mt`) и своего каталога сборки.
 
 ### Сборка
 
@@ -777,7 +788,15 @@ cmake --build build-wasm-mt --target bendcore_kernel_wasm bendcore_modeling_wasm
   `BENDCORE_WASM_THREADS` и останавливает конфигурацию при несовпадении.
 - `cmake/wasm_kernel.cmake`, `bendcore_wasm_module_threads()`: каждому модулю — `src/wasm/wasm_threads.cpp`;
   при потоках — `--pre-js src/wasm/wasm_threads_pre.js`, `-sPTHREAD_POOL_SIZE=bendcorePthreadPoolSize`,
-  `-sPTHREAD_POOL_SIZE_STRICT=2`, `-sMAXIMUM_MEMORY=2GB`.
+  `-sPTHREAD_POOL_SIZE_STRICT=2`, `-sMALLOC=mimalloc` и `-sMAXIMUM_MEMORY=4GB`
+  (`BENDCORE_WASM_MALLOC=dlmalloc` — прежний аллокатор Emscripten и 2 ГБ, для сравнения).
+- **Аллокатор.** OCCT выделяет память простым `malloc` (`MMGT_OPT=0`, без TBB), а `dlmalloc`
+  Emscripten держит одну блокировку на модуль: потоки стояли в очереди к ней, и тесселяция
+  мелких граней, проверка валидности, перестроение деталей с 4 потоками шли **медленнее**
+  однопоточного модуля. `mimalloc` — кучи на поток. `mallinfo()` для `info().allocatedBytes` и
+  `OSD_MemInfo` даёт `wasm_threads.cpp` (байты, взятые mimalloc у модуля). Арена mimalloc — 8 МиБ
+  (`mi_option_arena_reserve`): mimalloc не возвращает арены, а с аренами по умолчанию большой STEP
+  упирался в предел памяти при четверти занятого.
 - Число потоков — опция фабрики модуля `bendcoreThreads` (по умолчанию
   `min(4, navigator.hardwareConcurrency)`, ограничено 1…16); `info().threads` его возвращает
   (1 в однопоточной сборке). Пул воркеров Emscripten — `2 · threads`: `threads − 1` потоков пула
@@ -799,26 +818,29 @@ cmake --build build-wasm-mt --target bendcore_kernel_wasm bendcore_modeling_wasm
 |---|---|---|
 | тесселяция (`tessellate` ядра, детали, сборки, сетка профиля эскиза) | `BRepMesh_IncrementalMesh` с `InParallel = threaded()` — грани на `OSD_ThreadPool` | грани сетятся независимо, OCCT пишет триангуляцию каждой грани в свою `BRep_TFace`; результат совпадает с однопоточным до треугольника (замеры) |
 | булевы операции (`kernel::booleanOp`, `BooleanOptions::runParallel = true` по умолчанию) | `BOPAlgo` `SetRunParallel` | параллелизм внутри алгоритма OCCT, как в native |
-| пересечения сборки | `BRepAlgoAPI_Splitter::SetRunParallel`, `BRepExtrema_DistShapeShape::SetMultiThread`, `Common` с `runParallel` | тот же код, что в native (`docs/assembly/ASSEMBLY_DOCUMENT.md`, раздел 6); пары перебираются последовательно |
+| тесселяция: пакеты граней и выгрузка сетки (`kernel::tessellate`) | пакеты `batchFaceLimit` — непересекающиеся наборы граней — сетятся на `OSD_ThreadPool`; позиции, нормали, индексы граней и полилинии рёбер пишутся в заранее размеченные места (префиксные суммы) | пакет пишет только в свои грани; порядок вывода задан индексами, сетка совпадает с последовательной поэлементно (`ParallelGivesTheSameMeshAsSequential`) |
+| пересечения сборки: пары | `AssemblyInterferenceOptions::parallelPairs = true` (JS: `parallelPairs`): габариты деталей, габариты граней, отбор кандидатов, разрезка крупных деталей сеткой и сами пары (`Common`, `BRepExtrema`) — на `OSD_ThreadPool::Launcher`; внутри алгоритмов — `SetRunParallel`/`SetMultiThread`, как раньше | у каждого потока своя копия детали (`BRepBuilderAPI_Copy`, один раз на поток и деталь): экземпляры сборки делят `TopoDS_TShape`, а BOP дописывает в рёбра входа. Результат пары — в свою ячейку, сбор по порядку кандидатов, ошибка — первая по порядку: результат не зависит от числа потоков (`ParallelPairsMatchSequential`) |
+| проверка валидности (`KernelShape.checkValidity`, проверки входа и результата `booleanOp`, лечение) | `BRepCheck_Analyzer(shape, true, /*parallel*/ true)`, `BRepAlgoAPI_Check::SetRunParallel` | анализатор OCCT проверяет подформы независимо, вердикт один |
+| сигнатуры карты элементов детали (`buildNamedShape`) | `OSD_Parallel::For` по новым элементам (от 16 одного вида) | сигнатура только читает свой элемент и пишет в свою ячейку (`docs/modeling/TOPOLOGICAL_NAMING.md`) |
 | виды чертежа | `ViewCache` с `threads` рабочими потоками: `DrawingDocument::update` ставит все виды в очередь и ждёт их | каждый вид считается HLR по своей копии формы (`BRepBuilderAPI_Copy`); как в native |
 
 Не распараллелено, и почему:
 
-- **Пары пересечений сборки на своих потоках.** `booleanOp` и `BRepExtrema` над одной и той же
-  деталью из разных потоков небезопасны: BOP дописывает в общие ребра и грани входа (допуски,
-  p-кривые), а детали сборки — общие `TopoDS_TShape` экземпляров. Нужна копия каждой детали на
-  поток; используется параллелизм внутри OCCT.
-- **Чтение и запись STEP/IGES.** Параметры `Interface_Static` и сессии `XSControl` — глобальные
-  без защиты; разбор файла в OCCT последовательный. Импорт остаётся однопоточным
-  (`readStep` гербокса — 13 с в обоих вариантах).
-- **Перестроение дерева детали.** Операции зависят друг от друга по цепочке тела; параллельны
-  только алгоритмы OCCT внутри операции (булевы).
+- **Чтение и запись STEP/IGES.** Разбор — один лексер и одна модель `StepData`/`IGESData` на
+  файл; перенос (`TransferRoots`) пишет в общий `Transfer_TransientProcess` и карту сущностей, а
+  лечение формы (`XSAlgo`/`ShapeProcess`) идёт внутри переноса каждого корня; параметры
+  `Interface_Static` и сессии `XSControl` — глобальные без защиты. Параллельно после переноса
+  только то, что уже распараллелено выше: тесселяция, проверка валидности, масса. Импорт редуктора
+  (`importModel`) — 8,2–8,4 с при 1, 2 и 4 потоках (`docs/kernel/KERNEL_CORE.md`, «Многопоточность»).
+- **Перестроение дерева детали.** Каждая операция берёт тело предыдущей — цепочка
+  последовательна по сути. Параллельны вспомогательные стадии внутри операции: булевы (`BOPAlgo`),
+  проверки (`BRepCheck_Analyzer`, `BRepAlgoAPI_Check`), сигнатуры карты элементов. В WASM
+  перестроение 13 деталей редуктора — ×1,42 на 4 потоках, native `part_300` — без выигрыша
+  (мелкие шаги; `docs/qa/PERFORMANCE.md`, раздел 8).
 - **Свои потоки кода bendcore и сторонних библиотек.** Каждый поток вне пула берёт воркер и стек
   вне бюджета `wasm_threads_pre.js`. Единственный такой случай — `std::async` решателя эскизов
   planegcs — в WebAssembly выполняется отложенно в вызывающем потоке (`third_party/planegcs/GCS.cpp`):
   с потоками он съедал по 50 МБ на загрузку детали.
-- **`BRepCheck_Analyzer::SetParallel`.** В native не включён, выигрыш не измерялся; не включён и
-  здесь.
 
 ### Веб
 
@@ -861,10 +883,13 @@ types { application/javascript mjs; application/wasm wasm; }
 
 ### Замеры
 
-`scripts/wasm_threads_benchmark.mjs`, `docs/qa/PERFORMANCE.md`, раздел 6: тесселяция ×1,7–1,8 на 2
-потоках и ×2,3–2,5 на 4; пересечения сборки редуктора — без выигрыша (5–10 %); перестроение
-сборочного чертежа — 12–17 %. Результаты (число треугольников, площади, пересечения, виды)
-совпадают с однопоточной сборкой.
+`scripts/wasm_threads_benchmark.mjs`, `docs/qa/PERFORMANCE.md`, раздел 8 (2026-12-06, mimalloc,
+пары параллельно), 1 → 4 потока: тесселяция редуктора 22,1 → 6,4 с (×3,44), корпуса ×2,47,
+проверка валидности ×2,30, пересечения сборки 94,6 → 30,8 с (×3,07; пары по очереди — 71,6 с),
+перестроение 13 деталей ×1,42, сборочный чертёж ×1,44, импорт STEP — без изменений. До
+(раздел 6, dlmalloc, пары по очереди): тесселяция ×2,46, пересечения ×1,05, чертёж ×1,12.
+Результаты (число треугольников, площади, пересечения, виды, объёмы) совпадают с однопоточной
+сборкой.
 
 ## Тесты для автоматизации
 

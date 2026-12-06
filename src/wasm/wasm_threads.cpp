@@ -27,6 +27,15 @@ extern "C" struct mallinfo mallinfo(void) {
     info.uordblks = static_cast<decltype(info.uordblks)>(commit);
     return info;
 }
+
+// mimalloc takes memory from the module in arenas that it never gives back, and every 8th arena
+// doubles in size. Without virtual memory (WebAssembly) an arena is real memory, so the default
+// size (32 MiB here) left large reads with arenas far beyond what they used: a 122 MiB STEP
+// reached the 2 GiB limit with 0.5 GiB allocated. The smallest arena (8 MiB) keeps the reserve
+// close to the use; set before the first arena of the module (static initialisation, priority 101).
+__attribute__((constructor(101))) static void bendcoreMimallocOptions() {
+    mi_option_set(mi_option_arena_reserve, 32 * 1024);  // KiB; mimalloc takes 1/4 without virtual reserve
+}
 #endif
 
 #if defined(__EMSCRIPTEN_PTHREADS__)
