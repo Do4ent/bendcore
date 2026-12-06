@@ -12,6 +12,13 @@
 
 namespace bendcore::modeling::detail {
 
+// Добавляет s в map; true — s раньше не было (NCollection_IndexedMap::Add возвращает индекс).
+inline bool addNew(ShapeMap& map, const TopoDS_Shape& s) {
+    if (map.Contains(s)) return false;
+    map.Add(s);
+    return true;
+}
+
 // Скругление рёбер с сечением коники или G2 (FilletProfile::Conic / CurvatureContinuous):
 // инструмент — область между гранями и кривой сечения, вытянутая вдоль прямого ребра или
 // повёрнутая вокруг оси кругового ребра; вычитается (выпуклое ребро) или добавляется (вогнутое).

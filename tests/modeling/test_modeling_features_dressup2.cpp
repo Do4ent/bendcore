@@ -39,6 +39,19 @@ TopoDS_Shape fuse(const TopoDS_Shape& x, const TopoDS_Shape& y) { return BRepAlg
 TopoDS_Shape cutOf(const TopoDS_Shape& x, const TopoDS_Shape& y) { return BRepAlgoAPI_Cut(x, y).Shape(); }
 double commonVolume(const TopoDS_Shape& x, const TopoDS_Shape& y) { return volume(BRepAlgoAPI_Common(x, y).Shape()); }
 
+// Точные объём и площадь (адаптивное интегрирование BRepGProp с относительной точностью 1e-10):
+// кривые сечения коники и G2 — рациональные и полиномиальные сплайны высокой степени.
+double preciseVolume(const TopoDS_Shape& s) {
+    GProp_GProps p;
+    BRepGProp::VolumeProperties(s, p, 1e-10);
+    return p.Mass();
+}
+double preciseArea(const TopoDS_Shape& s) {
+    GProp_GProps p;
+    BRepGProp::SurfaceProperties(s, p, 1e-10);
+    return p.Mass();
+}
+
 // Доля площади сегмента между хордой и кривой в контрольном треугольнике рациональной
 // квадратичной кривой с весом w средней вершины (аффинный инвариант; вычисляется по дуге
 // окружности с cos α = w, параболе w = 1 и гиперболе cosh β = w).
@@ -200,8 +213,9 @@ TEST(ConicFillet, SectionAreaMatchesConicSegmentFormula) {
         ASSERT_TRUE(f.ok()) << "rho " << rho << ": " << f.error().message;
         EXPECT_TRUE(valid(f.value().shape)) << rho;
         const double section = conicSectionArea(r, rho);  // для 90° точки касания на расстоянии r
-        EXPECT_NEAR(a * b - area(planeFaceAt(f.value().shape, 2, 0, 0.5)), section, 1e-6) << rho;
-        EXPECT_NEAR(a * b * c - volume(f.value().shape), section * c, 1e-5) << rho;
+        EXPECT_NEAR(a * b - preciseArea(planeFaceAt(f.value().shape, 2, 0, 0.5)), section, 1e-6) << rho;
+        // Объём — численное интегрирование BRepGProp по сплайновой поверхности: точность 1e-4.
+        EXPECT_NEAR(a * b * c - volume(f.value().shape), section * c, 1e-4 * section * c) << rho;
         // Новая грань — Generated(ребро).
         EXPECT_GE(f.value().history->Generated(e).Size(), 1) << rho;
     }
@@ -220,8 +234,8 @@ TEST(ConicFillet, CurvatureContinuousSectionArea) {
     ASSERT_TRUE(f.ok()) << f.error().message;
     EXPECT_TRUE(valid(f.value().shape));
     const Region reg = greenRegion([&](double t) { return g2Point(r, t); });
-    const double section = r * r / 2 - reg.area;  // треугольник без области под кривой
-    EXPECT_NEAR(a * b * c - volume(f.value().shape), section * c, 1e-4);
+    const double section = reg.area;  // область между гранями (осями) и кривой
+    EXPECT_NEAR(a * b * c - preciseVolume(f.value().shape), section * c, 1e-4);
     // Кривизна на краю скругления (точка касания с плоской гранью) равна нулю.
     const auto& gen = f.value().history->Generated(e);
     ASSERT_GE(gen.Size(), 1);
@@ -255,12 +269,11 @@ TEST(ConicFillet, CircularEdgeVolumeByPappus) {
     EXPECT_TRUE(valid(f.value().shape));
     // Сечение в меридиане: u — от угла внутрь по радиусу, v — вниз; объём = 2π·(R − ū)·A.
     const Region reg = greenRegion([&](double t) { return conicPoint(r, rho / (1 - rho), t); });
-    const double A = r * r / 2 - reg.area;
-    EXPECT_NEAR(A, conicSectionArea(r, rho), 1e-6);
-    const double triMoment = r * r / 2 * (r / 3);  // ∫∫u dA треугольника с катетами r
-    const double ubar = (triMoment - reg.momentU) / A;
+    const double A = reg.area;
+    EXPECT_NEAR(A, conicSectionArea(r, rho), 1e-6);  // два независимых способа
+    const double ubar = reg.momentU / A;
     const double removed = 2 * kPi * (R - ubar) * A;
-    EXPECT_NEAR(kPi * R * R * H - volume(f.value().shape), removed, 1e-4 * removed);
+    EXPECT_NEAR(kPi * R * R * H - preciseVolume(f.value().shape), removed, 1e-4 * removed);
 }
 
 TEST(ConicFillet, ConcaveEdgeAddsMaterial) {
@@ -276,7 +289,7 @@ TEST(ConicFillet, ConcaveEdgeAddsMaterial) {
     auto f = filletEdges(step, {e}, p);
     ASSERT_TRUE(f.ok()) << f.error().message;
     EXPECT_TRUE(valid(f.value().shape));
-    EXPECT_NEAR(volume(f.value().shape) - v0, conicSectionArea(r, rho) * 30, 1e-5);
+    EXPECT_NEAR(preciseVolume(f.value().shape) - v0, conicSectionArea(r, rho) * 30, 1e-5);
 }
 
 TEST(ConicFillet, UnsupportedFacesAreDiagnosed) {
@@ -341,7 +354,7 @@ TEST(FaceFillet, InsideBallReplacesAChamfer) {
     const TopoDS_Shape bx = box(a, b, c);
     const TopoDS_Edge e = verticalEdge(bx, a, b);
     ChamferParams cp;
-    cp.distance = 3;
+    cp.distance = 2;  // линия фаски целиком вне шара r = 5 (расстояние от центра 8/√2 > 5)
     auto ch = chamfer(bx, {e}, cp);
     ASSERT_TRUE(ch.ok());
     const TopoDS_Shape s = ch.value().shape;

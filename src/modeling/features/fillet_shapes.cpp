@@ -23,6 +23,7 @@
 #include <BRep_Tool.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <GeomLProp_SLProps.hxx>
+#include <GeomConvert.hxx>
 #include <Geom_BezierCurve.hxx>
 #include <NCollection_Array1.hxx>
 #include <NCollection_IndexedDataMap.hxx>
@@ -124,6 +125,24 @@ TopoDS_Face polygonFace(const std::vector<gp_Pnt>& pts) {
 }
 
 // Образы грани инструмента в результате булевой операции (сама грань или её Modified).
+// Элементы target, которых нет в result и у которых нет Modified-образов, помечаются удалёнными
+// (Generated-образы остаются: скругление, построенное из удалённой средней грани).
+History withRemovals(const TopoDS_Shape& target, const TopoDS_Shape& result, const History& h) {
+    ShapeMap res, in;
+    TopExp::MapShapes(result, res);
+    TopExp::MapShapes(target, in);
+    for (int k = 1; k <= in.Extent(); ++k) {
+        const TopoDS_Shape& s = in(k);
+        const TopAbs_ShapeEnum t = s.ShapeType();
+        if (t != TopAbs_FACE && t != TopAbs_EDGE && t != TopAbs_VERTEX) continue;
+        if (res.Contains(s) || h->IsRemoved(s)) continue;
+        bool modified = false;
+        for (const auto& m : h->Modified(s)) modified = modified || res.Contains(m);
+        if (!modified) h->Remove(s);
+    }
+    return h;
+}
+
 std::vector<TopoDS_Shape> toolImages(const TopoDS_Shape& result, const History& h, const TopoDS_Shape& toolFace) {
     ShapeMap res;
     TopExp::MapShapes(result, TopAbs_FACE, res);
@@ -174,7 +193,7 @@ Result<FeatureResult> applyToolSets(const TopoDS_Shape& target, const ToolSet& c
     if (std::string pr = checkSolidResult(body); !pr.empty())
         return Error{ErrorCode::OperationFailed, std::string(what) + " result rejected: " + pr};
     out.shape = body;
-    out.history = history;
+    out.history = withRemovals(target, body, history);
     return out;
 }
 
@@ -282,7 +301,8 @@ Result<FeatureResult> profiledFillet(const TopoDS_Shape& target, const std::vect
             const double m = convex ? 1.0 : -1.0, h = d;
             const gp_Pnt QA = PA.Translated(gp_Vec(*nA) * (m * h)), QB = PB.Translated(gp_Vec(*nB) * (m * h));
             const gp_Pnt Q = X.Translated((gp_Vec(*nA) + gp_Vec(*nB)) * (m * h));
-            const TopoDS_Edge curveEdge = BRepBuilderAPI_MakeEdge(curve).Edge();
+            const TopoDS_Edge curveEdge =
+                BRepBuilderAPI_MakeEdge(Handle(Geom_Curve)(GeomConvert::CurveToBSplineCurve(curve))).Edge();
             BRepBuilderAPI_MakeWire wire;
             wire.Add(curveEdge);
             wire.Add(BRepBuilderAPI_MakeEdge(PB, QB).Edge());
@@ -347,7 +367,7 @@ Result<FeatureResult> faceFillet(const TopoDS_Shape& target, const std::vector<T
     for (const auto& b : B)
         for (TopExp_Explorer ex(b, TopAbs_EDGE); ex.More(); ex.Next())
             if (edgesA.Contains(ex.Current()) && !BRep_Tool::Degenerated(TopoDS::Edge(ex.Current())) &&
-                taken.Add(ex.Current()))
+                addNew(taken, ex.Current()))
                 common.push_back(ex.Current());
     if (!common.empty()) {
         FilletParams p;

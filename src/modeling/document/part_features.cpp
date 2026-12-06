@@ -5,6 +5,7 @@
 
 #include "../features/feature_common.hpp"
 
+#include <bendcore/modeling/dress_up.hpp>
 #include <bendcore/modeling/features.hpp>
 #include <bendcore/modeling/reference_geometry.hpp>
 
@@ -325,23 +326,118 @@ private:
 
 // ---------------------------------------------------------------- fillet / chamfer
 
+// Edges of a feature: the edges of the input body whose name was first given by feature `id`
+// (ElementRecord::feature) — "рёбра операции" (docs/modeling/FEATURES.md, «Выбор рёбер»).
+std::vector<TopoDS_Shape> featureEdges(const NamedShape& input, const std::string& id) {
+    std::vector<TopoDS_Shape> out;
+    for (std::size_t i = 0; i < input.count(ElementKind::Edge); ++i)
+        if (input.record(ElementKind::Edge, i).feature == id) out.push_back(input.element(ElementKind::Edge, i));
+    return out;
+}
+
+void appendUnique(std::vector<TopoDS_Shape>& to, const std::vector<TopoDS_Shape>& from) {
+    for (const auto& s : from) {
+        bool dup = false;
+        for (const auto& t : to) dup = dup || t.IsSame(s);
+        if (!dup) to.push_back(s);
+    }
+}
+
+// Edges picked by the extended selection: slot "edges", every edge of the faces of slot "faces",
+// the edges made by the feature of link "feature".
+Result<std::vector<TopoDS_Shape>> selectedEdges(const FeatureContext& ctx, const char* what) {
+    std::vector<TopoDS_Shape> edges = ctx.references("edges");
+    if (!ctx.references("faces").empty()) {
+        auto fe = edgesOfFaces(ctx.input().shape(), ctx.references("faces"));
+        if (!fe) return fe.error();
+        appendUnique(edges, fe.value());
+    }
+    if (const LinkedFeature* src = ctx.link("feature")) {
+        const auto fe = featureEdges(ctx.input(), src->id);
+        if (fe.empty())
+            return Error{ErrorCode::InvalidInput, std::string(what) + ": feature '" + src->id + "' made no edges of the body"};
+        appendUnique(edges, fe);
+    }
+    if (edges.empty())
+        return Error{ErrorCode::InvalidInput, std::string(what) + " needs edges: pick edges, faces or a feature"};
+    return edges;
+}
+
+FeatureOutput outputOf(FeatureResult r) {
+    FeatureOutput out;
+    out.shape = std::move(r.shape);
+    out.history = std::move(r.history);
+    out.warnings = std::move(r.warnings);
+    return out;
+}
+
 class FilletFeature final : public Feature {
 public:
     std::string type() const override { return "Fillet"; }
-    std::vector<ParameterSpec> parameterSpecs() const override { return {{"radius", "1"}}; }
-    std::vector<ReferenceSlot> referenceSlots() const override { return {{"edges", ElementKind::Edge, true}}; }
-    std::vector<OptionSpec> optionSpecs() const override { return {}; }
+    std::vector<ParameterSpec> parameterSpecs() const override {
+        return {{"radius", "1"}, {"endRadius", "2"}, {"t1", "0.5"}, {"r1", "1.5"}, {"t2", "0.75"},
+                {"r2", "1.5"},   {"rho", "0.5"},     {"setback", "3"}};
+    }
+    std::vector<ReferenceSlot> referenceSlots() const override {
+        return {{"edges", ElementKind::Edge, true, true},     {"faces", ElementKind::Face, true, true},
+                {"vertices", ElementKind::Vertex, true, true}, {"facesA", ElementKind::Face, true, true},
+                {"facesB", ElementKind::Face, true, true},     {"side1", ElementKind::Face, false, true},
+                {"middle", ElementKind::Face, false, true},    {"side2", ElementKind::Face, false, true}};
+    }
+    std::vector<OptionSpec> optionSpecs() const override {
+        return {{"type", {"edges", "faceFace", "fullRound"}},
+                {"radiusType", {"constant", "variable"}},
+                {"law", {"linear", "smooth"}},
+                {"interior", {"0", "1", "2"}},
+                {"reverseLaw", {"false", "true"}},
+                {"profile", {"circular", "conic", "curvatureContinuous"}},
+                {"ballSide", {"inside", "outside"}}};
+    }
+    std::vector<LinkSlot> linkSlots() const override { return {{"feature", {}, true}}; }
     Result<FeatureOutput> execute(const FeatureContext& ctx) const override {
         if (ctx.input().isNull()) return fail(ErrorCode::InvalidInput, "fillet needs an existing body");
         const double r = ctx.parameter("radius");
+        const std::string& type = ctx.option("type");
+        if (type == "fullRound") {
+            const auto &s1 = ctx.references("side1"), &m = ctx.references("middle"), &s2 = ctx.references("side2");
+            if (s1.empty() || m.empty() || s2.empty())
+                return fail(ErrorCode::InvalidInput, "full round fillet needs side face 1, the middle face and side face 2");
+            auto res = fullRoundFillet(ctx.input().shape(), s1.front(), m.front(), s2.front());
+            if (!res) return res.error();
+            return outputOf(std::move(res).value());
+        }
         if (!(r > 0)) return fail(ErrorCode::InvalidInput, "fillet radius must be positive: " + num(r));
-        auto res = fillet(ctx.input().shape(), ctx.references("edges"), r);
+        if (type == "faceFace") {
+            auto res = faceFillet(ctx.input().shape(), ctx.references("facesA"), ctx.references("facesB"), r,
+                                  ctx.option("ballSide") == "outside" ? BallSide::Outside : BallSide::Inside);
+            if (!res) return res.error();
+            return outputOf(std::move(res).value());
+        }
+        auto edges = selectedEdges(ctx, "fillet");
+        if (!edges) return edges.error();
+        FilletParams p;
+        p.radius = r;
+        if (ctx.option("radiusType") == "variable") {
+            p.variable.push_back({0.0, r});
+            const int interior = std::stoi(ctx.option("interior"));
+            for (int k = 1; k <= interior; ++k) {
+                const std::string ks = std::to_string(k);
+                p.variable.push_back({ctx.parameter("t" + ks), ctx.parameter("r" + ks)});
+            }
+            p.variable.push_back({1.0, ctx.parameter("endRadius")});
+            p.law = ctx.option("law") == "smooth" ? RadiusLaw::Smooth : RadiusLaw::Linear;
+            p.reverseLaw = ctx.option("reverseLaw") == "true";
+        }
+        const std::string& profile = ctx.option("profile");
+        p.profile = profile == "conic"                 ? FilletProfile::Conic
+                    : profile == "curvatureContinuous" ? FilletProfile::CurvatureContinuous
+                                                       : FilletProfile::Circular;
+        p.rho = ctx.parameter("rho");
+        p.setbackVertices = ctx.references("vertices");
+        if (!p.setbackVertices.empty()) p.setback = ctx.parameter("setback");
+        auto res = filletEdges(ctx.input().shape(), edges.value(), p);
         if (!res) return res.error();
-        FeatureOutput out;
-        out.shape = res.value().shape;
-        out.history = res.value().history;
-        out.warnings = res.value().warnings;
-        return out;
+        return outputOf(std::move(res).value());
     }
 };
 
@@ -349,12 +445,20 @@ class ChamferFeature final : public Feature {
 public:
     std::string type() const override { return "Chamfer"; }
     std::vector<ParameterSpec> parameterSpecs() const override {
-        return {{"distance", "1"}, {"distance2", "1"}, {"angle", "45"}};
+        return {{"distance", "1"}, {"distance2", "1"}, {"angle", "45"}, {"distance3", "1"}};
     }
     std::vector<ReferenceSlot> referenceSlots() const override {
-        return {{"edges", ElementKind::Edge, true}, {"face", ElementKind::Face, false, true}};
+        return {{"edges", ElementKind::Edge, true, true},
+                {"face", ElementKind::Face, false, true},
+                {"faces", ElementKind::Face, true, true},
+                {"vertices", ElementKind::Vertex, true, true}};
     }
-    std::vector<OptionSpec> optionSpecs() const override { return {{"type", {"equal", "twoDistances", "distanceAngle"}}}; }
+    std::vector<OptionSpec> optionSpecs() const override {
+        return {{"type", {"equal", "twoDistances", "distanceAngle"}},
+                {"target", {"edges", "vertices"}},
+                {"flip", {"false", "true"}}};
+    }
+    std::vector<LinkSlot> linkSlots() const override { return {{"feature", {}, true}}; }
     Result<FeatureOutput> execute(const FeatureContext& ctx) const override {
         if (ctx.input().isNull()) return fail(ErrorCode::InvalidInput, "chamfer needs an existing body");
         ChamferParams p;
@@ -365,15 +469,22 @@ public:
         p.distance = ctx.parameter("distance");
         p.distance2 = ctx.parameter("distance2");
         p.angle = ctx.parameter("angle") * kDeg;
+        p.flip = ctx.option("flip") == "true";
         if (!(p.distance > 0)) return fail(ErrorCode::InvalidInput, "chamfer distance must be positive: " + num(p.distance));
+        if (ctx.option("target") == "vertices") {
+            if (ctx.references("vertices").empty()) return fail(ErrorCode::InvalidInput, "vertex chamfer needs vertices");
+            std::vector<double> d{p.distance};
+            if (p.type != ChamferType::EqualDistance) d = {p.distance, p.distance2, ctx.parameter("distance3")};
+            auto res = vertexChamfer(ctx.input().shape(), ctx.references("vertices"), d);
+            if (!res) return res.error();
+            return outputOf(std::move(res).value());
+        }
         if (!ctx.references("face").empty()) p.referenceFace = ctx.references("face").front();
-        auto res = chamfer(ctx.input().shape(), ctx.references("edges"), p);
+        auto edges = selectedEdges(ctx, "chamfer");
+        if (!edges) return edges.error();
+        auto res = chamfer(ctx.input().shape(), edges.value(), p);
         if (!res) return res.error();
-        FeatureOutput out;
-        out.shape = res.value().shape;
-        out.history = res.value().history;
-        out.warnings = res.value().warnings;
-        return out;
+        return outputOf(std::move(res).value());
     }
 };
 
@@ -534,13 +645,21 @@ public:
 class ShellFeature final : public Feature {
 public:
     std::string type() const override { return "Shell"; }
-    std::vector<ParameterSpec> parameterSpecs() const override { return {{"thickness", "1"}}; }
-    std::vector<ReferenceSlot> referenceSlots() const override { return {{"faces", ElementKind::Face, true, true}}; }
+    std::vector<ParameterSpec> parameterSpecs() const override {
+        return {{"thickness", "1"}, {"faceThickness", "2"}};
+    }
+    std::vector<ReferenceSlot> referenceSlots() const override {
+        return {{"faces", ElementKind::Face, true, true}, {"thickFaces", ElementKind::Face, true, true}};
+    }
     std::vector<OptionSpec> optionSpecs() const override { return {{"direction", {"inward", "outward"}}}; }
     Result<FeatureOutput> execute(const FeatureContext& ctx) const override {
         if (ctx.input().isNull()) return fail(ErrorCode::InvalidInput, "shell needs an existing body");
-        auto res = shell(ctx.input().shape(), ctx.references("faces"), ctx.parameter("thickness"),
-                         ctx.option("direction") == "outward" ? ShellDirection::Outward : ShellDirection::Inward);
+        // Faces of slot "thickFaces" get their own thickness (docs/modeling/FEATURES.md, «Оболочка уровня 2»).
+        std::vector<FaceThickness> own;
+        for (const auto& f : ctx.references("thickFaces")) own.push_back({f, ctx.parameter("faceThickness")});
+        auto res = shellFaces(ctx.input().shape(), ctx.references("faces"), ctx.parameter("thickness"),
+                              ctx.option("direction") == "outward" ? ShellDirection::Outward : ShellDirection::Inward,
+                              own);
         if (!res) return res.error();
         return fromResult(std::move(res).value(), nullptr, std::nullopt, ctx.input());
     }

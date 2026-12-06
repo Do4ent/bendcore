@@ -351,7 +351,7 @@ Result<std::vector<TopoDS_Shape>> tangentChain(const TopoDS_Shape& body, const s
     ShapeMap taken;
     std::vector<TopoDS_Shape> out;
     for (const auto& e : list.value())
-        if (taken.Add(e)) out.push_back(e);
+        if (addNew(taken, e)) out.push_back(e);
     for (std::size_t k = 0; k < out.size(); ++k) {
         const TopoDS_Edge cur = TopoDS::Edge(out[k]);
         for (TopExp_Explorer vx(cur, TopAbs_VERTEX); vx.More(); vx.Next()) {
@@ -370,7 +370,7 @@ Result<std::vector<TopoDS_Shape>> tangentChain(const TopoDS_Shape& body, const s
                 }
             }
             // Ветвление (несколько гладких продолжений) — цепочка не продолжается.
-            if (next.size() == 1 && taken.Add(next.front())) out.push_back(next.front());
+            if (next.size() == 1 && addNew(taken, next.front())) out.push_back(next.front());
         }
     }
     return out;
@@ -389,7 +389,7 @@ Result<std::vector<TopoDS_Shape>> edgesOfFaces(const TopoDS_Shape& body, const s
         for (TopExp_Explorer ex(f, TopAbs_EDGE); ex.More(); ex.Next()) {
             const TopoDS_Edge e = TopoDS::Edge(ex.Current());
             if (BRep_Tool::Degenerated(e) || BRep_Tool::IsClosed(e, f)) continue;
-            if (taken.Add(e)) out.push_back(e);
+            if (addNew(taken, e)) out.push_back(e);
         }
     }
     return out;
