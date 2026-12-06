@@ -114,7 +114,8 @@ inline std::string stepFileName(const std::string& name) {
     return out + ".step";
 }
 
-// Parts of phase 2 (reference_parts_phase2.cpp).
+// Parts of phase 1, 1-13 (reference_parts_phase1.cpp), and of phase 2, 14-26 (reference_parts_phase2.cpp).
+std::vector<ReferencePart> phase1Parts();
 std::vector<ReferencePart> phase2Parts();
 
 }  // namespace bendcore::modeling::refparts

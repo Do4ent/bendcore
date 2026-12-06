@@ -41,7 +41,10 @@ add_executable(test_drawing_document
   tests/drawing_v2/test_support.cpp
   tests/drawing_v2/test_drawing_document_support.cpp
   tests/drawing_v2/test_drawing_document_parts.cpp
+  tests/drawing_v2/reference_kit_support.cpp
   tests/drawing_v2/test_drawing_document_reference_kits.cpp
+  tests/modeling/reference_parts_phase1.cpp
+  tests/modeling/reference_parts_phase2.cpp
   tests/drawing_v2/test_drawing_document_assembly.cpp
   tests/drawing_v2/test_drawing_document_subassembly.cpp
   tests/drawing_v2/test_drawing_document_io.cpp
