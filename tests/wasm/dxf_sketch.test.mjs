@@ -205,10 +205,10 @@ describe('ezdxf files', () => {
     assert.equal(e.regions.length, 1);
     // Region area of the sketch profile (Green's formula on the curve itself): exact.
     close(e.regions[0].area, PI * 15 * 15, 1e-9, 'NURBS circle area');
-    // The solid's mass properties (OCCT BRepGProp with its default, non-adaptive Gauss rule)
-    // are about 0.3 % off on a face bounded by a rational edge: checked loosely here; the
-    // curve itself is checked by the region area above.
-    close(e.volume, PI * 15 * 15 * 4, 0.01 * PI * 15 * 15 * 4, 'NURBS circle volume');
+    // The solid's volume: the kernel integrates bodies with freeform geometry adaptively
+    // (docs/kernel/ANALYSIS.md, «Точность интегрирования»; BRepGProp's Gauss rule was 0.3 % off
+    // on this extrusion of a rational circle).
+    close(e.volume, PI * 15 * 15 * 4, 1e-6 * PI * 15 * 15 * 4, 'NURBS circle volume');
     // Closed periodic cubic: clamped by knot insertion, a closed profile.
     const cam = modeling.dxfSketch(bytes('spline_mm.dxf'), { layers: ['CAM'] });
     assert.equal(cam.imported.splines, 1);

@@ -53,15 +53,15 @@ Result<MassProperties> solidProperties(const TopoDS_Shape& solid, double density
                                        const MassPropertiesOptions& options, std::size_t index) {
     // Gauss for analytic bodies; adaptive on a NURBS copy for freeform ones or at the bound asked
     // (src/kernel/gprop_accuracy.hpp). One copy for both integrals.
-    const detail::IntegrationShape in = detail::integrationShape(solid, options.relativeTolerance);
+    const detail::IntegrationShape in(solid, options.relativeTolerance);
     GProp_GProps volume;
-    detail::volumeProperties(in, volume, true);
+    in.volumeProperties(volume, true);
     if (!(volume.Mass() > 0.0) || !std::isfinite(volume.Mass()))
         return Result<MassProperties>::failure(
             ErrorCode::InvalidShape, "solid #" + std::to_string(index) +
                                          " has non-positive volume (inside out or open shell)");
     GProp_GProps surface;
-    detail::surfaceProperties(in, surface, true);
+    in.surfaceProperties(surface, true);
 
     const double k = density / kMm3PerM3;  // kg per mm^3
     MassProperties p;

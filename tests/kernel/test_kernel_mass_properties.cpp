@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
@@ -378,4 +379,52 @@ TEST(MassProperties, FreeformBodiesAreAccurateByDefault) {
     auto v = Shape(cyl).volumeProperties();
     ASSERT_TRUE(v.ok());
     EXPECT_EQ(v.value().volume, direct.Mass());
+}
+
+// A body with both kinds of faces: a plate 40 × 30 × 5 with the rational cylinder R10 cut out.
+// The side faces of the plate (planes bounded by lines) keep the Gauss rule, the top and bottom
+// (planes bounded by the rational circle) and the wall (extrusion) take the adaptive one; all are
+// integrated against one reference point, so the volume adds up. The same body moved by a
+// location (rotation + translation, as an assembly occurrence) has the same volume and the moved
+// centre.
+TEST(MassProperties, MixedAndLocatedFreeformBodies) {
+    const double r = 10.0, h = 5.0, a = 40.0, b = 30.0;
+    occ::handle<Geom_BSplineCurve> circle =
+        GeomConvert::CurveToBSplineCurve(new Geom_Circle(gp_Ax2(gp_Pnt(a / 2, b / 2, 0), gp::DZ()), r));
+    BRepBuilderAPI_MakeEdge edge(circle);
+    BRepBuilderAPI_MakeWire wire(edge.Edge());
+    BRepBuilderAPI_MakeFace disk(wire.Wire(), true);
+    ASSERT_TRUE(disk.IsDone());
+    const TopoDS_Shape pin = BRepPrimAPI_MakePrism(disk.Face(), gp_Vec(0, 0, h)).Shape();
+    BRepAlgoAPI_Cut cut(BRepPrimAPI_MakeBox(a, b, h).Shape(), pin);
+    ASSERT_TRUE(cut.IsDone());
+    const TopoDS_Shape plate = cut.Shape();
+    const double volume = a * b * h - kPi * r * r * h;
+    const double area = 2 * (a * b - kPi * r * r) + 2 * (a + b) * h + 2 * kPi * r * h;
+    const Point3 centre{a / 2, b / 2, h / 2};
+
+    gp_Trsf move;
+    move.SetRotation(gp_Ax1(gp::Origin(), gp_Dir(1, 1, 1)), 0.7);
+    gp_Trsf shift;
+    shift.SetTranslation(gp_Vec(100, -50, 20));
+    move.PreMultiply(shift);
+    const TopoDS_Shape moved = plate.Moved(TopLoc_Location(move));
+    const gp_Pnt movedCentre = gp_Pnt(centre[0], centre[1], centre[2]).Transformed(move);
+
+    for (const auto& [name, shape, c] : {std::tuple{"plate", plate, centre},
+                                         std::tuple{"moved plate", moved, Point3{movedCentre.X(), movedCentre.Y(), movedCentre.Z()}}}) {
+        SCOPED_TRACE(name);
+        auto p = computeMassProperties(Shape(shape), kSteel);
+        ASSERT_TRUE(p.ok()) << p.error().message;
+        expectRel(p.value().volume, volume, 1e-6);
+        expectRel(p.value().area, area, 1e-6);
+        for (int k = 0; k < 3; ++k) EXPECT_NEAR(p.value().centerOfMass[k], c[k], 1e-6 * a) << "axis " << k;
+        auto v = Shape(shape).volumeProperties();
+        ASSERT_TRUE(v.ok());
+        expectRel(v.value().volume, volume, 1e-6);
+        for (int k = 0; k < 3; ++k) EXPECT_NEAR(v.value().centerOfMass[k], c[k], 1e-6 * a) << "axis " << k;
+        auto s = Shape(shape).surfaceProperties();
+        ASSERT_TRUE(s.ok());
+        expectRel(s.value().area, area, 1e-6);
+    }
 }

@@ -42,9 +42,10 @@ struct MassPropertiesOptions {
     // 0 (automatic): BRepGProp's Gauss integration for a body of planes, cylinders, cones,
     // spheres and tori bounded by lines, circles and ellipses (exact within floating point);
     // for a body with any other face or edge geometry (B-spline, extrusion, revolution, ...),
-    // where Gauss is off by up to 1.5 % on real parts, adaptive integration with a relative
-    // error bound of 1e-9 on a NURBS copy of the body (docs/kernel/ANALYSIS.md, «Точность
-    // интегрирования»). > 0: adaptive integration with this bound for every body.
+    // where Gauss is off by up to 1.5 % on real parts, face by face: Gauss on analytic faces
+    // with analytic edges, adaptive integration (relative bound 1e-9) on the others, on a NURBS
+    // copy of the face where needed (docs/kernel/ANALYSIS.md, «Точность интегрирования»). > 0: this bound instead of 1e-9 (a body without freeform geometry is
+    // then integrated adaptively too).
     double relativeTolerance = 0.0;
 };
 

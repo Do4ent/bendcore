@@ -280,7 +280,9 @@ TEST(DrawingGears, DrawingOfAGearPart) {
     // Условная форма — цилиндр ⌀64 × 20; масса — по форме с зубьями.
     EXPECT_NEAR(volume(snap.value().shape.occt()), kPi * 32 * 32 * 20, 1e-6 * kPi * 32 * 32 * 20);
     ASSERT_TRUE(snap.value().massKg);
-    EXPECT_NEAR(*snap.value().massKg, realVolume * 1e-9 * 7850.0, 1e-12);
+    // The kernel integrates the involute (B-spline) flanks adaptively, the direct Gauss rule of
+    // volume() differs from it by ~4e-8 relative (docs/kernel/ANALYSIS.md, «Точность интегрирования»).
+    EXPECT_NEAR(*snap.value().massKg, realVolume * 1e-9 * 7850.0, 1e-6 * realVolume * 1e-9 * 7850.0);
     EXPECT_LT(realVolume, kPi * 32 * 32 * 20);
     // Условная форма — 3 грани (цилиндр вершин и два торца), окружности торцов — по одному ребру.
     int faces = 0, circles = 0;

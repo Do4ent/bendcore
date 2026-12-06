@@ -222,7 +222,7 @@ Result<VolumeProperties> Shape::volumeProperties() const {
         GProp_GProps props;
         for (TopExp_Explorer solid(shape_, TopAbs_SOLID); solid.More(); solid.Next()) {
             GProp_GProps one;
-            detail::volumeProperties(detail::integrationShape(solid.Current()), one);
+            detail::IntegrationShape(solid.Current()).volumeProperties(one);
             props.Add(one);
         }
         return VolumeProperties{props.Mass(), toPoint(props.CentreOfMass())};
@@ -240,7 +240,7 @@ Result<SurfaceProperties> Shape::surfaceProperties() const {
     }
     try {
         GProp_GProps props;
-        detail::surfaceProperties(detail::integrationShape(shape_), props);  // gprop_accuracy.hpp
+        detail::IntegrationShape(shape_).surfaceProperties(props);  // gprop_accuracy.hpp
         return SurfaceProperties{props.Mass(), toPoint(props.CentreOfMass())};
     } catch (const Standard_Failure& failure) {
         return Result<SurfaceProperties>::failure(ErrorCode::OperationFailed, failureText(failure));
