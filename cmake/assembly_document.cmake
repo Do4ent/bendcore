@@ -47,6 +47,9 @@ foreach(_t mates patterns interference bom exchange io history configurations as
     BENDCORE_ASSEMBLY_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/assembly_document_tmp")
   bendcore_add_test(assembly_document_${_t} test_assembly_document_${_t})
 endforeach()
+# Корпус STEP/IGES (tests/corpus/generated) — побайтно одинаковый текст встроенного BRep.
+target_compile_definitions(test_assembly_document_io PRIVATE
+  BENDCORE_ASSEMBLY_CORPUS="${BENDCORE_ASSEMBLY_DOC_ROOT}/tests/corpus/generated")
 # nlohmann/json (MIT) — разбор сохранённого файла в тесте формата.
 target_include_directories(test_assembly_document_io SYSTEM PRIVATE "${BENDCORE_ASSEMBLY_DOC_ROOT}/third_party")
 target_include_directories(test_assembly_document_saved_views SYSTEM PRIVATE "${BENDCORE_ASSEMBLY_DOC_ROOT}/third_party")

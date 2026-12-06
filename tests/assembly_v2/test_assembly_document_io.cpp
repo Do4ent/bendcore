@@ -7,8 +7,14 @@
 
 #include <bendcore/assembly_v2/bom.hpp>
 #include <bendcore/kernel/step_io.hpp>
+#include <bendcore/kernel/xcaf_io.hpp>
 #include <bendcore/modeling/basic_features.hpp>
 #include <bendcore/modeling/part_document.hpp>
+
+#include <BRepMesh_IncrementalMesh.hxx>
+#include <BRep_Builder.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS_Compound.hxx>
 
 #include <nlohmann/json.hpp>
 
@@ -579,4 +585,89 @@ TEST(AssemblyDocumentIo, StepCarriesDesignationsAndNames) {
     auto back = AssemblyDocument::importStep(m.doc.exportStep().value());
     ASSERT_TRUE(back.ok());
     EXPECT_EQ(back.value().topLevel().size(), 1u);
+}
+
+// Встроенный BRep детали из STEP/IGES (ASSEMBLY_DOCUMENT.md, раздел 10.1, «Встроенный BRep:
+// побайтно одинаковый текст»): тесселяция между правками не меняет текст, вторая вставка тех же
+// байтов даёт тот же текст, «загрузка → сохранение» — неподвижная точка, сохранение не меняет
+// флаги граней фигуры. Корпус tests/corpus/generated: коробка STEP и пластина IGES из отдельных
+// граней (у неё запись и чтение BRep меняли знак нуля).
+namespace {
+
+std::string corpusFile(const std::string& name) {
+    std::ifstream in(fs::path(BENDCORE_ASSEMBLY_CORPUS) / name, std::ios::binary);
+    EXPECT_TRUE(in.good()) << name;
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+TopoDS_Shape corpusPart(const std::string& name) {
+    const std::string text = corpusFile(name);
+    if (name.ends_with(".step")) return bendcore::kernel::readStep(text).value().occt();
+    const auto placed = bendcore::kernel::flattenAssembly(bendcore::kernel::readIgesAssembly(text).value()).value();
+    if (placed.size() == 1) return placed.front().shape.occt();
+    BRep_Builder builder;
+    TopoDS_Compound all;
+    builder.MakeCompound(all);
+    for (const auto& p : placed) builder.Add(all, p.shape.occt());
+    return all;
+}
+
+AssemblyDocument withCorpusPart(const std::string& name) {
+    AssemblyDocument doc("Сборка");
+    const auto shape = canonicalPartShape(corpusPart(name));
+    EXPECT_TRUE(shape.ok());
+    const DefinitionId def = doc.addPart(name, {shape.value(), nullptr}).value();
+    EXPECT_TRUE(doc.addOccurrence(def, Transform::identity()).ok());
+    return doc;
+}
+
+std::vector<bool> faceChecked(const TopoDS_Shape& s) {
+    std::vector<bool> out;
+    for (TopExp_Explorer e(s, TopAbs_FACE); e.More(); e.Next()) out.push_back(e.Current().Checked());
+    return out;
+}
+
+}  // namespace
+
+TEST(AssemblyDocumentIo, StepAndIgesPartsSaveTheSameTextByteForByte) {
+    for (const std::string name : {"box_100x60x20.step", "plate_120x80x10_hole_d20_faces.igs", "cylinder_r20_h50.igs"}) {
+        SCOPED_TRACE(name);
+        AssemblyDocument doc = withCorpusPart(name);
+        const std::string text = doc.toJson().value();
+
+        // Тесселяция (вьюпорт) снимает Checked у граней; текст тот же, флаги после записи — как до неё.
+        const TopoDS_Shape& shape = doc.definitions().back().shape;
+        BRepMesh_IncrementalMesh mesh(shape, 0.05, false, 0.25);
+        ASSERT_TRUE(mesh.IsDone());
+        const std::vector<bool> before = faceChecked(shape);
+        EXPECT_EQ(doc.toJson().value(), text);
+        EXPECT_EQ(faceChecked(shape), before);
+
+        // Повтор вставки тех же байтов — тот же текст.
+        EXPECT_EQ(withCorpusPart(name).toJson().value(), text);
+
+        // Загрузка → сохранение, и после тесселяции загруженной детали.
+        auto loaded = AssemblyDocument::fromJson(text, {});
+        ASSERT_TRUE(loaded.ok());
+        EXPECT_EQ(loaded.value().document.toJson().value(), text);
+        BRepMesh_IncrementalMesh again(loaded.value().document.definitions().back().shape, 0.05, false, 0.25);
+        EXPECT_EQ(loaded.value().document.toJson().value(), text);
+    }
+}
+
+// Импорт сборки STEP: два импорта и повторное сохранение загруженного — один текст.
+TEST(AssemblyDocumentIo, ImportedStepAssemblySavesTheSameText) {
+    const std::string step = corpusFile("assembly_bracket_pins_ap214.step");
+    auto a = AssemblyDocument::importStep(step);
+    auto b = AssemblyDocument::importStep(step);
+    ASSERT_TRUE(a.ok());
+    ASSERT_TRUE(b.ok());
+    const std::string text = a.value().toJson().value();
+    for (const Definition& d : a.value().definitions())
+        if (!d.shape.IsNull()) BRepMesh_IncrementalMesh(d.shape, 0.05, false, 0.25);
+    EXPECT_EQ(a.value().toJson().value(), text);
+    EXPECT_EQ(b.value().toJson().value(), text);
+    auto loaded = AssemblyDocument::fromJson(text, {});
+    ASSERT_TRUE(loaded.ok());
+    EXPECT_EQ(loaded.value().document.toJson().value(), text);
 }
