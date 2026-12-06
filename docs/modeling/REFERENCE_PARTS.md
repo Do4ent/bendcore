@@ -11,7 +11,8 @@ STEP в сторонних системах в среде разработки �
 через документ детали, изменение любого размера эскиза перестраивает модель без потери
 скруглений и отверстий в ≥ 95 % сценариев, файл сохраняется и открывается без расхождений.
 
-Тест: `tests/modeling/test_modeling_document_reference_parts.cpp` (детали 1–13 и проверки),
+Тест: `tests/modeling/test_modeling_document_reference_parts.cpp` (проверки),
+`tests/modeling/reference_parts_phase1.cpp` (построители деталей 1–13),
 `tests/modeling/reference_parts_phase2.cpp` (детали 14–26), общее описание детали —
 `tests/modeling/reference_parts.hpp`
 (`ctest --test-dir build-occt -R modeling_document_reference_parts --output-on-failure`, ~18 с).
@@ -135,3 +136,15 @@ STEP в сторонних системах в среде разработки �
 - Сравнение с массами сторонней CAD не проводилось; эталон — аналитика (см. «STEP для сверки»).
 - Детали фазы 2 не меняют число копий в массиве тел (ссылки узла объединения указывают на
   конкретные тела; новые копии в него не попали бы) и не используют направляющие кинематики.
+
+## Комплекты чертежей
+
+На каждую из 26 деталей выпускается комплект чертежей (лист, виды, разрез, 4–9 размеров =
+параметры модели, шероховатость ГОСТ 2.309, основная надпись, технические требования, масса,
+PDF/DXF/SVG): №1–3 — `tests/drawing_v2/test_drawing_document_parts.cpp`, №4–13 —
+`test_drawing_document_reference_kits.cpp`, №14–26 —
+`test_drawing_document_reference_kits_phase2.cpp` (описание — `docs/drawing/DRAWING_DOCUMENT.md`,
+«Комплекты»). Построители деталей №4–26 общие для теста модели и тестов чертежа:
+`tests/modeling/reference_parts_phase1.cpp` (№1–13, функция `phase1Parts()`) и
+`reference_parts_phase2.cpp` (№14–26, `phase2Parts()`); у чертежей №1–3 — собственные построители
+(`tests/drawing_v2/test_drawing_document_support.cpp`, `makeBracket/makeShaft/makeFlange`).

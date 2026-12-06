@@ -6,7 +6,7 @@
 // значениями и отчётом об устаревших размерах, повторное обновление — из кэша; PDF —
 // pdfinfo (число страниц, формат), pdftotext (кириллица основной надписи, «А–А»); DXF — ezdxf.
 
-#include "test_drawing_document_support.hpp"
+#include "reference_kit_support.hpp"
 
 #include <bendcore/drawing_v2/annotation_style.hpp>
 
@@ -42,6 +42,7 @@ struct PartCase {
     std::function<void(SheetDef&)> views;
     std::function<void(SheetDef&, const ModelSnapshot&)> annotate;
     std::vector<Expected> expected;
+    std::vector<kittest::Rough> rough;  // шероховатость обработанных поверхностей (ГОСТ 2.309)
     std::map<std::string, double> change;
     std::vector<Expected> expectedAfter;
     std::function<double(const PartDocument&)> volume;  // аналитический объём, мм³
@@ -106,14 +107,9 @@ PartCase bracketCase() {
         s.dimensions.push_back(dimension("hx", "T", DimensionType::Horizontal,
                                          {v(0, -15, 50), anchorOn(m, ElementKind::Edge, circleEdge(m, {40, 0, 8}, 4), AnchorKind::Center)},
                                          -12));
-        RoughnessItem r;
-        r.id = "Ra1";
-        r.view = "F";
-        r.edge = elementReference(m, ElementKind::Edge, *lineEdge(m, {0, -15, 0}, {60, -15, 0})).value();
-        r.at = 0.8;
-        r.spec.value = "3,2";
-        s.roughness.push_back(r);
     };
+    c.rough = {{"Ra1", "F", [](const ModelSnapshot& m) { return lineEdge(m, {0, -15, 0}, {60, -15, 0}); }, "3,2", 0.8},
+               {"Ra2", "F", [](const ModelSnapshot& m) { return lineEdge(m, {0, -15, 50}, {8, -15, 50}); }, "1,6", 0.5}};
     c.expected = {{"A", 60, true, true}, {"B", 50, true, false}, {"T", 8, false, false},
                   {"Wd", 30, true, false}, {"d", 8, false, false}, {"hx", 40, true, true}};
     c.change = {{"A", 80}, {"d", 10}};
@@ -142,13 +138,8 @@ PartCase shaftCase() {
                                      {anchorOn(m, ElementKind::Face, cylinderFace(m, 10, {0, 0, 0}, {1, 0, 0}), AnchorKind::Center)});
         s.dimensions.push_back(d2);
         s.dimensions.push_back(dimension("lk", "T", DimensionType::Horizontal, {v(10, -3, 11), v(40, -3, 11)}, -20));
-        RoughnessItem r;
-        r.id = "Ra1";
-        r.view = "F";
-        r.edge = elementReference(m, ElementKind::Edge, *circleEdge(m, {0, 0, 0}, 13.5)).value();
-        r.spec.value = "1,6";
-        s.roughness.push_back(r);
     };
+    c.rough = {{"Ra1", "F", [](const ModelSnapshot& m) { return circleEdge(m, {0, 0, 0}, 13.5); }, "1,6", 0.5}};
     c.expected = {{"L", 100, true, true}, {"D1", 30, false, false}, {"D2", 20, false, false}, {"lk", 30, true, true}};
     c.change = {{"L", 120}};
     c.expectedAfter = {{"L", 120, true, true}, {"D1", 30, false, false}, {"lk", 30, true, true}};
@@ -179,14 +170,8 @@ PartCase flangeCase() {
                                          {circ(0, 0, 0, 58.5, AnchorKind::Start), circ(0, 0, 27, 35, AnchorKind::Start)}, 15));
         s.dimensions.push_back(dimension("h2", "F", DimensionType::Vertical,
                                          {circ(0, 0, 12, 60, AnchorKind::Start), circ(0, 0, 27, 35, AnchorKind::Start)}, 28));
-        RoughnessItem r;
-        r.id = "Ra1";
-        r.view = "F";
-        r.edge = elementReference(m, ElementKind::Edge, *circleEdge(m, {0, 0, 27}, 35)).value();
-        r.at = 0.7;
-        r.spec.value = "1,6";
-        s.roughness.push_back(r);
     };
+    c.rough = {{"Ra1", "F", [](const ModelSnapshot& m) { return circleEdge(m, {0, 0, 27}, 35); }, "1,6", 0.7}};
     c.expected = {{"D", 120, false, false}, {"Dh", 70, false, false}, {"d0", 40, false, false},
                   {"dh", 10, false, false}, {"H", 27, true, false},   {"h2", 15, true, false}};
     c.change = {{"D", 140}};
@@ -243,6 +228,11 @@ void runCase(PartCase c) {
     s.title.developer = {"Иванов", "11.26"};
     c.views(s);
     c.annotate(s, snap.value());
+    std::vector<std::uint32_t> roughEdges;
+    {
+        const std::string err = kittest::addRoughness(s, snap.value(), c.rough, roughEdges);
+        ASSERT_TRUE(err.empty()) << c.base << ": " << err;
+    }
     s.roughnessRemainder = annotations::RoughnessSpec{};
     s.roughnessRemainder->value = "6,3";
     s.technicalRequirements = {"* Размеры для справок.", "Неуказанные предельные отклонения размеров: H14, h14, ±IT14/2.",
@@ -274,8 +264,7 @@ void runCase(PartCase c) {
     EXPECT_EQ(cs.views[4].label.rfind(c.sectionLabel, 0), 0u) << cs.views[4].label;
     ASSERT_TRUE(cs.views[4].section);
     EXPECT_GT(cs.views[4].section->sectionArea, 0.0);
-    ASSERT_EQ(cs.roughness.size(), 1u);
-    EXPECT_TRUE(cs.roughness[0].has_value());
+    ASSERT_EQ(cs.roughness.size(), c.rough.size());
     // Основная надпись — из свойств модели.
     EXPECT_EQ(cs.title.designation, c.props.designation);
     EXPECT_EQ(cs.title.name, c.props.name);
@@ -298,7 +287,7 @@ void runCase(PartCase c) {
     checkValues(doc, c.expected, dxf, scale);
     const DxfContent dc = readDxf(dxf);
     EXPECT_TRUE(hasText(dc, c.props.designation));
-    EXPECT_TRUE(hasText(dc, "Ra 3,2") || hasText(dc, "Ra 1,6"));
+    kittest::checkRoughnessSigns(c.base, cs, c.rough, roughEdges, dc);  // знаки на рёбрах видов и в DXF
     EXPECT_NEAR(dc.limMaxX, cs.sheet.widthMm, 1e-6);
     EXPECT_NEAR(dc.limMaxY, cs.sheet.heightMm, 1e-6);
     if (std::string err = ezdxfCheck(dxf, c.props.designation); !err.empty()) ADD_FAILURE() << err;
@@ -314,7 +303,7 @@ void runCase(PartCase c) {
 #endif
     if (const std::string t = pdfText(pdf); !t.empty()) {
         for (const std::string& want : {c.props.designation, c.props.name, std::string("Сталь"), c.sectionLabel,
-                                        std::string("Острые кромки притупить."), std::string("Иванов"), cs.title.mass})
+                                        std::string("Острые кромки притупить."), std::string("Иванов"), cs.title.mass, "Ra " + c.rough.front().value, std::string("Ra 6,3")})
             EXPECT_NE(t.find(want), std::string::npos) << "pdftotext: '" << want << "' missing";
     }
 
