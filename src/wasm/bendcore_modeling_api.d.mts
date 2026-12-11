@@ -539,6 +539,8 @@ export class PartDocumentHandle {
   rebuild(): RebuildReport;
   makeReference(target: ShapeTarget, kind: ElementKind, index: number): TopoReference;
   element(target: ShapeTarget, kind: ElementKind, index: number): ElementRecord;
+  /** 'tangentChain': edge indices → with the edges continuing them smoothly; 'faceEdges': face indices → their edges. */
+  expandEdges(target: ShapeTarget, mode: 'tangentChain' | 'faceEdges', indices: number[]): number[];
   tessellate(target?: ShapeTarget, params?: TessellationParams): PartMesh;
   properties(target?: ShapeTarget, density?: number | null): PartProperties;
   exportFile(format: ExportFormat, options?: ExportOptions, target?: ShapeTarget): Uint8Array;

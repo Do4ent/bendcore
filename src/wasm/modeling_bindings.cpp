@@ -17,6 +17,7 @@
 #include <bendcore/kernel/result.hpp>
 #include <bendcore/kernel/shape.hpp>
 #include <bendcore/kernel/tessellation.hpp>
+#include <bendcore/modeling/dress_up.hpp>
 #include <bendcore/modeling/naming.hpp>
 #include <bendcore/modeling/part_document.hpp>
 #include <bendcore/modeling/part_features.hpp>
@@ -1099,6 +1100,29 @@ val docMakeReference(std::uint32_t handle, val target, val kind, val index) {
     });
 }
 
+// Expansion of an edge selection (docs/modeling/FEATURES.md, «Выбор рёбер»): mode "tangentChain"
+// takes edge indices and returns them with the edges that continue them smoothly; mode "faceEdges"
+// takes face indices and returns the indices of all their edges. Indices are kernel indices of the target.
+val docExpandEdges(std::uint32_t handle, val target, val mode, val indices) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        const m::NamedShape shape = targetShape(doc, target);
+        const std::string how = requireString(mode, "mode");
+        const bool chain = how == "tangentChain";
+        if (!chain && how != "faceEdges") throw InputError("mode must be tangentChain or faceEdges");
+        const m::ElementKind in = chain ? m::ElementKind::Edge : m::ElementKind::Face;
+        std::vector<TopoDS_Shape> picked;
+        for (const val& v : arrayItems(indices, "indices")) picked.push_back(shape.element(in, elementIndex(shape, in, v)));
+        auto expanded = chain ? m::tangentChain(shape.shape(), picked) : m::edgesOfFaces(shape.shape(), picked);
+        if (!expanded) return failure(expanded.error());
+        val out = val::array();
+        for (const TopoDS_Shape& e : expanded.value()) {
+            const auto at = shape.indexOf(m::ElementKind::Edge, e);
+            if (at) out.call<void>("push", static_cast<double>(*at));
+        }
+        return success(out);
+    });
+}
+
 val docElement(std::uint32_t handle, val target, val kind, val index) {
     return withDocument(handle, [&](m::PartDocument& doc) {
         const m::NamedShape shape = targetShape(doc, target);
@@ -1685,6 +1709,7 @@ EMSCRIPTEN_BINDINGS(bendcore_modeling) {
     emscripten::function("docRebuild", &docRebuild);
     emscripten::function("docMakeReference", &docMakeReference);
     emscripten::function("docElement", &docElement);
+    emscripten::function("docExpandEdges", &docExpandEdges);
     emscripten::function("docTessellate", &docTessellate);
     emscripten::function("docProperties", &docProperties);
     emscripten::function("docExport", &docExport);

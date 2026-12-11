@@ -537,6 +537,27 @@ json migrateV2(json doc) {
     return doc;
 }
 
+// Does the feature use a mode of fillet, chamfer or shell of level 2 (docs/modeling/PART_LEVEL2_PLAN.md, A2)?
+// Such a document is written as v7, so that older versions refuse a file whose modes they would drop.
+bool usesDressUpLevel2(const NodeDefinition& n) {
+    auto option = [&](const char* name, const char* plain) {
+        const auto it = n.options.find(name);
+        return it != n.options.end() && it->second != plain;
+    };
+    auto has = [&](const char* slot) {
+        const auto it = n.references.find(slot);
+        return it != n.references.end() && !it->second.empty();
+    };
+    const bool chained = n.links.count("feature") != 0 && !n.links.at("feature").empty();
+    if (n.type == "Fillet")
+        return option("type", "edges") || option("radiusType", "constant") || option("profile", "circular") ||
+               has("faces") || has("vertices") || has("facesA") || has("facesB") || has("side1") || has("middle") ||
+               has("side2") || chained;
+    if (n.type == "Chamfer") return option("target", "edges") || option("flip", "false") || has("faces") || has("vertices") || chained;
+    if (n.type == "Shell") return has("thickFaces");
+    return false;
+}
+
 }  // namespace
 
 Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
@@ -544,7 +565,11 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         // Without a configuration table the document is written as v3, readable by older versions.
         // ...and without reference meshes as v4, so that older versions refuse a file whose meshes
         // they would drop; likewise with saved sections and measurements as v6.
-        json doc{{"format", kFormatName}, {"version", (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
+        // Fillet, chamfer or shell of level 2 (A2) makes it v7.
+        bool dressUp2 = false;
+        for (const auto& n : nodes_) dressUp2 = dressUp2 || usesDressUpLevel2(*n);
+        json doc{{"format", kFormatName},
+                 {"version", dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
         json vars = json::array();
         for (const auto& [name, expr] : variables_) vars.push_back(json{{"name", name}, {"expression", expr}});
         doc["variables"] = vars;

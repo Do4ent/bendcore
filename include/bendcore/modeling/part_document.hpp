@@ -501,9 +501,11 @@ public:
 
     // ---- persistence (format "bendcore-part", version kFormatVersion)
     // Version 4 adds "configurations", version 5 "referenceMeshes", version 6 "sections" and
-    // "measurements"; a document is written with
+    // "measurements", version 7 the modes of fillet, chamfer and shell of level 2 (A2: variable
+    // radius, section shape, face-face, full round, setbacks, vertex chamfer, flip, face
+    // thickness, extended edge selection); a document is written with
     // the lowest version that holds its content (v3 without a table and meshes).
-    static constexpr int kFormatVersion = 6;
+    static constexpr int kFormatVersion = 7;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).

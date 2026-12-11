@@ -224,6 +224,15 @@ export class PartDocumentHandle {
     return this.#call('docMakeReference', target, kind, index);
   }
 
+  /**
+   * Expands an edge selection: mode 'tangentChain' (edge indices → the same edges and the edges that
+   * continue them smoothly) or 'faceEdges' (face indices → indices of all edges of those faces).
+   * Returns edge indices of the target.
+   */
+  expandEdges(target, mode, indices) {
+    return this.#call('docExpandEdges', target, mode, indices);
+  }
+
   /** Element record { index, kind, name, origin, feature, aliases, signature }. */
   element(target, kind, index) {
     return this.#call('docElement', target, kind, index);
