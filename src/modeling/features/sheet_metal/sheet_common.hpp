@@ -19,6 +19,7 @@
 #include <gp_Pnt.hxx>
 #include <gp_Pnt2d.hxx>
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -95,4 +96,20 @@ double volumeOf(const TopoDS_Shape& shape);
 
 // Строки-числа для сериализации.
 std::string num(double v);
+// Плоская грань развёртки (в плоскости an.flatFrame, нормаль +Z) → грань на цилиндре стороны A
+// зоны гиба r (обратное к развёртке отображение кривых).
+Result<TopoDS_Face> wrapFlatFace(const SheetAnalysis& an, const SheetRegion& r, const TopoDS_Face& f);
+
+// Грань стороны A зоны гиба → плоская грань развёртки (нормаль +Z развёртки).
+Result<TopoDS_Face> developBendFace(const SheetAnalysis& an, const SheetRegion& r, const TopoDS_Face& f);
+
+// История граней по соответствию внутренних точек: точка грани входа → зона (первая из zones,
+// которая её содержит) → map(зона, точка) → грань результата, и обратно.
+struct PointMapper {
+    std::vector<TopoDS_Shape> zones;
+    std::function<gp_Pnt(std::size_t, const gp_Pnt&)> map;
+};
+void matchFaceHistory(History& h, const TopoDS_Shape& input, const TopoDS_Shape& output, const PointMapper& forward,
+                      const PointMapper& backward);
+
 }  // namespace bendcore::modeling::sheet

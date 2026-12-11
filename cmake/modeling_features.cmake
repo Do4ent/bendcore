@@ -21,7 +21,10 @@ add_library(bendcore_modeling_features STATIC
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/sheet_metal/sheet_common.cpp
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/sheet_metal/analysis.cpp
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/sheet_metal/unfold.cpp
-  ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/sheet_metal/flanges.cpp)
+  ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/sheet_metal/flanges.cpp
+  ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/sheet_metal/bends.cpp
+  ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/sheet_metal/cuts.cpp
+  ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/sheet_metal/forms.cpp)
 target_compile_features(bendcore_modeling_features PUBLIC cxx_std_20)
 target_include_directories(bendcore_modeling_features PUBLIC "${BENDCORE_MODELING_FEATURES_ROOT}/include")
 target_link_libraries(bendcore_modeling_features PUBLIC bendcore_kernel bendcore_kernel_healing)

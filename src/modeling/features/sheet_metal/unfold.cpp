@@ -433,6 +433,15 @@ double edgeLength(const TopoDS_Edge& e) {
 
 }  // namespace
 
+namespace sheet {
+Result<TopoDS_Face> wrapFlatFace(const SheetAnalysis& an, const SheetRegion& r, const TopoDS_Face& f) { return wrapFace(an, r, f); }
+Result<TopoDS_Face> developBendFace(const SheetAnalysis& an, const SheetRegion& r, const TopoDS_Face& f) { return developFace(an, r, f); }
+void matchFaceHistory(History& h, const TopoDS_Shape& input, const TopoDS_Shape& output, const PointMapper& forward,
+                      const PointMapper& backward) {
+    matchHistory(h, input, output, Mapper{forward.zones, forward.map}, Mapper{backward.zones, backward.map});
+}
+}  // namespace sheet
+
 Result<FlatPattern> unfoldSheet(const TopoDS_Shape& body, const TopoDS_Face& fixedFace, const SheetAnalysisOptions& options) {
     using R = Result<FlatPattern>;
     auto analysed = analyzeSheet(body, fixedFace, options);
