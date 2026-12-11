@@ -106,7 +106,7 @@ describe('hole wizard through the WASM API', () => {
     assert.ok(st.tables.length >= 8);
     for (const t of st.tables) assert.equal(t.verified, false, `${t.id} is not verified`);
     const m8 = st.clearance['GOST 11284'].find((r) => r.thread === 8);
-    assert.deepEqual(m8.diameters, [9, 9, 10]);
+    assert.deepEqual(m8.diameters, [8.4, 9, 10]);
     assert.ok(st.threads.pipeG.some((r) => r.label === '1/2'));
     assert.ok(st.pins['GOST 3128'].includes(10));
   });
@@ -168,7 +168,7 @@ describe('hole wizard through the WASM API', () => {
         type: 'CosmeticThread',
         id: 'Cosm',
         parameters: { thread: '12', pitch: '1.75', length: '6' },
-        options: { threadStandard: 'ISO 261' },
+        options: { threadStandard: 'metric' },
         references: { faces: [doc.makeReference('final', 'face', wall)] },
       });
       rebuildOk(doc);
