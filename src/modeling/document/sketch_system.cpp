@@ -309,7 +309,7 @@ Result<SketchSystem> buildSketchSystem(const SketchSystemInput& in) {
             switch (def.type) {
                 case SketchGeometryType::Line: id = bs.addLine(def.start, def.end, def.construction); break;
                 case SketchGeometryType::Circle:
-                    if (!(in.radii[g] > 0)) throw std::invalid_argument("radius must be positive, is " + num(in.radii[g]));
+                    if (!(in.radii[g] > 0)) return R::failure(ErrorCode::InvalidInput, where + ": radius must be positive, is " + num(in.radii[g]));
                     id = bs.addCircle(def.center, in.radii[g], def.construction);
                     break;
                 case SketchGeometryType::Arc:
@@ -317,7 +317,7 @@ Result<SketchSystem> buildSketchSystem(const SketchSystemInput& in) {
                     break;
                 case SketchGeometryType::Ellipse:
                 case SketchGeometryType::EllipticalArc:
-                    if (!(in.radii[g] > 0)) throw std::invalid_argument("minor radius must be positive, is " + num(in.radii[g]));
+                    if (!(in.radii[g] > 0)) return R::failure(ErrorCode::InvalidInput, where + ": minor radius must be positive, is " + num(in.radii[g]));
                     if (def.type == SketchGeometryType::Ellipse) {
                         id = bs.addEllipse(def.center, def.focus, in.radii[g], def.construction);
                     } else {
