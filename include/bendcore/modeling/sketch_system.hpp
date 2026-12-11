@@ -32,6 +32,10 @@ struct SketchSystemInput {
     std::vector<std::vector<Curve2d>> derived;
 };
 
+// Input from the values of sketchExpressions(data) (evaluated by the caller): positions, radii,
+// constraint values and extras; no projections (the caller fills `projected*` and `derived`).
+Result<SketchSystemInput> sketchSystemInput(const SketchData& data, const std::vector<double>& values);
+
 struct SketchSystem {
     BoundSketch bs;
     std::vector<int> tags;      // sketch2d tag of data constraint k

@@ -210,6 +210,28 @@ PinnedCurve addPinnedCurve(BoundSketch& bs, const Curve2d& curve, bool construct
     return out;
 }
 
+Result<SketchSystemInput> sketchSystemInput(const SketchData& data, const std::vector<double>& v) {
+    using R = Result<SketchSystemInput>;
+    const std::size_t np = data.points.size(), ng = data.geometry.size(), nc = data.constraints.size();
+    if (v.size() != sketchExpressions(data).size()) {
+        return R::failure(ErrorCode::InvalidInput, "sketch values do not match the sketch data");
+    }
+    SketchSystemInput in;
+    in.data = &data;
+    for (std::size_t k = 0; k < np; ++k) {
+        in.positions.push_back({v[2 * k], v[2 * k + 1]});
+        in.fixed.push_back(data.points[k].fixed);
+    }
+    in.radii.assign(v.begin() + static_cast<std::ptrdiff_t>(2 * np), v.begin() + static_cast<std::ptrdiff_t>(2 * np + ng));
+    in.projectedRadius.assign(ng, std::nullopt);
+    in.projectedSpline.assign(ng, std::nullopt);
+    in.constraintValues.assign(v.begin() + static_cast<std::ptrdiff_t>(2 * np + ng),
+                               v.begin() + static_cast<std::ptrdiff_t>(2 * np + ng + nc));
+    in.extraValues.assign(v.begin() + static_cast<std::ptrdiff_t>(2 * np + ng + nc), v.end());
+    in.derived.assign(ng, {});
+    return in;
+}
+
 Result<SketchSystem> buildSketchSystem(const SketchSystemInput& in) {
     using R = Result<SketchSystem>;
     const SketchData& data = *in.data;
