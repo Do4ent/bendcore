@@ -18,6 +18,7 @@
     "test:e2e:kernel": "playwright test -c web/kernel-viewer/playwright.config.ts",
     "dev:part-modeler": "webpack serve --config web/part-modeler/webpack.config.js --mode development",
     "test:modeling-wasm": "node tests/wasm/modeling_document.test.mjs",
+    "test:parametrics-wasm": "node tests/wasm/parametrics_level2.test.mjs",
     "test:sketch-editor-wasm": "node tests/wasm/sketch_editor.test.mjs",
     "test:sketch-level2-wasm": "node tests/wasm/sketch_level2.test.mjs",
     "test:e2e:modeling": "playwright test -c web/part-modeler/playwright.config.ts",

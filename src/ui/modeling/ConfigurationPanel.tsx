@@ -36,6 +36,8 @@ export interface ConfigurationPanelProps {
   onCheck(): void;
   onImportCsv(text: string): void;
   onExportCsv(decimal: '.' | ','): void;
+  onImportXlsx(bytes: Uint8Array): void;
+  onExportXlsx(): void;
 }
 
 const ConfigurationPanel: React.FC<ConfigurationPanelProps> = ({
@@ -52,6 +54,8 @@ const ConfigurationPanel: React.FC<ConfigurationPanelProps> = ({
   onCheck,
   onImportCsv,
   onExportCsv,
+  onImportXlsx,
+  onExportXlsx,
 }) => {
   const { t } = useI18n();
   const [newColumn, setNewColumn] = useState('');
@@ -243,19 +247,24 @@ const ConfigurationPanel: React.FC<ConfigurationPanelProps> = ({
         <label className="pm-file-button">
           <input
             type="file"
-            accept=".csv,text/csv"
+            accept=".csv,text/csv,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             data-testid="config-import"
             disabled={disabled}
             onChange={(e) => {
               const file = e.target.files?.[0];
               e.target.value = '';
-              if (file) void file.text().then(onImportCsv);
+              if (!file) return;
+              if (/\.xlsx$/i.test(file.name)) void file.arrayBuffer().then((b) => onImportXlsx(new Uint8Array(b)));
+              else void file.text().then(onImportCsv);
             }}
           />
           {t('part.config.import')}
         </label>
         <button type="button" data-testid="config-export" disabled={disabled} onClick={() => onExportCsv(decimal)}>
           {t('part.config.export')}
+        </button>
+        <button type="button" data-testid="config-export-xlsx" disabled={disabled} onClick={onExportXlsx}>
+          {t('part.l2.exportXlsx')}
         </button>
         <select value={decimal} disabled={disabled} data-testid="config-decimal" title={t('part.config.decimal')} onChange={(e) => setDecimal(e.target.value as '.' | ',')}>
           <option value=",">{t('part.config.decimalComma')}</option>

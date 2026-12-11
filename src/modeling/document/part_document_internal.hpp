@@ -3,11 +3,14 @@
 // Internal state of PartDocument shared by part_document.cpp, transactions.cpp and
 // serialization.cpp.
 
+#include <bendcore/formula.hpp>
 #include <bendcore/modeling/part_document.hpp>
 
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 
 namespace bendcore::modeling {
@@ -95,6 +98,9 @@ struct PartDocument::State {
     std::vector<MeshEntry> meshes;
     std::vector<SavedSection> sections;
     std::vector<SavedMeasurement> measurements;
+    std::vector<MeasureVariable> measureVariables;
+    std::vector<ParameterRule> rules;
+    std::optional<ProjectVariablesLink> project;
 };
 
 struct PartDocument::Transactions {
@@ -129,6 +135,30 @@ private:
 };
 
 std::optional<FeatureState> featureStateFromString(std::string_view text) noexcept;
+
+// Expression support shared by part_document.cpp and parametrics.cpp (formula syntax of
+// bendcore_formula, docs/modeling/EXPRESSIONS.md).
+namespace expr {
+// Letters, digits, '_', not starting with a digit.
+bool isIdentifier(const std::string& name);
+// Words of the expression language that cannot name a variable (and, or, not).
+bool isReservedWord(const std::string& name);
+// Parses and checks function names and arities.
+Result<formula::ASTNodePtr> parse(const std::string& text);
+// Variable names used by the expression ("$x" and "x" are the same variable).
+std::set<std::string> usedVariables(const formula::ASTNodePtr& ast);
+// Evaluates `text` with `vars`; an unknown name or a name whose value is an error fails with the
+// cause. The constant pi is defined when no variable has that name.
+Result<double> evaluate(const std::string& text, const std::map<std::string, Result<double>>& vars);
+// Values of `vars` (name -> expression) in dependency order. `known` — values that exist before
+// (names outside `vars`). Cycles and unknown names become errors of the variables involved.
+std::map<std::string, Result<double>> evaluateAll(const std::vector<std::pair<std::string, std::string>>& vars,
+                                                  const std::map<std::string, Result<double>>& known = {});
+}  // namespace expr
+
+// Value of a measure variable on `shape` (mass needs `density`, kg/m^3). Errors name the cause:
+// no density, no solid, a reference that no longer resolves.
+Result<double> measureValue(const MeasureVariable& variable, const NamedShape& shape, std::optional<double> density);
 
 // Tool of a feature with element names "<feature>:Tool.F<k>" (faces in a canonical geometric
 // order: geometry type, direction, radius, centre), edges and vertices derived from the faces.

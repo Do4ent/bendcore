@@ -160,8 +160,74 @@ export class PartDocumentHandle {
     this.#call('docImportConfigurationsCsv', text);
   }
 
+  /** XLSX file of the table (Uint8Array): one sheet "Configurations", the headers of the CSV. */
+  exportConfigurationsXlsx() {
+    return this.#call('docExportConfigurationsXlsx');
+  }
+
+  /** Replaces the table by the first sheet of an XLSX file (Uint8Array), as importConfigurationsCsv. */
+  importConfigurationsXlsx(bytes) {
+    this.#call('docImportConfigurationsXlsx', bytes);
+  }
+
   variables() {
     return this.#call('docVariables');
+  }
+
+  /**
+   * Measure variables: mass, volume, area of the part or the distance between two elements as
+   * variables of expressions (docs/modeling/EXPRESSIONS.md). [{ name, quantity, after, a, b, unit,
+   * value, error, measuredAfter }]
+   */
+  measureVariables() {
+    return this.#call('docMeasureVariables');
+  }
+
+  /** spec { name, quantity: 'mass'|'volume'|'area'|'distance', after?, a?, b? } (a, b: references of the 'after' shape). */
+  setMeasureVariable(spec) {
+    this.#call('docSetMeasureVariable', spec);
+  }
+
+  removeMeasureVariable(name) {
+    this.#call('docRemoveMeasureVariable', name);
+  }
+
+  /** Rules with the result of the last rebuild: [{ id, condition, message, messageEn, severity, satisfied, value, error }]. */
+  rules() {
+    return this.#call('docRules');
+  }
+
+  /** rule { id, condition, message?, messageEn?, severity?: 'error'|'warning' }; replaces the rule with the same id. */
+  setRule(rule) {
+    this.#call('docSetRule', rule);
+  }
+
+  removeRule(id) {
+    this.#call('docRemoveRule', id);
+  }
+
+  /** Violated rules of the last rebuild: [{ id, severity, message, messageEn, condition, detail, text }]. */
+  violations() {
+    return this.#call('docViolations');
+  }
+
+  /** Connects the part to a project variable set: its name (published in the module) or the set itself. */
+  attachProjectVariables(setOrName, source) {
+    this.#call('docAttachProjectVariables', setOrName, source);
+  }
+
+  detachProjectVariables() {
+    this.#call('docDetachProjectVariables');
+  }
+
+  /** { source, name, revision, variables: [{ name, expression, comment, value, error, overridden }] } or null. */
+  projectVariables() {
+    return this.#call('docProjectVariables');
+  }
+
+  /** Takes the published version of the connected set; true when the part changed (call rebuild()). */
+  syncProjectVariables() {
+    return this.#call('docSyncProjectVariables');
   }
 
   setVariable(name, expression) {
@@ -236,7 +302,7 @@ export class PartDocumentHandle {
     return this.#call('docRedo');
   }
 
-  /** { recomputed, reused, fromCache, failed } */
+  /** { recomputed, reused, fromCache, failed, rulesOk, violations } */
   rebuild() {
     return this.#call('docRebuild');
   }
@@ -472,6 +538,39 @@ export class ModelingKernel {
    */
   dxfSketch(bytes, options = {}) {
     return unwrap(this.#module.dxfSketch(bytes, options));
+  }
+
+  /**
+   * Project variables (docs/modeling/EXPRESSIONS.md): sets shared by several parts, kept in the
+   * module. publish(set) validates the set {name, variables: [{name, expression, comment}]},
+   * raises its revision when the content changed and updates and rebuilds the parts connected to
+   * it; returns { revision, updated: [handle], failed: [{ handle, message }] }.
+   */
+  publishProjectVariables(set) {
+    return unwrap(this.#module.projectVariablesPublish(set));
+  }
+
+  /** A published set with the values of its variables, or null. */
+  projectVariables(name) {
+    return unwrap(this.#module.projectVariablesGet(name));
+  }
+
+  projectVariableSets() {
+    return unwrap(this.#module.projectVariablesNames());
+  }
+
+  removeProjectVariables(name) {
+    unwrap(this.#module.projectVariablesRemove(name));
+  }
+
+  /** Text of a set as a file ("bendcore-variables"). */
+  projectVariablesToFile(set) {
+    return unwrap(this.#module.projectVariablesToFile(set));
+  }
+
+  /** Reads a variables file: the set with the values of its variables (not published). */
+  projectVariablesFromFile(text) {
+    return unwrap(this.#module.projectVariablesFromFile(text));
   }
 
   createDocument() {

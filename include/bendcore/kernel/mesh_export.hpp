@@ -99,6 +99,11 @@ Result<std::string> writeZip(const std::vector<ZipEntry>& entries, ZipMethod met
 // ZIP entries use zipDefaultMethod() (deflate natively, stored in WebAssembly).
 Result<std::string> export3mf(const std::vector<ThreeMfObject>& objects, const MeshExportParams& params = {});
 
+// Decoder of raw deflate data (RFC 1951) without zlib: what readZip uses in the WebAssembly
+// build for deflated entries. `expectedSize` is the size of the unpacked data. ParseError for a
+// corrupt stream. Exposed so that the native tests check it against zlib.
+Result<std::string> inflateRawBuiltin(std::string_view data, std::size_t expectedSize);
+
 // Minimal ZIP reader for the packages written here and by other tools (stored or deflated
 // entries, no ZIP64, no encryption): entry name -> uncompressed bytes, CRC-32 checked.
 // A deflated entry without zlib in the build is Unsupported.

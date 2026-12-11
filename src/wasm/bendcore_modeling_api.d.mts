@@ -395,11 +395,115 @@ export interface FeatureEdits {
   suppressed?: boolean;
 }
 
+export interface RuleViolation {
+  id: string;
+  severity: 'error' | 'warning';
+  /** Russian text of the rule (the English one when there is none). */
+  message: string;
+  /** English text of the rule (the Russian one when there is none). */
+  messageEn: string;
+  condition: string;
+  /** Values of the variables of the condition, or why it could not be evaluated. */
+  detail: string;
+  /** English line for a log: "rule 'R' violated: ... (condition; detail)". */
+  text: string;
+}
+
 export interface RebuildReport {
   recomputed: string[];
   reused: string[];
   fromCache: string[];
   failed: string[];
+  /** false: a rule of severity 'error' is violated, the rebuild is not accepted. */
+  rulesOk: boolean;
+  violations: RuleViolation[];
+}
+
+export type MeasureQuantity = 'mass' | 'volume' | 'area' | 'distance';
+
+export interface MeasureVariableSpec {
+  name: string;
+  quantity: MeasureQuantity;
+  /** Feature the result of which is measured; '' or absent: the final shape. */
+  after?: string;
+  /** distance: references to elements of that shape */
+  a?: TopoReference;
+  b?: TopoReference;
+}
+
+export interface MeasureVariableView {
+  name: string;
+  quantity: MeasureQuantity;
+  after: string;
+  a: TopoReference | null;
+  b: TopoReference | null;
+  /** kg, mm3, mm2, mm */
+  unit: string;
+  value: number | null;
+  error: string;
+  /** Feature whose result was measured at the last rebuild. */
+  measuredAfter: string;
+}
+
+export interface RuleSpec {
+  id: string;
+  condition: Expr;
+  /** Russian message */
+  message?: string;
+  /** English message */
+  messageEn?: string;
+  severity?: 'error' | 'warning';
+}
+
+export interface RuleView {
+  id: string;
+  condition: string;
+  message: string;
+  messageEn: string;
+  severity: 'error' | 'warning';
+  satisfied: boolean;
+  value: number | null;
+  error: string;
+}
+
+export interface ProjectVariableSpec {
+  name: string;
+  expression: Expr;
+  comment?: string;
+}
+
+export interface ProjectVariableSetSpec {
+  name: string;
+  revision?: number;
+  variables: ProjectVariableSpec[];
+}
+
+export interface ProjectVariableView {
+  name: string;
+  expression: string;
+  comment: string;
+  value: number | null;
+  error: string;
+  /** a local variable of the same name wins (part view only) */
+  overridden?: boolean;
+}
+
+export interface ProjectVariableSetView {
+  name: string;
+  revision: number;
+  variables: ProjectVariableView[];
+}
+
+export interface PartProjectVariables extends ProjectVariableSetView {
+  /** published set name or file path */
+  source: string;
+}
+
+export interface ProjectVariablesUpdate {
+  revision: number;
+  /** handles of the parts that were updated and rebuilt */
+  updated: number[];
+  failed: { handle: number; message: string }[];
 }
 
 export interface TransactionInfo {
@@ -598,6 +702,20 @@ export class PartDocumentHandle {
   checkConfigurations(): ConfigurationCheck[];
   exportConfigurationsCsv(options?: { decimal?: '.' | ','; bom?: boolean }): string;
   importConfigurationsCsv(text: string): void;
+  exportConfigurationsXlsx(): Uint8Array;
+  importConfigurationsXlsx(bytes: Uint8Array): void;
+  measureVariables(): MeasureVariableView[];
+  setMeasureVariable(spec: MeasureVariableSpec): void;
+  removeMeasureVariable(name: string): void;
+  rules(): RuleView[];
+  setRule(rule: RuleSpec): void;
+  removeRule(id: string): void;
+  violations(): RuleViolation[];
+  /** A published set by name, or a set given as an object (then `source` names it). */
+  attachProjectVariables(setOrName: string | ProjectVariableSetSpec, source?: string): void;
+  detachProjectVariables(): void;
+  projectVariables(): PartProjectVariables | null;
+  syncProjectVariables(): boolean;
   variables(): VariableView[];
   setVariable(name: string, expression: Expr): void;
   removeVariable(name: string): void;
@@ -757,6 +875,12 @@ export class ModelingKernel {
   sketchTemplate(spec: { profiles: SketchProfileTemplate[] }): SketchData;
   dxfSketch(bytes: Uint8Array | string, options?: DxfSketchOptions): DxfSketchImport;
   createDocument(): PartDocumentHandle;
+  publishProjectVariables(set: ProjectVariableSetSpec): ProjectVariablesUpdate;
+  projectVariables(name: string): ProjectVariableSetView | null;
+  projectVariableSets(): string[];
+  removeProjectVariables(name: string): void;
+  projectVariablesToFile(set: ProjectVariableSetSpec): string;
+  projectVariablesFromFile(text: string): ProjectVariableSetView;
   materials(): LibraryMaterial[];
   loadDocument(json: string): { document: PartDocumentHandle; report: RebuildReport; material: PartMaterial | null };
 }

@@ -673,7 +673,8 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         // derived curves, curvature and length constraints) make it v9; extrude, revolve or sweep of level 2 (A3: start
         // from an offset/vertex/surface, end to a vertex/body/offset from a surface, draft in both
         // directions, revolve to a vertex or surface, twist, support surface) make it v10; holes of level 2 (HoleWizard,
-        // SteppedHole, CosmeticThread) make it v11. A reader of version N
+        // SteppedHole, CosmeticThread) make it v11; measure variables, rules or
+        // project variables (parametrization level 2, C3) make it v12. A reader of version N
         // reads all content of lower versions.
         bool dressUp2 = false;
         for (const auto& n : nodes_) dressUp2 = dressUp2 || usesDressUpLevel2(*n);
@@ -684,8 +685,9 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         for (const auto& n : nodes_) baseLevel2 = baseLevel2 || usesBaseLevel2(*n);
         bool holes2 = false;
         for (const auto& n : nodes_) holes2 = holes2 || usesHoleLevel2(*n);
+        const bool parametrics = !measureVariables_.empty() || !rules_.empty() || project_.has_value();
         json doc{{"format", kFormatName},
-                 {"version", holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
+                 {"version", parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
         json vars = json::array();
         for (const auto& [name, expr] : variables_) vars.push_back(json{{"name", name}, {"expression", expr}});
         doc["variables"] = vars;
@@ -792,6 +794,34 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
                 arr.push_back(std::move(o));
             }
             doc["measurements"] = arr;
+        }
+        if (!measureVariables_.empty()) {
+            json arr = json::array();
+            for (const MeasureVariable& m : measureVariables_) {
+                json o{{"name", m.name}, {"quantity", toString(m.quantity)}, {"after", m.after}};
+                if (m.a) o["a"] = referenceToJson(*m.a);
+                if (m.b) o["b"] = referenceToJson(*m.b);
+                arr.push_back(std::move(o));
+            }
+            doc["measureVariables"] = std::move(arr);
+        }
+        if (!rules_.empty()) {
+            json arr = json::array();
+            for (const ParameterRule& r : rules_) {
+                arr.push_back(json{{"id", r.id}, {"condition", r.condition}, {"message", r.message},
+                                   {"messageEn", r.messageEn}, {"severity", toString(r.severity)}});
+            }
+            doc["rules"] = std::move(arr);
+        }
+        if (project_) {
+            json vars = json::array();
+            for (const ProjectVariable& v : project_->file.variables) {
+                json item{{"name", v.name}, {"expression", v.expression}};
+                if (!v.comment.empty()) item["comment"] = v.comment;
+                vars.push_back(std::move(item));
+            }
+            doc["projectVariables"] = json{{"source", project_->source}, {"name", project_->file.name},
+                                           {"revision", project_->file.revision}, {"variables", vars}};
         }
         if (sheetMetal_) {
             const SheetMetalSettings& m = *sheetMetal_;
@@ -1003,6 +1033,49 @@ Result<PartDocument> PartDocument::fromJson(std::string_view text, std::shared_p
                 e.unit = j.value("unit", std::string(measurementUnit(e.type)));
                 part.measurements_.push_back(std::move(e));
             }
+        }
+        if (doc.contains("measureVariables")) {
+            for (const auto& j : doc.at("measureVariables")) {
+                MeasureVariable m;
+                m.name = j.at("name").get<std::string>();
+                const std::string q = j.at("quantity").get<std::string>();
+                const auto quantity = measureQuantityFromString(q);
+                if (!quantity) return R::failure(ErrorCode::ParseError, "measure variable '" + m.name + "': unknown quantity '" + q + "'");
+                m.quantity = *quantity;
+                m.after = j.value("after", std::string());
+                if (j.contains("a")) m.a = referenceFromJson(j.at("a"));
+                if (j.contains("b")) m.b = referenceFromJson(j.at("b"));
+                if (m.quantity == MeasureQuantity::Distance && (!m.a || !m.b))
+                    return R::failure(ErrorCode::ParseError, "measure variable '" + m.name + "': a distance needs two elements");
+                part.measureVariables_.push_back(std::move(m));
+            }
+        }
+        if (doc.contains("rules")) {
+            for (const auto& j : doc.at("rules")) {
+                ParameterRule r;
+                r.id = j.at("id").get<std::string>();
+                r.condition = j.at("condition").get<std::string>();
+                r.message = j.value("message", std::string());
+                r.messageEn = j.value("messageEn", std::string());
+                const std::string sev = j.value("severity", std::string("error"));
+                const auto severity = ruleSeverityFromString(sev);
+                if (!severity) return R::failure(ErrorCode::ParseError, "rule '" + r.id + "': unknown severity '" + sev + "'");
+                r.severity = *severity;
+                part.rules_.push_back(std::move(r));
+            }
+        }
+        if (doc.contains("projectVariables")) {
+            const auto& j = doc.at("projectVariables");
+            ProjectVariablesLink link;
+            link.source = j.at("source").get<std::string>();
+            link.file.name = j.value("name", std::string());
+            link.file.revision = j.value("revision", std::uint64_t(1));
+            for (const auto& item : j.at("variables")) {
+                link.file.variables.push_back(ProjectVariable{item.at("name").get<std::string>(),
+                                                              item.at("expression").get<std::string>(),
+                                                              item.value("comment", std::string())});
+            }
+            part.project_ = std::move(link);
         }
         if (doc.contains("cache")) {
             for (const auto& [id, entry] : doc.at("cache").items()) {

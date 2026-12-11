@@ -302,7 +302,7 @@ TEST(DocumentHoles, FileV10RoundTripAndOlderFiles) {
     auto newer = PartDocument::fromJson(j.dump(), partRegistry());
     ASSERT_FALSE(newer.ok());
     EXPECT_EQ(newer.error().code, ErrorCode::Unsupported);
-    EXPECT_EQ(PartDocument::kFormatVersion, 11);
+    EXPECT_GE(PartDocument::kFormatVersion, 11);
 }
 
 TEST(DocumentHoles, SuppressRollbackAndConfigurations) {

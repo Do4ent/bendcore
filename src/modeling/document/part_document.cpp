@@ -24,9 +24,7 @@ namespace bendcore::modeling {
 namespace fc = ::bendcore::modeling::detail;
 
 
-namespace {
-
-Status fail(ErrorCode code, std::string message) { return Status::failure(code, std::move(message)); }
+namespace expr {
 
 bool isIdentifier(const std::string& name) {
     if (name.empty()) return false;
@@ -38,8 +36,15 @@ bool isIdentifier(const std::string& name) {
     return true;
 }
 
-// Variable names used by an expression ("$x" and "x" both refer to variable x).
-void collectVariables(const formula::ASTNodePtr& node, std::set<std::string>& out) {
+bool isReservedWord(const std::string& name) {
+    std::string lower = name;
+    for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return lower == "and" || lower == "or" || lower == "not";
+}
+
+namespace {
+
+void collect(const formula::ASTNodePtr& node, std::set<std::string>& out) {
     if (!node) return;
     switch (node->type) {
         case formula::ASTNode::Variable: {
@@ -48,22 +53,33 @@ void collectVariables(const formula::ASTNodePtr& node, std::set<std::string>& ou
             out.insert(n);
             break;
         }
-        case formula::ASTNode::UnaryOpNode: collectVariables(node->unary_operand, out); break;
+        case formula::ASTNode::UnaryOpNode: collect(node->unary_operand, out); break;
         case formula::ASTNode::BinaryOpNode:
-            collectVariables(node->left_operand, out);
-            collectVariables(node->right_operand, out);
+            collect(node->left_operand, out);
+            collect(node->right_operand, out);
             break;
         case formula::ASTNode::FunctionCall:
-            for (const auto& a : node->function_args) collectVariables(a, out);
+            for (const auto& a : node->function_args) collect(a, out);
             break;
         default: break;
     }
 }
 
-Result<formula::ASTNodePtr> parseExpression(const std::string& text) {
+}  // namespace
+
+std::set<std::string> usedVariables(const formula::ASTNodePtr& ast) {
+    std::set<std::string> out;
+    collect(ast, out);
+    return out;
+}
+
+Result<formula::ASTNodePtr> parse(const std::string& text) {
     try {
         auto ast = formula::FormulaParser::parse(text);
         if (!ast) return Result<formula::ASTNodePtr>::failure(ErrorCode::InvalidInput, "empty expression");
+        if (std::string why = formula::validate(ast); !why.empty()) {
+            return Result<formula::ASTNodePtr>::failure(ErrorCode::InvalidInput, "cannot parse '" + text + "': " + why);
+        }
         return ast;
     } catch (const std::exception& e) {
         return Result<formula::ASTNodePtr>::failure(ErrorCode::InvalidInput,
@@ -71,15 +87,20 @@ Result<formula::ASTNodePtr> parseExpression(const std::string& text) {
     }
 }
 
-Result<double> evaluateWith(const std::string& text, const std::map<std::string, Result<double>>& vars) {
-    auto ast = parseExpression(text);
+Result<double> evaluate(const std::string& text, const std::map<std::string, Result<double>>& vars) {
+    auto ast = parse(text);
     if (!ast) return Result<double>::failure(ast.error().code, ast.error().message);
-    std::set<std::string> used;
-    collectVariables(ast.value(), used);
     formula::EvaluationContext ctx;
-    for (const auto& name : used) {
+    for (const auto& name : usedVariables(ast.value())) {
         auto it = vars.find(name);
-        if (it == vars.end()) return Result<double>::failure(ErrorCode::InvalidInput, "unknown variable '" + name + "'");
+        if (it == vars.end()) {
+            if (name == "pi") {
+                ctx.variables["pi"] = M_PI;
+                ctx.variables["$pi"] = M_PI;
+                continue;
+            }
+            return Result<double>::failure(ErrorCode::InvalidInput, "unknown variable '" + name + "'");
+        }
         if (!it->second) {
             return Result<double>::failure(ErrorCode::InvalidInput,
                                            "variable '" + name + "': " + it->second.error().message);
@@ -96,6 +117,63 @@ Result<double> evaluateWith(const std::string& text, const std::map<std::string,
     } catch (const std::exception& e) {
         return Result<double>::failure(ErrorCode::InvalidInput, "cannot evaluate '" + text + "': " + e.what());
     }
+}
+
+std::map<std::string, Result<double>> evaluateAll(const std::vector<std::pair<std::string, std::string>>& vars,
+                                                  const std::map<std::string, Result<double>>& known) {
+    std::map<std::string, std::string> exprs(vars.begin(), vars.end());
+    std::map<std::string, Result<double>> values = known;
+    std::map<std::string, int> mark;  // 1 visiting, 2 done
+    std::function<void(const std::string&, std::vector<std::string>&)> visit =
+        [&](const std::string& name, std::vector<std::string>& stack) {
+            if (mark[name] == 2) return;
+            if (mark[name] == 1) {
+                std::string cycle;
+                auto from = std::find(stack.begin(), stack.end(), name);
+                for (auto it = from; it != stack.end(); ++it) cycle += *it + " -> ";
+                cycle += name;
+                for (auto it = from; it != stack.end(); ++it) {
+                    values.insert_or_assign(*it, Result<double>::failure(ErrorCode::InvalidInput, "cyclic dependency " + cycle));
+                    mark[*it] = 2;
+                }
+                return;
+            }
+            mark[name] = 1;
+            stack.push_back(name);
+            auto ast = parse(exprs[name]);
+            if (ast) {
+                for (const auto& u : usedVariables(ast.value())) {
+                    if (exprs.count(u)) visit(u, stack);
+                }
+            }
+            stack.pop_back();
+            if (mark[name] == 2) return;  // marked by a cycle found below
+            values.insert_or_assign(name, evaluate(exprs[name], values));
+            mark[name] = 2;
+        };
+    for (const auto& [name, e] : vars) {
+        std::vector<std::string> stack;
+        visit(name, stack);
+    }
+    return values;
+}
+
+}  // namespace expr
+
+namespace {
+
+Status fail(ErrorCode code, std::string message) { return Status::failure(code, std::move(message)); }
+
+bool isIdentifier(const std::string& name) { return expr::isIdentifier(name); }
+
+void collectVariables(const formula::ASTNodePtr& ast, std::set<std::string>& out) {
+    for (auto& n : expr::usedVariables(ast)) out.insert(n);
+}
+
+Result<formula::ASTNodePtr> parseExpression(const std::string& text) { return expr::parse(text); }
+
+Result<double> evaluateWith(const std::string& text, const std::map<std::string, Result<double>>& vars) {
+    return expr::evaluate(text, vars);
 }
 
 }  // namespace
@@ -231,7 +309,10 @@ Status PartDocument::checkExpression(const std::string& expression) const {
 }
 
 Status PartDocument::setVariable(const std::string& name, const std::string& expression) {
-    if (!isIdentifier(name)) return fail(ErrorCode::InvalidInput, "invalid variable name '" + name + "'");
+    if (!isIdentifier(name) || expr::isReservedWord(name)) return fail(ErrorCode::InvalidInput, "invalid variable name '" + name + "'");
+    for (const auto& m : measureVariables_) {
+        if (m.name == name) return fail(ErrorCode::InvalidInput, "the name '" + name + "' is taken by a measure variable");
+    }
     auto st = checkExpression(expression);
     if (!st) return st;
     State before = captureState();
@@ -834,47 +915,6 @@ Result<NamedShape> nameTool(const std::string& featureId, const TopoDS_Shape& to
 
 namespace {
 
-// Variables in dependency order; cycles and unknown names become errors of the variables involved.
-std::map<std::string, Result<double>> evaluateVariables(const std::vector<std::pair<std::string, std::string>>& vars) {
-    std::map<std::string, std::string> exprs(vars.begin(), vars.end());
-    std::map<std::string, Result<double>> values;
-    std::map<std::string, int> mark;  // 1 visiting, 2 done
-    std::function<void(const std::string&, std::vector<std::string>&)> visit =
-        [&](const std::string& name, std::vector<std::string>& stack) {
-            if (mark[name] == 2) return;
-            if (mark[name] == 1) {
-                std::string cycle;
-                auto from = std::find(stack.begin(), stack.end(), name);
-                for (auto it = from; it != stack.end(); ++it) cycle += *it + " -> ";
-                cycle += name;
-                for (auto it = from; it != stack.end(); ++it) {
-                    values.insert_or_assign(*it, Result<double>::failure(ErrorCode::InvalidInput, "cyclic dependency " + cycle));
-                    mark[*it] = 2;
-                }
-                return;
-            }
-            mark[name] = 1;
-            stack.push_back(name);
-            auto ast = parseExpression(exprs[name]);
-            if (ast) {
-                std::set<std::string> used;
-                collectVariables(ast.value(), used);
-                for (const auto& u : used) {
-                    if (exprs.count(u)) visit(u, stack);
-                }
-            }
-            stack.pop_back();
-            if (mark[name] == 2) return;  // marked by a cycle found below
-            values.insert_or_assign(name, evaluateWith(exprs[name], values));
-            mark[name] = 2;
-        };
-    for (const auto& [name, e] : vars) {
-        std::vector<std::string> stack;
-        visit(name, stack);
-    }
-    return values;
-}
-
 void hashSketch(Hasher& h, const SketchData& s) {
     h.add(std::uint64_t(s.points.size()));
     for (const auto& p : s.points) h.add(p.fixed ? "fixed" : "free");
@@ -905,13 +945,167 @@ void hashSketch(Hasher& h, const SketchData& s) {
 
 RebuildReport PartDocument::rebuild() {
     RebuildReport report;
-    variableValues_ = evaluateVariables(effectiveVariables());
+    const auto allVariables = effectiveAllVariables();
+    const std::size_t limit = rollback_ ? std::min(*rollback_, nodes_.size()) : nodes_.size();
+
+    // Measure variables are known only after the feature they measure; the variables that use
+    // them ("late" ones) are evaluated at that point. Everything else is evaluated up front.
+    std::map<std::string, const MeasureVariable*> measures;
+    std::map<std::string, std::size_t> measureAt;  // measure variable -> index of the feature measured
+    std::set<std::string> measureDone;
+    measureErrors_.clear();
+    measureAfter_.clear();
+    for (const auto& m : measureVariables_) measures[m.name] = &m;
+    std::map<std::string, std::string> lateExpr;                // late variable -> expression
+    std::map<std::string, std::set<std::string>> lateMeasures;  // late variable -> measure variables it needs
+    std::map<std::string, std::string> lateChain;               // late variable -> "variable 'v' -> ... -> measurement 'm'"
+    {
+        std::map<std::string, std::set<std::string>> uses;
+        for (const auto& [name, e] : allVariables) {
+            auto ast = expr::parse(e);
+            if (ast) uses[name] = expr::usedVariables(ast.value());
+        }
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (const auto& [name, e] : allVariables) {
+                auto it = uses.find(name);
+                if (it == uses.end()) continue;
+                for (const std::string& u : it->second) {
+                    if (u == name) continue;
+                    std::set<std::string> single;
+                    const std::set<std::string>* need = nullptr;
+                    std::string chain;
+                    if (measures.count(u)) {
+                        single.insert(u);
+                        need = &single;
+                        chain = "measurement '" + u + "'";
+                    } else if (lateMeasures.count(u)) {
+                        need = &lateMeasures[u];
+                        chain = lateChain[u];
+                    } else {
+                        continue;
+                    }
+                    auto& have = lateMeasures[name];
+                    const std::size_t before = have.size();
+                    have.insert(need->begin(), need->end());
+                    if (!lateExpr.count(name)) {
+                        lateExpr[name] = e;
+                        lateChain[name] = "variable '" + name + "' -> " + chain;
+                        changed = true;
+                    } else if (have.size() != before) {
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    {
+        std::vector<std::pair<std::string, std::string>> early;
+        for (const auto& v : allVariables) {
+            if (!lateExpr.count(v.first)) early.push_back(v);
+        }
+        variableValues_ = expr::evaluateAll(early);
+    }
+    for (const auto& m : measureVariables_) {
+        std::string why;
+        if (m.after.empty()) {
+            if (limit == 0) why = "the part has no features";
+            else measureAt[m.name] = limit - 1;
+        } else if (auto idx = indexOf(m.after)) {
+            if (*idx >= limit) why = "feature '" + m.after + "' is rolled back";
+            else measureAt[m.name] = *idx;
+        } else {
+            why = "there is no feature '" + m.after + "'";
+        }
+        if (!why.empty()) {
+            measureErrors_[m.name] = why;
+            variableValues_.insert_or_assign(m.name, Result<double>::failure(ErrorCode::InvalidInput, why));
+            measureDone.insert(m.name);
+        }
+    }
+    std::set<std::string> lateDone;
+
+    auto computeMeasure = [&](const MeasureVariable& m, std::size_t at) -> Result<double> {
+        std::shared_ptr<const NamedShape> shape;
+        for (std::size_t j = at + 1; j-- > 0;) {
+            const Node& n = *nodes_[j];
+            if (n.output && (n.state == FeatureState::Ok || n.state == FeatureState::Warning)) {
+                shape = n.output;
+                measureAfter_[m.name] = n.id;
+                break;
+            }
+        }
+        if (!shape || shape->isNull()) {
+            return Result<double>::failure(ErrorCode::InvalidInput,
+                                           "there is no solid " + (m.after.empty() ? std::string("in the part") : "up to feature '" + m.after + "'"));
+        }
+        return measureValue(m, *shape, effectiveProperties().density);
+    };
+    // All features before index i are built: measure the variables that wait for them and
+    // evaluate the variables that needed those.
+    auto advanceTo = [&](std::size_t i) {
+        for (const auto& [name, m] : measures) {
+            if (measureDone.count(name) || !measureAt.count(name) || measureAt[name] >= i) continue;
+            auto v = computeMeasure(*m, measureAt[name]);
+            if (!v) measureErrors_[name] = v.error().message;
+            variableValues_.insert_or_assign(name, std::move(v));
+            measureDone.insert(name);
+        }
+        std::vector<std::pair<std::string, std::string>> ready;
+        for (const auto& [name, e] : lateExpr) {
+            if (lateDone.count(name)) continue;
+            const auto& need = lateMeasures[name];
+            if (std::all_of(need.begin(), need.end(), [&](const std::string& m) { return measureDone.count(m) > 0; })) {
+                ready.emplace_back(name, e);
+            }
+        }
+        if (ready.empty()) return;
+        auto vals = expr::evaluateAll(ready, variableValues_);
+        for (const auto& [name, e] : ready) {
+            variableValues_.insert_or_assign(name, vals.at(name));
+            lateDone.insert(name);
+        }
+    };
+    // What a feature at index i sees of a measure that is not available to it: the chain of the cycle.
+    auto markPending = [&](std::size_t i) {
+        const std::string& f = nodes_[i]->id;
+        auto cycle = [&](const std::string& through, const std::string& m) {
+            const std::string& x = nodes_[measureAt[m]]->id;
+            std::string chain = "cyclic dependency feature '" + f + "' -> " + through + " -> feature '" + x + "'";
+            if (x != f) chain += " -> feature '" + f + "'";
+            return chain;
+        };
+        for (const auto& [name, m] : measures) {
+            if (measureDone.count(name) || !measureAt.count(name)) continue;
+            variableValues_.insert_or_assign(
+                name, Result<double>::failure(ErrorCode::InvalidInput,
+                                              cycle("measurement '" + name + "' (" + toString(m->quantity) + " after feature '" +
+                                                        nodes_[measureAt[name]]->id + "')",
+                                                    name)));
+        }
+        for (const auto& [name, e] : lateExpr) {
+            if (lateDone.count(name)) continue;
+            // The first measure still missing names the cycle.
+            std::string missing;
+            for (const std::string& m : lateMeasures[name]) {
+                if (!measureDone.count(m)) {
+                    missing = m;
+                    break;
+                }
+            }
+            if (missing.empty()) continue;
+            variableValues_.insert_or_assign(
+                name, Result<double>::failure(ErrorCode::InvalidInput, cycle(lateChain[name], missing)));
+        }
+    };
 
     auto empty = std::make_shared<const NamedShape>();
     std::shared_ptr<const NamedShape> current = empty;
     std::uint64_t chain = 0x62656e64636f7265ULL;  // "bendcore"
 
     for (std::size_t i = 0; i < nodes_.size(); ++i) {
+        advanceTo(i);
+        markPending(i);
         Node& n = *nodes_[i];
         const bool suppressed = effectiveSuppressed(n);
         if (rollback_ && i >= *rollback_) {
@@ -1223,7 +1417,9 @@ RebuildReport PartDocument::rebuild() {
         n.pool.push_back(n.snapshot());
         while (n.pool.size() > Node::kPoolSize) n.pool.pop_front();
     }
+    advanceTo(nodes_.size());
     refreshMeasurementValues();
+    evaluateRules(report);
     return report;
 }
 
