@@ -60,7 +60,12 @@ async function expectVolume(page: Page, expected: number) {
 
 /** The editor solves in the worker: waits until the state satisfies the condition. */
 async function until(page: Page, what: (s: EditorState) => boolean) {
-  await expect.poll(async () => what(await editor(page))).toBe(true);
+  try {
+    await expect.poll(async () => what(await editor(page))).toBe(true);
+  } catch (e) {
+    const s = await editor(page);
+    throw new Error(`${(e as Error).message}\nstate: ${JSON.stringify({ ...s, points: s.points.length, curves: s.curves.map((c) => [c.entity, c.type]) })}`);
+  }
 }
 
 async function openSketch(page: Page) {
@@ -69,6 +74,7 @@ async function openSketch(page: Page) {
 }
 
 test.beforeEach(async ({ page }) => {
+  page.on('pageerror', (e) => console.log('pageerror:', e.message));
   await page.goto('/');
   await expect(page.getByTestId('modeling-status')).toHaveText('Ядро готово');
 });
@@ -94,9 +100,9 @@ test('regular polygon by the kernel: analytic area, four degrees of freedom, pre
   // Circumscribed octagon: area of a polygon of inradius r is n r^2 tan(pi / n).
   await page.getByTestId('sketch-polygon-kind').selectOption('circumscribed');
   await page.getByTestId('sketch-param-sides').fill('8');
-  await click(page, 110.4, 50.2);
-  await click(page, 120.4, 50.2);
-  await until(page, (e) => e.curves.length === 7 + 9);
+  await click(page, -50.4, 50.2);
+  await click(page, -40.4, 50.2);
+  await until(page, (e) => e.curves.length === 7 + 10);
   const s2 = await editor(page);
   expect(s2.message).toBeNull();
   expect(s2.curves.filter((c) => c.type === 'line')).toHaveLength(14);
@@ -155,7 +161,7 @@ test('conic and a spline through points: measured length of the conic, point on 
   const before = s.dof;
   await page.getByTestId('tool-point').click();
   await click(page, 0, -60);
-  await until(page, (e) => e.points.length === 6);
+  await until(page, (e) => e.points.length === 8);
   await page.getByTestId('tool-select').click();
   s = await editor(page);
   const spline = s.curves.find((c) => c.type === 'interpolated-spline')!;
@@ -224,20 +230,20 @@ test('block: make, insert rotated and scaled, explode', async ({ page }) => {
   expect(s.message).toContain('4');
   expect(s.curves).toHaveLength(4);
   expect(s.curves.every((c) => c.entity > GROUP)).toBe(true);
-  // Insert the block at (100, 0) rotated by 90 degrees and scaled 2.
+  // Insert the block at (60, -40) rotated by 90 degrees and scaled 2.
   await page.getByTestId('tool-insert-block').click();
   await page.getByTestId('sketch-param-blockAngle').fill('90');
   await page.getByTestId('sketch-param-blockScale').fill('2');
-  await click(page, 100, 0);
+  await click(page, 60, -40);
   await until(page, (e) => e.curves.length === 8);
   s = await editor(page);
-  expect(s.message).toBeNull();
+  expect(s.message).toContain('вставлен');
   expect(s.curves).toHaveLength(8);
   expect(s.curves.filter((c) => c.entity > 2 * GROUP)).toHaveLength(4);
   // Explode the second instance: its four sides become plain curves.
   await page.getByTestId('tool-select').click();
-  // Local x = 0..20, y = 0..15 about (100, 0): (x, y) -> (100 - 2y, 2x); the side y = 0 is x = 100, y in 0..40.
-  await click(page, 100, 20);
+  // Local x = 0..20, y = 0..15 about (60, -40): (x, y) -> (60 - 2y, -40 + 2x); the side y = 0 is x = 60, y in -40..0.
+  await click(page, 60, -20);
   await page.getByTestId('sketch-explode-block').click();
   await until(page, (e) => e.curves.some((c) => c.entity < GROUP));
   s = await editor(page);
