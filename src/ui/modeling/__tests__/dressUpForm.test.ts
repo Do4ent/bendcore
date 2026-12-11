@@ -163,3 +163,17 @@ describe('chamfer and shell panel modes', () => {
     expect(visibleSpec(spec, form)).toBe(spec);
   });
 });
+
+describe('first pick slot of other feature types', () => {
+  test('the first required slot is active, not an optional slot before it (sweep along a model edge)', () => {
+    const SWEEP: FeatureTypeSpec = {
+      type: 'Sweep',
+      parameters: [],
+      references: [slot('profileEdges', 'edge'), { name: 'pathEdges', kind: 'edge', multiple: true, optional: false }],
+      options: [],
+      links: [],
+      hasSketch: false,
+    };
+    expect(firstPickSlot(SWEEP, newFeatureForm(SWEEP, [], 0))).toBe('pathEdges');
+  });
+});

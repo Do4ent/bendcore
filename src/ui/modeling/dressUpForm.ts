@@ -112,6 +112,8 @@ export function visibleSpec(spec: FeatureTypeSpec, form: FeatureForm): FeatureTy
  * (the order of the modes above), else the first mandatory slot of the catalog.
  */
 export function firstPickSlot(spec: FeatureTypeSpec, form: FeatureForm): string | null {
+  // Other feature types keep the rule of the panel: the first required slot.
+  if (!dressUpVisibility(spec.type, form)) return spec.references.find((r) => !r.optional)?.name ?? null;
   const v = visibleSpec(spec, form);
   const first = v.references[0] ?? spec.references.find((r) => !r.optional);
   return first ? first.name : null;
