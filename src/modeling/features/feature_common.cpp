@@ -288,6 +288,24 @@ std::optional<gp_Pnt> pointInsideFace(const TopoDS_Face& face) {
     return std::nullopt;
 }
 
+std::vector<gp_Pnt> pointsInsideFace(const TopoDS_Face& face, int maxCount) {
+    std::vector<gp_Pnt> out;
+    try {
+        double u0, u1, v0, v1;
+        BRepTools::UVBounds(face, u0, u1, v0, v1);
+        opencascade::handle<Geom_Surface> surf = BRep_Tool::Surface(face);
+        const int n = 9;
+        for (int i = 1; i < n && static_cast<int>(out.size()) < maxCount; ++i)
+            for (int j = 1; j < n && static_cast<int>(out.size()) < maxCount; ++j) {
+                const double u = u0 + (u1 - u0) * i / n, v = v0 + (v1 - v0) * j / n;
+                BRepClass_FaceClassifier fc(face, gp_Pnt2d(u, v), 1e-9);
+                if (fc.State() == TopAbs_IN) out.push_back(surf->Value(u, v));
+            }
+    } catch (const Standard_Failure&) {
+    }
+    return out;
+}
+
 std::optional<double> lineSurfaceHit(const TopoDS_Face& face, const gp_Pnt& point, const gp_Dir& dir) {
     try {
         opencascade::handle<Geom_Surface> surf = BRep_Tool::Surface(face);

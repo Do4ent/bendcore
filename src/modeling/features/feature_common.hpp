@@ -187,6 +187,9 @@ Result<TopoDS_Face> offsetFace(const TopoDS_Face& original, const TopoDS_Face& e
 // Точка строго внутри грани (сетка по параметрам, BRepClass_FaceClassifier); nullopt — не найдена.
 std::optional<gp_Pnt> pointInsideFace(const TopoDS_Face& face);
 
+// До maxCount точек внутри грани (сетка по параметрам); пусто — ни одной не найдено.
+std::vector<gp_Pnt> pointsInsideFace(const TopoDS_Face& face, int maxCount);
+
 // Параметр вдоль прямой (point, dir), в котором она пересекает поверхность грани (без учёта
 // границ грани), ближайший к нулю; nullopt — пересечения нет.
 std::optional<double> lineSurfaceHit(const TopoDS_Face& face, const gp_Pnt& point, const gp_Dir& dir);
