@@ -485,7 +485,17 @@ TEST(SetbackFillet, CornerPatchReplacesTheBallCorner) {
     p.setback = 10;
     auto g = filletEdges(bx, {ex, ey, ez}, p);
     ASSERT_TRUE(g.ok()) << g.error().message;
+    EXPECT_TRUE(valid(g.value().shape));
     EXPECT_LT(volume(g.value().shape), volume(f.value().shape));
+    // Границы объёма при отступе 10: прямые скругления вне куба отступа + угол не больше куба и
+    // не меньше куба без тетраэдра s³/6 и без трёх скруглений на длине s.
+    {
+        const double s2 = 10;
+        const double outside2 = (a * b * c - s2 * s2 * s2) - k * r * r * ((a - s2) + (b - s2) + (c - s2));
+        const double in2 = volume(g.value().shape) - outside2;
+        EXPECT_LT(in2, s2 * s2 * s2);
+        EXPECT_GT(in2, s2 * s2 * s2 - 3 * k * r * r * s2 - s2 * s2 * s2 / 6);
+    }
 
     p.setback = 1;  // меньше радиуса — внутри угловой заплатки скругления
     auto small = filletEdges(bx, {ex, ey, ez}, p);

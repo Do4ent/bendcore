@@ -8,7 +8,6 @@
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Section.hxx>
-#include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
@@ -711,7 +710,7 @@ Result<FeatureResult> applySetbacks(const TopoDS_Shape& target, const std::vecto
             std::vector<TopoDS_Face> kFaces;
             TopoDS_Edge seg[3];  // V → E_k
             for (int k = 0; k < 3; ++k) seg[k] = BRepBuilderAPI_MakeEdge(pV, Ept[k]).Edge();
-            BRepFill_Filling fill(3, 15, 2, false, 1e-5, 1e-4, 1e-2, 0.1, 9, 14);
+            BRepFill_Filling fill(3, 25, 4, false, 1e-6, 1e-6, 1e-2, 0.1, 9, 30);
             std::vector<TopoDS_Edge> curves;
             std::vector<TopoDS_Face> curveSupports;
             for (int f = 0; f < 3; ++f) {
@@ -794,43 +793,79 @@ Result<FeatureResult> applySetbacks(const TopoDS_Shape& target, const std::vecto
             if (!outside) return Error{outside.error().code, tag + ": " + outside.error().message};
             auto local = booleanWithHistory(kernel::BooleanType::Common, {target}, {Z}, true, false);
             if (!local) return Error{local.error().code, tag + ": " + local.error().message};
-            // Заплатка делит тело в окрестности на угловую часть и остаток: её граница лежит на
-            // гранях окрестности (кривые на плоских гранях, дуги на плоскостях отступа).
-            // Разделение — BRepAlgoAPI_Splitter (у заплатки и плоской грани касание G1 вдоль
-            // кривой, поэтому вычитание замкнутой угловой области здесь не годится); остаток —
-            // тело, не содержащее вершину; проверка: объём остатка = объём окрестности − объём K.
-            BRepAlgoAPI_Splitter split;
-            {
-                ShapeList args, tools;
-                args.Append(local.value().shape);
-                tools.Append(patch);
-                split.SetArguments(args);
-                split.SetTools(tools);
+            // Остаток окрестности (окрестность минус угловая область K) собирается напрямую, без
+            // булевых операций над заплаткой: у заплатки и плоской грани касание G1 вдоль кривой,
+            // и булево вычитание/разделение в этой конфигурации неустойчиво. Грани окрестности,
+            // которых касается K (три грани вершины и три плоскости отступа), заменяются своими
+            // остатками (плоская грань минус плоская грань K в той же плоскости), остальные
+            // остаются как есть; к ним добавляется заплатка, и всё сшивается в тело.
+            ShapeMap localFaces;
+            TopExp::MapShapes(local.value().shape, TopAbs_FACE, localFaces);
+            std::vector<std::pair<TopoDS_Shape, TopoDS_Shape>> sewInputs;  // грань окрестности → грань для сшивки
+            for (int li = 1; li <= localFaces.Extent(); ++li) {
+                const TopoDS_Face L = TopoDS::Face(localFaces(li));
+                const TopoDS_Face* tool = nullptr;
+                for (int f = 0; f < 3; ++f) {
+                    bool img = L.IsSame(F[f]);
+                    for (const auto& m : local.value().history->Modified(F[f])) img = img || m.IsSame(L);
+                    if (img) tool = &kFaces[f];
+                }
+                BRepAdaptor_Surface las(L, false);
+                if (las.GetType() == GeomAbs_Plane) {
+                    const gp_Pln lp = las.Plane();
+                    for (int k = 0; k < 3; ++k)
+                        if (std::abs(lp.Axis().Direction().Dot(gp_Vec(t[k]))) > 1.0 - 1e-9 && std::abs(lp.Distance(Ept[k])) < 1e-6)
+                            tool = &kFaces[3 + k];
+                }
+                if (!tool) {
+                    sewInputs.emplace_back(L, L);
+                    continue;
+                }
+                BRepAlgoAPI_Cut rem(L, *tool);
+                rem.SetFuzzyValue(1e-7);
+                rem.Build();
+                if (!rem.IsDone() || rem.HasErrors())
+                    return Error{ErrorCode::OperationFailed, tag + ": a face near the vertex cannot be trimmed by the corner region"};
+                TopoDS_Shape piece;
+                int nf = 0;
+                for (TopExp_Explorer fx(rem.Shape(), TopAbs_FACE); fx.More(); fx.Next(), ++nf) piece = fx.Current();
+                if (nf != 1)
+                    return Error{ErrorCode::OperationFailed, tag + ": the corner region splits a face near the vertex into " +
+                                                                 std::to_string(nf) + " parts (the setback is too large for the body)"};
+                sewInputs.emplace_back(L, piece);
             }
-            split.SetFuzzyValue(1e-5);
-            split.Build();
-            if (!split.IsDone() || split.HasErrors())
-                return Error{ErrorCode::OperationFailed, tag + ": the corner patch does not split the body near the vertex"};
-            TopoDS_Shape rest;
-            int pieces = 0;
-            for (TopExp_Explorer sx(split.Shape(), TopAbs_SOLID); sx.More(); sx.Next(), ++pieces) {
-                BRepClass3d_SolidClassifier sc(sx.Current());
-                sc.Perform(pV, 1e-6);
-                if (sc.State() == TopAbs_OUT) rest = sx.Current();
+            sewInputs.emplace_back(patch, patch);
+            BRepBuilderAPI_Sewing sewRest(1e-4);
+            for (const auto& in : sewInputs) sewRest.Add(in.second);
+            sewRest.Perform();
+            TopoDS_Shell shellRest;
+            for (TopExp_Explorer ex(sewRest.SewedShape(), TopAbs_SHELL); ex.More(); ex.Next()) {
+                if (!shellRest.IsNull()) return Error{ErrorCode::OperationFailed, tag + ": the body near the vertex is not one shell"};
+                shellRest = TopoDS::Shell(ex.Current());
             }
+            if (shellRest.IsNull() || !BRep_Tool::IsClosed(shellRest))
+                return Error{ErrorCode::OperationFailed, tag + ": the body near the vertex is not closed"};
+            BRepBuilderAPI_MakeSolid msRest(shellRest);
+            Handle(ShapeFix_Solid) fixRest = new ShapeFix_Solid(msRest.Solid());
+            fixRest->Perform();
+            const TopoDS_Shape rest = fixRest->Solid();
             const double vLocal = volumeOf(local.value().shape), vK = volumeOf(K);
-            if (pieces != 2 || rest.IsNull() || !isValidShape(rest) ||
-                std::abs(vLocal - vK - volumeOf(rest)) > 1e-3 * std::max(1.0, vK))
-                return Error{ErrorCode::OperationFailed, tag + ": the corner patch does not split the body near the vertex (the patch leaves the faces; try another setback)"};
+            if (!isValidShape(rest) || std::abs(vLocal - vK - volumeOf(rest)) > 1e-3 * std::max(1.0, vK))
+                return Error{ErrorCode::OperationFailed, tag + ": the body near the vertex is invalid after the corner is cut (try another setback)"};
             struct {
                 TopoDS_Shape shape;
                 History history;
             } cutStep{rest, nullptr};
             {
-                ShapeList args;
-                args.Append(local.value().shape);
-                args.Append(patch);
-                cutStep.history = new BRepTools_History(args, split);
+                ShapeMap restFaces;
+                TopExp::MapShapes(rest, TopAbs_FACE, restFaces);
+                History hs = new BRepTools_History;
+                for (const auto& in : sewInputs) {
+                    TopoDS_Shape img = sewRest.IsModified(in.second) ? sewRest.Modified(in.second) : in.second;
+                    if (!restFaces.Contains(img)) continue;
+                    hs->AddModified(in.first, img);
+                }
+                cutStep.history = hs;
             }
             auto* localCut = &cutStep;
             auto joined = booleanWithHistory(kernel::BooleanType::Fuse, {outside.value().shape}, {localCut->shape},
