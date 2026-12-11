@@ -8,10 +8,14 @@
 
 #include <bendcore/modeling/features.hpp>
 #include <bendcore/modeling/gear.hpp>
+#include <bendcore/modeling/pattern_level2.hpp>
 #include <bendcore/modeling/reference_geometry.hpp>
 
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepGProp.hxx>
+#include <BRep_Builder.hxx>
+#include <TopoDS_Compound.hxx>
+#include <BRepTools_WireExplorer.hxx>
 #include <BRep_Tool.hxx>
 #include <GProp_GProps.hxx>
 #include <TopExp.hxx>
@@ -533,6 +537,31 @@ Result<FeatureOutput> copies(const FeatureContext& ctx, const std::vector<gp_Trs
     return out;
 }
 
+// Instances of a body pattern: all[k] is the transform of instance k (the original is the identity),
+// minus the skipped ones, mirrored ones reflected in the plane through the centre of mass of the bodies.
+Result<FeatureOutput> selectedCopies(const FeatureContext& ctx, const std::vector<gp_Trsf>& all) {
+    auto selection = instanceSelectionOf(ctx);
+    if (!selection) return selection.error();
+    std::vector<gp_Trsf> transforms;
+    if (selection.value().empty()) {
+        for (const gp_Trsf& t : all)
+            if (!isIdentityTrsf(t)) transforms.push_back(t);
+    } else {
+        auto bodies = bodiesOf(ctx, "bodies");
+        if (!bodies) return bodies.error();
+        BRep_Builder bb;
+        TopoDS_Compound whole;
+        bb.MakeCompound(whole);
+        for (const auto& b : bodies.value()) bb.Add(whole, b);
+        const gp_Pnt anchor = selection.value().anchor ? *selection.value().anchor : centerOfMass(whole);
+        auto chosen = selectInstances(all, selection.value(), anchor);
+        if (!chosen) return chosen.error();
+        transforms = std::move(chosen).value();
+    }
+    if (transforms.empty()) return fail(ErrorCode::InvalidInput, "pattern has no instances besides the original");
+    return copies(ctx, transforms);
+}
+
 class BodyLinearPatternFeature final : public Feature {
 public:
     std::string type() const override { return "BodyLinearPattern"; }
@@ -545,10 +574,13 @@ public:
                 {"edge2", ElementKind::Edge, false, true}};
     }
     std::vector<OptionSpec> optionSpecs() const override {
-        return {{"direction1", {"X", "Y", "Z", "edge", "datum"}}, {"reversed1", {"false", "true"}},
-                {"direction2", {"Y", "X", "Z", "edge", "datum"}}, {"reversed2", {"false", "true"}},
-                {"merge", {"false", "true"}}};
+        std::vector<OptionSpec> specs = {{"direction1", {"X", "Y", "Z", "edge", "datum"}}, {"reversed1", {"false", "true"}},
+                                         {"direction2", {"Y", "X", "Z", "edge", "datum"}}, {"reversed2", {"false", "true"}},
+                                         {"merge", {"false", "true"}}};
+        for (auto& o : instanceOptionSpecs()) specs.push_back(std::move(o));
+        return specs;
     }
+    std::vector<TableSpec> tableSpecs() const override { return instanceTableSpecs(); }
     std::vector<LinkSlot> linkSlots() const override {
         return {{"axis1", {"DatumAxis"}, true}, {"axis2", {"DatumAxis"}, true}};
     }
@@ -567,16 +599,15 @@ public:
             if (ctx.option("reversed2") == "true") d2.Reverse();
             if (d1.IsParallel(d2, 1e-9)) return fail(ErrorCode::InvalidInput, "pattern directions must not be parallel");
         }
-        std::vector<gp_Trsf> transforms;
+        std::vector<gp_Trsf> all;
         for (int j = 0; j < n2; ++j)
             for (int i = 0; i < n1; ++i) {
-                if (i == 0 && j == 0) continue;
                 gp_Trsf t;
-                t.SetTranslation(gp_Vec(d1) * (ctx.parameter("spacing1") * i) + gp_Vec(d2) * (ctx.parameter("spacing2") * j));
-                transforms.push_back(t);
+                if (i != 0 || j != 0)
+                    t.SetTranslation(gp_Vec(d1) * (ctx.parameter("spacing1") * i) + gp_Vec(d2) * (ctx.parameter("spacing2") * j));
+                all.push_back(t);
             }
-        if (transforms.empty()) return fail(ErrorCode::InvalidInput, "pattern has no instances besides the original");
-        return copies(ctx, transforms);
+        return selectedCopies(ctx, all);
     }
 };
 
@@ -590,8 +621,12 @@ public:
                 {"axisEdge", ElementKind::Edge, false, true}};
     }
     std::vector<OptionSpec> optionSpecs() const override {
-        return {{"axis", {"Z", "X", "Y", "face", "edge", "datum"}}, {"spacing", {"equal", "step"}}, {"merge", {"false", "true"}}};
+        std::vector<OptionSpec> specs = {{"axis", {"Z", "X", "Y", "face", "edge", "datum"}}, {"spacing", {"equal", "step"}},
+                                         {"merge", {"false", "true"}}};
+        for (auto& o : instanceOptionSpecs()) specs.push_back(std::move(o));
+        return specs;
     }
+    std::vector<TableSpec> tableSpecs() const override { return instanceTableSpecs(); }
     std::vector<LinkSlot> linkSlots() const override { return {{"axis", {"DatumAxis"}, true}}; }
     Result<FeatureOutput> execute(const FeatureContext& ctx) const override {
         const int n = countOf(ctx, "count");
@@ -605,13 +640,13 @@ public:
             if (std::abs(angle) > 2 * M_PI + 1e-12) return fail(ErrorCode::InvalidInput, "total pattern angle must not exceed 360");
             step = std::abs(std::abs(angle) - 2 * M_PI) < 1e-12 ? angle / n : angle / (n - 1);
         }
-        std::vector<gp_Trsf> transforms;
-        for (int i = 1; i < n; ++i) {
+        std::vector<gp_Trsf> all;
+        for (int i = 0; i < n; ++i) {
             gp_Trsf t;
-            t.SetRotation(ax.value(), step * i);
-            transforms.push_back(t);
+            if (i != 0) t.SetRotation(ax.value(), step * i);
+            all.push_back(t);
         }
-        return copies(ctx, transforms);
+        return selectedCopies(ctx, all);
     }
 };
 
@@ -636,6 +671,24 @@ public:
 };
 
 }  // namespace
+
+Result<std::vector<TopoDS_Shape>> selectedBodies(const FeatureContext& ctx, const char* slot) { return bodiesOf(ctx, slot); }
+
+Result<FeatureOutput> copySelectedBodies(const FeatureContext& ctx, const std::vector<gp_Trsf>& transforms) {
+    return copies(ctx, transforms);
+}
+
+Result<std::vector<TopoDS_Edge>> pathEdgesOf(const FeatureContext& ctx, const std::string& choice, const char* link,
+                                             const char* edgesSlot) {
+    using R = Result<std::vector<TopoDS_Edge>>;
+    std::vector<std::shared_ptr<const NamedShape>> names;
+    auto wire = pathFromChoice(ctx, choice, link, edgesSlot, names);
+    if (!wire) return R::failure(wire.error().code, wire.error().message);
+    std::vector<TopoDS_Edge> edges;
+    for (BRepTools_WireExplorer ex(wire.value()); ex.More(); ex.Next()) edges.push_back(ex.Current());
+    if (edges.empty()) return R::failure(ErrorCode::InvalidInput, "path has no edges");
+    return edges;
+}
 
 void addAdvancedFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all) {
     all.emplace_back("Sweep", [] { return std::make_unique<SweepFeature>(); });

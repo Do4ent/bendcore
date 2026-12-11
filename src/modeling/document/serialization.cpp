@@ -661,6 +661,20 @@ bool usesHoleLevel2(const NodeDefinition& n) {
     return n.type == "HoleWizard" || n.type == "SteppedHole" || n.type == "CosmeticThread";
 }
 
+// Patterns of level 2 (docs/modeling/PATTERNS_LEVEL2.md, A5): the features CurvePattern, SketchPointPattern,
+// TablePattern, FillPattern and VariationalPattern, a table (points, skipped and mirrored instances,
+// the values of a variational pattern) or mirrored instances of a linear, circular or body pattern make the
+// document v13, so that older versions refuse a file whose instances they would not reproduce.
+bool usesPatternLevel2(const NodeDefinition& n) {
+    if (n.type == "CurvePattern" || n.type == "SketchPointPattern" || n.type == "TablePattern" ||
+        n.type == "FillPattern" || n.type == "VariationalPattern")
+        return true;
+    for (const auto& [name, t] : n.tables)
+        if (!t.rows.empty()) return true;
+    const auto mirror = n.options.find("mirror");
+    return mirror != n.options.end() && mirror->second != "none";
+}
+
 }  // namespace
 
 Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
@@ -674,7 +688,9 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         // from an offset/vertex/surface, end to a vertex/body/offset from a surface, draft in both
         // directions, revolve to a vertex or surface, twist, support surface) make it v10; holes of level 2 (HoleWizard,
         // SteppedHole, CosmeticThread) make it v11; measure variables, rules or
-        // project variables (parametrization level 2, C3) make it v12. A reader of version N
+        // project variables (parametrization level 2, C3) make it v12; patterns of level 2 (A5: by
+        // curve, by sketch points, by table, fill, variational; skipped and mirrored instances) make
+        // it v13. A reader of version N
         // reads all content of lower versions.
         bool dressUp2 = false;
         for (const auto& n : nodes_) dressUp2 = dressUp2 || usesDressUpLevel2(*n);
@@ -686,8 +702,10 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         bool holes2 = false;
         for (const auto& n : nodes_) holes2 = holes2 || usesHoleLevel2(*n);
         const bool parametrics = !measureVariables_.empty() || !rules_.empty() || project_.has_value();
+        bool patterns2 = false;
+        for (const auto& n : nodes_) patterns2 = patterns2 || usesPatternLevel2(*n);
         json doc{{"format", kFormatName},
-                 {"version", parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
+                 {"version", patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
         json vars = json::array();
         for (const auto& [name, expr] : variables_) vars.push_back(json{{"name", name}, {"expression", expr}});
         doc["variables"] = vars;
@@ -710,6 +728,10 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
                    {"references", refs},
                    {"links", n->links}};
             if (n->sketch) f["sketch"] = sketchToJson(*n->sketch);
+            json tables = json::object();
+            for (const auto& [name, t] : n->tables)
+                if (!t.rows.empty()) tables[name] = json{{"columns", t.columns}, {"rows", t.rows}};
+            if (!tables.empty()) f["tables"] = std::move(tables);
             features.push_back(std::move(f));
             if (options.includeCache && n->output && n->hash) {
                 auto bytes = kernel::writeBrepBinary(kernel::Shape(n->output->shape()));
@@ -900,6 +922,15 @@ Result<PartDocument> PartDocument::fromJson(std::string_view text, std::shared_p
             }
             spec.links = f.value("links", std::map<std::string, std::string>());
             if (f.contains("sketch")) spec.sketch = sketchFromJson(f.at("sketch"));
+            if (f.contains("tables")) {
+                if (!f.at("tables").is_object()) return R::failure(ErrorCode::ParseError, "feature '" + spec.id + "': tables must be an object");
+                for (const auto& [name, t] : f.at("tables").items()) {
+                    FeatureTable table;
+                    table.columns = t.value("columns", std::vector<std::string>());
+                    table.rows = t.value("rows", std::vector<std::vector<std::string>>());
+                    spec.tables[name] = std::move(table);
+                }
+            }
             if (!registry->contains(spec.type)) {
                 return R::failure(ErrorCode::Unsupported, "unknown feature type '" + spec.type + "'");
             }

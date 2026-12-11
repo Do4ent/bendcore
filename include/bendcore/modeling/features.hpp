@@ -270,6 +270,21 @@ Result<FeatureResult> chamfer(const TopoDS_Shape& target, const std::vector<Topo
 
 // Экземпляр с индексом 0 — сам инструмент (он уже применён к target); операция
 // добавляет копии 1..count-1 и выполняет одну булеву операцию mode.
+// Выбор экземпляров массива (docs/modeling/PATTERNS_LEVEL2.md, этап A5): пропуск и зеркальные
+// экземпляры. Индекс экземпляра — его номер в порядке массива с нуля; экземпляр, совпадающий с
+// исходным (тождественное преобразование), — само исходное тело, его нельзя пропустить или
+// отразить (InvalidInput). Зеркальный экземпляр — исходное тело, отражённое в плоскости через
+// anchor с нормалью mirrorNormal (в осях исходного тела), а затем поставленное на место
+// экземпляра. Пропуск сильнее зеркала.
+struct InstanceSelection {
+    std::vector<int> skip;
+    std::vector<int> mirror;
+    bool mirrorAll = false;  // зеркальны все экземпляры, кроме исходного
+    gp_Dir mirrorNormal = gp_Dir(1.0, 0.0, 0.0);
+    std::optional<gp_Pnt> anchor;  // точка плоскости отражения; нет — центр масс инструмента
+    bool empty() const noexcept { return skip.empty() && mirror.empty() && !mirrorAll; }
+};
+
 struct LinearPatternParams {
     gp_Dir direction1;
     double spacing1 = 10.0;
@@ -277,6 +292,8 @@ struct LinearPatternParams {
     std::optional<gp_Dir> direction2;
     double spacing2 = 10.0;
     int count2 = 1;
+    // Индекс экземпляра: j * count1 + i (i — вдоль direction1).
+    InstanceSelection instances;
 };
 
 struct CircularPatternParams {
@@ -286,6 +303,7 @@ struct CircularPatternParams {
     // true — экземпляры равномерно на angle (при angle = 2π шаг angle/count, иначе
     // angle/(count-1)); false — angle это шаг между соседними экземплярами.
     bool equalSpacing = true;
+    InstanceSelection instances;  // индекс экземпляра — его номер по углу, исходный — 0
 };
 
 // target — тело с уже применённой исходной операцией; tool — её FeatureResult::tool.

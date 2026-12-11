@@ -623,6 +623,12 @@ Result<gp_Dir> patternDirection(const FeatureContext& ctx, const std::string& ch
 
 int countOf(const FeatureContext& ctx, const char* name) { return static_cast<int>(std::llround(ctx.parameter(name))); }
 
+template <class T>
+std::vector<T> concat(std::vector<T> a, const std::vector<T>& b) {
+    a.insert(a.end(), b.begin(), b.end());
+    return a;
+}
+
 class LinearPatternFeature final : public Feature {
 public:
     std::string type() const override { return "LinearPattern"; }
@@ -633,11 +639,13 @@ public:
         return {{"edge1", ElementKind::Edge, false, true}, {"edge2", ElementKind::Edge, false, true}};
     }
     std::vector<OptionSpec> optionSpecs() const override {
-        return {{"direction1", {"X", "Y", "Z", "edge", "datum"}},
-                {"reversed1", {"false", "true"}},
-                {"direction2", {"Y", "X", "Z", "edge", "datum"}},
-                {"reversed2", {"false", "true"}}};
+        return concat<OptionSpec>({{"direction1", {"X", "Y", "Z", "edge", "datum"}},
+                                   {"reversed1", {"false", "true"}},
+                                   {"direction2", {"Y", "X", "Z", "edge", "datum"}},
+                                   {"reversed2", {"false", "true"}}},
+                                  instanceOptionSpecs());
     }
+    std::vector<TableSpec> tableSpecs() const override { return instanceTableSpecs(); }
     std::vector<LinkSlot> linkSlots() const override {
         return {{"feature", {}, false}, {"axis1", {"DatumAxis"}, true}, {"axis2", {"DatumAxis"}, true}};
     }
@@ -653,6 +661,9 @@ public:
         p.count1 = countOf(ctx, "count1");
         p.count2 = countOf(ctx, "count2");
         p.spacing2 = ctx.parameter("spacing2");
+        auto selection = instanceSelectionOf(ctx);
+        if (!selection) return selection.error();
+        p.instances = selection.value();
         if (p.count2 > 1) {
             auto d2 = patternDirection(ctx, ctx.option("direction2"), "edge2", "axis2", ctx.option("reversed2") == "true");
             if (!d2) return d2.error();
@@ -672,8 +683,10 @@ public:
         return {{"axisFace", ElementKind::Face, false, true}, {"axisEdge", ElementKind::Edge, false, true}};
     }
     std::vector<OptionSpec> optionSpecs() const override {
-        return {{"axis", {"Z", "X", "Y", "face", "edge", "datum"}}, {"spacing", {"equal", "step"}}};
+        return concat<OptionSpec>({{"axis", {"Z", "X", "Y", "face", "edge", "datum"}}, {"spacing", {"equal", "step"}}},
+                                  instanceOptionSpecs());
     }
+    std::vector<TableSpec> tableSpecs() const override { return instanceTableSpecs(); }
     std::vector<LinkSlot> linkSlots() const override { return {{"feature", {}, false}, {"axis", {"DatumAxis"}, true}}; }
     Result<FeatureOutput> execute(const FeatureContext& ctx) const override {
         if (ctx.input().isNull()) return fail(ErrorCode::InvalidInput, "pattern needs an existing body");
@@ -686,6 +699,9 @@ public:
         p.count = countOf(ctx, "count");
         p.angle = ctx.parameter("angle") * kDeg;
         p.equalSpacing = ctx.option("spacing") == "equal";
+        auto selection = instanceSelectionOf(ctx);
+        if (!selection) return selection.error();
+        p.instances = selection.value();
         auto res = circularPattern(ctx.input().shape(), src.value()->tool, *src.value()->toolMode, p);
         if (!res) return res.error();
         return fromResult(std::move(res).value(), src.value(), src.value()->toolMode, ctx.input());
@@ -862,6 +878,13 @@ public:
 
 }  // namespace
 
+Result<const LinkedFeature*> patternSource(const FeatureContext& ctx) { return sourceTool(ctx); }
+
+FeatureOutput patternOutput(FeatureResult result, const LinkedFeature* source, std::optional<FeatureMode> mode,
+                            const NamedShape& input) {
+    return fromResult(std::move(result), source, mode, input);
+}
+
 void addBodyFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all) {
     all.emplace_back("Extrude", [] { return std::make_unique<ExtrudeFeature>(); });
     all.emplace_back("Revolve", [] { return std::make_unique<RevolveFeature>(); });
@@ -884,6 +907,7 @@ Status registerPartFeatures(FeatureRegistry& registry) {
     features::addSketchFeatures(all);
     features::addBodyFeatures(all);
     features::addAdvancedFeatures(all);
+    features::addPatternFeatures(all);
     features::addHoleFeatures(all);
     features::addSheetMetalFeatures(all);
     for (const auto& [type, factory] : all) {

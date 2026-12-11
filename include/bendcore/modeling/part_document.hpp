@@ -5,6 +5,7 @@
 // откатом, подавлением, переносом и сохранением в JSON (docs/modeling/PART_DOCUMENT.md).
 
 #include <bendcore/modeling/configuration_table.hpp>
+#include <bendcore/modeling/feature_table.hpp>
 #include <bendcore/modeling/features.hpp>
 #include <bendcore/modeling/gear.hpp>
 #include <bendcore/modeling/naming.hpp>
@@ -65,6 +66,18 @@ struct OptionSpec {
     std::vector<std::string> allowed;  // first value is the default
 };
 
+// Table of a feature after evaluation: every cell is a number, an empty cell has no value.
+struct EvaluatedTable {
+    std::vector<std::string> columns;
+    std::vector<std::vector<std::optional<double>>> rows;
+    // Column index by name (nullopt: no such column).
+    std::optional<std::size_t> column(const std::string& name) const {
+        for (std::size_t i = 0; i < columns.size(); ++i)
+            if (columns[i] == name) return i;
+        return std::nullopt;
+    }
+};
+
 // What a feature returns: the new shape and how its elements relate to the input shape
 // and to the feature's own elements (roles).
 // A null shape means that the feature does not change the body (sketch, datum): it must then
@@ -102,6 +115,12 @@ struct LinkedFeature {
     std::shared_ptr<const NamedShape> toolNamed;   // tool with element names "<id>:Tool.F<k>"
     std::shared_ptr<const SketchResult> sketch;
     std::shared_ptr<const DatumResult> datum;
+    // Runs the node again with other values of its parameters (name -> value replaces the
+    // evaluated parameter) on the body the node saw at the last rebuild, with its references,
+    // options, links and sketch. Used by the variational pattern. Failure: unknown parameter, a
+    // reference that no longer resolves, the failure of the node itself. Empty when the link was
+    // not made by the rebuild.
+    std::function<Result<FeatureOutput>(const std::map<std::string, double>& overrides)> reexecute;
 };
 
 // Everything a feature sees while executing.
@@ -111,10 +130,10 @@ public:
                    std::map<std::string, std::vector<TopoDS_Shape>> references,
                    std::map<std::string, std::string> options,
                    std::map<std::string, const LinkedFeature*> links = {}, const SketchData* sketch = nullptr,
-                   std::vector<double> sketchValues = {})
+                   std::vector<double> sketchValues = {}, std::map<std::string, EvaluatedTable> tables = {})
         : featureId_(std::move(featureId)), input_(input), parameters_(std::move(parameters)),
           references_(std::move(references)), options_(std::move(options)), links_(std::move(links)),
-          sketch_(sketch), sketchValues_(std::move(sketchValues)) {}
+          sketch_(sketch), sketchValues_(std::move(sketchValues)), tables_(std::move(tables)) {}
 
     const std::string& featureId() const noexcept { return featureId_; }
     // Shape produced by the last valid feature before this one (may be null).
@@ -134,6 +153,8 @@ public:
     // sketchExpressions(*sketch()) in the same order.
     const SketchData* sketch() const noexcept { return sketch_; }
     const std::vector<double>& sketchValues() const noexcept { return sketchValues_; }
+    // Evaluated table of the feature's tableSpecs(); throws std::out_of_range for another name.
+    const EvaluatedTable& table(const std::string& name) const { return tables_.at(name); }
 
 private:
     std::string featureId_;
@@ -144,6 +165,7 @@ private:
     std::map<std::string, const LinkedFeature*> links_;
     const SketchData* sketch_ = nullptr;
     std::vector<double> sketchValues_;
+    std::map<std::string, EvaluatedTable> tables_;
 };
 
 // A feature type: stateless description plus the geometric operation. The document stores
@@ -157,6 +179,9 @@ public:
     virtual std::vector<OptionSpec> optionSpecs() const = 0;
     // Links to earlier nodes; features without links keep the empty list.
     virtual std::vector<LinkSlot> linkSlots() const { return {}; }
+    // Tables of the feature (patterns of level 2: points, skipped and mirrored instances, the
+    // values of a variational pattern); features without tables keep the empty list.
+    virtual std::vector<TableSpec> tableSpecs() const { return {}; }
     // true: the node carries SketchData (sketch features).
     virtual bool hasSketchData() const { return false; }
     // false: execute() never reads context.input() and returns no shape (sketch, datum). A node
@@ -189,6 +214,7 @@ struct FeatureSpec {
     bool suppressed = false;
     std::map<std::string, std::string> links;       // slot -> id of an earlier feature
     std::optional<SketchData> sketch;               // sketch features only
+    std::map<std::string, FeatureTable> tables;     // by FeatureTable name; cells are expressions
 };
 
 struct ReferenceReport {
@@ -212,6 +238,7 @@ struct FeatureInfo {
     std::vector<ReferenceReport> referenceReports;
     std::shared_ptr<const NamedShape> output;       // null unless Ok/Warning; null for sketch/datum
     std::map<std::string, std::string> links;
+    std::map<std::string, FeatureTable> tables;     // expressions as stored
     std::optional<SketchData> sketch;
     std::shared_ptr<const SketchResult> sketchResult;
     std::shared_ptr<const DatumResult> datum;
@@ -509,6 +536,11 @@ public:
     Status setReferences(const std::string& id, const std::string& slot, std::vector<TopoReference> refs);
     Status setOption(const std::string& id, const std::string& name, const std::string& value);
     Status setLink(const std::string& id, const std::string& slot, const std::string& target);
+    // Replaces table `name` of a feature (its tableSpecs()). The columns must be those of the
+    // spec (empty `columns`: the spec's) or, for a free table, identifiers that are not
+    // reserved twice; every row has one cell per column; a cell is empty or an expression that
+    // parses; at most spec.maxRows rows. InvalidInput otherwise.
+    Status setTable(const std::string& id, const std::string& name, FeatureTable table);
     Status setSketch(const std::string& id, SketchData sketch);
     Status setLabel(const std::string& id, const std::string& label);
     // Features at index >= position are rolled back; nullopt removes the marker.
@@ -600,11 +632,14 @@ public:
     // Version 10 adds extrude, revolve and sweep of level 2 (A3: start from an offset, vertex or
     // surface, end to a vertex, body or offset from a surface, draft in both directions, revolve
     // to a vertex or surface in two directions, twist and support surface of a sweep).
+    // Version 13 adds patterns of level 2 (A5): features CurvePattern, SketchPointPattern,
+    // TablePattern, FillPattern, VariationalPattern, the "tables" of a feature and the skipped and
+    // mirrored instances of the linear, circular and body patterns.
     // Version 11 adds holes of level 2 (features HoleWizard, SteppedHole, CosmeticThread; thread
     // attribute "thread.taper" of the element map).
     // Version 12 adds "measureVariables", "rules" and "projectVariables" (parametrization level 2,
     // C3) and is written for a document that has any of them.
-    static constexpr int kFormatVersion = 12;
+    static constexpr int kFormatVersion = 13;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).

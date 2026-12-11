@@ -5,6 +5,7 @@
 #include <bendcore/modeling/part_document.hpp>
 #include <bendcore/modeling/part_features.hpp>
 
+#include <TopoDS_Edge.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Pln.hxx>
 
@@ -39,11 +40,35 @@ Result<gp_Pln> planeFromOption(const FeatureContext& ctx, const std::string& cho
 Result<gp_Ax1> axisFromOption(const FeatureContext& ctx, const std::string& choice, const char* faceSlot,
                               const char* edgeSlot, const char* datumLink);
 
+// ---- shared by the patterns (pattern_features.cpp)
+// Source feature of a pattern (link "feature"): its tool body and mode. Failure: link not set, no tool.
+Result<const LinkedFeature*> patternSource(const FeatureContext& ctx);
+// Output of a pattern from the result of the kernel (threads of the copies, copies for assemblies).
+FeatureOutput patternOutput(FeatureResult result, const LinkedFeature* source, std::optional<FeatureMode> mode,
+                            const NamedShape& input);
+// Bodies designated by the face references of `slot` (any face of a body).
+Result<std::vector<TopoDS_Shape>> selectedBodies(const FeatureContext& ctx, const char* slot);
+// Copies of the bodies of reference slot "bodies" by `transforms` (option "merge").
+Result<FeatureOutput> copySelectedBodies(const FeatureContext& ctx, const std::vector<gp_Trsf>& transforms);
+// Edges of a path in the order of the traversal and oriented along it: the sketch of link `link`
+// (choice "sketch") or the chain of the model edges of slot `edgesSlot` (choice "edges").
+Result<std::vector<TopoDS_Edge>> pathEdgesOf(const FeatureContext& ctx, const std::string& choice, const char* link,
+                                             const char* edgesSlot);
+
+// Skipped and mirrored instances of every pattern: tables "skip" and "mirrorList" (column index),
+// options "mirror" (none | listed | all) and "mirrorAxis" (X | Y | Z).
+std::vector<TableSpec> instanceTableSpecs();
+std::vector<OptionSpec> instanceOptionSpecs();
+Result<InstanceSelection> instanceSelectionOf(const FeatureContext& ctx);
+
 void addSketchFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 void addBodyFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 // Sweep, Loft, Rib, ThreadedHole, BodyBoolean, DeleteBody, BodyLinearPattern,
 // BodyCircularPattern, BodyMirror (advanced_features.cpp).
 void addAdvancedFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
+// CurvePattern, SketchPointPattern, TablePattern, FillPattern, VariationalPattern
+// (pattern_features.cpp, docs/modeling/PATTERNS_LEVEL2.md).
+void addPatternFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 // HoleWizard, SteppedHole, CosmeticThread (hole_features.cpp, docs/modeling/HOLES.md).
 void addHoleFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 // Sheet metal: SheetBaseFlange, SheetEdgeFlange, SheetContourFlange, SheetHem, SheetSketchedBend,
