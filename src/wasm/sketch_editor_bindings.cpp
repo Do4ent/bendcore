@@ -31,6 +31,9 @@
 #include <bendcore/kernel/shape.hpp>
 #include <bendcore/kernel/tessellation.hpp>
 #include <bendcore/modeling/reference_geometry.hpp>
+#include <bendcore/modeling/sketch_auto.hpp>
+#include <bendcore/modeling/sketch_blocks.hpp>
+#include <bendcore/modeling/sketch_system.hpp>
 #include <bendcore/modeling/sketch_tools.hpp>
 
 #include <Geom2dAPI_InterCurveCurve.hxx>
@@ -54,6 +57,8 @@ namespace bendcore::wasm_modeling {
 namespace {
 
 namespace s2 = bendcore::sketch2d;
+
+constexpr int kGroupBase = m::kSketchGroupBase;
 
 constexpr double kPi = 3.14159265358979323846;
 
@@ -117,35 +122,76 @@ m::FeatureInfo sketchFeature(const m::PartDocument& doc, const val& idValue) {
 
 // ------------------------------------------------------------------ solver model of sketch data
 
-struct Built {
-    m::BoundSketch bs;
-    std::vector<int> tags;     // tag of data constraint k
-    std::set<int> internal;    // tags added by the build (radius of projected circles)
-    std::vector<bool> pinned;  // point k is fixed (fixed point or point of a projected curve)
-    double scale = 1.0;
-};
+// The solver system of the sketch node itself (src/modeling/document/sketch_system.cpp): the same
+// curves of every type (splines through points, conics, block instances, derived curves), the same
+// operands, positivity checks and reference-dimension rule. Projected curves and derived curves
+// keep the positions of the node's last result (the model is not re-evaluated here).
+using Built = m::SketchSystem;
 
-// Mirrors the sketch node (src/modeling/document/sketch_features.cpp, SketchFeature::execute):
-// the same curves, operands, positivity checks and reference-dimension rule. Projected curves
-// keep the positions of the node's last result (the model edges are not re-projected here).
-Built build(const m::PartDocument& doc, const m::FeatureInfo& f, const m::SketchData& data) {
-    Built out;
-    const std::size_t np = data.points.size(), ng = data.geometry.size();
-    std::vector<m::Point2> pos(np);
-    out.pinned.assign(np, false);
-    for (std::size_t k = 0; k < np; ++k) {
-        const std::string what = "sketch point " + std::to_string(k);
-        pos[k] = {evaluate(doc, data.points[k].x, what + " x"), evaluate(doc, data.points[k].y, what + " y")};
-        out.pinned[k] = data.points[k].fixed;
+// Names of the values of sketchExpressions(data), in the same order (for error messages).
+std::vector<std::string> expressionNames(const m::SketchData& data) {
+    std::vector<std::string> out;
+    for (std::size_t k = 0; k < data.points.size(); ++k) {
+        out.push_back("sketch point " + std::to_string(k) + " x");
+        out.push_back("sketch point " + std::to_string(k) + " y");
     }
-    std::vector<double> radii(ng);
-    std::vector<std::optional<double>> projectedRadius(ng);
-    std::vector<std::optional<m::BSpline2d>> projectedSpline(ng);
+    for (std::size_t g = 0; g < data.geometry.size(); ++g) out.push_back("sketch entity " + std::to_string(g + 1) + " radius");
+    for (std::size_t k = 0; k < data.constraints.size(); ++k) out.push_back("sketch constraint " + std::to_string(k + 1) + " value");
+    for (std::size_t g = 0; g < data.geometry.size(); ++g) {
+        const m::SketchGeometryDef& d = data.geometry[g];
+        const std::string where = "sketch entity " + std::to_string(g + 1);
+        switch (d.type) {
+            case m::SketchGeometryType::Conic: out.push_back(where + " rho"); break;
+            case m::SketchGeometryType::InterpolatedSpline:
+                for (std::size_t t = 0; t < d.tangents.size(); ++t) {
+                    out.push_back(where + " tangent " + std::to_string(t) + " angle");
+                    out.push_back(where + " tangent " + std::to_string(t) + " weight");
+                }
+                break;
+            case m::SketchGeometryType::BlockInstance:
+                out.push_back(where + " angle");
+                out.push_back(where + " scale");
+                break;
+            case m::SketchGeometryType::Derived: out.push_back(where + " distance"); break;
+            default: break;
+        }
+    }
+    for (std::size_t b = 0; b < data.blocks.size(); ++b) {
+        const std::string where = "sketch block " + std::to_string(b);
+        for (std::size_t k = 0; k < data.blocks[b].points.size(); ++k) {
+            out.push_back(where + " point " + std::to_string(k) + " x");
+            out.push_back(where + " point " + std::to_string(k) + " y");
+        }
+        for (std::size_t g = 0; g < data.blocks[b].geometry.size(); ++g) out.push_back(where + " entity " + std::to_string(g + 1) + " radius");
+    }
+    return out;
+}
+
+Built build(const m::PartDocument& doc, const m::FeatureInfo& f, const m::SketchData& data) {
+    const std::vector<const std::string*> exprs = m::sketchExpressions(data);
+    const std::vector<std::string> names = expressionNames(data);
+    std::vector<double> values;
+    for (std::size_t i = 0; i < exprs.size(); ++i) values.push_back(evaluate(doc, *exprs[i], names.at(i)));
+    auto made = m::sketchSystemInput(data, values);
+    if (!made) throw InputError(made.error().message);
+    m::SketchSystemInput in = std::move(made).value();
+    const std::size_t np = data.points.size(), ng = data.geometry.size();
     const m::SketchResult* last = f.sketchResult.get();
     for (std::size_t g = 0; g < ng; ++g) {
         const m::SketchGeometryDef& def = data.geometry[g];
         const std::string where = "sketch entity " + std::to_string(g + 1);
-        radii[g] = evaluate(doc, def.radius, where + " radius");
+        if (def.type == m::SketchGeometryType::Derived && last) {
+            // Curves of the group in the last result: ids (g + 1)·base + k + 1, in order.
+            std::vector<std::pair<m::SketchEntityId, m::Curve2d>> found;
+            for (const m::SketchCurve& c : last->curves) {
+                if (c.id > (g + 1) * static_cast<m::SketchEntityId>(m::kSketchGroupBase) &&
+                    c.id <= (g + 2) * static_cast<m::SketchEntityId>(m::kSketchGroupBase)) {
+                    found.emplace_back(c.id, c.geometry);
+                }
+            }
+            std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            for (auto& [id, curve] : found) in.derived[g].push_back(std::move(curve));
+        }
         if (def.projection < 0) continue;
         std::vector<int> pts = def.poles;
         for (int p : {def.start, def.end, def.center, def.focus}) {
@@ -153,192 +199,29 @@ Built build(const m::PartDocument& doc, const m::FeatureInfo& f, const m::Sketch
         }
         for (int p : pts) {
             if (static_cast<std::size_t>(p) >= np) throw InputError(where + ": point " + std::to_string(p) + " does not exist");
-            out.pinned[static_cast<std::size_t>(p)] = true;
-            if (last && static_cast<std::size_t>(p) < last->points.size()) pos[static_cast<std::size_t>(p)] = last->points[static_cast<std::size_t>(p)];
+            in.fixed[static_cast<std::size_t>(p)] = true;
+            if (last && static_cast<std::size_t>(p) < last->points.size()) in.positions[static_cast<std::size_t>(p)] = last->points[static_cast<std::size_t>(p)];
         }
         const bool circle = def.type == m::SketchGeometryType::Circle;
         const bool ellipse = def.type == m::SketchGeometryType::Ellipse || def.type == m::SketchGeometryType::EllipticalArc;
-        if (circle || ellipse) projectedRadius[g] = radii[g];
+        if (circle || ellipse) in.projectedRadius[g] = in.radii[g];
         if (last) {
             for (const m::SketchCurve& c : last->curves) {
                 if (c.id != g + 1) continue;
-                if (circle && std::holds_alternative<m::Circle2d>(c.geometry)) radii[g] = std::get<m::Circle2d>(c.geometry).radius;
+                if (circle && std::holds_alternative<m::Circle2d>(c.geometry)) in.radii[g] = std::get<m::Circle2d>(c.geometry).radius;
                 const m::Ellipse2d* e = std::get_if<m::Ellipse2d>(&c.geometry);
                 if (const auto* a = std::get_if<m::EllipticalArc2d>(&c.geometry)) e = &a->ellipse;
-                if (ellipse && e) radii[g] = std::min(e->majorRadius, e->minorRadius);
-                if (circle || ellipse) projectedRadius[g] = radii[g];
+                if (ellipse && e) in.radii[g] = std::min(e->majorRadius, e->minorRadius);
+                if (circle || ellipse) in.projectedRadius[g] = in.radii[g];
                 if (const auto* sp = std::get_if<m::BSpline2d>(&c.geometry); sp && sp->poles.size() == def.poles.size()) {
-                    projectedSpline[g] = *sp;
+                    in.projectedSpline[g] = *sp;
                 }
             }
         }
     }
-    for (std::size_t k = 0; k < np; ++k) out.scale = std::max({out.scale, std::abs(pos[k].x), std::abs(pos[k].y)});
-
-    m::BoundSketch& bs = out.bs;
-    for (std::size_t k = 0; k < np; ++k) {
-        bs.sketch().add_point(pos[k].x, pos[k].y);
-        if (out.pinned[k]) bs.sketch().fix_point(static_cast<s2::Id>(k));
-    }
-    for (std::size_t g = 0; g < ng; ++g) {
-        const m::SketchGeometryDef& def = data.geometry[g];
-        const std::string where = "sketch entity " + std::to_string(g + 1) + " (" + m::toString(def.type) + ")";
-        try {
-            switch (def.type) {
-                case m::SketchGeometryType::Line: bs.addLine(def.start, def.end, def.construction); break;
-                case m::SketchGeometryType::Circle:
-                    if (!(radii[g] > 0)) throw std::invalid_argument("radius must be positive, is " + num(radii[g]));
-                    bs.addCircle(def.center, radii[g], def.construction);
-                    break;
-                case m::SketchGeometryType::Arc:
-                    bs.addArc(def.center, def.start, def.end, def.projection >= 0 || def.counterClockwise, def.construction);
-                    break;
-                case m::SketchGeometryType::Ellipse:
-                case m::SketchGeometryType::EllipticalArc:
-                    if (!(radii[g] > 0)) throw std::invalid_argument("minor radius must be positive, is " + num(radii[g]));
-                    if (def.type == m::SketchGeometryType::Ellipse) {
-                        bs.addEllipse(def.center, def.focus, radii[g], def.construction);
-                    } else {
-                        bs.addEllipticalArc(def.center, def.focus, radii[g], def.start, def.end,
-                                            def.projection >= 0 || def.counterClockwise, def.construction);
-                    }
-                    break;
-                case m::SketchGeometryType::BSpline: {
-                    s2::BSplineData sd;
-                    sd.poles = def.poles;
-                    sd.degree = def.degree;
-                    sd.knots = def.knots;
-                    sd.multiplicities = def.multiplicities;
-                    sd.weights = def.weights;
-                    sd.periodic = def.periodic;
-                    if (const auto& ps = projectedSpline[g]) {
-                        sd.degree = ps->degree;
-                        sd.knots = ps->knots;
-                        sd.multiplicities = ps->multiplicities;
-                        sd.weights = ps->weights;
-                        sd.periodic = ps->periodic;
-                    }
-                    bs.addBSpline(sd, def.construction);
-                    break;
-                }
-            }
-        } catch (const std::exception& e) {
-            throw InputError(where + ": " + e.what());
-        }
-    }
-    for (std::size_t g = 0; g < ng; ++g) {
-        if (!projectedRadius[g]) continue;
-        const auto& e = bs.entity(static_cast<m::SketchEntityId>(g + 1));
-        out.internal.insert(e.kind == m::BoundSketch::EntityKind::Circle
-                                ? bs.sketch().constrain_radius(e.circle, *projectedRadius[g])
-                                : bs.sketch().constrain_minor_radius(e.geo, *projectedRadius[g]));
-    }
-    using SC = m::SketchConstraintType;
-    using K = m::BoundSketch::EntityKind;
-    for (std::size_t k = 0; k < data.constraints.size(); ++k) {
-        const m::SketchConstraintDef& c = data.constraints[k];
-        const std::string where = "sketch constraint " + std::to_string(k + 1) + " (" + m::toString(c.type) + ")";
-        const double v = evaluate(doc, c.value, where + " value");
-        auto ent = [&](int e) -> const m::BoundSketch::Entity& {
-            if (e < 1 || static_cast<std::size_t>(e) > ng) throw std::out_of_range("no sketch entity " + std::to_string(e));
-            return bs.entity(static_cast<m::SketchEntityId>(e));
-        };
-        auto geo = [&](int e) { return ent(e).geo; };
-        auto lineOf = [&](int e) {
-            if (ent(e).kind != K::Line) throw std::invalid_argument("entity " + std::to_string(e) + " is not a line");
-            return ent(e).line;
-        };
-        auto circular = [&](int e) {
-            if (ent(e).kind != K::Circle && ent(e).kind != K::Arc) {
-                throw std::invalid_argument("entity " + std::to_string(e) + " is not a circle or an arc");
-            }
-            return ent(e).geo;
-        };
-        auto positive = [&](const char* what, bool allowZero = false) {
-            if (c.driven) return;
-            if (!(v > 0) && !(allowZero && v == 0)) throw std::invalid_argument(std::string(what) + " must be positive, is " + num(v));
-        };
-        s2::Sketch& s = bs.sketch();
-        int tag = 0;
-        try {
-            switch (c.type) {
-                case SC::Coincident: tag = s.constrain_coincident(c.a, c.b); break;
-                case SC::Horizontal: tag = s.constrain_horizontal(c.a, c.b); break;
-                case SC::Vertical: tag = s.constrain_vertical(c.a, c.b); break;
-                case SC::Distance:
-                    positive("distance");
-                    tag = s.constrain_distance(c.a, c.b, v);
-                    break;
-                case SC::DistanceX: tag = s.constrain_distance_x(c.a, c.b, v); break;
-                case SC::DistanceY: tag = s.constrain_distance_y(c.a, c.b, v); break;
-                case SC::PointCurveDistance:
-                    positive("distance", true);
-                    tag = s.constrain_point_curve_distance(c.a, geo(c.b), v);
-                    break;
-                case SC::Radius:
-                    positive("radius");
-                    tag = s.constrain_radius_of(circular(c.a), v);
-                    break;
-                case SC::Diameter:
-                    positive("diameter");
-                    tag = s.constrain_diameter(circular(c.a), v);
-                    break;
-                case SC::ArcLength:
-                    positive("arc length");
-                    if (ent(c.a).kind != K::Arc) throw std::invalid_argument("entity " + std::to_string(c.a) + " is not an arc");
-                    tag = s.constrain_arc_length(ent(c.a).arc, v);
-                    break;
-                case SC::MajorRadius:
-                    positive("major radius");
-                    tag = s.constrain_major_radius(geo(c.a), v);
-                    break;
-                case SC::MinorRadius:
-                    positive("minor radius");
-                    tag = s.constrain_minor_radius(geo(c.a), v);
-                    break;
-                case SC::Parallel: tag = s.constrain_parallel(lineOf(c.a), lineOf(c.b)); break;
-                case SC::Perpendicular: tag = s.constrain_perpendicular(lineOf(c.a), lineOf(c.b)); break;
-                case SC::EqualLength: tag = s.constrain_equal_length(lineOf(c.a), lineOf(c.b)); break;
-                case SC::Angle: tag = s.constrain_angle(lineOf(c.a), lineOf(c.b), v); break;
-                case SC::PointOnLine: tag = s.constrain_point_on_line(c.a, lineOf(c.b)); break;
-                case SC::PointOnCircle: tag = s.constrain_point_on(c.a, circular(c.b)); break;
-                case SC::EqualRadius: tag = s.constrain_equal(circular(c.a), circular(c.b)); break;
-                case SC::Symmetric: tag = s.constrain_symmetric(c.a, c.b, lineOf(c.c)); break;
-                case SC::Tangent: tag = s.constrain_tangent(geo(c.a), geo(c.b)); break;
-                case SC::Equal: tag = s.constrain_equal(geo(c.a), geo(c.b)); break;
-                case SC::Concentric: tag = s.constrain_concentric(geo(c.a), geo(c.b)); break;
-                case SC::Midpoint: tag = s.constrain_midpoint(c.a, geo(c.b)); break;
-                case SC::PointOn: tag = s.constrain_point_on(c.a, geo(c.b)); break;
-                case SC::Fix: tag = s.constrain_fix(c.a); break;
-                case SC::SymmetricPoint: tag = s.constrain_symmetric_point(c.a, c.b, c.c); break;
-                case SC::Rotation: tag = s.constrain_rotation(c.a, c.b, c.c, v); break;
-                case SC::OffsetDistance: {
-                    int master = 0;
-                    if (c.c >= 1) {
-                        if (static_cast<std::size_t>(c.c) > out.tags.size()) {
-                            throw std::invalid_argument("offset dimension " + std::to_string(c.c) + " is not an earlier constraint");
-                        }
-                        master = out.tags[static_cast<std::size_t>(c.c) - 1];
-                    } else {
-                        positive("offset distance");
-                    }
-                    tag = s.constrain_offset_distance(geo(c.a), geo(c.b), v, master);
-                    break;
-                }
-                case SC::EqualMinorRadius: tag = s.constrain_equal_minor_radius(geo(c.a), geo(c.b)); break;
-            }
-            if (c.driven) {
-                if (!s2::is_dimension(s.constraint(tag).kind)) {
-                    throw std::invalid_argument("only a dimension can be a reference (driven) constraint");
-                }
-                s.set_driving(tag, false);
-            }
-        } catch (const std::exception& e) {
-            throw InputError(where + ": " + e.what());
-        }
-        out.tags.push_back(tag);
-    }
-    return out;
+    auto built = m::buildSketchSystem(in);
+    if (!built) throw InputError(built.error().message);
+    return std::move(built).value();
 }
 
 int indexOfTag(const Built& b, int tag) {
@@ -360,7 +243,8 @@ val dataNumbers(const Built& b, const std::vector<s2::Id>& tags) {
 // fixed point at (x, y): both coordinates, else only x, else only y (a point that can move
 // along one direction only follows the cursor in that direction). An attempt counts when it
 // converges without conflicts; otherwise the positions are restored and the next one is tried.
-// Diagnostics always come from a final solve without the temporary geometry.
+// Diagnostics always come from a final solve without the temporary geometry (which also fits the
+// splines through points again).
 s2::Report solve(Built& b, std::optional<std::pair<int, m::Point2>> drag) {
     s2::Sketch& s = b.bs.sketch();
     if (drag) {
@@ -384,7 +268,7 @@ s2::Report solve(Built& b, std::optional<std::pair<int, m::Point2>> drag) {
         }
         s.remove(s2::point_geo(target));
     }
-    return s.solve();
+    return m::solveSketchSystem(b);
 }
 
 // ------------------------------------------------------------------ curves for display
@@ -553,8 +437,8 @@ m::SketchData solvedData(const Built& b, const m::SketchData& data) {
     }
     for (std::size_t g = 0; g < out.geometry.size(); ++g) {
         m::SketchGeometryDef& def = out.geometry[g];
-        if (def.projection >= 0) continue;
-        const auto& e = b.bs.entity(static_cast<m::SketchEntityId>(g + 1));
+        if (def.projection >= 0 || b.geometryEntity[g] == 0) continue;
+        const auto& e = b.bs.entity(b.geometryEntity[g]);
         if (def.type == m::SketchGeometryType::Circle) def.radius = num(s.circle(e.geo.id).radius);
         if (def.type == m::SketchGeometryType::Ellipse) def.radius = num(s.ellipse(e.geo.id).minor_radius);
         if (def.type == m::SketchGeometryType::EllipticalArc) def.radius = num(s.ellipse_arc(e.geo.id).minor_radius);
@@ -612,6 +496,19 @@ val docSketchSolve(std::uint32_t handle, val featureId, val sketch, val options)
         }
         o.set("points", points);
 
+        // Points of block instances and derived curves: number (g + 1)·base + j, solved position.
+        val groupPoints = val::array();
+        for (const auto& [id, sp] : b.groupPoint) {
+            const auto p = s.point(sp);
+            val q = val::object();
+            q.set("id", id);
+            q.set("x", p.x);
+            q.set("y", p.y);
+            q.set("defined", report.fully_defined(s2::point_geo(sp)));
+            groupPoints.call<void>("push", q);
+        }
+        o.set("groupPoints", groupPoints);
+
         val values = val::array(), residuals = val::array();
         for (std::size_t k = 0; k < b.tags.size(); ++k) {
             const auto& info = s.constraint(b.tags[k]);
@@ -623,22 +520,27 @@ val docSketchSolve(std::uint32_t handle, val featureId, val sketch, val options)
         o.set("residuals", residuals);
 
         // Curves of every entity; with an unsolved (conflicting) sketch the arcs may be off
-        // their circles, so the display curves accept any end-point deviation.
+        // their circles, so the display curves accept any end-point deviation. Entities carry the
+        // numbers of the sketch data (curves of groups: (g + 1)·base + k + 1).
         std::vector<m::SketchCurve> profileCurves;
         bool exact = report.converged && report.conflicting.empty();
         val curves = val::array();
         std::vector<std::pair<m::SketchEntityId, occ::handle<Geom2d_Curve>>> pieces;
         for (const auto& e : b.bs.entities()) {
+            auto di = b.dataEntity.find(e.id);
+            if (e.removed || di == b.dataEntity.end()) continue;
+            const m::SketchEntityId did = di->second;
+            const m::SketchGeometryDef* def = did < static_cast<m::SketchEntityId>(m::kSketchGroupBase) ? &data.geometry[did - 1] : nullptr;
             auto c = b.bs.curve(e.id, tol);
             if (!c) {
                 exact = false;
                 c = b.bs.curve(e.id, 1e300);
             }
             val co = val::object();
-            co.set("entity", static_cast<double>(e.id));
-            co.set("type", std::string(kindName(e.kind)));
+            co.set("entity", static_cast<double>(did));
+            co.set("type", def ? std::string(m::toString(def->type)) : std::string(kindName(e.kind)));
             co.set("construction", e.construction);
-            co.set("projection", data.geometry[e.id - 1].projection);
+            co.set("projection", def ? def->projection : -1);
             co.set("defined", report.fully_defined(e.geo));
             if (!c) {
                 co.set("polyline", typedArray("Float64Array", std::vector<double>{}));
@@ -646,7 +548,8 @@ val docSketchSolve(std::uint32_t handle, val featureId, val sketch, val options)
                 curves.call<void>("push", co);
                 continue;
             }
-            const m::SketchCurve& curve = c.value();
+            m::SketchCurve curve = c.value();
+            curve.id = did;
             profileCurves.push_back(curve);
             Sampled smp = sample(curve, tol);
             co.set("polyline", typedArray("Float64Array", smp.xy));
@@ -660,7 +563,7 @@ val docSketchSolve(std::uint32_t handle, val featureId, val sketch, val options)
                 co.set("center", xyArray(a.center.x, a.center.y));
                 co.set("radius", std::hypot(a.start.x - a.center.x, a.start.y - a.center.y));
             }
-            if (!smp.curve.IsNull()) pieces.emplace_back(e.id, smp.curve);
+            if (!smp.curve.IsNull()) pieces.emplace_back(did, smp.curve);
             curves.call<void>("push", co);
         }
         o.set("curves", curves);
@@ -698,13 +601,6 @@ val docSketchSolve(std::uint32_t handle, val featureId, val sketch, val options)
 
 // ------------------------------------------------------------------ editing tools
 
-int pointOf(const std::vector<int>& map, const s2::Geo& g) {
-    if (g.kind != s2::GeoKind::Point || g.id < 0 || static_cast<std::size_t>(g.id) >= map.size() || map[g.id] < 0) {
-        throw std::logic_error("constraint operand is not a live point");
-    }
-    return map[static_cast<std::size_t>(g.id)];
-}
-
 m::SketchConstraintType typeOf(s2::ConstraintKind k) {
     using CK = s2::ConstraintKind;
     using SC = m::SketchConstraintType;
@@ -735,8 +631,16 @@ m::SketchConstraintType typeOf(s2::ConstraintKind k) {
         case CK::Rotation: return SC::Rotation;
         case CK::OffsetDistance: return SC::OffsetDistance;
         case CK::EqualMinorRadius: return SC::EqualMinorRadius;
+        case CK::Collinear: return SC::Collinear;
+        case CK::CurveLength: return SC::CurveLength;
+        case CK::AxisAngle: return SC::AxisAngle;
+        case CK::QuadrantDistance: return SC::QuadrantDistance;
+        case CK::EqualCurvature: return SC::EqualCurvature;
+        case CK::CurvatureContinuous: return SC::CurvatureContinuous;
+        case CK::SplineThrough:
+        case CK::SplineDerivative: break;
     }
-    throw std::logic_error("unknown constraint kind");
+    throw std::logic_error("the constraint belongs to a spline through points and cannot be stored");
 }
 
 // The sketch2d kind a data constraint type is stored as (legacy types share kinds).
@@ -749,15 +653,9 @@ s2::ConstraintKind storedKind(m::SketchConstraintType t) {
         case SC::PointOnCircle: return s2::ConstraintKind::PointOn;
         default: break;
     }
-    for (auto k : {s2::ConstraintKind::Coincident, s2::ConstraintKind::Horizontal, s2::ConstraintKind::Vertical,
-                   s2::ConstraintKind::Distance, s2::ConstraintKind::DistanceX, s2::ConstraintKind::DistanceY,
-                   s2::ConstraintKind::PointCurveDistance, s2::ConstraintKind::Radius, s2::ConstraintKind::Diameter,
-                   s2::ConstraintKind::Angle, s2::ConstraintKind::ArcLength, s2::ConstraintKind::MajorRadius,
-                   s2::ConstraintKind::MinorRadius, s2::ConstraintKind::Parallel, s2::ConstraintKind::Perpendicular,
-                   s2::ConstraintKind::Tangent, s2::ConstraintKind::Equal, s2::ConstraintKind::Symmetric,
-                   s2::ConstraintKind::SymmetricPoint, s2::ConstraintKind::Midpoint, s2::ConstraintKind::PointOn,
-                   s2::ConstraintKind::Concentric, s2::ConstraintKind::Fix, s2::ConstraintKind::Rotation,
-                   s2::ConstraintKind::OffsetDistance, s2::ConstraintKind::EqualMinorRadius}) {
+    for (int i = 0; i <= static_cast<int>(s2::ConstraintKind::SplineDerivative); ++i) {
+        const auto k = static_cast<s2::ConstraintKind>(i);
+        if (k == s2::ConstraintKind::SplineThrough || k == s2::ConstraintKind::SplineDerivative) continue;
         if (typeOf(k) == t) return k;
     }
     throw std::logic_error("unknown constraint type");
@@ -765,68 +663,82 @@ s2::ConstraintKind storedKind(m::SketchConstraintType t) {
 
 struct Converted {
     m::SketchData data;
-    std::vector<int> pointMap;   // sketch2d point id -> data point index (-1 removed)
-    std::vector<int> entityMap;  // BoundSketch id -> data entity id (0 removed), index = id
-    std::map<int, int> constraintMap;  // tag -> data constraint number (1-based)
+    std::vector<int> pointMap;                   // sketch2d point id -> data point index (-1: not a data point)
+    std::map<m::SketchEntityId, int> entityMap;  // BoundSketch id -> data entity id (plain entities and group curves)
+    std::vector<int> geometryMap;                // old data entity id (index) -> new (0 removed)
+    std::map<int, int> constraintMap;            // tag -> data constraint number (1-based)
 };
 
-// Sketch data of an edited BoundSketch built from `original`.
+// Sketch data of an edited solver system built from `original`. Entities that the tools do not
+// understand as geometry (splines through points, conics, parabolas, block instances, derived
+// curves) keep their definitions with renumbered points; hidden poles and points of groups never
+// become data points. A tool that ties such an entity internally (offset of a spline through
+// points) throws std::logic_error, reported as a diagnosed error.
 Converted toData(const Built& b, const m::SketchData& original) {
     Converted out;
     const s2::Sketch& s = b.bs.sketch();
     const std::size_t np = original.points.size(), ng = original.geometry.size();
+    const int base = m::kSketchGroupBase;
     out.pointMap.assign(s.point_count(), -1);
     for (std::size_t id = 0; id < s.point_count(); ++id) {
-        if (s.is_removed(s2::point_geo(static_cast<s2::Id>(id)))) continue;
+        const s2::Id sid = static_cast<s2::Id>(id);
+        if (s.is_removed(s2::point_geo(sid))) continue;
+        if (id >= np) {
+            if (b.hiddenPoints.count(sid)) continue;
+            auto pd = b.pointData.find(sid);
+            if (pd != b.pointData.end() && pd->second >= base) continue;
+        }
         out.pointMap[id] = static_cast<int>(out.data.points.size());
-        const auto p = s.point(static_cast<s2::Id>(id));
+        const auto p = s.point(sid);
         m::SketchPointDef def;
         if (id < np) def = original.points[id];
         if (id >= np || !b.pinned[id]) {
             def.x = num(p.x);
             def.y = num(p.y);
         }
+        if (id >= np) def.fixed = s.is_point_fixed(sid);
         out.data.points.push_back(def);
     }
-    auto pt = [&](s2::Id id) { return pointOf(out.pointMap, s2::point_geo(id)); };
-    out.entityMap.assign(b.bs.entities().size() + 1, 0);
+    auto dataPt = [&](int id) {
+        if (id < 0) return id;
+        if (static_cast<std::size_t>(id) >= out.pointMap.size() || out.pointMap[static_cast<std::size_t>(id)] < 0) {
+            throw std::logic_error("a curve uses a point that is not a sketch point (a hidden pole of a spline through points or a point of a block)");
+        }
+        return out.pointMap[static_cast<std::size_t>(id)];
+    };
     using K = m::BoundSketch::EntityKind;
-    for (const auto& e : b.bs.entities()) {
-        if (e.removed) continue;
-        m::SketchGeometryDef def;
-        if (e.id <= ng) def = original.geometry[e.id - 1];
+    auto fromEntity = [&](const m::BoundSketch::Entity& e, m::SketchGeometryDef& def) {
         def.construction = s.is_construction(e.geo);
         switch (e.kind) {
             case K::Line:
                 def.type = m::SketchGeometryType::Line;
-                def.start = pt(e.start);
-                def.end = pt(e.end);
+                def.start = dataPt(e.start);
+                def.end = dataPt(e.end);
                 break;
             case K::Circle:
                 def.type = m::SketchGeometryType::Circle;
-                def.center = pt(e.center);
+                def.center = dataPt(e.center);
                 if (def.projection < 0) def.radius = num(s.circle(e.geo.id).radius);
                 break;
-            case K::Arc: {
+            case K::Arc:
                 def.type = m::SketchGeometryType::Arc;
-                def.center = pt(e.center);
-                def.start = pt(e.start);
-                def.end = pt(e.end);
+                def.center = dataPt(e.center);
+                def.start = dataPt(e.start);
+                def.end = dataPt(e.end);
                 def.counterClockwise = e.counterClockwise;
                 break;
-            }
             case K::Ellipse:
                 def.type = m::SketchGeometryType::Ellipse;
-                def.center = pt(e.center);
-                def.focus = pt(e.focus);
+                def.center = dataPt(e.center);
+                def.focus = dataPt(e.focus);
                 def.radius = num(s.ellipse(e.geo.id).minor_radius);
                 break;
             case K::EllipticalArc:
                 def.type = m::SketchGeometryType::EllipticalArc;
-                def.center = pt(e.center);
-                def.focus = pt(e.focus);
-                def.start = pt(e.start);
-                def.end = pt(e.end);
+                def.center = dataPt(e.center);
+                def.focus = dataPt(e.focus);
+                def.start = dataPt(e.start);
+                def.end = dataPt(e.end);
                 def.counterClockwise = e.counterClockwise;
                 def.radius = num(s.ellipse_arc(e.geo.id).minor_radius);
                 break;
@@ -834,7 +746,7 @@ Converted toData(const Built& b, const m::SketchData& original) {
                 const s2::BSplineData& sd = s.bspline(e.geo.id);
                 def.type = m::SketchGeometryType::BSpline;
                 def.poles.clear();
-                for (s2::Id q : sd.poles) def.poles.push_back(pt(q));
+                for (s2::Id q : sd.poles) def.poles.push_back(dataPt(q));
                 def.degree = sd.degree;
                 def.knots = sd.knots;
                 def.multiplicities = sd.multiplicities;
@@ -843,13 +755,59 @@ Converted toData(const Built& b, const m::SketchData& original) {
                 break;
             }
         }
+    };
+    out.geometryMap.assign(ng + 1, 0);
+    for (std::size_t g = 0; g < ng; ++g) {
+        m::SketchGeometryDef def = original.geometry[g];
+        const bool group = def.type == m::SketchGeometryType::BlockInstance || def.type == m::SketchGeometryType::Derived;
+        const bool kept = group || def.type == m::SketchGeometryType::InterpolatedSpline ||
+                          def.type == m::SketchGeometryType::Conic || def.type == m::SketchGeometryType::Parabola;
+        if (!group && b.bs.entity(b.geometryEntity[g]).removed) continue;
+        if (kept) {
+            for (int* f : {&def.start, &def.end, &def.center, &def.focus, &def.control}) *f = dataPt(*f);
+            for (int& p : def.poles) p = dataPt(p);
+        } else {
+            fromEntity(b.bs.entity(b.geometryEntity[g]), def);
+        }
+        out.data.geometry.push_back(def);
+        out.geometryMap[g + 1] = static_cast<int>(out.data.geometry.size());
+        if (!group) out.entityMap[b.geometryEntity[g]] = out.geometryMap[g + 1];
+    }
+    for (const auto& [bsId, oldId] : b.dataEntity) {
+        if (oldId < base) continue;
+        const int g = oldId / base - 1;
+        if (out.geometryMap[static_cast<std::size_t>(g) + 1] == 0) continue;
+        out.entityMap[bsId] = out.geometryMap[static_cast<std::size_t>(g) + 1] * base + oldId % base;
+    }
+    for (const auto& e : b.bs.entities()) {
+        if (e.removed || b.dataEntity.count(e.id)) continue;  // created by a tool
+        m::SketchGeometryDef def;
+        fromEntity(e, def);
         out.data.geometry.push_back(def);
         out.entityMap[e.id] = static_cast<int>(out.data.geometry.size());
     }
+    out.data.blocks = original.blocks;
+
     auto ent = [&](const s2::Geo& g) {
         auto id = b.bs.entityOf(g);
-        if (!id || out.entityMap[*id] == 0) throw std::logic_error("constraint operand is not a live entity");
-        return out.entityMap[*id];
+        if (!id) throw std::logic_error("constraint operand is not a live entity");
+        auto it = out.entityMap.find(*id);
+        if (it == out.entityMap.end()) throw std::logic_error("constraint operand is not a live entity");
+        return it->second;
+    };
+    // Point operand: a data point, or a point of a group (number of the group moves with it).
+    auto pt = [&](s2::Id id) {
+        auto pd = b.pointData.find(id);
+        if (pd != b.pointData.end() && pd->second >= base) {
+            const int g = pd->second / base - 1;
+            const int ng2 = out.geometryMap[static_cast<std::size_t>(g) + 1];
+            if (ng2 == 0) throw std::logic_error("constraint operand is a point of a removed group");
+            return ng2 * base + pd->second % base;
+        }
+        if (static_cast<std::size_t>(id) >= out.pointMap.size() || out.pointMap[static_cast<std::size_t>(id)] < 0) {
+            throw std::logic_error("constraint operand is not a live point");
+        }
+        return out.pointMap[static_cast<std::size_t>(id)];
     };
     using CK = s2::ConstraintKind;
     for (int tag = 1; tag <= static_cast<int>(s.constraint_count()); ++tag) {
@@ -885,15 +843,28 @@ Converted toData(const Built& b, const m::SketchData& original) {
             case CK::Diameter:
             case CK::ArcLength:
             case CK::MajorRadius:
-            case CK::MinorRadius: def.a = ent(info.a); break;
+            case CK::MinorRadius:
+            case CK::CurveLength: def.a = ent(info.a); break;
             case CK::Angle:
             case CK::Parallel:
             case CK::Perpendicular:
             case CK::Tangent:
             case CK::Equal:
             case CK::Concentric:
+            case CK::Collinear:
+            case CK::EqualCurvature:
+            case CK::CurvatureContinuous:
                 def.a = ent(info.a);
                 def.b = ent(info.b);
+                break;
+            case CK::AxisAngle:
+                def.a = ent(info.a);
+                def.b = static_cast<int>(info.value2);
+                break;
+            case CK::QuadrantDistance:
+                def.a = pt(info.a.id);
+                def.b = ent(info.b);
+                def.c = static_cast<int>(info.value2);
                 break;
             case CK::Symmetric:
                 def.a = pt(info.a.id);
@@ -922,12 +893,14 @@ Converted toData(const Built& b, const m::SketchData& original) {
                 }
                 break;
             }
+            case CK::SplineThrough:
+            case CK::SplineDerivative: throw std::logic_error("internal constraint of a spline through points");
         }
         out.data.constraints.push_back(def);
         out.constraintMap[tag] = static_cast<int>(out.data.constraints.size());
     }
     for (m::SketchEntityId r : original.regions) {
-        if (r < out.entityMap.size() && out.entityMap[r] > 0) out.data.regions.push_back(static_cast<m::SketchEntityId>(out.entityMap[r]));
+        if (r < out.geometryMap.size() && out.geometryMap[r] > 0) out.data.regions.push_back(static_cast<m::SketchEntityId>(out.geometryMap[r]));
     }
     return out;
 }
@@ -938,17 +911,22 @@ double numberArg(const val& tool, const char* field) {
     return v.as<double>();
 }
 
-m::SketchEntityId entityArg(const val& v, std::size_t count, const std::string& what) {
+// An entity number of the sketch data (curves of groups included) as the solver entity.
+m::SketchEntityId entityArg(const Built& b, const val& v, std::size_t count, const std::string& what) {
     const int id = requireInt(v, what);
-    if (id < 1 || static_cast<std::size_t>(id) > count) {
+    if (id < kGroupBase && (id < 1 || static_cast<std::size_t>(id) > count)) {
         throw InputError(what + ": no sketch entity " + std::to_string(id) + " (1.." + std::to_string(count) + ")");
     }
-    return static_cast<m::SketchEntityId>(id);
+    try {
+        return b.entity(id).id;
+    } catch (const std::exception& e) {
+        throw InputError(what + ": " + e.what());
+    }
 }
 
-std::vector<m::SketchEntityId> entityList(const val& v, std::size_t count, const std::string& what) {
+std::vector<m::SketchEntityId> entityList(const Built& b, const val& v, std::size_t count, const std::string& what) {
     std::vector<m::SketchEntityId> out;
-    for (const val& e : arrayItems(v, what)) out.push_back(entityArg(e, count, what + "[]"));
+    for (const val& e : arrayItems(v, what)) out.push_back(entityArg(b, e, count, what + "[]"));
     if (out.empty()) throw InputError(what + " must not be empty");
     return out;
 }
@@ -957,6 +935,28 @@ m::Point2 xyArg(const val& v, const std::string& what) {
     const std::vector<val> xy = arrayItems(v, what);
     if (xy.size() != 2 || !xy[0].isNumber() || !xy[1].isNumber()) throw InputError(what + " must be [x, y]");
     return {xy[0].as<double>(), xy[1].as<double>()};
+}
+
+// Entity numbers of the data (not of groups) for the tools that work on the data itself.
+std::vector<m::SketchEntityId> dataEntityList(const val& v, std::size_t count, const std::string& what) {
+    std::vector<m::SketchEntityId> out;
+    for (const val& e : arrayItems(v, what)) {
+        const int id = requireInt(e, what + "[]");
+        if (id < 1 || static_cast<std::size_t>(id) > count) throw InputError(what + "[]: no sketch entity " + std::to_string(id));
+        out.push_back(static_cast<m::SketchEntityId>(id));
+    }
+    return out;
+}
+
+val kindsJs(const m::AutoConstrainResult& r) {
+    val kinds = val::array();
+    for (const auto& [name, n] : r.kinds) {
+        val o = val::object();
+        o.set("kind", name);
+        o.set("count", n);
+        kinds.call<void>("push", o);
+    }
+    return kinds;
 }
 
 val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
@@ -973,10 +973,59 @@ val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
         }
         const std::size_t ng = data.geometry.size();
         const bool constrain = !present(tool["constrain"]) || optionalBool(tool, "constrain", true, "tool");
+
+        // Tools that edit the sketch data itself (blocks): no round trip through the solver system.
+        if (name == "make-block" || name == "insert-block" || name == "explode-block") {
+            k::Result<m::BlockEditResult> br = k::Result<m::BlockEditResult>::failure(k::ErrorCode::InvalidInput, "");
+            if (name == "make-block") {
+                std::optional<m::Point2> origin;
+                if (present(tool["origin"])) origin = xyArg(tool["origin"], "tool.origin");
+                br = m::makeSketchBlock(data, b, dataEntityList(tool["entities"], ng, "tool.entities"),
+                                        requireString(tool["blockName"], "tool.blockName"), origin);
+            } else if (name == "insert-block") {
+                br = m::insertSketchBlock(data, requireInt(tool["block"], "tool.block"), xyArg(tool["at"], "tool.at"),
+                                          present(tool["angle"]) ? numberArg(tool, "angle") : 0.0,
+                                          present(tool["scale"]) ? numberArg(tool, "scale") : 1.0);
+            } else {
+                const int e = requireInt(tool["entity"], "tool.entity");
+                if (e < 1 || static_cast<std::size_t>(e) > ng) throw InputError("tool.entity: no sketch entity " + std::to_string(e));
+                br = m::explodeSketchBlock(data, b, static_cast<m::SketchEntityId>(e));
+            }
+            if (!br) return failure(br.error());
+            const m::BlockEditResult& res = br.value();
+            val o = val::object();
+            o.set("sketch", toJs(res.data));
+            val created = val::array(), points = val::array();
+            if (name == "explode-block") {
+                for (auto e : res.created) created.call<void>("push", static_cast<double>(e));
+                for (int p : res.points) points.call<void>("push", p);
+            } else {
+                created.call<void>("push", static_cast<double>(res.entity));
+                points.call<void>("push", res.originPoint);
+            }
+            o.set("created", created);
+            o.set("modified", val::array());
+            o.set("removed", val::array());
+            o.set("points", points);
+            o.set("constraints", val::array());
+            o.set("block", res.block);
+            o.set("droppedConstraints", res.droppedConstraints);
+            return success(o);
+        }
+
         m::BoundSketch& bs = b.bs;
+        // Points and entities the automatic tools leave alone: poles of splines through points,
+        // points and curves of blocks and derived curves.
+        std::set<s2::Id> excludePoints(b.hiddenPoints.begin(), b.hiddenPoints.end());
+        for (const auto& [id, p] : b.groupPoint) excludePoints.insert(p);
+        std::set<m::SketchEntityId> excludeEntities;
+        for (const auto& [id, e] : b.groupEntity) excludeEntities.insert(e);
+        for (const auto& ip : b.interpolations) excludeEntities.insert(ip.entity);
+
         k::Result<m::SketchEditResult> r = k::Result<m::SketchEditResult>::failure(k::ErrorCode::InvalidInput, "");
+        std::optional<m::AutoConstrainResult> autoResult;
         if (name == "trim" || name == "extend") {
-            const auto e = entityArg(tool["entity"], ng, "tool.entity");
+            const auto e = entityArg(b, tool["entity"], ng, "tool.entity");
             const m::Point2 pick = xyArg(tool["pick"], "tool.pick");
             r = name == "trim" ? m::trimEntity(bs, e, pick) : m::extendEntity(bs, e, pick);
         } else if (name == "offset") {
@@ -989,47 +1038,88 @@ val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
                 if (corners == "round") o.corners = m::OffsetCorners::Round;
                 else if (corners != "extend") throw InputError("tool.corners must be 'extend' or 'round'");
             }
-            r = m::offsetChain(bs, entityList(tool["chain"], ng, "tool.chain"), o);
+            r = m::offsetChain(bs, entityList(b, tool["chain"], ng, "tool.chain"), o);
         } else if (name == "mirror") {
-            r = m::mirrorEntities(bs, entityList(tool["entities"], ng, "tool.entities"),
-                                  entityArg(tool["axis"], ng, "tool.axis"), constrain);
+            r = m::mirrorEntities(bs, entityList(b, tool["entities"], ng, "tool.entities"),
+                                  entityArg(b, tool["axis"], ng, "tool.axis"), constrain);
         } else if (name == "linear-pattern") {
-            r = m::linearPattern(bs, entityList(tool["entities"], ng, "tool.entities"), xyArg(tool["step"], "tool.step"),
+            r = m::linearPattern(bs, entityList(b, tool["entities"], ng, "tool.entities"), xyArg(tool["step"], "tool.step"),
                                  requireInt(tool["count"], "tool.count"), constrain);
         } else if (name == "circular-pattern") {
             const int c = requireInt(tool["center"], "tool.center");
             if (c < 0 || static_cast<std::size_t>(c) >= data.points.size()) throw InputError("tool.center: no sketch point " + std::to_string(c));
-            r = m::circularPattern(bs, entityList(tool["entities"], ng, "tool.entities"), c,
+            r = m::circularPattern(bs, entityList(b, tool["entities"], ng, "tool.entities"), c,
                                    requireInt(tool["count"], "tool.count"), numberArg(tool, "angle"), constrain);
         } else if (name == "fillet") {
-            r = m::filletCorner(bs, entityArg(tool["a"], ng, "tool.a"), entityArg(tool["b"], ng, "tool.b"),
+            r = m::filletCorner(bs, entityArg(b, tool["a"], ng, "tool.a"), entityArg(b, tool["b"], ng, "tool.b"),
                                 numberArg(tool, "radius"));
         } else if (name == "chamfer") {
-            r = m::chamferCorner(bs, entityArg(tool["a"], ng, "tool.a"), entityArg(tool["b"], ng, "tool.b"),
+            r = m::chamferCorner(bs, entityArg(b, tool["a"], ng, "tool.a"), entityArg(b, tool["b"], ng, "tool.b"),
                                  numberArg(tool, "d1"), numberArg(tool, "d2"));
+        } else if (name == "polygon") {
+            m::PolygonOptions po;
+            po.sides = requireInt(tool["sides"], "tool.sides");
+            po.center = xyArg(tool["center"], "tool.center");
+            po.radius = numberArg(tool, "radius");
+            if (present(tool["rotation"])) po.rotationDegrees = numberArg(tool, "rotation");
+            if (present(tool["kind"])) {
+                const std::string kind = requireString(tool["kind"], "tool.kind");
+                if (kind == "circumscribed") po.kind = m::PolygonKind::Circumscribed;
+                else if (kind != "inscribed") throw InputError("tool.kind must be 'inscribed' or 'circumscribed'");
+            }
+            po.constrain = constrain;
+            r = m::addPolygon(bs, po);
+        } else if (name == "auto-constrain" || name == "auto-dimension") {
+            k::Result<m::AutoConstrainResult> ar = k::Result<m::AutoConstrainResult>::failure(k::ErrorCode::InvalidInput, "");
+            if (name == "auto-constrain") {
+                m::AutoConstrainOptions ao;
+                ao.exclude = excludePoints;
+                ao.excludeEntities = excludeEntities;
+                if (present(tool["tolerance"])) ao.distanceTolerance = numberArg(tool, "tolerance");
+                if (present(tool["angle"])) ao.angleToleranceDegrees = numberArg(tool, "angle");
+                ar = m::autoConstrain(bs, ao);
+            } else {
+                m::AutoDimensionOptions ao;
+                ao.exclude = excludePoints;
+                ao.excludeEntities = excludeEntities;
+                if (present(tool["max"])) ao.maxDimensions = requireInt(tool["max"], "tool.max");
+                ar = m::autoDimension(bs, ao);
+            }
+            if (!ar) return failure(ar.error());
+            autoResult = ar.value();
+            r = static_cast<m::SketchEditResult>(ar.value());
         } else {
             throw InputError("unknown tool '" + name +
-                             "' (trim, extend, offset, mirror, linear-pattern, circular-pattern, fillet, chamfer)");
+                             "' (trim, extend, offset, mirror, linear-pattern, circular-pattern, fillet, chamfer, polygon, "
+                             "auto-constrain, auto-dimension, make-block, insert-block, explode-block)");
         }
         if (!r) return failure(r.error());
-        const Converted c = toData(b, data);
+        Converted c;
+        try {
+            c = toData(b, data);
+        } catch (const std::logic_error& e) {
+            return failure("InvalidInput", std::string("the result of '") + name + "' cannot be stored in the sketch: " + e.what());
+        }
         const m::SketchEditResult& res = r.value();
-        auto ids = [&](const std::vector<m::SketchEntityId>& list, bool mapped) {
+        auto ids = [&](const std::vector<m::SketchEntityId>& list) {
             val a = val::array();
             for (auto e : list) {
-                if (!mapped) {
-                    a.call<void>("push", static_cast<double>(e));
-                } else if (e < c.entityMap.size() && c.entityMap[e] > 0) {
-                    a.call<void>("push", c.entityMap[e]);
-                }
+                auto it = c.entityMap.find(e);
+                if (it != c.entityMap.end()) a.call<void>("push", it->second);
             }
             return a;
         };
         val o = val::object();
         o.set("sketch", toJs(c.data));
-        o.set("created", ids(res.created, true));
-        o.set("modified", ids(res.modified, true));
-        o.set("removed", ids(res.removed, false));
+        o.set("created", ids(res.created));
+        o.set("modified", ids(res.modified));
+        // Removed entities are reported by their number in the input data.
+        val removed = val::array();
+        for (auto e : res.removed) {
+            auto it = b.dataEntity.find(e);
+            removed.call<void>("push", static_cast<double>(it != b.dataEntity.end() ? it->second : e));
+        }
+        o.set("removed", removed);
         val pts = val::array();
         for (auto p : res.points) {
             if (static_cast<std::size_t>(p) < c.pointMap.size() && c.pointMap[p] >= 0) pts.call<void>("push", c.pointMap[p]);
@@ -1044,6 +1134,11 @@ val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
         if (res.dimension != 0) {
             auto it = c.constraintMap.find(res.dimension);
             if (it != c.constraintMap.end()) o.set("dimension", it->second);
+        }
+        if (autoResult) {
+            o.set("dof", autoResult->dof);
+            o.set("definition", autoResult->definition);
+            o.set("kinds", kindsJs(*autoResult));
         }
         return success(o);
     });
@@ -1125,6 +1220,71 @@ val docSketchProject(std::uint32_t handle, val featureId, val sketch, val elemen
     });
 }
 
+// ------------------------------------------------------------------ curves derived from the model
+
+// Adds a Derived curve group (docs/modeling/SKETCH.md, "Эскиз уровня 2"): the silhouette of faces
+// seen along the sketch normal, their section by the sketch plane, or the offset of a face's
+// outer boundary. spec = {mode: 'silhouette' | 'section' | 'offset', faces: [index, ...] (faces of
+// the body the sketch is drawn on, target before:<feature>), distance (offset: expression),
+// construction}. The faces become references of the node's 'derived' slot (changed at once); the
+// curves appear at the next rebuild of the node. Returns {sketch, created, references}.
+val docSketchDerive(std::uint32_t handle, val featureId, val sketch, val spec) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        const m::FeatureInfo f = sketchFeature(doc, featureId);
+        m::SketchData data = sketchFromJs(sketch);
+        if (!isObject(spec)) throw InputError("spec must be {mode, faces, ...}");
+        const std::string mode = requireString(spec["mode"], "spec.mode");
+        if (mode != "silhouette" && mode != "section" && mode != "offset") {
+            throw InputError("spec.mode must be 'silhouette', 'section' or 'offset', is '" + mode + "'");
+        }
+        const m::NamedShape shape = targetShape(doc, val("before:" + f.id));
+        std::vector<int> faces;
+        for (const val& q : arrayItems(spec["faces"], "spec.faces")) {
+            const int index = requireInt(q, "spec.faces[]");
+            if (index < 0 || static_cast<std::size_t>(index) >= shape.count(m::ElementKind::Face)) {
+                throw InputError("face index " + std::to_string(index) + " is out of range (body has " +
+                                 std::to_string(shape.count(m::ElementKind::Face)) + ")");
+            }
+            if (std::find(faces.begin(), faces.end(), index) == faces.end()) faces.push_back(index);
+        }
+        if (faces.empty()) throw InputError("spec.faces must name at least one face");
+        if (mode == "offset" && faces.size() != 1) throw InputError("the offset of face edges takes one face, got " + std::to_string(faces.size()));
+        std::vector<m::TopoReference> refs;
+        if (auto it = f.references.find("derived"); it != f.references.end()) refs = it->second;
+        const std::size_t before = refs.size();
+        m::SketchGeometryDef def;
+        def.type = m::SketchGeometryType::Derived;
+        def.derive = mode;
+        def.construction = !present(spec["construction"]) || optionalBool(spec, "construction", true, "spec");
+        if (present(spec["distance"])) def.distance = expression(spec["distance"], "spec.distance");
+        if (mode == "offset" && def.distance == "0") throw InputError("spec.distance: the offset distance must not be zero");
+        for (int index : faces) {
+            auto ref = m::makeReference(shape, shape.element(m::ElementKind::Face, static_cast<std::size_t>(index)));
+            if (!ref) return failure(ref.error());
+            int slot = -1;
+            for (std::size_t r = 0; r < refs.size(); ++r) {
+                if (refs[r].name == ref.value().name && refs[r].kind == ref.value().kind) slot = static_cast<int>(r);
+            }
+            if (slot < 0) {
+                slot = static_cast<int>(refs.size());
+                refs.push_back(ref.value());
+            }
+            def.sources.push_back(slot);
+        }
+        if (refs.size() != before) {
+            if (auto st = doc.setReferences(f.id, "derived", refs); !st) return failure(st.error());
+        }
+        data.geometry.push_back(std::move(def));
+        val created = val::array();
+        created.call<void>("push", static_cast<double>(data.geometry.size()));
+        val o = val::object();
+        o.set("sketch", toJs(data));
+        o.set("created", created);
+        o.set("references", static_cast<double>(refs.size()));
+        return success(o);
+    });
+}
+
 }  // namespace
 
 }  // namespace bendcore::wasm_modeling
@@ -1133,4 +1293,5 @@ EMSCRIPTEN_BINDINGS(bendcore_sketch_editor) {
     emscripten::function("docSketchSolve", &bendcore::wasm_modeling::docSketchSolve);
     emscripten::function("docSketchEdit", &bendcore::wasm_modeling::docSketchEdit);
     emscripten::function("docSketchProject", &bendcore::wasm_modeling::docSketchProject);
+    emscripten::function("docSketchDerive", &bendcore::wasm_modeling::docSketchDerive);
 }
