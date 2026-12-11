@@ -3,7 +3,12 @@
 
 #include "feature_common.hpp"
 
+#include <BRepAdaptor_CompCurve.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
+#include <GCPnts_AbscissaPoint.hxx>
+#include <GeomAPI_ProjectPointOnSurf.hxx>
+#include <TColStd_Array1OfReal.hxx>
 #include <BRepGProp.hxx>
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
@@ -110,6 +115,88 @@ Result<TopoDS_Shape> thicken(TopoDS_Shape& tool, History& history, const ThinWal
 
 bool samePoint(const gp_Pnt& a, const gp_Pnt& b, double tol) { return a.Distance(b) <= tol; }
 
+// Закручивание (A3): сечения профиля, расставленные вдоль траектории и повёрнутые вокруг неё на угол,
+// пропорциональный длине дуги; тело строится гладкой поверхностью по сечениям
+// (BRepOffsetAPI_ThruSections). Вспомогательная траектория MakePipeShell::SetMode(wire, ...) для
+// винтовых граней даёт погрешность объёма в проценты (предел степени и числа сегментов
+// приближения), поэтому закрученное тело строится по сечениям с шагом не более kTwistStep.
+constexpr double kTwistStep = 6.0 * M_PI / 180.0;
+
+struct TwistStations {
+    std::vector<gp_Trsf> moves;  // жёсткое перемещение профиля в каждое сечение (первое — тождественное)
+};
+
+Result<TwistStations> twistStations(const TopoDS_Wire& path, const Profile& profile, const SweepTwist& twist) {
+    BRepAdaptor_CompCurve curve(path);
+    const double length = GCPnts_AbscissaPoint::Length(curve);
+    if (!(length > 1e-9)) return Error{ErrorCode::InvalidInput, "sweep path has zero length"};
+    const double total = twist.angle * length / twist.length;
+    // Излом траектории: касательные по обе стороны стыка рёбер не совпадают.
+    {
+        TColStd_Array1OfReal knots(1, curve.NbIntervals(GeomAbs_C0) + 1);
+        curve.Intervals(knots, GeomAbs_C0);
+        const double span = curve.LastParameter() - curve.FirstParameter();
+        for (int i = knots.Lower() + 1; i < knots.Upper(); ++i) {
+            gp_Pnt a, b;
+            gp_Vec ta, tb;
+            curve.D1(knots(i) - 1e-7 * span, a, ta);
+            curve.D1(knots(i) + 1e-7 * span, b, tb);
+            if (ta.Magnitude() > 1e-12 && tb.Magnitude() > 1e-12 && ta.Angle(tb) > 1e-3)
+                return Error{ErrorCode::Unsupported,
+                             "twist is not supported along a path with sharp corners: use a tangent-continuous path"};
+        }
+    }
+    // Суммарный поворот касательной: число сечений по шагу kTwistStep.
+    const int fine = 400;
+    double turning = 0.0;
+    {
+        gp_Vec prev;
+        for (int i = 0; i <= fine; ++i) {
+            GCPnts_AbscissaPoint ap(curve, length * i / fine, curve.FirstParameter());
+            gp_Pnt pt;
+            gp_Vec d;
+            curve.D1(ap.Parameter(), pt, d);
+            if (i > 0 && prev.Magnitude() > 1e-12 && d.Magnitude() > 1e-12) turning += prev.Angle(d);
+            prev = d;
+        }
+    }
+    const int n = std::clamp(static_cast<int>(std::ceil(std::max(std::abs(total), turning) / kTwistStep)), 8, 720);
+
+    TwistStations out;
+    const gp_Dir xDir = profile.placement.XDirection();
+    gp_Vec normal;
+    gp_Ax3 frame0;
+    for (int i = 0; i <= n; ++i) {
+        const double s = length * i / n;
+        GCPnts_AbscissaPoint ap(curve, s, curve.FirstParameter());
+        if (!ap.IsDone()) return Error{ErrorCode::OperationFailed, "cannot parametrise the sweep path by length"};
+        gp_Pnt pt;
+        gp_Vec d1;
+        curve.D1(ap.Parameter(), pt, d1);
+        if (d1.Magnitude() < 1e-12) return Error{ErrorCode::InvalidInput, "sweep path has a degenerate tangent"};
+        const gp_Vec t = d1.Normalized();
+        if (i == 0) {
+            normal = gp_Vec(xDir) - t * gp_Vec(xDir).Dot(t);
+            if (normal.Magnitude() < 1e-9) {
+                const gp_Vec y(profile.placement.YDirection());
+                normal = y - t * y.Dot(t);
+            }
+            if (normal.Magnitude() < 1e-9) return Error{ErrorCode::InvalidInput, "sweep path is parallel to the profile"};
+        } else {
+            normal -= t * normal.Dot(t);  // перенос без вращения (кадр Бишопа)
+        }
+        normal.Normalize();
+        const double phi = total * s / length;
+        const gp_Vec n2 = normal * std::cos(phi) + t.Crossed(normal) * std::sin(phi);
+        const gp_Ax3 frame(pt, gp_Dir(t), gp_Dir(n2));
+        if (i == 0) frame0 = frame;
+        gp_Trsf move;
+        move.SetDisplacement(frame0, frame);
+        out.moves.push_back(move);
+    }
+    return out;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------- цепочка рёбер
@@ -183,6 +270,16 @@ Result<FeatureResult> sweep(const Profile& profile, const TopoDS_Wire& pathIn, c
         return Error{ErrorCode::InvalidInput, "sweep path is empty"};
     if (p.orientation == SweepOrientation::Guide && (p.guide.IsNull() || !TopExp_Explorer(p.guide, TopAbs_EDGE).More()))
         return Error{ErrorCode::InvalidInput, "guide orientation needs a guide curve"};
+    if (p.orientation == SweepOrientation::Support && p.support.IsNull())
+        return Error{ErrorCode::InvalidInput, "support orientation needs a support face"};
+    if (p.twist) {
+        if (!(std::isfinite(p.twist->angle) && std::isfinite(p.twist->length) && p.twist->length > 0.0))
+            return Error{ErrorCode::InvalidInput, "twist needs a finite angle and a length > 0"};
+        if (p.orientation != SweepOrientation::CorrectedFrenet)
+            return Error{ErrorCode::Unsupported,
+                         "twist is combined only with the corrected Frenet orientation (guide, support, fixed and "
+                         "binormal orientations already fix the profile rotation)"};
+    }
     try {
         // Траектория, которая кончается в плоскости профиля (цепочка рёбер модели обходится от
         // любого свободного конца), обходится в обратную сторону.
@@ -218,6 +315,23 @@ Result<FeatureResult> sweep(const Profile& profile, const TopoDS_Wire& pathIn, c
         if (pln.value().Distance(start) > 1e-6 * std::max(1.0, diag))
             return Error{ErrorCode::InvalidInput, "sweep path does not start in the profile plane"};
 
+        if (p.orientation == SweepOrientation::Support) {
+            // Траектория лежит на вспомогательной поверхности: проверка начала и конца.
+            const double tolSurf = 1e-5 * std::max(1.0, diag);
+            for (const gp_Pnt& pt : {start, end}) {
+                GeomAPI_ProjectPointOnSurf proj(pt, BRep_Tool::Surface(p.support));
+                if (proj.NbPoints() == 0 || proj.LowerDistance() > tolSurf)
+                    return Error{ErrorCode::InvalidInput, "the sweep path does not lie on the support face"};
+            }
+        }
+        std::optional<TwistStations> twisted;
+        if (p.twist && std::abs(p.twist->angle) > 1e-12) {
+            if (closedPath) return Error{ErrorCode::Unsupported, "twist along a closed path is not supported"};
+            auto st = twistStations(path, profile, *p.twist);
+            if (!st) return st.error();
+            twisted = std::move(st.value());
+        }
+
         auto base = transformCopy(profile.face, gp_Trsf());
         if (!base) return base.error();
         const TopoDS_Face copyFace = TopoDS::Face(base.value().shape);
@@ -227,35 +341,64 @@ Result<FeatureResult> sweep(const Profile& profile, const TopoDS_Wire& pathIn, c
         std::vector<TopoDS_Shape> solids;
         ShapeMap lateralAll;
         for (std::size_t w = 0; w < wires.size(); ++w) {
-            std::optional<BRepOffsetAPI_MakePipeShell> ps;
-            for (BRepBuilderAPI_TransitionMode transition : {BRepBuilderAPI_RightCorner, BRepBuilderAPI_Transformed}) {
-                ps.emplace(path);
-                switch (p.orientation) {
-                    case SweepOrientation::CorrectedFrenet: ps->SetMode(false); break;
-                    case SweepOrientation::Frenet: ps->SetMode(true); break;
-                    case SweepOrientation::Fixed:
-                        ps->SetMode(gp_Ax2(start, profile.placement.Direction(), profile.placement.XDirection()));
-                        break;
-                    case SweepOrientation::Binormal: ps->SetMode(p.binormal); break;
-                    case SweepOrientation::Guide: ps->SetMode(p.guide, true, BRepFill_NoContact); break;
-                }
-                ps->SetTransitionMode(transition);
-                ps->Add(wires[w], false, false);
-                ps->Build();
-                if (ps->IsDone() && ps->MakeSolid()) break;
-                ps.reset();
-            }
-            if (!ps) {
-                return Error{ErrorCode::OperationFailed,
-                             "BRepOffsetAPI_MakePipeShell failed for profile contour #" + std::to_string(w + 1)};
-            }
-            const TopoDS_Shape solid = ps->Shape();
-            if (countSolids(solid) != 1)
-                return Error{ErrorCode::OperationFailed, "sweep of contour #" + std::to_string(w + 1) + " is not a solid"};
+            TopoDS_Shape solid;
             ShapeMap wireMap, resMap, lateral;
             TopExp::MapShapes(wires[w], wireMap);
-            TopExp::MapShapes(solid, resMap);
-            addSweepGenerations(history, *ps, base.value().pairs, wireMap, resMap, &lateral);
+            if (twisted) {
+                BRepOffsetAPI_ThruSections ts(true, false, 1e-6);
+                ts.CheckCompatibility(false);
+                for (std::size_t k = 0; k < twisted->moves.size(); ++k) {
+                    if (k == 0) {  // первое сечение — сам контур копии профиля: по нему история
+                        ts.AddWire(wires[w]);
+                        continue;
+                    }
+                    BRepBuilderAPI_Transform tr(wires[w], twisted->moves[k], true);
+                    ts.AddWire(TopoDS::Wire(tr.Shape()));
+                }
+                ts.Build();
+                if (!ts.IsDone())
+                    return Error{ErrorCode::OperationFailed,
+                                 "BRepOffsetAPI_ThruSections failed for the twisted contour #" + std::to_string(w + 1)};
+                solid = ts.Shape();
+                if (countSolids(solid) != 1)
+                    return Error{ErrorCode::OperationFailed,
+                                 "twisted sweep of contour #" + std::to_string(w + 1) + " is not a solid"};
+                TopExp::MapShapes(solid, resMap);
+                addSweepGenerations(history, ts, base.value().pairs, wireMap, resMap, &lateral);
+            } else {
+                std::optional<BRepOffsetAPI_MakePipeShell> ps;
+                for (BRepBuilderAPI_TransitionMode transition : {BRepBuilderAPI_RightCorner, BRepBuilderAPI_Transformed}) {
+                    ps.emplace(path);
+                    switch (p.orientation) {
+                        case SweepOrientation::CorrectedFrenet: ps->SetMode(false); break;
+                        case SweepOrientation::Frenet: ps->SetMode(true); break;
+                        case SweepOrientation::Fixed:
+                            ps->SetMode(gp_Ax2(start, profile.placement.Direction(), profile.placement.XDirection()));
+                            break;
+                        case SweepOrientation::Binormal: ps->SetMode(p.binormal); break;
+                        case SweepOrientation::Guide: ps->SetMode(p.guide, true, BRepFill_NoContact); break;
+                        case SweepOrientation::Support:
+                            if (!ps->SetMode(p.support))
+                                return Error{ErrorCode::OperationFailed,
+                                             "the support face is not accepted by BRepOffsetAPI_MakePipeShell"};
+                            break;
+                    }
+                    ps->SetTransitionMode(transition);
+                    ps->Add(wires[w], false, false);
+                    ps->Build();
+                    if (ps->IsDone() && ps->MakeSolid()) break;
+                    ps.reset();
+                }
+                if (!ps) {
+                    return Error{ErrorCode::OperationFailed,
+                                 "BRepOffsetAPI_MakePipeShell failed for profile contour #" + std::to_string(w + 1)};
+                }
+                solid = ps->Shape();
+                if (countSolids(solid) != 1)
+                    return Error{ErrorCode::OperationFailed, "sweep of contour #" + std::to_string(w + 1) + " is not a solid"};
+                TopExp::MapShapes(solid, resMap);
+                addSweepGenerations(history, *ps, base.value().pairs, wireMap, resMap, &lateral);
+            }
             if (w == 0) addCaps(history, solid, lateral, profile.face, start,
                                 closedPath ? std::nullopt : std::optional<gp_Pnt>(end), profile.face);
             for (int i = 1; i <= lateral.Extent(); ++i) lateralAll.Add(lateral(i));
