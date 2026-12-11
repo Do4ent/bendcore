@@ -404,6 +404,7 @@ Excel читает кириллицу). Заголовок: `designation;name;<�
 | `BodyLinearPattern` | `count1, spacing1, count2, spacing2` | `bodies`, `edge1/2`; связи `axis1/2`; `direction1/2`, `reversed1/2`, `merge` | `copyBodies` |
 | `BodyCircularPattern` | `count, angle` | `bodies`, `axisFace`, `axisEdge`; связь `axis`; `axis`, `spacing`, `merge` | `copyBodies` |
 | `BodyMirror` | — | `bodies`, `face`; связь `plane`; `plane`, `merge` | `copyBodies` |
+| `SheetBaseFlange`, `SheetEdgeFlange`, `SheetContourFlange`, `SheetHem`, `SheetSketchedBend`, `SheetJog`, `SheetNormalCut`, `SheetCornerRelief`, `SheetCloseCorner`, `SheetForm`, `SheetConvert`, `SheetUnfold`, `SheetFold` | см. `docs/modeling/SHEET_METAL.md`, раздел 3 (значения по умолчанию — переменные `SheetThickness`, `BendRadius`, `KFactor`, `ReliefWidth`, `ReliefDepth`) | эскизы (`contour = open` для профиля), рёбра и грани листа; связь `unfold` у `SheetFold` | функции `sheet_metal.hpp`; роли `E<k>.Bend.Outer/Inner/Side1/Side2`, `E<k>.Flange.Outer/Inner/End`, `Form.<k>` и др. |
 | `Box`, `Cylinder` | `length, width, height, x, y, z` / `radius, height, x, y, z` | — | примитив: профиль (прямоугольник/круг) → `extrude` без цели → `applyTool` (Fuse с входом) |
 
 Имена, которые операции дают сами (`roles`): грани `Box` — `Top, Bottom, Front (YMin),
@@ -505,8 +506,10 @@ DatumCsys}`. Оси массивов и вращения принимают то
 JSON, `"format": "bendcore-part"`, `"version": 3`; с таблицей параметров — `"version": 4`
 (поле `"configurations"` — раздел «Таблица параметров»); со справочными сетками — `"version": 5`
 (поле `"referenceMeshes"` — раздел «Справочная сетка»); с сохранёнными сечениями и измерениями —
-`"version": 6` (`PartDocument::kFormatVersion`, поля `"sections"` и `"measurements"` — раздел
-«Сохранённые сечения и измерения»). Документ пишется наименьшей версией, вмещающей его
+`"version": 6` (поля `"sections"` и `"measurements"` — раздел
+«Сохранённые сечения и измерения»); с параметрами листового металла или узлами `Sheet*` — `"version": 7`
+(`PartDocument::kFormatVersion`, поле `"sheetMetal"`: выражения толщины, радиуса, K-фактора, источника K,
+рельефа, материала и ссылка `flatFixedFace`; `docs/modeling/SHEET_METAL.md`, разделы 2 и 6). Документ пишется наименьшей версией, вмещающей его
 содержимое, поэтому прежние версии программы отказывают файлу с сетками, сечениями или
 измерениями («newer than the supported»), а не теряют их молча:
 
