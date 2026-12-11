@@ -427,6 +427,35 @@ K-фактор или таблица гиба, тип и размеры разг
 
 ---
 
+## 6а. Готовые источники (решение пользователя 2026-12-11)
+
+Перед собственной разработкой этапа агент проверяет перечисленные источники и использует их, где они
+подходят. Готового модуля, встраиваемого целиком, нет: дерево построения, топологическое именование,
+формат файла, WASM-воркер, лента и сообщения RU/EN пишутся в bendcore. Заимствуются алгоритмы,
+расчёты и данные. Лицензии проверены по метаданным GitHub 2026-12-11; пометка «по памяти» — не
+проверена, агент проверяет файл LICENSE перед использованием.
+
+**Правило лицензий.** Код bendcore — MIT. Допускаются MIT, BSD, Apache-2.0, zlib. Перенос логики из
+Apache-2.0 — с указанием источника в комментарии файла и в `THIRD_PARTY_NOTICES.md` в корне
+(создаётся при первом заимствовании). GPL (SolveSpace, libigl, CGAL) — нельзя ни копировать, ни компоновать. LGPL (FreeCAD и его
+верстаки) — только изучение подхода, без копирования кода (их модули к тому же на Python). OCCT
+(LGPL-2.1) уже используется по решению проекта (`docs/kernel/OCCT_BUILD.md`).
+
+| Этап | Источник | Лицензия | Что взять |
+|---|---|---|---|
+| A3, A5, A6, B3–B6, D1 | OCCT 8.0.1 (уже в проекте) | LGPL-2.1 | `BRepAlgoAPI_Splitter`, `BRepAlgoAPI_Defeaturing`, `BRepOffsetAPI_MakeFilling`, `BRepBuilderAPI_Sewing`, `BRepOffsetAPI_MakeThickSolid`, `BRepOffsetAPI_MakePipeShell` (направляющие, закручивание, вспомогательная поверхность), `GeomFill_ConstrainedFilling`, `BRepFeat_SplitShape`, `BRepExtrema_*` |
+| A4, C2 | build123d/bd_warehouse | Apache-2.0 | Таблицы ISO резьб, крепежа, подшипников, труб и фланцев — для сверки размеров с нашими таблицами ГОСТ (не замена ГОСТ) |
+| B2, C1 | build123d/build123d | Apache-2.0 | Алгоритмы на OCCT: винтовая линия, резьба, обёртывание (`wrap`), тиснение (`emboss`), текст на грани — перенос логики в C++ |
+| C3 | beltoforion/muparser | BSD-2-Clause | Образец (или замена) вычислителя с условным оператором; сначала оценить расширение собственного `bendcore_formula` |
+| C4 | Тулкиты OCCT `TKRWMesh`, `TKDEGLTF`, `TKDEOBJ`; syoyo/tinygltf | LGPL-2.1; MIT | Экспорт glTF/OBJ — тулкитами OCCT; tinygltf — только если OCCT не покрывает нужное |
+| D2 | isl-org/Open3D | MIT (по памяти) | RANSAC-сегментация сетки на плоскости, цилиндры, сферы |
+| D3 | PixarAnimationStudios/OpenSubdiv | Modified Apache-2.0 (по памяти) | Подразделяемые поверхности (исследование D3) |
+| План сборок C1, C3 | flexible-collision-library/fcl; zeux/meshoptimizer | BSD-3 (по памяти); MIT | Столкновения и зазоры; упрощение сеток для LOD |
+| План сборок C2 (будущее) | projectchrono/chrono | BSD-3-Clause | Динамика механизмов |
+
+Не подходят: FreeCAD_SheetMetal, FreeCAD_FastenersWB (LGPL-2.1, Python), SolveSpace (GPL-3.0) — решатель
+3D-эскиза B2 пишется на Eigen по образцу решателя сопряжений, libigl (GPL-3.0).
+
 ## 7. Контроль готовности
 
 - После каждого этапа выполняется приёмка ветки (`scripts/accept_branch.sh`),
