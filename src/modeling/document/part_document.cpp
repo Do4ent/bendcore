@@ -277,12 +277,28 @@ namespace {
 Status checkSketch(const SketchData& s) {
     const int np = static_cast<int>(s.points.size());
     const int ng = static_cast<int>(s.geometry.size());
+    // Group operands (block instances, derived curves): (g + 1)·kSketchGroupBase + k; whether
+    // the group has that many points/entities is checked when the sketch is built.
+    auto group = [&](int id) {
+        const int g = id / kSketchGroupBase - 1;
+        if (g < 0 || g >= ng) return false;
+        const auto t = s.geometry[static_cast<std::size_t>(g)].type;
+        return t == SketchGeometryType::BlockInstance || t == SketchGeometryType::Derived;
+    };
     auto point = [&](int p, const std::string& where) -> Status {
+        if (p >= kSketchGroupBase && group(p)) return std::monostate{};
         if (p < 0 || p >= np) return fail(ErrorCode::InvalidInput, where + ": no sketch point " + std::to_string(p));
         return std::monostate{};
     };
     auto entity = [&](int e, const std::string& where) -> Status {
+        if (e > kSketchGroupBase && group(e) && e % kSketchGroupBase != 0) return std::monostate{};
         if (e < 1 || e > ng) return fail(ErrorCode::InvalidInput, where + ": no sketch entity " + std::to_string(e));
+        const auto t = s.geometry[static_cast<std::size_t>(e - 1)].type;
+        if (t == SketchGeometryType::BlockInstance || t == SketchGeometryType::Derived) {
+            return fail(ErrorCode::InvalidInput, where + ": sketch entity " + std::to_string(e) +
+                                                     " is a group; reference its curves (" + std::to_string(e) + "*" +
+                                                     std::to_string(kSketchGroupBase) + " + k)");
+        }
         return std::monostate{};
     };
     for (std::size_t k = 0; k < s.geometry.size(); ++k) {
@@ -317,6 +333,33 @@ Status checkSketch(const SketchData& s) {
                 if (g.poles.size() < 2) return fail(ErrorCode::InvalidInput, where + ": a B-spline needs at least 2 poles");
                 for (int p : g.poles) {
                     if (!(st = point(p, where))) return st;
+                }
+                break;
+            case SketchGeometryType::InterpolatedSpline:
+                if (g.poles.size() < 2) return fail(ErrorCode::InvalidInput, where + ": a spline through points needs at least 2 points");
+                for (int p : g.poles) {
+                    if (!(st = point(p, where))) return st;
+                }
+                for (const auto& t : g.tangents) {
+                    if (t.index < 0 || static_cast<std::size_t>(t.index) >= g.poles.size()) {
+                        return fail(ErrorCode::InvalidInput, where + ": tangent at through point #" + std::to_string(t.index) +
+                                                                 " of " + std::to_string(g.poles.size()));
+                    }
+                }
+                break;
+            case SketchGeometryType::Conic:
+            case SketchGeometryType::Parabola:
+                if (!(st = point(g.start, where)) || !(st = point(g.control, where)) || !(st = point(g.end, where))) return st;
+                break;
+            case SketchGeometryType::BlockInstance:
+                if (g.block < 0 || static_cast<std::size_t>(g.block) >= s.blocks.size()) {
+                    return fail(ErrorCode::InvalidInput, where + ": no sketch block " + std::to_string(g.block));
+                }
+                if (!(st = point(g.center, where))) return st;
+                break;
+            case SketchGeometryType::Derived:
+                if (g.derive != "silhouette" && g.derive != "section" && g.derive != "offset") {
+                    return fail(ErrorCode::InvalidInput, where + ": unknown derived mode '" + g.derive + "' (silhouette, section, offset)");
                 }
                 break;
         }
@@ -384,6 +427,22 @@ Status checkSketch(const SketchData& s) {
                 break;
             case SketchConstraintType::Symmetric:
                 if (!(st = point(c.a, where)) || !(st = point(c.b, where)) || !(st = entity(c.c, where))) return st;
+                break;
+            case SketchConstraintType::Collinear:
+            case SketchConstraintType::EqualCurvature:
+            case SketchConstraintType::CurvatureContinuous:
+                if (!(st = entity(c.a, where)) || !(st = entity(c.b, where))) return st;
+                break;
+            case SketchConstraintType::CurveLength:
+                if (!(st = entity(c.a, where))) return st;
+                break;
+            case SketchConstraintType::AxisAngle:
+                if (!(st = entity(c.a, where))) return st;
+                if (c.b > 1) return fail(ErrorCode::InvalidInput, where + ": axis must be 0 (X) or 1 (Y)");
+                break;
+            case SketchConstraintType::QuadrantDistance:
+                if (!(st = point(c.a, where)) || !(st = entity(c.b, where))) return st;
+                if (c.c < 0 || c.c > 3) return fail(ErrorCode::InvalidInput, where + ": quadrant must be 0..3 (+X, +Y, -X, -Y)");
                 break;
         }
     }

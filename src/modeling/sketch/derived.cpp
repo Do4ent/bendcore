@@ -5,7 +5,11 @@
 
 #include "sketch_internal.hpp"
 
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Section.hxx>
+#include <BRepLProp_SLProps.hxx>
+#include <BRep_Tool.hxx>
+#include <Geom2d_Curve.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
@@ -75,6 +79,35 @@ Result<std::vector<Keyed>> curvesOf(const SketchPlacement& placement, const Topo
     return out;
 }
 
+// Edges of curved faces along which the face is seen edge-on (normal ⟂ view direction at every
+// sample): seams and smooth edges lying on the contour, which HLR reports as smooth (Rg1) edges
+// rather than as outlines.
+std::vector<TopoDS_Edge> contourEdges(const std::vector<TopoDS_Face>& faces, const gp_Dir& view) {
+    std::vector<TopoDS_Edge> out;
+    for (const TopoDS_Face& face : faces) {
+        BRepAdaptor_Surface surf(face);
+        if (surf.GetType() == GeomAbs_Plane) continue;
+        for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+            const TopoDS_Edge e = TopoDS::Edge(ex.Current());
+            if (BRep_Tool::Degenerated(e)) continue;
+            double f = 0, l = 0;
+            occ::handle<Geom2d_Curve> pc = BRep_Tool::CurveOnSurface(e, face, f, l);
+            if (pc.IsNull()) continue;
+            bool onContour = true;
+            for (double t : {0.1, 0.5, 0.9}) {
+                const gp_Pnt2d uv = pc->Value(f + t * (l - f));
+                BRepLProp_SLProps props(surf, uv.X(), uv.Y(), 1, 1e-9);
+                if (!props.IsNormalDefined() || std::abs(props.Normal().Dot(view)) > 1e-7) {
+                    onContour = false;
+                    break;
+                }
+            }
+            if (onContour) out.push_back(e);
+        }
+    }
+    return out;
+}
+
 TopoDS_Compound compoundOf(const std::vector<TopoDS_Face>& faces) {
     BRep_Builder b;
     TopoDS_Compound c;
@@ -110,6 +143,17 @@ Result<std::vector<Curve2d>> silhouetteCurves(const SketchPlacement& placement, 
             if (s.IsNull()) continue;
             BRepLib::BuildCurves3d(s);
             auto c = curvesOf(local, s, tol);
+            if (!c) return c.error();
+            for (auto& k : c.value()) {
+                if (std::none_of(all.begin(), all.end(), [&](const Keyed& o) { return same(o, k, 10 * tol); })) all.push_back(k);
+            }
+        }
+        {
+            BRep_Builder bb;
+            TopoDS_Compound seams;
+            bb.MakeCompound(seams);
+            for (const auto& e : contourEdges(faces, placement.normal())) bb.Add(seams, e);
+            auto c = curvesOf(placement, seams, tol);
             if (!c) return c.error();
             for (auto& k : c.value()) {
                 if (std::none_of(all.begin(), all.end(), [&](const Keyed& o) { return same(o, k, 10 * tol); })) all.push_back(k);
