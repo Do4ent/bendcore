@@ -18,6 +18,14 @@
 #include <NCollection_Array1.hxx>
 #include <NCollection_HArray1.hxx>
 
+#include <functional>
+
+#include <BRepAdaptor_Curve.hxx>
+#include <BRep_Tool.hxx>
+#include <GeomAbs_CurveType.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
+
 #include <Eigen/Dense>
 
 using namespace bendcore::modeling;
@@ -103,6 +111,17 @@ double curveLength(const Curve2d& c) {
     }
     if (const auto* ci = std::get_if<Circle2d>(&c)) return 2 * kPi * ci->radius;
     throw std::invalid_argument("curve kind");
+}
+
+// The curved (not straight) edge of the body at height z: the top edge of the extruded curve.
+TopoDS_Shape curvedEdgeAt(const TopoDS_Shape& shape, double z) {
+    for (TopExp_Explorer ex(shape, TopAbs_EDGE); ex.More(); ex.Next()) {
+        const TopoDS_Edge e = TopoDS::Edge(ex.Current());
+        BRepAdaptor_Curve c(e);
+        if (c.GetType() == GeomAbs_Line) continue;
+        if (std::abs(c.Value(c.FirstParameter()).Z() - z) < 1e-9 && std::abs(c.Value(c.LastParameter()).Z() - z) < 1e-9) return e;
+    }
+    return {};
 }
 
 }  // namespace
@@ -438,4 +457,115 @@ TEST(ModelingDocumentSketch2, ConstraintsAndReferenceDimensions) {
     add(bad, sketchOn("S", "XY", e.build()));
     bad.rebuild();
     EXPECT_NE(messages(info(bad, "S")).find("sketch constraint 1 (curve-length)"), std::string::npos) << messages(info(bad, "S"));
+}
+
+// Operations refer to edges that the new curves produce: the top edge of an extruded spline
+// through points, conic and parabola is filleted; after the control height changes the reference
+// still resolves exactly, the fillet takes the volume of the sharp edge away, and the volume of
+// the body before the fillet matches the analytic area: parabola segment 2/3·b·(h/2) of a chord b
+// with control height h; conic by the weights of a rational quadratic segment.
+TEST(ModelingDocumentSketch2, EdgesOfNewCurvesAreStableReferences) {
+    struct Case {
+        const char* name;
+        std::function<void(SketchBuilder&, int, int, int)> curve;
+        std::function<double(double)> area;
+    };
+    const std::vector<Case> cases = {
+        {"parabola", [](SketchBuilder& b, int a, int c, int e) { b.parabola(a, c, e); },
+         [](double h) { return 2.0 / 3.0 * 40.0 * (h / 2.0); }},
+        {"conic-ellipse", [](SketchBuilder& b, int a, int c, int e) { b.conic(a, c, e, "0.3"); },
+         [](double h) {
+             // Rational quadratic Bezier (1, w, 1), w = rho / (1 - rho); the area of the closed figure
+             // (curve and chord) by Green's formula over the rational parametrisation, 200000 steps.
+             const double w = 0.3 / 0.7;
+             auto pt = [&](double t) {
+                 const double b0 = (1 - t) * (1 - t), b1 = 2 * w * t * (1 - t), b2 = t * t, d = b0 + b1 + b2;
+                 return std::pair{(b1 * 20 + b2 * 40) / d, (b1 * h) / d};
+             };
+             double a = 0;
+             auto prev = pt(0);
+             for (int i = 1; i <= 200000; ++i) {
+                 const auto q = pt(i / 200000.0);
+                 a += prev.first * q.second - q.first * prev.second;
+                 prev = q;
+             }
+             a += prev.first * 0 - 0 * prev.second;  // chord back to the start (0, 0)
+             return std::abs(a) / 2;
+         }},
+    };
+    for (const Case& cs : cases) {
+        SCOPED_TRACE(cs.name);
+        PartDocument doc(partRegistry());
+        setVar(doc, "H", 20);
+        SketchBuilder b;
+        const int a = b.point("0", "0", true), c = b.point("20", "H", true), e = b.point("40", "0", true);
+        cs.curve(b, a, c, e);
+        b.line(e, a);
+        add(doc, sketchOn("S", "XY", b.build()));
+        add(doc, extrudeOf("Body", "S", "5"));
+        doc.rebuild();
+        ASSERT_EQ(info(doc, "Body").state, FeatureState::Ok) << messages(info(doc, "Body"));
+        const double v0 = volume(doc.finalShape().shape());
+        const double expected = cs.area(20.0);
+        if (expected > 0) EXPECT_NEAR(v0, expected * 5, 1e-6 * expected * 5);
+        NamedShape s = doc.finalShape();
+        const TopoDS_Shape top = curvedEdgeAt(s.shape(), 5.0);
+        ASSERT_FALSE(top.IsNull());
+        add(doc, {"Fillet", "Round", "", {{"radius", "0.4"}}, {{"edges", {refTo(s, top)}}}, {}, false});
+        doc.rebuild();
+        ASSERT_EQ(info(doc, "Round").state, FeatureState::Ok) << messages(info(doc, "Round"));
+        const double filleted = volume(info(doc, "Round").output->shape());
+        EXPECT_LT(filleted, v0);
+        for (double h : {30.0, 14.0}) {
+            setVar(doc, "H", h);
+            doc.rebuild();
+            const FeatureInfo fi = info(doc, "Round");
+            ASSERT_EQ(fi.state, FeatureState::Ok) << messages(fi);
+            EXPECT_EQ(fi.referenceReports.at(0).resolution.method, ResolveMethod::Exact) << h;
+            const double sharp = volume(info(doc, "Body").output->shape());
+            if (expected > 0) EXPECT_NEAR(sharp, cs.area(h) * 5, 1e-6 * cs.area(h) * 5);
+            EXPECT_LT(volume(fi.output->shape()), sharp);
+        }
+    }
+}
+
+// Files without level-2 content keep their old version (3 here: no table, meshes or sections), so
+// older readers still open them; level-2 files are version 7 and read back to the same model.
+TEST(ModelingDocumentSketch2, OldFilesStillLoadAndLevelTwoFilesAreVersionSeven) {
+    PartDocument plain(partRegistry());
+    SketchBuilder r;
+    r.fixedPolygon({{"0", "0"}, {"30", "0"}, {"30", "20"}, {"0", "20"}});
+    add(plain, sketchOn("S", "XY", r.build()));
+    add(plain, extrudeOf("Body", "S", "4"));
+    plain.rebuild();
+    const std::string old = plain.toJson().value();
+    EXPECT_EQ(nlohmann::json::parse(old).at("version"), 3);
+    auto back = PartDocument::fromJson(old, partRegistry());
+    ASSERT_TRUE(back.ok()) << back.error().message;
+    back.value().rebuild();
+    EXPECT_NEAR(volume(back.value().finalShape().shape()), 30 * 20 * 4, 1e-9);
+
+    // A file of a newer version than this reader is refused with the versions named.
+    nlohmann::json j = nlohmann::json::parse(old);
+    j["version"] = 8;
+    auto future = PartDocument::fromJson(j.dump(), partRegistry());
+    ASSERT_FALSE(future.ok());
+    EXPECT_NE(future.error().message.find("8"), std::string::npos) << future.error().message;
+
+    // Adding one level-2 element makes the file version 7 and it reads back identically.
+    SketchBuilder b;
+    const int a = b.point("0", "0", true), c = b.point("20", "10", true), e = b.point("40", "0", true);
+    b.parabola(a, c, e);
+    b.line(e, a);
+    PartDocument l2(partRegistry());
+    add(l2, sketchOn("S", "XY", b.build()));
+    add(l2, extrudeOf("Body", "S", "4"));
+    l2.rebuild();
+    const std::string text = l2.toJson().value();
+    EXPECT_EQ(nlohmann::json::parse(text).at("version"), 7);
+    auto again = PartDocument::fromJson(text, partRegistry());
+    ASSERT_TRUE(again.ok()) << again.error().message;
+    again.value().rebuild();
+    EXPECT_NEAR(volume(again.value().finalShape().shape()), 2.0 / 3.0 * 40 * 5 * 4, 1e-6);
+    EXPECT_EQ(again.value().toJson().value(), text);
 }
