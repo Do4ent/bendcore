@@ -492,12 +492,30 @@ std::map<std::string, std::vector<m::TopoReference>> referencesFromJs(const val&
 
 // ------------------------------------------------------------------ document views
 
+val violationsToJs(const std::vector<m::RuleViolation>& list) {
+    val out = val::array();
+    for (const auto& v : list) {
+        val o = val::object();
+        o.set("id", v.id);
+        o.set("severity", std::string(m::toString(v.severity)));
+        o.set("message", v.message);
+        o.set("messageEn", v.messageEn);
+        o.set("condition", v.condition);
+        o.set("detail", v.detail);
+        o.set("text", v.text);
+        out.call<void>("push", o);
+    }
+    return out;
+}
+
 val toJs(const m::RebuildReport& r) {
     val o = val::object();
     o.set("recomputed", stringArray(r.recomputed));
     o.set("reused", stringArray(r.reused));
     o.set("fromCache", stringArray(r.fromCache));
     o.set("failed", stringArray(r.failed));
+    o.set("rulesOk", r.rulesOk());
+    o.set("violations", violationsToJs(r.violations));
     return o;
 }
 
@@ -818,6 +836,267 @@ val docRemoveVariable(std::uint32_t handle, val name) {
                         [&](m::PartDocument& doc) { return status(doc.removeVariable(requireString(name, "variable name"))); });
 }
 
+// ------------------------------------------------------------------ parametrization level 2
+
+// Measure variables: [{name, quantity, after, a, b, unit, value (number|null), error, measuredAfter}].
+val docMeasureVariables(std::uint32_t handle) {
+    return withDocument(handle, [](m::PartDocument& doc) {
+        val out = val::array();
+        for (const auto& i : doc.measureVariables()) {
+            val o = val::object();
+            o.set("name", i.def.name);
+            o.set("quantity", std::string(m::toString(i.def.quantity)));
+            o.set("after", i.def.after);
+            o.set("a", i.def.a ? toJs(*i.def.a) : val::null());
+            o.set("b", i.def.b ? toJs(*i.def.b) : val::null());
+            o.set("unit", i.unit);
+            o.set("value", i.value ? val(*i.value) : val::null());
+            o.set("error", i.error);
+            o.set("measuredAfter", i.measuredAfter);
+            out.call<void>("push", o);
+        }
+        return success(out);
+    });
+}
+
+// spec {name, quantity: 'mass'|'volume'|'area'|'distance', after?: feature id, a?, b?: references}.
+val docSetMeasureVariable(std::uint32_t handle, val spec) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        if (!isObject(spec)) throw InputError("measure variable must be an object {name, quantity, after, a, b}");
+        m::MeasureVariable v;
+        v.name = requireString(spec["name"], "measure variable name");
+        const std::string q = requireString(spec["quantity"], "measure variable quantity");
+        auto quantity = m::measureQuantityFromString(q);
+        if (!quantity) throw InputError("measure variable quantity must be mass, volume, area or distance, not '" + q + "'");
+        v.quantity = *quantity;
+        if (present(spec["after"])) v.after = requireString(spec["after"], "measure variable after");
+        if (present(spec["a"])) v.a = referenceFromJs(spec["a"], "measure variable a");
+        if (present(spec["b"])) v.b = referenceFromJs(spec["b"], "measure variable b");
+        return status(doc.setMeasureVariable(std::move(v)));
+    });
+}
+
+val docRemoveMeasureVariable(std::uint32_t handle, val name) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        return status(doc.removeMeasureVariable(requireString(name, "measure variable name")));
+    });
+}
+
+// Rules: [{id, condition, message, messageEn, severity, satisfied, value (number|null), error}].
+val docRules(std::uint32_t handle) {
+    return withDocument(handle, [](m::PartDocument& doc) {
+        val out = val::array();
+        for (const auto& r : doc.rules()) {
+            val o = val::object();
+            o.set("id", r.rule.id);
+            o.set("condition", r.rule.condition);
+            o.set("message", r.rule.message);
+            o.set("messageEn", r.rule.messageEn);
+            o.set("severity", std::string(m::toString(r.rule.severity)));
+            o.set("satisfied", r.satisfied);
+            o.set("value", r.value ? val(*r.value) : val::null());
+            o.set("error", r.error);
+            out.call<void>("push", o);
+        }
+        return success(out);
+    });
+}
+
+val docSetRule(std::uint32_t handle, val spec) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        if (!isObject(spec)) throw InputError("rule must be an object {id, condition, message, messageEn, severity}");
+        m::ParameterRule r;
+        r.id = requireString(spec["id"], "rule id");
+        r.condition = expression(spec["condition"], "rule condition");
+        if (present(spec["message"])) r.message = requireString(spec["message"], "rule message");
+        if (present(spec["messageEn"])) r.messageEn = requireString(spec["messageEn"], "rule messageEn");
+        if (present(spec["severity"])) {
+            const std::string sev = requireString(spec["severity"], "rule severity");
+            auto parsed = m::ruleSeverityFromString(sev);
+            if (!parsed) throw InputError("rule severity must be 'error' or 'warning', not '" + sev + "'");
+            r.severity = *parsed;
+        }
+        return status(doc.setRule(std::move(r)));
+    });
+}
+
+val docRemoveRule(std::uint32_t handle, val id) {
+    return withDocument(handle, [&](m::PartDocument& doc) { return status(doc.removeRule(requireString(id, "rule id"))); });
+}
+
+// Violations of the last rebuild: [{id, severity, message, messageEn, condition, detail, text}].
+val docViolations(std::uint32_t handle) {
+    return withDocument(handle, [](m::PartDocument& doc) { return success(violationsToJs(doc.violations())); });
+}
+
+// Project variable sets live in the module (m::ProjectVariablesRegistry); a document is connected
+// to one by name. {name, revision, variables: [{name, expression, comment}]}.
+m::ProjectVariablesRegistry& projectRegistry() {
+    static m::ProjectVariablesRegistry r;
+    return r;
+}
+
+m::ProjectVariablesFile projectFileFromJs(const val& v) {
+    if (!isObject(v)) throw InputError("project variables must be an object {name, variables: [{name, expression, comment}]}");
+    m::ProjectVariablesFile f;
+    f.name = requireString(v["name"], "project variables name");
+    if (present(v["revision"])) {
+        if (!v["revision"].isNumber()) throw InputError("project variables revision must be a number");
+        f.revision = static_cast<std::uint64_t>(std::max(1.0, v["revision"].as<double>()));
+    }
+    std::size_t i = 0;
+    for (const val& item : arrayItems(v["variables"], "project variables.variables")) {
+        const std::string what = "project variables.variables[" + std::to_string(i++) + "]";
+        if (!isObject(item)) throw InputError(what + " must be an object {name, expression, comment}");
+        const std::string name = requireString(item["name"], what + ".name");
+        if (f.find(name)) throw InputError(what + ": variable '" + name + "' is repeated");
+        auto st = f.set(name, expression(item["expression"], what + ".expression"),
+                        present(item["comment"]) ? requireString(item["comment"], what + ".comment") : std::string());
+        if (!st) throw InputError(what + ": " + st.error().message);
+    }
+    return f;
+}
+
+val projectFileToJs(const m::ProjectVariablesFile& f, bool withValues) {
+    val o = val::object();
+    o.set("name", f.name);
+    o.set("revision", static_cast<double>(f.revision));
+    val arr = val::array();
+    const auto values = f.evaluate();
+    for (std::size_t i = 0; i < f.variables.size(); ++i) {
+        val item = val::object();
+        item.set("name", f.variables[i].name);
+        item.set("expression", f.variables[i].expression);
+        item.set("comment", f.variables[i].comment);
+        if (withValues) {
+            item.set("value", values[i].value ? val(*values[i].value) : val::null());
+            item.set("error", values[i].error);
+        }
+        arr.call<void>("push", item);
+    }
+    o.set("variables", arr);
+    return o;
+}
+
+// Documents attached to the set `name` that the change reached: the handles that were updated
+// (already rebuilt); {revision, updated: [handle], failed: [{handle, message}]}.
+val projectUpdateDocuments(const std::string& name) {
+    val updated = val::array();
+    val failed = val::array();
+    for (auto& [handle, doc] : documents()) {
+        const auto& link = doc->projectVariables();
+        if (!link || link->source != name) continue;
+        auto changed = projectRegistry().sync(*doc);
+        if (!changed) {
+            val f = val::object();
+            f.set("handle", handle);
+            f.set("message", changed.error().message);
+            failed.call<void>("push", f);
+        } else if (changed.value()) {
+            doc->rebuild();
+            updated.call<void>("push", handle);
+        }
+    }
+    val out = val::object();
+    out.set("updated", updated);
+    out.set("failed", failed);
+    return out;
+}
+
+// Publishes a set (validated; the revision grows when the content changed) and updates and
+// rebuilds the documents connected to it: {revision, updated: [handle], failed: [...]}.
+val projectVariablesPublish(val set) {
+    return guarded([&] {
+        auto rev = projectRegistry().publish(projectFileFromJs(set));
+        if (!rev) return failure(rev.error());
+        val out = projectUpdateDocuments(set["name"].as<std::string>());
+        out.set("revision", static_cast<double>(rev.value()));
+        return success(out);
+    });
+}
+
+val projectVariablesGet(val name) {
+    return guarded([&] {
+        const auto* f = projectRegistry().find(requireString(name, "project variables name"));
+        return success(f ? projectFileToJs(*f, true) : val::null());
+    });
+}
+
+val projectVariablesNames() {
+    return guarded([] { return success(stringArray(projectRegistry().names())); });
+}
+
+val projectVariablesRemove(val name) {
+    return guarded([&] { return status(projectRegistry().remove(requireString(name, "project variables name"))); });
+}
+
+// File text of a set ("bendcore-variables") and its reading: toJson / fromJson of the library.
+val projectVariablesToFile(val set) {
+    return guarded([&] { return success(val(projectFileFromJs(set).toJson())); });
+}
+
+val projectVariablesFromFile(val text) {
+    return guarded([&] {
+        auto f = m::ProjectVariablesFile::fromJson(requireString(text, "project variables file"));
+        if (!f) return failure(f.error());
+        return success(projectFileToJs(f.value(), true));
+    });
+}
+
+// Connects a document to a set of the module registry (by name) or to the set given as an object.
+val docAttachProjectVariables(std::uint32_t handle, val setOrName, val source) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        if (setOrName.isString()) {
+            const std::string name = setOrName.as<std::string>();
+            const auto* f = projectRegistry().find(name);
+            if (!f) throw InputError("there is no project variable set '" + name + "' in this module");
+            return status(doc.attachProjectVariables(*f, name));
+        }
+        m::ProjectVariablesFile f = projectFileFromJs(setOrName);
+        const std::string src = present(source) ? requireString(source, "source") : f.name;
+        return status(doc.attachProjectVariables(std::move(f), src));
+    });
+}
+
+val docDetachProjectVariables(std::uint32_t handle) {
+    return withDocument(handle, [](m::PartDocument& doc) { return status(doc.detachProjectVariables()); });
+}
+
+// {source, name, revision, variables: [{name, expression, comment, value, error, overridden}]} or null.
+val docProjectVariables(std::uint32_t handle) {
+    return withDocument(handle, [](m::PartDocument& doc) {
+        const auto& link = doc.projectVariables();
+        if (!link) return success(val::null());
+        val o = val::object();
+        o.set("source", link->source);
+        o.set("name", link->file.name);
+        o.set("revision", static_cast<double>(link->file.revision));
+        val arr = val::array();
+        for (const auto& s : doc.projectVariableValues()) {
+            val item = val::object();
+            item.set("name", s.entry.variable.name);
+            item.set("expression", s.entry.variable.expression);
+            item.set("comment", s.entry.variable.comment);
+            item.set("value", s.entry.value ? val(*s.entry.value) : val::null());
+            item.set("error", s.entry.error);
+            item.set("overridden", s.overridden);
+            arr.call<void>("push", item);
+        }
+        o.set("variables", arr);
+        return success(o);
+    });
+}
+
+// Takes the registry's current version of the connected set; true when the document changed (the
+// caller rebuilds).
+val docSyncProjectVariables(std::uint32_t handle) {
+    return withDocument(handle, [](m::PartDocument& doc) {
+        auto changed = projectRegistry().sync(doc);
+        if (!changed) return failure(changed.error());
+        return success(val(changed.value()));
+    });
+}
+
 // ------------------------------------------------------------------ document properties
 
 // {designation, name, material, density (kg/m^3 or null), developer, organization, note} and the
@@ -1096,6 +1375,25 @@ val docExportConfigurationsCsv(std::uint32_t handle, val options) {
 val docImportConfigurationsCsv(std::uint32_t handle, val text) {
     return withDocument(handle, [&](m::PartDocument& doc) {
         auto table = m::configurationTableFromCsv(requireString(text, "CSV text"));
+        if (!table) return failure(table.error());
+        if (table.value().rowOf(doc.activeConfiguration())) table.value().active = doc.activeConfiguration();
+        return status(doc.setConfigurationTable(std::move(table).value()));
+    });
+}
+
+// XLSX of the table: Uint8Array of the file.
+val docExportConfigurationsXlsx(std::uint32_t handle) {
+    return withDocument(handle, [](m::PartDocument& doc) {
+        auto bytes = m::configurationTableToXlsx(doc.configurationTable());
+        if (!bytes) return failure(bytes.error());
+        return success(bendcore::wasm_exchange::bytesToJs(bytes.value()));
+    });
+}
+
+// Replaces the table by the first sheet of an XLSX file (Uint8Array); like the CSV import.
+val docImportConfigurationsXlsx(std::uint32_t handle, val bytes) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        auto table = m::configurationTableFromXlsx(bendcore::wasm_exchange::bytesFromJs(bytes, "XLSX bytes"));
         if (!table) return failure(table.error());
         if (table.value().rowOf(doc.activeConfiguration())) table.value().active = doc.activeConfiguration();
         return status(doc.setConfigurationTable(std::move(table).value()));
@@ -1495,7 +1793,7 @@ val docExport(std::uint32_t handle, val target, std::string format, val options)
             }
             auto bytes = ex::exportDocument(xcaf, format, options);
             if (!bytes) return failure(bytes.error());
-            return success(ex::bytesToJs(bytes.value()));
+            return success(bendcore::wasm_exchange::bytesToJs(bytes.value()));
         } catch (const ex::OptionError& e) {
             throw InputError(e.what());
         }
@@ -1887,6 +2185,25 @@ EMSCRIPTEN_BINDINGS(bendcore_modeling) {
     emscripten::function("docVariables", &docVariables);
     emscripten::function("docSetVariable", &docSetVariable);
     emscripten::function("docRemoveVariable", &docRemoveVariable);
+    emscripten::function("docMeasureVariables", &docMeasureVariables);
+    emscripten::function("docSetMeasureVariable", &docSetMeasureVariable);
+    emscripten::function("docRemoveMeasureVariable", &docRemoveMeasureVariable);
+    emscripten::function("docRules", &docRules);
+    emscripten::function("docSetRule", &docSetRule);
+    emscripten::function("docRemoveRule", &docRemoveRule);
+    emscripten::function("docViolations", &docViolations);
+    emscripten::function("projectVariablesPublish", &projectVariablesPublish);
+    emscripten::function("projectVariablesGet", &projectVariablesGet);
+    emscripten::function("projectVariablesNames", &projectVariablesNames);
+    emscripten::function("projectVariablesRemove", &projectVariablesRemove);
+    emscripten::function("projectVariablesToFile", &projectVariablesToFile);
+    emscripten::function("projectVariablesFromFile", &projectVariablesFromFile);
+    emscripten::function("docAttachProjectVariables", &docAttachProjectVariables);
+    emscripten::function("docDetachProjectVariables", &docDetachProjectVariables);
+    emscripten::function("docProjectVariables", &docProjectVariables);
+    emscripten::function("docSyncProjectVariables", &docSyncProjectVariables);
+    emscripten::function("docExportConfigurationsXlsx", &docExportConfigurationsXlsx);
+    emscripten::function("docImportConfigurationsXlsx", &docImportConfigurationsXlsx);
     emscripten::function("docFeatures", &docFeatures);
     emscripten::function("docState", &docState);
     emscripten::function("docAddFeature", &docAddFeature);

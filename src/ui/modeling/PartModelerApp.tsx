@@ -34,6 +34,11 @@ import type {
   SavedMeasurementInfo,
   SavedSectionInfo,
   PartProperties,
+  MeasureVariableSpec,
+  MeasureVariableView,
+  PartProjectVariables,
+  RuleView,
+  RuleViolation,
   SketchData,
   VariableView,
 } from '../../wasm/bendcore_modeling_api.mjs';
@@ -88,6 +93,7 @@ import BusyIndicator from '../app/BusyIndicator';
 import { useHotkeys } from '../app/hotkeys';
 import { caption, useI18n } from '../app/i18n';
 import { downloadText } from '../app/editorHost';
+import ParametricsPanel from './ParametricsPanel';
 import type { DocumentFile, EditorHostProps } from '../app/editorHost';
 import { useFaultReport } from '../app/faultReport';
 import { applySketchDimensions, pathSketch, templateProfiles } from './sketchDimensions';
@@ -121,6 +127,10 @@ interface Snapshot {
   configurations: ConfigurationTable | null;
   documentProperties: PartDocumentProperties | null;
   sheetMetal: SheetMetalSettings | null;
+  measures: MeasureVariableView[];
+  rules: RuleView[];
+  violations: RuleViolation[];
+  project: PartProjectVariables | null;
 }
 
 interface SelectionInfo {
@@ -249,6 +259,10 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     configurations: null,
     documentProperties: null,
     sheetMetal: null,
+    measures: [],
+    rules: [],
+    violations: [],
+    project: null,
   });
   const [flat, setFlat] = useState<{ pattern: FlatPatternView } | { error: string } | null>(null);
   const flatOnRef = useRef(false);
@@ -401,7 +415,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     const doc = docRef.current;
     if (!doc) return;
     try {
-      const [features, state, variables, properties, shown, configurations, meshList, documentProperties, sectionList, measureList, sheetMetal] = await Promise.all([
+      const [features, state, variables, properties, shown, configurations, meshList, documentProperties, sectionList, measureList, sheetMetal, measures, rules, violations, project] = await Promise.all([
         doc.features(),
         doc.state(),
         doc.variables(),
@@ -413,6 +427,10 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
         doc.sections(),
         doc.measurements(),
         doc.sheetMetal(),
+        doc.measureVariables(),
+        doc.rules(),
+        doc.violations(),
+        doc.projectVariables(),
       ]);
       // Display meshes: fetched again only when the placement of a mesh changed.
       const cache = meshCacheRef.current;
@@ -434,7 +452,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       const target = shownTarget(p);
       const bodies = target === 'final' ? properties.counts.solids : (await doc.properties(target)).counts.solids;
       if (docRef.current !== doc) return;
-      setSnapshot({ features, doc: state, variables, properties, configurations, documentProperties, sheetMetal });
+      setSnapshot({ features, doc: state, variables, properties, configurations, documentProperties, sheetMetal, measures, rules, violations, project });
       if (flatOnRef.current) {
         try {
           setFlat({ pattern: await doc.flatPattern() });
@@ -1644,6 +1662,89 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
                 const csv = await d.exportConfigurationsCsv({ decimal });
                 const base = fileNameRef.current.replace(/(\.bcpart)?\.json$/i, '');
                 downloadText(`${base}.configurations.csv`, csv, 'text/csv');
+              })
+            }
+            onImportXlsx={(bytes) => {
+              setConfigChecks(null);
+              void run(async (d) => {
+                await d.importConfigurationsXlsx(bytes);
+                await d.rebuild();
+              });
+            }}
+            onExportXlsx={() =>
+              void run(async (d) => {
+                const bytes = await d.exportConfigurationsXlsx();
+                const base = fileNameRef.current.replace(/(\.bcpart)?\.json$/i, '');
+                downloadText(`${base}.configurations.xlsx`, bytes, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+              })
+            }
+          />
+          <ParametricsPanel
+            measures={snapshot.measures}
+            rules={snapshot.rules}
+            violations={snapshot.violations}
+            project={snapshot.project}
+            features={snapshot.features}
+            selection={selection}
+            disabled={busyPanel}
+            onSetMeasure={(m) =>
+              void run(async (d) => {
+                const spec: MeasureVariableSpec = { name: m.name, quantity: m.quantity, after: m.after };
+                if (m.quantity === 'distance' && m.a && m.b) {
+                  spec.a = await d.makeReference('final', m.a.kind, m.a.index);
+                  spec.b = await d.makeReference('final', m.b.kind, m.b.index);
+                }
+                await d.setMeasureVariable(spec);
+                await d.rebuild();
+              })
+            }
+            onRemoveMeasure={(name) =>
+              void run(async (d) => {
+                await d.removeMeasureVariable(name);
+                await d.rebuild();
+              })
+            }
+            onSetRule={(rule) =>
+              void run(async (d) => {
+                await d.setRule(rule);
+                await d.rebuild();
+              })
+            }
+            onRemoveRule={(id) =>
+              void run(async (d) => {
+                await d.removeRule(id);
+                await d.rebuild();
+              })
+            }
+            onImportProject={(text, source) =>
+              void run(async (d) => {
+                const set = await kernelRef.current!.root.projectVariablesFromFile(text);
+                await d.attachProjectVariables(set, source);
+                await d.rebuild();
+              })
+            }
+            onExportProject={() =>
+              void run(async (d) => {
+                const project = await d.projectVariables();
+                if (!project) return;
+                const text = await kernelRef.current!.root.projectVariablesToFile({
+                  name: project.name,
+                  revision: project.revision,
+                  variables: project.variables.map((v) => ({ name: v.name, expression: v.expression, comment: v.comment })),
+                });
+                downloadText(`${project.name || 'project'}.variables.json`, text, 'application/json');
+              })
+            }
+            onSyncProject={() =>
+              void run(async (d) => {
+                await d.syncProjectVariables();
+                await d.rebuild();
+              })
+            }
+            onDetachProject={() =>
+              void run(async (d) => {
+                await d.detachProjectVariables();
+                await d.rebuild();
               })
             }
           />
