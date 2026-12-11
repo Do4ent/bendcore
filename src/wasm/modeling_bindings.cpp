@@ -721,7 +721,8 @@ val holeStandards() {
         val clearance = val::object();
         for (const char* standard : {"GOST 11284", "ISO 273"}) {
             val rows = val::array();
-            for (double d : m::clearanceThreadSizes(standard).value()) {
+            const std::vector<double> sizes = m::clearanceThreadSizes(standard).value();
+            for (double d : sizes) {
                 val e = val::object();
                 e.set("thread", d);
                 val v = val::array();
@@ -755,7 +756,8 @@ val holeStandards() {
         val pins = val::object();
         for (const char* standard : {"GOST 3128", "ISO 2338"}) {
             val a = val::array();
-            for (double d : m::pinNominalDiameters(standard).value()) a.call<void>("push", d);
+            const std::vector<double> nominal = m::pinNominalDiameters(standard).value();
+            for (double d : nominal) a.call<void>("push", d);
             pins.set(standard, a);
         }
         out.set("pins", pins);

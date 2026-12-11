@@ -21,6 +21,7 @@ import type {
   DocumentState,
   FeatureTypeSpec,
   FeatureView,
+  HoleStandards,
   LibraryMaterial,
   MeasureSpecWithMesh,
   ModelingKernel,
@@ -241,6 +242,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
   const [notice, setNotice] = useState<string | null>(null);
   const [status, setStatus] = useState<PartModelerState['status']>('loading');
   const [catalog, setCatalog] = useState<FeatureTypeSpec[]>([]);
+  const [holeStandards, setHoleStandards] = useState<HoleStandards | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot>({
     features: [],
     doc: null,
@@ -535,6 +537,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
         return;
       }
       const cat = await client.root.catalog();
+      const standards = await Promise.resolve(client.root.holeStandards()).catch(() => null);
       const library = await client.root.materials();
       let doc: PartDoc;
       let restored: { record: JournalRecord | null; outcome: RecoveryOutcome } | null = null;
@@ -562,6 +565,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       if (cancelled) return;
       setKernel(client);
       setCatalog(cat);
+      setHoleStandards(standards);
       setMaterials(library);
       setStatus('ready');
       baselineRef.current = !!initial && !initialDirty && restored !== null;
@@ -1794,6 +1798,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
                 onPreview={() => void preview()}
                 onOk={() => void confirm()}
                 onCancel={cancel}
+                holeStandards={holeStandards}
               />
             ) : (
               <p className="pm-hint">{t('part.hint')}</p>

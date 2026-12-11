@@ -63,6 +63,11 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/dress_up_level2.test.mjs"
             --module "${BENDCORE_WASM_MODELING_OUT}")
   set_tests_properties(wasm_dress_up_level2 PROPERTIES TIMEOUT 600)
+  # Hole wizard, stepped hole, cosmetic thread (PART_LEVEL2_PLAN A4): volumes against formulas, v10, errors.
+  add_test(NAME wasm_hole_wizard
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/hole_wizard.test.mjs"
+            --module "${BENDCORE_WASM_MODELING_OUT}")
+  set_tests_properties(wasm_hole_wizard PROPERTIES TIMEOUT 600)
   # Sketch editor API (docs/ui/SKETCH_EDITOR.md): definition, reference dimensions, solve, tools.
   add_test(NAME wasm_sketch_editor
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/sketch_editor.test.mjs"

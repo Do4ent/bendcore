@@ -6,6 +6,7 @@
 
 import type { FeatureTypeSpec } from '../../wasm/bendcore_modeling_api.mjs';
 import type { FeatureForm } from './featureForm';
+import { holeRequiredGroups, holeVisibility } from './holeForm';
 
 export interface FieldVisibility {
   parameters: ReadonlySet<string>;
@@ -91,7 +92,7 @@ export function dressUpVisibility(type: string, form: FeatureForm): FieldVisibil
   if (type === 'Fillet') return filletVisibility(form);
   if (type === 'Chamfer') return chamferVisibility(form);
   if (type === 'Shell') return shellVisibility(form);
-  return null;
+  return holeVisibility(type, form);
 }
 
 /** The spec of the feature type reduced to the fields of the form's mode (other types are unchanged). */
@@ -135,7 +136,7 @@ export function requiredGroups(type: string, form: FeatureForm): string[][] {
   }
   if (type === 'Chamfer') return opt(form, 'target', 'edges') === 'vertices' ? [['vertices']] : [['edges', 'faces', 'link:feature']];
   if (type === 'Shell') return [['faces']];
-  return [];
+  return holeRequiredGroups(type);
 }
 
 /** Slot names of the unsatisfied required groups, one entry per group (the slot to name in the message). */
