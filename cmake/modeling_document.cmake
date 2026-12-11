@@ -19,6 +19,7 @@ add_library(bendcore_modeling_document STATIC
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/sketch_features.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/part_features.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/advanced_features.cpp
+  ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/sheet_metal_features.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/configuration_table.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/configurations.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/reference_meshes.cpp
@@ -40,7 +41,7 @@ if(NOT GTest_FOUND)
   return()
 endif()
 
-foreach(_t naming tree io survival sketch reference_parts advanced multibody gear datum configurations reference_mesh properties saved_views)
+foreach(_t naming tree io survival sketch reference_parts advanced multibody gear datum configurations reference_mesh properties saved_views sheet_metal)
   add_executable(test_modeling_document_${_t}
     ${BENDCORE_MODELING_DOC_ROOT}/tests/modeling/test_modeling_document_${_t}.cpp)
   target_include_directories(test_modeling_document_${_t} PRIVATE "${BENDCORE_MODELING_DOC_ROOT}/third_party")
