@@ -751,7 +751,11 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     if (!p) return;
     // A new mode of fillet or chamfer (type, target) asks for its own first pick.
     const spec = specOf(p.type);
-    const modeChanged = form.options.type !== p.form.options.type || form.options.target !== p.form.options.target;
+    const modeChanged =
+      form.options.type !== p.form.options.type ||
+      form.options.target !== p.form.options.target ||
+      // Base operations: a new end condition, start, second direction or orientation asks for its pick.
+      ['extent', 'extent2', 'start', 'orientation'].some((o) => form.options[o] !== p.form.options[o]);
     setPanel({ ...p, form, activeSlot: spec && modeChanged ? firstPickSlot(spec, form) : p.activeSlot });
   };
 
