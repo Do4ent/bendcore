@@ -646,7 +646,7 @@ export class PartDocumentHandle {
   deriveSketch(
     featureId: string,
     sketch: SketchData,
-    spec: { mode: 'silhouette' | 'section' | 'offset'; faces: number[]; distance?: string; construction?: boolean },
+    spec: { mode: 'silhouette' | 'section' | 'offset'; faces: number[]; distance?: string; /** default true */ construction?: boolean },
   ): SketchDeriveOutcome;
   projectToSketch(
     featureId: string,

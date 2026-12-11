@@ -154,14 +154,18 @@ Result<SketchEditResult> addPolygon(BoundSketch& bs, const PolygonOptions& o) {
         r.created.push_back(lines.back());
     }
     if (o.constrain) {
-        const auto& ce = bs.entity(circle);
-        for (int k = 0; k < n; ++k) {
-            if (inscribed) {
-                r.constraints.push_back(s.constrain_point_on(v[static_cast<std::size_t>(k)], ce.geo));
-            } else {
-                r.constraints.push_back(s.constrain_tangent(bs.entity(lines[static_cast<std::size_t>(k)]).geo, ce.geo));
-            }
+        // Regular: all vertices on a circle about the centre and equal sides. A circumscribed
+        // polygon has that circle as a second construction circle (equal sides tangent to a circle
+        // alone give a rhombus for an even number of sides); the given circle then touches one
+        // side, by symmetry all of them.
+        SketchEntityId vertexCircle = circle;
+        if (!inscribed) {
+            vertexCircle = bs.addCircle(centre, rv, true);
+            r.created.push_back(vertexCircle);
+            r.constraints.push_back(s.constrain_tangent(bs.entity(lines[0]).geo, bs.entity(circle).geo));
         }
+        const auto& ve = bs.entity(vertexCircle);
+        for (int k = 0; k < n; ++k) r.constraints.push_back(s.constrain_point_on(v[static_cast<std::size_t>(k)], ve.geo));
         for (int k = 1; k < n; ++k) {
             r.constraints.push_back(s.constrain_equal_length(bs.entity(lines[0]).line, bs.entity(lines[static_cast<std::size_t>(k)]).line));
         }

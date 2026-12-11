@@ -61,10 +61,11 @@ TEST(SketchAuto, InscribedPolygonHasAnalyticVertices) {
 }
 
 TEST(SketchAuto, CircumscribedPolygonHasAnalyticVertices) {
-    for (int n : {3, 4, 6, 7}) {
+    for (int n : {3, 4, 6, 7, 8}) {
         BoundSketch bs;
         PolygonOptions o;
         o.sides = n;
+        o.rotationDegrees = 20.0;  // generic: not a symmetric position of the solver
         o.radius = 5.0;  // inradius
         o.kind = PolygonKind::Circumscribed;
         auto r = addPolygon(bs, o);
@@ -76,7 +77,7 @@ TEST(SketchAuto, CircumscribedPolygonHasAnalyticVertices) {
         const auto v = vertices(bs, r.value());
         const double R = 5.0 / std::cos(kPi / n);
         for (int k = 0; k < n; ++k) {
-            const double a = (2.0 * k - 1.0) * kPi / n;
+            const double a = 20.0 * kPi / 180.0 + (2.0 * k - 1.0) * kPi / n;
             EXPECT_NEAR(v[k].x, R * std::cos(a), 1e-9);
             EXPECT_NEAR(v[k].y, R * std::sin(a), 1e-9);
         }

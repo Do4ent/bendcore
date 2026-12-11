@@ -63,6 +63,12 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/sketch_editor.test.mjs"
             --module "${BENDCORE_WASM_MODELING_OUT}")
   set_tests_properties(wasm_sketch_editor PROPERTIES TIMEOUT 300)
+  # Sketch level 2 (docs/modeling/SKETCH.md): polygon, splines, automatic tools, blocks, derived
+  # curves, format version 7 against analytic references.
+  add_test(NAME wasm_sketch_level2
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/sketch_level2.test.mjs"
+            --module "${BENDCORE_WASM_MODELING_OUT}")
+  set_tests_properties(wasm_sketch_level2 PROPERTIES TIMEOUT 300)
   # DXF import into sketch data: files written by bendcore_drawing_v2 and ezdxf (tests/dxf/sketch),
   # layers, units, merging of end points, extrusion volume against the formula.
   add_test(NAME wasm_dxf_sketch
