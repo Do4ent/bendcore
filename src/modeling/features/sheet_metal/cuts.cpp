@@ -133,10 +133,50 @@ Result<WallFaces> wallOfEnd(const TopoDS_Shape& body, const TopoDS_Shape& endSha
     return RW::failure(ErrorCode::InvalidInput, "the end face does not belong to a flat flange wall of thickness " + num(t));
 }
 
+// Прямая часть торца фланца: торец, включающий гиб (дуги), обрезается плоскостью через точки
+// касания дуг и прямых рёбер стенки; зона гиба в углу не продлевается (она остаётся на разгрузку
+// угла). Торец без дуг возвращается как есть.
+TopoDS_Shape wallPartOfEnd(const TopoDS_Face& end) {
+    std::vector<std::pair<gp_Pnt, gp_Pnt>> arcs;  // концы дуг и центры (пара: точка, центр)
+    std::vector<std::pair<gp_Pnt, gp_Pnt>> lines;
+    for (TopExp_Explorer ex(end, TopAbs_EDGE); ex.More(); ex.Next()) {
+        const TopoDS_Edge e = TopoDS::Edge(ex.Current());
+        BRepAdaptor_Curve c(e);
+        if (c.GetType() == GeomAbs_Circle) {
+            arcs.push_back({c.Value(c.FirstParameter()), c.Circle().Location()});
+            arcs.push_back({c.Value(c.LastParameter()), c.Circle().Location()});
+        } else if (c.GetType() == GeomAbs_Line) {
+            lines.push_back({c.Value(c.FirstParameter()), c.Value(c.LastParameter())});
+        }
+    }
+    if (arcs.empty()) return end;
+    for (const auto& [a, b] : lines) {
+        for (int k = 0; k < 2; ++k) {
+            const gp_Pnt p = k == 0 ? a : b, q = k == 0 ? b : a;
+            if (p.Distance(q) < 1e-6) continue;
+            for (const auto& [ap, center] : arcs) {
+                if (ap.Distance(p) > 1e-6) continue;
+                const gp_Vec d(p, q), radial(center, p);
+                if (std::abs(d.Normalized().Dot(radial.Normalized())) > 1e-6) continue;  // прямая касательна дуге
+                const gp_Pln cutPlane(p, gp_Dir(d));
+                TopoDS_Face big = BRepBuilderAPI_MakeFace(cutPlane, -1e5, 1e5, -1e5, 1e5).Face();
+                BRepPrimAPI_MakeHalfSpace hs(big, q);
+                BRepAlgoAPI_Common cm(end, hs.Solid());
+                if (cm.IsDone() && !cm.Shape().IsNull()) {
+                    for (TopExp_Explorer fx(cm.Shape(), TopAbs_FACE); fx.More(); fx.Next())
+                        if (areaOf(fx.Current()) > 1e-9) return fx.Current();
+                }
+                return end;
+            }
+        }
+    }
+    return end;
+}
+
 // Продление торца end по нормали до плоскости target (материал — на стороне торца).
 Result<TopoDS_Shape> extendTo(const TopoDS_Shape& body, const TopoDS_Face& end, const gp_Dir& n, const gp_Pln& target) {
     const double D = 2 * diag(body) + 10;
-    BRepPrimAPI_MakePrism prism(end, gp_Vec(n) * D);
+    BRepPrimAPI_MakePrism prism(wallPartOfEnd(end), gp_Vec(n) * D);
     if (!prism.IsDone()) return Error{ErrorCode::OperationFailed, "flange extension not built"};
     auto ep = interiorPoint(end);
     // Плоскость должна быть впереди торца.

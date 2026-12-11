@@ -109,7 +109,8 @@ Result<FeatureResult> formTool(const TopoDS_Shape& body, const TopoDS_Face& face
                 auto ring = cut2(outer, inner);
                 if (!ring) return ring.error();
                 added = ring.value();
-                removed = inner;
+                // Из листа вырезается круг радиуса ri + s: стенка отбортовки заменяет его материал.
+                removed = BRepPrimAPI_MakeCylinder(gp_Ax2(P(0, 0, -t), zd), ri + t, t).Shape();
                 footprint = BRepBuilderAPI_MakeFace(gp_Pln(O, zd),
                                                     BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(O, zd), ri + 2 * t)).Edge()).Wire())
                                 .Face();

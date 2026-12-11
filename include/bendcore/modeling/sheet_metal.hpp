@@ -275,7 +275,7 @@ struct SketchedBendParams {
     double angle = M_PI / 2;
     double radius = 0.0;          // 0 — радиус листа
     BendLinePosition position = BendLinePosition::Centerline;
-    bool flipSide = false;        // гнётся сторона слева от линии (false — справа) в плоскости грани
+    bool flipSide = false;        // гнётся часть слева от направления линии p1 → p2 при взгляде со стороны нормали грани (false), справа (true)
     bool flipDirection = false;   // гиб против внешней нормали грани
 };
 

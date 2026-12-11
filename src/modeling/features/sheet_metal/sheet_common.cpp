@@ -389,13 +389,14 @@ TopoDS_Face outerFace(const TopoDS_Face& face) {
 
 double areaOf(const TopoDS_Shape& shape) {
     GProp_GProps g;
-    BRepGProp::SurfaceProperties(shape, g);
+    BRepGProp::SurfaceProperties(shape, g, 1e-8);
     return g.Mass();
 }
 
 double volumeOf(const TopoDS_Shape& shape) {
     GProp_GProps g;
-    BRepGProp::VolumeProperties(shape, g);
+    // Адаптивное интегрирование: фиксированный порядок Гаусса на B-сплайновых гранях даёт ошибку ~1e-5.
+    BRepGProp::VolumeProperties(shape, g, 1e-8, false, false);
     return g.Mass();
 }
 
