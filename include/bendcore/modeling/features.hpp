@@ -110,6 +110,17 @@ enum class ExtentType {
     ThroughAllBoth,  // через всё в обе стороны
     UpToFace,        // до грани limit (ограниченной её контуром)
     UpToSurface,     // до поверхности грани limit, продолженной за границы грани
+    UpToVertex,      // до плоскости, параллельной эскизу, через вершину endVertex
+    UpToBody,        // до тела limitBody: инструмент обрезается телом, торец следует его поверхности
+    OffsetFromFace,  // до поверхности грани limit, смещённой на endOffset по её внешней нормали
+};
+
+// Начало выдавливания (A3, docs/modeling/FEATURES.md, раздел 2).
+enum class StartType {
+    SketchPlane,  // плоскость эскиза
+    Offset,       // плоскость, смещённая от эскиза на startOffset вдоль направления выдавливания
+    Vertex,       // плоскость через вершину startVertex, параллельная эскизу
+    Surface,      // грань startFace: плоская параллельная — плоскость, иначе торец следует поверхности
 };
 
 const char* toString(ExtentType type) noexcept;
@@ -132,6 +143,19 @@ struct ExtrudeParams {
     double draftAngle = 0.0;  // рад, [0, π/2); 0 — без уклона
     DraftDirection draftDirection = DraftDirection::Inward;
     std::optional<ThinWall> thin;  // тонкостенное выдавливание (без торцов)
+    // Уклон второго направления (Symmetric, TwoSided, ThroughAllBoth): сторона против
+    // направления выдавливания; draftAngle относится к стороне по направлению.
+    double draftAngle2 = 0.0;
+    DraftDirection draftDirection2 = DraftDirection::Inward;
+    // Начало (A3). Offset — расстояние вдоль направления выдавливания (может быть < 0).
+    StartType start = StartType::SketchPlane;
+    double startOffset = 0.0;
+    std::optional<gp_Pnt> startVertex;  // Vertex
+    TopoDS_Face startFace;              // Surface
+    // Окончание (A3).
+    std::optional<gp_Pnt> endVertex;    // UpToVertex
+    TopoDS_Shape limitBody;             // UpToBody: тело (TopoDS_Solid)
+    double endOffset = 0.0;             // OffsetFromFace: вдоль внешней нормали грани limit
 };
 
 // target может быть пустым только для Boss. Ошибки: InvalidInput (профиль не плоский или
@@ -147,6 +171,16 @@ enum class RevolveExtent {
     TwoSided,   // angle в положительную сторону, angle2 — в отрицательную
 };
 
+// Окончание вращения в одну сторону (A3): угол, до вершины, до поверхности.
+enum class RevolveEndType { None, Angle, ToVertex, ToSurface };
+
+struct RevolveEnd {
+    RevolveEndType type = RevolveEndType::None;
+    double angle = 0.0;             // Angle, рад
+    std::optional<gp_Pnt> vertex;   // ToVertex: полуплоскость оси через вершину
+    TopoDS_Face face;               // ToSurface: поверхность грани, продолженная за границы
+};
+
 struct RevolveParams {
     FeatureMode mode = FeatureMode::Boss;
     gp_Ax1 axis;               // лежит в плоскости профиля, профиль по одну сторону от оси
@@ -154,6 +188,11 @@ struct RevolveParams {
     double angle = 0.0;        // рад
     double angle2 = 0.0;       // рад, TwoSided
     bool reversed = false;     // вращение в отрицательную сторону вокруг оси
+    // Если toward1.type != None, окончание задаётся явно для каждой стороны и поля
+    // extent/angle/angle2 игнорируются: toward1 — по положительному вращению вокруг оси (с
+    // учётом reversed), toward2 — в обратную сторону (None — вращения в эту сторону нет).
+    RevolveEnd toward1;
+    RevolveEnd toward2;
 };
 
 Result<FeatureResult> revolve(const Profile& profile, const TopoDS_Shape& target, const RevolveParams& params);
@@ -284,6 +323,15 @@ enum class SweepOrientation {
     Fixed,            // постоянный трёхгранник: профиль переносится без поворота (SetMode(gp_Ax2))
     Binormal,         // постоянная бинормаль binormal (SetMode(gp_Dir))
     Guide,            // по направляющей кривой guide (SetMode(wire, curvilinear, contact))
+    Support,          // по вспомогательной поверхности support: бинормаль — нормаль грани (SetMode(shape))
+};
+
+// Закручивание профиля вдоль траектории (A3): угол поворота вокруг траектории пропорционален
+// длине дуги. Строится вспомогательной траекторией-«винтом» (SetMode(wire, true, NoContact)).
+struct SweepTwist {
+    double angle = 0.0;   // рад на длину length (знак — направление: положительный против часовой
+                          // стрелки, если смотреть навстречу касательной)
+    double length = 0.0;  // мм, > 0; для угла «на всю траекторию» — длина траектории
 };
 
 struct SweepParams {
@@ -291,6 +339,8 @@ struct SweepParams {
     SweepOrientation orientation = SweepOrientation::CorrectedFrenet;
     gp_Dir binormal = gp_Dir(0, 0, 1);  // Binormal
     TopoDS_Wire guide;                  // Guide: направляющая, задаёт поворот профиля вокруг траектории
+    TopoDS_Face support;                // Support: грань, на которой лежит траектория
+    std::optional<SweepTwist> twist;    // закручивание (несовместимо с Guide и Support)
     std::optional<ThinWall> thin;       // тонкостенная кинематика: стенка вдоль контуров профиля
 };
 

@@ -21,9 +21,20 @@
 #include <TopoDS_Wire.hxx>
 #include <TopoDS_Compound.hxx>
 #include <BRep_Builder.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
+#include <BRepClass_FaceClassifier.hxx>
+#include <BRepOffsetAPI_MakeOffsetShape.hxx>
+#include <BRepTools.hxx>
+#include <GeomAPI_IntCS.hxx>
+#include <GeomAPI_ProjectPointOnSurf.hxx>
+#include <GeomLProp_SLProps.hxx>
+#include <Geom_Line.hxx>
+#include <gp_Pln.hxx>
 
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 #include <deque>
 #include <map>
 #include <mutex>
@@ -75,6 +86,9 @@ const char* toString(ExtentType type) noexcept {
         case ExtentType::ThroughAllBoth: return "ThroughAllBoth";
         case ExtentType::UpToFace: return "UpToFace";
         case ExtentType::UpToSurface: return "UpToSurface";
+        case ExtentType::UpToVertex: return "UpToVertex";
+        case ExtentType::UpToBody: return "UpToBody";
+        case ExtentType::OffsetFromFace: return "OffsetFromFace";
     }
     return "Unknown";
 }
@@ -163,6 +177,134 @@ bool isValidShape(const TopoDS_Shape& shape) {
     if (!BRepCheck_Analyzer(shape, true, true).IsValid()) return false;
     rememberFacts(shape, ShapeFacts{true, false, std::nullopt});
     return true;
+}
+
+Result<TopoDS_Face> extendFace(const TopoDS_Face& face, double size, const gp_Pnt& center) {
+    try {
+        opencascade::handle<Geom_Surface> surf = BRep_Tool::Surface(face);
+        if (surf.IsNull()) return Error{ErrorCode::InvalidInput, "limit face has no surface"};
+        GeomLib_IsPlanarSurface planar(surf, 1e-7);
+        if (planar.IsPlanar()) {
+            gp_Pln pln = planar.Plan();
+            const gp_Vec d(pln.Location(), center);
+            const double u = d.Dot(gp_Vec(pln.XAxis().Direction()));
+            const double v = d.Dot(gp_Vec(pln.YAxis().Direction()));
+            BRepBuilderAPI_MakeFace mf(pln, u - size, u + size, v - size, v + size);
+            if (!mf.IsDone()) return Error{ErrorCode::OperationFailed, "cannot extend the limit plane"};
+            return TopoDS::Face(mf.Face());
+        }
+        double u0, u1, v0, v1, su0, su1, sv0, sv1;
+        BRepTools::UVBounds(face, u0, u1, v0, v1);
+        surf->Bounds(su0, su1, sv0, sv1);
+        // Периодическое направление: целый период остаётся целым, иначе грань растёт не дальше
+        // половины периода — замкнутая поверхность, заметённая вдоль направления, самопересекалась бы.
+        auto grow = [&](bool periodic, double period, double lo, double hi, double slo, double shi) {
+            if (!periodic) return std::pair{std::max(slo, lo - size), std::min(shi, hi + size)};
+            const double span = hi - lo;
+            if (span >= period - 1e-9) return std::pair{lo, hi};
+            const double e = std::min(size, std::max(0.0, 0.5 * (0.5 * period - span)));
+            return std::pair{lo - e, hi + e};
+        };
+        std::tie(u0, u1) = grow(surf->IsUPeriodic(), surf->IsUPeriodic() ? surf->UPeriod() : 0.0, u0, u1, su0, su1);
+        std::tie(v0, v1) = grow(surf->IsVPeriodic(), surf->IsVPeriodic() ? surf->VPeriod() : 0.0, v0, v1, sv0, sv1);
+        BRepBuilderAPI_MakeFace mf(surf, u0, u1, v0, v1, 1e-7);
+        if (!mf.IsDone()) return Error{ErrorCode::OperationFailed, "cannot extend the limit surface"};
+        return TopoDS::Face(mf.Face());
+    } catch (const Standard_Failure& e) {
+        return Error{ErrorCode::OperationFailed, occtMessage("extend face", e.what())};
+    }
+}
+
+std::optional<gp_Dir> outwardNormal(const TopoDS_Face& face, const gp_Pnt& point) {
+    try {
+        opencascade::handle<Geom_Surface> surf = BRep_Tool::Surface(face);
+        if (surf.IsNull()) return std::nullopt;
+        double u0, u1, v0, v1;
+        BRepTools::UVBounds(face, u0, u1, v0, v1);
+        // Точка параметров: проекция point на поверхность; при отказе — середина диапазона.
+        GeomAPI_ProjectPointOnSurf proj(point, surf);
+        double u = 0.5 * (u0 + u1), v = 0.5 * (v0 + v1);
+        if (proj.NbPoints() > 0) proj.LowerDistanceParameters(u, v);
+        GeomLProp_SLProps props(surf, u, v, 1, 1e-9);
+        if (!props.IsNormalDefined()) return std::nullopt;
+        gp_Dir n = props.Normal();
+        if (face.Orientation() == TopAbs_REVERSED) n.Reverse();
+        return n;
+    } catch (const Standard_Failure&) {
+        return std::nullopt;
+    }
+}
+
+Result<TopoDS_Face> offsetFace(const TopoDS_Face& original, const TopoDS_Face& extended, double offset) {
+    try {
+        if (std::abs(offset) < 1e-12) return extended;
+        const gp_Pnt c = [&] {
+            GProp_GProps g;
+            BRepGProp::SurfaceProperties(original, g);
+            return g.CentreOfMass();
+        }();
+        auto n = outwardNormal(original, c);
+        if (!n) return Error{ErrorCode::InvalidInput, "limit face has no defined normal for the offset"};
+        opencascade::handle<Geom_Surface> surf = BRep_Tool::Surface(extended);
+        GeomLib_IsPlanarSurface planar(surf, 1e-7);
+        if (planar.IsPlanar()) {
+            gp_Trsf t;
+            t.SetTranslation(gp_Vec(*n) * offset);
+            BRepBuilderAPI_Transform tr(extended, t, true);
+            return TopoDS::Face(tr.Shape());
+        }
+        // BRepOffsetAPI_MakeOffsetShape смещает по нормали поверхности (Du x Dv) продолженной
+        // грани FORWARD: знак — по совпадению с внешней нормалью исходной грани.
+        const double u0 = [&] { double a, b, c2, d; BRepTools::UVBounds(extended, a, b, c2, d); return 0.5 * (a + b); }();
+        const double v0 = [&] { double a, b, c2, d; BRepTools::UVBounds(extended, a, b, c2, d); return 0.5 * (c2 + d); }();
+        GeomLProp_SLProps props(surf, u0, v0, 1, 1e-9);
+        double signed_ = offset;
+        if (props.IsNormalDefined() && gp_Vec(props.Normal()).Dot(gp_Vec(*n)) < 0.0) signed_ = -offset;
+        BRepOffsetAPI_MakeOffsetShape mo;
+        mo.PerformByJoin(extended, signed_, 1e-6, BRepOffset_Skin, false, false, GeomAbs_Intersection);
+        if (!mo.IsDone()) return Error{ErrorCode::OperationFailed, "offset of the limit surface failed"};
+        for (TopExp_Explorer ex(mo.Shape(), TopAbs_FACE); ex.More(); ex.Next()) return TopoDS::Face(ex.Current());
+        return Error{ErrorCode::OperationFailed, "offset of the limit surface produced no face"};
+    } catch (const Standard_Failure& e) {
+        return Error{ErrorCode::OperationFailed, occtMessage("offset face", e.what())};
+    }
+}
+
+std::optional<gp_Pnt> pointInsideFace(const TopoDS_Face& face) {
+    try {
+        double u0, u1, v0, v1;
+        BRepTools::UVBounds(face, u0, u1, v0, v1);
+        opencascade::handle<Geom_Surface> surf = BRep_Tool::Surface(face);
+        for (int n : {3, 7, 15, 31}) {
+            for (int i = 1; i < n; ++i)
+                for (int j = 1; j < n; ++j) {
+                    const double u = u0 + (u1 - u0) * i / n, v = v0 + (v1 - v0) * j / n;
+                    BRepClass_FaceClassifier fc(face, gp_Pnt2d(u, v), 1e-9);
+                    if (fc.State() == TopAbs_IN) return surf->Value(u, v);
+                }
+        }
+    } catch (const Standard_Failure&) {
+    }
+    return std::nullopt;
+}
+
+std::optional<double> lineSurfaceHit(const TopoDS_Face& face, const gp_Pnt& point, const gp_Dir& dir) {
+    try {
+        opencascade::handle<Geom_Surface> surf = BRep_Tool::Surface(face);
+        if (surf.IsNull()) return std::nullopt;
+        opencascade::handle<Geom_Line> line = new Geom_Line(point, dir);
+        GeomAPI_IntCS ics(line, surf);
+        if (!ics.IsDone() || ics.NbPoints() == 0) return std::nullopt;
+        std::optional<double> best;
+        for (int i = 1; i <= ics.NbPoints(); ++i) {
+            double u, v, w;
+            ics.Parameters(i, u, v, w);
+            if (!best || std::abs(w) < std::abs(*best)) best = w;
+        }
+        return best;
+    } catch (const Standard_Failure&) {
+        return std::nullopt;
+    }
 }
 
 std::string occtMessage(const char* where, const char* what) {
