@@ -227,7 +227,7 @@ describe('fillet of level 2 through the WASM API', () => {
       } finally {
         old.document.dispose();
       }
-      json.version = 8;
+      json.version = 99;
       assert.throws(() => modeling.loadDocument(JSON.stringify(json)), (e) => e.code === 'Unsupported');
     } finally {
       doc.dispose();

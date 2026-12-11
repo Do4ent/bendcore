@@ -93,6 +93,28 @@ export class PartDocumentHandle {
     return this.#call('docDocumentProperties');
   }
 
+  /**
+   * Sheet metal settings (docs/modeling/SHEET_METAL.md): { thickness, radius, kFactor, kSource,
+   * relief, reliefWidth, reliefDepth, material, flatFixedFace } (expressions) or null.
+   */
+  sheetMetal() {
+    return this.#call('docSheetMetal');
+  }
+
+  /** Sets (partial object) or removes (null) the sheet metal settings; one undo entry, call rebuild() after. */
+  setSheetMetal(settings) {
+    this.#call('docSetSheetMetal', settings);
+  }
+
+  /**
+   * Flat pattern of the sheet body: { width, height, area, thickness, fixedFace, outline: [[x, y, ...]],
+   * bends: [{ id, up, angle, radius, kFactor, allowance, deduction, length, line }], formMarks,
+   * warnings, dxf, bendTableCsv }. options { fixedFace: TopoReference }.
+   */
+  flatPattern(options = {}) {
+    return this.#call('docFlatPattern', options);
+  }
+
   /** Changes the given fields (density null clears it); one undo entry, no rebuild needed. */
   setDocumentProperties(properties) {
     this.#call('docSetDocumentProperties', properties);

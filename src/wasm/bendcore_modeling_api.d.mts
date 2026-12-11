@@ -510,6 +510,9 @@ export class PartDocumentHandle {
   save(options?: { includeCache?: boolean; material?: PartMaterial }): string;
   configurations(): ConfigurationTable;
   /** Document properties (designation, name, material, developer, organization, note). */
+  sheetMetal(): SheetMetalSettings | null;
+  setSheetMetal(settings: Partial<SheetMetalSettings> | null): void;
+  flatPattern(options?: { fixedFace?: TopoReference }): FlatPatternView;
   documentProperties(): PartDocumentProperties;
   setDocumentProperties(properties: Partial<Omit<PartDocumentProperties, 'effective'>>): void;
   setConfigurations(table: { columns: ConfigurationColumn[]; rows: ConfigurationRow[]; active?: string }): void;
@@ -663,4 +666,47 @@ export interface PartDocumentProperties {
   note: string;
   /** As the active configuration shows them (its full designation, name and material). */
   effective: { designation: string; name: string; material: string; density: number | null };
+}
+
+/** Sheet metal settings of a part document: expressions of the variables SheetThickness, BendRadius, ... */
+export interface SheetMetalSettings {
+  thickness: string;
+  radius: string;
+  kFactor: string;
+  kSource: 'value' | 'din6935';
+  relief: 'rectangular' | 'obround' | 'tear';
+  reliefWidth: string;
+  reliefDepth: string;
+  material: string;
+  flatFixedFace: TopoReference | null;
+}
+
+export interface FlatBendView {
+  id: string;
+  up: boolean;
+  /** Degrees. */
+  angle: number;
+  radius: number;
+  kFactor: number;
+  allowance: number;
+  deduction: number;
+  length: number;
+  /** Bend line in the flat pattern: [x1, y1, x2, y2]. */
+  line: number[];
+}
+
+/** Flat pattern of the sheet body (mm). */
+export interface FlatPatternView {
+  width: number;
+  height: number;
+  area: number;
+  thickness: number;
+  fixedFace: string;
+  /** Outline polylines: lists of [x, y] points. */
+  outline: [number, number][][];
+  bends: FlatBendView[];
+  formMarks: number;
+  warnings: string[];
+  dxf: string;
+  bendTableCsv: string;
 }

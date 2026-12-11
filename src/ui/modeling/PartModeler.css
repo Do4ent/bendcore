@@ -127,3 +127,10 @@
 .bc-rb-btn.pm-primary .bc-icon {
   color: var(--app-accent, #1f6feb);
 }
+
+.pm-sheet dl { margin: 4px 0; }
+.pm-sheet dd { margin: 0 0 4px; }
+.pm-sheet input, .pm-sheet select { width: 100%; box-sizing: border-box; }
+.pm-sheet table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.pm-sheet th, .pm-sheet td { padding: 1px 3px; text-align: right; border-bottom: 1px solid var(--kv-border); }
+.pm-sheet button { margin: 4px 4px 0 0; }

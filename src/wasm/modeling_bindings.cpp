@@ -22,6 +22,7 @@
 #include <bendcore/modeling/part_document.hpp>
 #include <bendcore/modeling/part_features.hpp>
 #include <bendcore/modeling/part_sketch.hpp>
+#include <bendcore/modeling/sheet_document.hpp>
 
 #include "analysis_common.hpp"
 #include "exchange_common.hpp"
@@ -770,6 +771,106 @@ val docSetDocumentProperties(std::uint32_t handle, val v) {
             p.density = d.as<double>();
         }
         return status(doc.setProperties(std::move(p)));
+    });
+}
+
+
+// ------------------------------------------------------------------ sheet metal
+
+val sheetSettingsToJs(const m::PartDocument& doc) {
+    if (!doc.sheetMetal()) return val::null();
+    const m::SheetMetalSettings& s = *doc.sheetMetal();
+    val o = val::object();
+    o.set("thickness", s.thickness);
+    o.set("radius", s.radius);
+    o.set("kFactor", s.kFactor);
+    o.set("kSource", s.kSource);
+    o.set("relief", s.relief);
+    o.set("reliefWidth", s.reliefWidth);
+    o.set("reliefDepth", s.reliefDepth);
+    o.set("material", s.material);
+    o.set("flatFixedFace", s.flatFixedFace ? toJs(*s.flatFixedFace) : val::null());
+    return o;
+}
+
+val docSheetMetal(std::uint32_t handle) {
+    return withDocument(handle, [](m::PartDocument& doc) { return success(sheetSettingsToJs(doc)); });
+}
+
+// Fields absent from `v` keep their values (defaults when there are no settings yet); null removes the settings.
+val docSetSheetMetal(std::uint32_t handle, val v) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        if (v.isNull()) return status(doc.setSheetMetal(std::nullopt));
+        if (!isObject(v)) throw InputError("sheet metal settings must be an object or null");
+        m::SheetMetalSettings s = doc.sheetMetal() ? *doc.sheetMetal() : m::SheetMetalSettings{};
+        const std::pair<const char*, std::string*> fields[] = {{"thickness", &s.thickness},     {"radius", &s.radius},
+                                                               {"kFactor", &s.kFactor},         {"kSource", &s.kSource},
+                                                               {"relief", &s.relief},           {"reliefWidth", &s.reliefWidth},
+                                                               {"reliefDepth", &s.reliefDepth}, {"material", &s.material}};
+        for (const auto& [key, target] : fields)
+            if (present(v[key])) *target = expression(v[key], std::string("settings.") + key);
+        if (v["flatFixedFace"].isNull()) s.flatFixedFace.reset();
+        else if (present(v["flatFixedFace"])) s.flatFixedFace = referenceFromJs(v["flatFixedFace"], "settings.flatFixedFace");
+        return status(doc.setSheetMetal(std::move(s)));
+    });
+}
+
+val polylinesToJs(const std::vector<std::vector<std::pair<double, double>>>& lines) {
+    val out = val::array();
+    for (const auto& l : lines) {
+        val pl = val::array();
+        for (const auto& [x, y] : l) {
+            val p = val::array();
+            p.call<void>("push", x);
+            p.call<void>("push", y);
+            pl.call<void>("push", p);
+        }
+        out.call<void>("push", pl);
+    }
+    return out;
+}
+
+// Flat pattern of the final body: size, area, outline, bend lines and table, DXF and CSV texts.
+// options: {fixedFace?: reference} (default: the document settings, else the largest planar face).
+val docFlatPattern(std::uint32_t handle, val options) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        std::optional<m::TopoReference> fixed;
+        if (present(options) && present(options["fixedFace"])) fixed = referenceFromJs(options["fixedFace"], "options.fixedFace");
+        auto fp = m::documentFlatPattern(doc, fixed);
+        if (!fp) return failure(fp.error());
+        const m::FlatPattern& p = fp.value().pattern;
+        val o = val::object();
+        o.set("width", p.maxX - p.minX);
+        o.set("height", p.maxY - p.minY);
+        o.set("area", p.area);
+        o.set("thickness", fp.value().params.thickness);
+        o.set("fixedFace", fp.value().fixedFace);
+        o.set("outline", polylinesToJs(m::flatPatternOutline(p)));
+        val bends = val::array();
+        for (const m::BendLine& b : p.bends) {
+            val e = val::object();
+            e.set("id", b.id);
+            e.set("up", b.up);
+            e.set("angle", b.angle * 180.0 / M_PI);
+            e.set("radius", b.innerRadius);
+            e.set("kFactor", b.kFactor);
+            e.set("allowance", b.allowance);
+            e.set("deduction", b.deduction);
+            e.set("length", b.length);
+            const auto line = m::flatBendLine2d(p, b);
+            val l = val::array();
+            for (double c : line) l.call<void>("push", c);
+            e.set("line", l);
+            bends.call<void>("push", e);
+        }
+        o.set("bends", bends);
+        o.set("formMarks", static_cast<double>(p.formMarks.size()));
+        o.set("warnings", stringArray(p.warnings));
+        auto dxf = m::flatPatternDxf(p);
+        if (!dxf) return failure(dxf.error());
+        o.set("dxf", dxf.value());
+        o.set("bendTableCsv", m::bendTableCsv(p));
+        return success(o);
     });
 }
 
@@ -1733,6 +1834,9 @@ EMSCRIPTEN_BINDINGS(bendcore_modeling) {
     emscripten::function("docSetMeasurementLabel", &docSetMeasurementLabel);
     emscripten::function("materialLibrary", &materialLibrary);
     emscripten::function("docConfigurations", &docConfigurations);
+    emscripten::function("docSheetMetal", &docSheetMetal);
+    emscripten::function("docSetSheetMetal", &docSetSheetMetal);
+    emscripten::function("docFlatPattern", &docFlatPattern);
     emscripten::function("docDocumentProperties", &docDocumentProperties);
     emscripten::function("docSetDocumentProperties", &docSetDocumentProperties);
     emscripten::function("docSetConfigurations", &docSetConfigurations);

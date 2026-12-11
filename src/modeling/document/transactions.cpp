@@ -23,6 +23,7 @@ PartDocument::State PartDocument::captureState() const {
     s.rollback = rollback_;
     s.table = table_;
     s.properties = properties_;
+    s.sheetMetal = sheetMetal_;
     s.meshes = meshes_;
     s.sections = sections_;
     s.measurements = measurements_;
@@ -52,6 +53,7 @@ void PartDocument::restoreState(State state) {
     rollback_ = state.rollback;
     table_ = std::move(state.table);
     properties_ = std::move(state.properties);
+    sheetMetal_ = std::move(state.sheetMetal);
     meshes_ = std::move(state.meshes);
     sections_ = std::move(state.sections);
     measurements_ = std::move(state.measurements);

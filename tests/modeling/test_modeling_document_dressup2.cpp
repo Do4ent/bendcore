@@ -540,7 +540,7 @@ TEST(DressUp2Document, FilesWithoutLevel2ModesStayReadableAndOldVersion) {
     EXPECT_EQ(info(old.value(), "Plain").state, FeatureState::Ok);
     EXPECT_NEAR(finalVolume(old.value()), 80.0 * 50 * 30 - filletLoss(3, 30), 1e-6);
     // Файл новее поддерживаемого отклоняется с понятной ошибкой.
-    j["version"] = 8;
+    j["version"] = PartDocument::kFormatVersion + 1;
     auto newer = PartDocument::fromJson(j.dump(), partRegistry());
     ASSERT_FALSE(newer.ok());
     EXPECT_EQ(newer.error().code, ErrorCode::Unsupported);

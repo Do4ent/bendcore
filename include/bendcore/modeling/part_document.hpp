@@ -355,6 +355,30 @@ struct ConfigurationProperties {
     std::optional<double> density;
 };
 
+// Sheet metal parameters of the document (docs/modeling/SHEET_METAL.md, "Параметры листа"):
+// expressions of the document variables SheetThickness, BendRadius, KFactor, ReliefWidth and
+// ReliefDepth, which the sheet metal features read by default, so that configurations (variable
+// columns of the table) and other variables drive them. The remaining fields are the defaults of
+// the sheet features' options; `flatFixedFace` is the fixed face of the flat pattern (empty: the
+// largest planar face that has an opposite one).
+struct SheetMetalSettings {
+    std::string thickness = "2";
+    std::string radius = "2";
+    std::string kFactor = "0.44";
+    std::string kSource = "value";          // value | din6935
+    std::string relief = "rectangular";     // rectangular | obround | tear
+    std::string reliefWidth = "0";
+    std::string reliefDepth = "0";
+    std::string material = "none";          // none | steel | stainless | aluminium | copper | brass
+    std::optional<TopoReference> flatFixedFace;
+    bool operator==(const SheetMetalSettings& o) const {
+        return thickness == o.thickness && radius == o.radius && kFactor == o.kFactor && kSource == o.kSource &&
+               relief == o.relief && reliefWidth == o.reliefWidth && reliefDepth == o.reliefDepth && material == o.material &&
+               flatFixedFace.has_value() == o.flatFixedFace.has_value() &&
+               (!flatFixedFace || (flatFixedFace->name == o.flatFixedFace->name && flatFixedFace->kind == o.flatFixedFace->kind));
+    }
+};
+
 class PartDocument {
 public:
     explicit PartDocument(std::shared_ptr<const FeatureRegistry> registry);
@@ -396,6 +420,14 @@ public:
     // (cell errors, variable errors, failed features with their messages, no solid); then
     // restores the active configuration and rebuilds. Undo history is not touched.
     std::vector<ConfigurationCheck> checkConfigurations();
+
+    // ---- sheet metal settings (docs/modeling/SHEET_METAL.md); format version 7.
+    // Setting them defines the variables SheetThickness, BendRadius, KFactor, ReliefWidth and
+    // ReliefDepth with the given expressions (overwriting expressions of those variables) and keeps
+    // the rest; nullopt removes the settings (the variables stay). InvalidInput: an expression that
+    // does not parse, an unknown kSource, relief or material value. One undo entry.
+    const std::optional<SheetMetalSettings>& sheetMetal() const noexcept { return sheetMetal_; }
+    Status setSheetMetal(std::optional<SheetMetalSettings> settings);
 
     // ---- document properties (recorded for undo; no rebuild needed).
     // InvalidInput: density not a positive finite number; a text field with a line break other
@@ -505,7 +537,9 @@ public:
     // radius, section shape, face-face, full round, setbacks, vertex chamfer, flip, face
     // thickness, extended edge selection); a document is written with
     // the lowest version that holds its content (v3 without a table and meshes).
-    static constexpr int kFormatVersion = 7;
+    // Version 8 adds "sheetMetal" (SheetMetalSettings) and is written for a document with those
+    // settings or with sheet metal features.
+    static constexpr int kFormatVersion = 8;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).
@@ -520,6 +554,7 @@ public:
 private:
     Status checkExpression(const std::string& expression) const;
     Status validateTable(const ConfigurationTable& table) const;
+    Status validateSheetMetal(const SheetMetalSettings& settings) const;
     // Variables with the overrides of the active configuration.
     std::vector<std::pair<std::string, std::string>> effectiveVariables() const;
     // Suppression of a node with the override of the active configuration.
@@ -547,6 +582,7 @@ private:
     std::optional<std::size_t> rollback_;
     ConfigurationTable table_;
     DocumentProperties properties_;
+    std::optional<SheetMetalSettings> sheetMetal_;
     std::vector<MeshEntry> meshes_;
     std::vector<SavedSection> sections_;
     std::vector<SavedMeasurement> measurements_;

@@ -565,11 +565,14 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         // Without a configuration table the document is written as v3, readable by older versions.
         // ...and without reference meshes as v4, so that older versions refuse a file whose meshes
         // they would drop; likewise with saved sections and measurements as v6.
-        // Fillet, chamfer or shell of level 2 (A2) makes it v7.
+        // Fillet, chamfer or shell of level 2 (A2) makes it v7; sheet metal settings or features
+        // (type "Sheet…") make it v8 (v8 readers read v7 content too).
         bool dressUp2 = false;
         for (const auto& n : nodes_) dressUp2 = dressUp2 || usesDressUpLevel2(*n);
+        const bool hasSheet = sheetMetal_.has_value() ||
+                              std::any_of(nodes_.begin(), nodes_.end(), [](const auto& n) { return n->type.rfind("Sheet", 0) == 0; });
         json doc{{"format", kFormatName},
-                 {"version", dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
+                 {"version", hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
         json vars = json::array();
         for (const auto& [name, expr] : variables_) vars.push_back(json{{"name", name}, {"expression", expr}});
         doc["variables"] = vars;
@@ -676,6 +679,14 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
                 arr.push_back(std::move(o));
             }
             doc["measurements"] = arr;
+        }
+        if (sheetMetal_) {
+            const SheetMetalSettings& m = *sheetMetal_;
+            json o{{"thickness", m.thickness},   {"radius", m.radius},         {"kFactor", m.kFactor},
+                   {"kSource", m.kSource},       {"relief", m.relief},         {"reliefWidth", m.reliefWidth},
+                   {"reliefDepth", m.reliefDepth}, {"material", m.material}};
+            if (m.flatFixedFace) o["flatFixedFace"] = referenceToJson(*m.flatFixedFace);
+            doc["sheetMetal"] = std::move(o);
         }
         // Document properties: optional fields, readers of v3-v5 without them ignore them; the
         // material keeps the shape the page has written since v3 ({"id", "density"}).
@@ -802,6 +813,26 @@ Result<PartDocument> PartDocument::fromJson(std::string_view text, std::shared_p
             }
             if (auto st = part.setProperties(std::move(props)); !st)
                 return R::failure(ErrorCode::ParseError, "properties: " + st.error().message);
+        }
+        if (doc.contains("sheetMetal")) {
+            const json& sj = doc.at("sheetMetal");
+            if (!sj.is_object()) return R::failure(ErrorCode::ParseError, "sheetMetal: expected an object");
+            SheetMetalSettings m;
+            for (auto [key, target] : {std::pair<const char*, std::string*>{"thickness", &m.thickness},
+                                       {"radius", &m.radius},
+                                       {"kFactor", &m.kFactor},
+                                       {"kSource", &m.kSource},
+                                       {"relief", &m.relief},
+                                       {"reliefWidth", &m.reliefWidth},
+                                       {"reliefDepth", &m.reliefDepth},
+                                       {"material", &m.material}}) {
+                if (!sj.contains(key)) continue;
+                if (!sj.at(key).is_string()) return R::failure(ErrorCode::ParseError, std::string("sheetMetal: '") + key + "' must be a string");
+                *target = sj.at(key).get<std::string>();
+            }
+            if (sj.contains("flatFixedFace")) m.flatFixedFace = referenceFromJson(sj.at("flatFixedFace"));
+            if (auto st = part.validateSheetMetal(m); !st) return R::failure(ErrorCode::ParseError, "sheetMetal: " + st.error().message);
+            part.sheetMetal_ = std::move(m);
         }
         if (doc.contains("referenceMeshes")) {
             for (const auto& m : doc.at("referenceMeshes")) {
