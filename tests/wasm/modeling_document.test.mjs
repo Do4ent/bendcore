@@ -515,3 +515,151 @@ describe('datum geometry', () => {
     }
   });
 });
+
+// Sheet metal through the JS API (docs/modeling/SHEET_METAL.md): an angle bracket built from an open
+// two-segment profile, the unfolded length compared with the hand formula
+// L = (a - (R + s)) + (b - (R + s)) + pi (R + K s) alpha / 180, the bend table, the DXF text,
+// settings and variables, Unfold / Fold, save and load.
+describe('sheet metal', () => {
+  const sheetLength = (a, b, s, R, K) => a - (R + s) + (b - (R + s)) + (PI * (R + K * s) * 90) / 180;
+
+  // Open chain (0, a) - (0, 0) - (b, 0): vertices are fixed points, lines join them
+  // (the "path" template of the editor, src/ui/modeling/sketchDimensions.ts).
+  function profile(a, b) {
+    const point = (x, y) => ({ x: String(x), y: String(y), fixed: true });
+    const line = (start, end) => ({ type: 'line', start, end, center: -1, radius: '0', counterClockwise: true, construction: false, projection: -1 });
+    return { points: [point(0, a), point(0, 0), point(b, 0)], geometry: [line(0, 1), line(1, 2)], constraints: [], regions: [] };
+  }
+
+  function bracket(doc, { s, R, K, a, b, depth }) {
+    doc.setSheetMetal({ thickness: String(s), radius: String(R), kFactor: String(K) });
+    doc.addFeature({ type: 'Sketch', id: 'Profile', options: { plane: 'XY', contour: 'open' }, sketch: profile(a, b) });
+    doc.addFeature({
+      type: 'SheetBaseFlange',
+      id: 'Base',
+      parameters: { depth: String(depth) },
+      options: { side: 'left' },
+      links: { sketch: 'Profile' },
+    });
+    rebuildOk(doc);
+  }
+
+  test('catalog has the sheet metal features', () => {
+    const types = modeling.catalog().map((c) => c.type);
+    for (const t of [
+      'SheetBaseFlange', 'SheetEdgeFlange', 'SheetContourFlange', 'SheetHem', 'SheetSketchedBend', 'SheetJog',
+      'SheetNormalCut', 'SheetCornerRelief', 'SheetCloseCorner', 'SheetForm', 'SheetConvert', 'SheetUnfold', 'SheetFold',
+    ]) {
+      assert.ok(types.includes(t), `catalog has ${t}`);
+    }
+  });
+
+  test('angle bracket: flat pattern, bend table, DXF, K-factor and thickness changes', () => {
+    const doc = modeling.createDocument();
+    try {
+      assert.equal(doc.sheetMetal(), null, 'no settings in a new document');
+      const p = { s: 2, R: 3, K: 0.44, a: 40, b: 60, depth: 30 };
+      bracket(doc, p);
+      assert.equal(doc.sheetMetal().kFactor, '0.44');
+      const flat = doc.flatPattern();
+      const L = sheetLength(p.a, p.b, p.s, p.R, p.K);
+      relClose(L, 96.09469, 1e-6, 'hand formula');
+      const [w, h] = flat.width > flat.height ? [flat.width, flat.height] : [flat.height, flat.width];
+      relClose(w, L, 1e-6, 'flat length');
+      relClose(h, p.depth, 1e-6, 'flat width');
+      relClose(flat.area, L * p.depth, 1e-6, 'flat area is the mid-surface area');
+      assert.equal(flat.thickness, 2);
+      assert.equal(flat.bends.length, 1);
+      const bend = flat.bends[0];
+      relClose(bend.angle, 90, 1e-9, 'bend angle');
+      relClose(bend.radius, p.R, 1e-9, 'bend radius');
+      relClose(bend.allowance, (PI * (p.R + p.K * p.s) * 90) / 180, 1e-6, 'bend allowance');
+      relClose(bend.deduction, 2 * (p.R + p.s) - bend.allowance, 1e-6, 'bend deduction');
+      assert.ok(flat.dxf.startsWith('0\nSECTION') || flat.dxf.includes('SECTION'), 'DXF text');
+      assert.ok(flat.dxf.includes('BEND_UP') || flat.dxf.includes('BEND_DOWN'), 'bend layer');
+      assert.ok(flat.dxf.trimEnd().endsWith('EOF'));
+      assert.ok(flat.bendTableCsv.split('\n').length >= 2, 'bend table has a header and a row');
+      assert.deepEqual(flat.warnings, [], 'thickness 2 and radius 3 are a standard gauge and radius');
+
+      // K-factor of the settings: the flat length follows the formula.
+      doc.setSheetMetal({ kFactor: '0.5' });
+      rebuildOk(doc);
+      const flat5 = doc.flatPattern();
+      const L5 = sheetLength(p.a, p.b, p.s, p.R, 0.5);
+      relClose(Math.max(flat5.width, flat5.height), L5, 1e-6, 'flat length for K = 0.5');
+
+      // Thickness through the document variable that the settings define.
+      doc.setVariable('SheetThickness', '1.5');
+      rebuildOk(doc);
+      const L15 = sheetLength(p.a, p.b, 1.5, p.R, 0.5);
+      relClose(Math.max(doc.flatPattern().width, doc.flatPattern().height), L15, 1e-6, 'flat length for s = 1.5');
+    } finally {
+      doc.dispose();
+    }
+  });
+
+  test('unfold and fold return the volume; the unfolded body is flat', () => {
+    const doc = modeling.createDocument();
+    try {
+      const p = { s: 2, R: 3, K: 0.44, a: 40, b: 60, depth: 30 };
+      bracket(doc, p);
+      const folded = volume(doc);
+      // Bent volume: straight parts plus a 90 degree sector between R and R + s.
+      relClose(
+        folded,
+        p.depth * p.s * (p.a - (p.R + p.s) + (p.b - (p.R + p.s))) + p.depth * (PI / 4) * ((p.R + p.s) ** 2 - p.R ** 2),
+        1e-6,
+        'folded volume',
+      );
+      doc.addFeature({ type: 'SheetUnfold', id: 'Flat' });
+      rebuildOk(doc);
+      relClose(volume(doc), sheetLength(p.a, p.b, p.s, p.R, p.K) * p.depth * p.s, 1e-6, 'unfolded volume = L * width * s');
+      const box = doc.properties('final').boundingBox;
+      const size = [0, 1, 2].map((i) => box.max[i] - box.min[i]).sort((x, y) => x - y);
+      relClose(size[0], p.s, 1e-6, 'unfolded thickness');
+      doc.addFeature({ type: 'SheetFold', id: 'Bent', links: { unfold: 'Flat' } });
+      rebuildOk(doc);
+      relClose(volume(doc), folded, 1e-6, 'fold restores the volume');
+    } finally {
+      doc.dispose();
+    }
+  });
+
+  test('save and load keep the settings and the flat pattern; format version 7', () => {
+    const doc = modeling.createDocument();
+    try {
+      const p = { s: 2, R: 3, K: 0.44, a: 40, b: 60, depth: 30 };
+      bracket(doc, p);
+      const text = doc.save();
+      assert.equal(JSON.parse(text).version, 7);
+      assert.equal(JSON.parse(text).sheetMetal.kFactor, '0.44');
+      const loaded = modeling.loadDocument(text);
+      try {
+        assert.equal(loaded.document.sheetMetal().thickness, '2');
+        relClose(Math.max(loaded.document.flatPattern().width, loaded.document.flatPattern().height), sheetLength(p.a, p.b, p.s, p.R, p.K), 1e-6, 'loaded flat length');
+      } finally {
+        loaded.document.dispose();
+      }
+      doc.setSheetMetal(null);
+      assert.equal(doc.sheetMetal(), null);
+      assert.equal(JSON.parse(doc.save()).sheetMetal, undefined);
+    } finally {
+      doc.dispose();
+    }
+  });
+
+  test('a part that is not a sheet gives a KernelError', () => {
+    const doc = modeling.createDocument();
+    try {
+      doc.addFeature({
+        type: 'Sketch', id: 'S', options: { plane: 'XY' },
+        sketch: modeling.sketchTemplate({ profiles: [{ kind: 'rectangle', x: 0, y: 0, width: 10, height: 10 }] }),
+      });
+      doc.addFeature({ type: 'Extrude', id: 'Block', parameters: { distance: 5 }, links: { sketch: 'S' } });
+      rebuildOk(doc);
+      assert.throws(() => doc.flatPattern(), (e) => e instanceof api.KernelError || /sheet/i.test(String(e.message)));
+    } finally {
+      doc.dispose();
+    }
+  });
+});
