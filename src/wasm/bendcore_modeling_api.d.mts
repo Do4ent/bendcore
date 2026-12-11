@@ -723,9 +723,37 @@ export interface ModelingInfo {
   threads: number;
 }
 
+export interface HoleStandardTable {
+  id: string;
+  title: string;
+  source: string;
+  verified: boolean;
+}
+
+export interface ThreadSizeRow {
+  label: string;
+  designation: string;
+  nominal: number;
+  pitch: number;
+  minor: number;
+  drill: number;
+  taper: number;
+  standard: string;
+}
+
+export interface HoleStandards {
+  tables: HoleStandardTable[];
+  clearance: Record<string, { thread: number; diameters: [number, number, number] }[]>;
+  counterbore: { thread: number; diameter: number; depth: number }[];
+  countersink: { thread: number; diameter: number; angle: number }[];
+  pins: Record<string, number[]>;
+  threads: Record<string, ThreadSizeRow[]>;
+}
+
 export class ModelingKernel {
   info(): ModelingInfo;
   catalog(): FeatureTypeSpec[];
+  holeStandards(): HoleStandards;
   sketchTemplate(spec: { profiles: SketchProfileTemplate[] }): SketchData;
   dxfSketch(bytes: Uint8Array | string, options?: DxfSketchOptions): DxfSketchImport;
   createDocument(): PartDocumentHandle;

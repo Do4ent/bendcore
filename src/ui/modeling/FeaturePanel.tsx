@@ -7,9 +7,10 @@
  */
 
 import React from 'react';
-import type { FeatureTypeSpec, FeatureView } from '../../wasm/bendcore_modeling_api.mjs';
+import type { FeatureTypeSpec, FeatureView, HoleStandards } from '../../wasm/bendcore_modeling_api.mjs';
 import { FeatureForm, eligibleLinks, missingInputs, withTemplateKind } from './featureForm';
 import { visibleSpec } from './dressUpForm';
+import { isHoleType, limitOption, optionValue, tableDimensions, withHoleOption } from './holeForm';
 import { caption, useI18n } from '../app/i18n';
 import { paramCaption } from './labels';
 import type { MessageKey } from '../app/i18n';
@@ -33,6 +34,8 @@ export interface FeaturePanelProps {
   onPreview: () => void;
   onOk: () => void;
   onCancel: () => void;
+  /** Standards tables of the kernel (hole wizard): size series of the chosen thread standard, table dimensions. */
+  holeStandards?: HoleStandards | null;
 }
 
 const fmt = (v: number) => (Number.isFinite(v) ? Number(v.toFixed(4)).toString() : String(v));
@@ -64,11 +67,19 @@ const FeaturePanel: React.FC<FeaturePanelProps> = ({
   onPreview,
   onOk,
   onCancel,
+  holeStandards = null,
 }) => {
   const { t } = useI18n();
   // Fillet, chamfer and shell show the fields of the chosen mode only (dressUpForm.ts).
   const shown = visibleSpec(spec, form);
   const slot = (s: string) => caption(t, 'part.slot.', s);
+  const dimsOfTable = tableDimensions(form, holeStandards);
+  const tableHint = dimsOfTable
+    ? t('part.hole.tableHint', {
+        diameter: fmt(dimsOfTable.diameter),
+        head: dimsOfTable.head ? (dimsOfTable.head.depth > 0 ? `${fmt(dimsOfTable.head.diameter)} x ${fmt(dimsOfTable.head.depth)}` : fmt(dimsOfTable.head.diameter)) : '-',
+      })
+    : null;
   const missing = missingInputs(spec, form, slot, t);
   const setTemplate = (patch: Partial<SketchTemplateForm>) =>
     form.template && onChange({ ...form, template: { ...form.template, ...patch } });
@@ -182,22 +193,36 @@ const FeaturePanel: React.FC<FeaturePanelProps> = ({
       {shown.options.length > 0 && (
         <fieldset className="pm-group">
           <legend>{t('part.panel.options')}</legend>
-          {shown.options.map((o) => (
-            <label className="pm-field" key={o.name}>
-              <span>{caption(t, 'part.option.', o.name)}</span>
-              <select
-                value={form.options[o.name] ?? o.allowed[0]}
-                data-testid={`option-${o.name}`}
-                onChange={(e) => onChange({ ...form, options: { ...form.options, [o.name]: e.target.value } })}
-              >
-                {o.allowed.map((v) => (
-                  <option key={v} value={v}>
-                    {caption(t, 'part.value.', v)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ))}
+          {shown.options.map((raw) => {
+            const o = isHoleType(spec.type) ? limitOption(raw, form, holeStandards) : raw;
+            return (
+              <label className="pm-field" key={o.name}>
+                <span>{caption(t, 'part.option.', o.name)}</span>
+                <select
+                  value={isHoleType(spec.type) ? optionValue(o, form) : (form.options[o.name] ?? o.allowed[0])}
+                  data-testid={`option-${o.name}`}
+                  onChange={(e) =>
+                    onChange(
+                      isHoleType(spec.type)
+                        ? withHoleOption(form, o.name, e.target.value, holeStandards)
+                        : { ...form, options: { ...form.options, [o.name]: e.target.value } },
+                    )
+                  }
+                >
+                  {o.allowed.map((v) => (
+                    <option key={v} value={v}>
+                      {caption(t, 'part.value.', v)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            );
+          })}
+          {tableHint && (
+            <p className="pm-hint" data-testid="hole-table-hint">
+              {tableHint}
+            </p>
+          )}
         </fieldset>
       )}
 

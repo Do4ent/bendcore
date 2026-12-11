@@ -65,6 +65,11 @@ std::optional<LineSeg> straight(const views::Curve2& c) {
 }  // namespace
 
 std::string threadDesignationText(const modeling::ThreadSpec& spec, const std::string& toleranceField) {
+    // Трубные и конические резьбы (G, Rc, R, K, MK): обозначение даёт справочник ядра (thread.designation),
+    // метрический ряд ISO 261 собирается ниже.
+    if (spec.standard != "ISO 261" && !spec.designation.empty()) {
+        return toleranceField.empty() ? spec.designation : spec.designation + "-" + toleranceField;
+    }
     std::string s = "M" + formatNumber(spec.nominal, 3);
     // Крупный шаг в обозначении не пишется (ГОСТ 8724, ISO 261): шаг сравнивается с таблицей.
     auto coarse = modeling::metricCoarse(spec.nominal);

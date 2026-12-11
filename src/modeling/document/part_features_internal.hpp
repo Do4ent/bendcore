@@ -44,6 +44,8 @@ void addBodyFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory
 // Sweep, Loft, Rib, ThreadedHole, BodyBoolean, DeleteBody, BodyLinearPattern,
 // BodyCircularPattern, BodyMirror (advanced_features.cpp).
 void addAdvancedFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
+// HoleWizard, SteppedHole, CosmeticThread (hole_features.cpp, docs/modeling/HOLES.md).
+void addHoleFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 // Sheet metal: SheetBaseFlange, SheetEdgeFlange, SheetContourFlange, SheetHem, SheetSketchedBend,
 // SheetJog, SheetNormalCut, SheetCornerRelief, SheetCloseCorner, SheetForm, SheetConvert,
 // SheetUnfold, SheetFold (sheet_metal_features.cpp).

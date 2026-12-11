@@ -884,6 +884,7 @@ Status registerPartFeatures(FeatureRegistry& registry) {
     features::addSketchFeatures(all);
     features::addBodyFeatures(all);
     features::addAdvancedFeatures(all);
+    features::addHoleFeatures(all);
     features::addSheetMetalFeatures(all);
     for (const auto& [type, factory] : all) {
         auto st = registry.add(type, factory);

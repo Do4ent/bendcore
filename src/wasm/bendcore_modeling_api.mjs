@@ -450,6 +450,14 @@ export class ModelingKernel {
     return unwrap(this.#module.featureCatalog());
   }
 
+  /**
+   * Standards base of the hole wizard (docs/modeling/HOLES.md): tables with their sources and status,
+   * clearance diameters, counterbores, countersinks, pin diameters and thread sizes of every standard.
+   */
+  holeStandards() {
+    return unwrap(this.#module.holeStandards());
+  }
+
   /** Sketch data from profile templates (rectangle, circle, polygon, point). */
   sketchTemplate(spec) {
     return unwrap(this.#module.sketchTemplate(spec));

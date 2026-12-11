@@ -412,7 +412,7 @@ TEST(BaseLevel2Document, SaveOpenRebuildAndFormatVersion) {
     ASSERT_TRUE(text.ok()) << text.error().message;
     const json j = json::parse(text.value());
     EXPECT_EQ(j.at("version"), 10) << "режимы A3: формат v10";
-    EXPECT_EQ(PartDocument::kFormatVersion, 10);
+    EXPECT_GE(PartDocument::kFormatVersion, 10);
     auto loaded = PartDocument::fromJson(text.value(), partRegistry());
     ASSERT_TRUE(loaded.ok()) << loaded.error().message;
     EXPECT_NEAR(finalVolume(loaded.value()), v, 1e-9);
