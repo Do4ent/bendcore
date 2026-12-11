@@ -623,6 +623,12 @@ bool usesDressUpLevel2(const NodeDefinition& n) {
     return false;
 }
 
+// Holes of level 2 (docs/modeling/HOLES.md, A4): HoleWizard, SteppedHole and CosmeticThread make the
+// document v10, so that older versions refuse a file whose holes and cosmetic threads they would not know.
+bool usesHoleLevel2(const NodeDefinition& n) {
+    return n.type == "HoleWizard" || n.type == "SteppedHole" || n.type == "CosmeticThread";
+}
+
 }  // namespace
 
 Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
@@ -632,7 +638,8 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         // they would drop; likewise with saved sections and measurements as v6.
         // Fillet, chamfer or shell of level 2 (A2) makes it v7; sheet metal settings or features
         // (type "Sheet…") make it v8; sketches of level 2 (splines through points, conics, blocks,
-        // derived curves, curvature and length constraints) make it v9. A reader of version N
+        // derived curves, curvature and length constraints) make it v9; holes of level 2 (HoleWizard,
+        // SteppedHole, CosmeticThread) make it v10. A reader of version N
         // reads all content of lower versions.
         bool dressUp2 = false;
         for (const auto& n : nodes_) dressUp2 = dressUp2 || usesDressUpLevel2(*n);
@@ -640,8 +647,10 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
                               std::any_of(nodes_.begin(), nodes_.end(), [](const auto& n) { return n->type.rfind("Sheet", 0) == 0; });
         bool level2 = false;
         for (const auto& n : nodes_) level2 = level2 || (n->sketch && usesSketchLevel2(*n->sketch));
+        bool holes2 = false;
+        for (const auto& n : nodes_) holes2 = holes2 || usesHoleLevel2(*n);
         json doc{{"format", kFormatName},
-                 {"version", level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
+                 {"version", holes2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
         json vars = json::array();
         for (const auto& [name, expr] : variables_) vars.push_back(json{{"name", name}, {"expression", expr}});
         doc["variables"] = vars;

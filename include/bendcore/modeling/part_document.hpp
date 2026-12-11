@@ -541,7 +541,9 @@ public:
     // settings or with sheet metal features.
     // Version 9 adds sketches of level 2 (splines through points, conics, blocks, derived
     // curves, curvature and length constraints).
-    static constexpr int kFormatVersion = 9;
+    // Version 10 adds holes of level 2 (features HoleWizard, SteppedHole, CosmeticThread; thread
+    // attribute "thread.taper" of the element map).
+    static constexpr int kFormatVersion = 10;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).

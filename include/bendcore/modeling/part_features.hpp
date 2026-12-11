@@ -7,6 +7,7 @@
 //   Extrude, Revolve, Hole, Fillet, Chamfer, LinearPattern, CircularPattern, Mirror,
 //   Shell, Draft                                        — body operations
 //   Sweep, Loft, Rib, ThreadedHole                      — phase 2 body operations
+//   HoleWizard, SteppedHole, CosmeticThread           — holes of level 2 (hole_standards.hpp)
 //   GearTeeth                                           — involute gear rim (gear.hpp)
 //   SheetBaseFlange, SheetEdgeFlange, SheetContourFlange, SheetHem, SheetSketchedBend, SheetJog,
 //   SheetNormalCut, SheetCornerRelief, SheetCloseCorner, SheetForm, SheetConvert, SheetUnfold,
