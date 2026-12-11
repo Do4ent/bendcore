@@ -63,6 +63,7 @@ import {
   toFeatureSpec,
   togglePick,
 } from './featureForm';
+import { firstPickSlot } from './dressUpForm';
 import { partRibbon } from './partRibbon';
 import Ribbon from '../app/Ribbon';
 import { datumGlyphs } from './datumGlyphs';
@@ -659,8 +660,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     const position = snapshot.doc?.rollback ?? snapshot.features.length;
     const base = newFeatureForm(spec, snapshot.features, position);
     const form = options ? { ...base, options: { ...base.options, ...options } } : base;
-    const firstSlot = spec.references.find((r) => !r.optional);
-    const p: PanelState = { mode: 'add', type, featureId: null, position, form, activeSlot: firstSlot?.name ?? null };
+    const p: PanelState = { mode: 'add', type, featureId: null, position, form, activeSlot: firstPickSlot(spec, form) };
     void run((d) => d.beginTransaction(t('part.tx.add', { feature: caption(t, 'part.feature.', type) })), p).then((ok) => ok && setPanel(p));
   };
 
@@ -730,7 +730,31 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
 
   const changeForm = (form: FeatureForm) => {
     const p = panelRef.current;
-    if (p) setPanel({ ...p, form });
+    if (!p) return;
+    // A new mode of fillet or chamfer (type, target) asks for its own first pick.
+    const spec = specOf(p.type);
+    const modeChanged = form.options.type !== p.form.options.type || form.options.target !== p.form.options.target;
+    setPanel({ ...p, form, activeSlot: spec && modeChanged ? firstPickSlot(spec, form) : p.activeSlot });
+  };
+
+  /** Adds the edges that continue the picked edges smoothly to the 'edges' slot (tangent chain). */
+  const expandChain = async () => {
+    const doc = docRef.current;
+    const p = panelRef.current;
+    if (!doc || !p) return;
+    const known = (p.form.references.edges ?? []).filter((r) => r.index !== null).map((r) => r.index as number);
+    if (known.length === 0) return;
+    try {
+      const indices = await doc.expandEdges(shownTarget(p), 'tangentChain', known);
+      const refs = await Promise.all(indices.map(async (index) => ({ ref: await doc.makeReference(shownTarget(p), 'edge', index), index })));
+      const current = panelRef.current;
+      if (!current) return;
+      const before = current.form.references.edges ?? [];
+      const merged = [...before, ...refs.filter((r) => !before.some((b) => b.ref.name === r.ref.name))];
+      setPanel({ ...current, form: { ...current.form, references: { ...current.form.references, edges: merged } } });
+    } catch (e) {
+      if (!isCancelled(e)) setError(describeError(e));
+    }
   };
 
   const activateSlot = (slot: string | null) => {
@@ -1723,6 +1747,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
                 activeSlot={panel.activeSlot}
                 onChange={changeForm}
                 onActivateSlot={activateSlot}
+                onExpandChain={panel.type === 'Fillet' || panel.type === 'Chamfer' ? () => void expandChain() : undefined}
                 onPreview={() => void preview()}
                 onOk={() => void confirm()}
                 onCancel={cancel}

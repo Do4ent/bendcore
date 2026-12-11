@@ -9,6 +9,7 @@
 import React from 'react';
 import type { FeatureTypeSpec, FeatureView } from '../../wasm/bendcore_modeling_api.mjs';
 import { FeatureForm, eligibleLinks, missingInputs, withTemplateKind } from './featureForm';
+import { visibleSpec } from './dressUpForm';
 import { caption, useI18n } from '../app/i18n';
 import { paramCaption } from './labels';
 import type { MessageKey } from '../app/i18n';
@@ -27,6 +28,8 @@ export interface FeaturePanelProps {
   activeSlot: string | null;
   onChange: (form: FeatureForm) => void;
   onActivateSlot: (slot: string | null) => void;
+  /** Fillet and chamfer: adds the edges that continue the picked edges smoothly (tangent chain). */
+  onExpandChain?: () => void;
   onPreview: () => void;
   onOk: () => void;
   onCancel: () => void;
@@ -57,11 +60,14 @@ const FeaturePanel: React.FC<FeaturePanelProps> = ({
   activeSlot,
   onChange,
   onActivateSlot,
+  onExpandChain,
   onPreview,
   onOk,
   onCancel,
 }) => {
   const { t } = useI18n();
+  // Fillet, chamfer and shell show the fields of the chosen mode only (dressUpForm.ts).
+  const shown = visibleSpec(spec, form);
   const slot = (s: string) => caption(t, 'part.slot.', s);
   const missing = missingInputs(spec, form, slot, t);
   const setTemplate = (patch: Partial<SketchTemplateForm>) =>
@@ -152,10 +158,10 @@ const FeaturePanel: React.FC<FeaturePanelProps> = ({
         </fieldset>
       )}
 
-      {spec.parameters.length > 0 && (
+      {shown.parameters.length > 0 && (
         <fieldset className="pm-group">
           <legend>{t('part.panel.parameters')}</legend>
-          {spec.parameters.map((p) => (
+          {shown.parameters.map((p) => (
             <label className="pm-field" key={p.name}>
               <span>{paramCaption(t, spec.type, p.name)}</span>
               <input
@@ -173,10 +179,10 @@ const FeaturePanel: React.FC<FeaturePanelProps> = ({
         </fieldset>
       )}
 
-      {spec.options.length > 0 && (
+      {shown.options.length > 0 && (
         <fieldset className="pm-group">
           <legend>{t('part.panel.options')}</legend>
-          {spec.options.map((o) => (
+          {shown.options.map((o) => (
             <label className="pm-field" key={o.name}>
               <span>{caption(t, 'part.option.', o.name)}</span>
               <select
@@ -195,10 +201,10 @@ const FeaturePanel: React.FC<FeaturePanelProps> = ({
         </fieldset>
       )}
 
-      {spec.links.length > 0 && (
+      {shown.links.length > 0 && (
         <fieldset className="pm-group">
           <legend>{t('part.panel.links')}</legend>
-          {spec.links.map((l) => (
+          {shown.links.map((l) => (
             <label className="pm-field" key={l.name}>
               <span>{slot(l.name)}</span>
               <select
@@ -218,10 +224,10 @@ const FeaturePanel: React.FC<FeaturePanelProps> = ({
         </fieldset>
       )}
 
-      {spec.references.length > 0 && (
+      {shown.references.length > 0 && (
         <fieldset className="pm-group">
           <legend>{t('part.panel.references')}</legend>
-          {spec.references.map((r) => {
+          {shown.references.map((r) => {
             const picks = form.references[r.name] ?? [];
             const active = activeSlot === r.name;
             return (
@@ -259,6 +265,11 @@ const FeaturePanel: React.FC<FeaturePanelProps> = ({
                     </li>
                   ))}
                 </ul>
+                {onExpandChain && r.name === 'edges' && picks.some((p) => p.index !== null) && (
+                  <button type="button" data-testid="slot-chain-edges" onClick={onExpandChain}>
+                    {t('part.panel.tangentChain')}
+                  </button>
+                )}
                 {active && (
                   <p className="pm-hint">
                     {r.kind === 'edge'

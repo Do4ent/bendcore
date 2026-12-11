@@ -12,6 +12,7 @@ import type {
 } from '../../wasm/bendcore_modeling_api.mjs';
 import { DEFAULT_TEMPLATE, SketchTemplateForm, sketchDimensions } from './sketchDimensions';
 import { translate } from '../app/i18n';
+import { dressUpVisibility, missingGroups } from './dressUpForm';
 import type { Translate } from '../app/i18n';
 
 /** A reference with the element index it was picked at in the shown target, if known. */
@@ -95,15 +96,21 @@ export function existingFeatureForm(spec: FeatureTypeSpec, view: FeatureView): F
   };
 }
 
+// Slots and links of other modes of fillet, chamfer and shell are not sent: a pick left behind by a
+// mode the user left must not stay in the document (it would be resolved and reported at every rebuild).
 function referenceMap(form: FeatureForm): Record<string, TopoReference[]> {
+  const modes = dressUpVisibility(form.type, form);
   const out: Record<string, TopoReference[]> = {};
-  for (const [slot, picks] of Object.entries(form.references)) out[slot] = picks.map((p) => p.ref);
+  for (const [slot, picks] of Object.entries(form.references)) {
+    out[slot] = modes && !modes.references.includes(slot) ? [] : picks.map((p) => p.ref);
+  }
   return out;
 }
 
 function linkMap(form: FeatureForm): Record<string, string> {
+  const modes = dressUpVisibility(form.type, form);
   const out: Record<string, string> = {};
-  for (const [slot, target] of Object.entries(form.links)) if (target) out[slot] = target;
+  for (const [slot, target] of Object.entries(form.links)) if (target && (!modes || modes.links.has(slot))) out[slot] = target;
   return out;
 }
 
@@ -142,6 +149,15 @@ export function missingInputs(
   t: Translate = (key, params) => translate('ru', key, params),
 ): string[] {
   const out: string[] = [];
+  const modes = dressUpVisibility(spec.type, form);
+  if (modes) {
+    // Fillet, chamfer and shell: the required inputs and the parameters are those of the chosen mode.
+    for (const slot of missingGroups(spec.type, form)) out.push(t('part.panel.missingLink', { slot: slotLabel(slot) }));
+    for (const [name, expr] of Object.entries(form.parameters)) {
+      if (modes.parameters.has(name) && !expr.trim()) out.push(t('part.panel.emptyExpression', { name }));
+    }
+    return out;
+  }
   for (const l of spec.links) {
     if (!l.optional && !form.links[l.name]) out.push(t('part.panel.missingLink', { slot: slotLabel(l.name) }));
   }
