@@ -8,7 +8,30 @@ import type {
   SketchData,
   SketchGeometryDef,
   SketchSolution,
+  SketchSolvedCurve,
 } from '../../../wasm/bendcore_modeling_api.mjs';
+
+/**
+ * Curves and points of block instances and derived curves are numbered (g + 1) * GROUP_BASE + k
+ * (kSketchGroupBase of the kernel); g + 1 is the entity id of the group in the data.
+ */
+export const GROUP_BASE = 1_000_000;
+export const isGroupId = (v: number): boolean => v >= GROUP_BASE;
+/** Entity id of the group (block instance or derived curves) a curve or point of a group belongs to. */
+export const groupOf = (v: number): number => Math.floor(v / GROUP_BASE);
+
+const curveIndexes = new WeakMap<SketchSolution, Map<number, SketchSolvedCurve>>();
+
+/** Solved curve of an entity id (ordinary or of a group); the curves are not indexed by id - 1. */
+export function solvedCurve(solution: SketchSolution | null | undefined, id: number): SketchSolvedCurve | undefined {
+  if (!solution) return undefined;
+  let index = curveIndexes.get(solution);
+  if (!index) {
+    index = new Map(solution.curves.map((c) => [c.entity, c]));
+    curveIndexes.set(solution, index);
+  }
+  return index.get(id);
+}
 
 export type SketchRef = { kind: 'point'; index: number } | { kind: 'entity'; id: number };
 
@@ -51,6 +74,15 @@ export const CONSTRAINT_OPERANDS: Record<string, OperandKind[]> = {
   // c: number of the offset dimension this one follows (a constraint, not an element)
   'offset-distance': ['entity', 'entity'],
   'equal-minor-radius': ['entity', 'entity'],
+  // Level 2 (docs/modeling/SKETCH.md)
+  collinear: ['entity', 'entity'],
+  'curve-length': ['entity'],
+  // b: axis (0 X, 1 Y), a number and not an element
+  'axis-angle': ['entity'],
+  // c: quadrant (0 +X, 1 +Y, 2 -X, 3 -Y), a number and not an element
+  'quadrant-distance': ['point', 'entity'],
+  'equal-curvature': ['entity', 'entity'],
+  'curvature-continuous': ['entity', 'entity'],
 };
 
 /** Dimensions: have a value and may be reference (driven) dimensions. */
@@ -66,6 +98,9 @@ export const DIMENSION_TYPES = new Set([
   'major-radius',
   'minor-radius',
   'offset-distance',
+  'curve-length',
+  'axis-angle',
+  'quadrant-distance',
 ]);
 
 /**
@@ -90,9 +125,17 @@ export function emptySketch(): SketchData {
 export function cloneSketch(data: SketchData): SketchData {
   return {
     points: data.points.map((p) => ({ ...p })),
-    geometry: data.geometry.map((g) => ({ ...g, poles: g.poles ? [...g.poles] : undefined })),
+    geometry: data.geometry.map((g) => ({
+      ...g,
+      poles: g.poles ? [...g.poles] : undefined,
+      ...(g.tangents ? { tangents: g.tangents.map((q) => ({ ...q })) } : {}),
+      ...(g.sources ? { sources: [...g.sources] } : {}),
+    })),
     constraints: data.constraints.map((c) => ({ ...c })),
     regions: [...data.regions],
+    ...(data.blocks
+      ? { blocks: data.blocks.map((b) => ({ name: b.name, points: b.points.map((p) => ({ ...p })), geometry: b.geometry.map((g) => ({ ...g, poles: g.poles ? [...g.poles] : undefined })) })) }
+      : {}),
   };
 }
 
@@ -146,7 +189,7 @@ export function addConstraint(
 
 /** Point indices a curve uses (ends, centre, focus, poles). */
 export function curvePoints(g: SketchGeometryDef): number[] {
-  const out = [g.start, g.end, g.center, g.focus ?? -1].filter((p) => p >= 0);
+  const out = [g.start, g.end, g.center, g.focus ?? -1, g.control ?? -1].filter((p) => p >= 0);
   for (const p of g.poles ?? []) out.push(p);
   return out;
 }
@@ -181,7 +224,10 @@ export interface RemoveResult {
  * are kept). Constraints on deleted elements are deleted; the rest is renumbered, regions too.
  */
 export function removeItems(data: SketchData, refs: SketchRef[], constraints: number[] = []): RemoveResult {
-  const dropEntity = new Set(refs.filter((r) => r.kind === 'entity').map((r) => (r as { id: number }).id));
+  // A curve of a group (block instance, derived curves) is deleted with its group.
+  const dropEntity = new Set(
+    refs.filter((r) => r.kind === 'entity').map((r) => (isGroupId((r as { id: number }).id) ? groupOf((r as { id: number }).id) : (r as { id: number }).id)),
+  );
   const keptCurves = data.geometry.filter((_, i) => !dropEntity.has(i + 1));
   const usedByKept = new Set(keptCurves.flatMap(curvePoints));
   const dropPoint = new Set<number>();
@@ -189,7 +235,7 @@ export function removeItems(data: SketchData, refs: SketchRef[], constraints: nu
     if (!dropEntity.has(i + 1)) return;
     for (const p of curvePoints(g)) if (!usedByKept.has(p)) dropPoint.add(p);
   });
-  for (const r of refs) if (r.kind === 'point' && !usedByKept.has(r.index)) dropPoint.add(r.index);
+  for (const r of refs) if (r.kind === 'point' && !isGroupId(r.index) && !usedByKept.has(r.index)) dropPoint.add(r.index);
 
   const pointMap: number[] = [];
   const points = data.points.filter((_, i) => !dropPoint.has(i));
@@ -199,6 +245,17 @@ export function removeItems(data: SketchData, refs: SketchRef[], constraints: nu
   let m = 0;
   data.geometry.forEach((_, i) => (entityMap[i + 1] = dropEntity.has(i + 1) ? 0 : ++m));
   const mapPoint = (p: number) => (p >= 0 ? pointMap[p] : p);
+  // New number of a point / entity operand (0 or -1: gone); numbers of groups keep their offset.
+  const mapEntityRef = (v: number): number => {
+    if (!isGroupId(v)) return entityMap[v] ?? 0;
+    const g = entityMap[groupOf(v)] ?? 0;
+    return g === 0 ? 0 : g * GROUP_BASE + (v % GROUP_BASE);
+  };
+  const mapPointRef = (v: number): number => {
+    if (!isGroupId(v)) return pointMap[v] ?? -1;
+    const g = entityMap[groupOf(v)] ?? 0;
+    return g === 0 ? -1 : g * GROUP_BASE + (v % GROUP_BASE);
+  };
 
   const geometry = keptCurves.map((g) => ({
     ...g,
@@ -206,6 +263,7 @@ export function removeItems(data: SketchData, refs: SketchRef[], constraints: nu
     end: mapPoint(g.end),
     center: mapPoint(g.center),
     ...(g.focus !== undefined ? { focus: mapPoint(g.focus) } : {}),
+    ...(g.control !== undefined ? { control: mapPoint(g.control) } : {}),
     ...(g.poles ? { poles: g.poles.map(mapPoint) } : {}),
   }));
 
@@ -218,7 +276,7 @@ export function removeItems(data: SketchData, refs: SketchRef[], constraints: nu
     const gone =
       dropConstraint.has(i + 1) ||
       (master > 0 && !(constraintMap[master] > 0)) ||
-      constraintRefs(c).some((r) => (r.kind === 'point' ? pointMap[r.index] < 0 : entityMap[r.id] === 0));
+      constraintRefs(c).some((r) => (r.kind === 'point' ? mapPointRef(r.index) < 0 : mapEntityRef(r.id) === 0));
     if (gone) {
       constraintMap[i + 1] = 0;
       return;
@@ -226,13 +284,13 @@ export function removeItems(data: SketchData, refs: SketchRef[], constraints: nu
     const ops = CONSTRAINT_OPERANDS[c.type] ?? [];
     const remap = (v: number, i2: number) => {
       if (v < 0 || ops[i2] === undefined) return v;
-      return ops[i2] === 'point' ? pointMap[v] : entityMap[v];
+      return ops[i2] === 'point' ? mapPointRef(v) : mapEntityRef(v);
     };
     kept.push({ ...c, a: remap(c.a, 0), b: remap(c.b, 1), c: master > 0 ? constraintMap[master] : remap(c.c, 2) });
     constraintMap[i + 1] = kept.length;
   });
   const regions = data.regions.map((r) => entityMap[r] ?? 0).filter((r) => r > 0);
-  return { data: { points, geometry, constraints: kept, regions }, constraintMap };
+  return { data: { ...data, points, geometry, constraints: kept, regions }, constraintMap };
 }
 
 /** Switches the construction flag of the given entities (all on if any is off). */
@@ -250,26 +308,55 @@ export interface ConstraintProposal {
   a: number;
   b: number;
   c: number;
+  /** caption key under sketch.constraint.* when it differs from the type (axis-angle-x / -y) */
+  caption?: string;
 }
 
 type GeoType = SketchGeometryDef['type'];
 const CIRCULAR: GeoType[] = ['circle', 'arc'];
 const CONIC: GeoType[] = ['ellipse', 'elliptical-arc'];
+/** Curves the solver treats as open splines (point on, tangent, length, curvature). */
+export const SPLINES: GeoType[] = ['bspline', 'interpolated-spline', 'conic', 'parabola'];
+/** Curves with two ends: lengths, G1 / G2 at a shared end. */
+const ENDED: GeoType[] = ['line', 'arc', 'elliptical-arc', ...SPLINES];
+
+/** Quadrant (0 +X, 1 +Y, 2 -X, 3 -Y) of the circle the point lies in, for the quadrant dimension. */
+export function nearestQuadrant(center: { x: number; y: number }, p: { x: number; y: number }): number {
+  const dx = p.x - center.x;
+  const dy = p.y - center.y;
+  if (Math.abs(dx) >= Math.abs(dy)) return dx >= 0 ? 0 : 2;
+  return dy >= 0 ? 1 : 3;
+}
+
+/** True when two ordinary curves of the data have an end point in common. */
+function sharedEnd(data: SketchData, a: number, b: number): boolean {
+  const ga = data.geometry[a - 1];
+  const gb = data.geometry[b - 1];
+  if (!ga || !gb) return false;
+  const ends = (g: SketchGeometryDef) => (g.type === 'bspline' || g.type === 'interpolated-spline' ? [g.poles?.[0] ?? -1, g.poles?.[(g.poles?.length ?? 1) - 1] ?? -1] : [g.start, g.end]);
+  const ea = ends(ga).filter((p) => p >= 0);
+  return ends(gb).some((p) => p >= 0 && ea.includes(p));
+}
 
 /**
  * Constraints (and dimensions) that can be applied to a selection, in a fixed order; operands
  * follow the selection order (points first as selected, then entities).
  */
-export function applicableConstraints(data: SketchData, selection: SketchRef[]): ConstraintProposal[] {
+export function applicableConstraints(
+  data: SketchData,
+  selection: SketchRef[],
+  /** type of a curve that is not in the data (curve of a group), from the solution */
+  curveType: (id: number) => string | undefined = () => undefined,
+): ConstraintProposal[] {
   const pts = selection.filter((r) => r.kind === 'point').map((r) => (r as { index: number }).index);
   const ents = selection.filter((r) => r.kind === 'entity').map((r) => (r as { id: number }).id);
-  const types = ents.map((id) => data.geometry[id - 1]?.type);
+  const types = ents.map((id) => (isGroupId(id) ? curveType(id) : data.geometry[id - 1]?.type)) as GeoType[];
   const out: ConstraintProposal[] = [];
-  const add = (type: string, a: number, b = -1, c = -1) => out.push({ type, a, b, c });
+  const add = (type: string, a: number, b = -1, c = -1, caption?: string) => out.push({ type, a, b, c, ...(caption ? { caption } : {}) });
   const P = pts.length;
   const E = ents.length;
   const isType = (i: number, set: GeoType[]) => set.includes(types[i]);
-  const line0 = E === 1 && types[0] === 'line' ? data.geometry[ents[0] - 1] : null;
+  const line0 = E === 1 && types[0] === 'line' && !isGroupId(ents[0]) ? data.geometry[ents[0] - 1] : null;
 
   if (P === 2 && E === 0) {
     add('coincident', pts[0], pts[1]);
@@ -294,6 +381,7 @@ export function applicableConstraints(data: SketchData, selection: SketchRef[]):
       add('parallel', a, b);
       add('perpendicular', a, b);
       add('angle', a, b);
+      add('collinear', a, b);
     }
     if (lines || (isType(0, CIRCULAR) && isType(1, CIRCULAR)) || (isType(0, CONIC) && isType(1, CONIC))) add('equal', a, b);
     const tangentPair =
@@ -303,12 +391,18 @@ export function applicableConstraints(data: SketchData, selection: SketchRef[]):
     if (tangentPair) add('tangent', a, b);
     const centred = [...CIRCULAR, ...CONIC];
     if (isType(0, centred) && isType(1, centred)) add('concentric', a, b);
+    // G1 / G2 at a shared end of two curves, at least one of them curved.
+    if (!lines && isType(0, ENDED) && isType(1, ENDED) && !isGroupId(a) && !isGroupId(b) && sharedEnd(data, a, b)) {
+      add('equal-curvature', a, b);
+      add('curvature-continuous', a, b);
+    }
   }
   if (P === 1 && E === 1) {
     const t = types[0];
-    if (t === 'line' || t === 'arc') add('midpoint', pts[0], ents[0]);
-    if (t !== 'bspline') add('point-on', pts[0], ents[0]);
+    if (t === 'line' || t === 'arc' || t === 'elliptical-arc' || SPLINES.includes(t)) add('midpoint', pts[0], ents[0]);
+    add('point-on', pts[0], ents[0]);
     if (t === 'line' || CIRCULAR.includes(t)) add('point-curve-distance', pts[0], ents[0]);
+    if (CIRCULAR.includes(t)) add('quadrant-distance', pts[0], ents[0], 0);
   }
   if (P === 2 && E === 1 && types[0] === 'line') add('symmetric', pts[0], pts[1], ents[0]);
   if (P === 3 && E === 0) {
@@ -321,6 +415,11 @@ export function applicableConstraints(data: SketchData, selection: SketchRef[]):
       add('diameter', ents[0]);
     }
     if (types[0] === 'arc') add('arc-length', ents[0]);
+    if (isType(0, ENDED)) add('curve-length', ents[0]);
+    if (types[0] === 'line') {
+      add('axis-angle', ents[0], 0, -1, 'axis-angle-x');
+      add('axis-angle', ents[0], 1, -1, 'axis-angle-y');
+    }
     if (isType(0, CONIC)) {
       add('major-radius', ents[0]);
       add('minor-radius', ents[0]);
@@ -372,7 +471,7 @@ export function definitionState(ref: SketchRef, solution: SketchSolution | null,
   if (h.redundantRefs.has(key)) return 'redundant';
   if (!solution) return 'under';
   if (ref.kind === 'point') return solution.points[ref.index]?.defined ? 'defined' : 'under';
-  return solution.curves[ref.id - 1]?.defined ? 'defined' : 'under';
+  return solvedCurve(solution, ref.id)?.defined ? 'defined' : 'under';
 }
 
 export function constraintState(k: number, h: Highlights): 'ok' | 'conflict' | 'redundant' {

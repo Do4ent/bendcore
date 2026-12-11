@@ -168,6 +168,7 @@
   "InvalidInput\tshape is null": "null-input",
   "InvalidInput\tsheet export format must be 'pdf', 'dxf' or 'svg'": "js-api-contract",
   "InvalidInput\tsketch must be an object": "js-api-contract",
+  "InvalidInput\tsketch block {}: {}": "generic-wrapper",
   "InvalidInput\tsketch.constraints[{}] must have 3 components": "js-api-contract",
   "InvalidInput\tsketch.constraints[{}] must hold numbers": "js-api-contract",
   "InvalidInput\tsketch.constraints[{}].type: unknown constraint type '{}'": "js-api-contract",

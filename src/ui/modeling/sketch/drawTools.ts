@@ -4,7 +4,7 @@
 // snap, horizontal/vertical, tangency of the tangent arc). The curves themselves are computed
 // by the kernel when the data is solved; nothing here is drawn.
 
-import type { SketchData } from '../../../wasm/bendcore_modeling_api.mjs';
+import type { SketchData, SketchTool } from '../../../wasm/bendcore_modeling_api.mjs';
 import { addConstraint, addGeometry, addPoint, cloneSketch, originPoint } from './sketchModel';
 import type { Snap } from './snap';
 import { translate } from '../../app/i18n';
@@ -20,8 +20,20 @@ export type DrawTool =
   | 'arc-3'
   | 'arc-tangent'
   | 'ellipse'
+  | 'elliptical-arc'
   | 'spline'
+  | 'spline-fit'
+  | 'conic'
+  | 'parabola'
+  | 'polygon'
   | 'point';
+
+/** Tools drawn by the kernel (editSketch) from their picks: the regular polygon. */
+export type KernelDrawTool = 'polygon';
+export type ShapeTool = Exclude<DrawTool, KernelDrawTool>;
+
+/** Tools that take any number of picks (>= 2) and end with Enter or a double click. */
+export const VARIABLE_PICKS: DrawTool[] = ['spline', 'spline-fit'];
 
 /** Drawing tools in toolbar order; captions are messages sketch.tool.<tool>. */
 export const DRAW_TOOLS: DrawTool[] = [
@@ -34,7 +46,12 @@ export const DRAW_TOOLS: DrawTool[] = [
   'arc-3',
   'arc-tangent',
   'ellipse',
+  'elliptical-arc',
   'spline',
+  'spline-fit',
+  'conic',
+  'parabola',
+  'polygon',
   'point',
 ];
 
@@ -49,7 +66,12 @@ export const PICK_COUNT: Record<DrawTool, number> = {
   'arc-3': 3,
   'arc-tangent': 2,
   ellipse: 3,
+  'elliptical-arc': 5,
   spline: Infinity,
+  'spline-fit': Infinity,
+  conic: 3,
+  parabola: 3,
+  polygon: 2,
   point: 1,
 };
 
@@ -64,12 +86,19 @@ export const PICK_HINTS: Record<DrawTool, MessageKey[]> = {
   'arc-3': ['sketch.pick.arcStart', 'sketch.pick.arcEnd', 'sketch.pick.onArc'],
   'arc-tangent': ['sketch.pick.tangentFrom', 'sketch.pick.tangentEnd'],
   ellipse: ['sketch.pick.center', 'sketch.pick.majorAxis', 'sketch.pick.onEllipse'],
+  'elliptical-arc': ['sketch.pick.center', 'sketch.pick.majorAxis', 'sketch.pick.onEllipse', 'sketch.pick.arcStart', 'sketch.pick.arcEnd'],
   spline: ['sketch.pick.pole', 'sketch.pick.nextPole'],
+  'spline-fit': ['sketch.pick.through', 'sketch.pick.nextThrough'],
+  conic: ['sketch.pick.arcStart', 'sketch.pick.arcEnd', 'sketch.pick.conicControl'],
+  parabola: ['sketch.pick.arcStart', 'sketch.pick.arcEnd', 'sketch.pick.conicControl'],
+  polygon: ['sketch.pick.center', 'sketch.pick.polygonRim'],
   point: ['sketch.pick.point'],
 };
 
 export interface DrawOptions {
   construction?: boolean;
+  /** Conic: weight parameter rho of the middle pole, 0 < rho < 1 (default 0.4: an ellipse arc). */
+  rho?: number;
   /** Angle (degrees) within which a drawn line gets a horizontal / vertical constraint. */
   axisAngle?: number;
 }
@@ -234,7 +263,7 @@ export function endDirection(data: SketchData, p: number, positions: V[]): { ent
  */
 export function drawShape(
   data0: SketchData,
-  tool: DrawTool,
+  tool: ShapeTool,
   picks: Snap[],
   positions: V[],
   options: DrawOptions = {},
@@ -361,6 +390,40 @@ export function drawShape(
       geo({ type: 'ellipse', center: pc, focus: pf, radius: String(el.minor) });
       return { data, created };
     }
+    case 'elliptical-arc': {
+      const el = ellipseFrom(picks[0], picks[1], picks[2]);
+      if (!el) throw new DrawError('sketch.err.ellipse');
+      const [s, e] = [picks[3], picks[4]].map((q) => onEllipse(picks[0], el, q));
+      distinct(s, e, 'sketch.err.sameArc');
+      const pc = pointForSnap(data, picks[0]);
+      const pf = addPoint(data, el.focus.x, el.focus.y);
+      const ps = addPoint(data, s.x, s.y);
+      const pe = addPoint(data, e.x, e.y);
+      geo({ type: 'elliptical-arc', center: pc, focus: pf, radius: String(el.minor), start: ps, end: pe, counterClockwise: true });
+      return { data, created };
+    }
+    case 'spline-fit': {
+      if (picks.length < 2) throw new DrawError('sketch.err.splinePoles');
+      for (let i = 1; i < picks.length; ++i) distinct(picks[i - 1], picks[i], 'sketch.err.sameSpline');
+      const through = picks.map((p) => pointForSnap(data, p));
+      if (new Set(through).size !== through.length) throw new DrawError('sketch.err.sameSpline');
+      geo({ type: 'interpolated-spline', poles: through, tangents: [] });
+      return { data, created };
+    }
+    case 'conic':
+    case 'parabola': {
+      const [s, e, c] = picks;
+      distinct(s, e, 'sketch.err.sameConic');
+      // The control point is the apex of the tangents at both ends: not on the chord.
+      if (Math.abs(cross(sub(e, s), sub(c, s))) <= 1e-9 * Math.max(1, len(sub(e, s)) * len(sub(c, s)))) throw new DrawError('sketch.err.conicCollinear');
+      const rho = options.rho ?? 0.4;
+      if (tool === 'conic' && !(rho > 0 && rho < 1)) throw new DrawError('sketch.err.rho', { rho: String(rho) });
+      const ps = pointForSnap(data, s);
+      const pe = pointForSnap(data, e);
+      const pc = addPoint(data, c.x, c.y);
+      geo({ type: tool, start: ps, end: pe, control: pc, ...(tool === 'conic' ? { rho: String(rho) } : {}) });
+      return { data, created };
+    }
     case 'spline': {
       if (picks.length < 2) throw new DrawError('sketch.err.splinePoles');
       for (let i = 1; i < picks.length; ++i) distinct(picks[i - 1], picks[i], 'sketch.err.sameSpline');
@@ -370,4 +433,30 @@ export function drawShape(
     }
   }
   throw new DrawError('sketch.err.unknownTool', { tool: String(tool) });
+}
+
+/** Point of the ellipse (centre, major axis towards the focus, semi-axes) nearest in angle to q. */
+function onEllipse(center: V, el: { focus: V; major: number; minor: number }, q: V): V {
+  const u = sub(el.focus, center);
+  const lu = len(u) || 1;
+  const ux = { x: u.x / lu, y: u.y / lu };
+  const uy = { x: -ux.y, y: ux.x };
+  const r = sub(q, center);
+  const th = Math.atan2((r.x * uy.x + r.y * uy.y) / el.minor, (r.x * ux.x + r.y * ux.y) / el.major);
+  const a = el.major * Math.cos(th);
+  const b = el.minor * Math.sin(th);
+  return { x: center.x + ux.x * a + uy.x * b, y: center.y + ux.y * a + uy.y * b };
+}
+
+/**
+ * Kernel tool of a regular polygon from the picks of the polygon tool: the centre and a point that
+ * gives the radius and the rotation (inscribed: a vertex; circumscribed: the foot of a side).
+ */
+export function polygonSpec(picks: Snap[], sides: number, kind: 'inscribed' | 'circumscribed'): SketchTool {
+  if (!Number.isInteger(sides) || sides < 3 || sides > 256) throw new DrawError('sketch.err.polygonSides', { n: String(sides) });
+  const [c, rim] = picks;
+  const radius = len(sub(rim, c));
+  if (radius <= 1e-9) throw new DrawError('sketch.err.samePolygon');
+  const rotation = (Math.atan2(rim.y - c.y, rim.x - c.x) * 180) / Math.PI;
+  return { name: 'polygon', sides, center: [c.x, c.y], radius, rotation, kind, constrain: true };
 }

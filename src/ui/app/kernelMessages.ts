@@ -52,6 +52,7 @@ export const KERNEL_TEMPLATES: readonly (readonly [string, string])[] = [
   ['sketchNoBlock', '{where}: no sketch block {n}'],
   ['sketchGroupRef', '{where}: sketch entity {n:num} is a group; reference its curves ({m:num}*{base:num} + k)'],
   ['toolResultNotStored', 'the result of \'{tool:id}\' cannot be stored in the sketch: {reason}'],
+  ['derivedFaceMissing', '{where}: face #{n:num} is not among the {c:num} \'derived\' references'],
   ['radiusPositive', '{where}: radius must be positive, is {r}'],
   ['noPathCurves', 'the sketch has no path curves'],
   ['pathChains', 'the sketch path consists of several separate chains'],

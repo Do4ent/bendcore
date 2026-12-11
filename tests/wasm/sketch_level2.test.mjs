@@ -308,6 +308,10 @@ describe('derived curves and saving', () => {
       const out = doc.deriveSketch('P', empty(), { mode: 'offset', faces: [top], distance: '-5', construction: false });
       assert.equal(out.created.length, 1);
       assert.equal(out.references, 1);
+      // The editor sees the derived curves at once (before the node holds the data): 50 x 30 inside the 60 x 40 face.
+      const live = doc.solveSketch('P', out.sketch);
+      assert.ok(live.curves.filter((c) => c.entity > GROUP).length >= 4, 'derived curves in the editor solution');
+      assert.equal(live.groupPoints.length >= 0, true);
       doc.editFeature('P', { sketch: out.sketch });
       doc.rebuild();
       assert.equal(doc.feature('P').state, 'ok', doc.feature('P').messages.join('; '));

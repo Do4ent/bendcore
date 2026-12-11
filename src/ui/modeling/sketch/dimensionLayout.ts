@@ -5,6 +5,7 @@
 // place of the text (smart dimension).
 
 import type { SketchConstraintDef, SketchData, SketchSolution } from '../../../wasm/bendcore_modeling_api.mjs';
+import { solvedCurve } from './sketchModel';
 
 export interface DimensionGraphic {
   /** constraint number (1-based) */
@@ -30,9 +31,9 @@ export function dimensionLabel(c: SketchConstraintDef, value: number): string {
       ? `R${v}`
       : c.type === 'diameter'
         ? `⌀${v}`
-        : c.type === 'angle' || c.type === 'rotation'
+        : c.type === 'angle' || c.type === 'rotation' || c.type === 'axis-angle'
           ? `${v}°`
-          : c.type === 'arc-length'
+          : c.type === 'arc-length' || c.type === 'curve-length'
             ? `⌒${v}`
             : c.type === 'major-radius'
               ? `a ${v}`
@@ -59,7 +60,7 @@ export function dimensionGraphic(
   const value = solution.constraintValues[k - 1];
   if (!c || value === undefined) return null;
   const P = (i: number): V | null => solution.points[i] ?? null;
-  const curve = (id: number) => solution.curves[id - 1] ?? null;
+  const curve = (id: number) => solvedCurve(solution, id) ?? null;
   const label = dimensionLabel(c, value);
   const done = (lines: DimensionGraphic['lines'], text: V): DimensionGraphic => ({ constraint: k, lines, text, label });
 
@@ -119,6 +120,7 @@ export function dimensionGraphic(
     case 'radius':
     case 'diameter':
     case 'arc-length':
+    case 'curve-length':
     case 'major-radius':
     case 'minor-radius': {
       const cv = curve(c.a);
@@ -137,6 +139,33 @@ export function dimensionGraphic(
       // Twice the gap: clear of the corner of a fillet (the virtual sharp lies at r·(√2 − 1) beyond).
       const text = { x: anchor.x + (dir.x / l) * 2 * gap + offset.x, y: anchor.y + (dir.y / l) * 2 * gap + offset.y };
       return done([[from.x, from.y, text.x, text.y]], text);
+    }
+    case 'axis-angle': {
+      // The line, a text beside its middle; the measured angle is against the X (b = 0) or Y axis.
+      const cv = curve(c.a);
+      if (!cv || cv.polyline.length < 4) return null;
+      const n = cv.polyline.length;
+      const a0 = { x: cv.polyline[0], y: cv.polyline[1] };
+      const a1 = { x: cv.polyline[n - 2], y: cv.polyline[n - 1] };
+      const m = mid(a0, a1);
+      const text = { x: m.x + offset.x, y: m.y + gap + offset.y };
+      return done([[m.x, m.y, text.x, text.y]], text);
+    }
+    case 'quadrant-distance': {
+      const p = P(c.a);
+      const cv = curve(c.b);
+      if (!p || !cv?.center || cv.radius === undefined) return null;
+      const dirs = [
+        [1, 0],
+        [0, 1],
+        [-1, 0],
+        [0, -1],
+      ];
+      const [dx, dy] = dirs[Math.max(0, Math.min(3, c.c))];
+      const q = { x: cv.center[0] + dx * cv.radius, y: cv.center[1] + dy * cv.radius };
+      const m = mid(p, q);
+      const text = { x: m.x + gap * 0.5 + offset.x, y: m.y + gap * 0.5 + offset.y };
+      return done([[p.x, p.y, q.x, q.y]], text);
     }
     case 'angle': {
       const la = data.geometry[c.a - 1];

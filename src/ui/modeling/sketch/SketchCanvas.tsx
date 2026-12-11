@@ -55,6 +55,8 @@ export interface SketchCanvasProps {
   onMove: (e: SketchPointerEvent) => void;
   onUp: (e: SketchPointerEvent, moved: boolean) => void;
   onDoubleClick: (e: SketchPointerEvent) => void;
+  /** right button: sketch position and the client position of the menu */
+  onContextMenu?: (e: SketchPointerEvent, client: { x: number; y: number }) => void;
   onDimensionClick: (k: number) => void;
   onDimensionEdit: (k: number) => void;
   /** text of dimension k dragged to (x, y) */
@@ -367,7 +369,10 @@ const SketchCanvas = React.forwardRef<SketchCanvasHandle, SketchCanvasProps>((pr
       className="sk-canvas"
       data-testid="sketch-canvas"
       style={{ cursor: props.cursor }}
-      onContextMenu={(e) => e.preventDefault()}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        if (props.onContextMenu) props.onContextMenu(eventOf(e), { x: e.clientX, y: e.clientY });
+      }}
     >
       <div ref={glRef} className="sk-layer" />
       <svg

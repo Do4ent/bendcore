@@ -33,6 +33,8 @@
 #include <bendcore/modeling/reference_geometry.hpp>
 #include <bendcore/modeling/sketch_auto.hpp>
 #include <bendcore/modeling/sketch_blocks.hpp>
+#include <bendcore/modeling/sketch_derived.hpp>
+#include <bendcore/modeling/naming.hpp>
 #include <bendcore/modeling/sketch_system.hpp>
 #include <bendcore/modeling/sketch_tools.hpp>
 
@@ -167,6 +169,37 @@ std::vector<std::string> expressionNames(const m::SketchData& data) {
     return out;
 }
 
+// Curves of a Derived definition from the node's 'derived' references, computed on the body the
+// sketch sees (the same functions as the node uses). A group whose faces do not resolve (the
+// references are set but the body changed) has no curves: the editor shows the sketch without them.
+std::vector<m::Curve2d> derivedCurves(const m::PartDocument& doc, const m::FeatureInfo& f, const m::SketchGeometryDef& def,
+                                      double distance, const std::string& where) {
+    const auto refs = f.references.find("derived");
+    if (refs == f.references.end()) return {};
+    const m::NamedShape shape = targetShape(doc, val("before:" + f.id));
+    std::vector<TopoDS_Face> faces;
+    for (int i : def.sources) {
+        if (i < 0 || static_cast<std::size_t>(i) >= refs->second.size()) {
+            throw InputError(where + ": face #" + std::to_string(i) + " is not among the " + std::to_string(refs->second.size()) +
+                             " 'derived' references");
+        }
+        const m::Resolution r = m::resolveReference(refs->second[static_cast<std::size_t>(i)], shape);
+        if (r.method == m::ResolveMethod::Broken || r.indices.empty()) return {};
+        faces.push_back(TopoDS::Face(shape.element(m::ElementKind::Face, r.indices.front())));
+    }
+    if (faces.empty()) return {};
+    const m::SketchPlacement placement = placementOf(f);
+    m::Result<std::vector<m::Curve2d>> curves = m::Error{m::ErrorCode::InvalidInput, "unknown derived mode '" + def.derive + "'"};
+    if (def.derive == "silhouette") curves = m::silhouetteCurves(placement, faces);
+    else if (def.derive == "section") curves = m::sectionCurves(placement, faces);
+    else if (def.derive == "offset") {
+        if (faces.size() != 1) throw InputError("the offset of face edges takes one face, got " + std::to_string(faces.size()));
+        curves = m::offsetFaceCurves(placement, faces.front(), distance);
+    }
+    if (!curves) throw InputError(where + ": " + curves.error().message);
+    return std::move(curves).value();
+}
+
 Built build(const m::PartDocument& doc, const m::FeatureInfo& f, const m::SketchData& data) {
     const std::vector<const std::string*> exprs = m::sketchExpressions(data);
     const std::vector<std::string> names = expressionNames(data);
@@ -180,17 +213,8 @@ Built build(const m::PartDocument& doc, const m::FeatureInfo& f, const m::Sketch
     for (std::size_t g = 0; g < ng; ++g) {
         const m::SketchGeometryDef& def = data.geometry[g];
         const std::string where = "sketch entity " + std::to_string(g + 1);
-        if (def.type == m::SketchGeometryType::Derived && last) {
-            // Curves of the group in the last result: ids (g + 1)·base + k + 1, in order.
-            std::vector<std::pair<m::SketchEntityId, m::Curve2d>> found;
-            for (const m::SketchCurve& c : last->curves) {
-                if (c.id > (g + 1) * static_cast<m::SketchEntityId>(m::kSketchGroupBase) &&
-                    c.id <= (g + 2) * static_cast<m::SketchEntityId>(m::kSketchGroupBase)) {
-                    found.emplace_back(c.id, c.geometry);
-                }
-            }
-            std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-            for (auto& [id, curve] : found) in.derived[g].push_back(std::move(curve));
+        if (def.type == m::SketchGeometryType::Derived) {
+            in.derived[g] = derivedCurves(doc, f, def, evaluate(doc, def.distance, where + " distance"), where);
         }
         if (def.projection < 0) continue;
         std::vector<int> pts = def.poles;
