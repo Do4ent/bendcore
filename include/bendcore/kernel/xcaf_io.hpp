@@ -42,6 +42,92 @@ struct FaceColor {
     AssemblyColor color;
 };
 
+// ------------------------------------------------------------------------------- PMI
+// Product and manufacturing information of a part (STEP AP242 semantic PMI: dimensions with
+// tolerances, geometric tolerances with datums; docs/modeling/EXCHANGE_LEVEL2.md). Elements are
+// faces, edges or vertices of the part shape, named by their TopologyIndex index. Values are
+// millimetres for lengths and degrees for angles; the writer converts them to the units of the
+// file (STEP length unit option, plane angle unit radian or degree as OCCT writes them).
+
+enum class PmiElementKind { Face, Edge, Vertex };
+
+struct PmiElement {
+    PmiElementKind kind = PmiElementKind::Face;
+    std::uint32_t index = 0;  // TopologyIndex::faces()/edges()/vertices()
+};
+
+enum class PmiDimensionType {
+    LinearDistance,  // two elements, distance between them (DIMENSIONAL_LOCATION)
+    Angle,           // two elements, angle between them (ANGULAR_LOCATION), degrees
+    Diameter,        // one element: cylindrical face, cone, circular edge (DIMENSIONAL_SIZE)
+    Radius,          // one element
+    Length,          // one edge: curve length
+};
+
+// Deviations from the nominal value in the units of the value: upper >= 0 >= lower is the
+// usual case, but ISO 286 gives both of one sign for interference fits (k6: +0.002 / +0.015),
+// so only upper >= lower is required.
+struct PmiTolerance {
+    double upper = 0.0;
+    double lower = 0.0;
+};
+
+struct PmiDimension {
+    PmiDimensionType type = PmiDimensionType::LinearDistance;
+    std::vector<PmiElement> elements;  // 2 for LinearDistance and Angle, else 1
+    double value = 0.0;                // nominal: mm, degrees for Angle; > 0
+    std::optional<PmiTolerance> tolerance;  // written as PLUS_MINUS_TOLERANCE (TOLERANCE_VALUE)
+    // Tolerance class that the deviations come from ("H7", "js6"). Informational: OCCT writes
+    // LIMITS_AND_FITS with a grade shifted by two (IT7 as '9'), so the class itself is not
+    // written; the deviations carry the meaning. Kept for the caller's report.
+    std::string toleranceClass;
+};
+
+enum class PmiGeometricToleranceType {
+    Straightness,
+    Flatness,
+    Circularity,
+    Cylindricity,
+    Parallelism,
+    Perpendicularity,
+    Angularity,
+    Position,
+    Concentricity,
+    Symmetry,
+    Coaxiality,
+    ProfileOfLine,
+    ProfileOfSurface,
+    CircularRunout,
+    TotalRunout,
+};
+
+// A datum feature: a letter label ("A") on a face, edge or vertex of the part.
+struct PmiDatum {
+    std::string label;
+    PmiElement element;
+};
+
+struct PmiGeometricTolerance {
+    PmiGeometricToleranceType type = PmiGeometricToleranceType::Flatness;
+    PmiElement element;       // the toleranced feature
+    double value = 0.0;       // tolerance zone width or diameter, mm, > 0
+    bool diameterZone = false;  // the zone is a cylinder of this diameter (position of an axis)
+    // Datum labels (primary, secondary, tertiary), each one defined in PmiData::datums. Form
+    // tolerances (straightness, flatness, circularity, cylindricity) take none; orientation,
+    // location and runout tolerances take 1 to 3.
+    std::vector<std::string> datums;
+};
+
+struct PmiData {
+    std::vector<PmiDimension> dimensions;
+    std::vector<PmiDatum> datums;
+    std::vector<PmiGeometricTolerance> geometricTolerances;
+    bool empty() const noexcept { return dimensions.empty() && datums.empty() && geometricTolerances.empty(); }
+};
+
+// Name of a tolerance type for messages ("flatness", "position").
+const char* toString(PmiGeometricToleranceType type) noexcept;
+
 // Occurrence of a definition inside an assembly definition.
 struct AssemblyComponent {
     std::string name;            // NEXT_ASSEMBLY_USAGE_OCCURRENCE name
@@ -74,6 +160,10 @@ struct AssemblyDefinition {
     // default); readStepAssembly() always fills it from the file.
     std::optional<std::string> productId;
     std::string description;  // PRODUCT description
+    // Part only: semantic PMI of the part. Written by writeStepAssembly() with
+    // StepSchema::AP242 (other schemas cannot carry it: InvalidInput); never read back by
+    // readStepAssembly(). IGES does not carry PMI: writeIgesAssembly() ignores it.
+    PmiData pmi;
 };
 
 struct AssemblyDocument {

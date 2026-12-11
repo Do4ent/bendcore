@@ -26,6 +26,7 @@
 #include <filesystem>
 #include <fstream>
 #include <numbers>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -56,6 +57,12 @@ double volume(const TopoDS_Shape& s) {
     return props.Mass();
 }
 
+double area(const TopoDS_Shape& s) {
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(s, props);
+    return props.Mass();
+}
+
 AssemblyDocument singlePart(const std::string& name, const TopoDS_Shape& shape) {
     AssemblyDocument doc;
     AssemblyDefinition def;
@@ -72,6 +79,7 @@ struct Totals {
     int solids = 0;
     int faces = 0;
     double volume = 0.0;
+    double area = 0.0;
 };
 
 Totals totals(const AssemblyDocument& doc) {
@@ -84,6 +92,7 @@ Totals totals(const AssemblyDocument& doc) {
         t.solids += count(p.shape.occt(), TopAbs_SOLID);
         t.faces += count(p.shape.occt(), TopAbs_FACE);
         t.volume += volume(p.shape.occt());
+        t.area += area(p.shape.occt());
     }
     return t;
 }
@@ -346,13 +355,19 @@ TEST(Iges, ByteSourceAndFileErrors) {
 }
 
 // Committed IGES files of the corpus (tests/corpus/generate_corpus.cpp): totals against the
-// formulas of the STEP model each file was written from.
+// formulas of the STEP model each file was written from (volume and area by the formulas of the
+// manifest, not by a measurement of the written file). 20 files: every analytic model in solid
+// mode, eight of them also as trimmed surfaces that the reader sews back into a solid.
 TEST(Iges, CommittedCorpus) {
     const json manifest = json::parse(readFile(kCorpus + "/manifest.json"));
     ASSERT_TRUE(manifest.contains("iges"));
-    ASSERT_GE(manifest["iges"].size(), 4u);
+    ASSERT_EQ(manifest["iges"].size(), 20u);
+    int brep = 0, faces = 0;
+    std::set<std::string> distinct;
     for (const json& entry : manifest["iges"]) {
         const std::string file = entry["file"];
+        distinct.insert(file);
+        (entry["mode"] == "brep" ? brep : faces) += 1;
         const json* model = nullptr;
         for (const json& m : manifest["models"])
             if (m["name"] == entry["model"]) model = &m;
@@ -361,10 +376,56 @@ TEST(Iges, CommittedCorpus) {
         ASSERT_TRUE(doc.ok()) << file << ": " << doc.error().message;
         const Totals t = totals(doc.value());
         const double v = (*model)["volume"];
+        const double a = (*model)["area"];
         EXPECT_NEAR(t.volume, v, double((*model)["volume_rel_tol"]) * v * 10.0) << file;
+        EXPECT_NEAR(t.area, a, double((*model)["area_rel_tol"]) * a * 10.0) << file;
         EXPECT_EQ(t.solids, int((*model)["solids"])) << file;
         EXPECT_EQ(t.faces, int((*model)["faces"])) << file;
+        if (entry["mode"] == "faces") {
+            ASSERT_FALSE(doc.value().warnings.empty()) << file;  // the sewing is reported
+            EXPECT_NE(doc.value().warnings[0].find("sewn"), std::string::npos) << file;
+        } else {
+            EXPECT_TRUE(doc.value().warnings.empty()) << file;
+        }
     }
+    EXPECT_EQ(distinct.size(), 20u);
+    EXPECT_EQ(brep, 12);
+    EXPECT_EQ(faces, 8);
+}
+
+// Round trip write -> read of every STEP model of the corpus, in both IGES modes: volume and
+// area against the formulas of the manifest. The torus (a single face closed in both directions)
+// cannot be written as trimmed surfaces and is refused with a diagnostic.
+TEST(Iges, RoundTripOfTheStepCorpusAgainstFormulas) {
+    const json manifest = json::parse(readFile(kCorpus + "/manifest.json"));
+    int roundTrips = 0;
+    for (const json& model : manifest["models"]) {
+        const std::string name = model["name"];
+        auto source = readStepAssembly(readFile(kCorpus + "/" + std::string(model["file"])));
+        ASSERT_TRUE(source.ok()) << name << ": " << source.error().message;
+        for (const IgesWriteMode mode : {IgesWriteMode::BRep, IgesWriteMode::Faces}) {
+            const std::string label = name + (mode == IgesWriteMode::BRep ? " (brep)" : " (faces)");
+            auto text = writeIgesAssembly(source.value(), {.mode = mode});
+            if (mode == IgesWriteMode::Faces && name == "torus_R50_r10") {
+                // One face closed in both directions: refused with the way out (solid mode).
+                ASSERT_FALSE(text.ok()) << label;
+                EXPECT_EQ(text.error().code, ErrorCode::Unsupported) << label;
+                EXPECT_NE(text.error().message.find("closed in both directions"), std::string::npos) << label;
+                continue;
+            }
+            ASSERT_TRUE(text.ok()) << label << ": " << text.error().message;
+            auto back = readIgesAssembly(text.value());
+            ASSERT_TRUE(back.ok()) << label << ": " << back.error().message;
+            const Totals t = totals(back.value());
+            const double v = model["volume"];
+            const double a = model["area"];
+            EXPECT_NEAR(t.volume, v, double(model["volume_rel_tol"]) * v * 10.0) << label;
+            EXPECT_NEAR(t.area, a, double(model["area_rel_tol"]) * a * 10.0) << label;
+            EXPECT_EQ(t.solids, int(model["solids"])) << label;
+            ++roundTrips;
+        }
+    }
+    EXPECT_EQ(roundTrips, 25);  // 13 models x 2 modes, minus the torus in trimmed-surface mode
 }
 
 }  // namespace

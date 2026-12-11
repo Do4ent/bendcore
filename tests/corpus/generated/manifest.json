@@ -25,6 +25,81 @@
       "file": "assembly_bracket_pins.igs",
       "mode": "brep",
       "model": "assembly_bracket_pins_ap214"
+    },
+    {
+      "file": "tube_R30_r10_h40.igs",
+      "mode": "brep",
+      "model": "tube_R30_r10_h40"
+    },
+    {
+      "file": "plate_120x80x10_hole_d20.igs",
+      "mode": "brep",
+      "model": "plate_120x80x10_hole_d20"
+    },
+    {
+      "file": "torus_R50_r10.igs",
+      "mode": "brep",
+      "model": "torus_R50_r10"
+    },
+    {
+      "file": "sphere_R25.igs",
+      "mode": "brep",
+      "model": "sphere_R25"
+    },
+    {
+      "file": "frustum_R30_R10_h40.igs",
+      "mode": "brep",
+      "model": "frustum_R30_R10_h40"
+    },
+    {
+      "file": "plate_100x60x10_corner_fillets_r8.igs",
+      "mode": "brep",
+      "model": "plate_100x60x10_corner_fillets_r8"
+    },
+    {
+      "file": "box_80x60x40_all_fillets_r5.igs",
+      "mode": "brep",
+      "model": "box_80x60x40_all_fillets_r5"
+    },
+    {
+      "file": "multibody_two_boxes.igs",
+      "mode": "brep",
+      "model": "multibody_two_boxes"
+    },
+    {
+      "file": "box_100x60x20_faces.igs",
+      "mode": "faces",
+      "model": "box_100x60x20"
+    },
+    {
+      "file": "cylinder_r20_h50_faces.igs",
+      "mode": "faces",
+      "model": "cylinder_r20_h50"
+    },
+    {
+      "file": "tube_R30_r10_h40_faces.igs",
+      "mode": "faces",
+      "model": "tube_R30_r10_h40"
+    },
+    {
+      "file": "frustum_R30_R10_h40_faces.igs",
+      "mode": "faces",
+      "model": "frustum_R30_R10_h40"
+    },
+    {
+      "file": "l_bracket_60x40x8_w30_faces.igs",
+      "mode": "faces",
+      "model": "l_bracket_60x40x8_w30"
+    },
+    {
+      "file": "plate_100x60x10_corner_fillets_r8_faces.igs",
+      "mode": "faces",
+      "model": "plate_100x60x10_corner_fillets_r8"
+    },
+    {
+      "file": "box_80x60x40_all_fillets_r5_faces.igs",
+      "mode": "faces",
+      "model": "box_80x60x40_all_fillets_r5"
     }
   ],
   "models": [

@@ -5,6 +5,7 @@
 #include "memory_stream.hpp"
 #include "occt_fault_guard.hpp"
 #include "step_preflight.hpp"
+#include "temp_xcaf_document.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -21,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRep_Builder.hxx>
@@ -71,7 +73,14 @@
 #include <Transfer_TransientProcess.hxx>
 #include <UnitsMethods_LengthUnit.hxx>
 #include <XCAFApp_Application.hxx>
+#include <XCAFDimTolObjects_DatumObject.hxx>
+#include <XCAFDimTolObjects_DimensionObject.hxx>
+#include <XCAFDimTolObjects_GeomToleranceObject.hxx>
 #include <XCAFDoc_ColorTool.hxx>
+#include <XCAFDoc_Datum.hxx>
+#include <XCAFDoc_DimTolTool.hxx>
+#include <XCAFDoc_Dimension.hxx>
+#include <XCAFDoc_GeomTolerance.hxx>
 #include <XCAFDoc_ColorType.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
 #include <XCAFDoc_LayerTool.hxx>
@@ -82,42 +91,9 @@
 namespace bendcore::kernel {
 
 using detail::failureText;
+using detail::TempXcafDocument;
 
 namespace {
-
-// ------------------------------------------------------------------ XCAF document guard
-
-// Temporary XCAF document, closed on scope exit (the application keeps a list of open
-// documents, so an unclosed one would leak).
-class TempXcafDocument {
-public:
-    TempXcafDocument() : app_(XCAFApp_Application::GetApplication()) {
-        app_->NewDocument("MDTV-XCAF", doc_);
-        // Model space of bendcore is millimetres: the reader converts the file unit to the
-        // document unit, and the writer takes the local unit of the model from it.
-        XCAFDoc_DocumentTool::SetLengthUnit(doc_, 1.0, UnitsMethods_LengthUnit_Millimeter);
-    }
-    ~TempXcafDocument() {
-        try {
-            if (!doc_.IsNull() && doc_->IsOpened()) {
-                app_->Close(doc_);
-            }
-        } catch (const Standard_Failure&) {
-            // Close() failing leaves the document to the application; nothing to report.
-        }
-    }
-    TempXcafDocument(const TempXcafDocument&) = delete;
-    TempXcafDocument& operator=(const TempXcafDocument&) = delete;
-
-    const Handle(TDocStd_Document)& doc() const { return doc_; }
-    Handle(XCAFDoc_ShapeTool) shapes() const { return XCAFDoc_DocumentTool::ShapeTool(doc_->Main()); }
-    Handle(XCAFDoc_ColorTool) colors() const { return XCAFDoc_DocumentTool::ColorTool(doc_->Main()); }
-    Handle(XCAFDoc_LayerTool) layers() const { return XCAFDoc_DocumentTool::LayerTool(doc_->Main()); }
-
-private:
-    Handle(XCAFApp_Application) app_;
-    Handle(TDocStd_Document) doc_;
-};
 
 // ------------------------------------------------------------------ conversions
 
@@ -327,6 +303,199 @@ std::string defLabel(const AssemblyDocument& doc, std::size_t i) {
 }
 
 // Face counts of the part definitions (0 for assemblies), computed during the check.
+// ------------------------------------------------------------------ PMI
+
+bool elementInRange(const PmiElement& e, const TopologyIndex& index) {
+    switch (e.kind) {
+        case PmiElementKind::Face: return e.index < index.faces().size();
+        case PmiElementKind::Edge: return e.index < index.edges().size();
+        case PmiElementKind::Vertex: return e.index < index.vertices().size();
+    }
+    return false;
+}
+
+const char* elementKindName(PmiElementKind kind) {
+    switch (kind) {
+        case PmiElementKind::Face: return "face";
+        case PmiElementKind::Edge: return "edge";
+        case PmiElementKind::Vertex: return "vertex";
+    }
+    return "element";
+}
+
+std::string elementText(const PmiElement& e) { return std::string(elementKindName(e.kind)) + " " + std::to_string(e.index); }
+
+bool isFormTolerance(PmiGeometricToleranceType type) {
+    using T = PmiGeometricToleranceType;
+    return type == T::Straightness || type == T::Flatness || type == T::Circularity || type == T::Cylindricity ||
+           type == T::ProfileOfLine || type == T::ProfileOfSurface;
+}
+
+// Structure and range checks of the PMI of one part (index: its TopologyIndex).
+Result<bool> checkPmi(const PmiData& pmi, const TopologyIndex& index) {
+    using R = Result<bool>;
+    auto fail = [](const std::string& text) { return R::failure(ErrorCode::InvalidInput, "PMI: " + text); };
+    for (std::size_t k = 0; k < pmi.dimensions.size(); ++k) {
+        const PmiDimension& d = pmi.dimensions[k];
+        const std::string where = "dimension #" + std::to_string(k) + ": ";
+        const std::size_t need =
+            (d.type == PmiDimensionType::LinearDistance || d.type == PmiDimensionType::Angle) ? 2 : 1;
+        if (d.elements.size() != need) {
+            return fail(where + "needs " + std::to_string(need) + " element(s), got " + std::to_string(d.elements.size()));
+        }
+        for (const PmiElement& e : d.elements) {
+            if (!elementInRange(e, index)) return fail(where + elementText(e) + " is out of range");
+        }
+        if (!std::isfinite(d.value) || !(d.value > 0.0)) return fail(where + "the value must be a positive number");
+        if (d.type == PmiDimensionType::Angle && d.value >= 360.0) return fail(where + "the angle must be below 360 degrees");
+        if (d.tolerance) {
+            const PmiTolerance& t = *d.tolerance;
+            if (!std::isfinite(t.upper) || !std::isfinite(t.lower) || t.upper < t.lower) {
+                return fail(where + "the upper deviation must not be below the lower one");
+            }
+        }
+    }
+    std::map<std::string, int> labels;
+    for (const PmiDatum& d : pmi.datums) {
+        if (d.label.empty()) return fail("a datum has an empty label");
+        if (!elementInRange(d.element, index)) return fail("datum " + d.label + ": " + elementText(d.element) + " is out of range");
+        if (++labels[d.label] > 1) return fail("datum " + d.label + " is defined twice");
+    }
+    for (std::size_t k = 0; k < pmi.geometricTolerances.size(); ++k) {
+        const PmiGeometricTolerance& g = pmi.geometricTolerances[k];
+        const std::string where = std::string(toString(g.type)) + " tolerance #" + std::to_string(k) + ": ";
+        if (!elementInRange(g.element, index)) return fail(where + elementText(g.element) + " is out of range");
+        if (!std::isfinite(g.value) || !(g.value > 0.0)) return fail(where + "the value must be a positive number");
+        if (isFormTolerance(g.type)) {
+            if (!g.datums.empty()) return fail(where + "a form tolerance takes no datum");
+        } else if (g.datums.empty() || g.datums.size() > 3) {
+            return fail(where + "needs 1 to 3 datums");
+        }
+        for (std::size_t i = 0; i < g.datums.size(); ++i) {
+            if (labels.count(g.datums[i]) == 0) return fail(where + "datum " + g.datums[i] + " is not defined");
+            for (std::size_t j = 0; j < i; ++j) {
+                if (g.datums[j] == g.datums[i]) return fail(where + "datum " + g.datums[i] + " is repeated");
+            }
+        }
+    }
+    return true;
+}
+
+XCAFDimTolObjects_DimensionType toOcct(PmiDimensionType type) {
+    switch (type) {
+        case PmiDimensionType::LinearDistance: return XCAFDimTolObjects_DimensionType_Location_LinearDistance;
+        case PmiDimensionType::Angle: return XCAFDimTolObjects_DimensionType_Location_Angular;
+        case PmiDimensionType::Diameter: return XCAFDimTolObjects_DimensionType_Size_Diameter;
+        case PmiDimensionType::Radius: return XCAFDimTolObjects_DimensionType_Size_Radius;
+        case PmiDimensionType::Length: return XCAFDimTolObjects_DimensionType_Size_CurveLength;
+    }
+    return XCAFDimTolObjects_DimensionType_Location_None;
+}
+
+XCAFDimTolObjects_GeomToleranceType toOcct(PmiGeometricToleranceType type) {
+    using T = PmiGeometricToleranceType;
+    switch (type) {
+        case T::Straightness: return XCAFDimTolObjects_GeomToleranceType_Straightness;
+        case T::Flatness: return XCAFDimTolObjects_GeomToleranceType_Flatness;
+        case T::Circularity: return XCAFDimTolObjects_GeomToleranceType_CircularityOrRoundness;
+        case T::Cylindricity: return XCAFDimTolObjects_GeomToleranceType_Cylindricity;
+        case T::Parallelism: return XCAFDimTolObjects_GeomToleranceType_Parallelism;
+        case T::Perpendicularity: return XCAFDimTolObjects_GeomToleranceType_Perpendicularity;
+        case T::Angularity: return XCAFDimTolObjects_GeomToleranceType_Angularity;
+        case T::Position: return XCAFDimTolObjects_GeomToleranceType_Position;
+        case T::Concentricity: return XCAFDimTolObjects_GeomToleranceType_Concentricity;
+        case T::Symmetry: return XCAFDimTolObjects_GeomToleranceType_Symmetry;
+        case T::Coaxiality: return XCAFDimTolObjects_GeomToleranceType_Coaxiality;
+        case T::ProfileOfLine: return XCAFDimTolObjects_GeomToleranceType_ProfileOfLine;
+        case T::ProfileOfSurface: return XCAFDimTolObjects_GeomToleranceType_ProfileOfSurface;
+        case T::CircularRunout: return XCAFDimTolObjects_GeomToleranceType_CircularRunout;
+        case T::TotalRunout: return XCAFDimTolObjects_GeomToleranceType_TotalRunout;
+    }
+    return XCAFDimTolObjects_GeomToleranceType_None;
+}
+
+// Writes the PMI of a part into the XCAF GD&T table of its document: dimensions and
+// geometric tolerances reference sub-shape labels of the part label.
+Result<bool> addPmiToXcaf(const Handle(XCAFDoc_ShapeTool)& shapes, const Handle(XCAFDoc_DimTolTool)& dimTols,
+                          const TDF_Label& part, const Shape& shape, const PmiData& pmi) {
+    using R = Result<bool>;
+    if (pmi.empty()) return true;
+    auto index = TopologyIndex::build(shape);
+    if (!index) return R(index.error());
+    std::map<std::pair<int, std::uint32_t>, TDF_Label> subLabels;
+    auto labelOf = [&](const PmiElement& e) -> TDF_Label {
+        const auto key = std::make_pair(static_cast<int>(e.kind), e.index);
+        if (const auto it = subLabels.find(key); it != subLabels.end()) return it->second;
+        TopoDS_Shape sub;
+        switch (e.kind) {
+            case PmiElementKind::Face: sub = index.value().faces()[e.index].face; break;
+            case PmiElementKind::Edge: sub = index.value().edges()[e.index].edge; break;
+            case PmiElementKind::Vertex: sub = index.value().vertices()[e.index].vertex; break;
+        }
+        const TDF_Label label = shapes->AddSubShape(part, sub);
+        subLabels[key] = label;
+        return label;
+    };
+    for (const PmiDimension& d : pmi.dimensions) {
+        TDF_Label first = labelOf(d.elements[0]);
+        TDF_Label second = d.elements.size() > 1 ? labelOf(d.elements[1]) : TDF_Label();
+        if (first.IsNull() || (d.elements.size() > 1 && second.IsNull())) {
+            return R::failure(ErrorCode::OperationFailed, "XCAF rejected an element of a PMI dimension");
+        }
+        Handle(XCAFDimTolObjects_DimensionObject) object = new XCAFDimTolObjects_DimensionObject();
+        object->SetType(toOcct(d.type));
+        // Angles are radians in XCAF (the file then carries PLANE_ANGLE_MEASURE in radian).
+        const double unit = d.type == PmiDimensionType::Angle ? M_PI / 180.0 : 1.0;
+        object->SetValue(d.value * unit);
+        if (d.tolerance) {
+            // OCCT writes the lower value negated: pass the magnitude below the nominal value.
+            object->SetUpperTolValue(d.tolerance->upper * unit);
+            object->SetLowerTolValue(-d.tolerance->lower * unit);
+        }
+        const TDF_Label dim = dimTols->AddDimension();
+        XCAFDoc_Dimension::Set(dim)->SetObject(object);
+        if (d.elements.size() == 1) dimTols->SetDimension(first, dim);
+        else dimTols->SetDimension(first, second, dim);
+    }
+    std::map<std::string, const PmiDatum*> datumByLabel;
+    for (const PmiDatum& d : pmi.datums) datumByLabel[d.label] = &d;
+    std::map<std::pair<std::string, int>, TDF_Label> datumLabels;  // (label, position in a system)
+    for (const PmiGeometricTolerance& g : pmi.geometricTolerances) {
+        const TDF_Label target = labelOf(g.element);
+        if (target.IsNull()) return R::failure(ErrorCode::OperationFailed, "XCAF rejected the element of a tolerance");
+        Handle(XCAFDimTolObjects_GeomToleranceObject) object = new XCAFDimTolObjects_GeomToleranceObject();
+        object->SetType(toOcct(g.type));
+        object->SetValue(g.value);
+        if (g.diameterZone) object->SetTypeOfValue(XCAFDimTolObjects_GeomToleranceTypeValue_Diameter);
+        const TDF_Label tol = dimTols->AddGeomTolerance();
+        XCAFDoc_GeomTolerance::Set(tol)->SetObject(object);
+        dimTols->SetGeomTolerance(target, tol);
+        for (std::size_t k = 0; k < g.datums.size(); ++k) {
+            const int position = static_cast<int>(k) + 1;
+            const auto key = std::make_pair(g.datums[k], position);
+            TDF_Label datum;
+            if (const auto it = datumLabels.find(key); it != datumLabels.end()) {
+                datum = it->second;
+            } else {
+                const PmiDatum& def = *datumByLabel.at(g.datums[k]);
+                const TDF_Label feature = labelOf(def.element);
+                if (feature.IsNull()) return R::failure(ErrorCode::OperationFailed, "XCAF rejected a datum feature");
+                datum = dimTols->AddDatum();
+                Handle(XCAFDimTolObjects_DatumObject) datumObject = new XCAFDimTolObjects_DatumObject();
+                datumObject->SetName(new TCollection_HAsciiString(def.label.c_str()));
+                datumObject->SetPosition(position);
+                XCAFDoc_Datum::Set(datum)->SetObject(datumObject);
+                NCollection_Sequence<TDF_Label> features;
+                features.Append(feature);
+                dimTols->SetDatum(features, datum);
+                datumLabels[key] = datum;
+            }
+            dimTols->SetDatumToGeomTol(datum, tol);
+        }
+    }
+    return true;
+}
+
 Result<std::vector<std::size_t>> checkStructure(const AssemblyDocument& doc) {
     using R = Result<std::vector<std::size_t>>;
     const std::size_t n = doc.definitions.size();
@@ -373,7 +542,13 @@ Result<std::vector<std::size_t>> checkStructure(const AssemblyDocument& doc) {
                 }
                 previous = fc.faceIndex;
             }
+            if (auto pmi = checkPmi(d.pmi, index.value()); !pmi) {
+                return R::failure(ErrorCode::InvalidInput, defLabel(doc, i) + ": " + pmi.error().message);
+            }
         } else {
+            if (!d.pmi.empty()) {
+                return R::failure(ErrorCode::InvalidInput, defLabel(doc, i) + ": PMI belongs to parts");
+            }
             if (!d.shape.isNull()) {
                 return R::failure(ErrorCode::InvalidInput,
                                   defLabel(doc, i) + ": an assembly takes its shape from its components");
@@ -605,6 +780,7 @@ public:
           shapes_(xcaf.shapes()),
           colors_(xcaf.colors()),
           layers_(xcaf.layers()),
+          dimTols_(xcaf.dimTols()),
           labels_(doc.definitions.size()),
           componentLabels_(doc.definitions.size()) {}
 
@@ -662,6 +838,9 @@ private:
                     colors_->SetColor(sub, toOcct(fc.color), XCAFDoc_ColorSurf);
                 }
             }
+            if (auto pmi = addPmiToXcaf(shapes_, dimTols_, label, d.shape, d.pmi); !pmi) {
+                return R(pmi.error());
+            }
         } else {
             for (const AssemblyComponent& c : d.components) {
                 auto child = make(c.definition);
@@ -699,6 +878,7 @@ private:
     Handle(XCAFDoc_ShapeTool) shapes_;
     Handle(XCAFDoc_ColorTool) colors_;
     Handle(XCAFDoc_LayerTool) layers_;
+    Handle(XCAFDoc_DimTolTool) dimTols_;
     std::vector<TDF_Label> labels_;
     std::vector<std::vector<TDF_Label>> componentLabels_;
 };
@@ -868,6 +1048,28 @@ Result<AssemblyDocument> readStepAssembly(const ByteSource& data) {
     }
 }
 
+const char* toString(PmiGeometricToleranceType type) noexcept {
+    using T = PmiGeometricToleranceType;
+    switch (type) {
+        case T::Straightness: return "straightness";
+        case T::Flatness: return "flatness";
+        case T::Circularity: return "circularity";
+        case T::Cylindricity: return "cylindricity";
+        case T::Parallelism: return "parallelism";
+        case T::Perpendicularity: return "perpendicularity";
+        case T::Angularity: return "angularity";
+        case T::Position: return "position";
+        case T::Concentricity: return "concentricity";
+        case T::Symmetry: return "symmetry";
+        case T::Coaxiality: return "coaxiality";
+        case T::ProfileOfLine: return "profile of a line";
+        case T::ProfileOfSurface: return "profile of a surface";
+        case T::CircularRunout: return "circular runout";
+        case T::TotalRunout: return "total runout";
+    }
+    return "tolerance";
+}
+
 // ====================================================================== write
 
 Result<std::string> writeStepAssembly(const AssemblyDocument& document, const AssemblyWriteOptions& options) {
@@ -892,6 +1094,12 @@ Result<std::string> writeStepAssembly(const AssemblyDocument& document, const As
                 }
             }
         }
+        bool hasPmi = false;
+        for (const AssemblyDefinition& d : document.definitions) hasPmi = hasPmi || !d.pmi.empty();
+        if (hasPmi && options.schema != StepSchema::AP242) {
+            return R::failure(ErrorCode::InvalidInput,
+                              "PMI (dimensions and tolerances) can be written only with the STEP AP242 schema");
+        }
         TempXcafDocument xcaf;
         DocumentToXcaf builder(document, xcaf);
         auto built = builder.build();
@@ -903,6 +1111,7 @@ Result<std::string> writeStepAssembly(const AssemblyDocument& document, const As
         writer.SetNameMode(true);
         writer.SetColorMode(true);
         writer.SetLayerMode(true);
+        writer.SetDimTolMode(hasPmi);
         DESTEP_Parameters params;
         params.InitFromStatic();
         params.WriteSchema = toOcctSchema(options.schema);
@@ -1090,8 +1299,19 @@ bool sewIntoSolids(AssemblyDefinition& def, double tolerance, std::vector<std::s
     builder.MakeCompound(solids);
     int closed = 0;
     int open = 0;
+    // BRepBuilderAPI_Sewing hands a face that has nothing to sew to (a sphere is one face closed
+    // on itself) back as a bare face, not as a shell: such faces are wrapped into a shell here.
+    std::vector<TopoDS_Shell> shells;
     for (TopExp_Explorer ex(sewn, TopAbs_SHELL); ex.More(); ex.Next()) {
-        const TopoDS_Shell shell = TopoDS::Shell(ex.Current());
+        shells.push_back(TopoDS::Shell(ex.Current()));
+    }
+    for (TopExp_Explorer ex(sewn, TopAbs_FACE, TopAbs_SHELL); ex.More(); ex.Next()) {
+        TopoDS_Shell shell;
+        builder.MakeShell(shell);
+        builder.Add(shell, ex.Current());
+        shells.push_back(shell);
+    }
+    for (const TopoDS_Shell& shell : shells) {
         if (!BRep_Tool::IsClosed(shell)) {
             ++open;
             continue;
@@ -1343,6 +1563,30 @@ Result<std::string> writeIgesAssembly(const AssemblyDocument& document, const Ig
         auto checked = checkStructure(document);
         if (!checked) {
             return R(checked.error());
+        }
+        for (std::size_t i = 0; i < document.definitions.size(); ++i) {
+            if (!document.definitions[i].pmi.empty()) {
+                return R::failure(ErrorCode::Unsupported,
+                                  defLabel(document, i) + ": IGES cannot carry PMI (dimensions and tolerances)");
+            }
+        }
+        if (options.mode == IgesWriteMode::Faces) {
+            // A face closed in both directions (a torus) has a boundary of two seam curves that
+            // IGES trimmed surfaces (entity 144) do not carry: OCCT reads such a face back with
+            // no area. Refused here, with the way out, instead of writing a file that loses it.
+            for (std::size_t i = 0; i < document.definitions.size(); ++i) {
+                const AssemblyDefinition& d = document.definitions[i];
+                if (d.kind != DefinitionKind::Part) continue;
+                for (TopExp_Explorer ex(d.shape.occt(), TopAbs_FACE); ex.More(); ex.Next()) {
+                    BRepAdaptor_Surface surface(TopoDS::Face(ex.Current()));
+                    if (surface.IsUClosed() && surface.IsVClosed()) {
+                        return R::failure(ErrorCode::Unsupported,
+                                          defLabel(document, i) +
+                                              ": a face closed in both directions (torus) cannot be written as an "
+                                              "IGES trimmed surface; use the solid (B-rep) mode");
+                    }
+                }
+            }
         }
         TempXcafDocument xcaf;
         DocumentToXcaf builder(document, xcaf);
