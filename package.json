@@ -19,6 +19,7 @@
     "dev:part-modeler": "webpack serve --config web/part-modeler/webpack.config.js --mode development",
     "test:modeling-wasm": "node tests/wasm/modeling_document.test.mjs",
     "test:sketch-editor-wasm": "node tests/wasm/sketch_editor.test.mjs",
+    "test:sketch-level2-wasm": "node tests/wasm/sketch_level2.test.mjs",
     "test:e2e:modeling": "playwright test -c web/part-modeler/playwright.config.ts",
     "dev:assembly": "webpack serve --config web/assembly/webpack.config.js --mode development",
     "test:assembly-wasm": "node tests/wasm/assembly_document.test.mjs",

@@ -243,9 +243,9 @@ describe('selection, deletion, diagnostics', () => {
     data.geometry.push({ type: 'circle', start: -1, end: -1, center: 4, radius: '8', counterClockwise: true, construction: false, projection: -1 });
     const types = (sel: Parameters<typeof applicableConstraints>[1]) => applicableConstraints(data, sel).map((p) => p.type);
     expect(types([pointRef(0), pointRef(2)])).toEqual(['coincident', 'horizontal', 'vertical', 'distance', 'distance-x', 'distance-y']);
-    expect(types([entityRef(1)])).toEqual(['horizontal', 'vertical', 'distance', 'distance-x', 'distance-y']);
+    expect(types([entityRef(1)])).toEqual(['horizontal', 'vertical', 'distance', 'distance-x', 'distance-y', 'curve-length', 'axis-angle', 'axis-angle']);
     expect(applicableConstraints(data, [entityRef(1)])[2]).toEqual({ type: 'distance', a: 0, b: 1, c: -1 });
-    expect(types([entityRef(1), entityRef(2)])).toEqual(['parallel', 'perpendicular', 'angle', 'equal']);
+    expect(types([entityRef(1), entityRef(2)])).toEqual(['parallel', 'perpendicular', 'angle', 'collinear', 'equal']);
     expect(types([entityRef(1), entityRef(5)])).toEqual(['tangent']);
     expect(types([entityRef(5)])).toEqual(['radius', 'diameter']);
     expect(types([pointRef(4), entityRef(1)])).toEqual(['midpoint', 'point-on', 'point-curve-distance']);

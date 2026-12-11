@@ -29,7 +29,15 @@ struct SketchPointDef {
     bool fixed = false;
 };
 
-enum class SketchGeometryType { Line, Circle, Arc, Ellipse, EllipticalArc, BSpline };
+enum class SketchGeometryType {
+    Line, Circle, Arc, Ellipse, EllipticalArc, BSpline,
+    // Sketch level 2 (docs/modeling/SKETCH.md, "Эскиз уровня 2"):
+    InterpolatedSpline,  // spline through points (Geom2dAPI_Interpolate)
+    Conic,               // rational quadratic: start, control (apex of the end tangents), end; rho
+    Parabola,            // quadratic Bezier (parabola arc): start, control, end
+    BlockInstance,       // instance of a sketch block (group with its own frame)
+    Derived,             // curves derived from the model: silhouette, section, offset of face edges
+};
 
 const char* toString(SketchGeometryType type) noexcept;
 std::optional<SketchGeometryType> sketchGeometryTypeFromString(std::string_view text) noexcept;
@@ -50,6 +58,27 @@ std::optional<SketchGeometryType> sketchGeometryTypeFromString(std::string_view 
 // oriented so that its start has the smaller x, then the smaller y; arcs and elliptical arcs run
 // counter-clockwise; an ellipse's focus is on its major axis; a spline's poles, knots, weights
 // and degree are those of the projection, whose number of poles must stay the same).
+// Tangent of an interpolated spline at its through point `index` (position in `poles`): direction
+// at `angle` degrees to the sketch X axis, derivative magnitude `weight` (1: chord-length speed).
+struct SketchTangentDef {
+    int index = 0;
+    std::string angle = "0";
+    std::string weight = "1";
+};
+
+// Entity and point numbers of block instances and derived curves: the k-th curve (0-based) of the
+// group defined by geometry g (0-based) is entity (g + 1)·kSketchGroupBase + k + 1, its j-th point
+// (0-based, in creation order) is point (g + 1)·kSketchGroupBase + j. Constraints may reference them.
+inline constexpr int kSketchGroupBase = 1000000;
+
+//   InterpolatedSpline: poles = through points (point indices, >= 2), tangents; open (not periodic)
+//   Conic:          start, control, end (point indices), rho (expression, 0 < rho < 1; weight of
+//                   the control pole rho / (1 - rho): < 0.5 ellipse, 0.5 parabola, > 0.5 hyperbola)
+//   Parabola:       start, control, end
+//   BlockInstance:  block (index into SketchData::blocks), center = origin point (point index),
+//                   angle (expression, degrees), scale (expression, > 0); its curves are rigid
+//   Derived:        derive = "silhouette" | "section" | "offset"; sources = indices into the
+//                   sketch's "derived" face references; distance (expression, offset only)
 struct SketchGeometryDef {
     SketchGeometryType type = SketchGeometryType::Line;
     int start = -1;
@@ -66,6 +95,16 @@ struct SketchGeometryDef {
     std::vector<int> multiplicities;
     std::vector<double> weights;
     bool periodic = false;
+    // Sketch level 2
+    int control = -1;
+    std::string rho = "0.5";
+    std::vector<SketchTangentDef> tangents;
+    int block = -1;
+    std::string angle = "0";
+    std::string scale = "1";
+    std::string derive;
+    std::vector<int> sources;
+    std::string distance = "0";
 };
 
 enum class SketchConstraintType {
@@ -101,6 +140,13 @@ enum class SketchConstraintType {
                     // c >= 1: by the value of OffsetDistance constraint c (an earlier one; value
                     // unused) — the offset of a chain has one dimension
     EqualMinorRadius,  // ellipse/elliptical arc entities a, b: equal minor radii
+    // Sketch level 2
+    Collinear,          // line entities a, b
+    CurveLength,        // line/arc/elliptical arc/open spline entity a; value mm
+    AxisAngle,          // line entity a; b: axis (0 or -1: X, 1: Y); value degrees
+    QuadrantDistance,   // point a, circle/arc entity b, quadrant c (0 +X, 1 +Y, 2 -X, 3 -Y); value mm
+    EqualCurvature,     // curve entities a, b with a shared end
+    CurvatureContinuous,// curve entities a, b with a shared end: tangent + equal curvature (G2)
 };
 
 const char* toString(SketchConstraintType type) noexcept;
@@ -119,7 +165,15 @@ struct SketchConstraintDef {
     bool driven = false;
 };
 
+// Sketch block: a group of curves in its own frame (origin at local (0, 0)); instances place it.
+struct SketchBlockDef {
+    std::string name;
+    std::vector<SketchPointDef> points;        // local coordinates (expressions)
+    std::vector<SketchGeometryDef> geometry;   // Line, Circle, Arc, Ellipse, EllipticalArc, BSpline
+};
+
 struct SketchData {
+    std::vector<SketchBlockDef> blocks;
     std::vector<SketchPointDef> points;
     std::vector<SketchGeometryDef> geometry;
     std::vector<SketchConstraintDef> constraints;
@@ -147,8 +201,13 @@ SketchGeometryDef projectedDefinition(SketchData& data, const Curve2d& projectio
                                       bool construction);
 
 // Expressions of a sketch in evaluation order: points (x, y), geometry (radius), constraints
-// (value). The document evaluates them; the sketch feature receives the values in this order.
+// (value), then the level-2 extras: per geometry — Conic rho; InterpolatedSpline tangents (angle,
+// weight); BlockInstance angle, scale; Derived distance; per block — points (x, y), geometry
+// (radius). The document evaluates them; the sketch feature receives the values in this order.
 std::vector<const std::string*> sketchExpressions(const SketchData& data);
+
+// True when the sketch uses level-2 content (types, constraints or blocks unknown to format v6).
+bool usesSketchLevel2(const SketchData& data);
 
 // Convenience builder for code and tests.
 class SketchBuilder {
@@ -164,6 +223,15 @@ public:
                            std::vector<int> multiplicities, std::vector<double> weights = {},
                            bool periodic = false, bool construction = false);
     SketchEntityId projected(SketchGeometryType type, int referenceIndex, bool construction = true);
+    // Sketch level 2.
+    SketchEntityId interpolated(std::vector<int> through, std::vector<SketchTangentDef> tangents = {},
+                                bool construction = false);
+    SketchEntityId conic(int start, int control, int end, std::string rho, bool construction = false);
+    SketchEntityId parabola(int start, int control, int end, bool construction = false);
+    int block(SketchBlockDef def);
+    SketchEntityId blockInstance(int block, int origin, std::string angle = "0", std::string scale = "1");
+    SketchEntityId derived(std::string mode, std::vector<int> sources, std::string distance = "0",
+                           bool construction = true);
     int constrain(SketchConstraintType type, int a, int b, std::string value = "0", int c = -1);
     // Reference (driven) dimension: measured after the solve, does not drive the sketch.
     int reference(SketchConstraintType type, int a, int b = -1, int c = -1);

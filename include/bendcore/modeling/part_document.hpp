@@ -539,7 +539,9 @@ public:
     // the lowest version that holds its content (v3 without a table and meshes).
     // Version 8 adds "sheetMetal" (SheetMetalSettings) and is written for a document with those
     // settings or with sheet metal features.
-    static constexpr int kFormatVersion = 8;
+    // Version 9 adds sketches of level 2 (splines through points, conics, blocks, derived
+    // curves, curvature and length constraints).
+    static constexpr int kFormatVersion = 9;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).

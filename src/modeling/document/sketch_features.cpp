@@ -4,6 +4,8 @@
 #include "part_features_internal.hpp"
 
 #include <bendcore/modeling/reference_geometry.hpp>
+#include <bendcore/modeling/sketch_derived.hpp>
+#include <bendcore/modeling/sketch_system.hpp>
 
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
@@ -33,13 +35,20 @@ const char* toString(SketchGeometryType type) noexcept {
         case SketchGeometryType::Ellipse: return "ellipse";
         case SketchGeometryType::EllipticalArc: return "elliptical-arc";
         case SketchGeometryType::BSpline: return "bspline";
+        case SketchGeometryType::InterpolatedSpline: return "interpolated-spline";
+        case SketchGeometryType::Conic: return "conic";
+        case SketchGeometryType::Parabola: return "parabola";
+        case SketchGeometryType::BlockInstance: return "block-instance";
+        case SketchGeometryType::Derived: return "derived";
     }
     return "unknown";
 }
 
 std::optional<SketchGeometryType> sketchGeometryTypeFromString(std::string_view text) noexcept {
     for (auto t : {SketchGeometryType::Line, SketchGeometryType::Circle, SketchGeometryType::Arc,
-                   SketchGeometryType::Ellipse, SketchGeometryType::EllipticalArc, SketchGeometryType::BSpline}) {
+                   SketchGeometryType::Ellipse, SketchGeometryType::EllipticalArc, SketchGeometryType::BSpline,
+                   SketchGeometryType::InterpolatedSpline, SketchGeometryType::Conic, SketchGeometryType::Parabola,
+                   SketchGeometryType::BlockInstance, SketchGeometryType::Derived}) {
         if (text == toString(t)) return t;
     }
     return std::nullopt;
@@ -58,6 +67,9 @@ constexpr SketchConstraintType kConstraintTypes[] = {
     SketchConstraintType::PointCurveDistance, SketchConstraintType::Diameter, SketchConstraintType::ArcLength,
     SketchConstraintType::MajorRadius,   SketchConstraintType::MinorRadius, SketchConstraintType::SymmetricPoint,
     SketchConstraintType::Rotation,      SketchConstraintType::OffsetDistance, SketchConstraintType::EqualMinorRadius,
+    SketchConstraintType::Collinear,     SketchConstraintType::CurveLength, SketchConstraintType::AxisAngle,
+    SketchConstraintType::QuadrantDistance, SketchConstraintType::EqualCurvature,
+    SketchConstraintType::CurvatureContinuous,
 };
 
 }  // namespace
@@ -94,6 +106,12 @@ const char* toString(SketchConstraintType type) noexcept {
         case SketchConstraintType::Rotation: return "rotation";
         case SketchConstraintType::OffsetDistance: return "offset-distance";
         case SketchConstraintType::EqualMinorRadius: return "equal-minor-radius";
+        case SketchConstraintType::Collinear: return "collinear";
+        case SketchConstraintType::CurveLength: return "curve-length";
+        case SketchConstraintType::AxisAngle: return "axis-angle";
+        case SketchConstraintType::QuadrantDistance: return "quadrant-distance";
+        case SketchConstraintType::EqualCurvature: return "equal-curvature";
+        case SketchConstraintType::CurvatureContinuous: return "curvature-continuous";
     }
     return "unknown";
 }
@@ -266,7 +284,42 @@ std::vector<const std::string*> sketchExpressions(const SketchData& data) {
     }
     for (const auto& g : data.geometry) out.push_back(&g.radius);
     for (const auto& c : data.constraints) out.push_back(&c.value);
+    for (const auto& g : data.geometry) {
+        switch (g.type) {
+            case SketchGeometryType::Conic: out.push_back(&g.rho); break;
+            case SketchGeometryType::InterpolatedSpline:
+                for (const auto& t : g.tangents) {
+                    out.push_back(&t.angle);
+                    out.push_back(&t.weight);
+                }
+                break;
+            case SketchGeometryType::BlockInstance:
+                out.push_back(&g.angle);
+                out.push_back(&g.scale);
+                break;
+            case SketchGeometryType::Derived: out.push_back(&g.distance); break;
+            default: break;
+        }
+    }
+    for (const auto& b : data.blocks) {
+        for (const auto& p : b.points) {
+            out.push_back(&p.x);
+            out.push_back(&p.y);
+        }
+        for (const auto& g : b.geometry) out.push_back(&g.radius);
+    }
     return out;
+}
+
+bool usesSketchLevel2(const SketchData& data) {
+    if (!data.blocks.empty()) return true;
+    for (const auto& g : data.geometry) {
+        if (static_cast<int>(g.type) > static_cast<int>(SketchGeometryType::BSpline)) return true;
+    }
+    for (const auto& c : data.constraints) {
+        if (static_cast<int>(c.type) > static_cast<int>(SketchConstraintType::EqualMinorRadius)) return true;
+    }
+    return false;
 }
 
 int SketchBuilder::point(std::string x, std::string y, bool fixed) {
@@ -375,7 +428,69 @@ SketchEntityId SketchBuilder::projected(SketchGeometryType type, int referenceIn
             g.end = point("0", "1");
             break;
         case SketchGeometryType::BSpline: break;  // needs the poles of the projection: projectedDefinition
+        default: break;  // level-2 types are not projections
     }
+    data_.geometry.push_back(g);
+    return static_cast<SketchEntityId>(data_.geometry.size());
+}
+
+SketchEntityId SketchBuilder::interpolated(std::vector<int> through, std::vector<SketchTangentDef> tangents,
+                                          bool construction) {
+    SketchGeometryDef g;
+    g.type = SketchGeometryType::InterpolatedSpline;
+    g.poles = std::move(through);
+    g.tangents = std::move(tangents);
+    g.construction = construction;
+    data_.geometry.push_back(g);
+    return static_cast<SketchEntityId>(data_.geometry.size());
+}
+
+SketchEntityId SketchBuilder::conic(int start, int control, int end, std::string rho, bool construction) {
+    SketchGeometryDef g;
+    g.type = SketchGeometryType::Conic;
+    g.start = start;
+    g.control = control;
+    g.end = end;
+    g.rho = std::move(rho);
+    g.construction = construction;
+    data_.geometry.push_back(g);
+    return static_cast<SketchEntityId>(data_.geometry.size());
+}
+
+SketchEntityId SketchBuilder::parabola(int start, int control, int end, bool construction) {
+    SketchGeometryDef g;
+    g.type = SketchGeometryType::Parabola;
+    g.start = start;
+    g.control = control;
+    g.end = end;
+    g.construction = construction;
+    data_.geometry.push_back(g);
+    return static_cast<SketchEntityId>(data_.geometry.size());
+}
+
+int SketchBuilder::block(SketchBlockDef def) {
+    data_.blocks.push_back(std::move(def));
+    return static_cast<int>(data_.blocks.size()) - 1;
+}
+
+SketchEntityId SketchBuilder::blockInstance(int blockIndex, int origin, std::string angle, std::string scale) {
+    SketchGeometryDef g;
+    g.type = SketchGeometryType::BlockInstance;
+    g.block = blockIndex;
+    g.center = origin;
+    g.angle = std::move(angle);
+    g.scale = std::move(scale);
+    data_.geometry.push_back(g);
+    return static_cast<SketchEntityId>(data_.geometry.size());
+}
+
+SketchEntityId SketchBuilder::derived(std::string mode, std::vector<int> sources, std::string distance, bool construction) {
+    SketchGeometryDef g;
+    g.type = SketchGeometryType::Derived;
+    g.derive = std::move(mode);
+    g.sources = std::move(sources);
+    g.distance = std::move(distance);
+    g.construction = construction;
     data_.geometry.push_back(g);
     return static_cast<SketchEntityId>(data_.geometry.size());
 }
@@ -493,7 +608,9 @@ public:
         return {{"offset", "0"}, {"originX", "0"}, {"originY", "0"}, {"originZ", "0"}};
     }
     std::vector<ReferenceSlot> referenceSlots() const override {
-        return {{"face", ElementKind::Face, false, true}, {"projected", ElementKind::Edge, true, true}};
+        return {{"face", ElementKind::Face, false, true},
+                {"projected", ElementKind::Edge, true, true},
+                {"derived", ElementKind::Face, true, true}};
     }
     // contour: "closed" — profile curves form regions (extrude, revolve, ...); "open" — they form
     // one chain, open or closed, for a sweep path or a rib contour (no regions).
@@ -513,7 +630,7 @@ public:
 
         const std::vector<double>& v = ctx.sketchValues();
         const std::size_t np = data->points.size(), ng = data->geometry.size();
-        if (v.size() != 2 * np + ng + data->constraints.size()) {
+        if (v.size() != 2 * np + ng + data->constraints.size() + sketchExtraCount(*data)) {
             return fail(ErrorCode::InvalidInput, "sketch values do not match the sketch data");
         }
 
@@ -557,177 +674,29 @@ public:
             projectedSpline[g] = pins.value().spline;
         }
 
-        BoundSketch bs;
-        for (std::size_t k = 0; k < np; ++k) {
-            bs.sketch().add_point(pos[k].x, pos[k].y);
-            if (fixed[k]) bs.sketch().fix_point(static_cast<sketch2d::Id>(k));
-        }
-        for (std::size_t g = 0; g < ng; ++g) {
-            const SketchGeometryDef& def = data->geometry[g];
-            const std::string where = "sketch entity " + std::to_string(g + 1);
-            try {
-                switch (def.type) {
-                    case SketchGeometryType::Line: bs.addLine(def.start, def.end, def.construction); break;
-                    case SketchGeometryType::Circle:
-                        if (!(radii[g] > 0)) return fail(ErrorCode::InvalidInput, where + ": radius must be positive, is " + num(radii[g]));
-                        bs.addCircle(def.center, radii[g], def.construction);
-                        break;
-                    case SketchGeometryType::Arc:
-                        bs.addArc(def.center, def.start, def.end, def.projection >= 0 || def.counterClockwise, def.construction);
-                        break;
-                    case SketchGeometryType::Ellipse:
-                    case SketchGeometryType::EllipticalArc:
-                        if (!(radii[g] > 0)) {
-                            return fail(ErrorCode::InvalidInput, where + ": minor radius must be positive, is " + num(radii[g]));
-                        }
-                        if (def.type == SketchGeometryType::Ellipse) {
-                            bs.addEllipse(def.center, def.focus, radii[g], def.construction);
-                        } else {
-                            bs.addEllipticalArc(def.center, def.focus, radii[g], def.start, def.end,
-                                                def.projection >= 0 || def.counterClockwise, def.construction);
-                        }
-                        break;
-                    case SketchGeometryType::BSpline: {
-                        sketch2d::BSplineData sd;
-                        sd.poles = def.poles;
-                        sd.degree = def.degree;
-                        sd.knots = def.knots;
-                        sd.multiplicities = def.multiplicities;
-                        sd.weights = def.weights;
-                        sd.periodic = def.periodic;
-                        if (const auto& ps = projectedSpline[g]) {
-                            sd.degree = ps->degree;
-                            sd.knots = ps->knots;
-                            sd.multiplicities = ps->multiplicities;
-                            sd.weights = ps->weights;
-                            sd.periodic = ps->periodic;
-                        }
-                        bs.addBSpline(sd, def.construction);
-                        break;
-                    }
-                }
-            } catch (const std::exception& e) {
-                return fail(ErrorCode::InvalidInput, where + " (" + toString(def.type) + "): " + e.what());
-            }
-        }
-        for (std::size_t g = 0; g < ng; ++g) {
-            if (!projectedRadius[g]) continue;
-            const auto& e = bs.entity(static_cast<SketchEntityId>(g + 1));
-            if (e.kind == BoundSketch::EntityKind::Circle) bs.sketch().constrain_radius(e.circle, *projectedRadius[g]);
-            else bs.sketch().constrain_minor_radius(e.geo, *projectedRadius[g]);
-        }
+        SketchSystemInput sin;
+        sin.data = data;
+        sin.positions = pos;
+        sin.fixed = fixed;
+        sin.radii = radii;
+        sin.projectedRadius = projectedRadius;
+        sin.projectedSpline = projectedSpline;
         const std::size_t c0 = 2 * np + ng;
-        std::vector<int> tags;
-        for (std::size_t k = 0; k < data->constraints.size(); ++k) {
-            const SketchConstraintDef& c = data->constraints[k];
-            const double val = v[c0 + k];
-            const std::string where = "sketch constraint " + std::to_string(k + 1) + " (" + toString(c.type) + ")";
-            using K = BoundSketch::EntityKind;
-            auto ent = [&](int e) -> const BoundSketch::Entity& {
-                if (e < 1 || static_cast<std::size_t>(e) > ng) throw std::out_of_range("no sketch entity " + std::to_string(e));
-                return bs.entity(static_cast<SketchEntityId>(e));
-            };
-            auto geo = [&](int e) { return ent(e).geo; };
-            auto lineOf = [&](int e) {
-                if (ent(e).kind != K::Line) throw std::invalid_argument("entity " + std::to_string(e) + " is not a line");
-                return ent(e).line;
-            };
-            auto circular = [&](int e) {
-                if (ent(e).kind != K::Circle && ent(e).kind != K::Arc) {
-                    throw std::invalid_argument("entity " + std::to_string(e) + " is not a circle or an arc");
-                }
-                return ent(e).geo;
-            };
-            auto positive = [&](const char* what, bool allowZero = false) {
-                if (c.driven) return;
-                if (!(val > 0) && !(allowZero && val == 0)) {
-                    throw std::invalid_argument(std::string(what) + " must be positive, is " + num(val));
-                }
-            };
-            sketch2d::Sketch& s = bs.sketch();
-            int tag = 0;
-            try {
-                switch (c.type) {
-                    case SketchConstraintType::Coincident: tag = s.constrain_coincident(c.a, c.b); break;
-                    case SketchConstraintType::Horizontal: tag = s.constrain_horizontal(c.a, c.b); break;
-                    case SketchConstraintType::Vertical: tag = s.constrain_vertical(c.a, c.b); break;
-                    case SketchConstraintType::Distance:
-                        positive("distance");
-                        tag = s.constrain_distance(c.a, c.b, val);
-                        break;
-                    case SketchConstraintType::DistanceX: tag = s.constrain_distance_x(c.a, c.b, val); break;
-                    case SketchConstraintType::DistanceY: tag = s.constrain_distance_y(c.a, c.b, val); break;
-                    case SketchConstraintType::PointCurveDistance:
-                        positive("distance", true);
-                        tag = s.constrain_point_curve_distance(c.a, geo(c.b), val);
-                        break;
-                    case SketchConstraintType::Radius:
-                        positive("radius");
-                        tag = s.constrain_radius_of(circular(c.a), val);
-                        break;
-                    case SketchConstraintType::Diameter:
-                        positive("diameter");
-                        tag = s.constrain_diameter(circular(c.a), val);
-                        break;
-                    case SketchConstraintType::ArcLength:
-                        positive("arc length");
-                        if (ent(c.a).kind != K::Arc) throw std::invalid_argument("entity " + std::to_string(c.a) + " is not an arc");
-                        tag = s.constrain_arc_length(ent(c.a).arc, val);
-                        break;
-                    case SketchConstraintType::MajorRadius:
-                        positive("major radius");
-                        tag = s.constrain_major_radius(geo(c.a), val);
-                        break;
-                    case SketchConstraintType::MinorRadius:
-                        positive("minor radius");
-                        tag = s.constrain_minor_radius(geo(c.a), val);
-                        break;
-                    case SketchConstraintType::Parallel: tag = s.constrain_parallel(lineOf(c.a), lineOf(c.b)); break;
-                    case SketchConstraintType::Perpendicular: tag = s.constrain_perpendicular(lineOf(c.a), lineOf(c.b)); break;
-                    case SketchConstraintType::EqualLength: tag = s.constrain_equal_length(lineOf(c.a), lineOf(c.b)); break;
-                    case SketchConstraintType::Angle: tag = s.constrain_angle(lineOf(c.a), lineOf(c.b), val); break;
-                    case SketchConstraintType::PointOnLine: tag = s.constrain_point_on_line(c.a, lineOf(c.b)); break;
-                    case SketchConstraintType::PointOnCircle: tag = s.constrain_point_on(c.a, circular(c.b)); break;
-                    case SketchConstraintType::EqualRadius: tag = s.constrain_equal(circular(c.a), circular(c.b)); break;
-                    case SketchConstraintType::Symmetric: tag = s.constrain_symmetric(c.a, c.b, lineOf(c.c)); break;
-                    case SketchConstraintType::Tangent: tag = s.constrain_tangent(geo(c.a), geo(c.b)); break;
-                    case SketchConstraintType::Equal: tag = s.constrain_equal(geo(c.a), geo(c.b)); break;
-                    case SketchConstraintType::Concentric: tag = s.constrain_concentric(geo(c.a), geo(c.b)); break;
-                    case SketchConstraintType::Midpoint: tag = s.constrain_midpoint(c.a, geo(c.b)); break;
-                    case SketchConstraintType::PointOn: tag = s.constrain_point_on(c.a, geo(c.b)); break;
-                    case SketchConstraintType::Fix: tag = s.constrain_fix(c.a); break;
-                    case SketchConstraintType::SymmetricPoint: tag = s.constrain_symmetric_point(c.a, c.b, c.c); break;
-                    case SketchConstraintType::Rotation: tag = s.constrain_rotation(c.a, c.b, c.c, val); break;
-                    case SketchConstraintType::OffsetDistance: {
-                        int master = 0;
-                        if (c.c >= 1) {
-                            if (static_cast<std::size_t>(c.c) > tags.size()) {
-                                throw std::invalid_argument("offset dimension " + std::to_string(c.c) + " is not an earlier constraint");
-                            }
-                            master = tags[static_cast<std::size_t>(c.c) - 1];
-                        } else {
-                            positive("offset distance");
-                        }
-                        tag = s.constrain_offset_distance(geo(c.a), geo(c.b), val, master);
-                        break;
-                    }
-                    case SketchConstraintType::EqualMinorRadius: tag = s.constrain_equal_minor_radius(geo(c.a), geo(c.b)); break;
-                }
-                if (c.driven) {
-                    if (!sketch2d::is_dimension(s.constraint(tag).kind)) {
-                        throw std::invalid_argument("only a dimension can be a reference (driven) constraint");
-                    }
-                    s.set_driving(tag, false);
-                }
-            } catch (const std::exception& e) {
-                return fail(ErrorCode::InvalidInput, where + ": " + e.what());
-            }
-            tags.push_back(tag);
-        }
+        sin.constraintValues.assign(v.begin() + static_cast<std::ptrdiff_t>(c0),
+                                    v.begin() + static_cast<std::ptrdiff_t>(c0 + data->constraints.size()));
+        sin.extraValues.assign(v.begin() + static_cast<std::ptrdiff_t>(c0 + data->constraints.size()), v.end());
+        auto derived = resolveDerived(ctx, pl, *data, sin.extraValues);
+        if (!derived) return derived.error();
+        sin.derived = std::move(derived).value();
+        auto built = buildSketchSystem(sin);
+        if (!built) return built.error();
+        SketchSystem system = std::move(built).value();
+        BoundSketch& bs = system.bs;
+        const std::vector<int>& tags = system.tags;
 
         sketch2d::Report report;
         try {
-            report = bs.solve();
+            report = solveSketchSystem(system);
         } catch (const std::exception& e) {
             return fail(ErrorCode::InvalidInput, std::string("sketch cannot be solved: ") + e.what());
         }
@@ -749,6 +718,14 @@ public:
         }
         double scale = 1.0;
         for (std::size_t k = 0; k < np; ++k) scale = std::max({scale, std::abs(pos[k].x), std::abs(pos[k].y)});
+        for (int t : system.internal) {
+            const double r = bs.sketch().residual(t);
+            if (!(r <= 1e-6 * scale)) {
+                return fail(ErrorCode::OperationFailed, "sketch solver did not satisfy an internal constraint (" +
+                                                            std::string(sketch2d::to_string(bs.sketch().constraint(t).kind)) +
+                                                            " of a spline through points, block or projection), residual " + num(r));
+            }
+        }
         for (std::size_t k = 0; k < data->constraints.size(); ++k) {
             const double r = bs.sketch().residual(tags[k]);
             if (!(r <= 1e-6 * scale)) {
@@ -758,7 +735,7 @@ public:
             }
         }
 
-        auto curves = bs.curves(1e-6 * scale);
+        auto curves = sketchSystemCurves(system, 1e-6 * scale);
         if (!curves) return curves.error();
         auto result = std::make_shared<SketchResult>(pl);
         result->curves = curves.value();
@@ -771,7 +748,15 @@ public:
         for (int t : report.partially_redundant) {
             if (int k = indexOfTag(t)) result->partiallyRedundant.push_back(k);
         }
-        for (const auto& e : bs.entities()) result->entityDefined.push_back(report.fully_defined(e.geo));
+        for (std::size_t g = 0; g < ng; ++g) {
+            bool defined = true;
+            for (const auto& [bid, did] : system.dataEntity) {
+                const bool mine = system.geometryEntity[g] != 0 ? bid == system.geometryEntity[g]
+                                                                : did / kSketchGroupBase == static_cast<SketchEntityId>(g + 1);
+                if (mine) defined = defined && report.fully_defined(bs.entity(bid).geo);
+            }
+            result->entityDefined.push_back(defined);
+        }
         for (std::size_t k = 0; k < data->constraints.size(); ++k) {
             const auto& info = bs.sketch().constraint(tags[k]);
             result->constraintValues.push_back(sketch2d::is_dimension(info.kind) ? bs.sketch().constraint_value(tags[k])
@@ -779,7 +764,7 @@ public:
         }
         std::vector<bool> used(np, false);
         for (const auto& g : data->geometry) {
-            for (int p : {g.start, g.end, g.center, g.focus}) {
+            for (int p : {g.start, g.end, g.center, g.focus, g.control}) {
                 if (p >= 0) used[static_cast<std::size_t>(p)] = true;
             }
             for (int p : g.poles) {
@@ -824,6 +809,42 @@ public:
     }
 
 private:
+    // Curves of the Derived definitions from the faces of the "derived" reference slot.
+    static Result<std::vector<std::vector<Curve2d>>> resolveDerived(const FeatureContext& ctx, const SketchPlacement& pl,
+                                                                     const SketchData& data, const std::vector<double>& extras) {
+        using R = Result<std::vector<std::vector<Curve2d>>>;
+        std::vector<std::vector<Curve2d>> out(data.geometry.size());
+        const auto offsets = sketchExtraOffsets(data);
+        const auto& refs = ctx.references("derived");
+        for (std::size_t g = 0; g < data.geometry.size(); ++g) {
+            const SketchGeometryDef& def = data.geometry[g];
+            if (def.type != SketchGeometryType::Derived) continue;
+            const std::string where = "sketch entity " + std::to_string(g + 1) + " (derived " + def.derive + ")";
+            std::vector<TopoDS_Face> faces;
+            for (int i : def.sources) {
+                if (i < 0 || static_cast<std::size_t>(i) >= refs.size()) {
+                    return R::failure(ErrorCode::InvalidInput, where + ": face #" + std::to_string(i) + " is not among the " +
+                                                                   std::to_string(refs.size()) + " resolved 'derived' references");
+                }
+                faces.push_back(TopoDS::Face(refs[static_cast<std::size_t>(i)]));
+            }
+            if (faces.empty()) return R::failure(ErrorCode::InvalidInput, where + ": no source faces");
+            auto compute = [&]() -> Result<std::vector<Curve2d>> {
+                if (def.derive == "silhouette") return silhouetteCurves(pl, faces);
+                if (def.derive == "section") return sectionCurves(pl, faces);
+                if (def.derive == "offset") {
+                    if (faces.size() != 1) return Error{ErrorCode::InvalidInput, "offset takes one face"};
+                    return offsetFaceCurves(pl, faces.front(), extras.at(offsets[g]));
+                }
+                return Error{ErrorCode::InvalidInput, "unknown mode '" + def.derive + "' (silhouette, section, offset)"};
+            };
+            auto curves = compute();
+            if (!curves) return R::failure(curves.error().code, where + ": " + curves.error().message);
+            out[g] = std::move(curves).value();
+        }
+        return out;
+    }
+
     static Result<SketchPlacement> place(const FeatureContext& ctx) {
         const std::string& choice = ctx.option("plane");
         if (choice == "face") {

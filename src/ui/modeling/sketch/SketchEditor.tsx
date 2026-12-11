@@ -17,6 +17,7 @@ import type {
   PartDocumentHandle,
   SketchData,
   SketchSolution,
+  SketchEditOutcome,
   SketchSolvedCurve,
   SketchTool,
 } from '../../../wasm/bendcore_modeling_api.mjs';
@@ -27,7 +28,7 @@ import DxfImportPanel from './DxfImportPanel';
 import type { SketchCanvasHandle, SketchPointerEvent } from './SketchCanvas';
 import { dimensionGraphic, formatValue, offsetFor, twoPointDimension } from './dimensionLayout';
 import type { DimensionGraphic } from './dimensionLayout';
-import { DRAW_TOOLS, DrawError, DrawTool, PICK_COUNT, PICK_HINTS, drawShape } from './drawTools';
+import { DRAW_TOOLS, DrawError, DrawTool, KernelDrawTool, PICK_COUNT, PICK_HINTS, ShapeTool, VARIABLE_PICKS, drawShape, polygonSpec } from './drawTools';
 import { pickBodyElement } from './projectPick';
 import { constraintCaption, definitionCaption, describeConstraint } from './sketchLabels';
 import { useI18n } from '../../app/i18n';
@@ -45,27 +46,51 @@ import {
   definitionState,
   emptySketch,
   entityRef,
+  groupOf,
   hasValue,
   highlights,
   isDimension,
+  isGroupId,
   masterOf,
+  nearestQuadrant,
   pointRef,
   refKey,
   removeItems,
+  solvedCurve,
   toggleConstruction,
 } from './sketchModel';
 import { findSnap, nearestEntity, nearestPoint } from './snap';
 import type { Snap } from './snap';
 import Ribbon from '../../app/Ribbon';
+import { ContextMenu } from '../../ContextMenu';
+import type { ContextMenuAction } from '../../ContextMenu';
 import { Icon } from '../../icons';
 import { sketchRibbon } from './sketchRibbon';
 import { constraintIcon } from './sketchRibbon';
 import type { SketchRibbonTool } from './sketchRibbon';
 import './SketchEditor.css';
 
-export type EditorTool = 'select' | DrawTool | 'dimension' | 'trim' | 'extend' | 'fillet' | 'chamfer' | 'regions' | 'project';
+export type EditorTool =
+  | 'select'
+  | DrawTool
+  | 'dimension'
+  | 'trim'
+  | 'extend'
+  | 'fillet'
+  | 'chamfer'
+  | 'regions'
+  | 'project'
+  | 'derive-silhouette'
+  | 'derive-section'
+  | 'derive-offset'
+  | 'insert-block';
+
+const DERIVE_MODES = { 'derive-silhouette': 'silhouette', 'derive-section': 'section', 'derive-offset': 'offset' } as const;
 
 const isDrawTool = (t: EditorTool): t is DrawTool => (DRAW_TOOLS as string[]).includes(t);
+const isKernelDrawTool = (t: EditorTool): t is KernelDrawTool => t === 'polygon';
+/** Tools that add constraints or dimensions to the same data (numbers of the old ones do not change). */
+const isAutomatic = (spec: SketchTool): boolean => spec.name === 'auto-constrain' || spec.name === 'auto-dimension';
 
 /** Captions sketch.tool.<tool> and hints sketch.hint.<tool> of the tools other than drawing. */
 
@@ -89,7 +114,7 @@ export interface SketchEditorState {
   constraints: { type: string; a: number; b: number; c: number; value: string; driven: boolean; measured: number; state: string }[];
   points: { x: number; y: number; fixed: boolean; defined: boolean }[];
   /** projection: index in the node's 'projected' references, -1 for a drawn curve */
-  curves: { entity: number; type: string; construction: boolean; defined: boolean; projection: number }[];
+  curves: { entity: number; type: string; construction: boolean; defined: boolean; projection: number; midpoint: [number, number] | null }[];
   regions: { index: number; area: number; selected: boolean }[] | null;
   profileIssues: string[];
   selection: string[];
@@ -199,7 +224,15 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
     stepY: '0',
     count: '3',
     angle: '90',
+    sides: '6',
+    rho: '0.4',
+    deriveDistance: '5',
+    blockAngle: '0',
+    blockScale: '1',
   });
+  const [polygonKind, setPolygonKind] = useState<'inscribed' | 'circumscribed'>('inscribed');
+  const [blockIndex, setBlockIndex] = useState(0);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [unitsPerPixel, setUnitsPerPixel] = useState(0.2);
 
   const canvasRef = useRef<SketchCanvasHandle>(null);
@@ -339,15 +372,20 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
     });
 
   /** Runs a kernel editing tool on the current data. */
-  const runTool = (spec: SketchTool): Promise<boolean> =>
+  const runTool = (spec: SketchTool, after?: (out: SketchEditOutcome, sol: SketchSolution, before: SketchData) => string | null): Promise<boolean> =>
     enqueue(async () => {
       try {
-        const out = await doc.editSketch(featureId, dataRef.current, spec);
+        const before = dataRef.current;
+        const out = await doc.editSketch(featureId, before, spec);
         // Constraint numbers may change (removed constraints): text offsets are dropped.
-        setOffsets({});
+        if (!isAutomatic(spec)) setOffsets({});
         setSelection([]);
         setSelectedConstraints([]);
-        return (await solveAndCommit(out.sketch, true)) !== null;
+        const sol = await solveAndCommit(out.sketch, true);
+        if (!sol) return false;
+        const note = after?.(out, sol, before);
+        if (note) setMessage(note);
+        return true;
       } catch (e) {
         setMessage(errorText(e));
         return false;
@@ -378,6 +416,80 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
         return false;
       }
     });
+
+  /** Adds curves derived from the face of the body under the click (doc.deriveSketch). */
+  const runDerive = (mode: 'silhouette' | 'section' | 'offset', x: number, y: number): Promise<boolean> =>
+    enqueue(async () => {
+      const placement = solutionRef.current?.placement;
+      // Tolerance below zero: faces only, edges are not picked.
+      const pick = body && placement ? pickBodyElement(body, placement, x, y, -1) : null;
+      if (!pick || pick.kind !== 'face') {
+        setMessage(t('sketch.deriveNothing'));
+        return false;
+      }
+      try {
+        const out = await doc.deriveSketch(featureId, dataRef.current, {
+          mode,
+          faces: [pick.index],
+          distance: mode === 'offset' ? params.deriveDistance.trim() : undefined,
+          construction,
+        });
+        const sol = await solveAndCommit(out.sketch, true);
+        if (!sol) return false;
+        const group = out.created[0];
+        const n = sol.curves.filter((c) => isGroupId(c.entity) && groupOf(c.entity) === group).length;
+        setSelection(sol.curves.filter((c) => isGroupId(c.entity) && groupOf(c.entity) === group).map((c) => entityRef(c.entity)));
+        setMessage(t('sketch.derived', { n }));
+        return true;
+      } catch (e) {
+        setMessage(errorText(e));
+        return false;
+      }
+    });
+
+  /** Automatic constraints or dimensions (kernel tools auto-constrain / auto-dimension). */
+  const runAuto = (name: 'auto-constrain' | 'auto-dimension') =>
+    runTool({ name }, (out, sol, before) => {
+      const added = out.sketch.constraints.length - before.constraints.length;
+      const key = name === 'auto-constrain' ? 'sketch.autoConstrained' : 'sketch.autoDimensioned';
+      const none = name === 'auto-constrain' ? 'sketch.autoConstrainedNone' : 'sketch.autoDimensionedNone';
+      return added > 0 ? t(key, { n: added, dof: out.dof ?? sol.dof }) : t(none);
+    });
+
+  /** Curves of the data (not of a group) among the selection, as entity ids. */
+  const ownCurves = (refs: SketchRef[]): number[] =>
+    refs.filter((r): r is { kind: 'entity'; id: number } => r.kind === 'entity' && !isGroupId(r.id)).map((r) => r.id);
+
+  const makeBlock = () => {
+    const entities = ownCurves(selection);
+    if (entities.length === 0) {
+      setMessage(t('sketch.needCurves'));
+      return;
+    }
+    const name = `${t('sketch.blockChoice')} ${(dataRef.current.blocks?.length ?? 0) + 1}`;
+    void runTool({ name: 'make-block', entities, blockName: name }, (out) => t('sketch.blockMade', { name, dropped: out.droppedConstraints ?? 0 }));
+  };
+
+  const explodeBlock = () => {
+    const instance = selection.find((r): r is { kind: 'entity'; id: number } => r.kind === 'entity' && isGroupId(r.id));
+    const own = selection.find((r): r is { kind: 'entity'; id: number } => r.kind === 'entity' && !isGroupId(r.id) && dataRef.current.geometry[r.id - 1]?.type === 'block-instance');
+    const entity = instance ? groupOf(instance.id) : own?.id;
+    if (entity === undefined) {
+      setMessage(t('sketch.needBlockCurve'));
+      return;
+    }
+    void runTool({ name: 'explode-block', entity }, () => t('sketch.blockExploded'));
+  };
+
+  const insertBlock = (x: number, y: number) => {
+    if ((dataRef.current.blocks?.length ?? 0) === 0) {
+      setMessage(t('sketch.noBlocks'));
+      return;
+    }
+    const [angle, scale] = [numberParam('blockAngle', 'sketch.what.blockAngle'), numberParam('blockScale', 'sketch.what.blockScale')];
+    if (angle === null || scale === null) return;
+    void runTool({ name: 'insert-block', block: Math.min(blockIndex, (dataRef.current.blocks?.length ?? 1) - 1), at: [x, y], angle, scale }, () => t('sketch.blockInserted'));
+  };
 
   const numberParam = (key: keyof typeof params, what: MessageKey): number | null => {
     const v = Number(params[key]);
@@ -427,7 +539,14 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
     setDimPicks([]);
   };
 
-  const applyConstraint = (p: ConstraintProposal) => {
+  const applyConstraint = (p0: ConstraintProposal) => {
+    let p = p0;
+    if (p.type === 'quadrant-distance' && solution) {
+      // The quadrant of the circle the point is nearest to.
+      const centre = solvedCurve(solution, p.b)?.center;
+      const at = solution.points[p.a];
+      if (centre && at) p = { ...p, c: nearestQuadrant({ x: centre[0], y: centre[1] }, at) };
+    }
     if (DIMENSION_TYPES.has(p.type)) {
       void startDimension(p, null);
       return;
@@ -512,9 +631,27 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
     const drawTool = tool;
     moveRunner.clear();
     setPreview([]);
+    if (isKernelDrawTool(drawTool)) {
+      try {
+        const sides = numberParam('sides', 'sketch.what.polygonSides');
+        if (sides === null) return;
+        const spec = polygonSpec(all, sides, polygonKind);
+        void runTool(spec).then(() => setPicks([]));
+      } catch (e) {
+        if (!(e instanceof DrawError)) throw e;
+        setMessage(t(e.key, e.params));
+        setPicks([]);
+      }
+      return;
+    }
     void enqueue(async () => {
       try {
-        const shape = drawShape(dataRef.current, drawTool, all, positions(), { construction });
+        const rho = drawTool === 'conic' ? numberParam('rho', 'sketch.what.rho') : undefined;
+        if (rho === null) {
+          setPicks([]);
+          return;
+        }
+        const shape = drawShape(dataRef.current, drawTool, all, positions(), { construction, rho });
         const sol = await solveAndCommit(shape.data, true);
         setPicks(sol && shape.next ? [shape.next] : []);
       } catch (e) {
@@ -561,14 +698,28 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
     const snap = snapAt(e);
     setHover(snap);
     const all = [...picksRef.current, snap];
-    const enough = tool === 'spline' ? all.length >= 2 : all.length === PICK_COUNT[tool] && picksRef.current.length > 0;
+    const variable = VARIABLE_PICKS.includes(tool);
+    const enough = variable ? all.length >= 2 : all.length === PICK_COUNT[tool] && picksRef.current.length > 0;
     if (!enough) {
       if (preview.length > 0) setPreview([]);
       return;
     }
-    let shape: ReturnType<typeof drawShape>;
+    // The polygon is built by the kernel (editSketch); the other shapes by drawShape.
+    let build: () => Promise<{ data: SketchData; created: number[] }>;
     try {
-      shape = drawShape(dataRef.current, tool, all, positions(), { construction });
+      if (isKernelDrawTool(tool)) {
+        const sides = Number(params.sides);
+        const spec = polygonSpec(all, sides, polygonKind);
+        const base = dataRef.current;
+        build = async () => {
+          const out = await doc.editSketch(featureId, base, spec);
+          return { data: out.sketch, created: out.created };
+        };
+      } else {
+        const rho = Number(params.rho);
+        const shape = drawShape(dataRef.current, tool as ShapeTool, all, positions(), { construction, rho: Number.isFinite(rho) ? rho : undefined });
+        build = async () => shape;
+      }
     } catch {
       // A degenerate tentative shape (cursor on a pick) has no preview.
       setPreview([]);
@@ -576,8 +727,9 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
     }
     moveRunner.schedule(async () => {
       try {
+        const shape = await build();
         const sol = await doc.solveSketch(featureId, shape.data, { lite: true });
-        setPreview(shape.created.map((id) => sol.curves[id - 1]).filter(Boolean));
+        setPreview(shape.created.map((id) => solvedCurve(sol, id)).filter((c): c is SketchSolvedCurve => c !== undefined));
       } catch {
         setPreview([]);
       }
@@ -627,7 +779,7 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
           return;
         }
         if (dimPicksRef.current.length === 0) return;
-        const options = applicableConstraints(dataRef.current, dimPicksRef.current).filter((p) => DIMENSION_TYPES.has(p.type));
+        const options = applicableConstraints(dataRef.current, dimPicksRef.current, (id) => solvedCurve(solutionRef.current, id)?.type).filter((p) => DIMENSION_TYPES.has(p.type));
         let choice = options[0];
         const pts = dimPicksRef.current.filter((r) => r.kind === 'point');
         const sol = solutionRef.current;
@@ -675,11 +827,19 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
       case 'project':
         void runProject(e.x, e.y, PICK_PIXELS * e.unitsPerPixel);
         return;
+      case 'derive-silhouette':
+      case 'derive-section':
+      case 'derive-offset':
+        void runDerive(DERIVE_MODES[tool], e.x, e.y);
+        return;
+      case 'insert-block':
+        insertBlock(e.x, e.y);
+        return;
     }
   };
 
   const finishChain = () => {
-    if (tool === 'spline' && picksRef.current.length >= 2) finishShape(picksRef.current);
+    if (VARIABLE_PICKS.includes(tool as DrawTool) && picksRef.current.length >= 2) finishShape(picksRef.current);
     else {
       setPicks([]);
       setPreview([]);
@@ -744,7 +904,8 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
     return s;
   }, [selection, dimPicks]);
 
-  const proposals = tool === 'select' ? applicableConstraints(data, selection) : [];
+  const curveType = (id: number) => solvedCurve(solution, id)?.type;
+  const proposals = tool === 'select' ? applicableConstraints(data, selection, curveType) : [];
   const selEntities = selection.filter((r) => r.kind === 'entity').map((r) => (r as { id: number }).id);
   const selPoints = selection.filter((r) => r.kind === 'point').map((r) => (r as { index: number }).index);
   const definition = solution?.definition ?? 'under-defined';
@@ -777,7 +938,8 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
       type: c.type,
       construction: c.construction,
       defined: c.defined,
-      projection: data.geometry[c.entity - 1]?.projection ?? -1,
+      midpoint: c.midpoint,
+      projection: (isGroupId(c.entity) ? undefined : data.geometry[c.entity - 1])?.projection ?? -1,
     })),
     regions: profile ? profile.regions.map((r) => ({ index: r.index, area: r.area, selected: r.selected })) : null,
     profileIssues: profile ? profile.issues.map((i) => i.kind) : [],
@@ -818,8 +980,20 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
   );
   const ribbon = sketchRibbon(
     t,
-    { tool: tool as SketchRibbonTool, canUndo: history.length > 0, dxfOpen },
     {
+      tool: tool as SketchRibbonTool,
+      canUndo: history.length > 0,
+      dxfOpen,
+      hasBody: body !== null,
+      canMakeBlock: ownCurves(selection).length > 0,
+      canExplode: selection.some((r) => r.kind === 'entity' && (isGroupId(r.id) || data.geometry[r.id - 1]?.type === 'block-instance')),
+      hasBlocks: (data.blocks?.length ?? 0) > 0,
+    },
+    {
+      autoConstrain: () => void runAuto('auto-constrain'),
+      autoDimension: () => void runAuto('auto-dimension'),
+      makeBlock,
+      explodeBlock,
       setTool: (k) => setTool(k),
       exit: () => void commitQueue.current.then(() => onExit(dataRef.current)),
       cancel: onCancel,
@@ -847,6 +1021,43 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
   const ribbonElement = (
     <Ribbon title={t('sketch.title', { id: featureId })} testId="sketch-ribbon" quick={ribbon.quick} tabs={ribbon.tabs} activeTab="sketchEdit" />
   );
+  /** Commands of the context menu: constraints of the selection, editing, or the end of the input. */
+  const menuActions = (): ContextMenuAction[] => {
+    const out: ContextMenuAction[] = [];
+    if (tool !== 'select') {
+      if (picks.length >= 2 && (tool === 'line' || VARIABLE_PICKS.includes(tool as DrawTool))) {
+        out.push({ id: 'finish', label: t('sketch.menu.finish'), shortcut: 'Enter', action: finishChain });
+      }
+      out.push({
+        id: 'cancel',
+        label: t('sketch.menu.cancel'),
+        shortcut: 'Esc',
+        action: () => {
+          if (picks.length > 0) {
+            setPicks([]);
+            setPreview([]);
+          } else setTool('select');
+        },
+      });
+      return out;
+    }
+    for (const p of proposals) {
+      out.push({ id: `c-${p.caption ?? p.type}`, label: constraintCaption(t, p.caption ?? p.type), action: () => applyConstraint(p) });
+    }
+    if (selection.length > 0) {
+      if (out.length > 0) out.push({ id: 'd1', label: '', divider: true });
+      if (selEntities.length > 0) {
+        out.push({ id: 'construction', label: t('sketch.toggleConstruction'), action: () => void commit(toggleConstruction(data, selEntities.filter((id) => !isGroupId(id)))) });
+      }
+      if (ownCurves(selection).length > 0) out.push({ id: 'make-block', label: t('sketch.makeBlock'), action: makeBlock });
+      if (selection.some((r) => r.kind === 'entity' && (isGroupId(r.id) || data.geometry[r.id - 1]?.type === 'block-instance'))) {
+        out.push({ id: 'explode-block', label: t('sketch.explodeBlock'), action: explodeBlock });
+      }
+      out.push({ id: 'delete', label: t('sketch.delete'), shortcut: 'Del', action: deleteSelection });
+    }
+    if (out.length === 0) out.push({ id: 'nothing', label: t('sketch.menu.nothing'), disabled: true });
+    return out;
+  };
   const lastLine = [...selEntities].reverse().find((id) => data.geometry[id - 1]?.type === 'line');
 
   return (
@@ -871,8 +1082,20 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
         onDown={onDown}
         onMove={onMove}
         onUp={onUp}
+        onContextMenu={(e, client) => {
+          if (pending) return;
+          if (tool === 'select') {
+            // The right click selects what is under the cursor (unless it is selected already).
+            const hit = hitAt(e);
+            if (hit && !selection.some((r) => refKey(r) === refKey(hit))) {
+              setSelection([hit]);
+              setSelectedConstraints([]);
+            }
+          }
+          setMenu(client);
+        }}
         onDoubleClick={() => {
-          if (tool === 'line' || tool === 'spline') finishChain();
+          if (tool === 'line' || VARIABLE_PICKS.includes(tool as DrawTool)) finishChain();
         }}
         onDimensionClick={(k) => {
           setSelection([]);
@@ -924,6 +1147,9 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
           </form>
         )}
       </SketchCanvas>
+      <div data-testid="sketch-context-menu" style={{ display: 'contents' }}>
+        <ContextMenu isOpen={menu !== null} position={menu ?? { x: 0, y: 0 }} actions={menuActions()} onClose={() => setMenu(null)} />
+      </div>
       <aside className="pm-right kv-panel sk-panel" data-testid="sketch-panel">
         <h2>{t('sketch.title', { id: featureId })}</h2>
         <div
@@ -962,6 +1188,42 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
         </fieldset>
         )}
 
+        {(tool === 'polygon' || tool === 'conic' || tool === 'derive-offset' || tool === 'insert-block') && (
+          <fieldset className="pm-group sk-tools" data-testid="sketch-tool-params">
+            <legend>{t(`sketch.tool.${tool}`)}</legend>
+            {tool === 'polygon' && (
+              <>
+                {paramField('sides', t('sketch.polygonSides'))}
+                <label className="sk-param">
+                  <span>{t('sketch.polygonKind')}</span>
+                  <select value={polygonKind} data-testid="sketch-polygon-kind" onChange={(e) => setPolygonKind(e.target.value as 'inscribed' | 'circumscribed')}>
+                    <option value="inscribed">{t('sketch.polygonKind.inscribed')}</option>
+                    <option value="circumscribed">{t('sketch.polygonKind.circumscribed')}</option>
+                  </select>
+                </label>
+              </>
+            )}
+            {tool === 'conic' && paramField('rho', t('sketch.conicRho'))}
+            {tool === 'derive-offset' && paramField('deriveDistance', t('sketch.deriveDistance'))}
+            {tool === 'insert-block' && (
+              <>
+                <label className="sk-param">
+                  <span>{t('sketch.blockChoice')}</span>
+                  <select value={blockIndex} data-testid="sketch-block-choice" onChange={(e) => setBlockIndex(Number(e.target.value))}>
+                    {(data.blocks ?? []).map((b, i) => (
+                      <option key={i} value={i}>
+                        {b.name || `${t('sketch.blockChoice')} ${i + 1}`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {paramField('blockAngle', t('sketch.blockAngle'))}
+                {paramField('blockScale', t('sketch.blockScale'))}
+              </>
+            )}
+          </fieldset>
+        )}
+
         {tool === 'select' && selection.length > 0 && (
           <fieldset className="pm-group sk-tools" data-testid="sketch-selection">
             <legend>
@@ -969,9 +1231,9 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
               {selEntities.length > 0 ? t('sketch.selectedCurves', { count: selEntities.length }) : ''}
             </legend>
             {proposals.map((p) => (
-              <button type="button" key={p.type} data-testid={`constraint-${p.type}`} onClick={() => applyConstraint(p)}>
+              <button type="button" key={p.caption ?? p.type} data-testid={`constraint-${p.caption ?? p.type}`} onClick={() => applyConstraint(p)}>
                 <Icon name={constraintIcon(p.type)} size={16} />
-                {constraintCaption(t, p.type)}
+                {constraintCaption(t, p.caption ?? p.type)}
               </button>
             ))}
             {selEntities.length > 0 && (

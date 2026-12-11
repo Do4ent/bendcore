@@ -9,9 +9,12 @@
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <functional>
+#include <tuple>
 #include <unordered_set>
 
 #include "GCS.h"
+#include "sketch2d_curves.hpp"
 
 namespace bendcore::sketch2d {
 namespace {
@@ -163,6 +166,14 @@ const char* to_string(ConstraintKind kind) noexcept {
         case ConstraintKind::Rotation: return "rotation";
         case ConstraintKind::OffsetDistance: return "offset-distance";
         case ConstraintKind::EqualMinorRadius: return "equal-minor-radius";
+        case ConstraintKind::Collinear: return "collinear";
+        case ConstraintKind::CurveLength: return "curve-length";
+        case ConstraintKind::AxisAngle: return "axis-angle";
+        case ConstraintKind::QuadrantDistance: return "quadrant-distance";
+        case ConstraintKind::EqualCurvature: return "equal-curvature";
+        case ConstraintKind::CurvatureContinuous: return "curvature-continuous";
+        case ConstraintKind::SplineThrough: return "spline-through";
+        case ConstraintKind::SplineDerivative: return "spline-derivative";
     }
     return "unknown";
 }
@@ -179,7 +190,10 @@ bool is_dimension(ConstraintKind kind) noexcept {
         case ConstraintKind::ArcLength:
         case ConstraintKind::MajorRadius:
         case ConstraintKind::MinorRadius:
-        case ConstraintKind::OffsetDistance: return true;
+        case ConstraintKind::OffsetDistance:
+        case ConstraintKind::CurveLength:
+        case ConstraintKind::AxisAngle:
+        case ConstraintKind::QuadrantDistance: return true;
         default: return false;
     }
 }
@@ -612,8 +626,9 @@ Id Sketch::constrain_point_on_circle(Id p, Id circle) {
 
 Id Sketch::constrain_point_on(Id p, Geo curve) {
     require(point_geo(p), kPointOnly, "точка на объекте");
-    require(curve, {GeoKind::Line, GeoKind::Circle, GeoKind::Arc, GeoKind::Ellipse, GeoKind::EllipseArc},
+    require(curve, {GeoKind::Line, GeoKind::Circle, GeoKind::Arc, GeoKind::Ellipse, GeoKind::EllipseArc, GeoKind::BSpline},
             "точка на объекте");
+    if (curve.kind == GeoKind::BSpline) require_open_spline(curve, "точка на сплайне");
     return add_constraint(make(ConstraintKind::PointOn, point_geo(p), curve));
 }
 
@@ -633,7 +648,8 @@ Id Sketch::constrain_symmetric_point(Id p1, Id p2, Id center) {
 
 Id Sketch::constrain_midpoint(Id p, Geo g) {
     require(point_geo(p), kPointOnly, "середина");
-    require(g, {GeoKind::Line, GeoKind::Arc}, "середина");
+    require(g, {GeoKind::Line, GeoKind::Arc, GeoKind::EllipseArc, GeoKind::BSpline}, "середина");
+    if (g.kind == GeoKind::BSpline) require_open_spline(g, "середина сплайна");
     return add_constraint(make(ConstraintKind::Midpoint, point_geo(p), g));
 }
 
@@ -706,9 +722,11 @@ Id Sketch::constrain_tangent(Geo a, Geo b) {
     }
     if (a.kind == GeoKind::BSpline || b.kind == GeoKind::BSpline) {
         const Geo other = a.kind == GeoKind::BSpline ? b : a;
-        if (is_elliptic(other.kind) || other.kind == GeoKind::Circle) {
-            throw std::invalid_argument("касание сплайна: только с отрезком, дугой или сплайном в общем конце");
+        if (is_elliptic(other.kind)) {
+            throw std::invalid_argument("касание сплайна с эллипсом не поддерживается");
         }
+        require_open_spline(a, "касание сплайна");
+        require_open_spline(b, "касание сплайна");
     }
     return add_constraint(make(ConstraintKind::Tangent, a, b));
 }
@@ -722,6 +740,269 @@ void Sketch::remove_constraint(Id c) {
     for (std::size_t j = 0; j < constraints_.size(); ++j) {
         if (!constraints_[j].removed && constraints_[j].master == c) remove_constraint(tag_of(j));
     }
+}
+
+// ---- эскиз уровня 2 ---------------------------------------------------------------------------
+
+void Sketch::require_open_spline(Geo g, const char* what) const {
+    if (g.kind == GeoKind::BSpline && crec(g).spline.periodic) {
+        throw std::invalid_argument(std::string(what) + ": замкнутый (периодический) сплайн не поддерживается");
+    }
+}
+
+Id Sketch::constrain_collinear(Id l1, Id l2) {
+    require(line_geo(l1), {GeoKind::Line}, "коллинеарность");
+    require(line_geo(l2), {GeoKind::Line}, "коллинеарность");
+    if (l1 == l2) throw std::invalid_argument("коллинеарность: один и тот же отрезок");
+    return add_constraint(make(ConstraintKind::Collinear, line_geo(l1), line_geo(l2)));
+}
+
+Id Sketch::constrain_curve_length(Geo g, double length) {
+    require(g, {GeoKind::Line, GeoKind::Arc, GeoKind::EllipseArc, GeoKind::BSpline}, "длина кривой");
+    require_open_spline(g, "длина кривой");
+    return add_constraint(make(ConstraintKind::CurveLength, g, {}, {}, length));
+}
+
+Id Sketch::constrain_axis_angle(Id line, int axis, double deg) {
+    require(line_geo(line), {GeoKind::Line}, "угол к оси");
+    if (axis != 0 && axis != 1) throw std::invalid_argument("угол к оси: ось должна быть 0 (X) или 1 (Y)");
+    ConstraintInfo i = make(ConstraintKind::AxisAngle, line_geo(line), {}, {}, deg);
+    i.value2 = axis;
+    return add_constraint(i);
+}
+
+Id Sketch::constrain_quadrant_distance(Id p, Geo circle, int quadrant, double d) {
+    require(point_geo(p), kPointOnly, "размер к квадранту");
+    require(circle, {GeoKind::Circle, GeoKind::Arc}, "размер к квадранту");
+    if (quadrant < 0 || quadrant > 3) throw std::invalid_argument("размер к квадранту: квадрант 0..3 (+X, +Y, −X, −Y)");
+    ConstraintInfo i = make(ConstraintKind::QuadrantDistance, point_geo(p), circle, {}, d);
+    i.value2 = quadrant;
+    return add_constraint(i);
+}
+
+namespace {
+constexpr std::initializer_list<GeoKind> kCurvatureKinds = {GeoKind::Line, GeoKind::Arc, GeoKind::EllipseArc,
+                                                            GeoKind::BSpline};
+}
+
+Id Sketch::constrain_equal_curvature(Geo a, Geo b) {
+    require(a, kCurvatureKinds, "равная кривизна");
+    require(b, kCurvatureKinds, "равная кривизна");
+    require_open_spline(a, "равная кривизна");
+    require_open_spline(b, "равная кривизна");
+    if (a.kind == GeoKind::Line && b.kind == GeoKind::Line) throw std::invalid_argument("равная кривизна: два отрезка");
+    if (a == b) throw std::invalid_argument("равная кривизна: одна и та же кривая");
+    return add_constraint(make(ConstraintKind::EqualCurvature, a, b));
+}
+
+Id Sketch::constrain_curvature_continuous(Geo a, Geo b) {
+    require(a, kCurvatureKinds, "кривизна G2");
+    require(b, kCurvatureKinds, "кривизна G2");
+    require_open_spline(a, "кривизна G2");
+    require_open_spline(b, "кривизна G2");
+    if (a.kind == GeoKind::Line && b.kind == GeoKind::Line) throw std::invalid_argument("кривизна G2: два отрезка");
+    if (a == b) throw std::invalid_argument("кривизна G2: одна и та же кривая");
+    return add_constraint(make(ConstraintKind::CurvatureContinuous, a, b));
+}
+
+Id Sketch::constrain_spline_through(Id p, Id spline, double u) {
+    require(point_geo(p), kPointOnly, "сплайн через точки");
+    require(bspline_geo(spline), {GeoKind::BSpline}, "сплайн через точки");
+    require_open_spline(bspline_geo(spline), "сплайн через точки");
+    return add_constraint(make(ConstraintKind::SplineThrough, point_geo(p), bspline_geo(spline), {}, u));
+}
+
+Id Sketch::constrain_spline_derivative(Id spline, double u, double deg, double magnitude) {
+    require(bspline_geo(spline), {GeoKind::BSpline}, "касательная сплайна");
+    require_open_spline(bspline_geo(spline), "касательная сплайна");
+    if (!(magnitude > 0)) throw std::invalid_argument("касательная сплайна: вес должен быть > 0");
+    ConstraintInfo i = make(ConstraintKind::SplineDerivative, bspline_geo(spline), {}, {}, u);
+    i.value2 = deg;
+    i.value3 = magnitude;
+    return add_constraint(i);
+}
+
+namespace {
+detail::SplineBasis basis_of(const BSplineData& d) {
+    return detail::SplineBasis(d.degree, d.knots, d.multiplicities, d.weights, static_cast<int>(d.poles.size()));
+}
+}  // namespace
+
+Sketch::CurvePoint Sketch::bspline_point(Id id, double u) const {
+    const CurveRec& r = crec(bspline_geo(id));
+    require_open_spline(bspline_geo(id), "точка сплайна");
+    std::vector<double> xy;
+    for (Id q : r.spline.poles) {
+        xy.push_back(prec(q).pos.x);
+        xy.push_back(prec(q).pos.y);
+    }
+    const auto d = detail::evalSpline(basis_of(r.spline), xy.data(), u);
+    return {{d.c.x, d.c.y}, {d.d1.x, d.d1.y}, {d.d2.x, d.d2.y}};
+}
+
+std::pair<double, double> Sketch::bspline_range(Id id) const {
+    const auto& d = crec(bspline_geo(id)).spline;
+    if (d.periodic) return {d.knots.front(), d.knots.back()};
+    const auto b = basis_of(d);
+    return {b.first(), b.last()};
+}
+
+double Sketch::bspline_nearest(Id id, Point2 p) const {
+    const auto [u0, u1] = bspline_range(id);
+    constexpr int kSamples = 400;
+    double best = u0, bestD = 1e300;
+    for (int i = 0; i <= kSamples; ++i) {
+        const double u = u0 + (u1 - u0) * i / kSamples;
+        const double d = dist(bspline_point(id, u).p, p);
+        if (d < bestD) {
+            bestD = d;
+            best = u;
+        }
+    }
+    // Ньютон по производной квадрата расстояния.
+    double u = best;
+    for (int it = 0; it < 30; ++it) {
+        const auto c = bspline_point(id, u);
+        const double fx = c.p.x - p.x, fy = c.p.y - p.y;
+        const double g = fx * c.d1.x + fy * c.d1.y;
+        const double h = c.d1.x * c.d1.x + c.d1.y * c.d1.y + fx * c.d2.x + fy * c.d2.y;
+        if (!(h > 0)) break;
+        const double step = g / h;
+        u = std::clamp(u - step, u0, u1);
+        if (std::abs(step) < 1e-15 * (1 + std::abs(u1 - u0))) break;
+    }
+    return u;
+}
+
+namespace {
+// Эллипс в системе большой (u) и малой (v) осей.
+struct EllipseFrame {
+    Point2 o, u, v;
+    double a = 0, b = 0;
+    Point2 at(double t) const {
+        return {o.x + a * std::cos(t) * u.x + b * std::sin(t) * v.x, o.y + a * std::cos(t) * u.y + b * std::sin(t) * v.y};
+    }
+    Point2 d1(double t) const {
+        return {-a * std::sin(t) * u.x + b * std::cos(t) * v.x, -a * std::sin(t) * u.y + b * std::cos(t) * v.y};
+    }
+    Point2 d2(double t) const {
+        return {-a * std::cos(t) * u.x - b * std::sin(t) * v.x, -a * std::cos(t) * u.y - b * std::sin(t) * v.y};
+    }
+    double length(double t0, double t1) const {
+        auto speed = [&](double t) { return std::hypot(a * std::sin(t), b * std::cos(t)); };
+        const int pieces = std::max(4, static_cast<int>(std::ceil(std::abs(t1 - t0) / (kPi / 8))));
+        return detail::gaussLength(speed, t0, t1, pieces);
+    }
+};
+
+EllipseFrame ellipse_frame(const Sketch& s, Geo g) {
+    EllipseFrame f;
+    f.o = s.point(g.kind == GeoKind::Ellipse ? s.ellipse(g.id).center : s.ellipse_arc(g.id).center);
+    f.u = s.ellipse_major_direction(g);
+    f.v = {-f.u.y, f.u.x};
+    f.a = s.ellipse_major_radius(g);
+    f.b = g.kind == GeoKind::Ellipse ? s.ellipse(g.id).minor_radius : s.ellipse_arc(g.id).minor_radius;
+    return f;
+}
+
+// Параметры дуги эллипса в порядке обхода против часовой (t0 < t1).
+std::pair<double, double> ellipse_arc_range(const Sketch& s, Id id) {
+    const Geo g = ellipse_arc_geo(id);
+    const EllipseArcData e = s.ellipse_arc(id);
+    const Id first = e.ccw ? e.start : e.end, second = e.ccw ? e.end : e.start;
+    const double t0 = s.ellipse_parameter(g, s.point(first));
+    double t1 = s.ellipse_parameter(g, s.point(second));
+    while (t1 <= t0) t1 += 2 * kPi;
+    return {t0, t1};
+}
+}  // namespace
+
+double Sketch::curve_length(Geo g) const {
+    const CurveRec& r = crec(g);
+    switch (g.kind) {
+        case GeoKind::Line: return dist(prec(r.p0).pos, prec(r.p1).pos);
+        case GeoKind::Circle: return 2 * kPi * r.radius;
+        case GeoKind::Arc: return r.radius * arc_sweep(g.id);
+        case GeoKind::Ellipse: return ellipse_frame(*this, g).length(0, 2 * kPi);
+        case GeoKind::EllipseArc: {
+            const auto [t0, t1] = ellipse_arc_range(*this, g.id);
+            return ellipse_frame(*this, g).length(t0, t1);
+        }
+        case GeoKind::BSpline: {
+            require_open_spline(g, "длина сплайна");
+            std::vector<double> xy;
+            for (Id q : r.spline.poles) {
+                xy.push_back(prec(q).pos.x);
+                xy.push_back(prec(q).pos.y);
+            }
+            const auto b = basis_of(r.spline);
+            return detail::splineLength(b, xy.data(), b.first(), b.last());
+        }
+        default: break;
+    }
+    throw std::invalid_argument("длина: недопустимый элемент " + geo_text(g));
+}
+
+namespace {
+struct EndFrame {
+    Point2 t;          // единичная касательная, направленная от конца внутрь кривой
+    double kappa = 0;  // кривизна при обходе от конца внутрь (+ — поворот влево)
+};
+
+Point2 unit2(Point2 v) {
+    const double l = std::hypot(v.x, v.y);
+    return l > 0 ? Point2{v.x / l, v.y / l} : v;
+}
+
+// Касательная и кривизна кривой в её конце (обход от конца внутрь кривой).
+EndFrame end_frame(const Sketch& s, Geo g, Id end) {
+    switch (g.kind) {
+        case GeoKind::Line: {
+            const LineData l = s.line(g.id);
+            const Point2 a = s.point(end), b = s.point(end == l.start ? l.end : l.start);
+            return {unit2({b.x - a.x, b.y - a.y}), 0.0};
+        }
+        case GeoKind::Arc: {
+            const ArcData a = s.arc(g.id);
+            const Point2 o = s.point(a.center), p = s.point(end);
+            // От start обход совпадает с направлением дуги, от end — обратный.
+            const bool ccw = (end == a.start) == a.ccw;
+            const Point2 perp{-(p.y - o.y), p.x - o.x};
+            const double r = dist(o, p);
+            return {unit2(ccw ? perp : Point2{-perp.x, -perp.y}), ccw ? 1.0 / r : -1.0 / r};
+        }
+        case GeoKind::EllipseArc: {
+            const EllipseArcData e = s.ellipse_arc(g.id);
+            const EllipseFrame f = ellipse_frame(s, g);
+            const double t = s.ellipse_parameter(g, s.point(end));
+            const bool ccw = (end == e.start) == e.ccw;
+            const Point2 d1 = f.d1(t), d2 = f.d2(t);
+            const double l = std::hypot(d1.x, d1.y);
+            const double k = (d1.x * d2.y - d1.y * d2.x) / (l * l * l);
+            return {unit2(ccw ? d1 : Point2{-d1.x, -d1.y}), ccw ? k : -k};
+        }
+        case GeoKind::BSpline: {
+            const auto& d = s.bspline(g.id);
+            const auto [u0, u1] = s.bspline_range(g.id);
+            const bool start = end == d.poles.front();
+            const auto c = s.bspline_point(g.id, start ? u0 : u1);
+            const double l = std::hypot(c.d1.x, c.d1.y);
+            const double k = (c.d1.x * c.d2.y - c.d1.y * c.d2.x) / (l * l * l);
+            return {unit2(start ? c.d1 : Point2{-c.d1.x, -c.d1.y}), start ? k : -k};
+        }
+        default: break;
+    }
+    throw std::invalid_argument("кривизна: недопустимый элемент " + geo_text(g));
+}
+
+}  // namespace
+
+double Sketch::end_curvature(Geo g, Id end) const {
+    const auto ends = curve_ends(g);
+    if (std::find(ends.begin(), ends.end(), end) == ends.end()) {
+        throw std::invalid_argument("кривизна: точка " + std::to_string(end) + " не конец " + geo_text(g));
+    }
+    return end_frame(*this, g, end).kappa;
 }
 
 const ConstraintInfo& Sketch::constraint(Id c) const {
@@ -882,6 +1163,20 @@ double Sketch::measure(Id id) const {
             if (b.kind == GeoKind::Line) return line_distance(prec(a.p0).pos, prec(b.p0).pos, prec(b.p1).pos);
             return std::abs(a.radius - b.radius);
         }
+        case ConstraintKind::CurveLength: return curve_length(c.a);
+        case ConstraintKind::AxisAngle: {
+            const CurveRec& l = crec(c.a);
+            const Point2 a0 = prec(l.p0).pos, a1 = prec(l.p1).pos;
+            const double axis = c.value2 == 1 ? kPi / 2 : 0.0;
+            return wrap_pi(std::atan2(a1.y - a0.y, a1.x - a0.x) - axis) / kDeg;
+        }
+        case ConstraintKind::QuadrantDistance: {
+            const CurveRec& r = crec(c.b);
+            const Point2 o = prec(r.p0).pos, p = P(c.a);
+            const int q = static_cast<int>(c.value2);
+            const double sg = q < 2 ? 1.0 : -1.0;
+            return q % 2 == 0 ? o.x + sg * r.radius - p.x : o.y + sg * r.radius - p.y;
+        }
         default: throw std::invalid_argument(std::string("ограничение ") + to_string(c.kind) + " не размер");
     }
 }
@@ -898,7 +1193,9 @@ double Sketch::residual(Id id) const {
     auto center = [&](Geo g) { return prec(crec(g).p0).pos; };
     if (is_dimension(c.kind)) {
         if (!c.driving) return 0.0;
-        if (c.kind == ConstraintKind::Angle) return std::abs(wrap_pi((measure(id) - c.value) * kDeg));
+        if (c.kind == ConstraintKind::Angle || c.kind == ConstraintKind::AxisAngle) {
+            return std::abs(wrap_pi((measure(id) - c.value) * kDeg));
+        }
         if (c.kind == ConstraintKind::OffsetDistance) return std::abs(measure(id) - offset_distance_value(id));
         if (c.kind == ConstraintKind::PointCurveDistance || c.kind == ConstraintKind::Distance) {
             return std::abs(measure(id) - std::abs(c.value));
@@ -942,6 +1239,37 @@ double Sketch::residual(Id id) const {
         }
         case ConstraintKind::Midpoint: {
             const CurveRec& r = crec(c.b);
+            if (c.b.kind == GeoKind::BSpline || c.b.kind == GeoKind::EllipseArc) {
+                // Точка середины по длине (бисекция по параметру).
+                std::function<double(double, double)> len;
+                std::function<Point2(double)> at;
+                double lo = 0, hi = 0;
+                if (c.b.kind == GeoKind::EllipseArc) {
+                    const EllipseFrame f = ellipse_frame(*this, c.b);
+                    std::tie(lo, hi) = ellipse_arc_range(*this, c.b.id);
+                    len = [f](double a, double b) { return f.length(a, b); };
+                    at = [f](double t) { return f.at(t); };
+                } else {
+                    std::tie(lo, hi) = bspline_range(c.b.id);
+                    const Id sid = c.b.id;
+                    len = [this, sid](double a, double b) {
+                        std::vector<double> xy;
+                        for (Id q : bspline(sid).poles) {
+                            xy.push_back(point(q).x);
+                            xy.push_back(point(q).y);
+                        }
+                        return detail::splineLength(basis_of(bspline(sid)), xy.data(), a, b);
+                    };
+                    at = [this, sid](double u) { return bspline_point(sid, u).p; };
+                }
+                const double t0 = lo, t1 = hi;
+                for (int it = 0; it < 80; ++it) {
+                    const double m = 0.5 * (lo + hi);
+                    if (len(t0, m) < len(m, t1)) lo = m;
+                    else hi = m;
+                }
+                return dist(P(c.a), at(0.5 * (lo + hi)));
+            }
             if (r.kind == GeoKind::Line) {
                 const Point2 a = prec(r.p0).pos, b = prec(r.p1).pos;
                 return dist(P(c.a), {(a.x + b.x) / 2, (a.y + b.y) / 2});
@@ -953,6 +1281,7 @@ double Sketch::residual(Id id) const {
         case ConstraintKind::PointOn: {
             const CurveRec& r = crec(c.b);
             const Point2 p = P(c.a);
+            if (r.kind == GeoKind::BSpline) return dist(p, bspline_point(c.b.id, bspline_nearest(c.b.id, p)).p);
             if (r.kind == GeoKind::Line) return line_distance(p, prec(r.p0).pos, prec(r.p1).pos);
             if (is_circular(r.kind)) return std::abs(dist(p, prec(r.p0).pos) - r.radius);
             const Point2 o = prec(r.p0).pos, f = prec(r.p3).pos;
@@ -960,6 +1289,34 @@ double Sketch::residual(Id id) const {
             return std::abs(dist(p, f) + dist(p, f2) - 2 * ellipse_major_radius(c.b));
         }
         case ConstraintKind::Concentric: return dist(center(c.a), center(c.b));
+        case ConstraintKind::Collinear: {
+            const CurveRec& l1 = crec(c.a);
+            const CurveRec& l2 = crec(c.b);
+            const Point2 a = prec(l1.p0).pos, b = prec(l1.p1).pos;
+            return std::max(line_distance(prec(l2.p0).pos, a, b), line_distance(prec(l2.p1).pos, a, b));
+        }
+        case ConstraintKind::SplineThrough: return dist(P(c.a), bspline_point(c.b.id, c.value).p);
+        case ConstraintKind::SplineDerivative: {
+            const Point2 d = bspline_point(c.a.id, c.value).d1;
+            return std::hypot(d.x - c.value3 * std::cos(c.value2 * kDeg), d.y - c.value3 * std::sin(c.value2 * kDeg));
+        }
+        case ConstraintKind::EqualCurvature:
+        case ConstraintKind::CurvatureContinuous: {
+            std::optional<std::pair<Id, Id>> shared;
+            for (Id x : curve_ends(c.a)) {
+                for (Id y : curve_ends(c.b)) {
+                    if (!shared && dist(prec(x).pos, prec(y).pos) < 1e-7 * (1 + std::abs(prec(x).pos.x) + std::abs(prec(x).pos.y))) {
+                        shared = std::pair{x, y};
+                    }
+                }
+            }
+            if (!shared) return 1.0;
+            const EndFrame fa = end_frame(*this, c.a, shared->first), fb = end_frame(*this, c.b, shared->second);
+            // Кривизна в 1/мм: невязка — смещение на длине 1 м (мм) при этой разности.
+            double r = std::abs(fa.kappa + fb.kappa) * 1e3;
+            if (c.kind == ConstraintKind::CurvatureContinuous) r = std::max(r, std::abs(fa.t.x * fb.t.y - fa.t.y * fb.t.x));
+            return r;
+        }
         case ConstraintKind::EqualMinorRadius: return std::abs(crec(c.a).radius - crec(c.b).radius);
         case ConstraintKind::Rotation: {
             const Point2 p = P(c.a), q = P(c.b), o = P(c.c);
@@ -1014,6 +1371,29 @@ double Sketch::residual(Id id) const {
             if (is_circular(a.kind) && is_circular(b.kind)) {
                 const double d = dist(prec(ra.p0).pos, prec(rb.p0).pos);
                 return std::min(std::abs(d - (ra.radius + rb.radius)), std::abs(d - std::abs(ra.radius - rb.radius)));
+            }
+            if ((c.a.kind == GeoKind::BSpline || c.b.kind == GeoKind::BSpline) && !c.aux.empty()) {
+                const Geo sp = c.b.kind == GeoKind::BSpline ? c.b : c.a;
+                const Geo ot = c.b.kind == GeoKind::BSpline ? c.a : c.b;
+                const auto cb = bspline_point(sp.id, c.aux.back());
+                const double lb = std::hypot(cb.d1.x, cb.d1.y);
+                const CurveRec& ro = crec(ot);
+                if (ot.kind == GeoKind::Line) {
+                    const Point2 p = prec(ro.p0).pos, q = prec(ro.p1).pos;
+                    const Point2 d{q.x - p.x, q.y - p.y};
+                    return std::max(line_distance(cb.p, p, q), std::abs(cb.d1.x * d.y - cb.d1.y * d.x) / (lb * std::hypot(d.x, d.y)));
+                }
+                if (is_circular(ot.kind)) {
+                    const Point2 o = prec(ro.p0).pos;
+                    const Point2 rr{cb.p.x - o.x, cb.p.y - o.y};
+                    const double lr = std::hypot(rr.x, rr.y);
+                    return std::max(std::abs(lr - ro.radius), std::abs(rr.x * cb.d1.x + rr.y * cb.d1.y) / (lr * lb));
+                }
+                if (ot.kind == GeoKind::BSpline && c.aux.size() == 2) {
+                    const auto ca = bspline_point(ot.id, c.aux[0]);
+                    const double la = std::hypot(ca.d1.x, ca.d1.y);
+                    return std::max(dist(ca.p, cb.p), std::abs(ca.d1.x * cb.d1.y - ca.d1.y * cb.d1.x) / (la * lb));
+                }
             }
             if (a.kind == GeoKind::Line && is_elliptic(b.kind)) {
                 // В системе эллипса, сжатой до единичной окружности, касательная — на расстоянии 1.
@@ -1141,6 +1521,16 @@ struct SolverModel {
             gea[k].end = gp[second];
             if (live) sys.addConstraintArcOfEllipseRules(gea[k], 0, true);
         }
+        for (const auto& c : s.constraints_) {
+            if (!c.removed && c.driving && c.kind == ConstraintKind::Coincident) {
+                parent[find(c.a.id)] = find(c.b.id);
+            }
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            if (s.points_[i].removed) continue;
+            ls = std::max({ls, std::abs(s.points_[i].pos.x), std::abs(s.points_[i].pos.y)});
+        }
+        allocate_hidden();
         sys.declareUnknowns(unknowns);
 
         for (std::size_t i = 0; i < n; ++i) {
@@ -1148,11 +1538,6 @@ struct SolverModel {
             if (p.removed || !p.fixed) continue;
             sys.addConstraintCoordinateX(gp[i], param(p.pin.x, false), 0, true);
             sys.addConstraintCoordinateY(gp[i], param(p.pin.y, false), 0, true);
-        }
-        for (const auto& c : s.constraints_) {
-            if (!c.removed && c.driving && c.kind == ConstraintKind::Coincident) {
-                parent[find(c.a.id)] = find(c.b.id);
-            }
         }
         for (std::size_t j = 0; j < s.constraints_.size(); ++j) {
             const auto& c = s.constraints_[j];
@@ -1239,6 +1624,10 @@ struct SolverModel {
 
     void add(const ConstraintInfo& c, int tag) {
         auto P = [&](Geo g) -> GCS::Point& { return gp[g.id]; };
+        if (!hidden[static_cast<std::size_t>(tag - 1)].empty()) {
+            add_level2(c, tag);
+            return;
+        }
         switch (c.kind) {
             case ConstraintKind::Coincident: sys.addConstraintP2PCoincident(P(c.a), P(c.b), tag, true); break;
             case ConstraintKind::Horizontal: sys.addConstraintHorizontal(P(c.a), P(c.b), tag, true); break;
@@ -1351,6 +1740,436 @@ struct SolverModel {
                     sys.addConstraint(con);
                 }
                 break;
+            case ConstraintKind::Collinear:
+            case ConstraintKind::CurveLength:
+            case ConstraintKind::AxisAngle:
+            case ConstraintKind::QuadrantDistance:
+            case ConstraintKind::EqualCurvature:
+            case ConstraintKind::CurvatureContinuous:
+            case ConstraintKind::SplineThrough:
+            case ConstraintKind::SplineDerivative: add_level2(c, tag); break;
+        }
+    }
+
+    // ---- эскиз уровня 2: собственные ограничения через функцию ошибки
+
+    std::vector<std::vector<double*>> hidden;   // скрытые параметры по индексу ограничения
+    double ls = 1.0;                            // характерный размер эскиза (масштаб безразмерных строк)
+
+    std::vector<double*> pole_ptrs(Geo g) {
+        std::vector<double*> out;
+        for (Id q : rec(g).spline.poles) {
+            out.push_back(gp[q].x);
+            out.push_back(gp[q].y);
+        }
+        return out;
+    }
+    detail::SplineBasis basis(Geo g) const { return basis_of(rec(g).spline); }
+
+    static std::vector<double*> cat(std::vector<double*> a, const std::vector<double*>& b) {
+        a.insert(a.end(), b.begin(), b.end());
+        return a;
+    }
+
+    void add_fn(std::vector<double*> params, detail::ConstraintFunction::Fn fn, int tag) {
+        auto* con = new detail::ConstraintFunction(std::move(params), std::move(fn));
+        con->setTag(tag);
+        sys.addConstraint(con);
+    }
+
+    // Параметр сплайна, минимизирующий f(точка, производная).
+    double argmin_spline(Geo g, const std::function<double(Point2, Point2)>& f) const {
+        const auto [u0, u1] = s.bspline_range(g.id);
+        double best = u0, bestF = 1e300;
+        for (int i = 0; i <= 400; ++i) {
+            const double u = u0 + (u1 - u0) * i / 400;
+            const auto c = s.bspline_point(g.id, u);
+            const double v = f(c.p, c.d1);
+            if (v < bestF) {
+                bestF = v;
+                best = u;
+            }
+        }
+        return best;
+    }
+
+    // Параметр середины по длине: дуга эллипса (в порядке обхода против часовой) или сплайн.
+    double half_length_parameter(Geo g) const {
+        std::function<double(double, double)> len;
+        double lo = 0, hi = 0;
+        if (g.kind == GeoKind::EllipseArc) {
+            const auto f = ellipse_frame(s, g);
+            std::tie(lo, hi) = ellipse_arc_range(s, g.id);
+            len = [f](double a, double b) { return f.length(a, b); };
+        } else {
+            std::tie(lo, hi) = s.bspline_range(g.id);
+            std::vector<double> xy;
+            for (Id q : rec(g).spline.poles) {
+                xy.push_back(s.point(q).x);
+                xy.push_back(s.point(q).y);
+            }
+            const auto b = basis(g);
+            len = [b, xy](double a, double c) { return detail::splineLength(b, xy.data(), a, c); };
+        }
+        const double t0 = lo, t1 = hi;
+        for (int it = 0; it < 80; ++it) {
+            const double m = 0.5 * (lo + hi);
+            if (len(t0, m) < len(m, t1)) lo = m;
+            else hi = m;
+        }
+        return 0.5 * (lo + hi);
+    }
+
+    bool needs_hidden(const ConstraintInfo& c) {
+        if (c.removed || !c.driving) return false;
+        if (c.kind == ConstraintKind::PointOn) return c.b.kind == GeoKind::BSpline;
+        if (c.kind == ConstraintKind::Midpoint) return c.b.kind == GeoKind::BSpline || c.b.kind == GeoKind::EllipseArc;
+        if (c.kind == ConstraintKind::Tangent) {
+            return (c.a.kind == GeoKind::BSpline || c.b.kind == GeoKind::BSpline) && !shared_end(c.a, c.b);
+        }
+        return false;
+    }
+
+    // Скрытые параметры: из aux (решение прошлого раза), иначе по текущей геометрии.
+    void allocate_hidden() {
+        hidden.assign(s.constraints_.size(), {});
+        for (std::size_t j = 0; j < s.constraints_.size(); ++j) {
+            const auto& c = s.constraints_[j];
+            if (!needs_hidden(c)) continue;
+            std::vector<double> init;
+            if (c.kind == ConstraintKind::PointOn) {
+                init = {s.bspline_nearest(c.b.id, s.point(c.a.id))};
+            } else if (c.kind == ConstraintKind::Midpoint) {
+                init = {half_length_parameter(c.b)};
+            } else {
+                Geo a = c.a, b = c.b;
+                if (a.kind == GeoKind::BSpline && b.kind != GeoKind::BSpline) std::swap(a, b);
+                // b — сплайн; a — отрезок, окружность/дуга или сплайн.
+                if (a.kind == GeoKind::Line) {
+                    const Point2 p = s.point(rec(a).p0), q = s.point(rec(a).p1);
+                    init = {argmin_spline(b, [&](Point2 c, Point2) { return line_distance(c, p, q); })};
+                } else if (is_circular(a.kind)) {
+                    const Point2 o = s.point(rec(a).p0);
+                    const double r = rec(a).radius;
+                    init = {argmin_spline(b, [&](Point2 c, Point2) { return std::abs(dist(c, o) - r); })};
+                } else {
+                    const auto [a0, a1] = s.bspline_range(a.id);
+                    const auto [b0, b1] = s.bspline_range(b.id);
+                    double best = 1e300;
+                    init = {a0, b0};
+                    constexpr int kGrid = 120;
+                    std::vector<Point2> pb(kGrid + 1);
+                    for (int j2 = 0; j2 <= kGrid; ++j2) pb[j2] = s.bspline_point(b.id, b0 + (b1 - b0) * j2 / kGrid).p;
+                    for (int i = 0; i <= kGrid; ++i) {
+                        const Point2 pa = s.bspline_point(a.id, a0 + (a1 - a0) * i / kGrid).p;
+                        for (int j2 = 0; j2 <= kGrid; ++j2) {
+                            const double d = dist(pa, pb[j2]);
+                            if (d < best) {
+                                best = d;
+                                init = {a0 + (a1 - a0) * i / kGrid, b0 + (b1 - b0) * j2 / kGrid};
+                            }
+                        }
+                    }
+                }
+            }
+            if (c.aux.size() == init.size()) init = c.aux;
+            for (double v : init) hidden[j].push_back(param(v, true));
+        }
+    }
+
+    void add_point_on_spline(GCS::Point& p, Geo g, double* u, int tag) {
+        const auto b = basis(g);
+        for (int row = 0; row < 2; ++row) {
+            add_fn(cat({p.x, p.y, u}, pole_ptrs(g)), [b, row](const std::vector<double>& x) {
+                const auto d = detail::evalSpline(b, &x[3], x[2]);
+                return x[static_cast<std::size_t>(row)] - (row == 0 ? d.c.x : d.c.y);
+            }, tag);
+        }
+    }
+
+    // Касание сплайна b с кривой a без общего конца; скрытые параметры h.
+    void add_tangent_anywhere(Geo a, Geo b, const std::vector<double*>& h, int tag) {
+        if (a.kind == GeoKind::BSpline && b.kind != GeoKind::BSpline) std::swap(a, b);
+        const auto bb = basis(b);
+        const double L = ls;
+        if (a.kind == GeoKind::Line) {
+            const auto params = cat({h[0], gl[a.id].p1.x, gl[a.id].p1.y, gl[a.id].p2.x, gl[a.id].p2.y}, pole_ptrs(b));
+            add_fn(params, [bb](const std::vector<double>& x) {
+                const auto d = detail::evalSpline(bb, &x[5], x[0]);
+                const detail::Vec2 dir{x[3] - x[1], x[4] - x[2]};
+                return detail::cross({d.c.x - x[1], d.c.y - x[2]}, dir) / detail::norm(dir);
+            }, tag);
+            add_fn(params, [bb, L](const std::vector<double>& x) {
+                const auto d = detail::evalSpline(bb, &x[5], x[0]);
+                const detail::Vec2 dir{x[3] - x[1], x[4] - x[2]};
+                return L * detail::cross(d.d1, dir) / (detail::norm(d.d1) * detail::norm(dir));
+            }, tag);
+            return;
+        }
+        if (is_circular(a.kind)) {
+            GCS::Circle& c = circular(a);
+            const auto params = cat({h[0], c.center.x, c.center.y, c.rad}, pole_ptrs(b));
+            add_fn(params, [bb](const std::vector<double>& x) {
+                const auto d = detail::evalSpline(bb, &x[4], x[0]);
+                return std::hypot(d.c.x - x[1], d.c.y - x[2]) - x[3];
+            }, tag);
+            add_fn(params, [bb, L](const std::vector<double>& x) {
+                const auto d = detail::evalSpline(bb, &x[4], x[0]);
+                const detail::Vec2 r{d.c.x - x[1], d.c.y - x[2]};
+                return L * detail::dot(r, d.d1) / (detail::norm(r) * detail::norm(d.d1));
+            }, tag);
+            return;
+        }
+        if (a.kind == GeoKind::BSpline) {
+            const auto ba = basis(a);
+            const auto pa = pole_ptrs(a);
+            const std::size_t na = pa.size();
+            const auto params = cat(cat({h[0], h[1]}, pa), pole_ptrs(b));
+            for (int row = 0; row < 3; ++row) {
+                add_fn(params, [ba, bb, na, row, L](const std::vector<double>& x) {
+                    const auto da = detail::evalSpline(ba, &x[2], x[0]);
+                    const auto db = detail::evalSpline(bb, &x[2 + na], x[1]);
+                    if (row == 0) return da.c.x - db.c.x;
+                    if (row == 1) return da.c.y - db.c.y;
+                    return L * detail::cross(da.d1, db.d1) / (detail::norm(da.d1) * detail::norm(db.d1));
+                }, tag);
+            }
+            return;
+        }
+        throw std::logic_error("касание " + geo_text(a) + " и " + geo_text(b) + " не поддерживается");
+    }
+
+    // Касательная и кривизна в конце кривой (обход от конца внутрь) как функция параметров.
+    struct Local {
+        std::vector<double*> params;
+        std::function<void(const double*, detail::Vec2&, double&)> f;
+    };
+
+    Local local(Geo g, Id end) {
+        const CurveRec& r = rec(g);
+        switch (g.kind) {
+            case GeoKind::Line: {
+                const Id other = end == r.p0 ? r.p1 : r.p0;
+                return {{gp[end].x, gp[end].y, gp[other].x, gp[other].y}, [](const double* x, detail::Vec2& t, double& k) {
+                            t = {x[2] - x[0], x[3] - x[1]};
+                            k = 0.0;
+                        }};
+            }
+            case GeoKind::Arc: {
+                const double sg = ((end == r.p1) == r.ccw) ? 1.0 : -1.0;
+                return {{gp[r.p0].x, gp[r.p0].y, gp[end].x, gp[end].y}, [sg](const double* x, detail::Vec2& t, double& k) {
+                            const double dx = x[2] - x[0], dy = x[3] - x[1];
+                            t = {-sg * dy, sg * dx};
+                            k = sg / std::hypot(dx, dy);
+                        }};
+            }
+            case GeoKind::EllipseArc: {
+                const double sg = ((end == r.p1) == r.ccw) ? 1.0 : -1.0;
+                GCS::ArcOfEllipse& e = gea[g.id];
+                return {{e.center.x, e.center.y, e.focus1.x, e.focus1.y, e.radmin, gp[end].x, gp[end].y},
+                        [sg](const double* x, detail::Vec2& t, double& k) {
+                            const double fx = x[2] - x[0], fy = x[3] - x[1], fl = std::hypot(fx, fy), b = x[4];
+                            const double a = std::sqrt(fl * fl + b * b);
+                            const detail::Vec2 u = fl > 0 ? detail::Vec2{fx / fl, fy / fl} : detail::Vec2{1, 0};
+                            const detail::Vec2 v{-u.y, u.x};
+                            const double px = x[5] - x[0], py = x[6] - x[1];
+                            const double tt = std::atan2((px * v.x + py * v.y) / b, (px * u.x + py * u.y) / a);
+                            const detail::Vec2 d1{-a * std::sin(tt) * u.x + b * std::cos(tt) * v.x,
+                                                  -a * std::sin(tt) * u.y + b * std::cos(tt) * v.y};
+                            const detail::Vec2 d2{-a * std::cos(tt) * u.x - b * std::sin(tt) * v.x,
+                                                  -a * std::cos(tt) * u.y - b * std::sin(tt) * v.y};
+                            const double l = detail::norm(d1);
+                            t = {sg * d1.x, sg * d1.y};
+                            k = sg * detail::cross(d1, d2) / (l * l * l);
+                        }};
+            }
+            case GeoKind::BSpline: {
+                const auto b = basis(g);
+                const bool start = end == r.spline.poles.front();
+                const double u = start ? b.first() : b.last();
+                const double sg = start ? 1.0 : -1.0;
+                return {pole_ptrs(g), [b, u, sg](const double* x, detail::Vec2& t, double& k) {
+                            const auto d = detail::evalSpline(b, x, u);
+                            const double l = detail::norm(d.d1);
+                            t = {sg * d.d1.x, sg * d.d1.y};
+                            k = sg * detail::cross(d.d1, d.d2) / (l * l * l);
+                        }};
+            }
+            default: break;
+        }
+        throw std::logic_error("кривизна: недопустимый элемент " + geo_text(g));
+    }
+
+    void add_curvature(Geo a, Geo b, bool withTangent, int tag) {
+        const auto shared = shared_end(a, b);
+        if (!shared) {
+            throw std::logic_error(std::string(withTangent ? "кривизна G2" : "равная кривизна") + " " + geo_text(a) + " и " +
+                                   geo_text(b) + ": нет общего конца (ограничение " + std::to_string(tag) + ")");
+        }
+        Local la = local(a, shared->first), lb = local(b, shared->second);
+        const std::size_t na = la.params.size();
+        const auto params = cat(la.params, lb.params);
+        const double L = ls;
+        auto fa = la.f, fb = lb.f;
+        add_fn(params, [fa, fb, na, L](const std::vector<double>& x) {
+            detail::Vec2 ta, tb;
+            double ka = 0, kb = 0;
+            fa(x.data(), ta, ka);
+            fb(x.data() + na, tb, kb);
+            return (ka + kb) * L * L;
+        }, tag);
+        if (withTangent) {
+            add_fn(params, [fa, fb, na, L](const std::vector<double>& x) {
+                detail::Vec2 ta, tb;
+                double ka = 0, kb = 0;
+                fa(x.data(), ta, ka);
+                fb(x.data() + na, tb, kb);
+                return L * detail::cross(ta, tb) / (detail::norm(ta) * detail::norm(tb));
+            }, tag);
+        }
+    }
+
+    void add_level2(const ConstraintInfo& c, int tag) {
+        const std::vector<double*>& h = hidden[static_cast<std::size_t>(tag - 1)];
+        auto P = [&](Geo g) -> GCS::Point& { return gp[g.id]; };
+        switch (c.kind) {
+            case ConstraintKind::Collinear:
+                sys.addConstraintPointOnLine(gl[c.b.id].p1, gl[c.a.id], tag, true);
+                sys.addConstraintPointOnLine(gl[c.b.id].p2, gl[c.a.id], tag, true);
+                return;
+            case ConstraintKind::CurveLength: {
+                if (c.a.kind == GeoKind::Line) {
+                    sys.addConstraintP2PDistance(gl[c.a.id].p1, gl[c.a.id].p2, param(c.value, false), tag, true);
+                } else if (c.a.kind == GeoKind::Arc) {
+                    sys.addConstraintArcLength(ga[c.a.id], param(c.value, false), tag, true);
+                } else if (c.a.kind == GeoKind::EllipseArc) {
+                    GCS::ArcOfEllipse& e = gea[c.a.id];
+                    const double len = c.value;
+                    add_fn({e.center.x, e.center.y, e.focus1.x, e.focus1.y, e.radmin, e.start.x, e.start.y, e.end.x, e.end.y},
+                           [len](const std::vector<double>& x) { return ellipse_arc_length(x.data()) - len; }, tag);
+                } else {
+                    const auto b = basis(c.a);
+                    const double len = c.value;
+                    add_fn(pole_ptrs(c.a), [b, len](const std::vector<double>& x) {
+                        return detail::splineLength(b, x.data(), b.first(), b.last()) - len;
+                    }, tag);
+                }
+                return;
+            }
+            case ConstraintKind::AxisAngle: {
+                const double target = c.value * kDeg + (c.value2 == 1 ? kPi / 2 : 0.0);
+                add_fn({gl[c.a.id].p1.x, gl[c.a.id].p1.y, gl[c.a.id].p2.x, gl[c.a.id].p2.y}, [target](const std::vector<double>& x) {
+                    return std::remainder(std::atan2(x[3] - x[1], x[2] - x[0]) - target, 2 * kPi);
+                }, tag);
+                return;
+            }
+            case ConstraintKind::QuadrantDistance: {
+                GCS::Circle& ci = circular(c.b);
+                const int q = static_cast<int>(c.value2);
+                const double d = c.value;
+                add_fn({P(c.a).x, P(c.a).y, ci.center.x, ci.center.y, ci.rad}, [q, d](const std::vector<double>& x) {
+                    const double sg = q < 2 ? 1.0 : -1.0;
+                    if (q % 2 == 0) return x[2] + sg * x[4] - x[0] - d;
+                    return x[3] + sg * x[4] - x[1] - d;
+                }, tag);
+                return;
+            }
+            case ConstraintKind::EqualCurvature: add_curvature(c.a, c.b, false, tag); return;
+            case ConstraintKind::CurvatureContinuous: add_curvature(c.a, c.b, true, tag); return;
+            case ConstraintKind::SplineThrough: {
+                const auto b = basis(c.b);
+                const double u = c.value;
+                for (int row = 0; row < 2; ++row) {
+                    add_fn(cat({P(c.a).x, P(c.a).y}, pole_ptrs(c.b)), [b, u, row](const std::vector<double>& x) {
+                        const auto d = detail::evalSpline(b, &x[2], u);
+                        return x[static_cast<std::size_t>(row)] - (row == 0 ? d.c.x : d.c.y);
+                    }, tag);
+                }
+                return;
+            }
+            case ConstraintKind::SplineDerivative: {
+                const auto b = basis(c.a);
+                const double u = c.value;
+                const double tx = c.value3 * std::cos(c.value2 * kDeg), ty = c.value3 * std::sin(c.value2 * kDeg);
+                for (int row = 0; row < 2; ++row) {
+                    add_fn(pole_ptrs(c.a), [b, u, tx, ty, row](const std::vector<double>& x) {
+                        const auto d = detail::evalSpline(b, x.data(), u);
+                        return row == 0 ? d.d1.x - tx : d.d1.y - ty;
+                    }, tag);
+                }
+                return;
+            }
+            case ConstraintKind::PointOn: add_point_on_spline(P(c.a), c.b, h[0], tag); return;
+            case ConstraintKind::Midpoint: {
+                if (c.b.kind == GeoKind::BSpline) {
+                    add_point_on_spline(P(c.a), c.b, h[0], tag);
+                    const auto b = basis(c.b);
+                    add_fn(cat({h[0]}, pole_ptrs(c.b)), [b](const std::vector<double>& x) {
+                        return detail::splineLength(b, &x[1], b.first(), x[0]) - detail::splineLength(b, &x[1], x[0], b.last());
+                    }, tag);
+                } else {
+                    GCS::ArcOfEllipse& e = gea[c.b.id];
+                    const auto params = std::vector<double*>{P(c.a).x, P(c.a).y, h[0], e.center.x, e.center.y, e.focus1.x,
+                                                             e.focus1.y, e.radmin, e.start.x, e.start.y, e.end.x, e.end.y};
+                    for (int row = 0; row < 3; ++row) {
+                        add_fn(params, [row](const std::vector<double>& x) { return ellipse_midpoint_row(x.data(), row); }, tag);
+                    }
+                }
+                return;
+            }
+            case ConstraintKind::Tangent: add_tangent_anywhere(c.a, c.b, h, tag); return;
+            default: break;
+        }
+        throw std::logic_error(std::string("ограничение ") + to_string(c.kind) + " не поддерживается решателем");
+    }
+
+    // Длина дуги эллипса: x = {cx, cy, fx, fy, b, sx, sy, ex, ey}, обход от s к e против часовой.
+    static double ellipse_arc_length(const double* x) {
+        EllipseFrame f;
+        ellipse_from(x, f);
+        double t0 = 0, t1 = 0;
+        ellipse_range_from(x, f, t0, t1);
+        return f.length(t0, t1);
+    }
+    static void ellipse_from(const double* x, EllipseFrame& f) {
+        const double fx = x[2] - x[0], fy = x[3] - x[1], fl = std::hypot(fx, fy);
+        f.o = {x[0], x[1]};
+        f.u = fl > 0 ? Point2{fx / fl, fy / fl} : Point2{1, 0};
+        f.v = {-f.u.y, f.u.x};
+        f.b = x[4];
+        f.a = std::sqrt(fl * fl + f.b * f.b);
+    }
+    static double ellipse_param_of(const EllipseFrame& f, double px, double py) {
+        const double dx = px - f.o.x, dy = py - f.o.y;
+        return std::atan2((dx * f.v.x + dy * f.v.y) / f.b, (dx * f.u.x + dy * f.u.y) / f.a);
+    }
+    static void ellipse_range_from(const double* x, const EllipseFrame& f, double& t0, double& t1) {
+        t0 = ellipse_param_of(f, x[5], x[6]);
+        t1 = ellipse_param_of(f, x[7], x[8]);
+        while (t1 <= t0) t1 += 2 * kPi;
+    }
+    // Середина дуги эллипса по длине: x = {px, py, t, cx, cy, fx, fy, b, sx, sy, ex, ey}.
+    static double ellipse_midpoint_row(const double* x, int row) {
+        EllipseFrame f;
+        ellipse_from(x + 3, f);
+        double t0 = 0, t1 = 0;
+        ellipse_range_from(x + 3, f, t0, t1);
+        const double t = x[2], sweep = t1 - t0;
+        t0 += 2 * kPi * std::round((t - sweep / 2 - t0) / (2 * kPi));
+        t1 = t0 + sweep;
+        if (row < 2) {
+            const Point2 q = f.at(t);
+            return row == 0 ? x[0] - q.x : x[1] - q.y;
+        }
+        return f.length(t0, t) - f.length(t, t1);
+    }
+
+    // Решённые скрытые параметры — в aux ограничений.
+    void store_hidden(Sketch& sk) const {
+        for (std::size_t j = 0; j < hidden.size(); ++j) {
+            if (hidden[j].empty()) continue;
+            sk.constraints_[j].aux.clear();
+            for (double* p : hidden[j]) sk.constraints_[j].aux.push_back(*p);
         }
     }
 
@@ -1358,11 +2177,15 @@ struct SolverModel {
     std::vector<GeoStatus> statuses() {
         GCS::VEC_pD dep;
         sys.getDependentParams(dep);
-        const std::unordered_set<double*> free(dep.begin(), dep.end());
+        std::unordered_set<double*> free(dep.begin(), dep.end());
+        // Without a single constraint the solver reports no dependent parameters: every
+        // parameter is free then (except the pinned points).
+        bool any_constraint = false;
+        for (const auto& c : s.constraints_) any_constraint = any_constraint || !c.removed;
         std::vector<GeoStatus> out;
         std::vector<bool> point_ok(s.points_.size());
         for (std::size_t i = 0; i < s.points_.size(); ++i) {
-            point_ok[i] = !free.count(gp[i].x) && !free.count(gp[i].y);
+            point_ok[i] = any_constraint ? (!free.count(gp[i].x) && !free.count(gp[i].y)) : s.points_[i].fixed;
             if (!s.points_[i].removed) out.push_back({point_geo(static_cast<Id>(i)), point_ok[i]});
         }
         for (std::size_t k = 1; k < s.curves_.size(); ++k) {
@@ -1377,7 +2200,7 @@ struct SolverModel {
                 if (kind == GeoKind::Arc) own = {ga[i].rad, ga[i].startAngle, ga[i].endAngle};
                 if (kind == GeoKind::Ellipse) own = {ge[i].radmin};
                 if (kind == GeoKind::EllipseArc) own = {gea[i].radmin, gea[i].startAngle, gea[i].endAngle};
-                for (double* p : own) ok = ok && !free.count(p);
+                for (double* p : own) ok = ok && any_constraint && !free.count(p);
                 out.push_back({{kind, static_cast<Id>(i)}, ok});
             }
         }
@@ -1412,6 +2235,7 @@ Report Sketch::solve() {
         const GCS::SolveStatus st = m.sys.solve();
         if (st == GCS::SolveStatus::Success || st == GCS::SolveStatus::Converged) {
             m.sys.applySolution();
+            m.store_hidden(*this);
             solved = true;
             for (std::size_t i = 0; i < points_.size(); ++i) points_[i].pos = {*m.gp[i].x, *m.gp[i].y};
             for (std::size_t k = 0; k < m.gc.size(); ++k) curves_[kind_index(GeoKind::Circle)][k].radius = *m.gc[k].rad;
