@@ -221,17 +221,20 @@ std::string configurationTableToCsv(const ConfigurationTable& table, const CsvOp
     return out;
 }
 
-kernel::Result<ConfigurationTable> configurationTableFromCsv(std::string_view csv) {
-    auto records = splitCsv(csv);
-    if (!records) return records.error();
-    if (records.value().empty()) return Error{ErrorCode::ParseError, "CSV is empty: expected a header line"};
-    const CsvRecord& header = records.value().front();
-    if (header.cells.size() < 2) return Error{ErrorCode::ParseError, "CSV line " + std::to_string(header.line) + ": the header needs the columns 'designation;name'"};
+namespace {
+
+// Table from the records of a CSV file or of an XLSX sheet (the first one is the header).
+kernel::Result<ConfigurationTable> tableFromRecords(const std::vector<CsvRecord>& records, bool xlsx) {
+    if (records.empty()) {
+        return Error{ErrorCode::ParseError, xlsx ? "XLSX sheet is empty: expected a header row" : "CSV is empty: expected a header line"};
+    }
+    const CsvRecord& header = records.front();
+    if (header.cells.size() < 2) return Error{ErrorCode::ParseError, (xlsx ? "XLSX row " : "CSV line ") + std::to_string(header.line) + ": the header needs the columns 'designation;name'"};
     const std::string h0 = asciiLower(header.cells[0]);
     const std::string h1 = asciiLower(header.cells[1]);
     if ((h0 != "designation" && header.cells[0] != "Обозначение" && header.cells[0] != "обозначение") ||
         (h1 != "name" && header.cells[1] != "Наименование" && header.cells[1] != "наименование")) {
-        return Error{ErrorCode::ParseError, "CSV line " + std::to_string(header.line) + ": the first two columns must be 'designation' and 'name', found '" +
+        return Error{ErrorCode::ParseError, (xlsx ? "XLSX row " : "CSV line ") + std::to_string(header.line) + ": the first two columns must be 'designation' and 'name', found '" +
                                                 header.cells[0] + "' and '" + header.cells[1] + "'"};
     }
     ConfigurationTable table;
@@ -255,18 +258,18 @@ kernel::Result<ConfigurationTable> configurationTableFromCsv(std::string_view cs
             col.target = title;
             if (col.target.front() == '$') col.target.erase(0, 1);
         } else {
-            return Error{ErrorCode::ParseError, "CSV line " + std::to_string(header.line) + ": column " + std::to_string(k + 1) + " has an empty title"};
+            return Error{ErrorCode::ParseError, (xlsx ? "XLSX row " : "CSV line ") + std::to_string(header.line) + ": column " + std::to_string(k + 1) + " has an empty title"};
         }
         if (col.kind != ConfigurationColumnKind::Material && col.target.empty()) {
-            return Error{ErrorCode::ParseError, "CSV line " + std::to_string(header.line) + ": column " + std::to_string(k + 1) + " '" + title + "' names no feature"};
+            return Error{ErrorCode::ParseError, (xlsx ? "XLSX row " : "CSV line ") + std::to_string(header.line) + ": column " + std::to_string(k + 1) + " '" + title + "' names no feature"};
         }
-        if (table.columnOf(col)) return Error{ErrorCode::ParseError, "CSV line " + std::to_string(header.line) + ": column '" + title + "' is repeated"};
+        if (table.columnOf(col)) return Error{ErrorCode::ParseError, (xlsx ? "XLSX row " : "CSV line ") + std::to_string(header.line) + ": column '" + title + "' is repeated"};
         table.columns.push_back(std::move(col));
     }
-    for (std::size_t r = 1; r < records.value().size(); ++r) {
-        const CsvRecord& rec = records.value()[r];
+    for (std::size_t r = 1; r < records.size(); ++r) {
+        const CsvRecord& rec = records[r];
         if (rec.cells.size() != header.cells.size()) {
-            return Error{ErrorCode::ParseError, "CSV line " + std::to_string(rec.line) + ": " +
+            return Error{ErrorCode::ParseError, (xlsx ? "XLSX row " : "CSV line ") + std::to_string(rec.line) + ": " +
                                                     std::to_string(rec.cells.size()) + " cells, the header has " +
                                                     std::to_string(header.cells.size())};
         }
@@ -283,6 +286,48 @@ kernel::Result<ConfigurationTable> configurationTableFromCsv(std::string_view cs
         table.rows.push_back(std::move(row));
     }
     return table;
+}
+
+}  // namespace
+
+kernel::Result<ConfigurationTable> configurationTableFromCsv(std::string_view csv) {
+    auto records = splitCsv(csv);
+    if (!records) return records.error();
+    if (records.value().empty()) return Error{ErrorCode::ParseError, "CSV is empty: expected a header line"};
+    return tableFromRecords(records.value(), false);
+}
+
+kernel::Result<ConfigurationTable> configurationTableFromSheet(const std::vector<SheetRow>& rows) {
+    std::vector<CsvRecord> records;
+    for (const SheetRow& row : rows) {
+        CsvRecord rec;
+        rec.line = row.number;
+        for (const std::string& c : row.cells) rec.cells.push_back(trim(c));
+        rec.quoted.assign(rec.cells.size(), false);
+        bool blank = true;
+        for (const auto& c : rec.cells) blank = blank && c.empty();
+        if (blank) continue;
+        records.push_back(std::move(rec));
+    }
+    if (records.empty()) return Error{ErrorCode::ParseError, "XLSX sheet is empty: expected a header row"};
+    // Trailing empty cells are not stored by spreadsheet programs: pad every row to the header.
+    CsvRecord& header = records.front();
+    while (!header.cells.empty() && header.cells.back().empty()) {
+        header.cells.pop_back();
+        header.quoted.pop_back();
+    }
+    for (std::size_t r = 1; r < records.size(); ++r) {
+        CsvRecord& rec = records[r];
+        while (rec.cells.size() > header.cells.size() && rec.cells.back().empty()) {
+            rec.cells.pop_back();
+            rec.quoted.pop_back();
+        }
+        while (rec.cells.size() < header.cells.size()) {
+            rec.cells.emplace_back();
+            rec.quoted.push_back(false);
+        }
+    }
+    return tableFromRecords(records, true);
 }
 
 }  // namespace bendcore::modeling

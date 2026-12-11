@@ -14,6 +14,7 @@ add_library(bendcore_modeling_document STATIC
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/naming/signature.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/naming/element_map.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/part_document.cpp
+  ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/parametrics.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/serialization.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/transactions.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/sketch_features.cpp
@@ -23,6 +24,7 @@ add_library(bendcore_modeling_document STATIC
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/advanced_features.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/sheet_metal_features.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/configuration_table.cpp
+  ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/configuration_xlsx.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/configurations.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/reference_meshes.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/saved_views.cpp)
@@ -43,13 +45,17 @@ if(NOT GTest_FOUND)
   return()
 endif()
 
-foreach(_t naming tree io survival sketch sketch2 sketch_blocks reference_parts advanced multibody gear datum configurations reference_mesh properties saved_views dressup2 sheet_metal)
+foreach(_t naming tree io survival sketch sketch2 sketch_blocks reference_parts advanced multibody gear datum configurations reference_mesh properties saved_views dressup2 sheet_metal parametrics xlsx)
   add_executable(test_modeling_document_${_t}
     ${BENDCORE_MODELING_DOC_ROOT}/tests/modeling/test_modeling_document_${_t}.cpp)
   target_include_directories(test_modeling_document_${_t} PRIVATE "${BENDCORE_MODELING_DOC_ROOT}/third_party")
   target_link_libraries(test_modeling_document_${_t} PRIVATE bendcore_modeling_document GTest::gtest GTest::gtest_main)
   bendcore_add_test(modeling_document_${_t} test_modeling_document_${_t})
 endforeach()
+
+# Table of configurations in XLSX: fixtures (a file of another program, a reader script).
+target_compile_definitions(test_modeling_document_xlsx PRIVATE
+  BENDCORE_XLSX_FIXTURES="${BENDCORE_MODELING_DOC_ROOT}/tests/modeling/fixtures")
 
 # Reference parts (docs/modeling/REFERENCE_PARTS.md): phase 1 and phase 2 parts in their own source files
 # (shared with the drawing kits, cmake/drawing_document.cmake);

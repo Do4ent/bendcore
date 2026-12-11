@@ -8,6 +8,7 @@
 #include <bendcore/modeling/features.hpp>
 #include <bendcore/modeling/gear.hpp>
 #include <bendcore/modeling/naming.hpp>
+#include <bendcore/modeling/parametrics.hpp>
 #include <bendcore/modeling/saved_views.hpp>
 #include <bendcore/modeling/part_sketch.hpp>
 #include <bendcore/kernel/reference_mesh.hpp>
@@ -258,6 +259,15 @@ struct RebuildReport {
     std::vector<std::string> reused;      // inputs unchanged, previous result kept
     std::vector<std::string> fromCache;   // taken from the BRep cache of a loaded file
     std::vector<std::string> failed;      // state Error
+    // Rules of the document (parametrics.hpp) that are not satisfied; severity Error makes the
+    // rebuild refused (rulesOk() == false), Warning only reports.
+    std::vector<RuleViolation> violations;
+    bool rulesOk() const noexcept {
+        for (const auto& v : violations) {
+            if (v.severity == RuleSeverity::Error) return false;
+        }
+        return true;
+    }
 };
 
 // Entry of the undo/redo history.
@@ -393,7 +403,53 @@ public:
     Status removeVariable(const std::string& name);
     std::vector<std::pair<std::string, std::string>> variables() const;
     // Value at the last evaluation; errors carry the cause (cycle, unknown name, syntax).
+    // Also for measure variables and project variables.
     Result<double> variableValue(const std::string& name) const;
+
+    // ---- parametrization level 2 (docs/modeling/EXPRESSIONS.md); format version 10.
+    // Measure variables: mass, volume, area of the part or the distance between two named
+    // elements as variables of expressions. The value is measured on the result of feature
+    // `after` (empty: on the final shape); a feature that is not after `after` cannot use it, and
+    // an expression that does is a cyclic dependency reported with the chain. InvalidInput: name
+    // that is not an identifier, a reserved word (and, or, not) or taken by a variable, a project
+    // variable or another measure; unknown `after`; Distance without two references. Replaces the
+    // measure variable with the same name. One undo entry; takes effect at the next rebuild().
+    Status setMeasureVariable(MeasureVariable variable);
+    Status removeMeasureVariable(const std::string& name);
+    std::vector<MeasureVariableInfo> measureVariables() const;
+
+    // Rules (assert): `condition` is checked at the end of every rebuild against the values of
+    // all variables, measure variables included. A violated rule of severity Error makes the
+    // rebuild refused: RebuildReport::rulesOk() is false and the report lists the violations
+    // with the messages of the rule in Russian and English (the model stays built, so that it
+    // can be inspected and the edit undone). InvalidInput: empty or repeated id, condition that
+    // does not parse. setRule replaces the rule with the same id.
+    Status setRule(ParameterRule rule);
+    Status removeRule(const std::string& id);
+    // Rules with the result of the last rebuild.
+    std::vector<RuleResult> rules() const;
+    // Violations of the last rebuild (errors and warnings).
+    const std::vector<RuleViolation>& violations() const noexcept { return violations_; }
+    bool rulesSatisfied() const noexcept;
+
+    // Project variables: a shared set (file "bendcore-variables") connected to the document. The
+    // document keeps a copy, so that it opens without the file. A local variable of the same name
+    // overrides the project one. The names of the set cannot repeat measure variables.
+    // `source` identifies the set (registry name or file path). InvalidInput: the set does not
+    // validate (unknown name, cycle) or a name is taken by a measure variable.
+    Status attachProjectVariables(ProjectVariablesFile file, std::string source);
+    Status detachProjectVariables();
+    const std::optional<ProjectVariablesLink>& projectVariables() const noexcept { return project_; }
+    // Project variables with their values at the last rebuild; `overridden`: a local variable
+    // of the same name wins.
+    struct ProjectVariableState {
+        ProjectVariableValue entry;
+        bool overridden = false;
+    };
+    std::vector<ProjectVariableState> projectVariableValues() const;
+    // Replaces the copy by `current` when its content differs (one undo entry); true: the copy
+    // changed, call rebuild(). InvalidInput as of attachProjectVariables (the copy stays).
+    Result<bool> syncProjectVariables(const ProjectVariablesFile& current);
 
     // ---- configuration table (docs/modeling/PART_DOCUMENT.md, "Таблица параметров").
     // The active configuration overrides the variables and suppression flags named by its
@@ -541,7 +597,9 @@ public:
     // settings or with sheet metal features.
     // Version 9 adds sketches of level 2 (splines through points, conics, blocks, derived
     // curves, curvature and length constraints).
-    static constexpr int kFormatVersion = 9;
+    // Version 10 adds "measureVariables", "rules" and "projectVariables" (parametrization level 2)
+    // and is written for a document that has any of them.
+    static constexpr int kFormatVersion = 10;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).
@@ -559,6 +617,13 @@ private:
     Status validateSheetMetal(const SheetMetalSettings& settings) const;
     // Variables with the overrides of the active configuration.
     std::vector<std::pair<std::string, std::string>> effectiveVariables() const;
+    // Effective variables with the project variables (not overridden locally) first.
+    std::vector<std::pair<std::string, std::string>> effectiveAllVariables() const;
+    bool isVariableName(const std::string& name) const;  // local or project
+    // Removes the variable columns of the table whose variable no longer exists.
+    void pruneConfigurationColumns();
+    // Evaluates the rules; called at the end of rebuild().
+    void evaluateRules(RebuildReport& report);
     // Suppression of a node with the override of the active configuration.
     bool effectiveSuppressed(const Node& node) const;
     // Writes the non-empty cell of the active configuration that drives (kind, target);
@@ -588,6 +653,13 @@ private:
     std::vector<MeshEntry> meshes_;
     std::vector<SavedSection> sections_;
     std::vector<SavedMeasurement> measurements_;
+    std::vector<MeasureVariable> measureVariables_;
+    std::vector<ParameterRule> rules_;
+    std::optional<ProjectVariablesLink> project_;
+    std::map<std::string, std::string> measureErrors_;    // last rebuild: measure variable -> why it has no value
+    std::map<std::string, std::string> measureAfter_;     // last rebuild: measure variable -> feature measured
+    std::vector<RuleResult> ruleResults_;
+    std::vector<RuleViolation> violations_;
     std::unique_ptr<Transactions> transactions_;
 };
 

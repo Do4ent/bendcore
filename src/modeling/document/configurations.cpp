@@ -29,8 +29,7 @@ Status PartDocument::validateTable(const ConfigurationTable& t) const {
         const ConfigurationColumn& c = t.columns[k];
         switch (c.kind) {
             case ConfigurationColumnKind::Variable: {
-                const bool known = std::any_of(variables_.begin(), variables_.end(),
-                                               [&](const auto& v) { return v.first == c.target; });
+                const bool known = isVariableName(c.target);
                 if (!known) return fail(ErrorCode::InvalidInput, "column " + std::to_string(k + 1) + ": unknown variable '" + c.target + "'");
                 break;
             }
@@ -115,6 +114,9 @@ Status PartDocument::addConfigurationColumn(ConfigurationColumn column) {
     if (column.kind == ConfigurationColumnKind::Variable) {
         for (const auto& [n, e] : variables_) {
             if (n == column.target) base = e;
+        }
+        if (base.empty() && project_) {
+            if (const ProjectVariable* pv = project_->file.find(column.target)) base = pv->expression;
         }
     } else if (column.kind == ConfigurationColumnKind::Suppression) {
         if (const Node* n = node(column.target)) base = n->suppressed ? "1" : "0";
@@ -210,6 +212,9 @@ std::vector<ConfigurationCheck> PartDocument::checkConfigurations() {
             std::string msg = "feature '" + n.id + "' is not built";
             for (std::size_t m = 0; m < n.messages.size(); ++m) msg += (m == 0 ? ": " : "; ") + n.messages[m];
             c.problems.push_back(std::move(msg));
+        }
+        for (const RuleViolation& v : violations_) {
+            if (v.severity == RuleSeverity::Error) c.problems.push_back("rule '" + v.id + "' violated: " + v.messageEn + " (" + v.detail + ")");
         }
         const NamedShape s = finalShape();
         if (s.isNull()) {

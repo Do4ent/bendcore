@@ -83,6 +83,27 @@ std::string configurationTableToCsv(const ConfigurationTable& table, const CsvOp
 // документу (переменные, операции, значения) — PartDocument::setConfigurationTable.
 kernel::Result<ConfigurationTable> configurationTableFromCsv(std::string_view csv);
 
+// Строка листа электронной таблицы: номер строки листа (с 1) и ячейки по порядку столбцов.
+struct SheetRow {
+    std::size_t number = 0;
+    std::vector<std::string> cells;
+};
+
+// Таблица из строк листа (первая непустая — заголовки, как в CSV). Пустые строки пропускаются,
+// недостающие хвостовые ячейки считаются пустыми. Ошибки ParseError — как у CSV с «XLSX row N».
+kernel::Result<ConfigurationTable> configurationTableFromSheet(const std::vector<SheetRow>& rows);
+
+// Запись таблицы в XLSX (Office Open XML, один лист «Configurations»): первая строка — те же
+// заголовки, что в CSV; числовые ячейки записываются числами, остальные — строками. Активное
+// исполнение не пишется. Файл — ZIP: со сжатием, где собран zlib, иначе без сжатия.
+kernel::Result<std::string> configurationTableToXlsx(const ConfigurationTable& table);
+
+// Чтение XLSX (файлы этой программы, Excel, LibreOffice, openpyxl): первый лист книги, строки
+// общих и встроенных, числовые, логические и формульные ячейки. ParseError: не ZIP, нет листа,
+// ячейка с ошибкой; ошибки разбора таблицы — как у configurationTableFromSheet. Сжатые записи
+// читаются и в сборке WebAssembly (встроенный распаковщик).
+kernel::Result<ConfigurationTable> configurationTableFromXlsx(std::string_view xlsx);
+
 // Результат проверки одного исполнения (PartDocument::checkConfigurations).
 struct ConfigurationCheck {
     std::string designation;      // как в таблице
