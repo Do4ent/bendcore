@@ -19,6 +19,7 @@
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
 
+#include <array>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -383,6 +384,12 @@ struct BendTableRow {
 std::vector<BendTableRow> bendTable(const FlatPattern& pattern);
 // CSV (разделитель «;», десятичная точка): id;direction;angle;radius;k;allowance;deduction;length.
 std::string bendTableCsv(const FlatPattern& pattern);
+
+// Контур и отверстия плоского шаблона ломаными в плоскости шаблона: начало в левом нижнем углу
+// габарита, мм (для предпросмотра и таблицы). Ломаная на ребро; кривые — с допуском tolerance.
+std::vector<std::vector<std::pair<double, double>>> flatPatternOutline(const FlatPattern& pattern, double tolerance = 0.05);
+// Линия гиба в тех же координатах: {x0, y0, x1, y1}.
+std::array<double, 4> flatBendLine2d(const FlatPattern& pattern, const BendLine& bend);
 
 struct FlatDxfOptions {
     bool bendLines = true;   // линии гибов на слоях BEND_UP / BEND_DOWN (штрихпунктирная тонкая, ГОСТ 2.303)

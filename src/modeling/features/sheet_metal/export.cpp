@@ -68,6 +68,37 @@ std::string bendTableCsv(const FlatPattern& pattern) {
     return os.str();
 }
 
+std::vector<std::vector<std::pair<double, double>>> flatPatternOutline(const FlatPattern& pattern, double tolerance) {
+    const gp_Ax3& fr = pattern.frame;
+    auto X = [&](const gp_Pnt& p) { return gp_Vec(fr.Location(), p).Dot(gp_Vec(fr.XDirection())) - pattern.minX; };
+    auto Y = [&](const gp_Pnt& p) { return gp_Vec(fr.Location(), p).Dot(gp_Vec(fr.YDirection())) - pattern.minY; };
+    std::vector<std::vector<std::pair<double, double>>> out;
+    std::vector<TopoDS_Edge> done;
+    for (const TopoDS_Shape& s : pattern.outline) {
+        const TopoDS_Edge e = TopoDS::Edge(s);
+        if (std::any_of(done.begin(), done.end(), [&](const TopoDS_Edge& x) { return x.IsSame(e); })) continue;
+        done.push_back(e);
+        BRepAdaptor_Curve c(e);
+        std::vector<std::pair<double, double>> pts;
+        if (c.GetType() == GeomAbs_Line) {
+            pts = {{X(c.Value(c.FirstParameter())), Y(c.Value(c.FirstParameter()))}, {X(c.Value(c.LastParameter())), Y(c.Value(c.LastParameter()))}};
+        } else {
+            GCPnts_QuasiUniformDeflection q(c, std::max(tolerance, 1e-4));
+            if (!q.IsDone()) continue;
+            for (int i = 1; i <= q.NbPoints(); ++i) pts.push_back({X(q.Value(i)), Y(q.Value(i))});
+        }
+        if (pts.size() >= 2) out.push_back(std::move(pts));
+    }
+    return out;
+}
+
+std::array<double, 4> flatBendLine2d(const FlatPattern& pattern, const BendLine& b) {
+    const gp_Ax3& fr = pattern.frame;
+    auto X = [&](const gp_Pnt& p) { return gp_Vec(fr.Location(), p).Dot(gp_Vec(fr.XDirection())) - pattern.minX; };
+    auto Y = [&](const gp_Pnt& p) { return gp_Vec(fr.Location(), p).Dot(gp_Vec(fr.YDirection())) - pattern.minY; };
+    return {X(b.start), Y(b.start), X(b.end), Y(b.end)};
+}
+
 namespace {
 
 class Dxf {
