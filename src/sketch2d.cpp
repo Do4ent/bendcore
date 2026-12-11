@@ -2177,11 +2177,15 @@ struct SolverModel {
     std::vector<GeoStatus> statuses() {
         GCS::VEC_pD dep;
         sys.getDependentParams(dep);
-        const std::unordered_set<double*> free(dep.begin(), dep.end());
+        std::unordered_set<double*> free(dep.begin(), dep.end());
+        // Without a single constraint the solver reports no dependent parameters: every
+        // parameter is free then (except the pinned points).
+        bool any_constraint = false;
+        for (const auto& c : s.constraints_) any_constraint = any_constraint || !c.removed;
         std::vector<GeoStatus> out;
         std::vector<bool> point_ok(s.points_.size());
         for (std::size_t i = 0; i < s.points_.size(); ++i) {
-            point_ok[i] = !free.count(gp[i].x) && !free.count(gp[i].y);
+            point_ok[i] = any_constraint ? (!free.count(gp[i].x) && !free.count(gp[i].y)) : s.points_[i].fixed;
             if (!s.points_[i].removed) out.push_back({point_geo(static_cast<Id>(i)), point_ok[i]});
         }
         for (std::size_t k = 1; k < s.curves_.size(); ++k) {
@@ -2196,7 +2200,7 @@ struct SolverModel {
                 if (kind == GeoKind::Arc) own = {ga[i].rad, ga[i].startAngle, ga[i].endAngle};
                 if (kind == GeoKind::Ellipse) own = {ge[i].radmin};
                 if (kind == GeoKind::EllipseArc) own = {gea[i].radmin, gea[i].startAngle, gea[i].endAngle};
-                for (double* p : own) ok = ok && !free.count(p);
+                for (double* p : own) ok = ok && any_constraint && !free.count(p);
                 out.push_back({{kind, static_cast<Id>(i)}, ok});
             }
         }
