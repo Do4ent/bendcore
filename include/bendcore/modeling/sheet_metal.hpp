@@ -362,4 +362,36 @@ struct ConvertResult {
 Result<ConvertResult> convertToSheet(const TopoDS_Shape& body, const TopoDS_Face& fixedFace,
                                      const std::vector<TopoDS_Shape>& ripEdges, double ripGap);
 
+// ---------------------------------------------------------------- плоский шаблон: параметры, таблица гибов, DXF
+
+// Развёртка по параметрам листа: K-фактор — значение params.kFactor или (kSource = Din6935) K по
+// DIN 6935 для радиуса каждого гиба отдельно. Остальные поля options сохраняются.
+Result<FlatPattern> unfoldSheetByParams(const TopoDS_Shape& body, const TopoDS_Face& fixedFace, const SheetParams& params,
+                                        SheetAnalysisOptions options = {});
+
+// Строка таблицы гибов плоского шаблона (ГОСТ 2.109, таблица гибов на чертеже развёртки).
+struct BendTableRow {
+    std::string id;           // B1, B2, …
+    bool up = true;           // направление гиба относительно стороны A развёртки
+    double angleDeg = 0.0;    // угол гиба, °
+    double innerRadius = 0.0; // внутренний радиус, мм
+    double kFactor = 0.0;
+    double allowance = 0.0;   // длина зоны по нейтральному слою, мм
+    double deduction = 0.0;   // вычет на гиб, мм
+    double length = 0.0;      // длина линии гиба, мм
+};
+std::vector<BendTableRow> bendTable(const FlatPattern& pattern);
+// CSV (разделитель «;», десятичная точка): id;direction;angle;radius;k;allowance;deduction;length.
+std::string bendTableCsv(const FlatPattern& pattern);
+
+struct FlatDxfOptions {
+    bool bendLines = true;   // линии гибов на слоях BEND_UP / BEND_DOWN (штрихпунктирная тонкая, ГОСТ 2.303)
+    bool table = true;       // таблица гибов и габарит текстом на слое NOTES (только ASCII)
+    double tolerance = 0.01; // допуск замены кривых общего вида ломаной, мм
+};
+// DXF R12 (AC1009), мм, начало координат в левом нижнем углу габарита, ось Y вверх. Контур и
+// отверстия — слой CUT: LINE, CIRCLE, ARC; прочие кривые — POLYLINE с допуском tolerance.
+// Ошибки: пустой контур.
+Result<std::string> flatPatternDxf(const FlatPattern& pattern, const FlatDxfOptions& options = {});
+
 }  // namespace bendcore::modeling

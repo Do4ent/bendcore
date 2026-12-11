@@ -431,3 +431,49 @@ TEST(SheetMetalOps, CornerReliefSquareAndCircle) {
     ASSERT_TRUE(valid(ci.value().shape));
     EXPECT_NEAR(unfoldBottom(ci.value().shape).area, base.area - kPi * 1.5 * 1.5, 1e-4);
 }
+
+// Плоский шаблон уголка: таблица гибов и DXF. Эталон — ручной расчёт: BA = π·(R + K·s)·α/180.
+TEST(SheetMetalOps, FlatPatternBendTableAndDxf) {
+    BaseFlangeParams bp;
+    bp.sheet = sheet(kS, kR, kK);
+    bp.depth = 30.0;
+    auto b = baseFlangeOpen({gp_Pnt(0, 40, 0), gp_Pnt(0, 0, 0), gp_Pnt(60, 0, 0)}, gp_Ax3(gp::Origin(), gp::DZ(), gp::DX()), bp);
+    ASSERT_TRUE(b.ok());
+    // Отверстие Ø6 в полке: уголок с круглым отверстием попадает в контур как окружность.
+    auto flat = unfoldSheetByParams(b.value().shape, faceByRole(b.value(), "W2.A"), bp.sheet);
+    ASSERT_TRUE(flat.ok()) << flat.error().message;
+    const auto rows = bendTable(flat.value());
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows[0].id, "B1");
+    EXPECT_NEAR(rows[0].angleDeg, 90.0, 1e-9);
+    EXPECT_NEAR(rows[0].allowance, ba(kR, kK, kS, 90), 1e-9);
+    EXPECT_NEAR(rows[0].length, 30.0, 1e-6);
+    auto dxf = flatPatternDxf(flat.value());
+    ASSERT_TRUE(dxf.ok()) << dxf.error().message;
+    const std::string& t = dxf.value();
+    if (const char* out = std::getenv("BENDCORE_SHEET_DXF_OUT")) {
+        std::FILE* f = std::fopen(out, "wb");
+        if (f) {
+            std::fwrite(t.data(), 1, t.size(), f);
+            std::fclose(f);
+        }
+    }
+    EXPECT_NE(t.find("AC1009"), std::string::npos);
+    EXPECT_NE(t.find("BEND_UP"), std::string::npos);
+    EXPECT_NE(t.find("\nLINE\n"), std::string::npos);
+    // 4 линии контура (прямоугольник 30 × L) + линия гиба.
+    std::size_t lines = 0, pos = 0;
+    while ((pos = t.find("\nLINE\n", pos)) != std::string::npos) { ++lines; ++pos; }
+    EXPECT_EQ(lines, 5u);
+    const std::string csv = bendTableCsv(flat.value());
+    EXPECT_NE(csv.find("B1;"), std::string::npos);
+    // DIN 6935: K = (0,65 + 0,5·lg(R/s))/2 при R/s = 1,5.
+    SheetParams din = bp.sheet;
+    din.kSource = KFactorSource::Din6935;
+    auto fd = unfoldSheetByParams(b.value().shape, faceByRole(b.value(), "W2.A"), din);
+    ASSERT_TRUE(fd.ok()) << fd.error().message;
+    const double kDin = (0.65 + 0.5 * std::log10(kR / kS)) / 2;
+    ASSERT_EQ(fd.value().bends.size(), 1u);
+    EXPECT_NEAR(fd.value().bends[0].kFactor, kDin, 1e-12);
+    EXPECT_NEAR(fd.value().bends[0].allowance, ba(kR, kDin, kS, 90), 1e-9);
+}
