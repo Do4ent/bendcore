@@ -160,7 +160,7 @@ describe('chamfer and shell panel modes', () => {
     const spec: FeatureTypeSpec = { ...SHELL, type: 'Extrude' };
     const form = newFeatureForm(spec, [], 0);
     expect(dressUpVisibility('Extrude', form)).toBeNull();
-    expect(visibleSpec(spec, form)).toBe(spec);
+    expect(visibleSpec(spec, form)).toEqual(spec);  // no field of the fake spec is a field of a mode
   });
 });
 
@@ -175,5 +175,101 @@ describe('first pick slot of other feature types', () => {
       hasSketch: false,
     };
     expect(firstPickSlot(SWEEP, newFeatureForm(SWEEP, [], 0))).toBe('pathEdges');
+  });
+});
+
+describe('base operations of level 2 (A3): fields follow the extent, start, second direction, twist', () => {
+  const EXTRUDE: FeatureTypeSpec = {
+    type: 'Extrude',
+    parameters: ['distance', 'distance2', 'draftAngle', 'draftAngle2', 'startOffset', 'endOffset'].map((name) => ({ name, defaultExpression: '0' })),
+    references: ['limit', 'startFace', 'startVertex', 'endVertex'].map((n) => slot(n, n.endsWith('Vertex') ? 'vertex' : 'face', false)),
+    options: [
+      { name: 'extent', allowed: ['blind', 'twoSided', 'upToVertex', 'upToBody', 'offsetFromFace'] },
+      { name: 'start', allowed: ['sketchPlane', 'offset', 'vertex', 'surface'] },
+      { name: 'draftDirection2', allowed: ['inward', 'outward'] },
+    ],
+    links: [],
+    hasSketch: true,
+  };
+  const names = (spec: FeatureTypeSpec) => ({
+    p: spec.parameters.map((x) => x.name),
+    r: spec.references.map((x) => x.name),
+    o: spec.options.map((x) => x.name),
+  });
+
+  test('extrude: the offset, the vertex and the second draft appear only with their mode', () => {
+    const form = newFeatureForm(EXTRUDE, [], 0);
+    let n = names(visibleSpec(EXTRUDE, form));
+    expect(n.p).toEqual(['distance', 'distance2', 'draftAngle']);
+    expect(n.r).toEqual(['limit']);
+    expect(n.o).toEqual(['extent', 'start']);
+
+    const twoSided = { ...form, options: { ...form.options, extent: 'twoSided' } };
+    n = names(visibleSpec(EXTRUDE, twoSided));
+    expect(n.p).toContain('draftAngle2');
+    expect(n.o).toContain('draftDirection2');
+
+    const vertices = { ...form, options: { ...form.options, extent: 'upToVertex', start: 'vertex' } };
+    n = names(visibleSpec(EXTRUDE, vertices));
+    expect(n.r).toEqual(['limit', 'startVertex', 'endVertex']);
+    expect(missingGroups('Extrude', vertices)).toEqual(['startVertex', 'endVertex']);
+    expect(firstPickSlot(EXTRUDE, vertices)).toBe('startVertex');
+    const offsetFace = { ...form, options: { ...form.options, extent: 'offsetFromFace', start: 'offset' } };
+    n = names(visibleSpec(EXTRUDE, offsetFace));
+    expect(n.p).toEqual(['distance', 'distance2', 'draftAngle', 'startOffset', 'endOffset']);
+    expect(missingGroups('Extrude', offsetFace)).toEqual(['limit']);
+  });
+
+  test('a missing vertex or face is named in the panel and filled slots satisfy it', () => {
+    const form = newFeatureForm(EXTRUDE, [], 0);
+    const surf = { ...form, options: { ...form.options, start: 'surface' } };
+    expect(missingInputs(EXTRUDE, surf, (s) => s)).toEqual([expect.any(String)]);
+    const filled = { ...surf, references: { startFace: [{ ref: ref('F1', 'face'), index: 1 }] } };
+    expect(missingInputs(EXTRUDE, filled, (s) => s)).toEqual([]);
+    expect(toFeatureSpec(filled).references?.startFace).toHaveLength(1);
+  });
+
+  const REVOLVE: FeatureTypeSpec = {
+    type: 'Revolve',
+    parameters: ['angle', 'angle2'].map((name) => ({ name, defaultExpression: '1' })),
+    references: ['limit', 'vertex', 'limit2', 'vertex2'].map((n) => slot(n, n.startsWith('vertex') ? 'vertex' : 'face', false)),
+    options: [
+      { name: 'extent', allowed: ['full', 'angle', 'upToVertex', 'upToSurface'] },
+      { name: 'extent2', allowed: ['none', 'angle', 'upToVertex', 'upToSurface'] },
+    ],
+    links: [],
+    hasSketch: true,
+  };
+
+  test('revolve: the second direction needs a first end; slots follow the ends', () => {
+    const form = newFeatureForm(REVOLVE, [], 0);
+    expect(names(visibleSpec(REVOLVE, form))).toEqual({ p: ['angle', 'angle2'], r: [], o: ['extent'] });
+    const toSurface = { ...form, options: { extent: 'upToSurface', extent2: 'upToVertex' } };
+    expect(names(visibleSpec(REVOLVE, toSurface))).toEqual({ p: ['angle', 'angle2'], r: ['limit', 'vertex2'], o: ['extent', 'extent2'] });
+    expect(missingGroups('Revolve', toSurface)).toEqual(['limit', 'vertex2']);
+  });
+
+  const SWEEP: FeatureTypeSpec = {
+    type: 'Sweep',
+    parameters: ['twistAngle', 'twistLength'].map((name) => ({ name, defaultExpression: '1' })),
+    references: [slot('supportFace', 'face', false)],
+    options: [
+      { name: 'orientation', allowed: ['correctedFrenet', 'support'] },
+      { name: 'twist', allowed: ['none', 'perLength', 'total'] },
+    ],
+    links: [],
+    hasSketch: true,
+  };
+
+  test('sweep: twist fields and the support face follow the twist and orientation', () => {
+    const form = newFeatureForm(SWEEP, [], 0);
+    expect(names(visibleSpec(SWEEP, form))).toEqual({ p: [], r: [], o: ['orientation', 'twist'] });
+    const perLength = { ...form, options: { ...form.options, twist: 'perLength' } };
+    expect(names(visibleSpec(SWEEP, perLength)).p).toEqual(['twistAngle', 'twistLength']);
+    const total = { ...form, options: { ...form.options, twist: 'total', orientation: 'support' } };
+    const n = names(visibleSpec(SWEEP, total));
+    expect(n.p).toEqual(['twistAngle']);
+    expect(n.r).toEqual(['supportFace']);
+    expect(missingGroups('Sweep', total)).toEqual(['supportFace']);
   });
 });

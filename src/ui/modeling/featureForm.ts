@@ -167,6 +167,8 @@ export function missingInputs(
   for (const [name, expr] of Object.entries(form.parameters)) {
     if (!expr.trim()) out.push(t('part.panel.emptyExpression', { name }));
   }
+  // Base operations of level 2: the vertex or face slot that the chosen start, end or orientation needs.
+  for (const slot of missingGroups(spec.type, form)) out.push(t('part.panel.missingLink', { slot: slotLabel(slot) }));
   return out;
 }
 

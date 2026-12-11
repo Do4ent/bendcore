@@ -94,8 +94,67 @@ export function dressUpVisibility(type: string, form: FeatureForm): FieldVisibil
   return null;
 }
 
+/**
+ * Fields of the base operations of level 2 (PART_LEVEL2_PLAN A3) that do not belong to the form's
+ * mode: names of parameters, options and reference slots to hide. The fields of earlier releases
+ * stay as they were; only the new ones follow the mode (extent, start, second direction, twist,
+ * orientation).
+ */
+export interface HiddenFields {
+  parameters: ReadonlySet<string>;
+  options: ReadonlySet<string>;
+  references: ReadonlySet<string>;
+}
+
+export function baseLevel2Hidden(type: string, form: FeatureForm): HiddenFields | null {
+  const parameters = new Set<string>();
+  const options = new Set<string>();
+  const references = new Set<string>();
+  if (type === 'Extrude') {
+    const extent = opt(form, 'extent', 'blind');
+    const start = opt(form, 'start', 'sketchPlane');
+    if (extent !== 'twoSided' && extent !== 'throughAllBoth') {
+      parameters.add('draftAngle2');
+      options.add('draftDirection2');
+    }
+    if (start !== 'offset') parameters.add('startOffset');
+    if (extent !== 'offsetFromFace') parameters.add('endOffset');
+    if (start !== 'vertex') references.add('startVertex');
+    if (start !== 'surface') references.add('startFace');
+    if (extent !== 'upToVertex') references.add('endVertex');
+    return { parameters, options, references };
+  }
+  if (type === 'Revolve') {
+    const extent = opt(form, 'extent', 'full');
+    const extent2 = opt(form, 'extent2', 'none');
+    if (extent !== 'angle' && extent !== 'upToVertex' && extent !== 'upToSurface') options.add('extent2');
+    if (extent !== 'upToSurface') references.add('limit');
+    if (extent !== 'upToVertex') references.add('vertex');
+    if (extent2 !== 'upToSurface') references.add('limit2');
+    if (extent2 !== 'upToVertex') references.add('vertex2');
+    return { parameters, options, references };
+  }
+  if (type === 'Sweep') {
+    const twist = opt(form, 'twist', 'none');
+    if (twist === 'none') parameters.add('twistAngle');
+    if (twist !== 'perLength') parameters.add('twistLength');
+    if (opt(form, 'orientation', 'correctedFrenet') !== 'support') references.add('supportFace');
+    return { parameters, options, references };
+  }
+  return null;
+}
+
 /** The spec of the feature type reduced to the fields of the form's mode (other types are unchanged). */
 export function visibleSpec(spec: FeatureTypeSpec, form: FeatureForm): FeatureTypeSpec {
+  const hidden = baseLevel2Hidden(spec.type, form);
+  if (hidden) {
+    return {
+      ...spec,
+      parameters: spec.parameters.filter((p) => !hidden.parameters.has(p.name)),
+      options: spec.options.filter((o) => !hidden.options.has(o.name)),
+      references: spec.references.filter((r) => !hidden.references.has(r.name)),
+    };
+  }
   const v = dressUpVisibility(spec.type, form);
   if (!v) return spec;
   return {
@@ -112,6 +171,11 @@ export function visibleSpec(spec: FeatureTypeSpec, form: FeatureForm): FeatureTy
  * (the order of the modes above), else the first mandatory slot of the catalog.
  */
 export function firstPickSlot(spec: FeatureTypeSpec, form: FeatureForm): string | null {
+  // Base operations: the slot the mode asks for (vertex, face), else the first required slot.
+  if (baseLevel2Hidden(spec.type, form)) {
+    const missing = missingGroups(spec.type, form);
+    return missing[0] ?? spec.references.find((r) => !r.optional)?.name ?? null;
+  }
   // Other feature types keep the rule of the panel: the first required slot.
   if (!dressUpVisibility(spec.type, form)) return spec.references.find((r) => !r.optional)?.name ?? null;
   const v = visibleSpec(spec, form);
@@ -125,6 +189,26 @@ export function firstPickSlot(spec: FeatureTypeSpec, form: FeatureForm): string 
  * kernel accepts several ways to select; the panel asks for one of them.
  */
 export function requiredGroups(type: string, form: FeatureForm): string[][] {
+  if (type === 'Extrude') {
+    const extent = opt(form, 'extent', 'blind');
+    const groups: string[][] = [];
+    if (opt(form, 'start', 'sketchPlane') === 'vertex') groups.push(['startVertex']);
+    if (opt(form, 'start', 'sketchPlane') === 'surface') groups.push(['startFace']);
+    if (extent === 'upToVertex') groups.push(['endVertex']);
+    if (['upToFace', 'upToSurface', 'upToBody', 'offsetFromFace'].includes(extent)) groups.push(['limit']);
+    return groups;
+  }
+  if (type === 'Revolve') {
+    const groups: string[][] = [];
+    const extent = opt(form, 'extent', 'full');
+    const extent2 = opt(form, 'extent2', 'none');
+    if (extent === 'upToVertex') groups.push(['vertex']);
+    if (extent === 'upToSurface') groups.push(['limit']);
+    if (extent2 === 'upToVertex') groups.push(['vertex2']);
+    if (extent2 === 'upToSurface') groups.push(['limit2']);
+    return groups;
+  }
+  if (type === 'Sweep') return opt(form, 'orientation', 'correctedFrenet') === 'support' ? [['supportFace']] : [];
   const v = dressUpVisibility(type, form);
   if (!v) return [];
   if (type === 'Fillet') {

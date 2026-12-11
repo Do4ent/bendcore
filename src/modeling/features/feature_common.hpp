@@ -11,7 +11,10 @@
 #include <NCollection_List.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <TopExp.hxx>
+#include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
+#include <gp_Dir.hxx>
+#include <gp_Pnt.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Trsf.hxx>
 
@@ -167,6 +170,29 @@ History algoHistory(const TopoDS_Shape& input, Algo& algo) {
 // (сама копия, если она есть в result, иначе её Modified в stepHistory).
 void addCopyGenerations(History& history, const std::vector<std::pair<TopoDS_Shape, TopoDS_Shape>>& pairs,
                         const TopoDS_Shape& result, const History& stepHistory);
+
+// Грань, ограничивающая операцию «до поверхности» (A3): поверхность грани, продолженная на
+// size во все непериодические стороны. Плоскость — квадрат со стороной 2·size вокруг проекции
+// center, прочие поверхности — расширение диапазона параметров в пределах поверхности.
+Result<TopoDS_Face> extendFace(const TopoDS_Face& face, double size, const gp_Pnt& center);
+
+// Внешняя нормаль грани (с учётом ориентации грани и «левой» параметризации) в точке
+// параметров ближайшей к point; nullopt, если нормаль не определена.
+std::optional<gp_Dir> outwardNormal(const TopoDS_Face& face, const gp_Pnt& point);
+
+// Продолженная грань (extendFace), смещённая на offset по внешней нормали исходной грани
+// original: плоскость — переносом, прочие поверхности — BRepOffsetAPI_MakeOffsetShape.
+Result<TopoDS_Face> offsetFace(const TopoDS_Face& original, const TopoDS_Face& extended, double offset);
+
+// Точка строго внутри грани (сетка по параметрам, BRepClass_FaceClassifier); nullopt — не найдена.
+std::optional<gp_Pnt> pointInsideFace(const TopoDS_Face& face);
+
+// До maxCount точек внутри грани (сетка по параметрам); пусто — ни одной не найдено.
+std::vector<gp_Pnt> pointsInsideFace(const TopoDS_Face& face, int maxCount);
+
+// Параметр вдоль прямой (point, dir), в котором она пересекает поверхность грани (без учёта
+// границ грани), ближайший к нулю; nullopt — пересечения нет.
+std::optional<double> lineSurfaceHit(const TopoDS_Face& face, const gp_Pnt& point, const gp_Dir& dir);
 
 // Сообщение для исключений OCCT.
 std::string occtMessage(const char* where, const char* what);

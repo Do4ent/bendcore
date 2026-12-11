@@ -222,9 +222,8 @@ TEST(Extrude, InvalidInputsAreRejected) {
     ASSERT_FALSE(r3.ok());
     EXPECT_EQ(r3.error().code, ErrorCode::OperationFailed);
 
-    ExtrudeParams symDraft;
-    symDraft.extent = ExtentType::Symmetric;
-    symDraft.draftAngle = 0.1;
+    ExtrudeParams symDraft;  // уклон второго направления без двустороннего окончания
+    symDraft.draftAngle2 = 0.1;
     auto r4 = extrude(p, {}, symDraft);
     ASSERT_FALSE(r4.ok());
     EXPECT_EQ(r4.error().code, ErrorCode::Unsupported);

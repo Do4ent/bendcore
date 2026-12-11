@@ -3,6 +3,8 @@
 #include "feature_common.hpp"
 
 #include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRep_Builder.hxx>
+#include <TopoDS_Compound.hxx>
 #include <BRepOffsetAPI_DraftAngle.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
@@ -15,7 +17,10 @@
 #include <TopoDS.hxx>
 #include <gp_Pln.hxx>
 
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
 #include <cmath>
+#include <variant>
 
 namespace bendcore::modeling {
 
@@ -25,35 +30,12 @@ using namespace detail;
 
 bool finitePositive(double v) { return std::isfinite(v) && v > 0.0; }
 
-// Грань, ограничивающая выдавливание: сама грань (UpToFace) или её поверхность,
-// продолженная на size во все непериодические стороны (UpToSurface).
-Result<TopoDS_Face> limitFace(const TopoDS_Face& face, bool extend, double size, const gp_Pnt& center) {
-    if (!extend) return face;
-    opencascade::handle<Geom_Surface> surf = BRep_Tool::Surface(face);
-    GeomLib_IsPlanarSurface planar(surf, 1e-7);
-    if (planar.IsPlanar()) {
-        gp_Pln pln = planar.Plan();
-        double u, v;
-        // Центр квадрата — проекция центра модели на плоскость.
-        const gp_Pnt o = pln.Location();
-        const gp_Vec d(o, center);
-        u = d.Dot(gp_Vec(pln.XAxis().Direction()));
-        v = d.Dot(gp_Vec(pln.YAxis().Direction()));
-        BRepBuilderAPI_MakeFace mf(pln, u - size, u + size, v - size, v + size);
-        if (!mf.IsDone()) return Error{ErrorCode::OperationFailed, "cannot extend the limit plane"};
-        return mf.Face();
-    }
-    double u0, u1, v0, v1, su0, su1, sv0, sv1;
-    BRepTools::UVBounds(face, u0, u1, v0, v1);
-    surf->Bounds(su0, su1, sv0, sv1);
-    if (!surf->IsUPeriodic()) { u0 = std::max(su0, u0 - size); u1 = std::min(su1, u1 + size); }
-    else { u0 = su0; u1 = su1; }
-    if (!surf->IsVPeriodic()) { v0 = std::max(sv0, v0 - size); v1 = std::min(sv1, v1 + size); }
-    else { v0 = sv0; v1 = sv1; }
-    BRepBuilderAPI_MakeFace mf(surf, u0, u1, v0, v1, 1e-7);
-    if (!mf.IsDone()) return Error{ErrorCode::OperationFailed, "cannot extend the limit surface"};
-    return mf.Face();
-}
+// Половина выдавливания: призма от lo до hi вдоль dir с уклоном вокруг нейтральной плоскости.
+struct Half {
+    TopoDS_Shape shape;
+    History history;
+    TopoDS_Shape first, last;  // торцы призмы (до уклона)
+};
 
 }  // namespace
 
@@ -61,7 +43,9 @@ Result<FeatureResult> extrude(const Profile& profile, const TopoDS_Shape& target
     auto pln = validateProfile(profile);
     if (!pln) return pln.error();
 
-    const bool upTo = p.extent == ExtentType::UpToFace || p.extent == ExtentType::UpToSurface;
+    const bool limitFaceExtent = p.extent == ExtentType::UpToFace || p.extent == ExtentType::UpToSurface ||
+                                 p.extent == ExtentType::OffsetFromFace;
+    const bool upToBody = p.extent == ExtentType::UpToBody;
     const bool through = p.extent == ExtentType::ThroughAll || p.extent == ExtentType::ThroughAllBoth;
     switch (p.extent) {
         case ExtentType::Blind:
@@ -76,12 +60,14 @@ Result<FeatureResult> extrude(const Profile& profile, const TopoDS_Shape& target
             break;
         default: break;
     }
-    if (!(std::isfinite(p.draftAngle) && p.draftAngle >= 0.0 && p.draftAngle < M_PI / 2))
-        return Error{ErrorCode::InvalidInput, "draft angle must be in [0, pi/2)"};
-    const bool draft = p.draftAngle > 0.0;
-    if (draft && (p.extent == ExtentType::Symmetric || p.extent == ExtentType::TwoSided ||
-                  p.extent == ExtentType::ThroughAllBoth))
-        return Error{ErrorCode::Unsupported, "draft is supported only for one-sided extents"};
+    for (double a : {p.draftAngle, p.draftAngle2})
+        if (!(std::isfinite(a) && a >= 0.0 && a < M_PI / 2))
+            return Error{ErrorCode::InvalidInput, "draft angle must be in [0, pi/2)"};
+    const bool twoDirections = p.extent == ExtentType::Symmetric || p.extent == ExtentType::TwoSided ||
+                               p.extent == ExtentType::ThroughAllBoth;
+    if (p.draftAngle2 > 0.0 && !twoDirections)
+        return Error{ErrorCode::Unsupported, "the draft of the second direction needs a two-sided extent"};
+    const bool draft = p.draftAngle > 0.0 || p.draftAngle2 > 0.0;
     if (p.thin) {
         if (!finitePositive(p.thin->thickness)) return Error{ErrorCode::InvalidInput, "thin wall thickness must be > 0"};
         if (draft) return Error{ErrorCode::Unsupported, "thin wall together with draft is not supported"};
@@ -92,78 +78,214 @@ Result<FeatureResult> extrude(const Profile& profile, const TopoDS_Shape& target
         return Error{ErrorCode::InvalidInput, "cut requires a target body"};
     }
     if (through && target.IsNull()) return Error{ErrorCode::InvalidInput, "through-all extent requires a target body"};
-    if (upTo && p.limit.IsNull()) return Error{ErrorCode::InvalidInput, "up-to extent requires a limit face"};
+    if (limitFaceExtent && p.limit.IsNull()) return Error{ErrorCode::InvalidInput, "up-to extent requires a limit face"};
+    if (upToBody) {
+        if (p.limitBody.IsNull()) return Error{ErrorCode::InvalidInput, "up-to-body extent requires a limit body"};
+        if (std::string e = checkSolidInput(p.limitBody, "limit body"); !e.empty()) return Error{ErrorCode::InvalidInput, e};
+    }
+    if (p.extent == ExtentType::UpToVertex && !p.endVertex)
+        return Error{ErrorCode::InvalidInput, "up-to-vertex extent requires a vertex"};
+    if (p.extent == ExtentType::OffsetFromFace && !std::isfinite(p.endOffset))
+        return Error{ErrorCode::InvalidInput, "offset from the limit face must be finite"};
+    if (p.start == StartType::Offset && !std::isfinite(p.startOffset))
+        return Error{ErrorCode::InvalidInput, "start offset must be finite"};
+    if (p.start == StartType::Vertex && !p.startVertex)
+        return Error{ErrorCode::InvalidInput, "start from a vertex requires a vertex"};
+    if (p.start == StartType::Surface && p.startFace.IsNull())
+        return Error{ErrorCode::InvalidInput, "start from a surface requires a face"};
 
     try {
         const gp_Dir dir = p.reversed ? profile.placement.Direction().Reversed() : profile.placement.Direction();
         const gp_Pnt origin = profile.placement.Location();
-        const double diag = boundingDiagonal({profile.face, target, p.limit});
+        const double diag = boundingDiagonal({profile.face, target, p.limit, p.limitBody, p.startFace});
         const double margin = 1.0 + 0.01 * diag;
+        auto along = [&](const gp_Pnt& q) { return gp_Vec(origin, q).Dot(gp_Vec(dir)); };
 
-        double start = 0.0, length = 0.0;
+        // ---- начало: плоскость s0 вдоль направления, либо поверхность (обрезка призмы)
+        double s0 = 0.0;
+        TopoDS_Face startSurface;  // продолженная поверхность начала (не плоскость, параллельная эскизу)
+        // Опорная точка профиля — центр масс (для луча к поверхности начала и продолжения граней).
+        const gp_Pnt inside = [&] {
+            GProp_GProps g;
+            BRepGProp::SurfaceProperties(profile.face, g);
+            return g.CentreOfMass();
+        }();
+        switch (p.start) {
+            case StartType::SketchPlane: break;
+            case StartType::Offset: s0 = p.startOffset; break;
+            case StartType::Vertex: s0 = along(*p.startVertex); break;
+            case StartType::Surface: {
+                opencascade::handle<Geom_Surface> surf = BRep_Tool::Surface(p.startFace);
+                GeomLib_IsPlanarSurface planar(surf, 1e-7);
+                if (planar.IsPlanar() && planar.Plan().Axis().Direction().IsParallel(dir, 1e-9)) {
+                    s0 = along(planar.Plan().Location());
+                    break;
+                }
+                const auto hit = lineSurfaceHit(p.startFace, inside, dir);
+                if (!hit) return Error{ErrorCode::InvalidInput, "the start surface is not crossed by the line through the profile"};
+                s0 = along(inside) + *hit;
+                auto ext = extendFace(p.startFace, 3.0 * diag + std::abs(s0) + margin, inside);
+                if (!ext) return ext.error();
+                startSurface = ext.value();
+                break;
+            }
+        }
+        if (!startSurface.IsNull() && (p.extent == ExtentType::Symmetric || p.extent == ExtentType::ThroughAllBoth ||
+                                       (p.extent == ExtentType::TwoSided && p.distance2 > 0.0)))
+            return Error{ErrorCode::Unsupported,
+                         "a start surface that is not a plane parallel to the sketch supports only one-directional extents"};
+
+        // ---- окончание
+        TopoDS_Face endFace;  // грань-ограничитель (с продолжением / смещением)
+        double fLo = s0, fHi = s0, bLo = s0;
+        bool hasForward = true, hasBackward = false;
         switch (p.extent) {
-            case ExtentType::Blind: length = p.distance; break;
-            case ExtentType::Symmetric: start = -p.distance / 2; length = p.distance; break;
-            case ExtentType::TwoSided: start = -p.distance2; length = p.distance + p.distance2; break;
+            case ExtentType::Blind: fHi = s0 + p.distance; break;
+            case ExtentType::Symmetric:
+                fHi = s0 + p.distance / 2;
+                bLo = s0 - p.distance / 2;
+                hasBackward = true;
+                break;
+            case ExtentType::TwoSided:
+                hasForward = p.distance > 0.0;
+                hasBackward = p.distance2 > 0.0;
+                fHi = s0 + p.distance;
+                bLo = s0 - p.distance2;
+                break;
             case ExtentType::ThroughAll:
             case ExtentType::ThroughAllBoth: {
                 double lo, hi;
                 projectionRange(target, origin, dir, lo, hi);
-                if (p.extent == ExtentType::ThroughAll) {
-                    if (hi <= 1e-7)
-                        return Error{ErrorCode::InvalidInput, "target body lies behind the sketch plane"};
-                    length = hi + margin;
-                } else {
-                    start = std::min(lo, 0.0) - margin;
-                    length = std::max(hi, 0.0) + margin - start;
+                if (hi <= s0 + 1e-7) return Error{ErrorCode::InvalidInput, "target body lies behind the start plane"};
+                fHi = hi + margin;
+                if (p.extent == ExtentType::ThroughAllBoth) {
+                    bLo = std::min(lo, s0) - margin;
+                    hasBackward = true;
                 }
                 break;
             }
             case ExtentType::UpToFace:
-            case ExtentType::UpToSurface: {
+            case ExtentType::UpToSurface:
+            case ExtentType::OffsetFromFace:
+            case ExtentType::UpToBody: {
                 double lo, hi;
-                projectionRange(p.limit, origin, dir, lo, hi);
-                if (hi <= 1e-7) return Error{ErrorCode::InvalidInput, "limit face lies behind the sketch plane"};
-                length = hi + diag + margin;
+                if (upToBody) {
+                    projectionRange(p.limitBody, origin, dir, lo, hi);
+                } else if (p.extent == ExtentType::UpToFace) {
+                    endFace = p.limit;
+                    projectionRange(p.limit, origin, dir, lo, hi);
+                } else {
+                    projectionRange(p.limit, origin, dir, lo, hi);
+                    auto ext = extendFace(p.limit, 2.0 * diag + std::abs(hi) + std::abs(p.endOffset) + margin, inside);
+                    if (!ext) return ext.error();
+                    endFace = ext.value();
+                    if (p.extent == ExtentType::OffsetFromFace) {
+                        auto off = offsetFace(p.limit, endFace, p.endOffset);
+                        if (!off) return off.error();
+                        endFace = off.value();
+                        projectionRange(endFace, origin, dir, lo, hi);
+                    }
+                }
+                if (hi <= s0 + 1e-7) return Error{ErrorCode::InvalidInput, "limit lies behind the start plane"};
+                fHi = hi + diag + margin;
+                break;
+            }
+            case ExtentType::UpToVertex: {
+                const double tv = along(*p.endVertex);
+                if (tv <= s0 + 1e-7) return Error{ErrorCode::InvalidInput, "the end vertex lies behind the start plane"};
+                fHi = tv;
                 break;
             }
         }
+        if (!startSurface.IsNull()) fLo = s0 - 2.0 * diag - 2.0 * margin;  // призма заходит за поверхность
 
-        gp_Trsf shift;
-        shift.SetTranslation(gp_Vec(dir) * start);
-        auto base = transformCopy(profile.face, shift);
-        if (!base) return base.error();
-        BRepPrimAPI_MakePrism prism(base.value().shape, gp_Vec(dir) * length, false, true);
-        if (!prism.IsDone()) return Error{ErrorCode::OperationFailed, "BRepPrimAPI_MakePrism failed"};
-        TopoDS_Shape tool = prism.Shape();
-        History history = sweepHistory(prism, tool, base.value());
-        std::vector<std::string> warnings;
-
-        if (draft) {
-            const TopoDS_Shape first = prism.FirstShape();
-            const TopoDS_Shape last = prism.LastShape();
-            const gp_Pln neutral(origin, dir);
-            // DraftAngle: положительный угол наклоняет грань внутрь тела по ходу Direction
-            // (проверено тестом объёма усечённой пирамиды); Outward — отрицательный угол.
-            const double angle = p.draftDirection == DraftDirection::Inward ? p.draftAngle : -p.draftAngle;
-            BRepOffsetAPI_DraftAngle da(tool);
-            for (TopExp_Explorer ex(tool, TopAbs_FACE); ex.More(); ex.Next()) {
-                if (ex.Current().IsSame(first) || ex.Current().IsSame(last)) continue;
-                da.Add(TopoDS::Face(ex.Current()), dir, angle, neutral);
-                if (!da.AddDone())
-                    return Error{ErrorCode::OperationFailed, "draft cannot be applied to a side face of the extrusion"};
+        // ---- построение
+        auto makeHalf = [&](double lo, double hi, double angle, DraftDirection dd, bool backward) -> Result<Half> {
+            gp_Trsf shift;
+            shift.SetTranslation(gp_Vec(dir) * lo);
+            auto base = transformCopy(profile.face, shift);
+            if (!base) return base.error();
+            BRepPrimAPI_MakePrism prism(base.value().shape, gp_Vec(dir) * (hi - lo), false, true);
+            if (!prism.IsDone()) return Error{ErrorCode::OperationFailed, "BRepPrimAPI_MakePrism failed"};
+            Half h;
+            h.shape = prism.Shape();
+            h.history = sweepHistory(prism, h.shape, base.value());
+            h.first = prism.FirstShape();
+            h.last = prism.LastShape();
+            if (angle > 0.0) {
+                const gp_Dir pull = backward ? dir.Reversed() : dir;
+                const gp_Pln neutral(gp_Pnt(origin.XYZ() + dir.XYZ() * s0), dir);
+                // DraftAngle: положительный угол наклоняет грань внутрь тела по ходу pull
+                // (проверено тестом объёма усечённой пирамиды); Outward — отрицательный угол.
+                const double signedAngle = dd == DraftDirection::Inward ? angle : -angle;
+                BRepOffsetAPI_DraftAngle da(h.shape);
+                for (TopExp_Explorer ex(h.shape, TopAbs_FACE); ex.More(); ex.Next()) {
+                    if (ex.Current().IsSame(h.first) || ex.Current().IsSame(h.last)) continue;
+                    da.Add(TopoDS::Face(ex.Current()), pull, signedAngle, neutral);
+                    if (!da.AddDone())
+                        return Error{ErrorCode::OperationFailed, "draft cannot be applied to a side face of the extrusion"};
+                }
+                da.Build();
+                if (!da.IsDone()) return Error{ErrorCode::OperationFailed, "BRepOffsetAPI_DraftAngle failed"};
+                History dh = algoHistory(h.shape, da);
+                h.shape = da.Shape();
+                mergeInto(h.history, dh);
             }
-            da.Build();
-            if (!da.IsDone()) return Error{ErrorCode::OperationFailed, "BRepOffsetAPI_DraftAngle failed"};
-            History dh = algoHistory(tool, da);
-            tool = da.Shape();
-            mergeInto(history, dh);
+            return h;
+        };
+
+        TopoDS_Shape tool;
+        History history;
+        std::vector<std::string> warnings;
+        TopoDS_Shape firstCap, lastCap;  // торцы единой призмы (для тонкостенного)
+        const double fStart = startSurface.IsNull() ? s0 : fLo;
+        if (draft && hasForward && hasBackward) {
+            auto a = makeHalf(fStart, fHi, p.draftAngle, p.draftDirection, false);
+            if (!a) return a.error();
+            auto b = makeHalf(bLo, s0, p.draftAngle2, p.draftDirection2, true);
+            if (!b) return b.error();
+            TopoDS_Compound both;
+            BRep_Builder bb;
+            bb.MakeCompound(both);
+            bb.Add(both, a.value().shape);
+            bb.Add(both, b.value().shape);
+            auto fused = booleanWithHistory(kernel::BooleanType::Fuse, {a.value().shape}, {b.value().shape}, true, true);
+            if (!fused) return Error{fused.error().code, "two-sided draft: " + fused.error().message};
+            if (countSolids(fused.value().shape) != 1)
+                return Error{ErrorCode::OperationFailed, "the two drafted halves do not form one solid"};
+            history = combineHistories({profile.face}, {a.value().history, b.value().history}, both);
+            mergeInto(history, fused.value().history);
+            tool = fused.value().shape;
+            warnings = fused.value().warnings;
+        } else if (draft) {
+            // Одна сторона: вперёд или назад.
+            const bool backward = !hasForward;
+            auto h = backward ? makeHalf(bLo, s0, p.draftAngle2, p.draftDirection2, true)
+                              : makeHalf(fStart, hasBackward ? s0 : fHi, p.draftAngle, p.draftDirection, false);
+            if (!h) return h.error();
+            tool = h.value().shape;
+            history = h.value().history;
+            firstCap = h.value().first;
+            lastCap = h.value().last;
+        } else {
+            const double lo = hasBackward ? bLo : fStart;
+            const double hi = hasForward ? fHi : s0;
+            gp_Trsf shift;
+            shift.SetTranslation(gp_Vec(dir) * lo);
+            auto base = transformCopy(profile.face, shift);
+            if (!base) return base.error();
+            BRepPrimAPI_MakePrism prism(base.value().shape, gp_Vec(dir) * (hi - lo), false, true);
+            if (!prism.IsDone()) return Error{ErrorCode::OperationFailed, "BRepPrimAPI_MakePrism failed"};
+            tool = prism.Shape();
+            history = sweepHistory(prism, tool, base.value());
+            firstCap = prism.FirstShape();
+            lastCap = prism.LastShape();
         }
 
         if (p.thin) {
             ShapeList caps;
-            caps.Append(prism.FirstShape());
-            caps.Append(prism.LastShape());
+            caps.Append(firstCap);
+            caps.Append(lastCap);
             const double offset = p.thin->side == ThinSide::Inside ? -p.thin->thickness : p.thin->thickness;
             BRepOffsetAPI_MakeThickSolid thick;
             thick.MakeThickSolidByJoin(tool, caps, offset, 1e-6, BRepOffset_Skin, false, false, GeomAbs_Intersection);
@@ -173,25 +295,49 @@ Result<FeatureResult> extrude(const Profile& profile, const TopoDS_Shape& target
             mergeInto(history, th);
         }
 
-        if (upTo) {
-            gp_Pnt center = origin;
-            auto lf = limitFace(p.limit, p.extent == ExtentType::UpToSurface, 2.0 * diag + length, center);
-            if (!lf) return lf.error();
-            BRepPrimAPI_MakePrism beyond(lf.value(), gp_Vec(dir) * (length + diag + margin), false, true);
-            if (!beyond.IsDone()) return Error{ErrorCode::OperationFailed, "cannot sweep the limit face"};
-            auto trim = booleanWithHistory(kernel::BooleanType::Cut, {tool}, {beyond.Shape()}, true, false);
-            if (!trim) return Error{trim.error().code, "up-to trim: " + trim.error().message};
-            tool = trim.value().shape;
+        // ---- обрезка: поверхность начала, грань / тело / смещённая поверхность окончания
+        auto trimWith = [&](const TopoDS_Shape& cutter, const char* what, bool startSide, double expectedBound) -> Result<std::monostate> {
+            auto trim = booleanWithHistory(kernel::BooleanType::Cut, {tool}, {cutter}, true, false);
+            if (!trim) return Error{trim.error().code, std::string(what) + ": " + trim.error().message};
+            TopoDS_Shape result = trim.value().shape;
+            if (countSolids(result) != 1) {
+                // Тело-ограничитель мог разрезать призму: остаются части, примыкающие к началу.
+                std::vector<TopoDS_Shape> keep;
+                for (TopExp_Explorer ex(result, TopAbs_SOLID); ex.More(); ex.Next()) {
+                    double lo, hi;
+                    projectionRange(ex.Current(), origin, dir, lo, hi);
+                    if (std::abs(lo - fStart) < 0.5 * margin) keep.push_back(ex.Current());
+                }
+                if (keep.size() != 1)
+                    return Error{ErrorCode::OperationFailed, std::string(what) + " produced " +
+                                                                 std::to_string(countSolids(result)) + " solids"};
+                result = keep.front();
+            }
             double lo, hi;
-            projectionRange(tool, origin, dir, lo, hi);
-            if (hi >= length - 0.5 * margin)
-                return Error{ErrorCode::InvalidInput, "profile is not fully bounded by the limit face"};
-            if (countSolids(tool) != 1)
-                return Error{ErrorCode::OperationFailed, "up-to trim produced " + std::to_string(countSolids(tool)) +
-                                                             " solids"};
+            projectionRange(result, origin, dir, lo, hi);
+            if (startSide ? lo <= expectedBound + 0.5 * margin : hi >= expectedBound - 0.5 * margin)
+                return Error{ErrorCode::InvalidInput, "profile is not fully bounded by the limit"};
             mergeInto(history, trim.value().history);
             for (const auto& cap : trim.value().untrackedImages) history->AddGenerated(profile.face, cap);
             warnings.insert(warnings.end(), trim.value().warnings.begin(), trim.value().warnings.end());
+            tool = result;
+            return std::monostate{};
+        };
+
+        if (!startSurface.IsNull()) {
+            BRepPrimAPI_MakePrism behind(startSurface, gp_Vec(dir.Reversed()) * (fHi - fLo + 2.0 * diag + 2.0 * margin), false, true);
+            if (!behind.IsDone()) return Error{ErrorCode::OperationFailed, "cannot sweep the start surface"};
+            auto st = trimWith(behind.Shape(), "start trim", true, fLo);
+            if (!st) return st.error();
+        }
+        if (limitFaceExtent) {
+            BRepPrimAPI_MakePrism beyond(endFace, gp_Vec(dir) * (fHi - fStart + diag + margin), false, true);
+            if (!beyond.IsDone()) return Error{ErrorCode::OperationFailed, "cannot sweep the limit face"};
+            auto st = trimWith(beyond.Shape(), "up-to trim", false, fHi);
+            if (!st) return st.error();
+        } else if (upToBody) {
+            auto st = trimWith(p.limitBody, "up-to-body trim", false, fHi);
+            if (!st) return st.error();
         }
 
         return detail::applyTool(p.mode, target, tool, history, std::move(warnings));
