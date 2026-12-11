@@ -440,9 +440,16 @@ TEST(SetbackFillet, CornerPatchReplacesTheBallCorner) {
     // Вне куба отступа [a−s, a]×[b−s, b]×[c−s, c] — прямые скругления: снято (1 − π/4)r²(len − s).
     const double k = 1 - kPi / 4;
     const TopoDS_Shape cube = boxAt(a - s, b - s, c - s, a, b, c);
-    const double outside = volume(f.value().shape) - commonVolume(f.value().shape, cube);
+    const double outside = volume(BRepAlgoAPI_Cut(f.value().shape, cube).Shape());
+    std::cout << "DBG cut " << outside << " common-based " << volume(f.value().shape) - commonVolume(f.value().shape, cube) << " precise " << preciseVolume(f.value().shape) << " vol " << volume(f.value().shape) << "\n";
     const double expectedOutside = (a * b * c - s * s * s) - k * r * r * ((a - s) + (b - s) + (c - s));
-    EXPECT_NEAR(outside, expectedOutside, 1e-3);
+    {
+        auto plain = fillet(bx, {ex, ey, ez}, r);
+        ASSERT_TRUE(plain.ok());
+        const double po = volume(plain.value().shape) - commonVolume(plain.value().shape, cube);
+        EXPECT_NEAR(po, expectedOutside, 1e-3) << "plain";
+    }
+    EXPECT_NEAR(outside, expectedOutside, 1e-3) << "inside cube " << commonVolume(f.value().shape, cube) << " total " << volume(f.value().shape);
     // Угловая заплатка — Generated(вершина), сплайновая поверхность; вершина угла срезана.
     const auto& gen = f.value().history->Generated(corner);
     ASSERT_GE(gen.Size(), 1);

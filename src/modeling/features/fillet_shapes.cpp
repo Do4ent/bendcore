@@ -8,6 +8,7 @@
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Section.hxx>
+#include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
@@ -21,6 +22,7 @@
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRep_Tool.hxx>
+#include <BRepTools.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <GeomLProp_SLProps.hxx>
 #include <GeomConvert.hxx>
@@ -576,7 +578,8 @@ namespace detail {
 namespace {
 
 // Объединение историй двух путей от target к одному результату.
-History unionHistory(const TopoDS_Shape& target, const TopoDS_Shape& result, const std::vector<History>& paths) {
+History unionHistory(const TopoDS_Shape& target, const TopoDS_Shape& result, const std::vector<History>& paths,
+                     const TopoDS_Shape& skipGenerated) {
     ShapeMap res, in;
     TopExp::MapShapes(result, res);
     TopExp::MapShapes(target, in);
@@ -588,6 +591,7 @@ History unionHistory(const TopoDS_Shape& target, const TopoDS_Shape& result, con
         for (const auto& p : paths) {
             for (const auto& m : p->Modified(s))
                 if (res.Contains(m)) mods.Add(m);
+            if (!skipGenerated.IsNull() && s.IsSame(skipGenerated)) continue;
             for (const auto& g : p->Generated(s))
                 if (res.Contains(g)) gens.Add(g);
         }
@@ -770,6 +774,8 @@ Result<FeatureResult> applySetbacks(const TopoDS_Shape& target, const std::vecto
             Handle(ShapeFix_Solid) fix = new ShapeFix_Solid(ms.Solid());
             fix->Perform();
             const TopoDS_Shape K = fix->Solid();
+            BRepTools::Write(K, "/tmp/claude-0/-home-user-bendcore/2c4413cd-9c6b-5dc9-b2b2-411f82498631/scratchpad/K.brep");
+            BRepTools::Write(patch, "/tmp/claude-0/-home-user-bendcore/2c4413cd-9c6b-5dc9-b2b2-411f82498631/scratchpad/patch.brep");
             if (!(volumeOf(K) > 0)) return Error{ErrorCode::OperationFailed, tag + ": corner region has no volume"};
             // Окрестность вершины: параллелепипед t_i·(x − V) ∈ [−3·sb, sb].
             gp_XYZ rows[3] = {t[0].XYZ(), t[1].XYZ(), t[2].XYZ()};
@@ -791,30 +797,64 @@ Result<FeatureResult> applySetbacks(const TopoDS_Shape& target, const std::vecto
             if (!outside) return Error{outside.error().code, tag + ": " + outside.error().message};
             auto local = booleanWithHistory(kernel::BooleanType::Common, {target}, {Z}, true, false);
             if (!local) return Error{local.error().code, tag + ": " + local.error().message};
-            auto localCut = booleanWithHistory(kernel::BooleanType::Cut, {local.value().shape}, {K}, true, true);
-            if (!localCut) return Error{localCut.error().code, tag + ": " + localCut.error().message};
-            auto joined = booleanWithHistory(kernel::BooleanType::Fuse, {outside.value().shape}, {localCut.value().shape},
+            // Заплатка делит тело в окрестности на угловую часть и остаток: её граница лежит на
+            // гранях окрестности (кривые на плоских гранях, дуги на плоскостях отступа).
+            // Разделение — BRepAlgoAPI_Splitter (у заплатки и плоской грани касание G1 вдоль
+            // кривой, поэтому вычитание замкнутой угловой области здесь не годится); остаток —
+            // тело, не содержащее вершину; проверка: объём остатка = объём окрестности − объём K.
+            BRepAlgoAPI_Splitter split;
+            {
+                ShapeList args, tools;
+                args.Append(local.value().shape);
+                tools.Append(patch);
+                split.SetArguments(args);
+                split.SetTools(tools);
+            }
+            split.SetFuzzyValue(1e-5);
+            split.Build();
+            if (!split.IsDone() || split.HasErrors())
+                return Error{ErrorCode::OperationFailed, tag + ": the corner patch does not split the body near the vertex"};
+            TopoDS_Shape rest;
+            int pieces = 0;
+            for (TopExp_Explorer sx(split.Shape(), TopAbs_SOLID); sx.More(); sx.Next(), ++pieces) {
+                BRepClass3d_SolidClassifier sc(sx.Current());
+                sc.Perform(pV, 1e-6);
+                if (sc.State() == TopAbs_OUT) rest = sx.Current();
+            }
+            const double vLocal = volumeOf(local.value().shape), vK = volumeOf(K);
+            if (pieces != 2 || rest.IsNull() || !isValidShape(rest) ||
+                std::abs(vLocal - vK - volumeOf(rest)) > 1e-3 * std::max(1.0, vK))
+                return Error{ErrorCode::OperationFailed, tag + ": the corner patch does not split the body near the vertex" + std::to_string(pieces) + " " + std::to_string(vLocal) + " " + std::to_string(vK) + " " + std::to_string(rest.IsNull() ? -1.0 : volumeOf(rest))};
+            struct {
+                TopoDS_Shape shape;
+                History history;
+            } cutStep{rest, nullptr};
+            {
+                ShapeList args;
+                args.Append(local.value().shape);
+                args.Append(patch);
+                cutStep.history = new BRepTools_History(args, split);
+            }
+            auto* localCut = &cutStep;
+            auto joined = booleanWithHistory(kernel::BooleanType::Fuse, {outside.value().shape}, {localCut->shape},
                                              true, true);
             if (!joined) return Error{joined.error().code, tag + ": " + joined.error().message};
             History path1 = copyHistory(hR);
             mergeInto(path1, outside.value().history);
             mergeInto(path1, joined.value().history);
             History path2 = copyHistory(local.value().history);
-            mergeInto(path2, localCut.value().history);
+            mergeInto(path2, localCut->history);
             mergeInto(path2, joined.value().history);
-            History h = unionHistory(target, joined.value().shape, {path1, path2});
+            History h = unionHistory(target, joined.value().shape, {path1, path2}, V);
             // Заплатка — Generated(вершина).
-            History patchPath = copyHistory(localCut.value().history);
+            History patchPath = copyHistory(localCut->history);
             mergeInto(patchPath, joined.value().history);
             ShapeMap resFaces;
             TopExp::MapShapes(joined.value().shape, TopAbs_FACE, resFaces);
             ShapeMap patchImgs;
-            for (TopExp_Explorer ex(K, TopAbs_FACE); ex.More(); ex.Next()) {
-                if (BRepAdaptor_Surface(TopoDS::Face(ex.Current()), false).GetType() == GeomAbs_Plane) continue;
-                if (resFaces.Contains(ex.Current())) patchImgs.Add(ex.Current());
-                for (const auto& m : patchPath->Modified(ex.Current()))
-                    if (resFaces.Contains(m)) patchImgs.Add(m);
-            }
+            if (resFaces.Contains(patch)) patchImgs.Add(patch);
+            for (const auto& m : patchPath->Modified(patch))
+                if (resFaces.Contains(m)) patchImgs.Add(m);
             if (patchImgs.IsEmpty()) return Error{ErrorCode::OperationFailed, tag + ": corner patch is missing from the result"};
             for (int i = 1; i <= patchImgs.Extent(); ++i) h->AddGenerated(V, patchImgs(i));
             if (std::string pr = checkSolidResult(joined.value().shape); !pr.empty())
