@@ -114,7 +114,7 @@ export interface SketchEditorState {
   constraints: { type: string; a: number; b: number; c: number; value: string; driven: boolean; measured: number; state: string }[];
   points: { x: number; y: number; fixed: boolean; defined: boolean }[];
   /** projection: index in the node's 'projected' references, -1 for a drawn curve */
-  curves: { entity: number; type: string; construction: boolean; defined: boolean; projection: number }[];
+  curves: { entity: number; type: string; construction: boolean; defined: boolean; projection: number; midpoint: [number, number] | null }[];
   regions: { index: number; area: number; selected: boolean }[] | null;
   profileIssues: string[];
   selection: string[];
@@ -938,6 +938,7 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
       type: c.type,
       construction: c.construction,
       defined: c.defined,
+      midpoint: c.midpoint,
       projection: (isGroupId(c.entity) ? undefined : data.geometry[c.entity - 1])?.projection ?? -1,
     })),
     regions: profile ? profile.regions.map((r) => ({ index: r.index, area: r.area, selected: r.selected })) : null,
