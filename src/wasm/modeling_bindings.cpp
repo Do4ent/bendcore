@@ -18,6 +18,8 @@
 #include <bendcore/kernel/shape.hpp>
 #include <bendcore/kernel/tessellation.hpp>
 #include <bendcore/modeling/dress_up.hpp>
+#include <bendcore/modeling/hole_standards.hpp>
+#include <bendcore/modeling/thread_standards.hpp>
 #include <bendcore/modeling/naming.hpp>
 #include <bendcore/modeling/part_document.hpp>
 #include <bendcore/modeling/part_features.hpp>
@@ -696,6 +698,87 @@ val featureCatalog() {
             o.set("hasSketch", f->hasSketchData());
             out.call<void>("push", o);
         }
+        return success(out);
+    });
+}
+
+// Standards base of the hole wizard (docs/modeling/HOLES.md): tables with their source and status,
+// fastener clearance diameters (GOST 11284, ISO 273), counterbores and countersinks (GOST 12876),
+// pin diameters (GOST 3128, ISO 2338) and the thread sizes of every standard.
+val holeStandards() {
+    return guarded([] {
+        val out = val::object();
+        val tables = val::array();
+        for (const auto& t : m::holeStandardTables()) {
+            val e = val::object();
+            e.set("id", t.id);
+            e.set("title", t.title);
+            e.set("source", t.source);
+            e.set("verified", t.verified);
+            tables.call<void>("push", e);
+        }
+        out.set("tables", tables);
+        val clearance = val::object();
+        for (const char* standard : {"GOST 11284", "ISO 273"}) {
+            val rows = val::array();
+            for (double d : m::clearanceThreadSizes(standard).value()) {
+                val e = val::object();
+                e.set("thread", d);
+                val v = val::array();
+                for (int row = 1; row <= 3; ++row) v.call<void>("push", m::clearanceDiameter(standard, d, row).value());
+                e.set("diameters", v);
+                rows.call<void>("push", e);
+            }
+            clearance.set(standard, rows);
+        }
+        out.set("clearance", clearance);
+        val cb = val::array();
+        for (double d : m::counterboreThreadSizes()) {
+            const auto r = m::counterboreSize(d).value();
+            val e = val::object();
+            e.set("thread", r.thread);
+            e.set("diameter", r.diameter);
+            e.set("depth", r.depth);
+            cb.call<void>("push", e);
+        }
+        out.set("counterbore", cb);
+        val cs = val::array();
+        for (double d : m::countersinkThreadSizes()) {
+            const auto r = m::countersinkSize(d).value();
+            val e = val::object();
+            e.set("thread", r.thread);
+            e.set("diameter", r.diameter);
+            e.set("angle", r.angle * 180.0 / M_PI);
+            cs.call<void>("push", e);
+        }
+        out.set("countersink", cs);
+        val pins = val::object();
+        for (const char* standard : {"GOST 3128", "ISO 2338"}) {
+            val a = val::array();
+            for (double d : m::pinNominalDiameters(standard).value()) a.call<void>("push", d);
+            pins.set(standard, a);
+        }
+        out.set("pins", pins);
+        val threads = val::object();
+        for (m::ThreadFamily f : {m::ThreadFamily::Metric, m::ThreadFamily::PipeParallel, m::ThreadFamily::PipeTaper,
+                                  m::ThreadFamily::InchTaper, m::ThreadFamily::MetricTaper}) {
+            val rows = val::array();
+            for (const std::string& label : m::threadSizeLabels(f)) {
+                const auto size = m::threadSize(f, label).value();
+                val e = val::object();
+                e.set("label", label);
+                e.set("designation", m::threadSizeDesignation(size, m::ThreadHand::Right, true));
+                e.set("nominal", size.nominal);
+                e.set("pitch", size.pitch);
+                e.set("minor", size.minor);
+                e.set("drill", size.drill);
+                e.set("taper", size.taper);
+                e.set("standard", size.standard);
+                rows.call<void>("push", e);
+            }
+            threads.set(m::toString(f), rows);
+        }
+        out.set("threads", threads);
         return success(out);
     });
 }
@@ -1879,6 +1962,7 @@ using namespace bendcore::wasm_modeling;
 EMSCRIPTEN_BINDINGS(bendcore_modeling) {
     emscripten::function("modelingInfo", &modelingInfo);
     emscripten::function("featureCatalog", &featureCatalog);
+    emscripten::function("holeStandards", &holeStandards);
     emscripten::function("sketchTemplate", &sketchTemplate);
     emscripten::function("docCreate", &docCreate);
     emscripten::function("docLoad", &docLoad);
