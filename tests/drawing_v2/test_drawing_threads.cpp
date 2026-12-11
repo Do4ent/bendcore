@@ -104,6 +104,16 @@ TEST(DrawingThreads, DesignationText) {
     t.nominal = 2.5;
     t.pitch = 0.45;
     EXPECT_EQ(threadDesignationText(t), "M2,5");
+    // Трубная и коническая резьбы (A4): обозначение из справочника ядра, не метрическое.
+    m::ThreadSpec g;
+    g.standard = "GOST 6357";
+    g.designation = "G1/2";
+    g.nominal = 20.955;
+    g.pitch = 1.814;
+    EXPECT_EQ(threadDesignationText(g), "G1/2");
+    g.standard = "GOST 6211";
+    g.designation = "Rc1/2";
+    EXPECT_EQ(threadDesignationText(g), "Rc1/2");
 }
 
 TEST(DrawingThreads, SideViewHiddenThreadLinesAndBoundary) {
