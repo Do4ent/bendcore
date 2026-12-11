@@ -11,7 +11,10 @@
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepLProp_SLProps.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepTools.hxx>
@@ -406,12 +409,113 @@ TEST(FullRound, SlotBottomIsFilled) {
     EXPECT_NEAR(volume(f.value().shape) - v0, (w * rho - kPi * rho * rho / 2) * L, 1e-5);
 }
 
+// Ребро жёсткости с уклоном боковых граней: сечение — трапеция, шар касается верха и обеих боковых
+// граней (вписанная в верх трапеции окружность), радиус постоянный. Эталон — площадь области над
+// хордой касания без круглого сегмента, выведенная в плоскости сечения (ρ = (wt/2)·cosθ/(1 − sinθ)).
+TEST(FullRound, DraftedRibIsACylinderOfTheInscribedCircle) {
+    const double wt = 6, theta = 10 * kPi / 180, L = 30, zb = 5, zt = 15, cx = 20;
+    const double hb = wt / 2 + (zt - zb) * std::tan(theta);
+    BRepBuilderAPI_MakePolygon poly;
+    for (const auto& pt : {gp_Pnt(cx - hb, 0, zb), gp_Pnt(cx + hb, 0, zb), gp_Pnt(cx + wt / 2, 0, zt), gp_Pnt(cx - wt / 2, 0, zt)}) poly.Add(pt);
+    poly.Close();
+    const TopoDS_Shape rib = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(poly.Wire()).Face(), gp_Vec(0, L, 0)).Shape();
+    const TopoDS_Shape body = fuse(boxAt(0, 0, 0, 40, L, zb), rib);
+    const TopoDS_Face top = planeFaceAt(body, 2, zt);
+    auto slanted = [&](double sign) {
+        return findFace(body, [&](const TopoDS_Face& f) {
+            BRepAdaptor_Surface s(f);
+            if (s.GetType() != GeomAbs_Plane) return false;
+            const gp_Pnt g = faceCentroid(f);
+            return sign * (g.X() - cx) > 2.9 && g.Z() > zb + 1;
+        });
+    };
+    const TopoDS_Face s1 = slanted(-1), s2 = slanted(1);
+    ASSERT_FALSE(top.IsNull());
+    ASSERT_FALSE(s1.IsNull());
+    ASSERT_FALSE(s2.IsNull());
+    const double v0 = volume(body);
+    auto f = fullRoundFillet(body, s1, top, s2);
+    ASSERT_TRUE(f.ok()) << f.error().message;
+    EXPECT_TRUE(valid(f.value().shape));
+    const double rho = wt / 2 * std::cos(theta) / (1 - std::sin(theta));
+    const double trapezoid = (2 * rho * std::cos(theta) + wt) / 2 * rho * (1 - std::sin(theta));
+    const double segment = rho * rho * (kPi / 2 - theta) - rho * rho * std::sin(theta) * std::cos(theta);
+    EXPECT_NEAR(v0 - volume(f.value().shape), (trapezoid - segment) * L, 1e-5);
+    const TopoDS_Face cyl = faceOfType(f.value().shape, GeomAbs_Cylinder);
+    ASSERT_FALSE(cyl.IsNull());
+    EXPECT_NEAR(BRepAdaptor_Surface(cyl).Cylinder().Radius(), rho, 1e-9);
+    EXPECT_TRUE(f.value().history->IsRemoved(top));
+    EXPECT_GE(f.value().history->Generated(top).Size(), 1);
+}
+
+// Ребро жёсткости, сужающееся по длине: плоскости независимы, шар касается трёх граней по конусу с
+// вершиной в общей точке плоскостей. Эталон — численный интеграл по сетке (y, z) от длины по x
+// области «между боковыми гранями, за хордой касания, вне конуса»; конус задан независимо:
+// ось в плоскости симметрии, tg(полуугла) = sin(угла сужения), вершина — на пересечении сторон и верха.
+TEST(FullRound, TaperingRibIsACone) {
+    const double w0 = 16, w1 = 8, L = 30, zb = 5, zt = 15, cx = 20;
+    const double tanPhi = (w0 - w1) / (2 * L), phi = std::atan(tanPhi), yA = w0 / (2 * tanPhi);
+    BRepBuilderAPI_MakePolygon poly;
+    for (const auto& pt : {gp_Pnt(cx - w0 / 2, 0, zb), gp_Pnt(cx + w0 / 2, 0, zb), gp_Pnt(cx + w1 / 2, L, zb), gp_Pnt(cx - w1 / 2, L, zb)}) poly.Add(pt);
+    poly.Close();
+    const TopoDS_Shape rib = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(poly.Wire()).Face(), gp_Vec(0, 0, zt - zb)).Shape();
+    const TopoDS_Shape body = fuse(boxAt(0, 0, 0, 40, L, zb), rib);
+    const TopoDS_Face top = planeFaceAt(body, 2, zt);
+    auto slanted = [&](double sign) {
+        return findFace(body, [&](const TopoDS_Face& f) {
+            BRepAdaptor_Surface s(f);
+            if (s.GetType() != GeomAbs_Plane) return false;
+            const gp_Pnt g = faceCentroid(f);
+            return sign * (g.X() - cx) > 2.0 && g.Z() > zb + 1;
+        });
+    };
+    const TopoDS_Face s1 = slanted(-1), s2 = slanted(1);
+    ASSERT_FALSE(top.IsNull());
+    ASSERT_FALSE(s1.IsNull());
+    ASSERT_FALSE(s2.IsNull());
+    const double v0 = volume(body);
+    auto f = fullRoundFillet(body, s1, top, s2);
+    ASSERT_TRUE(f.ok()) << f.error().message;
+    EXPECT_TRUE(valid(f.value().shape));
+    const TopoDS_Face cone = faceOfType(f.value().shape, GeomAbs_Cone);
+    ASSERT_FALSE(cone.IsNull()) << "the new face is a cone";
+    // Независимая модель: ось конуса (0, −cosα, −sinα), tgα = sinφ.
+    const double tanA = std::sin(phi), al = std::atan(tanA), ca = std::cos(al), sa = std::sin(al);
+    EXPECT_NEAR(BRepAdaptor_Surface(cone).Cone().SemiAngle(), al, 1e-9);
+    const double s0 = 20;  // любое сечение: хорда определяется касанием
+    const gp_Vec ax(0, -ca, -sa);
+    const gp_Pnt A(cx, yA, zt);
+    const gp_Pnt c = A.Translated(ax * s0);
+    const double rho = s0 * sa;
+    const gp_Pnt F1 = c.Translated(gp_Vec(std::cos(phi), std::sin(phi), 0) * rho),
+                 F2 = c.Translated(gp_Vec(-std::cos(phi), std::sin(phi), 0) * rho), FM = c.Translated(gp_Vec(0, 0, rho));
+    const gp_Vec N = gp_Vec(A, F1).Crossed(gp_Vec(A, F2));
+    const double side = N.Dot(gp_Vec(A, FM));
+    const int ny = 3000, nz = 1000;
+    double removed = 0;
+    for (int i = 0; i < ny; ++i) {
+        const double y = (i + 0.5) * L / ny, h = (yA - y) * tanPhi;
+        for (int j = 0; j < nz; ++j) {
+            const double z = zb + (j + 0.5) * (zt - zb) / nz;
+            if (N.Dot(gp_Vec(A, gp_Pnt(cx, y, z))) * side <= 0) continue;
+            const double sx = (yA - y) * ca + (zt - z) * sa;
+            const double r2 = (y - yA) * (y - yA) + (z - zt) * (z - zt) - sx * sx;
+            const double inside = sx > 0 ? sx * sx * tanA * tanA - r2 : -1;
+            const double xc = inside > 0 ? std::sqrt(inside) : 0;
+            removed += 2 * (h - std::min(xc, h)) * (L / ny) * ((zt - zb) / nz);
+        }
+    }
+    EXPECT_NEAR(v0 - volume(f.value().shape), removed, 3e-4 * removed);
+    EXPECT_TRUE(f.value().history->IsRemoved(top));
+}
+
 TEST(FullRound, InvalidInputsAreDiagnosed) {
     const TopoDS_Shape bx = box(a, b, c);
-    // Боковые грани не параллельны.
+    // Три взаимно перпендикулярные грани угла коробки: ни один шар не заменяет среднюю грань целиком.
     auto np = fullRoundFillet(bx, planeFaceAt(bx, 0, 0), planeFaceAt(bx, 2, c), planeFaceAt(bx, 1, 0));
     ASSERT_FALSE(np.ok());
-    EXPECT_EQ(np.error().code, ErrorCode::Unsupported);
+    EXPECT_EQ(np.error().code, ErrorCode::OperationFailed);
+    EXPECT_NE(np.error().message.find("full round fillet"), std::string::npos) << np.error().message;
     // Ребро ниже половины ширины: боковые грани короче радиуса.
     const TopoDS_Shape low = fuse(boxAt(0, 0, 0, 40, 30, 5), boxAt(10, 0, 5, 30, 30, 8));
     auto lo = fullRoundFillet(low, planeFaceAt(low, 0, 10), planeFaceAt(low, 2, 8), planeFaceAt(low, 0, 30));

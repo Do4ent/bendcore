@@ -17,7 +17,13 @@
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepFill_Filling.hxx>
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakeHalfSpace.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRep_Tool.hxx>
@@ -38,6 +44,7 @@
 #include <gp_Mat.hxx>
 #include <gp_Pln.hxx>
 
+#include <array>
 #include <cmath>
 #include <optional>
 #include <string>
@@ -470,6 +477,223 @@ Result<FeatureResult> faceFillet(const TopoDS_Shape& target, const std::vector<T
 
 // ---------------------------------------------------------------- полное скругление
 
+// Полупространство плоскости (точка pt и нормаль nrm), содержащее точку inside.
+TopoDS_Shape halfSpace(const gp_Pnt& pt, const gp_Dir& nrm, const gp_Pnt& inside, double extent) {
+    const TopoDS_Face f = BRepBuilderAPI_MakeFace(gp_Pln(pt, nrm), -extent, extent, -extent, extent).Face();
+    return BRepPrimAPI_MakeHalfSpace(f, inside).Solid();
+}
+
+// Выпуклое тело — пересечение полупространств planes[i] = {точка, нормаль, внутренняя точка}.
+struct HalfPlane {
+    gp_Pnt point;
+    gp_Dir normal;
+    gp_Pnt inside;
+};
+TopoDS_Shape convexOf(const std::vector<HalfPlane>& planes, const gp_Pnt& seedCenter, double extent) {
+    TopoDS_Shape body = BRepPrimAPI_MakeBox(gp_Pnt(seedCenter.X() - extent, seedCenter.Y() - extent, seedCenter.Z() - extent),
+                                            2 * extent, 2 * extent, 2 * extent)
+                            .Shape();
+    for (const auto& h : planes) {
+        BRepAlgoAPI_Common common(body, halfSpace(h.point, h.normal, h.inside, 4 * extent));
+        if (!common.IsDone() || common.HasErrors()) return TopoDS_Shape();
+        body = common.Shape();
+    }
+    return body;
+}
+
+// Решение 4×4 методом Гаусса с выбором главного элемента.
+std::optional<std::array<double, 4>> solve4(std::array<std::array<double, 5>, 4> a) {
+    for (int c = 0; c < 4; ++c) {
+        int piv = c;
+        for (int r = c + 1; r < 4; ++r)
+            if (std::abs(a[r][c]) > std::abs(a[piv][c])) piv = r;
+        if (std::abs(a[piv][c]) < 1e-12) return std::nullopt;
+        std::swap(a[c], a[piv]);
+        for (int r = 0; r < 4; ++r) {
+            if (r == c) continue;
+            const double k = a[r][c] / a[c][c];
+            for (int j = c; j < 5; ++j) a[r][j] -= k * a[c][j];
+        }
+    }
+    return std::array<double, 4>{a[0][4] / a[0][0], a[1][4] / a[1][1], a[2][4] / a[2][2], a[3][4] / a[3][3]};
+}
+
+// Полное скругление между непараллельными боковыми гранями: шар, касающийся трёх плоскостей.
+// Три плоскости с общим направлением (грани ребра с уклоном) — цилиндр постоянного радиуса, три
+// независимые плоскости (ребро сужается по длине) — конус с вершиной в общей точке плоскостей:
+// центры шаров c(ρ) = A + ρ·e, n_i·(c − p_i) = −σρ, касание F_i = c + σρ·n_i. Инструмент — выпуклая
+// область между боковыми плоскостями, за хордой касания и до средней плоскости (со сдвигом наружу)
+// без цилиндра или конуса; у ребра (σ = 1) снимается, у паза (σ = −1) — заполняется.
+static Result<FeatureResult> fullRoundTapered(const TopoDS_Shape& target, const TopoDS_Face f[3], const gp_Pln pl[3]) {
+    const gp_Dir n[3] = {pl[0].Axis().Direction(), pl[1].Axis().Direction(), pl[2].Axis().Direction()};  // боковая 1, средняя, боковая 2
+    const gp_Pnt p[3] = {pl[0].Location(), pl[1].Location(), pl[2].Location()};
+    if (gp_Vec(n[0]).Crossed(gp_Vec(n[2])).Magnitude() < 1e-7)
+        return Error{ErrorCode::Unsupported, "full round fillet: the side faces must face away from each other"};
+    if (gp_Vec(n[0]).Crossed(gp_Vec(n[1])).Magnitude() < 1e-7 || gp_Vec(n[2]).Crossed(gp_Vec(n[1])).Magnitude() < 1e-7)
+        return Error{ErrorCode::InvalidInput, "full round fillet: the middle face is parallel to the side faces"};
+    try {
+        // Сторона шара: у ребра центр внутри материала (σ = 1), у паза — снаружи (σ = −1).
+        gp_XYZ g(0, 0, 0);
+        int nv = 0;
+        for (TopExp_Explorer vx(f[1], TopAbs_VERTEX); vx.More(); vx.Next(), ++nv)
+            g += BRep_Tool::Pnt(TopoDS::Vertex(vx.Current())).XYZ();
+        if (nv == 0) return Error{ErrorCode::InvalidInput, "full round fillet: the middle face has no length"};
+        g /= nv;
+        const double t1 = gp_Vec(n[0]).Dot(gp_Vec(p[0], gp_Pnt(g))), t2 = gp_Vec(n[2]).Dot(gp_Vec(p[2], gp_Pnt(g)));
+        double sigma = 0;
+        if (t1 < -1e-9 && t2 < -1e-9) sigma = 1;
+        if (t1 > 1e-9 && t2 > 1e-9) sigma = -1;
+        if (sigma == 0)
+            return Error{ErrorCode::Unsupported, "full round fillet: the middle face does not lie between the side faces"};
+        const gp_XYZ rows[3] = {n[0].XYZ(), n[1].XYZ(), n[2].XYZ()};
+        const double det = gp_Mat(rows[0], rows[1], rows[2]).Determinant();
+        Bnd_Box bb;
+        BRepBndLib::Add(target, bb);
+        const double extent = 4 * std::max(1.0, std::sqrt(bb.SquareExtent()));
+        std::vector<HalfPlane> region;
+        TopoDS_Shape round;  // цилиндр или конус
+        GeomAbs_SurfaceType roundType;
+        gp_Pnt cMid;
+        double rhoMid = 0;
+        gp_Pnt Fchord[3];  // три точки плоскости хорды
+        if (std::abs(det) < 1e-9) {
+            // Цилиндр: плоскости параллельны одному направлению u.
+            const gp_Dir u(gp_Vec(n[0]).Crossed(gp_Vec(n[2])));
+            if (std::abs(gp_Vec(n[1]).Dot(gp_Vec(u))) > 1e-7)
+                return Error{ErrorCode::Unsupported, "full round fillet: the faces are not parallel to one direction"};
+            std::array<std::array<double, 5>, 4> a{};
+            for (int i = 0; i < 3; ++i) {
+                a[i] = {n[i].X(), n[i].Y(), n[i].Z(), sigma, gp_Vec(n[i]).Dot(gp_Vec(gp_Pnt(0, 0, 0), p[i]))};
+            }
+            a[3] = {u.X(), u.Y(), u.Z(), 0.0, gp_Vec(u).Dot(gp_Vec(gp_Pnt(0, 0, 0), p[1]))};
+            auto x = solve4(a);
+            if (!x || !((*x)[3] > 1e-9))
+                return Error{ErrorCode::OperationFailed, "full round fillet: no ball touches the three faces on the side of the material"};
+            const double rho = (*x)[3];
+            const gp_XYZ c0((*x)[0], (*x)[1], (*x)[2]);
+            double l = 1e300, h = -1e300;
+            for (TopExp_Explorer vx(f[1], TopAbs_VERTEX); vx.More(); vx.Next()) {
+                const double sv = (BRep_Tool::Pnt(TopoDS::Vertex(vx.Current())).XYZ() - c0).Dot(u.XYZ());
+                l = std::min(l, sv);
+                h = std::max(h, sv);
+            }
+            if (!(h - l > 1e-6)) return Error{ErrorCode::InvalidInput, "full round fillet: the middle face has no length"};
+            const gp_Pnt C(c0 + u.XYZ() * l);
+            const gp_Vec mid = gp_Vec(u) * ((h - l) / 2);
+            const gp_Pnt F1 = C.Translated(gp_Vec(n[0]) * (sigma * rho)), F2 = C.Translated(gp_Vec(n[2]) * (sigma * rho));
+            if (!onFace(f[0], F1.Translated(mid), 1e-6) || !onFace(f[2], F2.Translated(mid), 1e-6))
+                return Error{ErrorCode::OperationFailed,
+                             "full round fillet: the side faces end before the tangent line (the faces are shorter than half the width)"};
+            const double ext = sigma > 0 ? std::max(h - l, 1.0) : 0.0;  // у ребра инструмент выходит за торцы
+            const gp_Pnt Cs = C.Translated(gp_Vec(u) * -ext);
+            const double span = (h - l) + 2 * ext;
+            round = BRepPrimAPI_MakeCylinder(gp_Ax2(Cs, u), rho, span).Shape();
+            roundType = GeomAbs_Cylinder;
+            cMid = C.Translated(mid);
+            rhoMid = rho;
+            Fchord[0] = F1.Translated(mid);
+            Fchord[1] = F2.Translated(mid);
+            Fchord[2] = F1.Translated(mid).Translated(gp_Vec(u));
+            region.push_back({Cs, gp_Dir(u), C.Translated(mid)});
+            region.push_back({Cs.Translated(gp_Vec(u) * span), gp_Dir(u).Reversed(), C.Translated(mid)});
+        } else {
+            // Конус: плоскости независимы, вершина — их общая точка.
+            const double rhsA[3] = {n[0].XYZ().Dot(p[0].XYZ()), n[1].XYZ().Dot(p[1].XYZ()), n[2].XYZ().Dot(p[2].XYZ())};
+            const double rhsE[3] = {-sigma, -sigma, -sigma};
+            auto A = solve3(rows, rhsA);
+            auto E = solve3(rows, rhsE);
+            if (!A || !E) return Error{ErrorCode::Unsupported, "full round fillet: the three faces do not meet at a point"};
+            const gp_Pnt apex(*A);
+            const gp_Vec e(*E);
+            const double e2 = e.SquareMagnitude();
+            // Отрезок линии касания средней плоскости (образующая через вершину) внутри средней грани.
+            const gp_Vec gen = e + gp_Vec(n[1]) * sigma;
+            double reach = 0;
+            for (TopExp_Explorer vx(f[1], TopAbs_VERTEX); vx.More(); vx.Next())
+                reach = std::max(reach, apex.Distance(BRep_Tool::Pnt(TopoDS::Vertex(vx.Current()))));
+            const double rMax = 2 * reach / std::max(gen.Magnitude(), 1e-9);
+            auto inFace = [&](double rho) { return onFace(f[1], apex.Translated(gen * rho), 1e-7); };
+            const int steps = 4000;
+            double first = -1, last = -1;
+            for (int i = 1; i <= steps; ++i) {
+                const double rho = rMax * i / steps;
+                if (!inFace(rho)) continue;
+                if (first < 0) first = rho;
+                last = rho;
+            }
+            if (first < 0) return Error{ErrorCode::OperationFailed, "full round fillet: the tangent line misses the middle face"};
+            auto refine = [&](double out, double in) {
+                for (int k = 0; k < 50; ++k) {
+                    const double mid = 0.5 * (out + in);
+                    (inFace(mid) ? in : out) = mid;
+                }
+                return in;
+            };
+            const double l = first > rMax / steps ? refine(first - rMax / steps, first) : first;
+            const double h = last < rMax ? refine(last + rMax / steps, last) : last;
+            if (!(l > 1e-9))
+                return Error{ErrorCode::OperationFailed,
+                             "full round fillet: the tangent balls shrink to a point inside the middle face (the faces converge)"};
+            if (!(h - l > 1e-6)) return Error{ErrorCode::InvalidInput, "full round fillet: the middle face has no length"};
+            auto centre = [&](double rho) { return apex.Translated(e * rho); };
+            {
+                const double rho = 0.5 * (l + h);
+                const gp_Pnt c = centre(rho);
+                if (!onFace(f[0], c.Translated(gp_Vec(n[0]) * (sigma * rho)), 1e-6) ||
+                    !onFace(f[2], c.Translated(gp_Vec(n[2]) * (sigma * rho)), 1e-6))
+                    return Error{ErrorCode::OperationFailed,
+                                 "full round fillet: the side faces end before the tangent line (the faces are shorter than half the width)"};
+            }
+            const double ext = sigma > 0 ? (h - l) : 0.0;
+            const double rl = std::max(l - ext, 1e-3 * l), rh = h + ext;
+            const double tanA = 1.0 / std::sqrt(e2 - 1.0);  // sin(полуугла) = 1/|e|
+            const double len = std::sqrt(e2);
+            round = BRepPrimAPI_MakeCone(gp_Ax2(centre(rl), gp_Dir(e)), rl * len * tanA, rh * len * tanA, (rh - rl) * len).Shape();
+            roundType = GeomAbs_Cone;
+            rhoMid = 0.5 * (l + h);
+            cMid = centre(rhoMid);
+            const gp_Pnt F1 = cMid.Translated(gp_Vec(n[0]) * (sigma * rhoMid)), F2 = cMid.Translated(gp_Vec(n[2]) * (sigma * rhoMid));
+            Fchord[0] = apex;
+            Fchord[1] = F1;
+            Fchord[2] = F2;
+            region.push_back({centre(rl), gp_Dir(e), cMid});
+            region.push_back({centre(rh), gp_Dir(e).Reversed(), cMid});
+        }
+        // Боковые плоскости, сторона шара (центр), хорда (сторона средней грани) и средняя плоскость со сдвигом наружу.
+        region.push_back({p[0], n[0], cMid});
+        region.push_back({p[2], n[2], cMid});
+        const gp_Pnt FM = cMid.Translated(gp_Vec(n[1]) * (sigma * rhoMid));
+        gp_Vec chordN = gp_Vec(Fchord[0], Fchord[1]).Crossed(gp_Vec(Fchord[0], Fchord[2]));
+        if (chordN.Magnitude() < 1e-12) return Error{ErrorCode::OperationFailed, "full round fillet: degenerate section"};
+        region.push_back({Fchord[0], gp_Dir(chordN), FM});
+        const double shift = sigma * std::max(1.0, rhoMid);
+        region.push_back({p[1].Translated(gp_Vec(n[1]) * shift), n[1], cMid});
+        const TopoDS_Shape wedge = convexOf(region, cMid, extent);
+        if (wedge.IsNull()) return Error{ErrorCode::OperationFailed, "full round fillet: tool not built"};
+        BRepAlgoAPI_Cut tc(wedge, round);
+        if (!tc.IsDone() || tc.HasErrors()) return Error{ErrorCode::OperationFailed, "full round fillet: tool not built"};
+        const TopoDS_Shape tool = tc.Shape();
+        std::vector<TopoDS_Shape> filletFaces;
+        for (TopExp_Explorer fx(tool, TopAbs_FACE); fx.More(); fx.Next())
+            if (BRepAdaptor_Surface(TopoDS::Face(fx.Current()), false).GetType() == roundType) filletFaces.push_back(fx.Current());
+        if (filletFaces.empty()) return Error{ErrorCode::OperationFailed, "full round fillet: tool not built"};
+        ToolSet ts;
+        ts.tools = {tool};
+        ts.filletFaces = {filletFaces};
+        ts.sources = {f[1]};
+        auto res = sigma > 0 ? applyToolSets(target, ts, {}, "full round fillet") : applyToolSets(target, {}, ts, "full round fillet");
+        if (!res) return res;
+        ShapeMap resFaces;
+        TopExp::MapShapes(res.value().shape, TopAbs_FACE, resFaces);
+        bool middleLeft = resFaces.Contains(f[1]);
+        for (const auto& mod : res.value().history->Modified(f[1])) middleLeft = middleLeft || resFaces.Contains(mod);
+        if (middleLeft) return Error{ErrorCode::OperationFailed, "full round fillet: the middle face is not fully replaced"};
+        return res;
+    } catch (const Standard_Failure& e) {
+        return Error{ErrorCode::OperationFailed, occtMessage("fullRoundFillet", e.what())};
+    }
+}
+
 Result<FeatureResult> fullRoundFillet(const TopoDS_Shape& target, const TopoDS_Shape& side1, const TopoDS_Shape& middle,
                                       const TopoDS_Shape& side2) {
     if (std::string e = checkSolidInput(target, "target body"); !e.empty()) return Error{ErrorCode::InvalidInput, e};
@@ -496,8 +720,7 @@ Result<FeatureResult> fullRoundFillet(const TopoDS_Shape& target, const TopoDS_S
     if (!adjacent(f[0], f[1]) || !adjacent(f[2], f[1]))
         return Error{ErrorCode::InvalidInput, "full round fillet: both side faces must share an edge with the middle face"};
     const gp_Dir n1 = pl[0].Axis().Direction(), nM = pl[1].Axis().Direction(), n2 = pl[2].Axis().Direction();
-    if (!n1.IsOpposite(n2, 1e-7))
-        return Error{ErrorCode::Unsupported, "full round fillet: the side faces must be parallel and face away from each other"};
+    if (!n1.IsOpposite(n2, 1e-7)) return fullRoundTapered(target, f, pl);
     const gp_Vec uv = gp_Vec(n1).Crossed(gp_Vec(nM));
     if (uv.Magnitude() < 1e-7)
         return Error{ErrorCode::InvalidInput, "full round fillet: the middle face is parallel to the side faces"};
