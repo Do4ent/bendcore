@@ -147,6 +147,11 @@ export interface PartModelerState {
   /** Variables of the document: name, expression, value (null: the expression failed). */
   variables: { name: string; expression: string; value: number | null }[];
   properties: PartProperties | null;
+  /** Level 2 parametrics: measure variables, validation rules, violated rules, project variable set. */
+  measures: { name: string; quantity: string; value: number | null; error: string }[];
+  rules: { id: string; condition: string; satisfied: boolean; error: string }[];
+  violations: { id: string; severity: string; message: string; messageEn: string }[];
+  project: { source: string; revision: number; variables: { name: string; value: number | null }[] } | null;
   density: number | null;
   panel: { mode: string; type: string; featureId: string | null; activeSlot: string | null; picks: Record<string, string[]> } | null;
   selection: SelectionInfo | null;
@@ -1407,6 +1412,14 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     doc: snapshot.doc,
     variables: snapshot.variables.map((v) => ({ name: v.name, expression: v.expression, value: v.value })),
     properties: snapshot.properties,
+    measures: snapshot.measures.map((m) => ({ name: m.name, quantity: m.quantity, value: m.value, error: m.error })),
+    rules: snapshot.rules.map((r) => ({ id: r.id, condition: r.condition, satisfied: r.satisfied, error: r.error })),
+    violations: snapshot.violations.map((v) => ({ id: v.id, severity: v.severity, message: v.message, messageEn: v.messageEn })),
+    project: snapshot.project && {
+      source: snapshot.project.source,
+      revision: snapshot.project.revision,
+      variables: snapshot.project.variables.map((v) => ({ name: v.name, value: v.value })),
+    },
     density: densityValue(),
     panel: panel && {
       mode: panel.mode,
