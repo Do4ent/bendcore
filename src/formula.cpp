@@ -75,9 +75,30 @@ Token FormulaParser::Tokenizer::next_token() {
         return {TokenType::Identifier, text_.substr(start_pos, pos_ - start_pos), start_pos};
     }
 
+    // Two-character comparison and logic operators
+    {
+        const char next = pos_ + 1 < text_.size() ? text_[pos_ + 1] : '\0';
+        auto two = [&](TokenType type, const char* spelling) {
+            pos_ += 2;
+            return Token{type, spelling, start_pos};
+        };
+        if (c == '=' && next == '=') return two(TokenType::EqEq, "==");
+        if (c == '!' && next == '=') return two(TokenType::NotEq, "!=");
+        if (c == '<' && next == '=') return two(TokenType::Le, "<=");
+        if (c == '>' && next == '=') return two(TokenType::Ge, ">=");
+        if (c == '&' && next == '&') return two(TokenType::AndAnd, "&&");
+        if (c == '|' && next == '|') return two(TokenType::OrOr, "||");
+    }
+
     // Single character tokens
     ++pos_;
     switch (c) {
+        case '<':
+            return {TokenType::Lt, "<", start_pos};
+        case '>':
+            return {TokenType::Gt, ">", start_pos};
+        case '!':
+            return {TokenType::Bang, "!", start_pos};
         case '+':
             return {TokenType::Plus, "+", start_pos};
         case '-':
@@ -142,8 +163,80 @@ void FormulaParser::expect(TokenType type) {
     advance();
 }
 
+namespace {
+
+bool is_keyword(const std::string& text, const char* word) {
+    if (text.size() != std::char_traits<char>::length(word)) return false;
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(text[i])) != word[i]) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+// expression = or ; or = and {("or"|"||") and} ; and = not {("and"|"&&") not} ;
+// not = ("not"|"!") not | comparison ; comparison = additive [cmp additive]
 ASTNodePtr FormulaParser::parse_expression() {
-    return parse_additive();
+    return parse_or();
+}
+
+ASTNodePtr FormulaParser::parse_or() {
+    auto left = parse_and();
+    while (check(TokenType::OrOr) ||
+           (check(TokenType::Identifier) && is_keyword(current_token_.value, "or"))) {
+        advance();
+        auto right = parse_and();
+        left = ASTNode::make_binary(BinaryOp::Or, left, right);
+    }
+    return left;
+}
+
+ASTNodePtr FormulaParser::parse_and() {
+    auto left = parse_not();
+    while (check(TokenType::AndAnd) ||
+           (check(TokenType::Identifier) && is_keyword(current_token_.value, "and"))) {
+        advance();
+        auto right = parse_not();
+        left = ASTNode::make_binary(BinaryOp::And, left, right);
+    }
+    return left;
+}
+
+ASTNodePtr FormulaParser::parse_not() {
+    if (check(TokenType::Bang) ||
+        (check(TokenType::Identifier) && is_keyword(current_token_.value, "not"))) {
+        advance();
+        return ASTNode::make_unary(UnaryOp::Not, parse_not());
+    }
+    return parse_comparison();
+}
+
+ASTNodePtr FormulaParser::parse_comparison() {
+    auto left = parse_additive();
+    BinaryOp op;
+    switch (current_token_.type) {
+        case TokenType::Lt: op = BinaryOp::Lt; break;
+        case TokenType::Le: op = BinaryOp::Le; break;
+        case TokenType::Gt: op = BinaryOp::Gt; break;
+        case TokenType::Ge: op = BinaryOp::Ge; break;
+        case TokenType::EqEq: op = BinaryOp::Eq; break;
+        case TokenType::NotEq: op = BinaryOp::Ne; break;
+        default: return left;
+    }
+    advance();
+    auto right = parse_additive();
+    switch (current_token_.type) {
+        case TokenType::Lt:
+        case TokenType::Le:
+        case TokenType::Gt:
+        case TokenType::Ge:
+        case TokenType::EqEq:
+        case TokenType::NotEq:
+            throw std::invalid_argument("chained comparison: join comparisons with 'and' / 'or'");
+        default: break;
+    }
+    return ASTNode::make_binary(op, left, right);
 }
 
 ASTNodePtr FormulaParser::parse_additive() {
@@ -238,6 +331,9 @@ ASTNodePtr FormulaParser::parse_primary() {
     // Function call or variable
     if (check(TokenType::Identifier)) {
         std::string name = current_token_.value;
+        if (is_keyword(name, "and") || is_keyword(name, "or") || is_keyword(name, "not")) {
+            throw std::invalid_argument("'" + name + "' is a reserved word, it cannot be a variable name");
+        }
         advance();
 
         // Check for function call
@@ -261,14 +357,14 @@ ASTNodePtr FormulaParser::parse_primary() {
 
 ASTNodePtr FormulaParser::parse_spec_reference() {
     // Parse table name
-    expect(TokenType::Identifier);
+    if (!check(TokenType::Identifier)) throw std::invalid_argument("Expected a specification table name after '='");
     std::string table_name = current_token_.value;
     advance();
 
     expect(TokenType::Dot);
 
     // Parse cell address (e.g., B5)
-    expect(TokenType::Identifier);
+    if (!check(TokenType::Identifier)) throw std::invalid_argument("Expected a specification cell address after '.'");
     std::string address = current_token_.value;
     advance();
 
@@ -328,6 +424,138 @@ SpecificationReference parse_spec_address(const std::string& address) {
 
 // ---------- FormulaEvaluator implementation ----------
 
+namespace {
+
+bool numbers_equal(double a, double b) {
+    return std::abs(a - b) <= kComparisonTolerance * std::max({1.0, std::abs(a), std::abs(b)});
+}
+
+struct FunctionSpec {
+    const char* name;
+    size_t min_args;
+    size_t max_args;  // SIZE_MAX: any number
+};
+
+constexpr size_t kMany = static_cast<size_t>(-1);
+
+// Functions of the language (docs/modeling/EXPRESSIONS.md). Angles of sin, cos, tan, asin, acos,
+// atan, atan2 are in degrees. `if` is evaluated lazily by the evaluator.
+constexpr FunctionSpec kFunctions[] = {
+    {"if", 3, 3},    {"sqrt", 1, 1},  {"abs", 1, 1},   {"sin", 1, 1},   {"cos", 1, 1},    {"tan", 1, 1},
+    {"asin", 1, 1},  {"acos", 1, 1},  {"atan", 1, 1},  {"atan2", 2, 2}, {"min", 2, kMany}, {"max", 2, kMany},
+    {"floor", 1, 1}, {"ceil", 1, 1},  {"round", 1, 2}, {"mod", 2, 2},   {"sign", 1, 1},   {"clamp", 3, 3},
+    {"pow", 2, 2},   {"exp", 1, 1},   {"ln", 1, 1},    {"log10", 1, 1},
+};
+
+const FunctionSpec* find_function(const std::string& name) {
+    for (const auto& f : kFunctions) {
+        if (name == f.name) return &f;
+    }
+    return nullptr;
+}
+
+void check_arity(const FunctionSpec& f, size_t n) {
+    if (n < f.min_args || n > f.max_args) {
+        std::string want = f.min_args == f.max_args ? std::to_string(f.min_args)
+                           : f.max_args == kMany    ? "at least " + std::to_string(f.min_args)
+                                                    : std::to_string(f.min_args) + " or " + std::to_string(f.max_args);
+        throw std::invalid_argument(std::string("function ") + f.name + " takes " + want + " argument(s), got " +
+                                    std::to_string(n));
+    }
+}
+
+}  // namespace
+
+const std::vector<std::string>& function_signatures() {
+    static const std::vector<std::string> out = [] {
+        std::vector<std::string> v;
+        for (const auto& f : kFunctions) {
+            std::string s = std::string(f.name) + "/" + std::to_string(f.min_args);
+            if (f.max_args == kMany) s += "+";
+            else if (f.max_args != f.min_args) s += "-" + std::to_string(f.max_args);
+            v.push_back(std::move(s));
+        }
+        return v;
+    }();
+    return out;
+}
+
+std::string validate(const ASTNodePtr& node) {
+    if (!node) return "empty expression";
+    try {
+        switch (node->type) {
+            case ASTNode::UnaryOpNode: return validate(node->unary_operand);
+            case ASTNode::BinaryOpNode: {
+                auto e = validate(node->left_operand);
+                return e.empty() ? validate(node->right_operand) : e;
+            }
+            case ASTNode::FunctionCall: {
+                const FunctionSpec* f = find_function(node->function_name);
+                if (!f) return "Unknown function: " + node->function_name;
+                check_arity(*f, node->function_args.size());
+                for (const auto& a : node->function_args) {
+                    auto e = validate(a);
+                    if (!e.empty()) return e;
+                }
+                return {};
+            }
+            default: return {};
+        }
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+}
+
+double FormulaEvaluator::eval_function(const std::string& fname, const std::vector<double>& args) {
+    const FunctionSpec* spec = find_function(fname);
+    if (!spec) throw std::invalid_argument("Unknown function: " + fname);
+    check_arity(*spec, args.size());
+    constexpr double kDeg = M_PI / 180.0;
+    const double x = args[0];
+    if (fname == "sqrt") {
+        if (x < 0) throw std::invalid_argument("sqrt of negative number");
+        return std::sqrt(x);
+    }
+    if (fname == "abs") return std::abs(x);
+    if (fname == "sin") return std::sin(x * kDeg);
+    if (fname == "cos") return std::cos(x * kDeg);
+    if (fname == "tan") return std::tan(x * kDeg);
+    if (fname == "asin" || fname == "acos") {
+        if (x < -1.0 || x > 1.0) throw std::invalid_argument(fname + " argument outside [-1, 1]");
+        return (fname == "asin" ? std::asin(x) : std::acos(x)) / kDeg;
+    }
+    if (fname == "atan") return std::atan(x) / kDeg;
+    if (fname == "atan2") return std::atan2(args[0], args[1]) / kDeg;
+    if (fname == "min") return *std::min_element(args.begin(), args.end());
+    if (fname == "max") return *std::max_element(args.begin(), args.end());
+    if (fname == "floor") return std::floor(x);
+    if (fname == "ceil") return std::ceil(x);
+    if (fname == "round") {
+        if (args.size() == 1) return std::round(x);
+        // round(x, digits): half away from zero at the given decimal place.
+        const double digits = std::round(args[1]);
+        if (digits < -15 || digits > 15) throw std::invalid_argument("round: digits must be within [-15, 15]");
+        const double scale = std::pow(10.0, digits);
+        return std::round(x * scale) / scale;
+    }
+    if (fname == "mod") {
+        if (args[1] == 0.0) throw std::invalid_argument("mod by zero");
+        return std::fmod(args[0], args[1]);
+    }
+    if (fname == "sign") return x > 0 ? 1.0 : (x < 0 ? -1.0 : 0.0);
+    if (fname == "clamp") {
+        if (args[1] > args[2]) throw std::invalid_argument("clamp: lower bound is greater than the upper one");
+        return std::min(std::max(x, args[1]), args[2]);
+    }
+    if (fname == "pow") return std::pow(args[0], args[1]);
+    if (fname == "exp") return std::exp(x);
+    if (fname == "ln" || fname == "log10") {
+        if (x <= 0) throw std::invalid_argument(fname + " of a non-positive number");
+        return fname == "ln" ? std::log(x) : std::log10(x);
+    }
+    throw std::invalid_argument("Unknown function: " + fname);
+}
+
 double FormulaEvaluator::evaluate(const ASTNodePtr& node, EvaluationContext& context) {
     return eval_node(node, context);
 }
@@ -366,44 +594,35 @@ double FormulaEvaluator::eval_node(const ASTNodePtr& node, EvaluationContext& co
             return eval_unary(node->unary_op, eval_node(node->unary_operand, context));
 
         case ASTNode::BinaryOpNode: {
+            // And / Or evaluate the right operand only when it decides the result:
+            // `x != 0 and 1 / x > 2` does not divide by zero.
+            if (node->binary_op == BinaryOp::And) {
+                if (eval_node(node->left_operand, context) == 0.0) return 0.0;
+                return eval_node(node->right_operand, context) != 0.0 ? 1.0 : 0.0;
+            }
+            if (node->binary_op == BinaryOp::Or) {
+                if (eval_node(node->left_operand, context) != 0.0) return 1.0;
+                return eval_node(node->right_operand, context) != 0.0 ? 1.0 : 0.0;
+            }
             double left = eval_node(node->left_operand, context);
             double right = eval_node(node->right_operand, context);
             return eval_binary(node->binary_op, left, right);
         }
 
         case ASTNode::FunctionCall: {
+            const auto& fname = node->function_name;
+            const size_t n = node->function_args.size();
+            // if(condition, then, else): only the chosen branch is evaluated.
+            if (fname == "if") {
+                if (n != 3) throw std::invalid_argument("if(condition, a, b) takes 3 arguments, got " + std::to_string(n));
+                return eval_node(node->function_args[0], context) != 0.0 ? eval_node(node->function_args[1], context)
+                                                                         : eval_node(node->function_args[2], context);
+            }
             std::vector<double> args;
             for (const auto& arg : node->function_args) {
                 args.push_back(eval_node(arg, context));
             }
-
-            const auto& fname = node->function_name;
-            if (fname == "sqrt" && args.size() == 1) {
-                if (args[0] < 0) {
-                    throw std::invalid_argument("sqrt of negative number");
-                }
-                return std::sqrt(args[0]);
-            } else if (fname == "abs" && args.size() == 1) {
-                return std::abs(args[0]);
-            } else if (fname == "sin" && args.size() == 1) {
-                return std::sin(args[0] * M_PI / 180.0);  // Convert from degrees
-            } else if (fname == "cos" && args.size() == 1) {
-                return std::cos(args[0] * M_PI / 180.0);
-            } else if (fname == "tan" && args.size() == 1) {
-                return std::tan(args[0] * M_PI / 180.0);
-            } else if (fname == "min" && args.size() >= 2) {
-                return *std::min_element(args.begin(), args.end());
-            } else if (fname == "max" && args.size() >= 2) {
-                return *std::max_element(args.begin(), args.end());
-            } else if (fname == "floor" && args.size() == 1) {
-                return std::floor(args[0]);
-            } else if (fname == "ceil" && args.size() == 1) {
-                return std::ceil(args[0]);
-            } else if (fname == "round" && args.size() == 1) {
-                return std::round(args[0]);
-            } else {
-                throw std::invalid_argument("Unknown function: " + fname);
-            }
+            return eval_function(fname, args);
         }
 
         case ASTNode::SpecReference: {
@@ -461,6 +680,8 @@ double FormulaEvaluator::eval_unary(UnaryOp op, double operand) {
             return std::floor(operand);
         case UnaryOp::Ceil:
             return std::ceil(operand);
+        case UnaryOp::Not:
+            return operand == 0.0 ? 1.0 : 0.0;
         default:
             throw std::logic_error("Unknown unary operator");
     }
@@ -485,6 +706,22 @@ double FormulaEvaluator::eval_binary(BinaryOp op, double left, double right) {
             return std::min(left, right);
         case BinaryOp::Max:
             return std::max(left, right);
+        case BinaryOp::Eq:
+            return numbers_equal(left, right) ? 1.0 : 0.0;
+        case BinaryOp::Ne:
+            return numbers_equal(left, right) ? 0.0 : 1.0;
+        case BinaryOp::Lt:
+            return (left < right && !numbers_equal(left, right)) ? 1.0 : 0.0;
+        case BinaryOp::Le:
+            return (left < right || numbers_equal(left, right)) ? 1.0 : 0.0;
+        case BinaryOp::Gt:
+            return (left > right && !numbers_equal(left, right)) ? 1.0 : 0.0;
+        case BinaryOp::Ge:
+            return (left > right || numbers_equal(left, right)) ? 1.0 : 0.0;
+        case BinaryOp::And:
+            return (left != 0.0 && right != 0.0) ? 1.0 : 0.0;
+        case BinaryOp::Or:
+            return (left != 0.0 || right != 0.0) ? 1.0 : 0.0;
         default:
             throw std::logic_error("Unknown binary operator");
     }

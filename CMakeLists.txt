@@ -492,6 +492,14 @@ target_include_directories(bendcore_formula PUBLIC include third_party)
 #target_link_libraries(test_formulas PRIVATE bendcore_formula)
 #bendcore_add_test(formulas test_formulas)
 
+# Parametrization level 2: conditions, comparisons, logic, functions (docs/modeling/EXPRESSIONS.md).
+find_package(GTest QUIET)
+if(GTest_FOUND)
+  add_executable(test_formula_level2 tests/formula/test_formula_level2.cpp)
+  target_link_libraries(test_formula_level2 PRIVATE bendcore_formula GTest::gtest GTest::gtest_main)
+  bendcore_add_test(formula_level2 test_formula_level2)
+endif()
+
 # Template tests (GoogleTest)
 find_package(GTest QUIET)
 if(GTest_FOUND)
