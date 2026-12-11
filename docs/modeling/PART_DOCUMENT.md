@@ -404,6 +404,7 @@ Excel читает кириллицу). Заголовок: `designation;name;<�
 | `BodyLinearPattern` | `count1, spacing1, count2, spacing2` | `bodies`, `edge1/2`; связи `axis1/2`; `direction1/2`, `reversed1/2`, `merge` | `copyBodies` |
 | `BodyCircularPattern` | `count, angle` | `bodies`, `axisFace`, `axisEdge`; связь `axis`; `axis`, `spacing`, `merge` | `copyBodies` |
 | `BodyMirror` | — | `bodies`, `face`; связь `plane`; `plane`, `merge` | `copyBodies` |
+| `SheetBaseFlange`, `SheetEdgeFlange`, `SheetContourFlange`, `SheetHem`, `SheetSketchedBend`, `SheetJog`, `SheetNormalCut`, `SheetCornerRelief`, `SheetCloseCorner`, `SheetForm`, `SheetConvert`, `SheetUnfold`, `SheetFold` | см. `docs/modeling/SHEET_METAL.md`, раздел 3 (значения по умолчанию — переменные `SheetThickness`, `BendRadius`, `KFactor`, `ReliefWidth`, `ReliefDepth`) | эскизы (`contour = open` для профиля), рёбра и грани листа; связь `unfold` у `SheetFold` | функции `sheet_metal.hpp`; роли `E<k>.Bend.Outer/Inner/Side1/Side2`, `E<k>.Flange.Outer/Inner/End`, `Form.<k>` и др. |
 | `Box`, `Cylinder` | `length, width, height, x, y, z` / `radius, height, x, y, z` | — | примитив: профиль (прямоугольник/круг) → `extrude` без цели → `applyTool` (Fuse с входом) |
 
 Имена, которые операции дают сами (`roles`): грани `Box` — `Top, Bottom, Front (YMin),
@@ -510,7 +511,9 @@ JSON, `"format": "bendcore-part"`, `"version": 3`; с таблицей пара�
 радиус, коника и G2, вершины и отступы, фаска в вершине и «переворот», грани с другой толщиной,
 связь `feature`; признак — `usesDressUpLevel2` в `serialization.cpp`) — `"version": 7`
 (`PartDocument::kFormatVersion`; новых полей верхнего уровня нет, меняются параметры, опции и
-ссылки узлов). Документ пишется наименьшей версией, вмещающей его
+ссылки узлов); с параметрами листового металла или узлами `Sheet*` — `"version": 8`
+(поле `"sheetMetal"`: выражения толщины, радиуса, K-фактора, источника K, рельефа, материала и
+ссылка `flatFixedFace`; `docs/modeling/SHEET_METAL.md`, разделы 2 и 6); с эскизами уровня 2 (сплайн через точки, коника, блоки, производные кривые, связи кривизны и длины; `docs/modeling/SKETCH.md`) — `"version": 9`. Документ пишется наименьшей версией, вмещающей его
 содержимое, поэтому прежние версии программы отказывают файлу с сетками, сечениями или
 измерениями («newer than the supported»), а не теряют их молча:
 

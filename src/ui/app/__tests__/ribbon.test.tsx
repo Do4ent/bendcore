@@ -377,12 +377,17 @@ describe('part ribbon', () => {
 
 describe('sketch ribbon', () => {
   test('tools in groups, the current tool pressed, undo unavailable without history', () => {
-    const r = sketchRibbon(t, { tool: 'trim', canUndo: false, dxfOpen: false }, { setTool: noop, exit: noop, cancel: noop, undo: noop, fit: noop, openDxf: noop, modes: () => null });
-    expect(layout(r)).toEqual([['Эскиз', ['Рисование', 'Правка', 'Размеры и области', 'Вставка', 'Режимы', 'Вид']]]);
+    const r = sketchRibbon(t, { tool: 'trim', canUndo: false, dxfOpen: false }, { setTool: noop, exit: noop, cancel: noop, undo: noop, fit: noop, openDxf: noop, autoConstrain: noop, autoDimension: noop, makeBlock: noop, explodeBlock: noop, modes: () => null });
+    expect(layout(r)).toEqual([['Эскиз', ['Рисование', 'Правка', 'Размеры и области', 'Условия', 'Блоки', 'Вставка', 'Режимы', 'Вид']]]);
     expect(ids(group(r, 'sketchEdit', 'draw'))).toEqual([
       'tool-select', 'tool-line', 'tool-rectangle', 'tool-rectangle-center', 'tool-circle', 'tool-circle-3', 'tool-arc', 'tool-arc-3',
-      'tool-arc-tangent', 'tool-ellipse', 'tool-spline', 'tool-point',
+      'tool-arc-tangent', 'tool-ellipse', 'tool-elliptical-arc', 'tool-spline', 'tool-spline-fit', 'tool-conic', 'tool-parabola', 'tool-polygon',
+      'tool-point',
     ]);
+    expect(ids(group(r, 'sketchEdit', 'dimensions'))).toEqual(['tool-dimension', 'tool-regions', 'sketch-auto-dimension']);
+    expect(ids(group(r, 'sketchEdit', 'constrain'))).toEqual(['sketch-auto-constrain']);
+    expect(ids(group(r, 'sketchEdit', 'blocks'))).toEqual(['sketch-make-block', 'tool-insert-block', 'sketch-explode-block']);
+    expect(ids(group(r, 'sketchEdit', 'insert'))).toEqual(['tool-project', 'tool-derive-silhouette', 'tool-derive-section', 'tool-derive-offset', 'sketch-dxf-open']);
     const all = allCommands(r);
     expect(all.find((c) => c.testId === 'tool-trim')).toMatchObject({ active: true, className: 'sk-active' });
     expect(all.find((c) => c.testId === 'tool-line')!.active).toBe(false);
@@ -397,6 +402,8 @@ describe('sketch ribbon', () => {
     expect(constraintIcon('symmetric-point')).toBe('constraint-symmetric');
     expect(constraintIcon('point-on-circle')).toBe('constraint-point-on');
     expect(constraintIcon('arc-length')).toBe('constraint');
+    expect(constraintIcon('collinear')).toBe('constraint-parallel');
+    expect(constraintIcon('curvature-continuous')).toBe('constraint-tangent');
   });
 
   test('a new sketch starts at a round scale', () => {

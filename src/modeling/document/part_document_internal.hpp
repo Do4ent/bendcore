@@ -91,6 +91,7 @@ struct PartDocument::State {
     std::vector<NodeDefinition> nodes;
     ConfigurationTable table;
     DocumentProperties properties;
+    std::optional<SheetMetalSettings> sheetMetal;
     std::vector<MeshEntry> meshes;
     std::vector<SavedSection> sections;
     std::vector<SavedMeasurement> measurements;

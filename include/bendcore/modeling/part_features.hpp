@@ -8,6 +8,9 @@
 //   Shell, Draft                                        — body operations
 //   Sweep, Loft, Rib, ThreadedHole                      — phase 2 body operations
 //   GearTeeth                                           — involute gear rim (gear.hpp)
+//   SheetBaseFlange, SheetEdgeFlange, SheetContourFlange, SheetHem, SheetSketchedBend, SheetJog,
+//   SheetNormalCut, SheetCornerRelief, SheetCloseCorner, SheetForm, SheetConvert, SheetUnfold,
+//   SheetFold                                           — sheet metal (sheet_document.hpp)
 //   BodyBoolean, DeleteBody, BodyLinearPattern, BodyCircularPattern, BodyMirror
 //                                                       — nodes of a multibody part
 //   Box, Cylinder                                       — primitives (rectangle / circle

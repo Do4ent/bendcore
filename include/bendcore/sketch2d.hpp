@@ -73,6 +73,16 @@ enum class ConstraintKind {
                         // размера master (эквидистанта: один размер на цепочку)
     EqualMinorRadius,   // эллипсы/дуги эллипсов a, b: равные малые полуоси (зеркало и массивы:
                         // большая полуось следует из образов центра и фокуса)
+    // ---- эскиз уровня 2 (docs/modeling/SKETCH.md, «Эскиз уровня 2»)
+    Collinear,          // отрезки a, b на одной прямой
+    CurveLength,        // длина кривой a (отрезок, дуга, дуга эллипса, незамкнутый сплайн); value мм
+    AxisAngle,          // угол отрезка a к оси эскиза: value градусы, value2 — ось (0 — X, 1 — Y)
+    QuadrantDistance,   // точка a, окружность/дуга b: квадрант Q (value2: 0 +X, 1 +Y, 2 −X, 3 −Y);
+                        // value = Q.x − a.x (квадранты ±X) или Q.y − a.y (±Y), со знаком
+    EqualCurvature,     // кривые a, b с общим концом: равная кривизна в стыке (со знаком по обходу)
+    CurvatureContinuous,// кривые a, b с общим концом: касание + равная кривизна (G2)
+    SplineThrough,      // точка a на сплайне b при параметре value (сплайн через точки)
+    SplineDerivative,   // сплайн a: производная при параметре value = value3·(cos value2°, sin value2°)
 };
 
 const char* to_string(ConstraintKind kind) noexcept;
@@ -87,6 +97,10 @@ struct ConstraintInfo {
     bool driving = true;   // false — справочный размер: в решении не участвует, измеряется
     bool removed = false;
     Id master = 0;         // OffsetDistance: размер, значение которого используется (0 — свой)
+    double value3 = 0.0;   // SplineDerivative: модуль производной
+    // Скрытые параметры решателя (параметр точки касания или точки на сплайне); после решения —
+    // решённые значения, начальное приближение следующего решения. Пусто — по проекции.
+    std::vector<double> aux;
 };
 
 enum class Definition { Fully, Under, Over };
@@ -221,6 +235,36 @@ public:
     // Значение смещения, которое использует OffsetDistance (по цепочке master).
     double offset_distance_value(Id c) const;
 
+    // ---- эскиз уровня 2. Сплайны в этих связях — только незамкнутые (непериодические).
+    Id constrain_collinear(Id l1, Id l2);
+    // Длина кривой: отрезок, дуга, дуга эллипса или незамкнутый сплайн.
+    Id constrain_curve_length(Geo curve, double length);
+    // Угол направления отрезка (от начала к концу) к оси: axis 0 — X, 1 — Y; градусы, (−180, 180].
+    Id constrain_axis_angle(Id line, int axis, double deg);
+    // Размер от точки до квадранта окружности/дуги (0 +X, 1 +Y, 2 −X, 3 −Y), со знаком.
+    Id constrain_quadrant_distance(Id p, Geo circle, int quadrant, double d);
+    // Равная кривизна в общем конце (отрезок, дуга, дуга эллипса, сплайн; хотя бы одна — не отрезок).
+    Id constrain_equal_curvature(Geo a, Geo b);
+    // Непрерывность G2 в общем конце: касание и равная кривизна.
+    Id constrain_curvature_continuous(Geo a, Geo b);
+    // Точка p на сплайне при фиксированном параметре u (интерполяция сплайна через точки).
+    Id constrain_spline_through(Id p, Id spline, double u);
+    // Производная сплайна при параметре u: magnitude·(cos deg, sin deg) (касательная и её вес).
+    Id constrain_spline_derivative(Id spline, double u, double deg, double magnitude);
+
+    // Точка сплайна и её производные при параметре u (незамкнутый сплайн).
+    struct CurvePoint {
+        Point2 p, d1, d2;
+    };
+    CurvePoint bspline_point(Id s, double u) const;
+    std::pair<double, double> bspline_range(Id s) const;
+    // Длина кривой (отрезок, дуга, дуга эллипса, незамкнутый сплайн; окружность и эллипс — периметр).
+    double curve_length(Geo g) const;
+    // Кривизна кривой в её конце end при обходе от этого конца внутрь кривой (знак: + — влево).
+    double end_curvature(Geo g, Id end) const;
+    // Параметр ближайшей к p точки незамкнутого сплайна.
+    double bspline_nearest(Id s, Point2 p) const;
+
     // ---- размеры
     Id constrain_distance_x(Id a, Id b, double d);
     Id constrain_distance_y(Id a, Id b, double d);
@@ -296,6 +340,7 @@ private:
     std::vector<Id> curve_points(const CurveRec& c) const;
     std::vector<Id> curve_ends(Geo g) const;   // концы кривой (пусто у замкнутых)
     void check_arc_ends(const CurveRec& c) const;
+    void require_open_spline(Geo g, const char* what) const;
 };
 
 }  // namespace bendcore::sketch2d

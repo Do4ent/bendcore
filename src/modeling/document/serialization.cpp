@@ -325,11 +325,7 @@ json migrateV1(const json& v1, const FeatureRegistry& registry) {
     return v2;
 }
 
-json sketchToJson(const SketchData& s) {
-    json points = json::array();
-    for (const auto& p : s.points) points.push_back(json{{"x", p.x}, {"y", p.y}, {"fixed", p.fixed}});
-    json geometry = json::array();
-    for (const auto& g : s.geometry) {
+json geometryToJson(const SketchGeometryDef& g) {
         json e{{"type", toString(g.type)},
                {"start", g.start},
                {"end", g.end},
@@ -349,23 +345,58 @@ json sketchToJson(const SketchData& s) {
             e["weights"] = g.weights;
             e["periodic"] = g.periodic;
         }
-        geometry.push_back(std::move(e));
-    }
+        // Sketch level 2 (format v7): only for the new types.
+        if (g.type == SketchGeometryType::InterpolatedSpline) {
+            e["poles"] = g.poles;
+            json t = json::array();
+            for (const auto& td : g.tangents) t.push_back(json{{"index", td.index}, {"angle", td.angle}, {"weight", td.weight}});
+            e["tangents"] = t;
+        }
+        if (g.type == SketchGeometryType::Conic || g.type == SketchGeometryType::Parabola) e["control"] = g.control;
+        if (g.type == SketchGeometryType::Conic) e["rho"] = g.rho;
+        if (g.type == SketchGeometryType::BlockInstance) {
+            e["block"] = g.block;
+            e["angle"] = g.angle;
+            e["scale"] = g.scale;
+        }
+        if (g.type == SketchGeometryType::Derived) {
+            e["derive"] = g.derive;
+            e["sources"] = g.sources;
+            e["distance"] = g.distance;
+        }
+        return e;
+}
+
+json pointsToJson(const std::vector<SketchPointDef>& pts) {
+    json points = json::array();
+    for (const auto& p : pts) points.push_back(json{{"x", p.x}, {"y", p.y}, {"fixed", p.fixed}});
+    return points;
+}
+
+json sketchToJson(const SketchData& s) {
+    json points = pointsToJson(s.points);
+    json geometry = json::array();
+    for (const auto& g : s.geometry) geometry.push_back(geometryToJson(g));
     json constraints = json::array();
     for (const auto& c : s.constraints) {
         json e{{"type", toString(c.type)}, {"a", c.a}, {"b", c.b}, {"c", c.c}, {"value", c.value}};
         if (c.driven) e["driven"] = true;
         constraints.push_back(std::move(e));
     }
-    return json{{"points", points}, {"geometry", geometry}, {"constraints", constraints}, {"regions", s.regions}};
+    json out{{"points", points}, {"geometry", geometry}, {"constraints", constraints}, {"regions", s.regions}};
+    if (!s.blocks.empty()) {
+        json blocks = json::array();
+        for (const auto& b : s.blocks) {
+            json geo = json::array();
+            for (const auto& g : b.geometry) geo.push_back(geometryToJson(g));
+            blocks.push_back(json{{"name", b.name}, {"points", pointsToJson(b.points)}, {"geometry", geo}});
+        }
+        out["blocks"] = blocks;
+    }
+    return out;
 }
 
-SketchData sketchFromJson(const json& j) {
-    SketchData s;
-    for (const auto& p : j.at("points")) {
-        s.points.push_back({p.at("x").get<std::string>(), p.at("y").get<std::string>(), p.value("fixed", false)});
-    }
-    for (const auto& g : j.at("geometry")) {
+SketchGeometryDef geometryFromJson(const json& g) {
         SketchGeometryDef d;
         auto type = sketchGeometryTypeFromString(g.at("type").get<std::string>());
         if (!type) throw std::invalid_argument("unknown sketch geometry '" + g.at("type").get<std::string>() + "'");
@@ -384,7 +415,41 @@ SketchData sketchFromJson(const json& j) {
         d.multiplicities = integerArray<int>(g, "multiplicities");
         d.weights = g.value("weights", std::vector<double>());
         d.periodic = g.value("periodic", false);
-        s.geometry.push_back(std::move(d));
+        d.control = integerValue<int>(g, "control", -1);
+        d.rho = g.value("rho", std::string("0.5"));
+        if (g.contains("tangents")) {
+            for (const auto& t : g.at("tangents")) {
+                d.tangents.push_back({integerValue<int>(t, "index", 0), t.value("angle", std::string("0")),
+                                      t.value("weight", std::string("1"))});
+            }
+        }
+        d.block = integerValue<int>(g, "block", -1);
+        d.angle = g.value("angle", std::string("0"));
+        d.scale = g.value("scale", std::string("1"));
+        d.derive = g.value("derive", std::string());
+        d.sources = integerArray<int>(g, "sources");
+        d.distance = g.value("distance", std::string("0"));
+        return d;
+}
+
+std::vector<SketchPointDef> pointsFromJson(const json& arr) {
+    std::vector<SketchPointDef> out;
+    for (const auto& p : arr) out.push_back({p.at("x").get<std::string>(), p.at("y").get<std::string>(), p.value("fixed", false)});
+    return out;
+}
+
+SketchData sketchFromJson(const json& j) {
+    SketchData s;
+    s.points = pointsFromJson(j.at("points"));
+    for (const auto& g : j.at("geometry")) s.geometry.push_back(geometryFromJson(g));
+    if (j.contains("blocks")) {
+        for (const auto& b : j.at("blocks")) {
+            SketchBlockDef def;
+            def.name = b.value("name", std::string());
+            def.points = pointsFromJson(b.at("points"));
+            for (const auto& g : b.at("geometry")) def.geometry.push_back(geometryFromJson(g));
+            s.blocks.push_back(std::move(def));
+        }
     }
     for (const auto& c : j.at("constraints")) {
         SketchConstraintDef d;
@@ -565,11 +630,18 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         // Without a configuration table the document is written as v3, readable by older versions.
         // ...and without reference meshes as v4, so that older versions refuse a file whose meshes
         // they would drop; likewise with saved sections and measurements as v6.
-        // Fillet, chamfer or shell of level 2 (A2) makes it v7.
+        // Fillet, chamfer or shell of level 2 (A2) makes it v7; sheet metal settings or features
+        // (type "Sheet…") make it v8; sketches of level 2 (splines through points, conics, blocks,
+        // derived curves, curvature and length constraints) make it v9. A reader of version N
+        // reads all content of lower versions.
         bool dressUp2 = false;
         for (const auto& n : nodes_) dressUp2 = dressUp2 || usesDressUpLevel2(*n);
+        const bool hasSheet = sheetMetal_.has_value() ||
+                              std::any_of(nodes_.begin(), nodes_.end(), [](const auto& n) { return n->type.rfind("Sheet", 0) == 0; });
+        bool level2 = false;
+        for (const auto& n : nodes_) level2 = level2 || (n->sketch && usesSketchLevel2(*n->sketch));
         json doc{{"format", kFormatName},
-                 {"version", dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
+                 {"version", level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
         json vars = json::array();
         for (const auto& [name, expr] : variables_) vars.push_back(json{{"name", name}, {"expression", expr}});
         doc["variables"] = vars;
@@ -676,6 +748,14 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
                 arr.push_back(std::move(o));
             }
             doc["measurements"] = arr;
+        }
+        if (sheetMetal_) {
+            const SheetMetalSettings& m = *sheetMetal_;
+            json o{{"thickness", m.thickness},   {"radius", m.radius},         {"kFactor", m.kFactor},
+                   {"kSource", m.kSource},       {"relief", m.relief},         {"reliefWidth", m.reliefWidth},
+                   {"reliefDepth", m.reliefDepth}, {"material", m.material}};
+            if (m.flatFixedFace) o["flatFixedFace"] = referenceToJson(*m.flatFixedFace);
+            doc["sheetMetal"] = std::move(o);
         }
         // Document properties: optional fields, readers of v3-v5 without them ignore them; the
         // material keeps the shape the page has written since v3 ({"id", "density"}).
@@ -802,6 +882,26 @@ Result<PartDocument> PartDocument::fromJson(std::string_view text, std::shared_p
             }
             if (auto st = part.setProperties(std::move(props)); !st)
                 return R::failure(ErrorCode::ParseError, "properties: " + st.error().message);
+        }
+        if (doc.contains("sheetMetal")) {
+            const json& sj = doc.at("sheetMetal");
+            if (!sj.is_object()) return R::failure(ErrorCode::ParseError, "sheetMetal: expected an object");
+            SheetMetalSettings m;
+            for (auto [key, target] : {std::pair<const char*, std::string*>{"thickness", &m.thickness},
+                                       {"radius", &m.radius},
+                                       {"kFactor", &m.kFactor},
+                                       {"kSource", &m.kSource},
+                                       {"relief", &m.relief},
+                                       {"reliefWidth", &m.reliefWidth},
+                                       {"reliefDepth", &m.reliefDepth},
+                                       {"material", &m.material}}) {
+                if (!sj.contains(key)) continue;
+                if (!sj.at(key).is_string()) return R::failure(ErrorCode::ParseError, std::string("sheetMetal: '") + key + "' must be a string");
+                *target = sj.at(key).get<std::string>();
+            }
+            if (sj.contains("flatFixedFace")) m.flatFixedFace = referenceFromJson(sj.at("flatFixedFace"));
+            if (auto st = part.validateSheetMetal(m); !st) return R::failure(ErrorCode::ParseError, "sheetMetal: " + st.error().message);
+            part.sheetMetal_ = std::move(m);
         }
         if (doc.contains("referenceMeshes")) {
             for (const auto& m : doc.at("referenceMeshes")) {

@@ -22,6 +22,7 @@
 #include <bendcore/modeling/part_document.hpp>
 #include <bendcore/modeling/part_features.hpp>
 #include <bendcore/modeling/part_sketch.hpp>
+#include <bendcore/modeling/sheet_document.hpp>
 
 #include "analysis_common.hpp"
 #include "exchange_common.hpp"
@@ -185,44 +186,78 @@ val placementJs(const m::SketchPlacement& p) {
     return o;
 }
 
-val toJs(const m::SketchData& d) {
+val pointsJs(const std::vector<m::SketchPointDef>& pts) {
     val points = val::array();
-    for (const auto& p : d.points) {
+    for (const auto& p : pts) {
         val o = val::object();
         o.set("x", p.x);
         o.set("y", p.y);
         o.set("fixed", p.fixed);
         points.call<void>("push", o);
     }
-    val geometry = val::array();
-    for (const auto& g : d.geometry) {
-        val o = val::object();
-        o.set("type", std::string(m::toString(g.type)));
-        o.set("start", g.start);
-        o.set("end", g.end);
-        o.set("center", g.center);
-        o.set("radius", g.radius);
-        o.set("counterClockwise", g.counterClockwise);
-        o.set("construction", g.construction);
-        o.set("projection", g.projection);
-        if (g.type == m::SketchGeometryType::Ellipse || g.type == m::SketchGeometryType::EllipticalArc) {
-            o.set("focus", g.focus);
-        }
+    return points;
+}
+
+val geometryJs(const m::SketchGeometryDef& g) {
+    val o = val::object();
+    o.set("type", std::string(m::toString(g.type)));
+    o.set("start", g.start);
+    o.set("end", g.end);
+    o.set("center", g.center);
+    o.set("radius", g.radius);
+    o.set("counterClockwise", g.counterClockwise);
+    o.set("construction", g.construction);
+    o.set("projection", g.projection);
+    if (g.type == m::SketchGeometryType::Ellipse || g.type == m::SketchGeometryType::EllipticalArc) {
+        o.set("focus", g.focus);
+    }
+    if (g.type == m::SketchGeometryType::BSpline || g.type == m::SketchGeometryType::InterpolatedSpline) {
+        val poles = val::array(), knots = val::array(), mults = val::array(), weights = val::array();
+        for (int q : g.poles) poles.call<void>("push", q);
+        for (double k : g.knots) knots.call<void>("push", k);
+        for (int k : g.multiplicities) mults.call<void>("push", k);
+        for (double w : g.weights) weights.call<void>("push", w);
+        o.set("poles", poles);
         if (g.type == m::SketchGeometryType::BSpline) {
-            val poles = val::array(), knots = val::array(), mults = val::array(), weights = val::array();
-            for (int q : g.poles) poles.call<void>("push", q);
-            for (double k : g.knots) knots.call<void>("push", k);
-            for (int k : g.multiplicities) mults.call<void>("push", k);
-            for (double w : g.weights) weights.call<void>("push", w);
-            o.set("poles", poles);
             o.set("degree", g.degree);
             o.set("knots", knots);
             o.set("multiplicities", mults);
             o.set("weights", weights);
             o.set("periodic", g.periodic);
         }
-        geometry.call<void>("push", o);
     }
+    // Sketch level 2 (docs/modeling/SKETCH.md): only the fields of the type.
+    if (g.type == m::SketchGeometryType::InterpolatedSpline) {
+        val tangents = val::array();
+        for (const auto& t : g.tangents) {
+            val to = val::object();
+            to.set("index", t.index);
+            to.set("angle", t.angle);
+            to.set("weight", t.weight);
+            tangents.call<void>("push", to);
+        }
+        o.set("tangents", tangents);
+    }
+    if (g.type == m::SketchGeometryType::Conic || g.type == m::SketchGeometryType::Parabola) o.set("control", g.control);
+    if (g.type == m::SketchGeometryType::Conic) o.set("rho", g.rho);
+    if (g.type == m::SketchGeometryType::BlockInstance) {
+        o.set("block", g.block);
+        o.set("angle", g.angle);
+        o.set("scale", g.scale);
+    }
+    if (g.type == m::SketchGeometryType::Derived) {
+        val sources = val::array();
+        for (int s : g.sources) sources.call<void>("push", s);
+        o.set("derive", g.derive);
+        o.set("sources", sources);
+        o.set("distance", g.distance);
+    }
+    return o;
+}
+
+val toJs(const m::SketchData& d) {
+    val geometry = val::array();
+    for (const auto& g : d.geometry) geometry.call<void>("push", geometryJs(g));
     val constraints = val::array();
     for (const auto& c : d.constraints) {
         val o = val::object();
@@ -237,57 +272,116 @@ val toJs(const m::SketchData& d) {
     val regions = val::array();
     for (m::SketchEntityId r : d.regions) regions.call<void>("push", static_cast<double>(r));
     val out = val::object();
-    out.set("points", points);
+    out.set("points", pointsJs(d.points));
     out.set("geometry", geometry);
     out.set("constraints", constraints);
     out.set("regions", regions);
+    if (!d.blocks.empty()) {
+        val blocks = val::array();
+        for (const auto& b : d.blocks) {
+            val bo = val::object();
+            bo.set("name", b.name);
+            bo.set("points", pointsJs(b.points));
+            val bg = val::array();
+            for (const auto& g : b.geometry) bg.call<void>("push", geometryJs(g));
+            bo.set("geometry", bg);
+            blocks.call<void>("push", bo);
+        }
+        out.set("blocks", blocks);
+    }
     return out;
+}
+
+std::vector<m::SketchPointDef> pointsFromJs(const val& v, const std::string& base) {
+    std::vector<m::SketchPointDef> out;
+    std::size_t i = 0;
+    for (const val& p : arrayItems(v, base)) {
+        const std::string what = base + "[" + std::to_string(i++) + "]";
+        out.push_back({expression(p["x"], what + ".x"), expression(p["y"], what + ".y"), optionalBool(p, "fixed", false, what)});
+    }
+    return out;
+}
+
+m::SketchGeometryDef geometryFromJs(const val& g, const std::string& what) {
+    m::SketchGeometryDef def;
+    const std::string type = requireString(g["type"], what + ".type");
+    const auto t = m::sketchGeometryTypeFromString(type);
+    if (!t) {
+        throw InputError(what + ".type: unknown curve type '" + type +
+                         "' (line, circle, arc, ellipse, elliptical-arc, bspline, interpolated-spline, conic, parabola, block-instance, derived)");
+    }
+    def.type = *t;
+    def.start = optionalInt(g, "start", -1, what);
+    def.end = optionalInt(g, "end", -1, what);
+    def.center = optionalInt(g, "center", -1, what);
+    if (present(g["radius"])) def.radius = expression(g["radius"], what + ".radius");
+    def.counterClockwise = optionalBool(g, "counterClockwise", true, what);
+    def.construction = optionalBool(g, "construction", false, what);
+    def.projection = optionalInt(g, "projection", -1, what);
+    def.focus = optionalInt(g, "focus", -1, what);
+    def.degree = optionalInt(g, "degree", 3, what);
+    def.periodic = optionalBool(g, "periodic", false, what);
+    def.control = optionalInt(g, "control", -1, what);
+    def.block = optionalInt(g, "block", -1, what);
+    if (present(g["rho"])) def.rho = expression(g["rho"], what + ".rho");
+    if (present(g["angle"])) def.angle = expression(g["angle"], what + ".angle");
+    if (present(g["scale"])) def.scale = expression(g["scale"], what + ".scale");
+    if (present(g["distance"])) def.distance = expression(g["distance"], what + ".distance");
+    if (present(g["derive"])) def.derive = requireString(g["derive"], what + ".derive");
+    if (present(g["sources"])) {
+        for (const val& q : arrayItems(g["sources"], what + ".sources")) def.sources.push_back(requireInt(q, what + ".sources[]"));
+    }
+    if (present(g["tangents"])) {
+        std::size_t n = 0;
+        for (const val& q : arrayItems(g["tangents"], what + ".tangents")) {
+            const std::string tw = what + ".tangents[" + std::to_string(n++) + "]";
+            m::SketchTangentDef td;
+            td.index = requireInt(q["index"], tw + ".index");
+            if (present(q["angle"])) td.angle = expression(q["angle"], tw + ".angle");
+            if (present(q["weight"])) td.weight = expression(q["weight"], tw + ".weight");
+            def.tangents.push_back(std::move(td));
+        }
+    }
+    if (present(g["poles"])) {
+        for (const val& q : arrayItems(g["poles"], what + ".poles")) def.poles.push_back(requireInt(q, what + ".poles[]"));
+    }
+    if (present(g["multiplicities"])) {
+        for (const val& q : arrayItems(g["multiplicities"], what + ".multiplicities")) {
+            def.multiplicities.push_back(requireInt(q, what + ".multiplicities[]"));
+        }
+    }
+    for (const char* field : {"knots", "weights"}) {
+        if (!present(g[field])) continue;
+        auto& out = std::string(field) == "knots" ? def.knots : def.weights;
+        for (const val& q : arrayItems(g[field], what + "." + field)) {
+            if (!q.isNumber()) throw InputError(what + "." + field + "[] must be a number");
+            out.push_back(q.as<double>());
+        }
+    }
+    return def;
 }
 
 m::SketchData sketchFromJs(const val& v) {
     if (!isObject(v)) throw InputError("sketch must be an object");
     m::SketchData d;
+    d.points = pointsFromJs(v["points"], "sketch.points");
     std::size_t i = 0;
-    for (const val& p : arrayItems(v["points"], "sketch.points")) {
-        const std::string what = "sketch.points[" + std::to_string(i++) + "]";
-        d.points.push_back({expression(p["x"], what + ".x"), expression(p["y"], what + ".y"),
-                            optionalBool(p, "fixed", false, what)});
-    }
-    i = 0;
     for (const val& g : arrayItems(v["geometry"], "sketch.geometry")) {
-        const std::string what = "sketch.geometry[" + std::to_string(i++) + "]";
-        m::SketchGeometryDef def;
-        const std::string type = requireString(g["type"], what + ".type");
-        const auto t = m::sketchGeometryTypeFromString(type);
-        if (!t) throw InputError(what + ".type: unknown curve type '" + type + "' (line, circle, arc, ellipse, elliptical-arc, bspline)");
-        def.type = *t;
-        def.start = optionalInt(g, "start", -1, what);
-        def.end = optionalInt(g, "end", -1, what);
-        def.center = optionalInt(g, "center", -1, what);
-        if (present(g["radius"])) def.radius = expression(g["radius"], what + ".radius");
-        def.counterClockwise = optionalBool(g, "counterClockwise", true, what);
-        def.construction = optionalBool(g, "construction", false, what);
-        def.projection = optionalInt(g, "projection", -1, what);
-        def.focus = optionalInt(g, "focus", -1, what);
-        def.degree = optionalInt(g, "degree", 3, what);
-        def.periodic = optionalBool(g, "periodic", false, what);
-        if (present(g["poles"])) {
-            for (const val& q : arrayItems(g["poles"], what + ".poles")) def.poles.push_back(requireInt(q, what + ".poles[]"));
-        }
-        if (present(g["multiplicities"])) {
-            for (const val& q : arrayItems(g["multiplicities"], what + ".multiplicities")) {
-                def.multiplicities.push_back(requireInt(q, what + ".multiplicities[]"));
+        d.geometry.push_back(geometryFromJs(g, "sketch.geometry[" + std::to_string(i++) + "]"));
+    }
+    if (present(v["blocks"])) {
+        i = 0;
+        for (const val& b : arrayItems(v["blocks"], "sketch.blocks")) {
+            const std::string what = "sketch.blocks[" + std::to_string(i++) + "]";
+            m::SketchBlockDef def;
+            def.name = present(b["name"]) ? requireString(b["name"], what + ".name") : std::string();
+            def.points = pointsFromJs(b["points"], what + ".points");
+            std::size_t j = 0;
+            for (const val& g : arrayItems(b["geometry"], what + ".geometry")) {
+                def.geometry.push_back(geometryFromJs(g, what + ".geometry[" + std::to_string(j++) + "]"));
             }
+            d.blocks.push_back(std::move(def));
         }
-        for (const char* field : {"knots", "weights"}) {
-            if (!present(g[field])) continue;
-            auto& out = std::string(field) == "knots" ? def.knots : def.weights;
-            for (const val& q : arrayItems(g[field], what + "." + field)) {
-                if (!q.isNumber()) throw InputError(what + "." + field + "[] must be a number");
-                out.push_back(q.as<double>());
-            }
-        }
-        d.geometry.push_back(std::move(def));
     }
     i = 0;
     const val constraints = v["constraints"];
@@ -770,6 +864,106 @@ val docSetDocumentProperties(std::uint32_t handle, val v) {
             p.density = d.as<double>();
         }
         return status(doc.setProperties(std::move(p)));
+    });
+}
+
+
+// ------------------------------------------------------------------ sheet metal
+
+val sheetSettingsToJs(const m::PartDocument& doc) {
+    if (!doc.sheetMetal()) return val::null();
+    const m::SheetMetalSettings& s = *doc.sheetMetal();
+    val o = val::object();
+    o.set("thickness", s.thickness);
+    o.set("radius", s.radius);
+    o.set("kFactor", s.kFactor);
+    o.set("kSource", s.kSource);
+    o.set("relief", s.relief);
+    o.set("reliefWidth", s.reliefWidth);
+    o.set("reliefDepth", s.reliefDepth);
+    o.set("material", s.material);
+    o.set("flatFixedFace", s.flatFixedFace ? toJs(*s.flatFixedFace) : val::null());
+    return o;
+}
+
+val docSheetMetal(std::uint32_t handle) {
+    return withDocument(handle, [](m::PartDocument& doc) { return success(sheetSettingsToJs(doc)); });
+}
+
+// Fields absent from `v` keep their values (defaults when there are no settings yet); null removes the settings.
+val docSetSheetMetal(std::uint32_t handle, val v) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        if (v.isNull()) return status(doc.setSheetMetal(std::nullopt));
+        if (!isObject(v)) throw InputError("sheet metal settings must be an object or null");
+        m::SheetMetalSettings s = doc.sheetMetal() ? *doc.sheetMetal() : m::SheetMetalSettings{};
+        const std::pair<const char*, std::string*> fields[] = {{"thickness", &s.thickness},     {"radius", &s.radius},
+                                                               {"kFactor", &s.kFactor},         {"kSource", &s.kSource},
+                                                               {"relief", &s.relief},           {"reliefWidth", &s.reliefWidth},
+                                                               {"reliefDepth", &s.reliefDepth}, {"material", &s.material}};
+        for (const auto& [key, target] : fields)
+            if (present(v[key])) *target = expression(v[key], std::string("settings.") + key);
+        if (v["flatFixedFace"].isNull()) s.flatFixedFace.reset();
+        else if (present(v["flatFixedFace"])) s.flatFixedFace = referenceFromJs(v["flatFixedFace"], "settings.flatFixedFace");
+        return status(doc.setSheetMetal(std::move(s)));
+    });
+}
+
+val polylinesToJs(const std::vector<std::vector<std::pair<double, double>>>& lines) {
+    val out = val::array();
+    for (const auto& l : lines) {
+        val pl = val::array();
+        for (const auto& [x, y] : l) {
+            val p = val::array();
+            p.call<void>("push", x);
+            p.call<void>("push", y);
+            pl.call<void>("push", p);
+        }
+        out.call<void>("push", pl);
+    }
+    return out;
+}
+
+// Flat pattern of the final body: size, area, outline, bend lines and table, DXF and CSV texts.
+// options: {fixedFace?: reference} (default: the document settings, else the largest planar face).
+val docFlatPattern(std::uint32_t handle, val options) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        std::optional<m::TopoReference> fixed;
+        if (present(options) && present(options["fixedFace"])) fixed = referenceFromJs(options["fixedFace"], "options.fixedFace");
+        auto fp = m::documentFlatPattern(doc, fixed);
+        if (!fp) return failure(fp.error());
+        const m::FlatPattern& p = fp.value().pattern;
+        val o = val::object();
+        o.set("width", p.maxX - p.minX);
+        o.set("height", p.maxY - p.minY);
+        o.set("area", p.area);
+        o.set("thickness", fp.value().params.thickness);
+        o.set("fixedFace", fp.value().fixedFace);
+        o.set("outline", polylinesToJs(m::flatPatternOutline(p)));
+        val bends = val::array();
+        for (const m::BendLine& b : p.bends) {
+            val e = val::object();
+            e.set("id", b.id);
+            e.set("up", b.up);
+            e.set("angle", b.angle * 180.0 / M_PI);
+            e.set("radius", b.innerRadius);
+            e.set("kFactor", b.kFactor);
+            e.set("allowance", b.allowance);
+            e.set("deduction", b.deduction);
+            e.set("length", b.length);
+            const auto line = m::flatBendLine2d(p, b);
+            val l = val::array();
+            for (double c : line) l.call<void>("push", c);
+            e.set("line", l);
+            bends.call<void>("push", e);
+        }
+        o.set("bends", bends);
+        o.set("formMarks", static_cast<double>(p.formMarks.size()));
+        o.set("warnings", stringArray(p.warnings));
+        auto dxf = m::flatPatternDxf(p);
+        if (!dxf) return failure(dxf.error());
+        o.set("dxf", dxf.value());
+        o.set("bendTableCsv", m::bendTableCsv(p));
+        return success(o);
     });
 }
 
@@ -1733,6 +1927,9 @@ EMSCRIPTEN_BINDINGS(bendcore_modeling) {
     emscripten::function("docSetMeasurementLabel", &docSetMeasurementLabel);
     emscripten::function("materialLibrary", &materialLibrary);
     emscripten::function("docConfigurations", &docConfigurations);
+    emscripten::function("docSheetMetal", &docSheetMetal);
+    emscripten::function("docSetSheetMetal", &docSetSheetMetal);
+    emscripten::function("docFlatPattern", &docFlatPattern);
     emscripten::function("docDocumentProperties", &docDocumentProperties);
     emscripten::function("docSetDocumentProperties", &docSetDocumentProperties);
     emscripten::function("docSetConfigurations", &docSetConfigurations);

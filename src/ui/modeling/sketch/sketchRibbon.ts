@@ -10,7 +10,16 @@ import { DRAW_TOOLS } from './drawTools';
 
 export const EDIT_TOOLS = ['trim', 'extend', 'fillet', 'chamfer'] as const;
 export const DIMENSION_TOOLS = ['dimension', 'regions'] as const;
-export type SketchRibbonTool = 'select' | (typeof DRAW_TOOLS)[number] | (typeof EDIT_TOOLS)[number] | (typeof DIMENSION_TOOLS)[number] | 'project';
+/** Curves derived from the faces of the body (silhouette, section by the plane, offset of the face boundary). */
+export const DERIVE_TOOLS = ['derive-silhouette', 'derive-section', 'derive-offset'] as const;
+export type SketchRibbonTool =
+  | 'select'
+  | (typeof DRAW_TOOLS)[number]
+  | (typeof EDIT_TOOLS)[number]
+  | (typeof DIMENSION_TOOLS)[number]
+  | (typeof DERIVE_TOOLS)[number]
+  | 'insert-block'
+  | 'project';
 
 /** Icon of each tool of the sketch editor. */
 export const SKETCH_TOOL_ICONS: Record<SketchRibbonTool, string> = {
@@ -24,7 +33,12 @@ export const SKETCH_TOOL_ICONS: Record<SketchRibbonTool, string> = {
   'arc-3': 'sketch-arc-3',
   'arc-tangent': 'sketch-arc-tangent',
   ellipse: 'sketch-ellipse',
+  'elliptical-arc': 'sketch-elliptical-arc',
   spline: 'sketch-spline',
+  'spline-fit': 'sketch-spline-fit',
+  conic: 'sketch-conic',
+  parabola: 'sketch-parabola',
+  polygon: 'sketch-polygon',
   point: 'sketch-point',
   trim: 'sketch-trim',
   extend: 'sketch-extend',
@@ -33,6 +47,10 @@ export const SKETCH_TOOL_ICONS: Record<SketchRibbonTool, string> = {
   dimension: 'sketch-dimension',
   regions: 'sketch-regions',
   project: 'sketch-project',
+  'derive-silhouette': 'sketch-silhouette',
+  'derive-section': 'sketch-section',
+  'derive-offset': 'sketch-face-offset',
+  'insert-block': 'sketch-block-insert',
 };
 
 /** Frequent tools: large buttons. */
@@ -42,6 +60,14 @@ export interface SketchRibbonState {
   tool: SketchRibbonTool;
   canUndo: boolean;
   dxfOpen: boolean;
+  /** the sketch has a body to derive curves from */
+  hasBody?: boolean;
+  /** the selection holds curves that can become a block */
+  canMakeBlock?: boolean;
+  /** the selection holds a curve of a block instance */
+  canExplode?: boolean;
+  /** the sketch has blocks to insert */
+  hasBlocks?: boolean;
 }
 
 export interface SketchRibbonActions {
@@ -51,6 +77,12 @@ export interface SketchRibbonActions {
   undo(): void;
   fit(): void;
   openDxf(): void;
+  /** Adds the constraints that hold in the current geometry. */
+  autoConstrain(): void;
+  /** Adds dimensions until the sketch is fully defined. */
+  autoDimension(): void;
+  makeBlock(): void;
+  explodeBlock(): void;
   /** Check boxes of the drawing modes (construction, grid snap, reference dimensions). */
   modes(): ReactNode;
 }
@@ -79,12 +111,36 @@ export function sketchRibbon(t: Translate, s: SketchRibbonState, a: SketchRibbon
       groups: [
         { id: 'draw', label: t('sketch.drawing'), items: [tool('select'), ...DRAW_TOOLS.map(tool)] },
         { id: 'edit', label: t('ribbon.group.edit'), items: EDIT_TOOLS.map(tool) },
-        { id: 'dimensions', label: t('ribbon.group.dimensions'), items: DIMENSION_TOOLS.map(tool) },
+        {
+          id: 'dimensions',
+          label: t('ribbon.group.dimensions'),
+          items: [
+            ...DIMENSION_TOOLS.map(tool),
+            { id: 'auto-dimension', testId: 'sketch-auto-dimension', icon: 'sketch-auto-dimension', label: t('sketch.autoDimension'), tip: t('ribbon.tip.sketchAutoDimension'), onClick: a.autoDimension },
+          ],
+        },
+        {
+          id: 'constrain',
+          label: t('ribbon.group.constrain'),
+          items: [
+            { id: 'auto-constrain', testId: 'sketch-auto-constrain', icon: 'sketch-auto-constrain', label: t('sketch.autoConstrain'), tip: t('ribbon.tip.sketchAutoConstrain'), onClick: a.autoConstrain },
+          ],
+        },
+        {
+          id: 'blocks',
+          label: t('ribbon.group.blocks'),
+          items: [
+            { id: 'make-block', testId: 'sketch-make-block', icon: 'sketch-block-make', label: t('sketch.makeBlock'), tip: t('ribbon.tip.sketchMakeBlock'), disabled: !s.canMakeBlock, onClick: a.makeBlock },
+            { ...tool('insert-block'), disabled: !s.hasBlocks },
+            { id: 'explode-block', testId: 'sketch-explode-block', icon: 'sketch-block-explode', label: t('sketch.explodeBlock'), tip: t('ribbon.tip.sketchExplodeBlock'), disabled: !s.canExplode, onClick: a.explodeBlock },
+          ],
+        },
         {
           id: 'insert',
           label: t('ribbon.group.insert'),
           items: [
             tool('project'),
+            ...DERIVE_TOOLS.map((k) => ({ ...tool(k), disabled: !s.hasBody })),
             { id: 'dxf', testId: 'sketch-dxf-open', icon: 'sketch-dxf', label: t('sketch.dxf.open'), tip: t('ribbon.tip.dxfImport'), disabled: s.dxfOpen, onClick: a.openDxf },
           ],
         },
@@ -105,6 +161,8 @@ export function constraintIcon(type: string): string {
   if (type.startsWith('equal')) return 'constraint-equal';
   if (type.startsWith('symmetric')) return 'constraint-symmetric';
   if (type.startsWith('point-on')) return 'constraint-point-on';
+  if (type === 'collinear') return 'constraint-parallel';
+  if (type === 'curvature-continuous' || type === 'equal-curvature') return 'constraint-tangent';
   const own: Record<string, string> = {
     coincident: 'constraint-coincident',
     horizontal: 'constraint-horizontal',

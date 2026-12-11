@@ -27,6 +27,8 @@ import type {
   PartMeshInfo,
   PartDocumentHandle,
   PartDocumentProperties,
+  FlatPatternView,
+  SheetMetalSettings,
   PartMaterial,
   PartMesh,
   SavedMeasurementInfo,
@@ -52,6 +54,8 @@ import type { MeasureResult } from '../kernel/viewTools';
 import FeaturePanel from './FeaturePanel';
 import ConfigurationPanel from './ConfigurationPanel';
 import { DocumentPropertiesPanel } from './DocumentPropertiesPanel';
+import { SheetMetalPanel } from './SheetMetalPanel';
+import { kernelMessageLine, localizeKernelError } from '../app/kernelMessages';
 import FeatureTree from './FeatureTree';
 import SketchEditor from './sketch/SketchEditor';
 import {
@@ -116,6 +120,7 @@ interface Snapshot {
   properties: PartProperties | null;
   configurations: ConfigurationTable | null;
   documentProperties: PartDocumentProperties | null;
+  sheetMetal: SheetMetalSettings | null;
 }
 
 interface SelectionInfo {
@@ -227,6 +232,8 @@ function materialOfText(text: string): PartMaterial | null {
 
 const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = null, initialDirty = false, onChange, onFile, onCreateDrawing, onFault }) => {
   const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [kernel, setKernel] = useState<WasmClient<ModelingKernel> | null>(null);
   /** The recovery after a module failure (set below; the fault listener calls the latest). */
   const recoverRef = useRef<(cause: RecoveryCause) => Promise<void>>(async () => undefined);
@@ -241,7 +248,10 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     properties: null,
     configurations: null,
     documentProperties: null,
+    sheetMetal: null,
   });
+  const [flat, setFlat] = useState<{ pattern: FlatPatternView } | { error: string } | null>(null);
+  const flatOnRef = useRef(false);
   const [configChecks, setConfigChecks] = useState<ConfigurationCheck[] | null>(null);
   const [mesh, setMesh] = useState<PartMesh | null>(null);
   const [shownBodies, setShownBodies] = useState<number | null>(null);
@@ -391,7 +401,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     const doc = docRef.current;
     if (!doc) return;
     try {
-      const [features, state, variables, properties, shown, configurations, meshList, documentProperties, sectionList, measureList] = await Promise.all([
+      const [features, state, variables, properties, shown, configurations, meshList, documentProperties, sectionList, measureList, sheetMetal] = await Promise.all([
         doc.features(),
         doc.state(),
         doc.variables(),
@@ -402,6 +412,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
         doc.documentProperties(),
         doc.sections(),
         doc.measurements(),
+        doc.sheetMetal(),
       ]);
       // Display meshes: fetched again only when the placement of a mesh changed.
       const cache = meshCacheRef.current;
@@ -423,7 +434,14 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       const target = shownTarget(p);
       const bodies = target === 'final' ? properties.counts.solids : (await doc.properties(target)).counts.solids;
       if (docRef.current !== doc) return;
-      setSnapshot({ features, doc: state, variables, properties, configurations, documentProperties });
+      setSnapshot({ features, doc: state, variables, properties, configurations, documentProperties, sheetMetal });
+      if (flatOnRef.current) {
+        try {
+          setFlat({ pattern: await doc.flatPattern() });
+        } catch (e) {
+          if (!isCancelled(e)) setFlat({ error: kernelMessageLine(localizeKernelError(tRef.current, e)) });
+        }
+      }
       setMeshes(meshList);
       setSavedSections(sectionList);
       setSavedMeasures(measureList);
@@ -1546,6 +1564,31 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
             properties={snapshot.documentProperties}
             disabled={busyPanel || status !== 'ready'}
             onChange={(field, value) => void run((d) => d.setDocumentProperties({ [field]: value }))}
+          />
+          <SheetMetalPanel
+            settings={snapshot.sheetMetal}
+            flat={flat}
+            disabled={busyPanel || status !== 'ready'}
+            onChange={(settings) =>
+              void run(async (d) => {
+                await d.setSheetMetal(settings);
+                await d.rebuild();
+              })
+            }
+            onShowFlat={() => {
+              flatOnRef.current = true;
+              void run(() => undefined);
+            }}
+            onHideFlat={() => {
+              flatOnRef.current = false;
+              setFlat(null);
+            }}
+            onDownload={(kind) => {
+              if (!flat || !('pattern' in flat)) return;
+              const base = fileNameRef.current.replace(/(\.bcpart)?\.json$/i, '');
+              if (kind === 'dxf') downloadText(`${base}.flat.dxf`, flat.pattern.dxf, 'application/dxf');
+              else downloadText(`${base}.bends.csv`, `\uFEFF${flat.pattern.bendTableCsv}`, 'text/csv');
+            }}
           />
           <ConfigurationPanel
             table={snapshot.configurations}

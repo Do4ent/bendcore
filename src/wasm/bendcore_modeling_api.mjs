@@ -93,6 +93,28 @@ export class PartDocumentHandle {
     return this.#call('docDocumentProperties');
   }
 
+  /**
+   * Sheet metal settings (docs/modeling/SHEET_METAL.md): { thickness, radius, kFactor, kSource,
+   * relief, reliefWidth, reliefDepth, material, flatFixedFace } (expressions) or null.
+   */
+  sheetMetal() {
+    return this.#call('docSheetMetal');
+  }
+
+  /** Sets (partial object) or removes (null) the sheet metal settings; one undo entry, call rebuild() after. */
+  setSheetMetal(settings) {
+    this.#call('docSetSheetMetal', settings);
+  }
+
+  /**
+   * Flat pattern of the sheet body: { width, height, area, thickness, fixedFace, outline: [[x, y, ...]],
+   * bends: [{ id, up, angle, radius, kFactor, allowance, deduction, length, line }], formMarks,
+   * warnings, dxf, bendTableCsv }. options { fixedFace: TopoReference }.
+   */
+  flatPattern(options = {}) {
+    return this.#call('docFlatPattern', options);
+  }
+
   /** Changes the given fields (density null clears it); one undo entry, no rebuild needed. */
   setDocumentProperties(properties) {
     this.#call('docSetDocumentProperties', properties);
@@ -368,11 +390,23 @@ export class PartDocumentHandle {
 
   /**
    * Applies a sketch editing tool (trim, extend, offset, mirror, linear-pattern,
-   * circular-pattern, fillet, chamfer) to sketch data; returns { sketch, created, modified,
-   * removed, points, constraints }. The document is not changed.
+   * circular-pattern, fillet, chamfer, polygon, auto-constrain, auto-dimension, make-block,
+   * insert-block, explode-block) to sketch data; returns { sketch, created, modified,
+   * removed, points, constraints } (and dof, definition, kinds for the automatic tools). The document is not changed.
    */
   editSketch(featureId, sketch, tool) {
     return this.#call('docSketchEdit', featureId, sketch, tool);
+  }
+
+  /**
+   * Adds curves derived from the model to sketch data (docs/modeling/SKETCH.md, "Эскиз уровня
+   * 2"): spec = { mode: 'silhouette' | 'section' | 'offset', faces: [face index of the body the
+   * sketch is drawn on], distance (offset), construction }. The faces become references of the
+   * node's 'derived' slot (changed at once); the curves appear at the next rebuild of the node.
+   * Returns { sketch, created, references }.
+   */
+  deriveSketch(featureId, sketch, spec) {
+    return this.#call('docSketchDerive', featureId, sketch, spec);
   }
 
   /**

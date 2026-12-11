@@ -504,7 +504,7 @@ TEST(DressUp2Document, SaveOpenRebuildKeepsVolumeAndTopology) {
     ASSERT_TRUE(text.ok()) << text.error().message;
     const json j = json::parse(text.value());
     EXPECT_EQ(j.at("version"), 7) << "режимы уровня 2: формат v7";
-    EXPECT_EQ(PartDocument::kFormatVersion, 7);
+    EXPECT_GE(PartDocument::kFormatVersion, 7);
     auto loaded = PartDocument::fromJson(text.value(), partRegistry());
     ASSERT_TRUE(loaded.ok()) << loaded.error().message;
     EXPECT_NEAR(finalVolume(loaded.value()), v, 1e-9);
@@ -540,7 +540,7 @@ TEST(DressUp2Document, FilesWithoutLevel2ModesStayReadableAndOldVersion) {
     EXPECT_EQ(info(old.value(), "Plain").state, FeatureState::Ok);
     EXPECT_NEAR(finalVolume(old.value()), 80.0 * 50 * 30 - filletLoss(3, 30), 1e-6);
     // Файл новее поддерживаемого отклоняется с понятной ошибкой.
-    j["version"] = 8;
+    j["version"] = PartDocument::kFormatVersion + 1;
     auto newer = PartDocument::fromJson(j.dump(), partRegistry());
     ASSERT_FALSE(newer.ok());
     EXPECT_EQ(newer.error().code, ErrorCode::Unsupported);

@@ -11,7 +11,9 @@ add_library(bendcore_modeling_sketch STATIC
   ${BENDCORE_MODELING_SKETCH_ROOT}/src/modeling/sketch/profile.cpp
   ${BENDCORE_MODELING_SKETCH_ROOT}/src/modeling/sketch/bound_sketch.cpp
   ${BENDCORE_MODELING_SKETCH_ROOT}/src/modeling/sketch/sketch_tools.cpp
+  ${BENDCORE_MODELING_SKETCH_ROOT}/src/modeling/sketch/sketch_auto.cpp
   ${BENDCORE_MODELING_SKETCH_ROOT}/src/modeling/sketch/projection.cpp
+  ${BENDCORE_MODELING_SKETCH_ROOT}/src/modeling/sketch/derived.cpp
   ${BENDCORE_MODELING_SKETCH_ROOT}/src/modeling/sketch/reference_geometry.cpp)
 target_compile_features(bendcore_modeling_sketch PUBLIC cxx_std_20)
 target_include_directories(bendcore_modeling_sketch PUBLIC "${BENDCORE_MODELING_SKETCH_ROOT}/include")
@@ -19,7 +21,7 @@ target_link_libraries(bendcore_modeling_sketch PUBLIC bendcore_kernel bendcore_s
 
 find_package(GTest QUIET)
 if(GTest_FOUND)
-  foreach(sketch_test profile projection reference solver tools)
+  foreach(sketch_test profile projection reference solver tools level2 auto)
     add_executable(test_modeling_sketch_${sketch_test}
       ${BENDCORE_MODELING_SKETCH_ROOT}/tests/modeling/test_modeling_sketch_${sketch_test}.cpp)
     target_link_libraries(test_modeling_sketch_${sketch_test}

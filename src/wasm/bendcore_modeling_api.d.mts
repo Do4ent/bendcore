@@ -47,8 +47,29 @@ export interface SketchPointDef {
   y: string;
   fixed: boolean;
 }
+export interface SketchTangentDef {
+  /** through point of the spline: position in its `poles` */
+  index: number;
+  /** direction, degrees to the sketch X axis (expression) */
+  angle: string;
+  /** derivative magnitude (expression); 1 = chord-length speed */
+  weight: string;
+}
+export type SketchGeometryType =
+  | 'line'
+  | 'circle'
+  | 'arc'
+  | 'ellipse'
+  | 'elliptical-arc'
+  | 'bspline'
+  // Sketch level 2 (docs/modeling/SKETCH.md)
+  | 'interpolated-spline'
+  | 'conic'
+  | 'parabola'
+  | 'block-instance'
+  | 'derived';
 export interface SketchGeometryDef {
-  type: 'line' | 'circle' | 'arc' | 'ellipse' | 'elliptical-arc' | 'bspline';
+  type: SketchGeometryType;
   start: number;
   end: number;
   center: number;
@@ -65,6 +86,23 @@ export interface SketchGeometryDef {
   multiplicities?: number[];
   weights?: number[];
   periodic?: boolean;
+  /** interpolated-spline: through points are `poles` */
+  tangents?: SketchTangentDef[];
+  /** conic, parabola: control point (apex of the end tangents) */
+  control?: number;
+  /** conic: weight parameter rho, 0 < rho < 1 (expression); < 0.5 ellipse, 0.5 parabola, > 0.5 hyperbola */
+  rho?: string;
+  /** block-instance: block number (index in SketchData.blocks), `center` is the origin point */
+  block?: number;
+  /** block-instance: rotation, degrees (expression) */
+  angle?: string;
+  /** block-instance: scale > 0 (expression) */
+  scale?: string;
+  /** derived: 'silhouette' | 'section' | 'offset' of the faces in the node's 'derived' references */
+  derive?: string;
+  sources?: number[];
+  /** derived offset: distance (expression) */
+  distance?: string;
 }
 export interface SketchConstraintDef {
   type: string;
@@ -75,7 +113,14 @@ export interface SketchConstraintDef {
   /** reference (driven) dimension: measured, does not drive the sketch */
   driven?: boolean;
 }
+/** Group of curves in its own frame (origin at local (0, 0)); instances place it. */
+export interface SketchBlockDef {
+  name: string;
+  points: SketchPointDef[];
+  geometry: SketchGeometryDef[];
+}
 export interface SketchData {
+  blocks?: SketchBlockDef[];
   points: SketchPointDef[];
   geometry: SketchGeometryDef[];
   constraints: SketchConstraintDef[];
@@ -155,7 +200,8 @@ export interface SketchPlacementInfo {
 export interface SketchSolvedCurve {
   /** entity id (1-based) */
   entity: number;
-  type: SketchGeometryDef['type'];
+  /** entity numbers of block instances and derived curves are (g + 1) * 1000000 + k + 1 */
+  type: SketchGeometryDef['type'] | 'line' | 'circle' | 'arc' | 'ellipse' | 'elliptical-arc' | 'bspline';
   construction: boolean;
   projection: number;
   defined: boolean;
@@ -202,6 +248,8 @@ export interface SketchSolution {
   partiallyRedundant: number[];
   placement: SketchPlacementInfo;
   points: { x: number; y: number; fixed: boolean; defined: boolean }[];
+  /** points of block instances and derived curves: id (g + 1) * 1000000 + j */
+  groupPoints: { id: number; x: number; y: number; defined: boolean }[];
   /** per constraint: dimension value (reference ones measured), other constraints their value */
   constraintValues: number[];
   /** per constraint: residual at the solution (0 for reference dimensions) */
@@ -236,7 +284,20 @@ export type SketchTool =
   | { name: 'linear-pattern'; entities: number[]; step: [number, number]; count: number; constrain?: boolean }
   | { name: 'circular-pattern'; entities: number[]; center: number; count: number; angle: number; constrain?: boolean }
   | { name: 'fillet'; a: number; b: number; radius: number }
-  | { name: 'chamfer'; a: number; b: number; d1: number; d2: number };
+  | { name: 'chamfer'; a: number; b: number; d1: number; d2: number }
+  /** regular polygon about a construction circle; inscribed: radius = circumradius, rotation = angle of the first vertex;
+   * circumscribed: radius = inradius, rotation = angle of the normal of the first side */
+  | { name: 'polygon'; sides: number; center: [number, number]; radius: number; rotation?: number; kind?: 'inscribed' | 'circumscribed'; constrain?: boolean }
+  /** adds the constraints that hold in the current geometry (coincident, horizontal, vertical, parallel,
+   * perpendicular, collinear, equal, concentric, tangent, midpoint, point on a curve) */
+  | { name: 'auto-constrain'; tolerance?: number; angle?: number }
+  /** adds driving dimensions until the sketch is fully defined (creates a fixed origin point when needed) */
+  | { name: 'auto-dimension'; max?: number }
+  /** moves the entities into a new block and puts an instance at the origin (default: the first point) */
+  | { name: 'make-block'; entities: number[]; blockName: string; origin?: [number, number] }
+  | { name: 'insert-block'; block: number; at: [number, number]; angle?: number; scale?: number }
+  /** replaces a block instance by plain entities at the solved positions */
+  | { name: 'explode-block'; entity: number };
 
 export interface SketchEditOutcome {
   sketch: SketchData;
@@ -250,6 +311,21 @@ export interface SketchEditOutcome {
   constraints: number[];
   /** offset: number of the offset dimension ('offset-distance' constraint) */
   dimension?: number;
+  /** auto-constrain, auto-dimension: degrees of freedom and definition after the tool; added constraints by kind */
+  dof?: number;
+  definition?: string;
+  kinds?: { kind: string; count: number }[];
+  /** make-block, insert-block, explode-block */
+  block?: number;
+  droppedConstraints?: number;
+}
+
+export interface SketchDeriveOutcome {
+  sketch: SketchData;
+  /** entity id of the new derived group */
+  created: number[];
+  /** number of references in the node's 'derived' slot */
+  references: number;
 }
 
 export interface SketchProjectOutcome {
@@ -510,6 +586,9 @@ export class PartDocumentHandle {
   save(options?: { includeCache?: boolean; material?: PartMaterial }): string;
   configurations(): ConfigurationTable;
   /** Document properties (designation, name, material, developer, organization, note). */
+  sheetMetal(): SheetMetalSettings | null;
+  setSheetMetal(settings: Partial<SheetMetalSettings> | null): void;
+  flatPattern(options?: { fixedFace?: TopoReference }): FlatPatternView;
   documentProperties(): PartDocumentProperties;
   setDocumentProperties(properties: Partial<Omit<PartDocumentProperties, 'effective'>>): void;
   setConfigurations(table: { columns: ConfigurationColumn[]; rows: ConfigurationRow[]; active?: string }): void;
@@ -566,6 +645,14 @@ export class PartDocumentHandle {
   setMeasurementLabel(id: string, label: string): void;
   solveSketch(featureId: string, sketch: SketchData, options?: { drag?: { point: number; x: number; y: number }; lite?: boolean }): SketchSolution;
   editSketch(featureId: string, sketch: SketchData, tool: SketchTool): SketchEditOutcome;
+  /** Adds curves derived from faces of the body the sketch is drawn on: silhouette (seen along the sketch normal),
+   * section by the sketch plane, offset of the outer boundary of one face (distance expression). The curves appear
+   * when the node is rebuilt. */
+  deriveSketch(
+    featureId: string,
+    sketch: SketchData,
+    spec: { mode: 'silhouette' | 'section' | 'offset'; faces: number[]; distance?: string; /** default true */ construction?: boolean },
+  ): SketchDeriveOutcome;
   projectToSketch(
     featureId: string,
     sketch: SketchData,
@@ -663,4 +750,47 @@ export interface PartDocumentProperties {
   note: string;
   /** As the active configuration shows them (its full designation, name and material). */
   effective: { designation: string; name: string; material: string; density: number | null };
+}
+
+/** Sheet metal settings of a part document: expressions of the variables SheetThickness, BendRadius, ... */
+export interface SheetMetalSettings {
+  thickness: string;
+  radius: string;
+  kFactor: string;
+  kSource: 'value' | 'din6935';
+  relief: 'rectangular' | 'obround' | 'tear';
+  reliefWidth: string;
+  reliefDepth: string;
+  material: string;
+  flatFixedFace: TopoReference | null;
+}
+
+export interface FlatBendView {
+  id: string;
+  up: boolean;
+  /** Degrees. */
+  angle: number;
+  radius: number;
+  kFactor: number;
+  allowance: number;
+  deduction: number;
+  length: number;
+  /** Bend line in the flat pattern: [x1, y1, x2, y2]. */
+  line: number[];
+}
+
+/** Flat pattern of the sheet body (mm). */
+export interface FlatPatternView {
+  width: number;
+  height: number;
+  area: number;
+  thickness: number;
+  fixedFace: string;
+  /** Outline polylines: lists of [x, y] points. */
+  outline: [number, number][][];
+  bends: FlatBendView[];
+  formMarks: number;
+  warnings: string[];
+  dxf: string;
+  bendTableCsv: string;
 }
