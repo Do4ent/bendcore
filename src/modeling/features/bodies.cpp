@@ -14,45 +14,6 @@ namespace bendcore::modeling {
 
 using namespace detail;
 
-namespace {
-
-bool sameAs(const TopoDS_Shape& a, const TopoDS_Shape& b) { return a.IsSame(b); }
-
-std::optional<std::size_t> indexIn(const std::vector<TopoDS_Shape>& list, const TopoDS_Shape& s) {
-    for (std::size_t i = 0; i < list.size(); ++i)
-        if (sameAs(list[i], s)) return i;
-    return std::nullopt;
-}
-
-// Тело из списка тел детали: сама форма — тело (solid) или составное из одного тела.
-Result<TopoDS_Shape> bodyOf(const std::vector<TopoDS_Shape>& bodies, const TopoDS_Shape& s, const char* role) {
-    if (s.IsNull()) return Error{ErrorCode::InvalidInput, std::string(role) + " is null"};
-    std::vector<TopoDS_Shape> solids = solidsOf(s);
-    if (solids.size() != 1) return Error{ErrorCode::InvalidInput, std::string(role) + " must be one solid"};
-    auto i = indexIn(bodies, solids.front());
-    if (!i) return Error{ErrorCode::InvalidInput, std::string(role) + " is not a body of the part"};
-    return bodies[*i];
-}
-
-TopoDS_Shape compoundOf(const std::vector<TopoDS_Shape>& parts) {
-    TopoDS_Compound c;
-    BRep_Builder b;
-    b.MakeCompound(c);
-    for (const auto& s : parts) b.Add(c, s);
-    return c;
-}
-
-Result<FeatureResult> finish(FeatureResult out, const std::vector<TopoDS_Shape>& parts) {
-    out.shape = compoundOf(parts);
-    double v = 0.0;
-    for (const auto& s : parts) v += volumeOf(s);
-    rememberFacts(out.shape, ShapeFacts{false, false, v, std::nullopt});
-    if (std::string p = checkSolidResult(out.shape); !p.empty()) return Error{ErrorCode::OperationFailed, p};
-    return out;
-}
-
-}  // namespace
-
 Result<FeatureResult> bodyBoolean(const TopoDS_Shape& bodiesShape, const TopoDS_Shape& target,
                                   const std::vector<TopoDS_Shape>& tools, BodyBooleanType type, bool keepTools) {
     if (std::string e = checkSolidInput(bodiesShape, "part"); !e.empty()) return Error{ErrorCode::InvalidInput, e};
@@ -120,7 +81,7 @@ Result<FeatureResult> bodyBoolean(const TopoDS_Shape& bodiesShape, const TopoDS_
         }
         if (type == BodyBooleanType::Union && produced.size() > 1)
             out.warnings.push_back("union: " + std::to_string(produced.size()) + " bodies do not touch");
-        return finish(std::move(out), parts);
+        return finishBodies(std::move(out), parts);
     } catch (const Standard_Failure& e) {
         return Error{ErrorCode::OperationFailed, occtMessage("bodyBoolean", e.what())};
     }
@@ -151,7 +112,7 @@ Result<FeatureResult> deleteBodies(const TopoDS_Shape& bodiesShape, const std::v
             for (int i = 1; i <= m.Extent(); ++i)
                 if (BRepTools_History::IsSupportedType(m(i)) && !keep.Contains(m(i))) out.history->Remove(m(i));
         }
-        return finish(std::move(out), parts);
+        return finishBodies(std::move(out), parts);
     } catch (const Standard_Failure& e) {
         return Error{ErrorCode::OperationFailed, occtMessage("deleteBodies", e.what())};
     }
@@ -217,7 +178,7 @@ Result<FeatureResult> copyBodies(const TopoDS_Shape& bodiesShape, const std::vec
             out.warnings.insert(out.warnings.end(), step.value().warnings.begin(), step.value().warnings.end());
         }
         out.tool = compoundOf(tools);
-        return finish(std::move(out), parts);
+        return finishBodies(std::move(out), parts);
     } catch (const Standard_Failure& e) {
         return Error{ErrorCode::OperationFailed, occtMessage("copyBodies", e.what())};
     }

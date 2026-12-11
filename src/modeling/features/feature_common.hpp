@@ -194,6 +194,16 @@ std::vector<gp_Pnt> pointsInsideFace(const TopoDS_Face& face, int maxCount);
 // границ грани), ближайший к нулю; nullopt — пересечения нет.
 std::optional<double> lineSurfaceHit(const TopoDS_Face& face, const gp_Pnt& point, const gp_Dir& dir);
 
+// ---- тела многотельной детали (bodies.cpp, body_ops.cpp)
+
+bool sameAs(const TopoDS_Shape& a, const TopoDS_Shape& b);
+std::optional<std::size_t> indexIn(const std::vector<TopoDS_Shape>& list, const TopoDS_Shape& s);
+// Тело из списка тел детали: сама форма — тело (solid) или составное из одного тела.
+Result<TopoDS_Shape> bodyOf(const std::vector<TopoDS_Shape>& bodies, const TopoDS_Shape& s, const char* role);
+TopoDS_Shape compoundOf(const std::vector<TopoDS_Shape>& parts);
+// Результат из тел parts: составное, объём — сумма, проверка результата.
+Result<FeatureResult> finishBodies(FeatureResult out, const std::vector<TopoDS_Shape>& parts);
+
 // Сообщение для исключений OCCT.
 std::string occtMessage(const char* where, const char* what);
 
