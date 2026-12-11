@@ -22,7 +22,6 @@
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRep_Tool.hxx>
-#include <BRepTools.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <GeomLProp_SLProps.hxx>
 #include <GeomConvert.hxx>
@@ -774,8 +773,6 @@ Result<FeatureResult> applySetbacks(const TopoDS_Shape& target, const std::vecto
             Handle(ShapeFix_Solid) fix = new ShapeFix_Solid(ms.Solid());
             fix->Perform();
             const TopoDS_Shape K = fix->Solid();
-            BRepTools::Write(K, "/tmp/claude-0/-home-user-bendcore/2c4413cd-9c6b-5dc9-b2b2-411f82498631/scratchpad/K.brep");
-            BRepTools::Write(patch, "/tmp/claude-0/-home-user-bendcore/2c4413cd-9c6b-5dc9-b2b2-411f82498631/scratchpad/patch.brep");
             if (!(volumeOf(K) > 0)) return Error{ErrorCode::OperationFailed, tag + ": corner region has no volume"};
             // Окрестность вершины: параллелепипед t_i·(x − V) ∈ [−3·sb, sb].
             gp_XYZ rows[3] = {t[0].XYZ(), t[1].XYZ(), t[2].XYZ()};
@@ -824,7 +821,7 @@ Result<FeatureResult> applySetbacks(const TopoDS_Shape& target, const std::vecto
             const double vLocal = volumeOf(local.value().shape), vK = volumeOf(K);
             if (pieces != 2 || rest.IsNull() || !isValidShape(rest) ||
                 std::abs(vLocal - vK - volumeOf(rest)) > 1e-3 * std::max(1.0, vK))
-                return Error{ErrorCode::OperationFailed, tag + ": the corner patch does not split the body near the vertex" + std::to_string(pieces) + " " + std::to_string(vLocal) + " " + std::to_string(vK) + " " + std::to_string(rest.IsNull() ? -1.0 : volumeOf(rest))};
+                return Error{ErrorCode::OperationFailed, tag + ": the corner patch does not split the body near the vertex (the patch leaves the faces; try another setback)"};
             struct {
                 TopoDS_Shape shape;
                 History history;
@@ -853,8 +850,10 @@ Result<FeatureResult> applySetbacks(const TopoDS_Shape& target, const std::vecto
             TopExp::MapShapes(joined.value().shape, TopAbs_FACE, resFaces);
             ShapeMap patchImgs;
             if (resFaces.Contains(patch)) patchImgs.Add(patch);
+            // Образы заплатки — её части (сплайновая поверхность заплатки, не плоскости окрестности).
+            const Handle(Geom_Surface) patchSurface = BRep_Tool::Surface(patch);
             for (const auto& m : patchPath->Modified(patch))
-                if (resFaces.Contains(m)) patchImgs.Add(m);
+                if (resFaces.Contains(m) && BRep_Tool::Surface(TopoDS::Face(m)) == patchSurface) patchImgs.Add(m);
             if (patchImgs.IsEmpty()) return Error{ErrorCode::OperationFailed, tag + ": corner patch is missing from the result"};
             for (int i = 1; i <= patchImgs.Extent(); ++i) h->AddGenerated(V, patchImgs(i));
             if (std::string pr = checkSolidResult(joined.value().shape); !pr.empty())
