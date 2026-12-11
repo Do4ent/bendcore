@@ -63,6 +63,12 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/dress_up_level2.test.mjs"
             --module "${BENDCORE_WASM_MODELING_OUT}")
   set_tests_properties(wasm_dress_up_level2 PROPERTIES TIMEOUT 600)
+  # Parametrics of level 2 (PART_LEVEL2_PLAN C3): conditions, measure variables, rules, project
+  # variables, CSV/XLSX of the configuration table, old files.
+  add_test(NAME wasm_parametrics_level2
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/parametrics_level2.test.mjs"
+            --module "${BENDCORE_WASM_MODELING_OUT}")
+  set_tests_properties(wasm_parametrics_level2 PROPERTIES TIMEOUT 600)
   # Sketch editor API (docs/ui/SKETCH_EDITOR.md): definition, reference dimensions, solve, tools.
   add_test(NAME wasm_sketch_editor
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/sketch_editor.test.mjs"
