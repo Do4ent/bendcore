@@ -105,12 +105,10 @@ test('extrude: fields follow the mode; two-sided draft equals two frustums; a mi
   // Rectangle a x b narrowing by t on each side: V = ab h - (a + b) t h^2 + 4/3 t^2 h^3.
   const frustum = (h: number, t: number) => a * b * h - (a + b) * t * h * h + (4 / 3) * t * t * h * h * h;
   const t1 = Math.tan((5 * Math.PI) / 180);
-  const t2 = Math.tan((3 * Math.PI) / 180);
-  // The part below the plate plane lies inside the block (the draft narrows it), the part above is added.
+  // The part below the plate plane (distance 2, angle 2) lies inside the block, the part above is added.
   await expectVolume(page, W * D * H + frustum(d1, t1), 1e-6);
   const s = await state(page);
   expect(s.features.map((f) => f.state)).toEqual(['ok', 'ok', 'ok', 'ok']);
-  expect(t2).toBeGreaterThan(0);
 });
 
 test('extrude: an impossible second draft is a diagnosed error', async ({ page }) => {
