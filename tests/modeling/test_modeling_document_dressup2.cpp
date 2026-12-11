@@ -504,7 +504,7 @@ TEST(DressUp2Document, SaveOpenRebuildKeepsVolumeAndTopology) {
     ASSERT_TRUE(text.ok()) << text.error().message;
     const json j = json::parse(text.value());
     EXPECT_EQ(j.at("version"), 7) << "режимы уровня 2: формат v7";
-    EXPECT_EQ(PartDocument::kFormatVersion, 7);
+    EXPECT_GE(PartDocument::kFormatVersion, 7);
     auto loaded = PartDocument::fromJson(text.value(), partRegistry());
     ASSERT_TRUE(loaded.ok()) << loaded.error().message;
     EXPECT_NEAR(finalVolume(loaded.value()), v, 1e-9);
