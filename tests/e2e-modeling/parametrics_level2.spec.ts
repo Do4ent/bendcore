@@ -73,7 +73,7 @@ test('volume variable, rule banner follows the configuration; syntax hint', asyn
   await expect(page.getByTestId('rule-small')).toContainText('✗');
 
   // Configuration -02 (50x30x15, no hole) is below the limit: the rule is satisfied.
-  await page.getByTestId('config-active-2').check();
+  await page.getByTestId('config-active-2').click();
   await expect(banner).toBeHidden();
   await expect(page.getByTestId('rule-small')).toContainText('✓');
   const s2 = await state(page);
@@ -81,7 +81,7 @@ test('volume variable, rule banner follows the configuration; syntax hint', asyn
   expect(s2.measures[0].value!).toBeCloseTo(blockVolume(50, 30, 15, false), 3);
 
   // Back to the base configuration and a warning-level rule.
-  await page.getByTestId('config-active-0').check();
+  await page.getByTestId('config-active-0').click();
   await expect(banner).toBeVisible();
   await panel.getByRole('button', { name: 'Удалить правило small' }).click();
   await expect(banner).toBeHidden();
@@ -94,14 +94,20 @@ test('volume variable, rule banner follows the configuration; syntax hint', asyn
   await expect(page.getByTestId('rule-banner')).toHaveCount(0);
 });
 
-test('a measure of the wrong kind is shown with its error; names are checked', async ({ page }) => {
+test('a rule with an unknown name is an error of the rule; the mass of the steel block is rho * V', async ({ page }) => {
   const panel = page.getByTestId('parametrics');
+  // The block has the material steel_s235 (7850 kg/m3): mass = rho * V of the analytic block.
   await panel.getByTestId('measure-name').fill('mass');
   await panel.getByTestId('measure-quantity').selectOption('mass');
   await panel.getByTestId('measure-add').click();
-  // The fixture has no density: the mass variable reports why.
-  await expect(page.getByTestId('measure-errors')).toContainText('mass');
-  await expect(page.getByTestId('measure-mass')).toContainText('!');
+  await expect.poll(async () => (await state(page)).measures.find((m) => m.name === 'mass')?.value ?? null).not.toBeNull();
+  expect((await state(page)).measures[0].value!).toBeCloseTo(7850e-9 * blockVolume(60, 40, 20, true), 6);
+  await panel.getByTestId('rule-id').fill('broken');
+  await panel.getByTestId('rule-condition').fill('missing > 1');
+  await panel.getByTestId('rule-add').click();
+  await expect(page.getByTestId('rule-broken')).toContainText('!');
+  await expect(page.getByTestId('rule-banner')).toBeVisible();
+  expect((await state(page)).rules.find((r) => r.id === 'broken')?.error).toBeTruthy();
 });
 
 test('the table goes to XLSX and comes back', async ({ page }) => {
