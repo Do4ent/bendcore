@@ -623,6 +623,38 @@ bool usesDressUpLevel2(const NodeDefinition& n) {
     return false;
 }
 
+// Does the feature use a mode of extrude, revolve or sweep of level 2 (docs/modeling/PART_LEVEL2_PLAN.md,
+// A3)? Such a document is written as v10: an older reader would drop the start/end conditions, the
+// second-direction draft, the ends of a revolve or the twist, and rebuild another body.
+bool usesBaseLevel2(const NodeDefinition& n) {
+    auto option = [&](const char* name) -> std::string {
+        const auto it = n.options.find(name);
+        return it == n.options.end() ? std::string() : it->second;
+    };
+    auto parameter = [&](const char* name) -> std::string {
+        const auto it = n.parameters.find(name);
+        return it == n.parameters.end() ? std::string("0") : it->second;
+    };
+    auto isZero = [](const std::string& e) { return e.empty() || e == "0" || e == "0.0"; };
+    if (n.type == "Extrude") {
+        const std::string extent = option("extent");
+        const bool twoDirections = extent == "symmetric" || extent == "twoSided" || extent == "throughAllBoth";
+        const std::string start = option("start");
+        return (!start.empty() && start != "sketchPlane") || extent == "upToVertex" || extent == "upToBody" ||
+               extent == "offsetFromFace" || !isZero(parameter("draftAngle2")) ||
+               (twoDirections && !isZero(parameter("draftAngle")));
+    }
+    if (n.type == "Revolve") {
+        const std::string extent = option("extent"), extent2 = option("extent2");
+        return extent == "upToVertex" || extent == "upToSurface" || (!extent2.empty() && extent2 != "none");
+    }
+    if (n.type == "Sweep") {
+        const std::string twist = option("twist");
+        return option("orientation") == "support" || (!twist.empty() && twist != "none");
+    }
+    return false;
+}
+
 }  // namespace
 
 Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
@@ -632,16 +664,19 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         // they would drop; likewise with saved sections and measurements as v6.
         // Fillet, chamfer or shell of level 2 (A2) makes it v7; sheet metal settings or features
         // (type "Sheet…") make it v8; sketches of level 2 (splines through points, conics, blocks,
-        // derived curves, curvature and length constraints) make it v9. A reader of version N
+        // derived curves, curvature and length constraints) make it v9; extrude, revolve or sweep of level 2 (A3: start
+        // from an offset/vertex/surface, end to a vertex/body/offset from a surface, draft in both
+        // directions, revolve to a vertex or surface, twist, support surface) make it v10. A reader of version N
         // reads all content of lower versions.
         bool dressUp2 = false;
         for (const auto& n : nodes_) dressUp2 = dressUp2 || usesDressUpLevel2(*n);
         const bool hasSheet = sheetMetal_.has_value() ||
                               std::any_of(nodes_.begin(), nodes_.end(), [](const auto& n) { return n->type.rfind("Sheet", 0) == 0; });
-        bool level2 = false;
+        bool level2 = false, baseLevel2 = false;
         for (const auto& n : nodes_) level2 = level2 || (n->sketch && usesSketchLevel2(*n->sketch));
+        for (const auto& n : nodes_) baseLevel2 = baseLevel2 || usesBaseLevel2(*n);
         json doc{{"format", kFormatName},
-                 {"version", level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
+                 {"version", baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
         json vars = json::array();
         for (const auto& [name, expr] : variables_) vars.push_back(json{{"name", name}, {"expression", expr}});
         doc["variables"] = vars;

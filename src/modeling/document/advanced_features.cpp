@@ -119,16 +119,21 @@ FeatureOutput outputOf(FeatureResult r, std::optional<FeatureMode> mode) {
 class SweepFeature final : public Feature {
 public:
     std::string type() const override { return "Sweep"; }
-    std::vector<ParameterSpec> parameterSpecs() const override { return {{"thickness", "1"}}; }
+    std::vector<ParameterSpec> parameterSpecs() const override {
+        return {{"thickness", "1"}, {"twistAngle", "0"}, {"twistLength", "100"}};
+    }
     std::vector<ReferenceSlot> referenceSlots() const override {
-        return {{"pathEdges", ElementKind::Edge, true, true}, {"guideEdges", ElementKind::Edge, true, true}};
+        return {{"pathEdges", ElementKind::Edge, true, true},
+                {"guideEdges", ElementKind::Edge, true, true},
+                {"supportFace", ElementKind::Face, false, true}};
     }
     std::vector<OptionSpec> optionSpecs() const override {
         return withMode({{"path", {"sketch", "edges"}},
-                         {"orientation", {"correctedFrenet", "frenet", "fixed", "binormal", "guide"}},
+                         {"orientation", {"correctedFrenet", "frenet", "fixed", "binormal", "guide", "support"}},
                          {"binormal", {"Z", "X", "Y"}},
                          {"guide", {"sketch", "edges"}},
-                         {"thin", {"none", "inside", "outside"}}});
+                         {"thin", {"none", "inside", "outside"}},
+                         {"twist", {"none", "perLength", "total"}}});
     }
     std::vector<LinkSlot> linkSlots() const override {
         return {{"sketch", {"Sketch"}, false}, {"pathSketch", {"Sketch"}, true}, {"guideSketch", {"Sketch"}, true}};
@@ -141,6 +146,7 @@ public:
                         : o == "fixed"    ? SweepOrientation::Fixed
                         : o == "binormal" ? SweepOrientation::Binormal
                         : o == "guide"    ? SweepOrientation::Guide
+                        : o == "support"  ? SweepOrientation::Support
                                           : SweepOrientation::CorrectedFrenet;
         const std::string& b = ctx.option("binormal");
         p.binormal = b == "X" ? gp::DX() : b == "Y" ? gp::DY() : gp::DZ();
@@ -149,6 +155,22 @@ public:
         std::vector<std::shared_ptr<const NamedShape>> extraNames;
         auto path = pathFromChoice(ctx, ctx.option("path"), "pathSketch", "pathEdges", extraNames);
         if (!path) return fail(path.error().code, "sweep path: " + path.error().message);
+        if (p.orientation == SweepOrientation::Support) {
+            const auto& f = ctx.references("supportFace");
+            if (f.size() != 1) return fail(ErrorCode::InvalidInput, "support orientation needs one 'supportFace' reference");
+            p.support = TopoDS::Face(f.front());
+        }
+        if (ctx.option("twist") != "none") {
+            const double angle = ctx.parameter("twistAngle") * M_PI / 180.0;
+            double length = ctx.parameter("twistLength");
+            if (ctx.option("twist") == "total") {
+                // The angle is given for the whole path: the length of the path wire.
+                GProp_GProps props;
+                BRepGProp::LinearProperties(path.value(), props);
+                length = props.Mass();
+            }
+            p.twist = SweepTwist{angle, length};
+        }
         if (p.orientation == SweepOrientation::Guide) {
             std::vector<std::shared_ptr<const NamedShape>> unused;
             auto guide = pathFromChoice(ctx, ctx.option("guide"), "guideSketch", "guideEdges", unused);

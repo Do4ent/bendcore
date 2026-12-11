@@ -541,7 +541,10 @@ public:
     // settings or with sheet metal features.
     // Version 9 adds sketches of level 2 (splines through points, conics, blocks, derived
     // curves, curvature and length constraints).
-    static constexpr int kFormatVersion = 9;
+    // Version 10 adds extrude, revolve and sweep of level 2 (A3: start from an offset, vertex or
+    // surface, end to a vertex, body or offset from a surface, draft in both directions, revolve
+    // to a vertex or surface in two directions, twist and support surface of a sweep).
+    static constexpr int kFormatVersion = 10;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).

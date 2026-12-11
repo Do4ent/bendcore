@@ -106,14 +106,23 @@ class ExtrudeFeature final : public Feature {
 public:
     std::string type() const override { return "Extrude"; }
     std::vector<ParameterSpec> parameterSpecs() const override {
-        return {{"distance", "10"}, {"distance2", "0"}, {"draftAngle", "0"}, {"thickness", "1"}};
+        return {{"distance", "10"}, {"distance2", "0"}, {"draftAngle", "0"}, {"thickness", "1"},
+                {"draftAngle2", "0"}, {"startOffset", "0"}, {"endOffset", "0"}};
     }
-    std::vector<ReferenceSlot> referenceSlots() const override { return {{"limit", ElementKind::Face, false, true}}; }
+    std::vector<ReferenceSlot> referenceSlots() const override {
+        return {{"limit", ElementKind::Face, false, true},
+                {"startFace", ElementKind::Face, false, true},
+                {"startVertex", ElementKind::Vertex, false, true},
+                {"endVertex", ElementKind::Vertex, false, true}};
+    }
     std::vector<OptionSpec> optionSpecs() const override {
-        return withMode({{"extent", {"blind", "symmetric", "twoSided", "throughAll", "throughAllBoth", "upToFace", "upToSurface"}},
+        return withMode({{"extent", {"blind", "symmetric", "twoSided", "throughAll", "throughAllBoth", "upToFace", "upToSurface",
+                                     "upToVertex", "upToBody", "offsetFromFace"}},
                          {"reversed", {"false", "true"}},
                          {"draftDirection", {"inward", "outward"}},
-                         {"thin", {"none", "inside", "outside"}}});
+                         {"thin", {"none", "inside", "outside"}},
+                         {"start", {"sketchPlane", "offset", "vertex", "surface"}},
+                         {"draftDirection2", {"inward", "outward"}}});
     }
     std::vector<LinkSlot> linkSlots() const override { return {{"sketch", {"Sketch"}, false}}; }
 
@@ -127,6 +136,9 @@ public:
                    : e == "throughAllBoth" ? ExtentType::ThroughAllBoth
                    : e == "upToFace"       ? ExtentType::UpToFace
                    : e == "upToSurface"    ? ExtentType::UpToSurface
+                   : e == "upToVertex"     ? ExtentType::UpToVertex
+                   : e == "upToBody"       ? ExtentType::UpToBody
+                   : e == "offsetFromFace" ? ExtentType::OffsetFromFace
                                            : ExtentType::Blind;
         p.distance = ctx.parameter("distance");
         p.distance2 = ctx.parameter("distance2");
@@ -136,10 +148,42 @@ public:
         if (ctx.option("thin") != "none") {
             p.thin = ThinWall{ctx.parameter("thickness"), ctx.option("thin") == "outside" ? ThinSide::Outside : ThinSide::Inside};
         }
-        if (p.extent == ExtentType::UpToFace || p.extent == ExtentType::UpToSurface) {
+        p.draftAngle2 = ctx.parameter("draftAngle2") * kDeg;
+        p.draftDirection2 = ctx.option("draftDirection2") == "outward" ? DraftDirection::Outward : DraftDirection::Inward;
+        p.endOffset = ctx.parameter("endOffset");
+        p.startOffset = ctx.parameter("startOffset");
+        const std::string& st = ctx.option("start");
+        p.start = st == "offset"    ? StartType::Offset
+                  : st == "vertex"  ? StartType::Vertex
+                  : st == "surface" ? StartType::Surface
+                                    : StartType::SketchPlane;
+        if (p.start == StartType::Vertex) {
+            const auto& v = ctx.references("startVertex");
+            if (v.size() != 1) return fail(ErrorCode::InvalidInput, "start from a vertex needs one 'startVertex' reference");
+            p.startVertex = BRep_Tool::Pnt(TopoDS::Vertex(v.front()));
+        }
+        if (p.start == StartType::Surface) {
+            const auto& f = ctx.references("startFace");
+            if (f.size() != 1) return fail(ErrorCode::InvalidInput, "start from a surface needs one 'startFace' reference");
+            p.startFace = TopoDS::Face(f.front());
+        }
+        if (p.extent == ExtentType::UpToVertex) {
+            const auto& v = ctx.references("endVertex");
+            if (v.size() != 1) return fail(ErrorCode::InvalidInput, "up-to-vertex extent needs one 'endVertex' reference");
+            p.endVertex = BRep_Tool::Pnt(TopoDS::Vertex(v.front()));
+        }
+        if (p.extent == ExtentType::UpToFace || p.extent == ExtentType::UpToSurface || p.extent == ExtentType::OffsetFromFace) {
             const auto& limit = ctx.references("limit");
             if (limit.size() != 1) return fail(ErrorCode::InvalidInput, "up-to extent needs one 'limit' face reference");
             p.limit = TopoDS::Face(limit.front());
+        }
+        if (p.extent == ExtentType::UpToBody) {
+            // The limit body is the body of the part that owns the referenced face.
+            const auto& limit = ctx.references("limit");
+            if (limit.size() != 1) return fail(ErrorCode::InvalidInput, "up-to-body extent needs a 'limit' reference to a face of the body");
+            for (TopExp_Explorer ex(ctx.input().shape(), TopAbs_SOLID); ex.More() && p.limitBody.IsNull(); ex.Next())
+                if (fc::containsSubShape(ex.Current(), limit.front())) p.limitBody = ex.Current();
+            if (p.limitBody.IsNull()) return fail(ErrorCode::InvalidInput, "the 'limit' face does not belong to a body of the part");
         }
         return sweepRegions(ctx, "extrude", p.mode,
                             [&](const Profile& profile, const TopoDS_Shape& body) { return extrude(profile, body, p); });
@@ -154,11 +198,18 @@ public:
     std::vector<ParameterSpec> parameterSpecs() const override {
         return {{"angle", "360"}, {"angle2", "0"}, {"axisEntity", "0"}};
     }
-    std::vector<ReferenceSlot> referenceSlots() const override { return {{"axisEdge", ElementKind::Edge, false, true}}; }
+    std::vector<ReferenceSlot> referenceSlots() const override {
+        return {{"axisEdge", ElementKind::Edge, false, true},
+                {"limit", ElementKind::Face, false, true},
+                {"vertex", ElementKind::Vertex, false, true},
+                {"limit2", ElementKind::Face, false, true},
+                {"vertex2", ElementKind::Vertex, false, true}};
+    }
     std::vector<OptionSpec> optionSpecs() const override {
-        return withMode({{"extent", {"full", "angle", "symmetric", "twoSided"}},
+        return withMode({{"extent", {"full", "angle", "symmetric", "twoSided", "upToVertex", "upToSurface"}},
                          {"axis", {"entity", "X", "Y", "Z", "edge", "datum"}},
-                         {"reversed", {"false", "true"}}});
+                         {"reversed", {"false", "true"}},
+                         {"extent2", {"none", "angle", "upToVertex", "upToSurface"}}});
     }
     std::vector<LinkSlot> linkSlots() const override {
         return {{"sketch", {"Sketch"}, false}, {"axis", {"DatumAxis"}, true}};
@@ -175,6 +226,34 @@ public:
         p.angle = ctx.parameter("angle") * kDeg;
         p.angle2 = ctx.parameter("angle2") * kDeg;
         p.reversed = ctx.option("reversed") == "true";
+        // Ends to a vertex or a surface, or a second direction with its own end condition (A3).
+        const std::string& e2 = ctx.option("extent2");
+        const bool endCondition = e == "upToVertex" || e == "upToSurface";
+        if (e2 != "none" && !(endCondition || e == "angle"))
+            return fail(ErrorCode::InvalidInput, "the second direction is available with the angle, upToVertex or upToSurface extents");
+        if (endCondition || e2 != "none") {
+            auto end = [&](const std::string& kind, double angle, const char* faceSlot, const char* vertexSlot,
+                           RevolveEnd& out) -> Status {
+                if (kind == "angle") {
+                    out.type = RevolveEndType::Angle;
+                    out.angle = angle;
+                } else if (kind == "upToVertex") {
+                    const auto& v = ctx.references(vertexSlot);
+                    if (v.size() != 1) return Error{ErrorCode::InvalidInput, std::string("up-to-vertex needs one '") + vertexSlot + "' reference"};
+                    out.type = RevolveEndType::ToVertex;
+                    out.vertex = BRep_Tool::Pnt(TopoDS::Vertex(v.front()));
+                } else if (kind == "upToSurface") {
+                    const auto& f = ctx.references(faceSlot);
+                    if (f.size() != 1) return Error{ErrorCode::InvalidInput, std::string("up-to-surface needs one '") + faceSlot + "' reference"};
+                    out.type = RevolveEndType::ToSurface;
+                    out.face = TopoDS::Face(f.front());
+                }
+                return std::monostate{};
+            };
+            if (auto st = end(e, p.angle, "limit", "vertex", p.toward1); !st) return st.error();
+            if (e2 != "none")
+                if (auto st = end(e2, p.angle2, "limit2", "vertex2", p.toward2); !st) return st.error();
+        }
         const std::string& axisChoice = ctx.option("axis");
         if (axisChoice == "entity") {
             const LinkedFeature* sk = ctx.link("sketch");
