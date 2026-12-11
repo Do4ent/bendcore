@@ -249,7 +249,7 @@ struct EdgeFlangeParams {
 // Фланец по ребру: ребро — прямое ребро между плоской гранью листа (сторона A или B) и торцом.
 // Стенка укорачивается по положению фланца, у неполного по ширине фланца — разгрузки гиба;
 // гиб и фланец объединяются со стенкой. Ошибка «flanges intersect» — фланец пересекает тело.
-// Роли: Bend.A, Bend.B, Flange.A, Flange.B, Flange.End.
+// Роли: Bend.Outer, Bend.Inner, Bend.Side1, Bend.Side2, Flange.Outer, Flange.Inner, Flange.End.
 Result<FeatureResult> edgeFlange(const TopoDS_Shape& body, const TopoDS_Shape& edge, const EdgeFlangeParams& params);
 
 // Контурный фланец: разомкнутый профиль (ломаная в плоскости, перпендикулярной первому ребру
