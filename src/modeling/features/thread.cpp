@@ -2,14 +2,20 @@
 // резьба как атрибут грани (docs/modeling/FEATURES.md, раздел «Резьбовое отверстие»).
 
 #include "feature_common.hpp"
+#include "hole_internal.hpp"
+
+#include <bendcore/modeling/thread_standards.hpp>
 
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepLProp_SLProps.hxx>
 #include <BRepGProp.hxx>
+#include <BRepTools.hxx>
 #include <BRep_Tool.hxx>
 #include <GProp_GProps.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
+#include <gp_Cone.hxx>
 #include <gp_Cylinder.hxx>
 
 #include <algorithm>
@@ -121,7 +127,7 @@ std::string threadDesignation(const MetricThread& t, ThreadHand hand) {
 }
 
 std::vector<std::pair<std::string, std::string>> threadAttributes(const ThreadSpec& t) {
-    return {
+    std::vector<std::pair<std::string, std::string>> out = {
         {"thread.standard", t.standard},
         {"thread.designation", t.designation},
         {"thread.nominal", number(t.nominal)},
@@ -134,6 +140,8 @@ std::vector<std::pair<std::string, std::string>> threadAttributes(const ThreadSp
         {"thread.entry", vec3(t.entry.X(), t.entry.Y(), t.entry.Z())},
         {"thread.direction", vec3(t.direction.X(), t.direction.Y(), t.direction.Z())},
     };
+    if (t.taper != 0.0) out.emplace_back("thread.taper", number(t.taper));
+    return out;
 }
 
 Result<ThreadSpec> threadFromAttributes(const std::vector<std::pair<std::string, std::string>>& attributes) {
@@ -178,90 +186,214 @@ Result<ThreadSpec> threadFromAttributes(const std::vector<std::pair<std::string,
         return Error{ErrorCode::InvalidInput, "thread.direction must be a non-zero vector"};
     t.entry = gp_Pnt(e[0], e[1], e[2]);
     t.direction = gp_Dir(d[0], d[1], d[2]);
+    if (auto it = a.find("thread.taper"); it != a.end() && !parseNumber(it->second, t.taper))
+        return Error{ErrorCode::InvalidInput, "thread.taper is not a number: '" + it->second + "'"};
     return t;
 }
 
-Result<FeatureResult> threadedHole(const TopoDS_Shape& target, const TopoDS_Face& face, const gp_Pnt& point,
-                                   const ThreadedHoleParams& p, const std::optional<gp_Dir>& direction) {
-    const MetricThread& th = p.thread;
+Result<FeatureResult> tappedHole(const TopoDS_Shape& target, const TopoDS_Face& face, const gp_Pnt& point,
+                                 const TappedHoleParams& p, const std::optional<gp_Dir>& direction) {
+    const ThreadSize& th = p.size;
     if (!(std::isfinite(th.nominal) && th.nominal > 0.0)) return Error{ErrorCode::InvalidInput, "thread nominal diameter must be > 0"};
     if (!(std::isfinite(th.pitch) && th.pitch > 0.0 && th.pitch < th.nominal / 2))
         return Error{ErrorCode::InvalidInput, "thread pitch must be in (0, D/2)"};
-    const double drill = p.drillDiameter ? *p.drillDiameter : tapDrillDiameter(th);
+    if (!(std::isfinite(th.taper) && th.taper >= 0.0 && th.taper < 1.0))
+        return Error{ErrorCode::InvalidInput, "thread taper must be in [0, 1)"};
+    const double drill = p.drillDiameter ? *p.drillDiameter : th.drill;
     if (!(std::isfinite(drill) && drill > 0.0 && drill < th.nominal))
         return Error{ErrorCode::InvalidInput, "tap drill diameter must be in (0, D)"};
-    HoleParams hp;
-    hp.type = HoleType::Simple;
-    hp.diameter = drill;
-    hp.drillPoint = p.drillPoint;
+    const bool blind = p.end == ThreadEnd::Blind;
     double threadLength = p.threadLength;
-    if (p.end == ThreadEnd::Blind) {
+    double depth = 0.0;
+    if (blind) {
         if (!(std::isfinite(threadLength) && threadLength > 0.0)) return Error{ErrorCode::InvalidInput, "thread length must be > 0"};
-        const double depth = p.drillDepth > 0.0 ? p.drillDepth : threadLength + 3.0 * th.pitch;
+        depth = p.drillDepth > 0.0 ? p.drillDepth : threadLength + 3.0 * th.pitch;
         if (!std::isfinite(depth)) return Error{ErrorCode::InvalidInput, "drill depth must be finite"};
-        if (threadLength > depth + 1e-9)
-            return Error{ErrorCode::InvalidInput, "thread length exceeds the drill depth"};
-        hp.end = HoleEnd::Blind;
-        hp.depth = depth;
-    } else {
-        if (!(std::isfinite(threadLength) && threadLength >= 0.0))
-            return Error{ErrorCode::InvalidInput, "thread length must be >= 0 (0: through the whole hole)"};
-        hp.end = HoleEnd::Through;
+        if (threadLength > depth + 1e-9) return Error{ErrorCode::InvalidInput, "thread length exceeds the drill depth"};
+    } else if (!(std::isfinite(threadLength) && threadLength >= 0.0)) {
+        return Error{ErrorCode::InvalidInput, "thread length must be >= 0 (0: through the whole hole)"};
     }
-    auto made = hole(target, face, point, hp, direction);
+    constexpr double kTipAngle = 2.0594885173533086;  // 118 градусов
+    const bool tip = blind && p.drillPoint;
+    auto builder = [&](double throughDepth) -> Result<std::vector<HoleProfilePoint>> {
+        const double z = blind ? depth : throughDepth;
+        const double r0 = drill / 2;
+        const double r1 = r0 - th.taper / 2 * z;
+        if (!(r1 > 1e-6))
+            return Error{ErrorCode::InvalidInput, "tapered hole closes before depth " + number(z) +
+                                                      " mm: reduce the depth or the thread taper"};
+        std::vector<HoleProfilePoint> rz = {{0.0, 0.0, ""}, {r0, 0.0, "Top"}, {r1, z, "Wall"}};
+        if (tip) rz.push_back({0.0, z + r1 / std::tan(kTipAngle / 2), "Tip"});
+        else rz.push_back({0.0, z, "Bottom"});
+        return rz;
+    };
+    auto made = profiledHole(target, face, point, builder, direction);
     if (!made) return made.error();
     FeatureResult out = std::move(made).value();
     try {
-        // Стенка отверстия: цилиндр радиуса drill/2 среди граней, порождённых гранью размещения.
-        const TopoDS_Face* placed = nullptr;
-        TopoDS_Face placedFace;
-        for (TopExp_Explorer ex(target, TopAbs_FACE); ex.More(); ex.Next())
-            if (ex.Current().IsSame(face)) { placedFace = TopoDS::Face(ex.Current()); placed = &placedFace; break; }
-        if (!placed) return Error{ErrorCode::InvalidInput, "hole face does not belong to the target body"};
+        // Стенка отверстия: грань инструмента с ролью Wall и её образы в результате.
         std::vector<TopoDS_Face> walls;
-        gp_Dir axisDir;
-        for (const TopoDS_Shape& g : out.history->Generated(*placed)) {
-            if (g.ShapeType() != TopAbs_FACE) continue;
-            BRepAdaptor_Surface s(TopoDS::Face(g), false);
-            if (s.GetType() != GeomAbs_Cylinder || std::abs(s.Cylinder().Radius() - drill / 2) > 1e-7) continue;
-            walls.push_back(TopoDS::Face(g));
-            axisDir = s.Cylinder().Axis().Direction();
+        TopoDS_Shape toolWall;
+        for (const auto& [toolFace, role] : out.roles) {
+            if (role != "Wall") continue;
+            toolWall = toolFace;
+            for (const TopoDS_Face& w : detail::toolFaceImages(out, toolFace)) walls.push_back(w);
         }
         if (walls.empty()) return Error{ErrorCode::OperationFailed, "threaded hole: the hole wall was not found"};
-        // Направление резьбы — от входа в материал (ось сверления).
-        gp_Dir dir = direction ? *direction : axisDir;
-        if (!direction) {
+        // Ось сверления - ось стенки; направление резьбы - от входа в материал.
+        BRepAdaptor_Surface ws(TopoDS::Face(toolWall), false);
+        gp_Dir dir = ws.GetType() == GeomAbs_Cone ? ws.Cone().Axis().Direction() : ws.Cylinder().Axis().Direction();
+        if (direction) dir = *direction;
+        else {
             GProp_GProps g;
             BRepGProp::SurfaceProperties(walls.front(), g);
             if (gp_Vec(point, g.CentreOfMass()).Dot(gp_Vec(dir)) < 0) dir.Reverse();
         }
-        // Длина стенки вдоль оси — по вершинам её граничных окружностей (точно, без габарита).
+        // Длина стенки вдоль оси - по вершинам её граничных окружностей (точно, без габарита).
         double wallLength = 0.0;
         for (const auto& w : walls)
             for (TopExp_Explorer vx(w, TopAbs_VERTEX); vx.More(); vx.Next())
                 wallLength = std::max(wallLength, gp_Vec(point, BRep_Tool::Pnt(TopoDS::Vertex(vx.Current()))).Dot(gp_Vec(dir)));
-        if (p.end == ThreadEnd::Through) {
+        if (!blind) {
             if (threadLength == 0.0) threadLength = wallLength;
             if (threadLength > wallLength + 1e-6)
                 return Error{ErrorCode::InvalidInput, "thread length exceeds the hole length " + number(wallLength)};
         }
         ThreadSpec spec;
-        spec.standard = "ISO 261";
-        spec.designation = threadDesignation(th, p.hand);
+        spec.standard = th.standard;
+        spec.designation = threadSizeDesignation(th, p.hand, true);
         spec.nominal = th.nominal;
         spec.pitch = th.pitch;
-        spec.minor = minorDiameter(th);
+        spec.minor = th.minor;
         spec.drill = drill;
         spec.length = threadLength;
         spec.hand = p.hand;
         spec.internal = true;
         spec.entry = point;
         spec.direction = dir;
+        spec.taper = th.taper;
         for (const auto& w : walls) out.threads.push_back(ThreadedFace{w, spec});
         return out;
     } catch (const Standard_Failure& e) {
         return Error{ErrorCode::OperationFailed, occtMessage("threadedHole", e.what())};
     }
+}
+
+Result<FeatureResult> threadedHole(const TopoDS_Shape& target, const TopoDS_Face& face, const gp_Pnt& point,
+                                   const ThreadedHoleParams& p, const std::optional<gp_Dir>& direction) {
+    const MetricThread& th = p.thread;
+    TappedHoleParams tp;
+    tp.size.family = ThreadFamily::Metric;
+    tp.size.standard = "ISO 261";
+    tp.size.label = number(th.nominal);
+    tp.size.nominal = th.nominal;
+    tp.size.pitch = th.pitch;
+    tp.size.minor = minorDiameter(th);
+    tp.size.drill = tapDrillDiameter(th);
+    tp.hand = p.hand;
+    tp.end = p.end;
+    tp.threadLength = p.threadLength;
+    tp.drillDepth = p.drillDepth;
+    tp.drillDiameter = p.drillDiameter;
+    tp.drillPoint = p.drillPoint;
+    return tappedHole(target, face, point, tp, direction);
+}
+
+Result<std::vector<ThreadedFace>> cosmeticThreads(const TopoDS_Shape& target, const std::vector<TopoDS_Face>& faces,
+                                                  const CosmeticThreadParams& p) {
+    using R = Result<std::vector<ThreadedFace>>;
+    const ThreadSize& th = p.size;
+    if (std::string e = checkSolidInput(target, "target body"); !e.empty()) return R::failure(ErrorCode::InvalidInput, e);
+    if (faces.empty()) return R::failure(ErrorCode::InvalidInput, "cosmetic thread needs at least one face");
+    if (!(std::isfinite(p.length) && p.length >= 0.0)) return R::failure(ErrorCode::InvalidInput, "thread length must be >= 0");
+    const bool taperFamily = th.taper > 0.0;
+    std::vector<ThreadedFace> out;
+    try {
+        for (const TopoDS_Face& face : faces) {
+            TopoDS_Face placed;
+            for (TopExp_Explorer ex(target, TopAbs_FACE); ex.More(); ex.Next())
+                if (ex.Current().IsSame(face)) { placed = TopoDS::Face(ex.Current()); break; }
+            if (placed.IsNull()) return R::failure(ErrorCode::InvalidInput, "thread face does not belong to the target body");
+            BRepAdaptor_Surface s(placed, false);
+            gp_Ax1 axis;
+            if (s.GetType() == GeomAbs_Cylinder) {
+                if (taperFamily)
+                    return R::failure(ErrorCode::Unsupported, "thread " + th.standard + " is tapered: it needs a conical face, not a cylinder");
+                axis = s.Cylinder().Axis();
+            } else if (s.GetType() == GeomAbs_Cone) {
+                if (!taperFamily)
+                    return R::failure(ErrorCode::Unsupported, "thread " + th.standard + " is cylindrical: it needs a cylindrical face, not a cone");
+                const double faceTaper = 2.0 * std::tan(std::abs(s.Cone().SemiAngle()));
+                if (std::abs(faceTaper - th.taper) > 0.02 * th.taper)
+                    return R::failure(ErrorCode::InvalidInput, "conical face taper " + number(faceTaper) + " does not match thread taper " + number(th.taper));
+                axis = s.Cone().Axis();
+            } else {
+                return R::failure(ErrorCode::InvalidInput, "cosmetic thread needs a cylindrical or conical face");
+            }
+            // Протяжённость грани вдоль оси по вершинам границы и диаметры на концах.
+            double lo = 1e300, hi = -1e300;
+            for (TopExp_Explorer vx(placed, TopAbs_VERTEX); vx.More(); vx.Next()) {
+                const double a = gp_Vec(axis.Location(), BRep_Tool::Pnt(TopoDS::Vertex(vx.Current()))).Dot(gp_Vec(axis.Direction()));
+                lo = std::min(lo, a);
+                hi = std::max(hi, a);
+            }
+            if (!(hi - lo > 1e-9)) return R::failure(ErrorCode::InvalidInput, "thread face has no extent along its axis");
+            // Радиус конуса на расстоянии a от Location (она же начало оси) вдоль оси.
+            auto coneRadius = [&](double a) {
+                const gp_Cone c = s.Cone();
+                return c.RefRadius() + a * std::tan(c.SemiAngle());
+            };
+            const bool cone = s.GetType() == GeomAbs_Cone;
+            // Внутренняя резьба - нормаль грани (из материала) направлена к оси.
+            double u0, u1, v0, v1;
+            BRepTools::UVBounds(placed, u0, u1, v0, v1);
+            BRepLProp_SLProps props(s, 0.5 * (u0 + u1), 0.5 * (v0 + v1), 1, 1e-9);
+            if (!props.IsNormalDefined()) return R::failure(ErrorCode::InvalidInput, "thread face normal is undefined");
+            gp_Dir normal = props.Normal();
+            if (placed.Orientation() == TopAbs_REVERSED) normal.Reverse();
+            const gp_Pnt mid = props.Value();
+            const gp_Vec radial = gp_Vec(mid.XYZ() - axis.Location().XYZ()) -
+                                  gp_Vec(axis.Direction()) * gp_Vec(axis.Location(), mid).Dot(gp_Vec(axis.Direction()));
+            const bool internal = gp_Vec(normal).Dot(radial) < 0.0;
+
+            // Вход и направление: цилиндр - у меньшей координаты вдоль оси; конус - у большего диаметра
+            // (диаметр убывает по направлению резьбы); reversed - противоположно.
+            bool fromLow = true;
+            if (cone) fromLow = coneRadius(lo) >= coneRadius(hi);
+            if (p.reversed) fromLow = !fromLow;
+            const double entryA = fromLow ? lo : hi;
+            gp_Dir dir = fromLow ? axis.Direction() : axis.Direction().Reversed();
+            const double faceLength = hi - lo;
+            const double length = p.length > 0.0 ? p.length : faceLength;
+            if (length > faceLength + 1e-6)
+                return R::failure(ErrorCode::InvalidInput, "thread length " + number(length) + " exceeds the face length " + number(faceLength));
+            const double entryDiameter = 2.0 * (cone ? coneRadius(entryA) : s.Cylinder().Radius());
+            const double tol = 1e-6 * std::max(1.0, th.nominal);
+            const double dMin = cone ? 0.8 * th.minor : th.minor - tol;
+            const double dMax = cone ? 1.05 * th.nominal : th.nominal + tol;
+            if (entryDiameter < dMin || entryDiameter > dMax)
+                return R::failure(ErrorCode::InvalidInput, "face diameter " + number(entryDiameter) + " does not fit thread " +
+                                                               threadSizeDesignation(th, p.hand, internal) + " (d1 " + number(th.minor) +
+                                                               ", d " + number(th.nominal) + ")");
+            ThreadSpec spec;
+            spec.standard = th.standard;
+            spec.designation = threadSizeDesignation(th, p.hand, internal);
+            spec.nominal = th.nominal;
+            spec.pitch = th.pitch;
+            spec.minor = th.minor;
+            spec.drill = entryDiameter;
+            spec.length = length;
+            spec.hand = p.hand;
+            spec.internal = internal;
+            spec.entry = axis.Location().Translated(gp_Vec(axis.Direction()) * entryA);
+            spec.direction = dir;
+            spec.taper = cone ? (p.reversed ? -th.taper : th.taper) : 0.0;
+            out.push_back(ThreadedFace{placed, spec});
+        }
+    } catch (const Standard_Failure& e) {
+        return R::failure(ErrorCode::OperationFailed, occtMessage("cosmeticThreads", e.what()));
+    }
+    return out;
 }
 
 ThreadSpec transformedThread(const ThreadSpec& spec, const gp_Trsf& transform) {
@@ -277,13 +409,22 @@ std::vector<std::pair<TopoDS_Shape, std::vector<std::pair<std::string, std::stri
     if (result.IsNull()) return out;
     struct Wall {
         TopoDS_Face face;
+        gp_Ax1 axis;
+        bool cone = false;
         gp_Cylinder cylinder;
+        gp_Cone coneSurface;
     };
     std::vector<Wall> walls;
     for (TopExp_Explorer ex(result, TopAbs_FACE); ex.More(); ex.Next()) {
         const TopoDS_Face& f = TopoDS::Face(ex.Current());
         BRepAdaptor_Surface s(f, false);
-        if (s.GetType() == GeomAbs_Cylinder) walls.push_back({f, s.Cylinder()});
+        if (s.GetType() == GeomAbs_Cylinder) {
+            Wall w{f, s.Cylinder().Axis(), false, s.Cylinder(), gp_Cone()};
+            walls.push_back(w);
+        } else if (s.GetType() == GeomAbs_Cone) {
+            Wall w{f, s.Cone().Axis(), true, gp_Cylinder(), s.Cone()};
+            walls.push_back(w);
+        }
     }
     for (const ThreadSpec& seed : seeds) {
         const double radius = seed.drill / 2.0;
@@ -292,11 +433,16 @@ std::vector<std::pair<TopoDS_Shape, std::vector<std::pair<std::string, std::stri
             const ThreadSpec copy = transformedThread(seed, t);
             const gp_Vec axis(copy.direction);
             for (const Wall& w : walls) {
-                if (std::abs(w.cylinder.Radius() - radius) > 1e-6 * std::max(1.0, radius)) continue;
-                if (!w.cylinder.Axis().Direction().IsParallel(copy.direction, 1e-9)) continue;
-                // Distance from the copied entry to the cylinder axis.
-                const gp_Vec toEntry(w.cylinder.Location(), copy.entry);
-                if (toEntry.Crossed(gp_Vec(w.cylinder.Axis().Direction())).Magnitude() > tol) continue;
+                if (w.cone != (seed.taper != 0.0)) continue;
+                if (!w.axis.Direction().IsParallel(copy.direction, 1e-9)) continue;
+                // Distance from the copied entry to the surface axis.
+                const gp_Vec toEntry(w.axis.Location(), copy.entry);
+                if (toEntry.Crossed(gp_Vec(w.axis.Direction())).Magnitude() > tol) continue;
+                // Radius of the wall at the entry plane (a cone: along its axis from the Location).
+                const double wallRadius = w.cone ? std::abs(w.coneSurface.RefRadius() + toEntry.Dot(gp_Vec(w.axis.Direction())) *
+                                                                                            std::tan(w.coneSurface.SemiAngle()))
+                                                 : w.cylinder.Radius();
+                if (std::abs(wallRadius - radius) > 1e-6 * std::max(1.0, radius)) continue;
                 // The wall must overlap the threaded length [0, length] along the axis.
                 double lo = 1e300, hi = -1e300;
                 for (TopExp_Explorer vx(w.face, TopAbs_VERTEX); vx.More(); vx.Next()) {

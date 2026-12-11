@@ -22,6 +22,8 @@
 #include <gp_Trsf.hxx>
 
 #include <cstddef>
+#include <functional>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -59,6 +61,10 @@ struct ThreadSpec {
     bool internal = true;              // внутренняя резьба (в отверстии)
     gp_Pnt entry;                      // центр входа резьбы
     gp_Dir direction = gp_Dir(0, 0, -1);  // направление резьбы от входа (в материал)
+    // Коническая резьба (ГОСТ 6211, 6111, 25229): изменение диаметра на единицу длины от входа
+    // (1/16); 0 - цилиндрическая. nominal, minor и drill - у входа. Атрибут «thread.taper»
+    // пишется только у конической резьбы (файлы без него читаются как цилиндрическая).
+    double taper = 0.0;
 };
 
 struct ThreadedFace {
@@ -343,6 +349,61 @@ struct RibParams {
 // OperationFailed (ребро не доходит до тела ни с одной стороны).
 Result<FeatureResult> rib(const TopoDS_Wire& contour, const gp_Ax3& placement, const TopoDS_Shape& target,
                           const RibParams& params);
+
+// ---------------------------------------------------------------- отверстие по профилю вращения (A4)
+
+// Точка полупрофиля отверстия: радиус и глубина от грани размещения по оси сверления. Первая
+// точка - ось на входе (0, 0), последняя - ось на дне; role - имя грани вращения, построенной
+// отрезком от предыдущей точки к этой ("Wall", "Step2Floor", ...); отрезок на оси граней не даёт.
+struct HoleProfilePoint {
+    double radius = 0.0;
+    double depth = 0.0;
+    std::string role;
+};
+
+// Строитель профиля: получает глубину, на которой инструмент гарантированно вышел из тела
+// (для сквозных отверстий), возвращает точки полупрофиля.
+using HoleProfileBuilder = std::function<Result<std::vector<HoleProfilePoint>>(double throughDepth)>;
+
+// Отверстие произвольного профиля вращения в target с осью через point на плоской грани face
+// (грань target). direction - ось сверления, по умолчанию против внешней нормали грани.
+// FeatureResult::roles - грани инструмента с именами role (в результат переходят по history);
+// hole() и все отверстия мастера строятся этой функцией.
+Result<FeatureResult> profiledHole(const TopoDS_Shape& target, const TopoDS_Face& face, const gp_Pnt& point,
+                                   const HoleProfileBuilder& profile,
+                                   const std::optional<gp_Dir>& direction = std::nullopt);
+
+// Коническое отверстие: диаметр entryDiameter у грани, диаметр убывает на taper (отношение
+// изменения диаметра к длине, например 1/50 ГОСТ 3129) на единицу глубины; Blind - на глубину
+// depth (дно плоское или конус сверла), Through - насквозь (диаметр на выходе должен быть > 0).
+struct ConicalHoleParams {
+    double entryDiameter = 10.0;
+    double taper = 0.02;
+    HoleEnd end = HoleEnd::Blind;
+    double depth = 20.0;
+    bool drillPoint = false;
+    double drillPointAngle = 2.0594885173533086;
+};
+Result<FeatureResult> conicalHole(const TopoDS_Shape& target, const TopoDS_Face& face, const gp_Pnt& point,
+                                  const ConicalHoleParams& params,
+                                  const std::optional<gp_Dir>& direction = std::nullopt);
+
+// Ступенчатое отверстие: цилиндрические ступени от грани вглубь, плоские уступы между ними
+// (Step<k>Wall, Step<k>Floor - уступ при входе в ступень k > 1). Blind - длина каждой ступени,
+// Through - последняя ступень проходит насквозь (её length не используется).
+struct HoleStep {
+    double diameter = 0.0;
+    double length = 0.0;
+};
+struct SteppedHoleParams {
+    std::vector<HoleStep> steps;
+    HoleEnd end = HoleEnd::Blind;
+    bool drillPoint = false;
+    double drillPointAngle = 2.0594885173533086;
+};
+Result<FeatureResult> steppedHole(const TopoDS_Shape& target, const TopoDS_Face& face, const gp_Pnt& point,
+                                  const SteppedHoleParams& params,
+                                  const std::optional<gp_Dir>& direction = std::nullopt);
 
 // ---------------------------------------------------------------- резьбовое отверстие
 
