@@ -32,7 +32,7 @@
 | `assembly_bracket_pins_ap214.step` | AP214 | сборка XCAF: BASE_PLATE (красная) ×1, PIN (синий) ×2, SPACER (зелёная) ×1 | abc + 2πrp²hp + π(Rs²−rs²)hs | 12+4=16 |
 | `assembly_bracket_pins_ap242.step` | AP242 | та же сборка в AP242 | то же | 16 |
 
-IGES-копии части моделей (тот же генератор, `IGESCAFControl_Writer`, единица мм) перечислены
+IGES-копии 20 файлов (этап C4, `docs/modeling/EXCHANGE_LEVEL2.md`; 12 тел и 8 наборов поверхностей; тот же генератор, `IGESCAFControl_Writer`, единица мм) перечислены
 в разделе `iges` манифеста: `file`, `model` (имя модели в `models`, чьи формулы — эталон) и
 `mode` (`brep` — тела, тип 186; `faces` — только обрезанные поверхности, тип 144, читатель
 сшивает их в тело):
@@ -44,8 +44,23 @@ IGES-копии части моделей (тот же генератор, `IGES
 | `l_bracket_60x40x8_w30.igs` | `l_bracket_60x40x8_w30` | brep |
 | `plate_120x80x10_hole_d20_faces.igs` | `plate_120x80x10_hole_d20` | faces |
 | `assembly_bracket_pins.igs` | `assembly_bracket_pins_ap214` | brep (4 тела под одним корнем) |
+| `tube_R30_r10_h40.igs` | `tube_R30_r10_h40` | brep |
+| `plate_120x80x10_hole_d20.igs` | `plate_120x80x10_hole_d20` | brep |
+| `torus_R50_r10.igs` | `torus_R50_r10` | brep |
+| `sphere_R25.igs` | `sphere_R25` | brep |
+| `frustum_R30_R10_h40.igs` | `frustum_R30_R10_h40` | brep |
+| `plate_100x60x10_corner_fillets_r8.igs` | `plate_100x60x10_corner_fillets_r8` | brep |
+| `box_80x60x40_all_fillets_r5.igs` | `box_80x60x40_all_fillets_r5` | brep |
+| `multibody_two_boxes.igs` | `multibody_two_boxes` | brep |
+| `box_100x60x20_faces.igs` | `box_100x60x20` | faces |
+| `cylinder_r20_h50_faces.igs` | `cylinder_r20_h50` | faces |
+| `tube_R30_r10_h40_faces.igs` | `tube_R30_r10_h40` | faces |
+| `frustum_R30_R10_h40_faces.igs` | `frustum_R30_R10_h40` | faces |
+| `l_bracket_60x40x8_w30_faces.igs` | `l_bracket_60x40x8_w30` | faces |
+| `plate_100x60x10_corner_fillets_r8_faces.igs` | `plate_100x60x10_corner_fillets_r8` | faces |
+| `box_80x60x40_all_fillets_r5_faces.igs` | `box_80x60x40_all_fillets_r5` | faces |
 
-Их читают `test_kernel_iges` (native), `tests/wasm/exchange.test.mjs` (WASM) и сквозной тест
+Объём и площадь каждого файла после чтения сверяются с формулой модели (не с результатом записи); тор в режиме поверхностей в корпус не входит (OCCT читает такую грань с нулевой площадью, писатель отказывает с `Unsupported`). Их читают `test_kernel_iges` (native), `tests/wasm/exchange.test.mjs` (WASM) и сквозной тест
 `tests/e2e-app/exchange.spec.ts`.
 
 Для каждой модели манифест содержит также площадь поверхности (формула в поле

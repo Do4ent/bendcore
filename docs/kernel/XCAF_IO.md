@@ -249,10 +249,29 @@ OCCT, и вход всегда проходит через файл. Три вх
 модуля (линейная память) и в MEMFS (`ofstream` → `buffer.slice`, куча JS). Замер на 105,8 МиБ —
 `docs/qa/PERFORMANCE.md`, раздел 7, «Импорт в сборку и в деталь».
 
+Режим обрезанных поверхностей (`IgesWriteMode::Faces`) не записывает грань, замкнутую по обоим
+параметрам (тор): OCCT читает такую грань с нулевой площадью, поэтому `writeIgesAssembly`
+возвращает `Unsupported` с указанием режима тел (B-rep). Сфера (одна грань, замкнутая по одному
+параметру) записывается и читается: при сшивке грань без соседей оборачивается в оболочку и
+превращается в тело. PMI в IGES не пишется (`Unsupported`).
+
+Корпус проверки IGES — 20 файлов (`tests/corpus/generated/*.igs`, 12 тел и 8 наборов
+поверхностей; список и эталоны в `manifest.json`, генератор `tests/corpus/generate_corpus.cpp`):
+объём и площадь после чтения сверяются с формулами моделей (`test_kernel_iges`, тесты
+`CommittedCorpus` и `RoundTripOfTheStepCorpusAgainstFormulas`).
+
 Ограничения IGES: нет структуры изделия, атрибутов PRODUCT/NAUO и слоёв при записи; сборка
 читается плоским списком деталей; статические параметры OCCT (`Interface_Static`) общие для
 процесса — одновременная запись IGES из нескольких потоков не поддерживается (WASM-модули
 однопоточны).
+
+## PMI и сетки с цветом
+
+`AssemblyDefinition::pmi` (`PmiData`) — размеры, допуски формы и расположения, базы детали;
+пишется `writeStepAssembly` только в протоколе AP242 (иначе `InvalidInput`), обратно не читается.
+`include/bendcore/kernel/mesh_formats.hpp` — `exportGltf` (GLB или .gltf со встроенным буфером)
+и `exportObj` (OBJ в мм и .mtl) через `RWGltf_CafWriter` и `RWObj_CafWriter`. Подробно —
+`docs/modeling/EXCHANGE_LEVEL2.md`.
 
 ## Как тестировать
 

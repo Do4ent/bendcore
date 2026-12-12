@@ -53,3 +53,11 @@ TKService
 TKDESTEP
 TKDEIGES
 TKDESTL
+# glTF 2.0 and Wavefront OBJ writers (docs/modeling/EXCHANGE_LEVEL2.md). TKRWMesh is the common
+# mesh-exchange base (RWMesh_CoordinateSystemConverter, face iterators, material maps).
+# TKDEGLTF writes glTF only when OCCT is built with RapidJSON (USE_RAPIDJSON=ON, the vendored
+# headers in third_party/rapidjson); build_occt.sh, build_occt_wasm.sh and build_occt_extra.sh
+# (adds the three to an existing install) take care of it.
+TKRWMesh
+TKDEGLTF
+TKDEOBJ

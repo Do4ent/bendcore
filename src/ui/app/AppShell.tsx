@@ -158,7 +158,7 @@ const AppShell: React.FC = () => {
   /** Export and mass properties of part tabs: one modeling worker, started on first use. */
   const partExchange = useMemo(() => new PartExchange(() => loadModelingFrom(defaultModelingBaseUrl())), []);
   useEffect(() => () => partExchange.dispose(), [partExchange]);
-  const [partExport, setPartExport] = useState<{ name: string; text: string } | null>(null);
+  const [partExport, setPartExport] = useState<{ name: string; text: string; measurements?: { id: string; label: string; type: string; value: number; dangling: boolean }[] } | null>(null);
   const [massOpen, setMassOpen] = useState(false);
   const [partDensity, setPartDensity] = useState('7850');
   /** Tabs whose draft changed since the last write (or must be deleted). */
@@ -471,7 +471,15 @@ const AppShell: React.FC = () => {
     const tab = tabsRef.current.find((x) => x.id === active);
     if (!tab) return;
     if (tab.kind === 'part') {
-      if (tab.snapshot) setPartExport({ name: tab.snapshot.name, text: tab.snapshot.text });
+      if (tab.snapshot) {
+        const { name, text } = tab.snapshot;
+        setPartExport({ name, text });
+        // The saved measurements are the dimensions of the STEP PMI; the dialog works without them.
+        partExchange
+          .measurements(text)
+          .then((measurements) => setPartExport((p) => (p && p.text === text ? { ...p, measurements } : p)))
+          .catch(() => undefined);
+      }
       return;
     }
     setTabs((list) => list.map((x) => (x.id === tab.id ? { ...x, exportRequest: x.exportRequest + 1 } : x)));
@@ -1028,6 +1036,8 @@ const AppShell: React.FC = () => {
           {partExport && (
             <ExportDialog
               name={partExport.name}
+              measurements={partExport.measurements}
+              onStats={(options) => partExchange.meshStats(partExport.text, options)}
               onExport={(format, options) => partExchange.exportFile(partExport.text, format, options)}
               onSaved={(name, size) => notify('info', t('exchange.saved', { name, size }))}
               onClose={() => setPartExport(null)}

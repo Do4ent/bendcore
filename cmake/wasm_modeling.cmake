@@ -25,7 +25,10 @@ set(BENDCORE_WASM_MODELING_OPT "Oz" CACHE STRING "Optimisation level of bendcore
 add_executable(bendcore_modeling_wasm
   ${BENDCORE_WASM_MODELING_ROOT}/src/wasm/modeling_bindings.cpp
   ${BENDCORE_WASM_MODELING_ROOT}/src/wasm/sketch_editor_bindings.cpp
-  ${BENDCORE_WASM_MODELING_ROOT}/src/wasm/dxf_sketch_bindings.cpp)
+  ${BENDCORE_WASM_MODELING_ROOT}/src/wasm/dxf_sketch_bindings.cpp
+  # ISO 286 limit deviations for the PMI of the STEP export: the one self-contained source of
+  # the drawing annotations (no link to the drawing library).
+  ${BENDCORE_WASM_MODELING_ROOT}/src/drawing_v2/annotations/tolerances.cpp)
 target_link_libraries(bendcore_modeling_wasm PRIVATE bendcore_modeling_document bendcore_modeling_sketch bendcore_formula
   bendcore_dxf
   bendcore_kernel_xcaf bendcore_kernel_analysis)  # export and mass properties, docs/ui/DATA_EXCHANGE.md
@@ -108,6 +111,13 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/dxf_sketch.test.mjs"
             --module "${BENDCORE_WASM_MODELING_OUT}")
   set_tests_properties(wasm_dxf_sketch PROPERTIES TIMEOUT 300)
+  # Data exchange of level 2 (PART_LEVEL2_PLAN C4, docs/modeling/EXCHANGE_LEVEL2.md): glTF/GLB, OBJ with
+  # colours, 3MF/STL precision, STEP AP242 PMI, read back by independent readers against formulas.
+  add_test(NAME wasm_exchange_level2
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/exchange_level2.test.mjs"
+            --module "${BENDCORE_WASM_MODELING_OUT}"
+            --kernel "${CMAKE_BINARY_DIR}/wasm_kernel")
+  set_tests_properties(wasm_exchange_level2 PROPERTIES TIMEOUT 600)
   # Configuration table (docs/modeling/PART_DOCUMENT.md, "Таблица параметров"): block with three
   # configurations against the volume formula, CSV and file round trips, errors.
   add_test(NAME wasm_part_configurations

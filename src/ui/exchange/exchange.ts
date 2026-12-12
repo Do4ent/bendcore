@@ -5,22 +5,35 @@
  * assembly or an imported shape); nothing here produces geometry.
  */
 
-import type { ExportFormat, ExportOptions, MassProperties } from '../../wasm/bendcore_kernel_api.mjs';
+import type { ExportFormat, ExportOptions, MassProperties, PmiDimensionSpec } from '../../wasm/bendcore_kernel_api.mjs';
 
-export type { ExportFormat, ExportOptions, MassProperties };
+export type { ExportFormat, ExportOptions, MassProperties, PmiDimensionSpec };
 
 export type ImportFormat = 'step' | 'iges';
 
 /** Every format is offered for parts, assemblies and imported models. */
-export const EXPORT_FORMATS: ExportFormat[] = ['step', 'iges', 'stl', '3mf'];
+export const EXPORT_FORMATS: ExportFormat[] = ['step', 'iges', 'stl', '3mf', 'glb', 'gltf', 'obj', 'obj-zip'];
 
-export const EXTENSIONS: Record<ExportFormat, string> = { step: 'step', iges: 'igs', stl: 'stl', '3mf': '3mf' };
+export const EXTENSIONS: Record<ExportFormat, string> = {
+  step: 'step',
+  iges: 'igs',
+  stl: 'stl',
+  '3mf': '3mf',
+  glb: 'glb',
+  gltf: 'gltf',
+  obj: 'obj',
+  'obj-zip': 'zip',
+};
 
 export const MEDIA_TYPES: Record<ExportFormat, string> = {
   step: 'model/step',
   iges: 'model/iges',
   stl: 'model/stl',
   '3mf': 'model/3mf',
+  glb: 'model/gltf-binary',
+  gltf: 'model/gltf+json',
+  obj: 'model/obj',
+  'obj-zip': 'application/zip',
 };
 
 /** Extensions accepted by "Import STEP/IGES" inputs. */
@@ -35,7 +48,7 @@ export function importFormatOf(fileName: string): ImportFormat | null {
 /** Name of a document without the bendcore extensions and the path. */
 export function baseNameOf(fileName: string): string {
   const leaf = fileName.split(/[\\/]/).pop() ?? fileName;
-  const stem = leaf.replace(/(\.bcpart|\.bcasm|\.bcdrw)?\.json$/i, '').replace(/\.(step|stp|iges|igs|stl|3mf)$/i, '');
+  const stem = leaf.replace(/(\.bcpart|\.bcasm|\.bcdrw)?\.json$/i, '').replace(/\.(step|stp|iges|igs|stl|3mf|glb|gltf|obj)$/i, '');
   return stem.trim() || 'model';
 }
 
@@ -52,6 +65,29 @@ export interface ExportForm {
   stlFormat: 'binary' | 'ascii';
   linearDeflection: string;
   angularDeflectionDeg: string;
+  /** Precision preset of the mesh formats; 'custom' takes the two fields above. */
+  precision: PrecisionPreset | 'custom';
+  /** OBJ axes. */
+  objUp: 'z' | 'y';
+  /** The material colour of the part goes to glTF, OBJ (.mtl) and 3MF. */
+  colors: boolean;
+  /** STEP: write the dimensions and tolerances (PMI, AP242). */
+  pmi: boolean;
+}
+
+export type PrecisionPreset = 'draft' | 'standard' | 'fine';
+
+/** Deflections of the presets: chordal (mm) and angular (degrees). */
+export const PRECISION_PRESETS: Record<PrecisionPreset, { linearDeflection: number; angularDeflectionDeg: number }> = {
+  draft: { linearDeflection: 0.2, angularDeflectionDeg: 30 },
+  standard: { linearDeflection: 0.05, angularDeflectionDeg: 20 },
+  fine: { linearDeflection: 0.01, angularDeflectionDeg: 10 },
+};
+
+/** Form values of a preset (the text fields show its numbers). */
+export function presetFields(preset: PrecisionPreset): Pick<ExportForm, 'linearDeflection' | 'angularDeflectionDeg'> {
+  const p = PRECISION_PRESETS[preset];
+  return { linearDeflection: String(p.linearDeflection), angularDeflectionDeg: String(p.angularDeflectionDeg) };
 }
 
 export const DEFAULT_EXPORT_FORM: ExportForm = {
@@ -62,24 +98,101 @@ export const DEFAULT_EXPORT_FORM: ExportForm = {
   stlFormat: 'binary',
   linearDeflection: '0.05',
   angularDeflectionDeg: '20',
+  precision: 'standard',
+  objUp: 'z',
+  colors: true,
+  pmi: false,
 };
 
 /** Ranges the kernel accepts (src/wasm/exchange_common.hpp, meshOptions). */
 export const DEFLECTION_RANGE = { min: 0.0001, max: 100 };
 export const ANGLE_RANGE = { min: 0.5, max: 90 };
 
-export type ExportFormError = { field: 'linearDeflection' | 'angularDeflectionDeg'; min: number; max: number };
+export type ExportFormError =
+  | { field: 'linearDeflection' | 'angularDeflectionDeg'; min: number; max: number }
+  | { field: 'pmi'; row: PmiRowError };
 
 export function isMeshFormat(format: ExportFormat): boolean {
-  return format === 'stl' || format === '3mf';
+  return format === 'stl' || format === '3mf' || format === 'glb' || format === 'gltf' || format === 'obj' || format === 'obj-zip';
+}
+
+/** Formats that carry the material colour of the part. */
+export function isColorFormat(format: ExportFormat): boolean {
+  return format === '3mf' || format === 'glb' || format === 'gltf' || format === 'obj-zip';
+}
+
+/** One saved measurement of the part as a candidate dimension of STEP PMI. */
+export interface PmiRow {
+  id: string;
+  label: string;
+  /** distance, angle, radius, length (areas are not dimensions and are not offered). */
+  type: string;
+  value: number;
+  include: boolean;
+  /** Radius measurement written as a diameter (DIMENSIONAL_SIZE of a hole or a shaft). */
+  diameter: boolean;
+  /** ISO 286 class ("H7", "k6"); when not empty it replaces upper/lower. */
+  toleranceClass: string;
+  upper: string;
+  lower: string;
+}
+
+export type PmiRowError = { id: string; field: 'upper' | 'lower' | 'order' };
+
+/** Rows for the saved measurements that can be dimensions (not dangling, not areas). */
+export function pmiRowsOf(measurements: readonly { id: string; label: string; type: string; value: number; dangling: boolean }[]): PmiRow[] {
+  return measurements
+    .filter((m) => !m.dangling && m.type !== 'area')
+    .map((m) => ({ id: m.id, label: m.label || m.id, type: m.type, value: m.value, include: true, diameter: false, toleranceClass: '', upper: '', lower: '' }));
+}
+
+function deviation(text: string): number | null {
+  const trimmed = text.trim().replace(',', '.');
+  if (trimmed === '') return 0;
+  const v = Number(trimmed);
+  return Number.isFinite(v) ? v : null;
+}
+
+/** options.pmi of the rows, or the first row and field that does not parse. */
+export function pmiSpec(rows: readonly PmiRow[]): { dimensions: PmiDimensionSpec[] } | { error: PmiRowError } {
+  const dimensions: PmiDimensionSpec[] = [];
+  for (const row of rows) {
+    if (!row.include) continue;
+    const spec: PmiDimensionSpec = { id: row.id };
+    if (row.type === 'radius' && row.diameter) spec.diameter = true;
+    const cls = row.toleranceClass.trim();
+    if (cls) {
+      spec.class = cls;
+    } else if (row.upper.trim() !== '' || row.lower.trim() !== '') {
+      const upper = deviation(row.upper);
+      const lower = deviation(row.lower);
+      if (upper === null) return { error: { id: row.id, field: 'upper' } };
+      if (lower === null) return { error: { id: row.id, field: 'lower' } };
+      if (upper < lower) return { error: { id: row.id, field: 'order' } };
+      spec.upper = upper;
+      spec.lower = lower;
+    }
+    dimensions.push(spec);
+  }
+  return { dimensions };
 }
 
 /** Options for exportFile, or the field that is out of range. */
-export function exportOptions(form: ExportForm, name: string): { options: ExportOptions } | { error: ExportFormError } {
+export function exportOptions(
+  form: ExportForm,
+  name: string,
+  pmiRows: readonly PmiRow[] = [],
+): { options: ExportOptions } | { error: ExportFormError } {
   const options: ExportOptions = { name: baseNameOf(name) };
   if (form.format === 'step') {
-    options.schema = form.schema;
+    // PMI exists in AP242 only: the schema follows the choice.
+    options.schema = form.pmi ? 'AP242' : form.schema;
     options.unit = form.unit;
+    if (form.pmi) {
+      const spec = pmiSpec(pmiRows);
+      if ('error' in spec) return { error: { field: 'pmi', row: spec.error } };
+      options.pmi = spec;
+    }
   } else if (form.format === 'iges') {
     options.igesMode = form.igesMode;
     options.unit = form.unit;
@@ -95,6 +208,8 @@ export function exportOptions(form: ExportForm, name: string): { options: Export
     options.linearDeflection = deflection;
     options.angularDeflectionDeg = angle;
     if (form.format === 'stl') options.stlFormat = form.stlFormat;
+    if (form.format === 'obj' || form.format === 'obj-zip') options.objUp = form.objUp;
+    if (isColorFormat(form.format) && !form.colors) options.colors = false;
   }
   return { options };
 }

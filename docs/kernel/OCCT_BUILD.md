@@ -51,7 +51,10 @@ TKTObj, TKDEVRML/OBJ/PLY, TKRWMesh, TKXMesh, TKExpress, TKHelix, TKDECascade).
 | TKV3d | `AIS_*`, `Prs3d_*`, `SelectMgr_*` | **добавлен по требованию линковщика**, см. ниже |
 | TKService | `Graphic3d_*`, `Aspect_*`, `Image_*` | **добавлен по требованию линковщика**, см. ниже |
 | TKDESTEP | `STEPControl_*`, `STEPCAFControl_*` | импорт и экспорт STEP AP203/214/242 |
-| TKDEIGES | `IGESControl_*`, `IGESCAFControl_*` | импорт IGES |
+| TKDEIGES | `IGESControl_*`, `IGESCAFControl_*` | импорт и экспорт IGES |
+| TKRWMesh | `RWMesh_*`: преобразование систем координат и единиц, итераторы граней, материалы | основа писателей glTF и OBJ (этап C4) |
+| TKDEGLTF | `RWGltf_CafWriter` | экспорт glTF 2.0 / GLB с цветом (этап C4); нужен RapidJSON при сборке OCCT |
+| TKDEOBJ | `RWObj_CafWriter` | экспорт OBJ + MTL с цветом (этап C4) |
 | TKDESTL | `StlAPI_*`, `RWStl` | экспорт STL (фаза 2) |
 
 ### Тулкиты, добавленные к стартовому списку раздела 3 плана
@@ -79,18 +82,20 @@ TKService, TKV3d, TKVCAF), её нельзя убрать без патча OCCT
 - **ApplicationFramework**: форматы хранения OCAF TKBin*, TKXml*, TKStd*, TKTObj* —
   у bendcore собственный формат документа (фаза 1, п. 6); BRep сериализуется через
   `BRepTools`/`BinTools` из TKBRep/TKTopAlgo.
-- **DataExchange**: TKDEVRML, TKDEOBJ, TKDEGLTF, TKDEPLY, TKDECascade, TKRWMesh,
-  TKBinXCAF, TKXmlXCAF — форматы не входят в v1.0. glTF понадобится — добавить
-  TKRWMesh + TKDEGLTF (и RapidJSON для записи).
+- **DataExchange**: TKDEVRML, TKDEPLY, TKDECascade, TKBinXCAF, TKXmlXCAF — форматы не входят
+  в v1.0. TKRWMesh, TKDEGLTF и TKDEOBJ включены с этапа C4 (экспорт glTF и OBJ); RapidJSON для записи
+  glTF — заголовки в `third_party/rapidjson` (MIT), `-DUSE_RAPIDJSON=ON` в `build_occt.sh` и
+  `build_occt_wasm.sh`. К уже собранной установке три тулкита добавляет
+  `third_party/build_occt_extra.sh native|wasm|wasm-mt` (без полной пересборки OCCT).
 - **ModelingAlgorithms**: TKXMesh (плагин сетки), TKExpress (генератор EXPRESS),
   TKHelix (спирали; понадобится для резьбы с геометрией витков — добавить тогда).
 - **Draw** целиком (Tcl/Tk), сторонние библиотеки FreeType, FreeImage, FFmpeg,
-  OpenVR, VTK, TBB, RapidJSON, Draco, Eigen.
+  OpenVR, VTK, TBB, Draco, Eigen (RapidJSON — только заголовки для TKDEGLTF).
 
 ## 2. Native
 
 ```bash
-# OCCT (один раз; 29 тулкитов из occt_toolkits.txt, 249 МиБ статических библиотек;
+# OCCT (один раз; 32 тулкита из occt_toolkits.txt (29 до этапа C4 + TKRWMesh, TKDEGLTF, TKDEOBJ), около 250 МиБ статических библиотек;
 # с проверками в Release и C++20 — раздел 6)
 OCCT_INSTALL=$PWD/third_party/occt-install-checked third_party/build_occt.sh
 

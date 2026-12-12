@@ -336,9 +336,22 @@ export class PartDocumentHandle {
     return this.#call('docProperties', target, density);
   }
 
-  /** File bytes of a target body: format 'step' | 'iges' | 'stl' | '3mf' (docs/ui/DATA_EXCHANGE.md). */
+  /**
+   * File bytes of a target body: format 'step' | 'iges' | 'stl' | '3mf' | 'glb' | 'gltf' | 'obj' |
+   * 'obj-zip' (docs/ui/DATA_EXCHANGE.md, docs/modeling/EXCHANGE_LEVEL2.md). The mesh formats with
+   * colours carry the material colour of the part; options.pmi adds the dimensions and
+   * tolerances of the saved measurements to a STEP AP242 file (target 'final').
+   */
   exportFile(format, options = {}, target = 'final') {
     return this.#call('docExport', target, format, options);
+  }
+
+  /**
+   * { triangles, vertices, area, volume } of the tessellation the mesh formats take with
+   * options.linearDeflection / angularDeflectionDeg: what a precision costs, before export.
+   */
+  meshStats(options = {}, target = 'final') {
+    return this.#call('docMeshStats', target, options);
   }
 
   /** Mass, centre of mass, inertia tensor and principal axes for a density in kg/m³. */

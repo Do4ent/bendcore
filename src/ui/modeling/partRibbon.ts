@@ -84,7 +84,7 @@ export const PART_GROUPS: Record<PartTabId, string[]> = {
   features: ['body', 'holes', 'edges', 'modify', 'special', 'sheetMetal', 'bodies', 'other'],
   patterns: ['featurePatterns', 'bodyPatterns'],
   reference: ['datums', 'referenceData'],
-  analysis: ['measure', 'configurations'],
+  analysis: ['measure', 'configurations', 'exchange'],
 };
 
 export interface CatalogType {
@@ -110,6 +110,8 @@ export interface PartRibbonState {
   /** The part has bodies / inserted parts with a link (A6). */
   bodies?: number;
   derivedSources?: number;
+  /** A body exists that can be written to a file. */
+  canExport: boolean;
 }
 
 export interface PartRibbonActions {
@@ -120,6 +122,8 @@ export interface PartRibbonActions {
   undo(): void;
   redo(): void;
   createDrawing?: () => void;
+  /** Opens the export dialog; the format preselects glTF (glb), OBJ, or STEP with PMI. */
+  exportModel(preset?: 'glb' | 'obj-zip' | 'step-pmi'): void;
   drawSketch(): void;
   /** Sketch plane choice (rendered by the editor). */
   plane(): ReactNode;
@@ -311,6 +315,25 @@ export function partRibbon(t: Translate, s: PartRibbonState, a: PartRibbonAction
     disabled: docOff || s.configurationRows === 0,
     onClick: a.checkConfigurations,
   });
+  const exportOff = !s.ready || s.busy || !s.canExport;
+  const exportItems: [string, string, string, 'export-model' | 'export-mesh' | 'export-pmi', 'glb' | 'obj-zip' | 'step-pmi' | undefined, 'large' | 'small'][] = [
+    ['exportModel', 'ribbon-export', 'ribbon.exportModel', 'export-model', undefined, 'large'],
+    ['exportGltf', 'ribbon-export-gltf', 'ribbon.exportGltf', 'export-mesh', 'glb', 'small'],
+    ['exportObj', 'ribbon-export-obj', 'ribbon.exportObj', 'export-mesh', 'obj-zip', 'small'],
+    ['exportStepPmi', 'ribbon-export-step-pmi', 'ribbon.exportStepPmi', 'export-pmi', 'step-pmi', 'small'],
+  ];
+  for (const [id, testId, label, icon, preset, size] of exportItems) {
+    push('exchange', {
+      id,
+      testId,
+      icon,
+      label: t(label as MessageKey),
+      tip: t(`ribbon.tip.${id}` as MessageKey),
+      size,
+      disabled: exportOff,
+      onClick: () => a.exportModel(preset),
+    });
+  }
 
   const tabs: RibbonTab[] = (Object.keys(PART_GROUPS) as PartTabId[]).map((tab) => ({
     id: tab,

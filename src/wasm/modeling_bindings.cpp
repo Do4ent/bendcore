@@ -14,6 +14,8 @@
 // Element indices of a target follow TopExp::MapShapes order, i.e. they coincide with the
 // faceIndex/edgeIndex of its tessellation and with the element map of its NamedShape.
 
+#include <bendcore/drawing_v2/tolerances.hpp>
+#include <bendcore/kernel/material.hpp>
 #include <bendcore/kernel/result.hpp>
 #include <bendcore/kernel/shape.hpp>
 #include <bendcore/kernel/tessellation.hpp>
@@ -1940,16 +1942,186 @@ val docProperties(std::uint32_t handle, val target, val density) {
     });
 }
 
-// Export of a target shape to STEP / IGES / STL / 3MF (docs/ui/DATA_EXCHANGE.md): the part as a
-// single XCAF definition named options.name. Uint8Array of the file.
+// Colour of the part for the mesh formats with colours (glTF, OBJ, 3MF): the library colour of
+// the material of the active configuration; none for "none", an unknown id or "custom".
+std::optional<k::AssemblyColor> partMaterialColor(const m::PartDocument& doc) {
+    const std::string id = doc.effectiveProperties().material;
+    if (id.empty()) return std::nullopt;
+    for (const k::Material& mat : k::builtInMaterials()) {
+        if (mat.id == id) return k::AssemblyColor{mat.color.r / 255.0, mat.color.g / 255.0, mat.color.b / 255.0, 1.0};
+    }
+    return std::nullopt;
+}
+
+// Element {kind, index} of the final shape -> element of the kernel TopologyIndex that the PMI
+// writer takes (the two numberings are built independently, so go through the sub-shape).
+k::PmiElement pmiElement(const m::NamedShape& shape, const k::TopologyIndex& index, m::ElementKind kind,
+                         std::size_t position, const std::string& what) {
+    if (position >= shape.count(kind)) throw InputError(what + ": element " + std::to_string(position) + " does not exist");
+    const TopoDS_Shape& sub = shape.element(kind, position);
+    std::optional<std::uint32_t> found;
+    k::PmiElement e;
+    switch (kind) {
+        case m::ElementKind::Face: found = index.faceIndex(sub); e.kind = k::PmiElementKind::Face; break;
+        case m::ElementKind::Edge: found = index.edgeIndex(sub); e.kind = k::PmiElementKind::Edge; break;
+        case m::ElementKind::Vertex: found = index.vertexIndex(sub); e.kind = k::PmiElementKind::Vertex; break;
+    }
+    if (!found) throw InputError(what + ": the element is not part of the exported shape");
+    e.index = *found;
+    return e;
+}
+
+k::PmiElement pmiElementFromJs(const m::NamedShape& shape, const k::TopologyIndex& index, const val& ref,
+                               const std::string& what) {
+    if (!isObject(ref)) throw InputError(what + " must be {kind, index}");
+    const auto kind = m::elementKindFromString(requireString(ref["kind"], what + ".kind"));
+    if (!kind) throw InputError(what + ".kind must be 'face', 'edge' or 'vertex'");
+    const int position = requireInt(ref["index"], what + ".index");
+    if (position < 0) throw InputError(what + ".index must not be negative");
+    return pmiElement(shape, index, *kind, static_cast<std::size_t>(position), what);
+}
+
+double finiteNumber(const val& v, const std::string& what) {
+    if (!v.isNumber() || !std::isfinite(v.as<double>())) throw InputError(what + " must be a finite number");
+    return v.as<double>();
+}
+
+// options.pmi of an AP242 export (docs/modeling/EXCHANGE_LEVEL2.md, "PMI"):
+//   {dimensions?: 'all' | [{id, diameter?, class?, upper?, lower?}],
+//    datums?: [{label, element: {kind, index}}],
+//    geometric?: [{type, element, value, diameterZone?, datums?: ['A', ...]}]}
+// Dimensions are the saved measurements (Measure001...) written as DIMENSIONAL_LOCATION /
+// DIMENSIONAL_SIZE / ANGULAR_LOCATION with their current values; `class` ("H7", "k6") takes the
+// limit deviations from ISO 286 for the nominal size, upper/lower are explicit deviations (mm,
+// degrees for an angle). Element indices are those of the final shape, as everywhere in the API.
+k::PmiData pmiFromJs(m::PartDocument& doc, const m::NamedShape& shape, const val& spec) {
+    k::PmiData pmi;
+    auto topology = k::TopologyIndex::build(k::Shape(shape.shape()));
+    if (!topology) throw InputError(topology.error().message);
+    const k::TopologyIndex& index = topology.value();
+    if (!isObject(spec)) throw InputError("options.pmi must be an object");
+
+    const std::vector<m::MeasurementInfo> measurements = doc.measurements();
+    auto dimensionOf = [&](const m::MeasurementInfo& info, const val& entry) {
+        const std::string what = "options.pmi.dimensions[" + info.saved.id + "]";
+        if (info.dangling) throw InputError(what + ": the measurement is dangling (" + info.reason + ")");
+        k::PmiDimension d;
+        const bool asDiameter = isObject(entry) && optionalBool(entry, "diameter", false, what);
+        switch (info.saved.type) {
+            case m::MeasurementType::Distance: d.type = k::PmiDimensionType::LinearDistance; break;
+            case m::MeasurementType::Angle: d.type = k::PmiDimensionType::Angle; break;
+            case m::MeasurementType::Radius: d.type = asDiameter ? k::PmiDimensionType::Diameter : k::PmiDimensionType::Radius; break;
+            case m::MeasurementType::Length: d.type = k::PmiDimensionType::Length; break;
+            case m::MeasurementType::Area: throw InputError(what + ": an area is not a dimension");
+        }
+        d.value = d.type == k::PmiDimensionType::Diameter ? info.diameter : info.value;
+        if (!(d.value > 0.0)) throw InputError(what + ": the value is not positive");
+        d.elements.push_back(pmiElement(shape, index, info.saved.a.kind, info.indexA, what + ".a"));
+        if (info.saved.b) d.elements.push_back(pmiElement(shape, index, info.saved.b->kind, info.indexB, what + ".b"));
+        if (isObject(entry)) {
+            const bool hasClass = present(entry["class"]);
+            const bool hasUpper = present(entry["upper"]);
+            const bool hasLower = present(entry["lower"]);
+            if (hasClass && (hasUpper || hasLower)) throw InputError(what + ": give either class or upper/lower, not both");
+            if (hasClass) {
+                if (d.type == k::PmiDimensionType::Angle) throw InputError(what + ": an ISO 286 class does not apply to an angle");
+                const std::string cls = requireString(entry["class"], what + ".class");
+                auto dev = bendcore::drawing_v2::annotations::limitDeviations(d.value, cls);
+                if (!dev) throw InputError(what + ": " + dev.error().message);
+                d.tolerance = k::PmiTolerance{dev.value().upperUm / 1000.0, dev.value().lowerUm / 1000.0};
+                d.toleranceClass = cls;
+            } else if (hasUpper || hasLower) {
+                k::PmiTolerance t;
+                t.upper = hasUpper ? finiteNumber(entry["upper"], what + ".upper") : 0.0;
+                t.lower = hasLower ? finiteNumber(entry["lower"], what + ".lower") : 0.0;
+                if (t.upper < t.lower) throw InputError(what + ": upper must not be below lower");
+                d.tolerance = t;
+            }
+        }
+        return d;
+    };
+
+    const val dims = spec["dimensions"];
+    if (!present(dims) || (dims.isString() && dims.as<std::string>() == "all")) {
+        for (const m::MeasurementInfo& info : measurements) {
+            if (info.dangling || info.saved.type == m::MeasurementType::Area) continue;
+            pmi.dimensions.push_back(dimensionOf(info, val::undefined()));
+        }
+    } else if (dims.isArray()) {
+        const auto n = dims["length"].as<std::size_t>();
+        for (std::size_t i = 0; i < n; ++i) {
+            const val entry = dims[i];
+            if (!isObject(entry)) throw InputError("options.pmi.dimensions[" + std::to_string(i) + "] must be an object");
+            const std::string id = requireString(entry["id"], "options.pmi.dimensions[" + std::to_string(i) + "].id");
+            const m::MeasurementInfo* found = nullptr;
+            for (const m::MeasurementInfo& info : measurements) {
+                if (info.saved.id == id) found = &info;
+            }
+            if (!found) throw InputError("options.pmi.dimensions: no saved measurement '" + id + "'");
+            pmi.dimensions.push_back(dimensionOf(*found, entry));
+        }
+    } else {
+        throw InputError("options.pmi.dimensions must be 'all' or an array");
+    }
+
+    auto each = [&](const char* field, auto&& body) {
+        const val list = spec[field];
+        if (!present(list)) return;
+        if (!list.isArray()) throw InputError(std::string("options.pmi.") + field + " must be an array");
+        const auto n = list["length"].as<std::size_t>();
+        for (std::size_t i = 0; i < n; ++i) {
+            const val e = list[i];
+            const std::string what = std::string("options.pmi.") + field + "[" + std::to_string(i) + "]";
+            if (!isObject(e)) throw InputError(what + " must be an object");
+            body(e, what);
+        }
+    };
+    each("datums", [&](const val& e, const std::string& what) {
+        k::PmiDatum d;
+        d.label = requireString(e["label"], what + ".label");
+        d.element = pmiElementFromJs(shape, index, e["element"], what + ".element");
+        pmi.datums.push_back(std::move(d));
+    });
+    each("geometric", [&](const val& e, const std::string& what) {
+        k::PmiGeometricTolerance g;
+        const std::string type = requireString(e["type"], what + ".type");
+        bool known = false;
+        for (int t = 0; t <= static_cast<int>(k::PmiGeometricToleranceType::TotalRunout); ++t) {
+            const auto candidate = static_cast<k::PmiGeometricToleranceType>(t);
+            if (type == k::toString(candidate)) {
+                g.type = candidate;
+                known = true;
+            }
+        }
+        if (!known) throw InputError(what + ".type '" + type + "' is not a tolerance of ISO 1101 supported by the export");
+        g.element = pmiElementFromJs(shape, index, e["element"], what + ".element");
+        g.value = finiteNumber(e["value"], what + ".value");
+        g.diameterZone = optionalBool(e, "diameterZone", false, what);
+        if (present(e["datums"])) {
+            if (!e["datums"].isArray()) throw InputError(what + ".datums must be an array of labels");
+            const auto n = e["datums"]["length"].as<std::size_t>();
+            for (std::size_t i = 0; i < n; ++i) g.datums.push_back(requireString(e["datums"][i], what + ".datums[]"));
+        }
+        pmi.geometricTolerances.push_back(std::move(g));
+    });
+    return pmi;
+}
+
+// Export of a target shape to STEP / IGES / STL / 3MF / glTF / OBJ (docs/ui/DATA_EXCHANGE.md,
+// docs/modeling/EXCHANGE_LEVEL2.md): the part as a single XCAF definition named options.name.
+// The mesh formats with colours (glb, gltf, obj-zip, 3mf) carry the material colour of the part
+// unless options.colors is false. options.pmi (STEP AP242 only) adds the dimensions and
+// tolerances; it needs the final shape as the target. Uint8Array of the file.
 val docExport(std::uint32_t handle, val target, std::string format, val options) {
     return withDocument(handle, [&](m::PartDocument& doc) {
         namespace ex = bendcore::wasm_exchange;
         const m::NamedShape shape = targetShape(doc, target);
         if (shape.isNull()) throw InputError("the part has no body to export");
         try {
-            k::AssemblyDocument xcaf =
-                ex::partDocument(k::Shape(shape.shape()), ex::stringOption(options, "name", "Part"), std::nullopt);
+            std::optional<k::AssemblyColor> color;
+            const bool coloured = format == "glb" || format == "gltf" || format == "obj-zip" || format == "3mf";
+            if (coloured && (!present(options) || optionalBool(options, "colors", true, "options"))) color = partMaterialColor(doc);
+            k::AssemblyDocument xcaf = ex::partDocument(k::Shape(shape.shape()), ex::stringOption(options, "name", "Part"), color);
             // PRODUCT id — обозначение, name и description — наименование документа детали
             // (с активным исполнением — его), docs/kernel/XCAF_IO.md.
             const m::ConfigurationProperties p = doc.effectiveProperties();
@@ -1960,9 +2132,49 @@ val docExport(std::uint32_t handle, val target, std::string format, val options)
             } else if (!p.designation.empty()) {
                 xcaf.definitions[0].name = p.designation;
             }
+            if (present(options) && present(options["pmi"])) {
+                if (format != "step") throw InputError("options.pmi is written to STEP AP242 only (format 'step')");
+                const std::string target0 = present(target) ? requireString(target, "target") : std::string("final");
+                if (target0 != "final") throw InputError("options.pmi refers to the final shape: the target must be 'final'");
+                xcaf.definitions[0].pmi = pmiFromJs(doc, shape, options["pmi"]);
+            }
             auto bytes = ex::exportDocument(xcaf, format, options);
             if (!bytes) return failure(bytes.error());
             return success(bendcore::wasm_exchange::bytesToJs(bytes.value()));
+        } catch (const ex::OptionError& e) {
+            throw InputError(e.what());
+        }
+    });
+}
+
+// Size of a mesh export before it is written: {triangles, vertices, area, volume, boundingBox}
+// of the tessellation that STL / 3MF / glTF / OBJ take with these linearDeflection and
+// angularDeflectionDeg, so that the export dialog can show what a precision costs.
+val docMeshStats(std::uint32_t handle, val target, val options) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        namespace ex = bendcore::wasm_exchange;
+        const m::NamedShape shape = targetShape(doc, target);
+        if (shape.isNull()) throw InputError("the part has no body to export");
+        try {
+            auto mesh = k::meshForExport(k::Shape(shape.shape()), ex::meshOptions(options));
+            if (!mesh) return failure(mesh.error());
+            const k::TriangleMesh& t = mesh.value();
+            double area = 0.0;
+            for (const auto& tri : t.triangles) {
+                const auto& a = t.vertices[tri[0]];
+                const auto& b = t.vertices[tri[1]];
+                const auto& c = t.vertices[tri[2]];
+                const double ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+                const double vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+                const double cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+                area += 0.5 * std::sqrt(cx * cx + cy * cy + cz * cz);
+            }
+            val o = val::object();
+            o.set("triangles", static_cast<double>(t.triangles.size()));
+            o.set("vertices", static_cast<double>(t.vertices.size()));
+            o.set("area", area);
+            o.set("volume", k::meshVolume(t));
+            return success(o);
         } catch (const ex::OptionError& e) {
             throw InputError(e.what());
         }
@@ -2476,6 +2688,7 @@ EMSCRIPTEN_BINDINGS(bendcore_modeling) {
     emscripten::function("docTessellate", &docTessellate);
     emscripten::function("docProperties", &docProperties);
     emscripten::function("docExport", &docExport);
+    emscripten::function("docMeshStats", &docMeshStats);
     emscripten::function("docMassProperties", &docMassProperties);
     emscripten::function("docMeasure", &docMeasure);
     emscripten::function("docSection", &docSection);

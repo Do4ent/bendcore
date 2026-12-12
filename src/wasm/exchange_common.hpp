@@ -8,6 +8,7 @@
 
 #include <bendcore/kernel/mass_properties.hpp>
 #include <bendcore/kernel/mesh_export.hpp>
+#include <bendcore/kernel/mesh_formats.hpp>
 #include <bendcore/kernel/result.hpp>
 #include <bendcore/kernel/shape.hpp>
 #include <bendcore/kernel/xcaf_io.hpp>
@@ -54,15 +55,22 @@ inline double numberOption(const val& options, const char* name, double fallback
     return v;
 }
 
-// Formats a JS caller can ask for; "step" and "iges" keep the B-rep, "stl" and "3mf" are meshes.
-enum class ExportFormat { Step, Iges, Stl, ThreeMf };
+// Formats a JS caller can ask for; "step" and "iges" keep the B-rep, the rest are meshes:
+// "stl", "3mf", "glb" (binary glTF), "gltf" (JSON with the buffer embedded), "obj" (geometry
+// only) and "obj-zip" (a ZIP with the .obj and the .mtl of the colours).
+enum class ExportFormat { Step, Iges, Stl, ThreeMf, Glb, Gltf, Obj, ObjZip };
 
 inline ExportFormat parseFormat(const std::string& format) {
     if (format == "step") return ExportFormat::Step;
     if (format == "iges") return ExportFormat::Iges;
     if (format == "stl") return ExportFormat::Stl;
     if (format == "3mf") return ExportFormat::ThreeMf;
-    throw OptionError("format must be 'step', 'iges', 'stl' or '3mf', got '" + format + "'");
+    if (format == "glb") return ExportFormat::Glb;
+    if (format == "gltf") return ExportFormat::Gltf;
+    if (format == "obj") return ExportFormat::Obj;
+    if (format == "obj-zip") return ExportFormat::ObjZip;
+    throw OptionError("format must be 'step', 'iges', 'stl', '3mf', 'glb', 'gltf', 'obj' or 'obj-zip', got '" + format +
+                      "'");
 }
 
 inline k::StepLengthUnit unitOption(const val& options) {
@@ -73,9 +81,10 @@ inline k::StepLengthUnit unitOption(const val& options) {
     throw OptionError("options.unit must be 'mm', 'm' or 'inch'");
 }
 
-inline k::AssemblyWriteOptions stepOptions(const val& options) {
+// PMI needs AP242: without an explicit schema a document with PMI is written as AP242.
+inline k::AssemblyWriteOptions stepOptions(const val& options, bool hasPmi = false) {
     k::AssemblyWriteOptions o;
-    const std::string schema = stringOption(options, "schema", "AP214");
+    const std::string schema = stringOption(options, "schema", hasPmi ? "AP242" : "AP214");
     if (schema == "AP242") o.schema = k::StepSchema::AP242;
     else if (schema != "AP214") throw OptionError("options.schema must be 'AP214' or 'AP242'");
     o.fileUnit = unitOption(options);
@@ -97,6 +106,14 @@ inline k::MeshExportParams meshOptions(const val& options) {
     p.linearDeflection = numberOption(options, "linearDeflection", 0.05, 1e-4, 100.0);
     p.angularDeflection = numberOption(options, "angularDeflectionDeg", 20.0, 0.5, 90.0) * M_PI / 180.0;
     return p;
+}
+
+// OBJ axes: "z" keeps the Z-up of the model (default), "y" rotates to Y-up.
+inline bool objYUp(const val& options) {
+    const std::string up = stringOption(options, "objUp", "z");
+    if (up == "z") return false;
+    if (up == "y") return true;
+    throw OptionError("options.objUp must be 'z' or 'y'");
 }
 
 inline bool stlBinary(const val& options) {
@@ -129,9 +146,47 @@ inline k::AssemblyDocument partDocument(const k::Shape& shape, const std::string
 // 3MF writes one object per placed part with its effective colour.
 inline k::Result<std::string> exportDocument(const k::AssemblyDocument& doc, const std::string& format,
                                              const val& options) {
+    const std::string docName = doc.roots.empty() ? std::string("Part") : doc.definitions[doc.roots.front()].name;
     switch (parseFormat(format)) {
-        case ExportFormat::Step:
-            return k::writeStepAssembly(doc, stepOptions(options));
+        case ExportFormat::Step: {
+            bool hasPmi = false;
+            for (const k::AssemblyDefinition& d : doc.definitions) hasPmi = hasPmi || !d.pmi.empty();
+            return k::writeStepAssembly(doc, stepOptions(options, hasPmi));
+        }
+        case ExportFormat::Glb:
+        case ExportFormat::Gltf: {
+            k::GltfExportOptions g;
+            g.mesh = meshOptions(options);
+            g.binary = parseFormat(format) == ExportFormat::Glb;
+            g.name = docName;
+            return k::exportGltf(doc, g);
+        }
+        case ExportFormat::Obj:
+        case ExportFormat::ObjZip: {
+            k::ObjExportOptions o;
+            o.mesh = meshOptions(options);
+            o.yUp = objYUp(options);
+            o.name = docName;
+            const bool zip = parseFormat(format) == ExportFormat::ObjZip;
+            k::AssemblyDocument plain;
+            if (!zip) {  // geometry only: no colours, so no .mtl and no `mtllib`
+                plain = doc;
+                for (k::AssemblyDefinition& d : plain.definitions) {
+                    d.color.reset();
+                    d.faceColors.clear();
+                }
+            }
+            auto r = k::exportObj(zip ? doc : plain, o);
+            if (!r) return r.error();
+            if (!zip) return std::move(r.value().obj);
+            std::vector<k::ZipEntry> entries;
+            // The .obj carries the `mtllib` line naming the .mtl; both files share the stem.
+            std::string objName = "part.obj";
+            if (!r.value().mtlFileName.empty()) objName = r.value().mtlFileName.substr(0, r.value().mtlFileName.size() - 4) + ".obj";
+            entries.push_back({objName, std::move(r.value().obj)});
+            if (!r.value().mtl.empty()) entries.push_back({r.value().mtlFileName, std::move(r.value().mtl)});
+            return k::writeZip(entries, k::zipDefaultMethod());
+        }
         case ExportFormat::Iges:
             return k::writeIgesAssembly(doc, igesOptions(options));
         case ExportFormat::Stl: {

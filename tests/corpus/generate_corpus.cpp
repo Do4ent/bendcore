@@ -673,6 +673,23 @@ int main(int argc, char** argv) {
         {"l_bracket_60x40x8_w30", "l_bracket_60x40x8_w30.igs", true},
         {"plate_120x80x10_hole_d20", "plate_120x80x10_hole_d20_faces.igs", false},
         {"assembly_bracket_pins_ap214", "assembly_bracket_pins.igs", true},
+        // Level 2 (PART_LEVEL2_PLAN C4): 20 files in all, every analytic model of the corpus in
+        // solid mode and the models whose faces sew into a closed shell in trimmed-surface mode.
+        {"tube_R30_r10_h40", "tube_R30_r10_h40.igs", true},
+        {"plate_120x80x10_hole_d20", "plate_120x80x10_hole_d20.igs", true},
+        {"torus_R50_r10", "torus_R50_r10.igs", true},
+        {"sphere_R25", "sphere_R25.igs", true},
+        {"frustum_R30_R10_h40", "frustum_R30_R10_h40.igs", true},
+        {"plate_100x60x10_corner_fillets_r8", "plate_100x60x10_corner_fillets_r8.igs", true},
+        {"box_80x60x40_all_fillets_r5", "box_80x60x40_all_fillets_r5.igs", true},
+        {"multibody_two_boxes", "multibody_two_boxes.igs", true},
+        {"box_100x60x20", "box_100x60x20_faces.igs", false},
+        {"cylinder_r20_h50", "cylinder_r20_h50_faces.igs", false},
+        {"tube_R30_r10_h40", "tube_R30_r10_h40_faces.igs", false},
+        {"frustum_R30_R10_h40", "frustum_R30_R10_h40_faces.igs", false},
+        {"l_bracket_60x40x8_w30", "l_bracket_60x40x8_w30_faces.igs", false},
+        {"plate_100x60x10_corner_fillets_r8", "plate_100x60x10_corner_fillets_r8_faces.igs", false},
+        {"box_80x60x40_all_fillets_r5", "box_80x60x40_all_fillets_r5_faces.igs", false},
     };
     manifest["iges"] = nlohmann::json::array();
     for (const IgesCopy& c : iges) {
