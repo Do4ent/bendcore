@@ -325,6 +325,23 @@ Result<HoleRecognition> recognizeHoles(const kernel::TopologyIndex& topo, const 
             }
             if (any) out.entryFaces.push_back(fi);
         }
+        // Дно цековки и ступени — плоские грани, обращённые к наблюдателю, с круглым контуром: это
+        // части другого отверстия, а не отдельные отверстия. Убираются отверстия, чья грань входа
+        // входит в грани другого отверстия.
+        if (!opt.face) {
+            std::set<std::uint32_t> inner;
+            for (const HoleInfo& h : out.holes) inner.insert(h.faces.begin(), h.faces.end());
+            std::vector<HoleInfo> kept;
+            for (HoleInfo& h : out.holes)
+                if (!inner.count(h.entryFace)) kept.push_back(std::move(h));
+            out.holes = std::move(kept);
+            std::set<std::uint32_t> used;
+            for (const HoleInfo& h : out.holes) used.insert(h.entryFace);
+            std::vector<std::uint32_t> ef;
+            for (std::uint32_t f : out.entryFaces)
+                if (used.count(f)) ef.push_back(f);
+            out.entryFaces = std::move(ef);
+        }
     } catch (const Standard_Failure& f) {
         return R::failure(ErrorCode::OperationFailed, std::string("hole table: OCCT: ") + f.what());
     }
@@ -334,10 +351,16 @@ Result<HoleRecognition> recognizeHoles(const kernel::TopologyIndex& topo, const 
 Point2 defaultHoleOrigin(const HoleRecognition& rec, const kernel::TopologyIndex& topo, const views::ViewFrame& frame) {
     double x = 1e300, y = 1e300;
     for (std::uint32_t f : rec.entryFaces) {
-        for (TopExp_Explorer vx(topo.faces()[f].face, TopAbs_VERTEX); vx.More(); vx.Next()) {
-            const Point2 p = frame.project(toVec(BRep_Tool::Pnt(TopoDS::Vertex(vx.Current()))));
-            x = std::min(x, p.x);
-            y = std::min(y, p.y);
+        // Рёбра дискретизируются: у окружности единственная вершина лежит на шве, а не на габарите.
+        for (TopExp_Explorer ex(topo.faces()[f].face, TopAbs_EDGE); ex.More(); ex.Next()) {
+            BRepAdaptor_Curve c(TopoDS::Edge(ex.Current()));
+            const double a = c.FirstParameter(), b = c.LastParameter();
+            constexpr int kSamples = 96;
+            for (int i = 0; i <= kSamples; ++i) {
+                const Point2 p = frame.project(toVec(c.Value(a + (b - a) * i / kSamples)));
+                x = std::min(x, p.x);
+                y = std::min(y, p.y);
+            }
         }
     }
     if (x > 1e299) return {0.0, 0.0};
