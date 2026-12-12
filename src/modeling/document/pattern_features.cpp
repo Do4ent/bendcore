@@ -119,7 +119,7 @@ Result<FeatureOutput> finish(const FeatureContext& ctx, const PatternTarget& tar
     return copySelectedBodies(ctx, transforms);
 }
 
-std::vector<LinkSlot> sourceLink() { return {{"feature", {}, true}}; }
+std::vector<LinkSlot> sourceLink() { return {{"feature", {}, false}}; }
 
 std::vector<ReferenceSlot> targetSlots() {
     return {{"bodies", ElementKind::Face, true, true}, {"anchorVertex", ElementKind::Vertex, false, true}};
