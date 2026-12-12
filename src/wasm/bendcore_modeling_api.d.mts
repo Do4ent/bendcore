@@ -5,6 +5,14 @@ import type { ExportFormat, ExportOptions, MassProperties, LibraryMaterial, Meas
 
 export type { ExportFormat, ExportOptions, MassProperties };
 
+/** Result of PartDocument.meshStats (mm, mm^2, mm^3). */
+export interface MeshExportStats {
+  triangles: number;
+  vertices: number;
+  area: number;
+  volume: number;
+}
+
 export { KernelError, faceOfTriangle };
 
 export type ElementKind = 'face' | 'edge' | 'vertex';
@@ -741,6 +749,8 @@ export class PartDocumentHandle {
   tessellate(target?: ShapeTarget, params?: TessellationParams): PartMesh;
   properties(target?: ShapeTarget, density?: number | null): PartProperties;
   exportFile(format: ExportFormat, options?: ExportOptions, target?: ShapeTarget): Uint8Array;
+  /** Size of the mesh export with these deflections: triangles, vertices, mesh area and volume. */
+  meshStats(options?: ExportOptions, target?: ShapeTarget): MeshExportStats;
   massProperties(density: number, target?: ShapeTarget): MassProperties;
   /** Measurement between elements of the target (kernel indices); mm and degrees. */
   measure(spec: MeasureSpecWithMesh, target?: ShapeTarget): Measurement;

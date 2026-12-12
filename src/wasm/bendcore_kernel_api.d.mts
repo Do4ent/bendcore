@@ -126,7 +126,12 @@ export interface KernelMesh {
   vertices?: Float32Array;
 }
 
-export type ExportFormat = 'step' | 'iges' | 'stl' | '3mf';
+/**
+ * 'glb' (binary glTF 2.0), 'gltf' (JSON with the buffer embedded), 'obj' (geometry only) and
+ * 'obj-zip' (a ZIP with the .obj and the .mtl of the colours) are the formats of
+ * docs/modeling/EXCHANGE_LEVEL2.md.
+ */
+export type ExportFormat = 'step' | 'iges' | 'stl' | '3mf' | 'glb' | 'gltf' | 'obj' | 'obj-zip';
 
 /** Options of every export (docs/ui/DATA_EXCHANGE.md); fields of other formats are ignored. */
 export interface ExportOptions {
@@ -136,10 +141,54 @@ export interface ExportOptions {
   unit?: 'mm' | 'm' | 'inch';
   igesMode?: 'brep' | 'faces';
   stlFormat?: 'binary' | 'ascii';
-  /** Chordal deflection of STL/3MF meshes, mm (default 0.05). */
+  /** Chordal deflection of STL/3MF/glTF/OBJ meshes, mm (default 0.05). */
   linearDeflection?: number;
-  /** Angular deflection of STL/3MF meshes, degrees (default 20). */
+  /** Angular deflection of STL/3MF/glTF/OBJ meshes, degrees (default 20). */
   angularDeflectionDeg?: number;
+  /** OBJ axes: 'z' keeps the Z-up of the model (default), 'y' rotates it to Y-up. */
+  objUp?: 'z' | 'y';
+  /** Part only: the material colour goes to glb/gltf/obj-zip/3mf (default true). */
+  colors?: boolean;
+  /** Part only, STEP AP242: dimensions and tolerances (PMI) of the part. */
+  pmi?: PmiSpec;
+}
+
+/** Element of the final shape: kind and index as in every other call of the API. */
+export interface PmiElementRef {
+  kind: 'face' | 'edge' | 'vertex';
+  index: number;
+}
+
+/** One saved measurement as a dimension; class (ISO 286) or upper/lower give the tolerance. */
+export interface PmiDimensionSpec {
+  /** Id of the saved measurement ("Measure001"); radius, distance, angle and length are written. */
+  id: string;
+  /** A radius measurement is written as a diameter (DIMENSIONAL_SIZE of a hole or a shaft). */
+  diameter?: boolean;
+  /** ISO 286 tolerance class for the nominal size: 'H7', 'k6'. Not for angles. */
+  class?: string;
+  /** Deviations in mm (degrees for an angle); upper >= lower, 0 when omitted. */
+  upper?: number;
+  lower?: number;
+}
+
+export type PmiGeometricToleranceName =
+  | 'straightness' | 'flatness' | 'circularity' | 'cylindricity' | 'parallelism' | 'perpendicularity'
+  | 'angularity' | 'position' | 'concentricity' | 'symmetry' | 'coaxiality' | 'profile of a line'
+  | 'profile of a surface' | 'circular runout' | 'total runout';
+
+export interface PmiSpec {
+  /** 'all' (default): every saved measurement without tolerance; an array: the listed ones. */
+  dimensions?: 'all' | PmiDimensionSpec[];
+  datums?: Array<{ label: string; element: PmiElementRef }>;
+  geometric?: Array<{
+    type: PmiGeometricToleranceName;
+    element: PmiElementRef;
+    /** Width of the tolerance zone, mm. */
+    value: number;
+    diameterZone?: boolean;
+    datums?: string[];
+  }>;
 }
 
 /** Units: kg, mm, kg·mm². Inertia about the centre of mass, axes parallel to the global axes. */

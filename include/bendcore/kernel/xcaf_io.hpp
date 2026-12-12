@@ -162,7 +162,7 @@ struct AssemblyDefinition {
     std::string description;  // PRODUCT description
     // Part only: semantic PMI of the part. Written by writeStepAssembly() with
     // StepSchema::AP242 (other schemas cannot carry it: InvalidInput); never read back by
-    // readStepAssembly(). IGES does not carry PMI: writeIgesAssembly() ignores it.
+    // readStepAssembly(). IGES does not carry PMI: writeIgesAssembly() returns Unsupported.
     PmiData pmi;
 };
 

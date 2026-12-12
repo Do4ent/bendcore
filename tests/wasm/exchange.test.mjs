@@ -422,11 +422,19 @@ describe('mass properties', () => {
 });
 
 describe('IGES corpus', () => {
+  test('the corpus has the 20 files of PART_LEVEL2_PLAN C4, both writing modes', () => {
+    assert.equal(manifest.iges.length, 20);
+    assert.equal(new Set(manifest.iges.map((e) => e.file)).size, 20);
+    assert.ok(manifest.iges.filter((e) => e.mode === 'brep').length >= 10);
+    assert.ok(manifest.iges.filter((e) => e.mode === 'faces').length >= 5);
+  });
+
   for (const entry of manifest.iges) {
     test(entry.file, () => {
       const model = manifest.models.find((m) => m.name === entry.model);
       withImported(new Uint8Array(readFileSync(path.join(corpusDir, entry.file))), 'iges', (shape, structure) => {
         relClose(shape.volumeProperties().volume, model.volume, model.volume_rel_tol * 10, 'volume');
+        relClose(shape.volumeProperties().area, model.area, model.area_rel_tol * 10, 'area');
         assert.equal(shape.counts().faces, model.faces);
         assert.equal(shape.counts().solids, model.solids);
         assert.equal(structure.assembly, Boolean(model.components));
