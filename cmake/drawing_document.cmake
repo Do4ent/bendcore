@@ -53,6 +53,7 @@ add_executable(test_drawing_document
   tests/drawing_v2/test_drawing_gears.cpp
   tests/drawing_v2/test_drawing_assembly_conventions.cpp
   tests/drawing_v2/test_drawing_threads.cpp
+  tests/drawing_v2/test_drawing_threads_external.cpp
   tests/drawing_v2/test_drawing_sheet_metal.cpp
   tests/drawing_v2/test_drawing_holes.cpp
   tests/drawing_v2/test_drawing_document_layout.cpp
