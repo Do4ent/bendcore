@@ -1314,7 +1314,10 @@ export default function DrawingEditorApp({
                         <select
                           data-testid="flat-rotation"
                           value={selected.flatRotation ?? 0}
-                          onChange={(e) => run(t('drawing.done.flatChanged'), (d) => d.setView(sheet.id, selected.id, { flatRotation: Number(e.target.value) }))}
+                          onChange={(e) => {
+                            const flatRotation = Number(e.target.value);
+                            run(t('drawing.done.flatChanged'), (d) => d.setView(sheet.id, selected.id, { flatRotation }));
+                          }}
                         >
                           {[0, 90, 180, 270].map((deg) => (
                             <option key={deg} value={deg}>{deg}°</option>
@@ -1326,7 +1329,10 @@ export default function DrawingEditorApp({
                           type="checkbox"
                           data-testid="flat-flip"
                           checked={Boolean(selected.flatFlip)}
-                          onChange={(e) => run(t('drawing.done.flatChanged'), (d) => d.setView(sheet.id, selected.id, { flatFlip: e.target.checked }))}
+                          onChange={(e) => {
+                            const flatFlip = e.target.checked;
+                            run(t('drawing.done.flatChanged'), (d) => d.setView(sheet.id, selected.id, { flatFlip }));
+                          }}
                         />
                         {t('drawing.flatFlip')}
                       </label>
@@ -1335,7 +1341,10 @@ export default function DrawingEditorApp({
                           type="checkbox"
                           data-testid="flat-bend-lines"
                           checked={selected.bendLines !== false}
-                          onChange={(e) => run(t('drawing.done.flatChanged'), (d) => d.setView(sheet.id, selected.id, { bendLines: e.target.checked }))}
+                          onChange={(e) => {
+                            const bendLines = e.target.checked;
+                            run(t('drawing.done.flatChanged'), (d) => d.setView(sheet.id, selected.id, { bendLines }));
+                          }}
                         />
                         {t('drawing.flatBendLines')}
                       </label>
@@ -1675,7 +1684,10 @@ export default function DrawingEditorApp({
                     <select
                       data-testid={`hole-marking-${h.id}`}
                       value={h.marking}
-                      onChange={(e) => run(t('drawing.done.holeTableChanged'), (d) => d.setHoleTable(sheet.id, h.id, { marking: e.target.value as 'perHole' | 'byType' }))}
+                      onChange={(e) => {
+                        const marking = e.target.value as 'perHole' | 'byType';
+                        run(t('drawing.done.holeTableChanged'), (d) => d.setHoleTable(sheet.id, h.id, { marking }));
+                      }}
                     >
                       <option value="perHole">{t('drawing.holeMarking.perHole')}</option>
                       <option value="byType">{t('drawing.holeMarking.byType')}</option>
@@ -1685,7 +1697,10 @@ export default function DrawingEditorApp({
                         type="checkbox"
                         checked={h.marks}
                         data-testid={`hole-marks-${h.id}`}
-                        onChange={(e) => run(t('drawing.done.holeTableChanged'), (d) => d.setHoleTable(sheet.id, h.id, { marks: e.target.checked }))}
+                        onChange={(e) => {
+                          const marks = e.target.checked;
+                          run(t('drawing.done.holeTableChanged'), (d) => d.setHoleTable(sheet.id, h.id, { marks }));
+                        }}
                       />
                       {t('drawing.holeMarks')}
                     </label>

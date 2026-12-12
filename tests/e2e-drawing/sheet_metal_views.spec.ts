@@ -21,7 +21,7 @@ interface EditorState {
     sheets: {
       views: { id: string; kind: string; bounds?: Bounds; computedScale?: { ratio: [number, number] }; flatRotation?: number; flatFlip?: boolean }[];
       bendTable: { state: string | null; table?: { header: string[]; rows: string[][] } } | null;
-      holeTables: { id: string; state: string | null; count?: number; marking: string; table?: { rows: string[][] } }[];
+      holeTables: { id: string; state: string | null; count?: number; marking: string; marks: boolean; table?: { rows: string[][] } }[];
     }[];
   } | null;
 }
@@ -80,12 +80,15 @@ test('flat pattern with the bend table follows the model variables', async ({ pa
   await page.getByTestId('view-list').locator('li').first().click();
   await page.getByTestId('flat-rotation').selectOption('90');
   await expect(page.getByTestId('status')).toContainText('Развёртка изменена');
-  await page.getByTestId('flat-flip').check();
+  await page.getByTestId('flat-flip').click();
+  await expect.poll(async () => (await state(page)).description!.sheets[0].views[0].flatFlip).toBe(true);
   await expectNoError(page);
   s = await state(page);
   expect(s.description!.sheets[0].views[0].flatRotation).toBe(90);
-  expect(s.description!.sheets[0].views[0].flatFlip).toBe(true);
   expect(lengthOf(s)).toBeCloseTo(flatLength(2, 3, 0.44), 4);
+  // The bend table follows the direction swap of the flip.
+  const dirs = (await state(page)).description!.sheets[0].bendTable!.table!.rows.map((r) => r[1]);
+  expect(dirs).toEqual(['Вверх', 'Вверх']);
 });
 
 test('hole table of the selected view: coordinates, marking, associativity', async ({ page }) => {
@@ -113,15 +116,16 @@ test('hole table of the selected view: coordinates, marking, associativity', asy
 
   await page.getByTestId('hole-marking-HT1').selectOption('byType');
   await expect(page.getByTestId('status')).toContainText('Таблица отверстий изменена');
+  await expect.poll(async () => (await state(page)).description!.sheets[0].holeTables[0].marking).toBe('byType');
   s = await state(page);
   t = s.description!.sheets[0].holeTables[0];
-  expect(t.marking).toBe('byType');
   expect(t.table!.rows).toHaveLength(3);
   await page.getByTestId('hole-marking-HT1').selectOption('perHole');
   await expectNoError(page);
   // The "associativity" through the file is covered by tests/wasm/drawing_sheet_metal.test.mjs
   // (variable hx moves the counterbore); here the marks switch off in the panel.
-  await page.getByTestId('hole-marks-HT1').uncheck();
+  await page.getByTestId('hole-marks-HT1').click();
+  await expect.poll(async () => (await state(page)).description!.sheets[0].holeTables[0].marks).toBe(false);
   await expectNoError(page);
 });
 
