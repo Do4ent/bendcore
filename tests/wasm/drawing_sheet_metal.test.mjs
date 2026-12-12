@@ -124,7 +124,6 @@ describe('flat pattern and bend table', () => {
       d.setBendTable('S1', U);
       const saved = d.save();
       const mdl = d.saveModel();
-      fs.writeFileSync('/tmp/claude-0/saved_test.json', saved);
       const { drawing: again } = kernel.load(saved, mdl);
       try {
         const s = sheetOf(again);
