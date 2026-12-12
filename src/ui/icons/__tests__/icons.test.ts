@@ -91,7 +91,7 @@ describe('registry', () => {
       'constraint-symmetric', 'constraint-fix', 'sketch-dimension',
       // features
       'extrude', 'cut', 'revolve', 'hole', 'hole-threaded', 'fillet', 'chamfer', 'shell', 'draft', 'rib', 'pattern-linear',
-      'pattern-circular', 'mirror', 'sweep', 'loft', 'gear-rim', 'boolean', 'plane', 'axis', 'point', 'csys',
+      'pattern-circular', 'mirror', 'sweep', 'loft', 'boundary', 'gear-rim', 'boolean', 'plane', 'axis', 'point', 'csys',
       'parameters-table', 'reference-mesh',
       // assembly
       'insert-part', 'insert-subassembly', 'mate-coincident', 'mate-concentric', 'mate-distance', 'mate-angle',

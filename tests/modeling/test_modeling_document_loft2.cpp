@@ -113,10 +113,10 @@ TEST(Loft2Document, NormalEndConditionsGiveCylinderOfEqualCircles) {
     ASSERT_TRUE(built(doc, "L")) << messages(info(doc, "L"));
     EXPECT_NEAR(finalVolume(doc), kPi * 100 * 25, 1e-4 * kPi * 100 * 25);
     // Тангенциальное условие без грани — диагностированная ошибка.
-    ASSERT_TRUE(doc.setOption("L", "startCondition", "tangent").ok());
+    ASSERT_TRUE(doc.setOption("L", "startCondition", "tangentFace").ok());
     doc.rebuild();
     EXPECT_EQ(info(doc, "L").state, FeatureState::Error);
-    EXPECT_NE(messages(info(doc, "L")).find("startFace"), std::string::npos) << messages(info(doc, "L"));
+    EXPECT_NE(messages(info(doc, "L")).find("startSupport"), std::string::npos) << messages(info(doc, "L"));
 }
 
 TEST(Loft2Document, SyncTableTwistsPrismByQuarterTurn) {

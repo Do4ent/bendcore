@@ -584,7 +584,7 @@ export class ModelingKernel {
     return unwrap(this.#module.holeStandards());
   }
 
-  /** Sketch data from profile templates (rectangle, circle, polygon, point). */
+  /** Sketch data from profile templates (rectangle, circle, polygon, polyline, point). */
   sketchTemplate(spec) {
     return unwrap(this.#module.sketchTemplate(spec));
   }

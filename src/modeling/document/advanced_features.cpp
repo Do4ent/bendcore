@@ -236,8 +236,8 @@ Result<std::optional<TopoDS_Wire>> optionalCurve(const FeatureContext& ctx, cons
 
 LoftEndType endTypeOf(const std::string& v) {
     return v == "normal" ? LoftEndType::NormalToProfile
-           : v == "tangent" ? LoftEndType::TangentToFace
-           : v == "curvature" ? LoftEndType::CurvatureToFace
+           : v == "tangentFace" ? LoftEndType::TangentToFace
+           : v == "curvatureFace" ? LoftEndType::CurvatureToFace
                               : LoftEndType::None;
 }
 
@@ -249,8 +249,8 @@ public:
         std::vector<ReferenceSlot> slots;
         for (int i = 1; i <= kMaxGuides; ++i) slots.push_back({"guideEdges" + std::to_string(i), ElementKind::Edge, true, true});
         slots.push_back({"centerEdges", ElementKind::Edge, true, true});
-        slots.push_back({"startFace", ElementKind::Face, false, true});
-        slots.push_back({"endFace", ElementKind::Face, false, true});
+        slots.push_back({"startSupport", ElementKind::Face, false, true});
+        slots.push_back({"endSupport", ElementKind::Face, false, true});
         return slots;
     }
     std::vector<OptionSpec> optionSpecs() const override {
@@ -258,8 +258,8 @@ public:
                          {"closed", {"false", "true"}},
                          {"guides", {"sketch", "edges"}},
                          {"centerline", {"none", "sketch", "edges"}},
-                         {"startCondition", {"none", "normal", "tangent", "curvature"}},
-                         {"endCondition", {"none", "normal", "tangent", "curvature"}}});
+                         {"startCondition", {"none", "normal", "tangentFace", "curvatureFace"}},
+                         {"endCondition", {"none", "normal", "tangentFace", "curvatureFace"}}});
     }
     std::vector<LinkSlot> linkSlots() const override {
         std::vector<LinkSlot> slots;
@@ -312,9 +312,9 @@ public:
             if (e.type == LoftEndType::None) continue;
             e.weight = ctx.parameter(std::string(which) + "Weight");
             if (e.type != LoftEndType::NormalToProfile) {
-                const auto& f = ctx.references(std::string(which) + "Face");
+                const auto& f = ctx.references(std::string(which) + "Support");
                 if (f.size() != 1)
-                    return fail(ErrorCode::InvalidInput, std::string("loft ") + which + " condition needs one face in reference slot '" + which + "Face'");
+                    return fail(ErrorCode::InvalidInput, std::string("loft ") + which + " condition needs one face in reference slot '" + which + "Support'");
                 e.face = TopoDS::Face(f.front());
             }
         }
@@ -369,7 +369,7 @@ public:
         return slots;
     }
     std::vector<OptionSpec> optionSpecs() const override {
-        std::vector<OptionSpec> specs = {{"layout", {"network", "loop"}}, {"result", {"surface", "solid"}}};
+        std::vector<OptionSpec> specs = {{"boundaryLayout", {"network", "loop"}}, {"result", {"surface", "solid"}}};
         for (int i = 1; i <= kMaxBoundaryCurves; ++i) {
             const std::string c = "curve" + std::to_string(i);
             specs.push_back({c + "Source", {"sketch", "edges"}});
@@ -385,7 +385,7 @@ public:
     }
     Result<FeatureOutput> execute(const FeatureContext& ctx) const override {
         BoundaryParams p;
-        p.layout = ctx.option("layout") == "loop" ? BoundaryLayout::Loop : BoundaryLayout::Network;
+        p.layout = ctx.option("boundaryLayout") == "loop" ? BoundaryLayout::Loop : BoundaryLayout::Network;
         const bool solid = ctx.option("result") == "solid";
         p.result = solid ? BoundaryResult::Solid : BoundaryResult::Surface;
         p.mode = modeOf(ctx);

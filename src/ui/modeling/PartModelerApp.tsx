@@ -793,7 +793,10 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       form.options.type !== p.form.options.type ||
       form.options.target !== p.form.options.target ||
       // Base operations: a new end condition, start, second direction or orientation asks for its pick.
-      ['extent', 'extent2', 'start', 'orientation'].some((o) => form.options[o] !== p.form.options[o]);
+      ['extent', 'extent2', 'start', 'orientation'].some((o) => form.options[o] !== p.form.options[o]) ||
+      // Loft of level 2 and boundary: the end conditions, the source of the curves, the continuity of a curve.
+      ['startCondition', 'endCondition', 'guides', 'centerline', 'boundaryLayout'].some((o) => form.options[o] !== p.form.options[o]) ||
+      Object.keys(form.options).some((o) => /^curve\d+(Continuity|Source)$/.test(o) && form.options[o] !== p.form.options[o]);
     setPanel({ ...p, form, activeSlot: spec && modeChanged ? firstPickSlot(spec, form) : p.activeSlot });
   };
 
