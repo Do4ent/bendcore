@@ -18,6 +18,8 @@
 #include <bendcore/drawing_v2/threads.hpp>
 #include <bendcore/drawing_v2/gears.hpp>
 #include <bendcore/drawing_v2/group_documents.hpp>
+#include <bendcore/drawing_v2/holes.hpp>
+#include <bendcore/drawing_v2/sheet_metal_drawing.hpp>
 #include <bendcore/drawing_v2/bearings.hpp>
 #include <bendcore/drawing_v2/balloon_layout.hpp>
 #include <bendcore/drawing_v2/title_block.hpp>
@@ -26,6 +28,7 @@
 #include <bendcore/drawing_v2/view_sheet.hpp>
 #include <bendcore/modeling/naming.hpp>
 #include <bendcore/modeling/part_document.hpp>
+#include <bendcore/modeling/sheet_document.hpp>
 
 #include <cstdint>
 #include <functional>
@@ -160,6 +163,12 @@ struct ModelSnapshot {
     std::vector<std::pair<std::string, std::string>> configurationFeatures;
     // Сохранённые измерения документа детали или сборки (в порядке документа).
     std::vector<ModelMeasurement> measurements;
+    // Листовая деталь: плоский образец итогового тела (modeling::documentFlatPattern: параметры
+    // листа из атрибутов граней, неподвижная грань — по настройке или наибольшая плоская) — для
+    // вида «Развёртка» (ViewKind::Flat). nullptr — деталь не листовая или развёртка не строится
+    // (причина — flatError); у сборки всегда nullptr.
+    std::shared_ptr<const modeling::DocumentFlatPattern> flat;
+    std::string flatError;
 };
 
 // Определение, номер позиции которого ставится на ребре edge: первое определение цепочки
@@ -264,6 +273,10 @@ enum class ViewKind {
     // стрелка с буквой на parent, надпись «А» над видом (повернутый — со знаком «повернуто»);
     // вне проекционной связи.
     Auxiliary,
+    // Развёртка листовой детали (ГОСТ 2.109; ГОСТ 2.303, табл. 1, п. 9): плоский образец
+    // ModelSnapshot::flat с линиями сгиба и выносками номеров гибов; вне проекционной связи,
+    // надпись «Развёртка» со знаком «развёрнуто» над видом.
+    Flat,
 };
 const char* toString(ViewKind kind) noexcept;
 
@@ -294,6 +307,11 @@ struct ViewDef {
     std::string letter;  // Section/Detail/Auxiliary: пусто — по порядку букв ГОСТ 2.316
     // Auxiliary: повернуть вид («вверх» parent — вверх листа, views::auxiliaryViewFrame).
     bool rotated = false;
+    // Flat: поворот изображения против часовой стрелки (0, 90, 180, 270), вид со стороны B листа
+    // (annotations::FlatOrientation) и линии сгиба с номерами (иначе — только контур).
+    int flatRotation = 0;
+    bool flatFlip = false;
+    bool bendLines = true;
     // Масштаб вида вне проекционной связи (аксонометрия, разрез без side, выносной элемент);
     // пусто — масштаб листа (выносной — ближайший ряда ГОСТ 2.302 не меньше 2× листа), если
     // вид не помещается — наибольший помещающийся.
@@ -417,6 +435,13 @@ struct ThreadNoteItem {
     annotations::ThreadDimensionDef def;
 };
 
+// Таблица гибов развёртки (ГОСТ 2.109): строка на линию сгиба вида view (ViewKind::Flat) в правом
+// верхнем углу листа под таблицами венца и отверстий выше. Строки перестраиваются при каждом
+// обновлении по ModelSnapshot::flat.
+struct BendTableDef {
+    std::string view;
+};
+
 struct SheetDef {
     std::string id;
     SheetFormat format;
@@ -429,6 +454,9 @@ struct SheetDef {
     std::vector<DatumItem> datums;
     std::vector<BalloonItem> balloons;  // ручные позиции (сборка)
     std::vector<ThreadNoteItem> threadNotes;  // размеры резьбы
+    // Таблица гибов развёртки (вид Flat) и таблицы отверстий (docs/drawing/SHEET_METAL_VIEWS.md).
+    std::optional<BendTableDef> bendTable;
+    std::vector<annotations::HoleTableDef> holeTables;
     // Таблица параметров зубчатого венца ГОСТ 2.403 в правом верхнем углу (деталь с венцом).
     std::optional<annotations::GearTableDef> gearTable;
     std::optional<annotations::RoughnessSpec> roughnessRemainder;  // знак в правом верхнем углу
@@ -501,6 +529,7 @@ struct ComputedView {
     std::vector<annotations::GearImage> gears;      // зубчатые венцы ГОСТ 2.402 на виде
     std::vector<annotations::GearMesh> gearMeshes;  // зацепления на виде (сборка)
     std::vector<annotations::BearingImage> bearings;  // подшипники ГОСТ 2.420 в разрезе
+    std::vector<annotations::FlatBendLine> bendLines;  // Flat: линии сгиба в координатах вида
     // Обозначение материала фигур сечения по номеру детали области (SectionView::regionOwner;
     // деталь — один элемент). Нет элемента — металл.
     std::vector<views::HatchMaterial> ownerMaterials;
@@ -535,6 +564,10 @@ struct ComputedSheet {
     std::vector<annotations::DimensionResult> threadNotes;
     std::optional<annotations::Specification> specification;  // для перечня ISO 7573
     std::vector<annotations::GearTableRow> gearTable;  // строки таблицы ГОСТ 2.403 (SheetDef::gearTable)
+    std::optional<annotations::TableSpec> bendTable;   // таблица гибов (SheetDef::bendTable)
+    // По SheetDef::holeTables: nullopt — таблица не построена (грань не найдена или отверстий нет,
+    // причина — в UpdateReport::dangling).
+    std::vector<std::optional<annotations::HoleTable>> holeTables;
 };
 
 // Графа таблицы исполнений. Ключи: «designation» — обозначение исполнения; «dim:<лист>/<размер>»

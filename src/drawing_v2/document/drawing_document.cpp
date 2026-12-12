@@ -211,6 +211,12 @@ Status renderViewMarks(Drawing& d, const ComputedView& cv, const std::map<std::s
             if (auto st = renderViewArrow(d, *cv.arrow, cv.letter, ro); !st) return st;
         return okStatus();
     }
+    if (cv.kind == ViewKind::Flat) {
+        // Надпись «Развёртка» со знаком «развёрнуто» (знак «повёрнуто» ГОСТ 2.305, п. 5.6).
+        auto lb = renderAuxiliaryLabel(d, cv.sheetView, cv.label, 90.0, font, ro);
+        if (!lb) return lb.error();
+        return okStatus();
+    }
     if (!cv.label.empty())
         if (auto st = renderViewLabel(d, cv.sheetView, cv.label, ro); !st) return st;
     if (cv.kind == ViewKind::Section && byId.count(cv.def.markView)) {
@@ -315,7 +321,8 @@ struct SheetRegions {
 // рамка ISO 5457 — поля 20/10, надпись ISO 7200 180×36), технические требования над ней, знак
 // «остальное» в правом верхнем углу.
 SheetRegions computeRegions(const Sheet& sheet, const SheetDef& def, const DrawingSettings& st,
-                            bool hasSecondary, const annotations::AnnotationStyle& style, double groupTable = 0.0) {
+                            bool hasSecondary, const annotations::AnnotationStyle& style, double groupTable = 0.0,
+                            double tables = 0.0) {
     SheetRegions r;
     if (st.sheetStyle == SheetStyle::Iso7200) {
         r.frame = {kIso5457LeftMargin, kIso5457Margin, sheet.widthMm - kIso5457Margin, sheet.heightMm - kIso5457Margin};
@@ -338,6 +345,8 @@ SheetRegions computeRegions(const Sheet& sheet, const SheetDef& def, const Drawi
     double topReserve = def.roughnessRemainder ? 25.0 : 0.0;
     // Таблица параметров венца ГОСТ 2.403 в правом верхнем углу: строки по 8 мм (оценка — до 14).
     if (def.gearTable) topReserve = std::max(topReserve, 8.0 * 14.0 + 5.0);
+    // Таблицы гибов и отверстий (высоты известны до компоновки) стоят ниже таблицы венца.
+    topReserve += tables;
     if (r.title.x0 - r.frame.x0 >= 150.0) {
         r.group = {r.frame.x0 + m, r.frame.y0 + m, r.title.x0 - m / 2.0, r.frame.y1 - m};
         r.secondary = {r.title.x0 + m / 2.0, trTop + m, r.frame.x1 - m, r.frame.y1 - m - topReserve};
@@ -539,6 +548,7 @@ const char* toString(ViewKind kind) noexcept {
         case ViewKind::Section: return "section";
         case ViewKind::Detail: return "detail";
         case ViewKind::Auxiliary: return "auxiliary";
+        case ViewKind::Flat: return "flat";
     }
     return "base";
 }
@@ -592,7 +602,7 @@ Status DrawingDocument::validate() const {
                 }
                 auto it = seen.find(v.parent);
                 if (it == seen.end()) return invalid("drawing: " + where + ": parent '" + v.parent + "' is not declared before it");
-                if (it->second->kind == ViewKind::Axonometric || it->second->kind == ViewKind::Detail)
+                if (it->second->kind == ViewKind::Axonometric || it->second->kind == ViewKind::Detail || it->second->kind == ViewKind::Flat)
                     return invalid("drawing: " + where + ": parent must be an orthogonal view or a section");
                 return okStatus();
             };
@@ -613,7 +623,7 @@ Status DrawingDocument::validate() const {
                     if (v.markView.empty() || !seen.count(v.markView))
                         return invalid("drawing: " + where + ": markView must name a view declared before the section");
                     const ViewKind mk = seen[v.markView]->kind;
-                    if (mk == ViewKind::Axonometric || mk == ViewKind::Detail)
+                    if (mk == ViewKind::Axonometric || mk == ViewKind::Detail || mk == ViewKind::Flat)
                         return invalid("drawing: " + where + ": the cutting plane is marked on an orthogonal view");
                     break;
                 }
@@ -625,7 +635,13 @@ Status DrawingDocument::validate() const {
                     if (auto st = needParent(true); !st) return st;
                     if (v.side) return invalid("drawing: " + where + ": an auxiliary view is placed outside the projection link (no side)");
                     break;
+                case ViewKind::Flat:
+                    if (!v.parent.empty() || v.side) return invalid("drawing: " + where + ": a flat pattern view has no parent and no side");
+                    if (v.flatRotation % 90 != 0) return invalid("drawing: " + where + ": flat pattern rotation must be a multiple of 90 degrees");
+                    break;
             }
+            if (v.kind != ViewKind::Flat && (v.flatRotation != 0 || v.flatFlip))
+                return invalid("drawing: " + where + ": rotation and flip belong to a flat pattern view");
             if (!v.localSections.empty()) {
                 if (v.kind != ViewKind::Base && v.kind != ViewKind::Projected)
                     return invalid("drawing: " + where + ": local sections are made on the base or a projected view");
@@ -647,12 +663,38 @@ Status DrawingDocument::validate() const {
             seen[v.id] = &v;
         }
         // Лист без видов допустим (только рамка и основная надпись — новый чертёж до первого вида).
-        if (bases != 1 && !(bases == 0 && s.views.empty()))
+        // Лист только с развёртками (лист развёртки листовой детали) главного вида не имеет.
+        const bool flatsOnly = bases == 0 && !s.views.empty() &&
+                               std::all_of(s.views.begin(), s.views.end(), [](const ViewDef& v) { return v.kind == ViewKind::Flat; });
+        if (bases != 1 && !(bases == 0 && s.views.empty()) && !flatsOnly)
             return invalid("drawing: sheet '" + s.id + "' must have exactly one base view");
         std::set<std::string> annIds;
         for (const DimensionItem& d : s.dimensions) {
             if (d.id.empty() || !annIds.insert(d.id).second) return invalid("drawing: empty or duplicate annotation id '" + d.id + "'");
             if (!seen.count(d.view)) return invalid("drawing: dimension '" + d.id + "' refers to unknown view '" + d.view + "'");
+            if (seen[d.view]->kind == ViewKind::Flat)
+                return invalid("drawing: dimension '" + d.id + "': dimensions are not placed on a flat pattern view (its size is in the title and the bend table)");
+        }
+        if (s.bendTable) {
+            auto it = seen.find(s.bendTable->view);
+            if (it == seen.end()) return invalid("drawing: the bend table refers to unknown view '" + s.bendTable->view + "'");
+            if (it->second->kind != ViewKind::Flat) return invalid("drawing: the bend table refers to view '" + s.bendTable->view + "' that is not a flat pattern");
+        }
+        for (const annotations::HoleTableDef& h : s.holeTables) {
+            if (h.id.empty() || !annIds.insert(h.id).second) return invalid("drawing: empty or duplicate annotation id '" + h.id + "'");
+            auto it = seen.find(h.view);
+            if (it == seen.end()) return invalid("drawing: hole table '" + h.id + "' refers to unknown view '" + h.view + "'");
+            if (it->second->kind == ViewKind::Axonometric || it->second->kind == ViewKind::Detail || it->second->kind == ViewKind::Section)
+                return invalid("drawing: hole table '" + h.id + "': the view '" + h.view + "' must be an orthogonal view or a flat pattern");
+            if (h.decimals < 0 || h.decimals > 4) return invalid("drawing: hole table '" + h.id + "': decimals must be 0..4");
+            if (!std::isfinite(h.originShift.x) || !std::isfinite(h.originShift.y))
+                return invalid("drawing: hole table '" + h.id + "' has a non-finite origin shift");
+            if (h.face && h.face->kind != modeling::ElementKind::Face) return invalid("drawing: hole table '" + h.id + "' must reference a face");
+            for (char c : h.threadTolerance)
+                if (!std::isalnum(static_cast<unsigned char>(c)))
+                    return invalid("drawing: hole table '" + h.id + "': thread tolerance field must be letters and digits (6H)");
+            if (it->second->kind == ViewKind::Flat && (h.face || h.origin))
+                return invalid("drawing: hole table '" + h.id + "': a flat pattern view takes neither a face nor an origin point of the model (use originShift)");
         }
         for (const RoughnessItem& r : s.roughness) {
             if (r.id.empty() || !annIds.insert(r.id).second) return invalid("drawing: empty or duplicate annotation id '" + r.id + "'");
@@ -871,6 +913,15 @@ Result<UpdateReport> DrawingDocument::update(const ModelSnapshot& model, ViewCac
                     auxiliary[v.id] = ax.value();
                     break;
                 }
+                case ViewKind::Flat: {
+                    if (!model.flat)
+                        return invalid(where + ": " + (model.flatError.empty() ? "the model is not a sheet metal part: it has no flat pattern"
+                                                                                : "no flat pattern: " + model.flatError));
+                    auto fr = annotations::flatPatternFrame(model.flat->pattern, {v.flatRotation, v.flatFlip});
+                    if (!fr) return Error{fr.error().code, where + ": " + fr.error().message};
+                    f = fr.value();
+                    break;
+                }
             }
             frames[v.id] = f;
         }
@@ -882,7 +933,8 @@ Result<UpdateReport> DrawingDocument::update(const ModelSnapshot& model, ViewCac
         for (const ViewDef& v : sd.views) {
             HlrOptions ho;
             ho.method = v.method;
-            ho.hidden = v.hidden;
+            // Развёртка — плоская пластина: невидимых линий нет (нижняя кромка совпадает с верхней).
+            ho.hidden = v.kind == ViewKind::Flat ? false : v.hidden;
             if ((v.kind == ViewKind::Base || v.kind == ViewKind::Projected) && !v.localSections.empty()) {
                 // Вид с местными разрезами (ГОСТ 2.305, разд. 6) — кэш документа.
                 const ViewFrame& f = frames[v.id];
@@ -918,9 +970,10 @@ Result<UpdateReport> DrawingDocument::update(const ModelSnapshot& model, ViewCac
                     ++sectionsComputed;
                 }
             } else if (v.kind == ViewKind::Base || v.kind == ViewKind::Projected || v.kind == ViewKind::Axonometric ||
-                       v.kind == ViewKind::Auxiliary) {
+                       v.kind == ViewKind::Auxiliary || v.kind == ViewKind::Flat) {
                 const ViewCacheStats b = cache.stats();
-                pending[v.id] = cache.request(ViewRequest{model.shape, frames[v.id], ho, v.autoMethod});
+                const kernel::Shape flatShape = v.kind == ViewKind::Flat ? kernel::Shape(model.flat->pattern.shape) : kernel::Shape();
+                pending[v.id] = cache.request(ViewRequest{v.kind == ViewKind::Flat ? flatShape : model.shape, frames[v.id], ho, v.autoMethod});
                 const ViewCacheStats a = cache.stats();
                 cachedFlag[v.id] = a.computed == b.computed;
             } else if (v.kind == ViewKind::Section) {
@@ -972,6 +1025,13 @@ Result<UpdateReport> DrawingDocument::update(const ModelSnapshot& model, ViewCac
                     return Error{res ? res->error().code : ErrorCode::OperationFailed,
                                  "sheet '" + sd.id + "', view '" + v.id + "': " + (res ? res->error().message : "no result")};
                 projected[v.id] = res->value();
+                // Рёбра развёртки принадлежат форме развёртки, а не модели: индексы граней и рёбер модели
+                // на них не ссылаются.
+                if (v.kind == ViewKind::Flat)
+                    for (ViewEdge& e : projected[v.id].edges) {
+                        e.edgeIndex.reset();
+                        e.faceIndex.reset();
+                    }
             } else if (sections.count(v.id)) {
                 projected[v.id] = sections[v.id]->view;
             } else if (v.kind == ViewKind::Detail) {
@@ -984,11 +1044,84 @@ Result<UpdateReport> DrawingDocument::update(const ModelSnapshot& model, ViewCac
                 return invalid("sheet '" + sd.id + "', view '" + v.id + "': the view has no geometry");
         }
 
+        // Таблицы гибов развёртки и отверстий (до компоновки: высота резервируется в правом верхнем
+        // углу листа, docs/drawing/SHEET_METAL_VIEWS.md).
+        cs.bendTable.reset();
+        cs.holeTables.clear();
+        double tablesHeight = 0.0;
+        if (sd.bendTable) {
+            const ViewDef& bv = sd.views[indexOf.at(sd.bendTable->view)];
+            const auto lines = annotations::flatBendLines(model.flat->pattern, frames.at(bv.id), bv.flatFlip);
+            if (lines.empty()) {
+                report.warnings.push_back("sheet '" + sd.id + "': the flat pattern has no bends, the bend table is not drawn");
+            } else {
+                cs.bendTable = annotations::bendTableSpec(lines);
+                tablesHeight += annotations::tableHeight(*cs.bendTable) + 3.0;
+            }
+        }
+        for (annotations::HoleTableDef& ht : sd.holeTables) {
+            const ViewDef& hv = sd.views[indexOf.at(ht.view)];
+            const bool flatView = hv.kind == ViewKind::Flat;
+            const std::string tag = sd.id + "/" + ht.id;
+            std::optional<kernel::TopologyIndex> flatTopology;
+            if (flatView) {
+                auto tp = kernel::TopologyIndex::build(kernel::Shape(model.flat->pattern.shape));
+                if (!tp) return Error{tp.error().code, "sheet '" + sd.id + "', hole table '" + ht.id + "': " + tp.error().message};
+                flatTopology = std::move(tp).value();
+            }
+            const kernel::TopologyIndex& topo = flatView ? *flatTopology : binding.topology();
+            const std::vector<modeling::ThreadInfo> noThreads;
+            annotations::HoleRecognitionOptions ro;
+            ro.threadTolerance = ht.threadTolerance;
+            ro.decimals = ht.decimals;
+            if (ht.face) {
+                ModelRef ref;
+                ref.kind = annotations::RefKind::Face;
+                ref.persistent = *ht.face;
+                const auto rb = annotations::rebindRef(ref, binding);
+                if (!rb.ok) {
+                    report.dangling.push_back(tag + ": reference is broken: " + rb.detail);
+                    cs.holeTables.emplace_back(std::nullopt);
+                    continue;
+                }
+                ro.face = ref.index;
+                ht.face = ref.persistent;
+            }
+            auto rec = annotations::recognizeHoles(topo, flatView ? noThreads : threadInfos, frames.at(hv.id), ro);
+            if (!rec) return Error{rec.error().code, "sheet '" + sd.id + "', hole table '" + ht.id + "': " + rec.error().message};
+            if (rec.value().holes.empty()) {
+                report.dangling.push_back(tag + ": no round holes on " + (ht.face ? "the face" : "the faces turned to the viewer of view '" + ht.view + "'"));
+                cs.holeTables.emplace_back(std::nullopt);
+                continue;
+            }
+            if (rec.value().skipped > 0)
+                report.warnings.push_back("sheet '" + sd.id + "', hole table '" + ht.id + "': " + std::to_string(rec.value().skipped) +
+                                          " non-round contour(s) are not in the table");
+            Point2 origin = annotations::defaultHoleOrigin(rec.value(), topo, frames.at(hv.id));
+            if (ht.origin) {
+                auto rb = annotations::rebindRef(ht.origin->ref, binding);
+                auto pt = rb.ok ? annotations::anchorPoint(*ht.origin, binding, projected.at(hv.id)) : Result<Point2>(Error{ErrorCode::OperationFailed, rb.detail});
+                if (!pt) {
+                    report.dangling.push_back(tag + ": the origin point is lost: " + pt.error().message);
+                    cs.holeTables.emplace_back(std::nullopt);
+                    continue;
+                }
+                origin = pt.value();
+            }
+            origin = {origin.x + ht.originShift.x, origin.y + ht.originShift.y};
+            auto table = annotations::buildHoleTable(rec.value(), ht.marking, origin, ht.decimals);
+            if (!table) return Error{table.error().code, "sheet '" + sd.id + "', hole table '" + ht.id + "': " + table.error().message};
+            tablesHeight += annotations::tableHeight(table.value().spec) + 3.0;
+            cs.holeTables.emplace_back(std::move(table).value());
+        }
+
         // 3. Компоновка.
+        // Лист без главного вида (только развёртки) размещает виды в области группы целиком.
+        const bool anyGroup = std::any_of(sd.views.begin(), sd.views.end(), [](const ViewDef& v) { return isGroupView(v); });
         bool hasSecondary = false;
-        for (const ViewDef& v : sd.views) hasSecondary = hasSecondary || !isGroupView(v);
+        for (const ViewDef& v : sd.views) hasSecondary = hasSecondary || (!isGroupView(v) && anyGroup);
         const double groupTableRoom = si == 0 && group_ ? annotations::groupTableHeight(group_->table, groupTableOptions(style.font)) : 0.0;
-        SheetRegions reg = computeRegions(cs.sheet, sd, settings_, hasSecondary, style, groupTableRoom);
+        SheetRegions reg = computeRegions(cs.sheet, sd, settings_, hasSecondary, style, groupTableRoom, tablesHeight);
         if (!reg.group.valid()) return invalid("sheet '" + sd.id + "': no room for views on the sheet");
 
         std::vector<const ViewDef*> group;
@@ -1040,7 +1173,7 @@ Result<UpdateReport> DrawingDocument::update(const ModelSnapshot& model, ViewCac
         std::map<std::string, std::pair<double, ScaleRatio>> secScale;  // масштаб изображения и ряд ГОСТ
         std::map<std::string, Point2> secAnchor;
         if (!secondary.empty()) {
-            Rect2 area = reg.secondary.valid() ? reg.secondary : reg.group;
+            Rect2 area = reg.secondary.valid() && anyGroup ? reg.secondary : reg.group;
             std::size_t cells = 0;
             for (const ViewDef* v : secondary) cells += v->position ? 0 : 1;
             const double slotH = area.h() / double(std::max<std::size_t>(cells, 1));
@@ -1138,6 +1271,12 @@ Result<UpdateReport> DrawingDocument::update(const ModelSnapshot& model, ViewCac
                 if (std::abs(cv.scale.value() - pg.scale.value()) > 1e-12) cv.label += " (" + cv.scale.label() + ")";
                 cv.rotationDeg = auxiliary.at(v.id).rotationDeg;
             }
+            if (v.kind == ViewKind::Flat) {
+                // ГОСТ 2.305 (надпись над видом): «Развёртка», масштаб в скобках, если отличается от
+                // масштаба листа; линии сгиба — ГОСТ 2.303, табл. 1, п. 9.
+                cv.label = annotations::flatViewLabel(cv.scale.label(), std::abs(cv.scale.value() - pg.scale.value()) > 1e-12);
+                if (v.bendLines) cv.bendLines = annotations::flatBendLines(model.flat->pattern, frames[v.id], v.flatFlip);
+            }
             if (v.kind == ViewKind::Section || v.kind == ViewKind::Detail) {
                 cv.letter = letters.at({si, v.id});
                 // ГОСТ 2.305: «А–А»; масштаб — в скобках, если отличается от масштаба листа;
@@ -1150,7 +1289,8 @@ Result<UpdateReport> DrawingDocument::update(const ModelSnapshot& model, ViewCac
                 }
             }
             if (v.centerLines && v.kind != ViewKind::Axonometric && v.kind != ViewKind::Detail) {
-                const kernel::Shape& src = v.kind == ViewKind::Section ? cv.section->remaining : model.shape;
+                const kernel::Shape flatShape = v.kind == ViewKind::Flat ? kernel::Shape(model.flat->pattern.shape) : kernel::Shape();
+                const kernel::Shape& src = v.kind == ViewKind::Section ? cv.section->remaining : v.kind == ViewKind::Flat ? flatShape : model.shape;
                 auto cg = findCenterGeometry(src, frames[v.id]);
                 if (!cg) return Error{cg.error().code, "sheet '" + sd.id + "', view '" + v.id + "': " + cg.error().message};
                 cv.centers = std::move(cg).value();
@@ -1166,7 +1306,7 @@ Result<UpdateReport> DrawingDocument::update(const ModelSnapshot& model, ViewCac
             const annotations::EdgeChildOf childOf = [&model, originalSection](const ViewEdge& e) -> std::optional<std::size_t> {
                 return edgeChild(model, e, originalSection.get());
             };
-            if (v.gears && !model.gears.empty() && v.kind != ViewKind::Axonometric && v.kind != ViewKind::Detail) {
+            if (v.gears && !model.gears.empty() && v.kind != ViewKind::Axonometric && v.kind != ViewKind::Detail && v.kind != ViewKind::Flat) {
                 std::optional<CuttingPlane> plane;
                 if (v.kind == ViewKind::Section && v.stepPoints.empty())
                     plane = CuttingPlane{v.planePoint, -1.0 * cv.sheetView.view.frame.toward};
@@ -1202,7 +1342,7 @@ Result<UpdateReport> DrawingDocument::update(const ModelSnapshot& model, ViewCac
                     });
                 }
             }
-            if (v.threads && !threadInfos.empty()) {
+            if (v.threads && !threadInfos.empty() && v.kind != ViewKind::Flat) {
                 auto ti = annotations::threadImages(threadInfos, binding.topology(), cv.sheetView.view);
                 if (!ti) return Error{ti.error().code, "sheet '" + sd.id + "', view '" + v.id + "': " + ti.error().message};
                 cv.threads = std::move(ti).value();
@@ -1226,7 +1366,7 @@ Result<UpdateReport> DrawingDocument::update(const ModelSnapshot& model, ViewCac
             std::vector<Rect2> boxes;
             for (const ComputedView& cv : cs.views) {
                 Box2 b = cv.sheetView.sheetBounds();
-                if (cv.kind == ViewKind::Section || cv.kind == ViewKind::Detail || cv.kind == ViewKind::Auxiliary)
+                if (cv.kind == ViewKind::Section || cv.kind == ViewKind::Detail || cv.kind == ViewKind::Auxiliary || cv.kind == ViewKind::Flat)
                     b = inflate(b, kLabelRoom);
                 boxes.push_back({b.minX, b.minY, b.maxX, b.maxY});
             }
@@ -1986,7 +2126,7 @@ Result<std::vector<Drawing>> DrawingDocument::render(const TrueTypeFont* font) c
         for (const ComputedView& cv : cs.views) byId[cv.id] = &cv;
         for (const ComputedView& cv : cs.views) {
             RenderOptions ro;
-            ro.hidden = cv.def.hidden;
+            ro.hidden = cv.def.hidden && cv.kind != ViewKind::Flat;
             auto fail = [&](const Error& e) { return Error{e.code, "sheet '" + cs.id + "', view '" + cv.id + "': " + e.message}; };
             if (auto st = renderView(d, cv.sheetView, ro); !st) return fail(st.error());
             if (cv.section) {
@@ -2013,6 +2153,10 @@ Result<std::vector<Drawing>> DrawingDocument::render(const TrueTypeFont* font) c
                 if (auto st = annotations::renderBearings(d, cv.sheetView, cv.bearings, ro, cv.def.bearingSymbol); !st)
                     return fail(st.error());
             }
+            if (!cv.bendLines.empty()) {
+                auto leaders = annotations::renderBendLines(d, cv.sheetView, cv.bendLines, ro, metrics);
+                if (!leaders) return fail(leaders.error());
+            }
             if (auto st = renderViewMarks(d, cv, byId, ro, metrics); !st) return fail(st.error());
             if (cv.kind == ViewKind::Detail) {
                 if (auto st = renderDetailBoundary(d, cv.sheetView, cv.def.detailCenter, cv.def.detailRadius, ro); !st)
@@ -2036,10 +2180,33 @@ Result<std::vector<Drawing>> DrawingDocument::render(const TrueTypeFont* font) c
             }
         }
         Rect cornerFrame = lay.value().frame;
+        double tableTop = cornerFrame.y1;  // верх очередной таблицы в правом верхнем углу
         if (!cs.gearTable.empty()) {
             auto table = annotations::addGearTable(d, lay.value().frame, cs.gearTable, metrics);
             if (!table) return Error{table.error().code, "sheet '" + cs.id + "', gear table: " + table.error().message};
             cornerFrame.x1 = table.value().box.x0;  // знак «остальное» — левее таблицы
+            tableTop = table.value().box.y0 - 3.0;
+        }
+        // Таблица гибов развёртки и таблицы отверстий (ГОСТ 2.109): стопкой под таблицей венца.
+        if (cs.bendTable) {
+            auto table = annotations::addTable(d, lay.value().frame, tableTop, *cs.bendTable, metrics);
+            if (!table) return Error{table.error().code, "sheet '" + cs.id + "', bend table: " + table.error().message};
+            cornerFrame.x1 = std::min(cornerFrame.x1, table.value().box.x0);
+            tableTop = table.value().box.y0 - 3.0;
+        }
+        for (std::size_t hi = 0; hi < cs.holeTables.size(); ++hi) {
+            if (!cs.holeTables[hi]) continue;
+            const annotations::HoleTable& ht = *cs.holeTables[hi];
+            const annotations::HoleTableDef& def = sd.holeTables[hi];
+            if (def.marks) {
+                RenderOptions ro;
+                auto marks = annotations::renderHoleMarks(d, byId.at(def.view)->sheetView, ht, ro, metrics);
+                if (!marks) return Error{marks.error().code, "sheet '" + cs.id + "', hole table '" + def.id + "': " + marks.error().message};
+            }
+            auto table = annotations::addTable(d, lay.value().frame, tableTop, ht.spec, metrics);
+            if (!table) return Error{table.error().code, "sheet '" + cs.id + "', hole table '" + def.id + "': " + table.error().message};
+            cornerFrame.x1 = std::min(cornerFrame.x1, table.value().box.x0);
+            tableTop = table.value().box.y0 - 3.0;
         }
         if (sd.roughnessRemainder) {
             auto g = annotations::roughnessRemainder(cornerFrame, *sd.roughnessRemainder, style);

@@ -31,13 +31,50 @@ Point2 add(Point2 a, Point2 b) { return {a.x + b.x, a.y + b.y}; }
 Point2 sub(Point2 a, Point2 b) { return {a.x - b.x, a.y - b.y}; }
 Point2 mul(double k, Point2 a) { return {k * a.x, k * a.y}; }
 double norm(Point2 a) { return std::hypot(a.x, a.y); }
+double dot2(Point2 a, Point2 b) { return a.x * b.x + a.y * b.y; }
 
 // Одна и та же резьба (грань, расщеплённая на части, несёт одинаковые атрибуты).
 bool sameThread(const modeling::ThreadSpec& a, const modeling::ThreadSpec& b) {
     const double tol = 1e-6 * std::max(1.0, a.nominal);
     return std::abs(a.nominal - b.nominal) <= tol && std::abs(a.pitch - b.pitch) <= tol &&
            std::abs(a.length - b.length) <= tol && a.entry.Distance(b.entry) <= tol &&
-           a.direction.IsEqual(b.direction, 1e-9) && a.hand == b.hand;
+           a.direction.IsEqual(b.direction, 1e-9) && a.hand == b.hand && a.internal == b.internal &&
+           std::abs(a.taper - b.taper) <= 1e-9;
+}
+
+// Глубина профиля резьбы (d − d1)/2: по справочнику ядра, иначе (d − d1 = 1,0825·P, ГОСТ 24705).
+double threadHalfDepth(const modeling::ThreadSpec& t) {
+    if (t.minor > 0.0 && t.minor < t.nominal) return (t.nominal - t.minor) / 2.0;
+    return 1.0825 * t.pitch / 2.0;
+}
+
+// Диаметры линий резьбы у входа: major — наружный диаметр d, minor — внутренний d1. Внутренняя
+// цилиндрическая резьба: d = номинал, стенка — отверстие под резьбу; коническая — линия d
+// отстоит от стенки на глубину профиля. Наружная: стенка — наружный диаметр, линия d1 внутри на
+// глубину профиля.
+struct ThreadDiameters {
+    double major = 0.0;
+    double minor = 0.0;
+    double thin() const { return thinIsMajor ? major : minor; }
+    bool thinIsMajor = true;
+};
+
+ThreadDiameters threadDiameters(const modeling::ThreadSpec& t) {
+    ThreadDiameters d;
+    const double wall = t.drill > 0.0 ? t.drill : t.nominal;
+    const double depth2 = 2.0 * threadHalfDepth(t);
+    if (!t.internal) {
+        d.thinIsMajor = false;
+        d.major = wall;
+        d.minor = wall - depth2;
+    } else if (t.taper != 0.0) {
+        d.minor = wall;
+        d.major = wall + depth2;
+    } else {
+        d.major = t.nominal;
+        d.minor = t.drill > 0.0 ? t.drill : t.nominal - depth2;
+    }
+    return d;
 }
 
 struct Group {
@@ -89,10 +126,6 @@ Result<std::vector<ThreadImage>> threadImages(const std::vector<modeling::Thread
         if (t.face >= topo.faces().size()) {
             return invalid("thread image: face index " + std::to_string(t.face) + " is outside the shape");
         }
-        if (!t.thread.internal) {
-            return R::failure(ErrorCode::Unsupported, "thread image: external thread on '" + t.name +
-                                                          "' (only internal threads are modelled)");
-        }
         if (!(t.thread.nominal > 0) || !(t.thread.length > 0)) {
             return invalid("thread image: thread on '" + t.name + "' has no diameter or length");
         }
@@ -116,8 +149,15 @@ Result<std::vector<ThreadImage>> threadImages(const std::vector<modeling::Thread
             img.name = g.name;
             img.thread = g.thread;
             img.entry = frame.project(entry3);
-            const double R = g.thread.nominal / 2.0;
+            const ThreadDiameters dia = threadDiameters(g.thread);
+            img.external = !g.thread.internal;
+            img.majorDiameter = dia.major;
+            img.minorDiameter = dia.minor;
+            img.taper = g.thread.taper;
+            const double R = dia.thin() / 2.0;
             const double tol = 1e-6 * std::max(1.0, g.thread.nominal);
+            // Диаметр линии (основной или тонкой) на расстоянии z от входа.
+            auto radiusAt = [&](double r0, double z) { return std::max(0.0, r0 - g.thread.taper * z / 2.0); };
 
             // Рёбра граней резьбы и протяжённость стенки вдоль оси от входа.
             std::set<std::uint32_t> edges;
@@ -166,7 +206,9 @@ Result<std::vector<ThreadImage>> threadImages(const std::vector<modeling::Thread
                     const Point2 d = sub(s->b, s->a);
                     const double len = norm(d);
                     if (len < tol) continue;
-                    if (std::abs(d.x * img.axis.y - d.y * img.axis.x) / len > 1e-6) continue;  // не вдоль оси
+                    // Не вдоль оси (у конуса — не вдоль образующей: угол не больше полуугла конуса).
+                    const double slope = std::abs(g.thread.taper) / 2.0;
+                    if (std::abs(d.x * img.axis.y - d.y * img.axis.x) / len > slope / std::sqrt(1.0 + slope * slope) + 1e-6) continue;
                     any = true;
                     if (e.visibility == Visibility::Visible) visible = true;
                 }
@@ -174,10 +216,15 @@ Result<std::vector<ThreadImage>> threadImages(const std::vector<modeling::Thread
                 img.visibility = visible ? Visibility::Visible : Visibility::Hidden;
                 const Point2 n{-img.axis.y, img.axis.x};
                 const Point2 end = add(img.entry, mul(g.thread.length, img.axis));
-                img.majorLines[0] = {add(img.entry, mul(R, n)), add(end, mul(R, n))};
-                img.majorLines[1] = {sub(img.entry, mul(R, n)), sub(end, mul(R, n))};
-                // Граница резьбы — если резьба кончается раньше стенки.
-                if (g.thread.length < wallEnd - tol) img.boundary = LineSeg{add(end, mul(R, n)), sub(end, mul(R, n))};
+                const double R1 = radiusAt(R, g.thread.length);
+                img.majorLines[0] = {add(img.entry, mul(R, n)), add(end, mul(R1, n))};
+                img.majorLines[1] = {sub(img.entry, mul(R, n)), sub(end, mul(R1, n))};
+                // Граница резьбы — если резьба кончается раньше стенки: внутренняя — до тонких
+                // линий, наружная — до основных линий стенки (ГОСТ 2.311, пп. 2.2, 2.3).
+                if (g.thread.length < wallEnd - tol) {
+                    const double Rb = img.external ? radiusAt(dia.major / 2.0, g.thread.length) : R1;
+                    img.boundary = LineSeg{add(end, mul(Rb, n)), sub(end, mul(Rb, n))};
+                }
                 out.push_back(std::move(img));
             } else if (std::abs(std::abs(c) - 1.0) <= opt.angularTolerance) {
                 // Вид вдоль оси.
@@ -310,7 +357,13 @@ std::vector<std::pair<double, double>> clipArc(Point2 c, double r, double a0, do
 }  // namespace
 
 double threadSheetRadius(const ThreadImage& image, double scale, double minThinGap) {
-    return std::max(image.thread.nominal / 2.0 * scale, image.thread.drill / 2.0 * scale + minThinGap);
+    const double major = image.majorDiameter > 0.0 ? image.majorDiameter : image.thread.nominal;
+    const double minor = image.minorDiameter > 0.0 ? image.minorDiameter : image.thread.drill;
+    if (image.external) {
+        // Тонкая линия d1 внутри стенки: не ближе minThinGap к основной линии.
+        return std::max(0.05, std::min(minor / 2.0 * scale, major / 2.0 * scale - minThinGap));
+    }
+    return std::max(major / 2.0 * scale, minor / 2.0 * scale + minThinGap);
 }
 
 Status renderThreads(Drawing& drawing, const views::SheetView& view, const std::vector<ThreadImage>& threads,
@@ -349,13 +402,21 @@ Status renderThreads(Drawing& drawing, const views::SheetView& view, const std::
         };
         if (t.aspect == ThreadAspect::Side) {
             const Point2 n{-t.axis.y, t.axis.x};
-            const Point2 end = add(c, mul(t.thread.length * view.scale, t.axis));
+            const double len = t.thread.length * view.scale;
+            const Point2 end = add(c, mul(len, t.axis));
+            // Коническая резьба: линии параллельны образующей (радиус убывает на taper/2 на единицу длины).
+            const double r1 = std::max(0.05, r - t.taper * len / 2.0);
             for (double side : {1.0, -1.0}) {
-                if (auto st = addPath({add(c, mul(side * r, n)), add(end, mul(side * r, n))}, false, thinLayer, thin); !st)
+                if (auto st = addPath({add(c, mul(side * r, n)), add(end, mul(side * r1, n))}, false, thinLayer, thin); !st)
                     return st;
             }
             if (t.boundary) {
-                if (auto st = addPath({add(end, mul(r, n)), sub(end, mul(r, n))}, false, hidden ? o.hiddenLayer : o.visibleLayer,
+                // Граница: по ширине между концами, как в модели, в масштабе листа (внутренняя —
+                // между тонкими линиями, наружная — между основными линиями стенки).
+                const double rb = t.external ? std::max(0.05, (t.majorDiameter > 0.0 ? t.majorDiameter : t.thread.nominal) / 2.0 *
+                                                                      view.scale - t.taper * len / 2.0)
+                                             : r1;
+                if (auto st = addPath({add(end, mul(rb, n)), sub(end, mul(rb, n))}, false, hidden ? o.hiddenLayer : o.visibleLayer,
                                       hidden ? LineType::Dashed : LineType::SolidThick);
                     !st)
                     return st;
@@ -384,29 +445,77 @@ Status renderThreads(Drawing& drawing, const views::SheetView& view, const std::
     return okStatus();
 }
 
+namespace {
+
+// Обозначение выноской: наклонная линия со стрелкой на точке p линии резьбы (направление
+// наружу — dir), полка с надписью. Полка уходит вправо при dir.x >= 0, иначе влево.
+DimensionGeometry leaderGeometry(Point2 p, Point2 dir, double length, const std::string& text, const AnnotationStyle& style) {
+    DimensionGeometry g;
+    const double l = norm(dir);
+    const Point2 u{dir.x / l, dir.y / l};
+    const Point2 q = add(p, mul(length, u));
+    const double w = estimateTextWidth(text, style.textHeight, style.font) + 2.0 * style.textGap;
+    const double sx = u.x >= 0.0 ? 1.0 : -1.0;
+    const Point2 shelfEnd{q.x + sx * w, q.y};
+    g.dimensionLines.push_back(LineSeg{p, q});
+    g.dimensionLines.push_back(LineSeg{q, shelfEnd});
+    g.arrows.push_back(arrowHead(p, mul(-1.0, u), style.arrowLength, style.arrowAngleDeg));
+    DimensionLabel lab;
+    lab.text = text;
+    lab.height = style.textHeight;
+    lab.position = {sx > 0 ? q.x + style.textGap : q.x - style.textGap, q.y + style.textGap};
+    lab.hAlign = sx > 0 ? HAlign::Left : HAlign::Right;
+    g.labels.push_back(lab);
+    return g;
+}
+
+}  // namespace
+
 Result<DimensionResult> threadDimension(const ThreadImage& image, const views::SheetView& view,
                                         const ThreadDimensionDef& def, const AnnotationStyle& style) {
     if (!(view.scale > 0) || !std::isfinite(view.scale)) return invalid("thread dimension: view scale must be positive");
     if (image.aspect == ThreadAspect::Oblique)
         return Result<DimensionResult>::failure(ErrorCode::Unsupported,
                                                 "thread dimension: not drawn on an axonometric view (GOST 2.317)");
+    if (def.leader && !(def.leaderLength > 0.0 && std::isfinite(def.leaderLength)))
+        return invalid("thread dimension: leader length must be positive");
     DimensionResult res;
     res.state = DimensionState::Ok;
     res.text = threadDesignationText(image.thread, def.toleranceField);
+    const double major = image.majorDiameter > 0.0 ? image.majorDiameter : image.thread.nominal;
+    res.value = major;
     if (image.aspect == ThreadAspect::Side) {
-        const Point2 a = view.toSheet(image.majorLines[0].a), b = view.toSheet(image.majorLines[1].a);
-        res.value = norm(sub(b, a)) / view.scale;
-        // Выносные линии — от линий, как они выведены на лист (renderThreads, зазор 0,8 мм).
         const double r = threadSheetRadius(image, view.scale);
         const Point2 c = view.toSheet(image.entry), n{-image.axis.y, image.axis.x};
-        const Point2 a2 = add(c, mul(r, n)), b2 = sub(c, mul(r, n));
+        if (def.leader) {
+            // Выноска — от середины линии резьбы (тонкой, на длине резьбы), наружу от оси.
+            const Point2 a = view.toSheet(image.majorLines[0].a), b = view.toSheet(image.majorLines[0].b);
+            const Point2 mid{(a.x + b.x) / 2.0, (a.y + b.y) / 2.0};
+            const Point2 side = dot2(sub(a, c), n) >= 0.0 ? n : mul(-1.0, n);
+            const double ang = def.leaderAngleDeg * std::numbers::pi / 180.0;
+            // Наклон от нормали к линии на leaderAngle: к оси резьбы по направлению от входа.
+            const Point2 dir = add(mul(std::cos(ang), side), mul(std::sin(ang), image.axis));
+            res.geometry = leaderGeometry(mid, dir, def.leaderLength, res.text, style);
+            return res;
+        }
+        // Выносные линии — от линий d, как они выведены на лист (renderThreads, зазор 0,8 мм);
+        // наружная резьба — от основных линий стенки (наружный диаметр d).
+        const double rd = image.external ? major / 2.0 * view.scale : r;
+        const Point2 a2 = add(c, mul(rd, n)), b2 = sub(c, mul(rd, n));
         // Размерная линия — со стороны входа, против направления резьбы (вне материала).
         const Point2 side = mul(-1.0, image.axis);
         res.geometry = labelledLinearGeometry(a2, b2, side, def.offset, res.text, def.textShift, style);
     } else {
-        res.value = 2.0 * image.majorArc.radius;
-        res.geometry = labelledDiameterGeometry(view.toSheet(image.majorArc.center), threadSheetRadius(image, view.scale),
-                                                def.leaderAngleDeg, res.text, style);
+        const Point2 c = view.toSheet(image.majorArc.center);
+        if (def.leader) {
+            const double ang = def.leaderAngleDeg * std::numbers::pi / 180.0;
+            const Point2 dir{std::cos(ang), std::sin(ang)};
+            const double r = threadSheetRadius(image, view.scale);
+            res.geometry = leaderGeometry(add(c, mul(r, dir)), dir, def.leaderLength, res.text, style);
+            return res;
+        }
+        // Размер диаметра через центр: стрелки на дуге 3/4 (наружная резьба — на дуге d1; значение — d).
+        res.geometry = labelledDiameterGeometry(c, threadSheetRadius(image, view.scale), def.leaderAngleDeg, res.text, style);
     }
     return res;
 }

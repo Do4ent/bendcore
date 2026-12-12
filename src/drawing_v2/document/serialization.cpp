@@ -51,7 +51,10 @@ const std::vector<std::pair<ViewKind, const char*>> kViewKinds = {{ViewKind::Bas
                                                                   {ViewKind::Axonometric, "axonometric"},
                                                                   {ViewKind::Section, "section"},
                                                                   {ViewKind::Detail, "detail"},
-                                                                  {ViewKind::Auxiliary, "auxiliary"}};
+                                                                  {ViewKind::Auxiliary, "auxiliary"},
+                                                                  {ViewKind::Flat, "flat"}};
+const std::vector<std::pair<annotations::HoleMarking, const char*>> kHoleMarkings = {{annotations::HoleMarking::PerHole, "perHole"},
+                                                                                    {annotations::HoleMarking::ByType, "byType"}};
 const std::vector<std::pair<SheetStyle, const char*>> kSheetStyles = {{SheetStyle::Eskd, "eskd"},
                                                                      {SheetStyle::Iso7200, "iso7200"}};
 const std::vector<std::pair<SheetSide, const char*>> kSides = {
@@ -501,6 +504,9 @@ Result<std::string> DrawingDocument::toJson() const {
             // Необязательные поля (версия формата не меняется: прежние файлы их не содержат).
             if (!v.bearings) jv["bearings"] = false;
             if (v.rotated) jv["rotated"] = true;
+            if (v.flatRotation != 0) jv["flatRotation"] = v.flatRotation;
+            if (v.flatFlip) jv["flatFlip"] = true;
+            if (!v.bendLines) jv["bendLines"] = false;
             if (v.bearingSymbol == annotations::BearingSymbol::RollingElement) jv["bearingSymbol"] = "rollingElement";
             if (v.hatchMaterial) jv["hatchMaterial"] = toString(*v.hatchMaterial);
             if (v.balloonLine != annotations::BalloonLine::Auto) jv["balloonLine"] = annotations::toString(v.balloonLine);
@@ -588,6 +594,11 @@ Result<std::string> DrawingDocument::toJson() const {
                 tn.push_back({{"id", t.id}, {"view", t.view}, {"face", refJson(t.face)}, {"offset", t.def.offset},
                               {"toleranceField", t.def.toleranceField}, {"leaderAngleDeg", t.def.leaderAngleDeg},
                               {"textShift", t.def.textShift}});
+            for (std::size_t i = 0; i < s.threadNotes.size(); ++i)
+                if (s.threadNotes[i].def.leader) {
+                    tn[i]["leader"] = true;
+                    tn[i]["leaderLength"] = s.threadNotes[i].def.leaderLength;
+                }
             js["threadNotes"] = std::move(tn);
         }
         if (s.gearTable)
@@ -597,6 +608,20 @@ Result<std::string> DrawingDocument::toJson() const {
                                {"matingDesignation", s.gearTable->matingDesignation},
                                {"centerDistance", s.gearTable->centerDistance},
                                {"commonNormal", s.gearTable->commonNormal}};
+        // Таблица гибов развёртки и таблицы отверстий — необязательные поля (версия формата не меняется).
+        if (s.bendTable) js["bendTable"] = {{"view", s.bendTable->view}};
+        if (!s.holeTables.empty()) {
+            json hs = json::array();
+            for (const annotations::HoleTableDef& h : s.holeTables) {
+                json jh = {{"id", h.id}, {"view", h.view}, {"marking", enumName(h.marking, kHoleMarkings)},
+                           {"threadTolerance", h.threadTolerance}, {"decimals", h.decimals}, {"marks", h.marks}};
+                if (h.face) jh["face"] = refJson(*h.face);
+                if (h.origin) jh["origin"] = anchorsJson({*h.origin});
+                if (h.originShift.x != 0.0 || h.originShift.y != 0.0) jh["originShift"] = pt(h.originShift);
+                hs.push_back(std::move(jh));
+            }
+            js["holeTables"] = std::move(hs);
+        }
         js["roughnessRemainder"] = s.roughnessRemainder ? roughJson(*s.roughnessRemainder) : json(nullptr);
         js["technicalRequirements"] = s.technicalRequirements;
         js["partsList"] = s.partsList;
@@ -707,6 +732,9 @@ Result<DrawingDocument> DrawingDocument::fromJson(std::string_view text, int* lo
                 v.threads = flag(jv, "threads", true);
                 v.gears = flag(jv, "gears", true);
                 v.rotated = flag(jv, "rotated", false);
+                v.flatRotation = integer(jv, "flatRotation", 0);
+                v.flatFlip = flag(jv, "flatFlip", false);
+                v.bendLines = flag(jv, "bendLines", true);
                 v.autoBalloons = flag(jv, "autoBalloons", false);
                 v.bearings = flag(jv, "bearings", true);
                 if (jv.contains("bearingSymbol")) {
@@ -868,6 +896,8 @@ Result<DrawingDocument> DrawingDocument::fromJson(std::string_view text, int* lo
                     if (jt.contains("toleranceField")) t.def.toleranceField = str(jt, "toleranceField");
                     t.def.leaderAngleDeg = num(jt, "leaderAngleDeg", 45.0);
                     t.def.textShift = num(jt, "textShift", 0.0);
+                    t.def.leader = flag(jt, "leader", false);
+                    t.def.leaderLength = num(jt, "leaderLength", 12.0);
                     s.threadNotes.push_back(std::move(t));
                 }
             }
@@ -883,6 +913,26 @@ Result<DrawingDocument> DrawingDocument::fromJson(std::string_view text, int* lo
                 g.centerDistance = num(jg, "centerDistance", 0.0);
                 g.commonNormal = flag(jg, "commonNormal", true);
                 s.gearTable = std::move(g);
+            }
+            if (js.contains("bendTable") && !js.at("bendTable").is_null()) s.bendTable = BendTableDef{str(js.at("bendTable"), "view")};
+            if (js.contains("holeTables")) {
+                for (const json& jh : js.at("holeTables")) {
+                    annotations::HoleTableDef h;
+                    h.id = str(jh, "id");
+                    h.view = str(jh, "view");
+                    if (jh.contains("marking")) h.marking = enumValue(jh.at("marking"), kHoleMarkings, "hole marking");
+                    if (jh.contains("face") && !jh.at("face").is_null()) h.face = refFrom(jh.at("face"));
+                    if (jh.contains("origin") && !jh.at("origin").is_null()) {
+                        auto as = anchorsFrom(jh.at("origin"), kFormatVersion);
+                        if (as.size() != 1) fail("hole table origin must be a single anchor");
+                        h.origin = as.front();
+                    }
+                    if (jh.contains("originShift")) h.originShift = ptFrom(jh.at("originShift"));
+                    if (jh.contains("threadTolerance")) h.threadTolerance = str(jh, "threadTolerance");
+                    h.decimals = integer(jh, "decimals", 2);
+                    h.marks = flag(jh, "marks", true);
+                    s.holeTables.push_back(std::move(h));
+                }
             }
             if (js.contains("roughnessRemainder") && !js.at("roughnessRemainder").is_null())
                 s.roughnessRemainder = roughFrom(js.at("roughnessRemainder"));

@@ -192,6 +192,22 @@ Result<ModelSnapshot> snapshotPart(const modeling::PartDocument& document, const
     auto hash = views::shapeContentHash(s.shape);
     if (!hash) return hash.error();
     s.contentHash = hash.value();
+    // Листовая деталь: плоский образец для вида «Развёртка». Параметры листа берутся из атрибутов
+    // граней итогового тела; не листовая деталь развёртки не имеет (flatError пуст), ошибка
+    // построения развёртки — в flatError (вид «Развёртка» сообщит её при обновлении).
+    if (modeling::sheetParamsOf(*s.named)) {
+        auto flat = modeling::documentFlatPattern(document);
+        if (flat) {
+            s.flat = std::make_shared<const modeling::DocumentFlatPattern>(std::move(flat).value());
+            // Развёртка зависит от K-фактора, не меняющего форму сложенной детали: хэш содержимого
+            // включает форму развёртки, чтобы изменение K обновляло чертёж.
+            auto fh = views::shapeContentHash(kernel::Shape(s.flat->pattern.shape));
+            if (!fh) return fh.error();
+            s.contentHash = s.contentHash * 1099511628211ull ^ fh.value();
+        } else {
+            s.flatError = flat.error().message;
+        }
+    }
     // Плотность документа детали, иначе — записанная в чертеже.
     const std::optional<double> density = titleProperties(properties, s.documentProperties).density;
     if (density) {
