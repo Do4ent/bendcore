@@ -204,6 +204,9 @@ TopoDS_Shape compoundOf(const std::vector<TopoDS_Shape>& parts);
 // Результат из тел parts: составное, объём — сумма, проверка результата.
 Result<FeatureResult> finishBodies(FeatureResult out, const std::vector<TopoDS_Shape>& parts);
 
+// По сечениям уровня 2 (loft_level2.cpp): направляющие, центральная кривая, условия на концах, точки синхронизации.
+Result<FeatureResult> loftLevel2(const std::vector<Profile>& sections, const TopoDS_Shape& target, const LoftParams& params);
+
 // Сообщение для исключений OCCT.
 std::string occtMessage(const char* where, const char* what);
 
