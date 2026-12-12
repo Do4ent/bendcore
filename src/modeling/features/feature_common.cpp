@@ -332,10 +332,21 @@ std::string occtMessage(const char* where, const char* what) {
 double volumeOf(const TopoDS_Shape& shape) {
     if (!hasSolid(shape)) return 0.0;
     if (auto f = knownFacts(shape); f && f->volume) return *f->volume;
-    GProp_GProps props;
-    BRepGProp::VolumeProperties(shape, props);
-    rememberFacts(shape, ShapeFacts{false, false, props.Mass()});
-    return props.Mass();
+    // Only the solids count (a surface part holds free faces: their open surface has no volume).
+    double total = 0.0;
+    if (shape.ShapeType() == TopAbs_SOLID) {
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(shape, props);
+        total = props.Mass();
+    } else {
+        for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) {
+            GProp_GProps props;
+            BRepGProp::VolumeProperties(ex.Current(), props);
+            total += props.Mass();
+        }
+    }
+    rememberFacts(shape, ShapeFacts{false, false, total});
+    return total;
 }
 
 int countSolids(const TopoDS_Shape& shape) {

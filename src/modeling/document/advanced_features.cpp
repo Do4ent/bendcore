@@ -6,6 +6,7 @@
 
 #include "../features/feature_common.hpp"
 
+#include <bendcore/modeling/boundary.hpp>
 #include <bendcore/modeling/features.hpp>
 #include <bendcore/modeling/gear.hpp>
 #include <bendcore/modeling/pattern_level2.hpp>
@@ -212,19 +213,63 @@ public:
 
 constexpr int kMaxSections = 8;
 
+constexpr int kMaxGuides = 6;
+
+// One curve of level 2 (guide, centre line): a sketch (link) or a chain of model edges (references);
+// nullopt in the result: the slot is empty. namingInputs receives the named path of a sketch.
+Result<std::optional<TopoDS_Wire>> optionalCurve(const FeatureContext& ctx, const std::string& source, const std::string& link,
+                                                 const std::string& edges, std::vector<std::shared_ptr<const NamedShape>>& names) {
+    using R = Result<std::optional<TopoDS_Wire>>;
+    if (source == "edges") {
+        const auto& refs = ctx.references(edges);
+        if (refs.empty()) return std::optional<TopoDS_Wire>();
+        auto w = chainEdges(refs);
+        if (!w) return R::failure(w.error().code, w.error().message);
+        return std::optional<TopoDS_Wire>(w.value());
+    }
+    if (!ctx.link(link)) return std::optional<TopoDS_Wire>();
+    auto p = pathOf(ctx, link.c_str());
+    if (!p) return R::failure(p.error().code, p.error().message);
+    names.push_back(p.value().named);
+    return std::optional<TopoDS_Wire>(p.value().path.wire);
+}
+
+LoftEndType endTypeOf(const std::string& v) {
+    return v == "normal" ? LoftEndType::NormalToProfile
+           : v == "tangent" ? LoftEndType::TangentToFace
+           : v == "curvature" ? LoftEndType::CurvatureToFace
+                              : LoftEndType::None;
+}
+
 class LoftFeature final : public Feature {
 public:
     std::string type() const override { return "Loft"; }
-    std::vector<ParameterSpec> parameterSpecs() const override { return {}; }
-    std::vector<ReferenceSlot> referenceSlots() const override { return {}; }
+    std::vector<ParameterSpec> parameterSpecs() const override { return {{"startWeight", "1"}, {"endWeight", "1"}}; }
+    std::vector<ReferenceSlot> referenceSlots() const override {
+        std::vector<ReferenceSlot> slots;
+        for (int i = 1; i <= kMaxGuides; ++i) slots.push_back({"guideEdges" + std::to_string(i), ElementKind::Edge, true, true});
+        slots.push_back({"centerEdges", ElementKind::Edge, true, true});
+        slots.push_back({"startFace", ElementKind::Face, false, true});
+        slots.push_back({"endFace", ElementKind::Face, false, true});
+        return slots;
+    }
     std::vector<OptionSpec> optionSpecs() const override {
-        return withMode({{"surface", {"smooth", "ruled"}}, {"closed", {"false", "true"}}});
+        return withMode({{"surface", {"smooth", "ruled"}},
+                         {"closed", {"false", "true"}},
+                         {"guides", {"sketch", "edges"}},
+                         {"centerline", {"none", "sketch", "edges"}},
+                         {"startCondition", {"none", "normal", "tangent", "curvature"}},
+                         {"endCondition", {"none", "normal", "tangent", "curvature"}}});
     }
     std::vector<LinkSlot> linkSlots() const override {
         std::vector<LinkSlot> slots;
         for (int i = 1; i <= kMaxSections; ++i) slots.push_back({"section" + std::to_string(i), {"Sketch"}, i > 2});
+        for (int i = 1; i <= kMaxGuides; ++i) slots.push_back({"guide" + std::to_string(i), {"Sketch"}, true});
+        slots.push_back({"centerSketch", {"Sketch"}, true});
         return slots;
     }
+    // Pairs "section, vertex" (both from 1): the vertices of the contours matched in the order of the rows.
+    std::vector<TableSpec> tableSpecs() const override { return {{"sync", {"section", "vertex"}, false, 256}}; }
     Result<FeatureOutput> execute(const FeatureContext& ctx) const override {
         LoftParams p;
         p.mode = modeOf(ctx);
@@ -249,11 +294,129 @@ public:
             sections.push_back(Profile{faces.value().front(), sk->sketch->placement.frame()});
             out.namingInputs.push_back(sk->sketch->faces);
         }
+        std::vector<std::shared_ptr<const NamedShape>> curveNames;
+        for (int i = 1; i <= kMaxGuides; ++i) {
+            auto g = optionalCurve(ctx, ctx.option("guides"), "guide" + std::to_string(i), "guideEdges" + std::to_string(i), curveNames);
+            if (!g) return fail(g.error().code, "loft guide " + std::to_string(i) + ": " + g.error().message);
+            if (g.value()) p.guides.push_back(*g.value());
+        }
+        if (ctx.option("centerline") != "none") {
+            auto c = optionalCurve(ctx, ctx.option("centerline"), "centerSketch", "centerEdges", curveNames);
+            if (!c) return fail(c.error().code, "loft centre line: " + c.error().message);
+            if (!c.value()) return fail(ErrorCode::InvalidInput, "loft centre line is chosen but its sketch or edges are not given");
+            p.centerline = *c.value();
+        }
+        for (const char* which : {"start", "end"}) {
+            LoftEnd& e = std::string(which) == "start" ? p.start : p.end;
+            e.type = endTypeOf(ctx.option(std::string(which) + "Condition"));
+            if (e.type == LoftEndType::None) continue;
+            e.weight = ctx.parameter(std::string(which) + "Weight");
+            if (e.type != LoftEndType::NormalToProfile) {
+                const auto& f = ctx.references(std::string(which) + "Face");
+                if (f.size() != 1)
+                    return fail(ErrorCode::InvalidInput, std::string("loft ") + which + " condition needs one face in reference slot '" + which + "Face'");
+                e.face = TopoDS::Face(f.front());
+            }
+        }
+        const EvaluatedTable& sync = ctx.table("sync");
+        if (!sync.rows.empty()) {
+            std::vector<std::vector<int>> perSection(sections.size());
+            for (std::size_t r = 0; r < sync.rows.size(); ++r) {
+                const auto& row = sync.rows[r];
+                if (row.size() < 2 || !row[0] || !row[1]) continue;
+                const double sec = *row[0], vx = *row[1];
+                if (std::abs(sec - std::round(sec)) > 1e-9 || std::abs(vx - std::round(vx)) > 1e-9 || sec < 1 || vx < 1 ||
+                    sec > static_cast<double>(sections.size()))
+                    return fail(ErrorCode::InvalidInput, "loft sync table, row " + std::to_string(r + 1) +
+                                                             ": section and vertex are whole numbers from 1, the section is at most " +
+                                                             std::to_string(sections.size()));
+                perSection[static_cast<std::size_t>(std::llround(sec)) - 1].push_back(static_cast<int>(std::llround(vx)) - 1);
+            }
+            bool any = false;
+            for (const auto& v : perSection) any = any || !v.empty();
+            if (any) {
+                for (std::size_t i = 0; i < perSection.size(); ++i)
+                    if (perSection[i].empty())
+                        return fail(ErrorCode::InvalidInput, "loft sync table has no rows for section " + std::to_string(i + 1));
+                p.syncPoints = std::move(perSection);
+            }
+        }
         auto res = loft(sections, ctx.input().shape(), p);
         if (!res) return fail(res.error().code, "loft: " + res.error().message);
         FeatureOutput r = outputOf(std::move(res).value(), p.mode);
         r.namingInputs = std::move(out.namingInputs);
+        for (auto& n : curveNames) r.namingInputs.push_back(std::move(n));
         return r;
+    }
+};
+
+// ---------------------------------------------------------------- boundary
+
+constexpr int kMaxBoundaryCurves = 8;
+
+// Boundary surface or solid: curves in two directions (a network) or a closed loop of curves with
+// conditions to the adjacent faces (docs/modeling/LOFT_BOUNDARY.md).
+class BoundaryFeature final : public Feature {
+public:
+    std::string type() const override { return "Boundary"; }
+    std::vector<ParameterSpec> parameterSpecs() const override { return {}; }
+    std::vector<ReferenceSlot> referenceSlots() const override {
+        std::vector<ReferenceSlot> slots;
+        for (int i = 1; i <= kMaxBoundaryCurves; ++i) {
+            slots.push_back({"curve" + std::to_string(i) + "Edges", ElementKind::Edge, true, true});
+            slots.push_back({"curve" + std::to_string(i) + "Face", ElementKind::Face, false, true});
+        }
+        return slots;
+    }
+    std::vector<OptionSpec> optionSpecs() const override {
+        std::vector<OptionSpec> specs = {{"layout", {"network", "loop"}}, {"result", {"surface", "solid"}}};
+        for (int i = 1; i <= kMaxBoundaryCurves; ++i) {
+            const std::string c = "curve" + std::to_string(i);
+            specs.push_back({c + "Source", {"sketch", "edges"}});
+            specs.push_back({c + "Direction", {"1", "2"}});
+            specs.push_back({c + "Continuity", {"G0", "G1", "G2"}});
+        }
+        return withMode(std::move(specs));
+    }
+    std::vector<LinkSlot> linkSlots() const override {
+        std::vector<LinkSlot> slots;
+        for (int i = 1; i <= kMaxBoundaryCurves; ++i) slots.push_back({"curve" + std::to_string(i), {"Sketch"}, true});
+        return slots;
+    }
+    Result<FeatureOutput> execute(const FeatureContext& ctx) const override {
+        BoundaryParams p;
+        p.layout = ctx.option("layout") == "loop" ? BoundaryLayout::Loop : BoundaryLayout::Network;
+        const bool solid = ctx.option("result") == "solid";
+        p.result = solid ? BoundaryResult::Solid : BoundaryResult::Surface;
+        p.mode = modeOf(ctx);
+        std::vector<std::shared_ptr<const NamedShape>> names;
+        for (int i = 1; i <= kMaxBoundaryCurves; ++i) {
+            const std::string c = "curve" + std::to_string(i);
+            auto w = optionalCurve(ctx, ctx.option(c + "Source"), c, c + "Edges", names);
+            if (!w) return fail(w.error().code, "boundary curve " + std::to_string(i) + ": " + w.error().message);
+            if (!w.value()) continue;
+            BoundaryCurve bc;
+            bc.curve = *w.value();
+            const std::string& cont = ctx.option(c + "Continuity");
+            bc.continuity = cont == "G1" ? BoundaryContinuity::G1 : cont == "G2" ? BoundaryContinuity::G2 : BoundaryContinuity::G0;
+            if (bc.continuity != BoundaryContinuity::G0) {
+                const auto& f = ctx.references(c + "Face");
+                if (f.size() != 1)
+                    return fail(ErrorCode::InvalidInput, "boundary curve " + std::to_string(i) + " has a " + cont + " condition: choose one face in '" + c + "Face'");
+                bc.support = TopoDS::Face(f.front());
+            }
+            (ctx.option(c + "Direction") == "2" ? p.dir2 : p.dir1).push_back(std::move(bc));
+        }
+        if (p.dir1.empty()) return fail(ErrorCode::InvalidInput, "boundary has no curves: give sketches or edges");
+        auto res = boundary(ctx.input().shape(), p);
+        if (!res) return fail(res.error().code, "boundary: " + res.error().message);
+        FeatureOutput out = outputOf(std::move(res).value(), solid ? std::optional<FeatureMode>(p.mode) : std::nullopt);
+        if (!solid) {
+            out.tool = TopoDS_Shape();
+            out.surface = true;
+        }
+        for (auto& n : names) out.namingInputs.push_back(std::move(n));
+        return out;
     }
 };
 
@@ -693,6 +856,7 @@ Result<std::vector<TopoDS_Edge>> pathEdgesOf(const FeatureContext& ctx, const st
 void addAdvancedFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all) {
     all.emplace_back("Sweep", [] { return std::make_unique<SweepFeature>(); });
     all.emplace_back("Loft", [] { return std::make_unique<LoftFeature>(); });
+    all.emplace_back("Boundary", [] { return std::make_unique<BoundaryFeature>(); });
     all.emplace_back("Rib", [] { return std::make_unique<RibFeature>(); });
     all.emplace_back("ThreadedHole", [] { return std::make_unique<ThreadedHoleFeature>(); });
     all.emplace_back("GearTeeth", [] { return std::make_unique<GearTeethFeature>(); });

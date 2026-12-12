@@ -109,6 +109,11 @@ struct FeatureOutput {
     // Sign of the reflection that this feature applies to the whole part: -1 for a mirror part
     // (an opposite-hand execution), 1 otherwise. PartDocument::orientationSign() multiplies them.
     int orientation = 1;
+    // true: the result is a surface (free faces, a shell), not a solid (the Boundary feature, B3). The
+    // part keeps it with the body it was made for (a compound of solids and free faces); the faces
+    // are named, visible and selectable like any face. Solid features cannot use a part that has
+    // no solid: they report "contains no solid".
+    bool surface = false;
 };
 
 // Result of an earlier node seen through a link.
@@ -703,7 +708,7 @@ public:
     // Version 14 adds bodies of level 2 (A6: features SplitBody, MoveBody, ScaleBody, MirrorPart,
     // DerivedPart and the "derivedSources" of the document); version 13 belongs to the arrays of
     // level 2 (A5), and a reader of version 14 reads the content of 13.
-    static constexpr int kFormatVersion = 14;
+    static constexpr int kFormatVersion = 16;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).

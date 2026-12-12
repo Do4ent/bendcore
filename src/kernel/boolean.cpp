@@ -82,9 +82,20 @@ using MassInfo = BooleanInputMass;
 
 double volumeOf(const TopoDS_Shape& s) {
     if (s.IsNull() || !hasSolids(s)) return 0.0;
-    GProp_GProps vp;
-    BRepGProp::VolumeProperties(s, vp);
-    return vp.Mass();
+    // Only the solids count: a free face or shell of a surface part (a compound of solids and
+    // surfaces) would add the flux through its open surface to the integral.
+    if (s.ShapeType() == TopAbs_SOLID) {
+        GProp_GProps vp;
+        BRepGProp::VolumeProperties(s, vp);
+        return vp.Mass();
+    }
+    double total = 0.0;
+    for (TopExp_Explorer ex(s, TopAbs_SOLID); ex.More(); ex.Next()) {
+        GProp_GProps vp;
+        BRepGProp::VolumeProperties(ex.Current(), vp);
+        total += vp.Mass();
+    }
+    return total;
 }
 
 double areaOf(const TopoDS_Shape& s) {

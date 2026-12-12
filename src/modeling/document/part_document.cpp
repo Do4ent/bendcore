@@ -1593,7 +1593,9 @@ RebuildReport PartDocument::rebuild() {
                         std::string issues;
                         for (std::size_t q = 0; q < validity.issues.size() && q < 3; ++q) issues += " " + validity.issues[q] + ";";
                         markError("result is not a valid shape:" + issues);
-                    } else if (!hasSolid || !(volume > 0)) {
+                    } else if (out.value().surface && !TopExp_Explorer(result, TopAbs_FACE).More()) {
+                        markError("result is a surface without faces");
+                    } else if (!out.value().surface && (!hasSolid || !(volume > 0))) {
                         markError("result is not a solid with positive volume");
                     } else {
                         NamingRequest req;

@@ -655,6 +655,31 @@ bool usesBaseLevel2(const NodeDefinition& n) {
     return false;
 }
 
+// Loft of level 2 and the boundary operation (docs/modeling/LOFT_BOUNDARY.md, B3): guide curves, a centre
+// line, end conditions, a table of matched vertices or the Boundary feature make the document v16, so
+// that older versions refuse a file whose loft or boundary surface they would not reproduce.
+bool usesLoftLevel2(const NodeDefinition& n) {
+    if (n.type == "Boundary") return true;
+    if (n.type != "Loft") return false;
+    auto option = [&](const char* name) -> std::string {
+        const auto it = n.options.find(name);
+        return it == n.options.end() ? std::string() : it->second;
+    };
+    for (const char* c : {"startCondition", "endCondition"}) {
+        const std::string v = option(c);
+        if (!v.empty() && v != "none") return true;
+    }
+    const std::string center = option("centerline");
+    if (!center.empty() && center != "none") return true;
+    for (const auto& [slot, list] : n.references)
+        if (!list.empty() && slot.rfind("guideEdges", 0) == 0) return true;
+    for (const auto& [slot, target] : n.links)
+        if (!target.empty() && slot.rfind("guide", 0) == 0) return true;
+    for (const auto& [name, t] : n.tables)
+        if (!t.rows.empty()) return true;
+    return false;
+}
+
 // Holes of level 2 (docs/modeling/HOLES.md, A4): HoleWizard, SteppedHole and CosmeticThread make the
 // document v11, so that older versions refuse a file whose holes and cosmetic threads they would not know.
 bool usesHoleLevel2(const NodeDefinition& n) {
@@ -714,10 +739,12 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         const bool parametrics = !measureVariables_.empty() || !rules_.empty() || project_.has_value();
         bool patterns2 = false;
         for (const auto& n : nodes_) patterns2 = patterns2 || usesPatternLevel2(*n);
+        bool loft2 = false;
+        for (const auto& n : nodes_) loft2 = loft2 || usesLoftLevel2(*n);
         bool bodies2 = !derived_.empty();
         for (const auto& n : nodes_) bodies2 = bodies2 || usesBodiesLevel2(*n);
         json doc{{"format", kFormatName},
-                 {"version", bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
+                 {"version", loft2 ? 16 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
         json vars = json::array();
         for (const auto& [name, expr] : variables_) vars.push_back(json{{"name", name}, {"expression", expr}});
         doc["variables"] = vars;
