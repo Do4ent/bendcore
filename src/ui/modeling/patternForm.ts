@@ -56,7 +56,6 @@ export function patternHidden(type: string, form: FeatureForm): PatternHidden | 
     if (opt(form, 'orientation', 'translate') !== 'faceNormal') references.add('normalFace');
   }
   if (type === 'FillPattern' && opt(form, 'layout', 'square') !== 'concentric') options.add('orientation');
-  if (type === 'FillPattern' && opt(form, 'layout', 'square') === 'concentric') parameters.add('pitch2');
   return { parameters, options, references, links, tables };
 }
 
