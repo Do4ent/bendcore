@@ -893,33 +893,6 @@ Result<FeatureResult> pipeLoft(const std::vector<Profile>& sections, const TopoD
 
 // ---------------------------------------------------------------- сеть направляющих
 
-// Излом кривой: касательные по обе стороны внутреннего узла расходятся (кривая с разрывом по
-// параметру, но гладкая геометрически — окружность, — изломом не считается).
-bool hasCorner(const Handle(Geom_BSplineCurve)& c) {
-    for (int i = 2; i < c->NbKnots(); ++i) {
-        if (c->Multiplicity(i) < c->Degree()) continue;
-        const double span = c->LastParameter() - c->FirstParameter();
-        gp_Pnt a, b;
-        gp_Vec ta, tb;
-        c->D1(c->Knot(i) - 1e-7 * span, a, ta);
-        c->D1(c->Knot(i) + 1e-7 * span, b, tb);
-        if (ta.Magnitude() > 1e-12 && tb.Magnitude() > 1e-12 && ta.Angle(tb) > 1e-3) return true;
-    }
-    return false;
-}
-
-// Часть замкнутого контура от параметра ua до ub в сторону возрастания параметра (через стык).
-Handle(Geom_BSplineCurve) contourArc(const Handle(Geom_BSplineCurve)& contour, double ua, double ub, double tol) {
-    const double eps = 1e-9 * (contour->LastParameter() - contour->FirstParameter());
-    if (ub > ua + eps) return trimmedCopy(contour, ua, ub);
-    if (ub <= contour->FirstParameter() + eps) return trimmedCopy(contour, ua, contour->LastParameter());
-    Handle(Geom_BSplineCurve) head = trimmedCopy(contour, ua, contour->LastParameter());
-    Handle(Geom_BSplineCurve) tail = trimmedCopy(contour, contour->FirstParameter(), ub);
-    GeomConvert_CompCurveToBSplineCurve cc(head);
-    if (!cc.Add(tail, tol, true, false, 0)) return Handle(Geom_BSplineCurve)();
-    return cc.BSplineCurve();
-}
-
 Result<FeatureResult> networkLoft(const std::vector<Profile>& sections, const TopoDS_Shape& target, const LoftParams& p,
                                   const Prepared& prep) {
     if (p.ruled) return err(ErrorCode::Unsupported, "guide curves define the surface: switch off the ruled surface");

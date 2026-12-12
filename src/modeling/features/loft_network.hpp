@@ -38,6 +38,14 @@ struct CurveHit {
 };
 std::optional<CurveHit> closestPoints(const Handle(Geom_Curve)& c1, const Handle(Geom_Curve)& c2);
 
+// Излом кривой: касательные по обе стороны внутреннего узла расходятся (кривая с разрывом по
+// параметру, но гладкая геометрически — окружность, — изломом не считается).
+bool hasCorner(const Handle(Geom_BSplineCurve)& curve);
+
+// Часть замкнутого контура от параметра ua до ub в сторону возрастания параметра (через стык);
+// ub у начала контура означает его конец. Нулевой указатель — не удалось.
+Handle(Geom_BSplineCurve) contourArc(const Handle(Geom_BSplineCurve)& contour, double ua, double ub, double tol);
+
 // Касание участка к смежной грани: кривая на границе участка (одна из четырёх сторон, с индексом
 // side в порядке сторон участка) лежит на грани face.
 struct CellSupport {
