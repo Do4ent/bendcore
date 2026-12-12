@@ -299,6 +299,7 @@ function partState(over: Partial<PartRibbonState> = {}): PartRibbonState {
     measuring: false,
     section: false,
     configurationRows: 0,
+    canExport: true,
     ...over,
   };
 }
@@ -316,6 +317,7 @@ const partActions = (addFeature = jest.fn()): PartRibbonActions => ({
   toggleSection: noop,
   insertMesh: noop,
   checkConfigurations: noop,
+  exportModel: noop,
 });
 
 describe('part ribbon', () => {
@@ -326,7 +328,7 @@ describe('part ribbon', () => {
       ['Операции', ['Формообразующие', 'Кромки', 'Другие операции']],
       ['Массивы', ['Массивы операций']],
       ['Вспомогательная геометрия', ['Вспомогательные элементы', 'Справочные данные']],
-      ['Анализ', ['Измерения', 'Исполнения']],
+      ['Анализ', ['Измерения', 'Исполнения', 'Обмен']],
     ]);
     expect(ids(r.quick)).toEqual(['doc-new', 'doc-open', 'doc-save', 'doc-create-drawing', 'undo', 'redo']);
     expect(ids(group(r, 'sketch', 'sketch'))).toEqual(['sketchPlane', 'sketch-draw', 'add-Sketch']);
@@ -366,6 +368,24 @@ describe('part ribbon', () => {
     expect(idleBy('ribbon-check-configurations').disabled).toBe(true);
     expect(partRibbon(t, partState({ section: null }), partActions()).tabs[4].groups[0].items.find((i) => i.id === 'section')).toMatchObject({ disabled: true });
     expect(partRibbon(t, partState({ canCreateDrawing: false }), partActions()).quick.map((c) => c.testId)).not.toContain('doc-create-drawing');
+  });
+
+  test('exchange group: four export commands, each opens the dialog with its preset; none without a body', () => {
+    const exportModel = jest.fn();
+    const r = partRibbon(t, partState(), { ...partActions(), exportModel });
+    const group = r.tabs[4].groups.find((g) => g.id === 'exchange')!;
+    expect(group.items.map((i) => i.id)).toEqual(['exportModel', 'exportGltf', 'exportObj', 'exportStepPmi']);
+    const cmds = allCommands(r);
+    for (const id of ['ribbon-export', 'ribbon-export-gltf', 'ribbon-export-obj', 'ribbon-export-step-pmi']) {
+      expect(cmds.find((c) => c.testId === id)).toMatchObject({ disabled: false });
+    }
+    cmds.find((c) => c.testId === 'ribbon-export')!.onClick!();
+    cmds.find((c) => c.testId === 'ribbon-export-gltf')!.onClick!();
+    cmds.find((c) => c.testId === 'ribbon-export-obj')!.onClick!();
+    cmds.find((c) => c.testId === 'ribbon-export-step-pmi')!.onClick!();
+    expect(exportModel.mock.calls.map((c) => c[0])).toEqual([undefined, 'glb', 'obj-zip', 'step-pmi']);
+    const none = allCommands(partRibbon(t, partState({ canExport: false }), partActions()));
+    expect(none.find((c) => c.testId === 'ribbon-export')!.disabled).toBe(true);
   });
 
   test('English captions', () => {

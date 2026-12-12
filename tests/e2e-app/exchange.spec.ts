@@ -173,6 +173,21 @@ test('part exported to STEP and STL, files read back; mass of the part', async (
   expect(Math.abs(signedVolume(tris) - W * D * H)).toBeLessThan(1e-6 * W * D * H);
   expect(openEdges(tris)).toBe(0);
 
+  // GLB of the same part (docs/modeling/EXCHANGE_LEVEL2.md): the dialog shows the size of the mesh
+  // for the precision preset, the file is binary glTF 2.0 with 12 triangles (36 indices).
+  const glb = await exportVia(page, async (d) => {
+    await d.getByTestId('export-format').selectOption('glb');
+    await d.getByTestId('export-precision').selectOption('draft');
+    await expect(d.getByTestId('export-deflection')).toHaveValue('0.2');
+    await expect(d.getByTestId('export-stats')).toContainText('12');
+  });
+  expect(glb.bytes.readUInt32LE(0)).toBe(0x46546c67);
+  const glbJson = JSON.parse(glb.bytes.subarray(20, 20 + glb.bytes.readUInt32LE(12)).toString('utf8'));
+  expect(glbJson.asset.version).toBe('2.0');
+  // Indices: 3 per triangle, summed over the primitives (one per face or merged: either way 36).
+  const indices = glbJson.accessors.filter((a: { type: string }) => a.type === 'SCALAR').reduce((n: number, a: { count: number }) => n + a.count, 0);
+  expect(indices).toBe(36);
+
   // Mass properties of the part tab (analysis module): steel 7850 kg/m³.
   await page.getByTestId('shell-mass').click();
   const mass = page.getByTestId('shell-mass-panel').getByTestId('mass-value');
