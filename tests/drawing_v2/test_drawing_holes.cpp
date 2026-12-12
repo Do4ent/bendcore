@@ -225,3 +225,23 @@ TEST(DrawingHoles, ErrorsForMissingHolesAndFlatOrigin) {
     EXPECT_EQ(loaded.value().sheets()[0].holeTables[0].marking, HoleMarking::ByType);
     EXPECT_FALSE(loaded.value().sheets()[0].holeTables[0].marks);
 }
+
+// Деталь для сценариев интерфейса и узла: брусок 60 × 50 × 20 с двумя цековками Ø15 × 9 (сквозное
+// Ø9), резьбой M10×1,25 глубиной 12 и сквозным Ø6,6; положение первой цековки — переменная hx.
+// tests/wasm/fixtures/hole_plate.part.json. Файл пишется только при заданной переменной
+// BENDCORE_WRITE_FIXTURES (папка).
+TEST(DrawingHoles, WriteHolePlateFixture) {
+    const char* dir = std::getenv("BENDCORE_WRITE_FIXTURES");
+    if (!dir) GTEST_SKIP() << "BENDCORE_WRITE_FIXTURES is not set";
+    Plate p;
+    setVar(p.doc, "hx", 15.0);
+    p.hole("Cb1", {{"thread", "8"}, {"x", "hx"}, {"y", "15"}, {"z", "20"}}, {{"kind", "clearance"}, {"head", "counterbore"}, {"clearanceRow", "2"}, {"end", "through"}});
+    p.hole("Cb2", {{"thread", "8"}, {"x", "45"}, {"y", "15"}, {"z", "20"}}, {{"kind", "clearance"}, {"head", "counterbore"}, {"clearanceRow", "2"}, {"end", "through"}});
+    p.hole("Tap", {{"thread", "10"}, {"pitch", "1.25"}, {"threadLength", "12"}, {"x", "30"}, {"y", "35"}, {"z", "20"}},
+           {{"kind", "tapped"}, {"end", "blind"}, {"drillPoint", "false"}});
+    p.hole("Pl", {{"diameter", "6.6"}, {"x", "10"}, {"y", "40"}, {"z", "20"}}, {{"kind", "plain"}, {"end", "through"}});
+    p.doc.rebuild();
+    auto text = p.doc.toJson();
+    ASSERT_TRUE(text.ok());
+    ASSERT_TRUE(saveToFile(std::string(dir) + "/hole_plate.part.json", text.value()).ok());
+}

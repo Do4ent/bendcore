@@ -291,6 +291,7 @@ export default function DrawingEditorApp({
   const [localSpline, setLocalSpline] = useState(false);
   const [groupSpacing, setGroupSpacing] = useState('7');
   const [threadTol, setThreadTol] = useState('6H');
+  const [threadLeader, setThreadLeader] = useState(false);
   const [auxAngle, setAuxAngle] = useState('-45');
   const [auxRotated, setAuxRotated] = useState(false);
   const [referenceOpen, setReferenceOpen] = useState(false);
@@ -861,7 +862,7 @@ export default function DrawingEditorApp({
       return;
     }
     if (tool === 'thread') {
-      run(t('drawing.done.thread'), (d) => d.addThreadNote(sheetId, view.id, { at: p, toleranceField: threadTol.trim() }));
+      run(t('drawing.done.thread'), (d) => d.addThreadNote(sheetId, view.id, { at: p, toleranceField: threadTol.trim(), leader: threadLeader }));
       return;
     }
     const vp = sheetToViewPoint(view, p);
@@ -1043,6 +1044,9 @@ export default function DrawingEditorApp({
       canArrangeDimensions: Boolean(sheet && selected && sheet.dimensions.some((x) => x.view === selected.id)),
       canArrangeBalloons: desc?.model.kind === 'assembly' && (sheet?.balloons ?? []).length > 0,
       referenceOpen,
+      hasFlat: Boolean(sheet?.views.some((v) => v.kind === 'flat')),
+      hasBendTable: Boolean(sheet?.bendTable),
+      hasSelectedView: Boolean(selected),
       modelChanged: Boolean(staleness?.modelChanged),
       picture: Boolean(picture),
       tab,
@@ -1090,6 +1094,12 @@ export default function DrawingEditorApp({
         const rotated = auxRotated;
         void run(t('drawing.done.auxiliary', { id: parent ?? '' }), (d) => d.addView(sheet.id, { kind: 'auxiliary', parent: parent ?? undefined, arrowAngle, rotated }));
       },
+      addFlat: () => sheet && run(t('drawing.done.flat'), (d) => d.addView(sheet.id, { kind: 'flat' })),
+      addBendTable: () => {
+        const flat = sheet?.views.find((v) => v.kind === 'flat');
+        if (sheet && flat) run(t('drawing.done.bendTable'), (d) => d.setBendTable(sheet.id, flat.id));
+      },
+      addHoleTable: () => sheet && selected && run(t('drawing.done.holeTable'), (d) => d.addHoleTable(sheet.id, selected.id, {})),
       update: onUpdate,
       fit: () => canvas.current?.fit(),
       arrangeDimensions,
@@ -1297,6 +1307,40 @@ export default function DrawingEditorApp({
                     <input type="checkbox" checked={selected.hidden} onChange={(e) => run(t('drawing.done.hidden'), (d) => d.setView(sheet.id, selected.id, { hidden: !selected.hidden }))} />
                     {t('drawing.hiddenLines')}
                   </label>
+                  {selected.kind === 'flat' && (
+                    <div data-testid="flat-properties">
+                      <label>
+                        {t('drawing.flatRotation')}
+                        <select
+                          data-testid="flat-rotation"
+                          value={selected.flatRotation ?? 0}
+                          onChange={(e) => run(t('drawing.done.flatChanged'), (d) => d.setView(sheet.id, selected.id, { flatRotation: Number(e.target.value) }))}
+                        >
+                          {[0, 90, 180, 270].map((deg) => (
+                            <option key={deg} value={deg}>{deg}°</option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="dr-check">
+                        <input
+                          type="checkbox"
+                          data-testid="flat-flip"
+                          checked={Boolean(selected.flatFlip)}
+                          onChange={(e) => run(t('drawing.done.flatChanged'), (d) => d.setView(sheet.id, selected.id, { flatFlip: e.target.checked }))}
+                        />
+                        {t('drawing.flatFlip')}
+                      </label>
+                      <label className="dr-check">
+                        <input
+                          type="checkbox"
+                          data-testid="flat-bend-lines"
+                          checked={selected.bendLines !== false}
+                          onChange={(e) => run(t('drawing.done.flatChanged'), (d) => d.setView(sheet.id, selected.id, { bendLines: e.target.checked }))}
+                        />
+                        {t('drawing.flatBendLines')}
+                      </label>
+                    </div>
+                  )}
                   {selected.kind === 'auxiliary' && (
                     <label className="dr-check">
                       <input
@@ -1444,6 +1488,10 @@ export default function DrawingEditorApp({
                     <p className="dr-muted">{t('drawing.help.thread')}</p>
                     <label>
                       {t('drawing.threadTolerance')} <input value={threadTol} onChange={(e) => setThreadTol(e.target.value)} size={4} data-testid="thread-tolerance" />
+                    </label>
+                    <label className="dr-check">
+                      <input type="checkbox" checked={threadLeader} onChange={(e) => setThreadLeader(e.target.checked)} data-testid="thread-leader" />
+                      {t('drawing.threadLeader')}
                     </label>
                   </>
                 )}
@@ -1607,6 +1655,41 @@ export default function DrawingEditorApp({
                   <li key={a.id} className={a.state === 'dangling' ? 'dr-dangling' : ''}>
                     <span>{a.id}</span> {a.label}
                     <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.symbolRemoved'), (h) => h.removeAnnotation(sheet.id, a.id))}>×</button>
+                  </li>
+                ))}
+                {sheet.bendTable && (
+                  <li
+                    key="bend-table"
+                    className={sheet.bendTable.state === 'dangling' ? 'dr-dangling' : ''}
+                    data-testid="bend-table"
+                    data-rows={sheet.bendTable.table?.rows.length ?? 0}
+                    data-state={sheet.bendTable.state ?? ''}
+                  >
+                    <span>{sheet.bendTable.view}</span> {t('drawing.bendTableItem', { count: sheet.bendTable.table?.rows.length ?? 0 })}
+                    <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.bendTableRemoved'), (h) => h.setBendTable(sheet.id, ''))}>×</button>
+                  </li>
+                )}
+                {(sheet.holeTables ?? []).map((h) => (
+                  <li key={h.id} className={h.state === 'dangling' ? 'dr-dangling' : ''} data-testid={`hole-table-${h.id}`} data-count={h.count ?? 0} data-state={h.state ?? ''}>
+                    <span>{h.id}</span> {h.state === 'ok' ? t('drawing.holeTableItem', { count: h.count ?? 0 }) : t('drawing.holeTableDangling', { id: h.view })}
+                    <select
+                      data-testid={`hole-marking-${h.id}`}
+                      value={h.marking}
+                      onChange={(e) => run(t('drawing.done.holeTableChanged'), (d) => d.setHoleTable(sheet.id, h.id, { marking: e.target.value as 'perHole' | 'byType' }))}
+                    >
+                      <option value="perHole">{t('drawing.holeMarking.perHole')}</option>
+                      <option value="byType">{t('drawing.holeMarking.byType')}</option>
+                    </select>
+                    <label className="dr-check">
+                      <input
+                        type="checkbox"
+                        checked={h.marks}
+                        data-testid={`hole-marks-${h.id}`}
+                        onChange={(e) => run(t('drawing.done.holeTableChanged'), (d) => d.setHoleTable(sheet.id, h.id, { marks: e.target.checked }))}
+                      />
+                      {t('drawing.holeMarks')}
+                    </label>
+                    <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.holeTableRemoved'), (d) => d.removeAnnotation(sheet.id, h.id))}>×</button>
                   </li>
                 ))}
                 {(sheet.threadNotes ?? []).map((n) => (

@@ -152,7 +152,9 @@ const Table<dd::ViewKind> kViewKinds = {{dd::ViewKind::Base, "base"},
                                         {dd::ViewKind::Axonometric, "axonometric"},
                                         {dd::ViewKind::Section, "section"},
                                         {dd::ViewKind::Detail, "detail"},
-                                        {dd::ViewKind::Auxiliary, "auxiliary"}};
+                                        {dd::ViewKind::Auxiliary, "auxiliary"},
+                                        {dd::ViewKind::Flat, "flat"}};
+const Table<an::HoleMarking> kHoleMarkings = {{an::HoleMarking::PerHole, "perHole"}, {an::HoleMarking::ByType, "byType"}};
 const Table<vw::ProjectionMethod> kProjection = {{vw::ProjectionMethod::FirstAngle, "firstAngle"},
                                                  {vw::ProjectionMethod::ThirdAngle, "thirdAngle"}};
 const Table<dd::SheetStyle> kSheetStyles = {{dd::SheetStyle::Eskd, "eskd"}, {dd::SheetStyle::Iso7200, "iso7200"}};
@@ -549,6 +551,10 @@ std::string freshId(const dd::DrawingDocument& doc, const std::string& prefix) {
 
 // ------------------------------------------------------------------ description of the document
 
+json tableJson(const an::TableSpec& t) {
+    return {{"caption", t.caption}, {"header", t.header}, {"rows", t.rows}};
+}
+
 json viewDefJson(const dd::ViewDef& v) {
     json j = {{"id", v.id},
               {"kind", enumName(v.kind, kViewKinds)},
@@ -586,6 +592,11 @@ json viewDefJson(const dd::ViewDef& v) {
         j["detailRadius"] = v.detailRadius;
     }
     if (v.kind == dd::ViewKind::Auxiliary) j["rotated"] = v.rotated;
+    if (v.kind == dd::ViewKind::Flat) {
+        j["flatRotation"] = v.flatRotation;
+        j["flatFlip"] = v.flatFlip;
+        j["bendLines"] = v.bendLines;
+    }
     return j;
 }
 
@@ -757,7 +768,7 @@ json describe(Session& s) {
         for (std::size_t i = 0; i < sd.threadNotes.size(); ++i) {
             const auto& t = sd.threadNotes[i];
             json tj = {{"id", t.id}, {"view", t.view}, {"toleranceField", t.def.toleranceField}, {"offset", t.def.offset},
-                       {"leaderAngle", t.def.leaderAngleDeg}, {"state", nullptr}};
+                       {"leaderAngle", t.def.leaderAngleDeg}, {"leader", t.def.leader}, {"leaderLength", t.def.leaderLength}, {"state", nullptr}};
             if (cs && i < cs->threadNotes.size()) {
                 const an::DimensionResult& r = cs->threadNotes[i];
                 tj["state"] = r.state == an::DimensionState::Ok ? "ok" : "dangling";
@@ -767,7 +778,34 @@ json describe(Session& s) {
             }
             threadNotes.push_back(std::move(tj));
         }
+        json bendTable = nullptr, holeTables = json::array();
+        if (sd.bendTable) {
+            bendTable = {{"view", sd.bendTable->view}, {"state", nullptr}};
+            if (cs && cs->bendTable) {
+                bendTable["state"] = "ok";
+                bendTable["table"] = tableJson(*cs->bendTable);
+            } else if (cs) {
+                bendTable["state"] = "dangling";
+            }
+        }
+        for (std::size_t i = 0; i < sd.holeTables.size(); ++i) {
+            const an::HoleTableDef& h = sd.holeTables[i];
+            json hj = {{"id", h.id}, {"view", h.view}, {"marking", enumName(h.marking, kHoleMarkings)}, {"marks", h.marks},
+                       {"decimals", h.decimals}, {"threadTolerance", h.threadTolerance}, {"originShift", pointJson(h.originShift)},
+                       {"hasFace", h.face.has_value()}, {"hasOrigin", h.origin.has_value()}, {"state", nullptr}};
+            if (cs && i < cs->holeTables.size()) {
+                hj["state"] = cs->holeTables[i] ? "ok" : "dangling";
+                if (cs->holeTables[i]) {
+                    hj["table"] = tableJson(cs->holeTables[i]->spec);
+                    hj["count"] = cs->holeTables[i]->holes.size();
+                    hj["origin"] = pointJson(cs->holeTables[i]->origin);
+                }
+            }
+            holeTables.push_back(std::move(hj));
+        }
         json sheet = {{"id", sd.id},
+                      {"bendTable", bendTable},
+                      {"holeTables", holeTables},
                       {"format", enumName(sd.format.base, kFormats)},
                       {"multiplier", sd.format.multiplier},
                       {"orientation", enumName(sd.format.orientation, kOrient)},
@@ -1307,6 +1345,16 @@ std::string setSheet(std::uint32_t handle, std::string id, std::string text) {
 
 // ---- views
 
+void flatApply(dd::ViewDef& v, const json& j) {
+    if (j.contains("flatRotation")) {
+        const int deg = static_cast<int>(std::lround(numOr(j, "flatRotation", 0.0)));
+        if (deg % 90 != 0) throw InputError("flatRotation must be a multiple of 90 degrees");
+        v.flatRotation = ((deg % 360) + 360) % 360;
+    }
+    if (j.contains("flatFlip")) v.flatFlip = boolOr(j, "flatFlip", false);
+    if (j.contains("bendLines")) v.bendLines = boolOr(j, "bendLines", true);
+}
+
 // Orientation of a base view from a standard view name relative to the default front view.
 void orientBase(dd::ViewDef& v, const json& j) {
     if (j.contains("toward") || j.contains("right")) {
@@ -1336,7 +1384,7 @@ std::string addView(std::uint32_t handle, std::string sheetId, std::string text)
             v.autoBalloons = boolOr(j, "autoBalloons", false);
             if (j.contains("scale")) v.scale = scaleFrom(j.at("scale"));
             if (j.contains("position") && !j.at("position").is_null()) v.position = point2From(j.at("position"), "position");
-            if (v.parent.empty() && v.kind != dd::ViewKind::Base) {
+            if (v.parent.empty() && v.kind != dd::ViewKind::Base && v.kind != dd::ViewKind::Flat) {
                 // Default parent: the base view of the sheet.
                 for (const auto& o : sd.views)
                     if (o.kind == dd::ViewKind::Base) v.parent = o.id;
@@ -1399,6 +1447,10 @@ std::string addView(std::uint32_t handle, std::string sheetId, std::string text)
                     v.detailRadius = numOr(j, "detailRadius", 0.0);
                     if (v.detailRadius <= 0) throw InputError("detailRadius must be > 0");
                     break;
+                case dd::ViewKind::Flat:
+                    // A flat pattern of a sheet metal part: no parent, no projection relation.
+                    flatApply(v, j);
+                    break;
                 case dd::ViewKind::Auxiliary: {
                     // Direction: toward (model, to the viewer) or the arrow angle on the parent view
                     // (degrees counter-clockwise from the parent's x axis; the sight lies in its plane).
@@ -1456,6 +1508,8 @@ std::string removeView(std::uint32_t handle, std::string sheetId, std::string vi
             erase(sd.datums);
             erase(sd.balloons);
             erase(sd.threadNotes);
+            erase(sd.holeTables);
+            if (sd.bendTable && gone.count(sd.bendTable->view)) sd.bendTable.reset();
             return {{"removed", std::vector<std::string>(gone.begin(), gone.end())}};
         });
     });
@@ -1519,6 +1573,7 @@ std::string setView(std::uint32_t handle, std::string sheetId, std::string viewI
                     throw InputError("view '" + viewId + "' is in projection relation: its scale is the sheet scale (change the sheet scale)");
                 v->scale = scaleFrom(j.at("scale"));
             }
+            if (v->kind == dd::ViewKind::Flat) flatApply(*v, j);
             if (j.contains("hidden")) v->hidden = boolOr(j, "hidden", true);
             if (j.contains("centerLines")) v->centerLines = boolOr(j, "centerLines", true);
             if (j.contains("autoBalloons")) v->autoBalloons = boolOr(j, "autoBalloons", false);
@@ -1930,6 +1985,7 @@ std::string removeAnnotation(std::uint32_t handle, std::string sheetId, std::str
             n += std::erase_if(sd.datums, [&](const auto& x) { return x.id == id; });
             n += std::erase_if(sd.balloons, [&](const auto& x) { return x.id == id; });
             n += std::erase_if(sd.threadNotes, [&](const auto& x) { return x.id == id; });
+            n += std::erase_if(sd.holeTables, [&](const auto& x) { return x.id == id; });
             if (n == 0) throw InputError("unknown annotation '" + id + "'");
             return nullptr;
         });
@@ -2223,6 +2279,99 @@ void threadDefApply(an::ThreadDimensionDef& def, const json& j) {
     if (j.contains("offset")) def.offset = numOr(j, "offset", def.offset);
     if (j.contains("leaderAngle")) def.leaderAngleDeg = numOr(j, "leaderAngle", def.leaderAngleDeg);
     if (j.contains("textShift")) def.textShift = numOr(j, "textShift", def.textShift);
+    if (j.contains("leader")) def.leader = boolOr(j, "leader", false);
+    if (j.contains("leaderLength")) {
+        def.leaderLength = numOr(j, "leaderLength", def.leaderLength);
+        if (!(def.leaderLength > 0)) throw InputError("leaderLength must be > 0");
+    }
+}
+
+// ---- bend table and hole tables (flat pattern views, GOST 2.109, 2.307)
+
+// The bend table of a sheet: view = id of a flat pattern view; an empty id removes the table.
+std::string setBendTable(std::uint32_t handle, std::string sheetId, std::string viewId) {
+    return guarded([&]() -> json {
+        Session& s = session(handle);
+        return transaction(s, "setBendTable", [&]() -> json {
+            dd::SheetDef& sd = sheetOf(s, sheetId);
+            if (viewId.empty()) {
+                sd.bendTable.reset();
+                return nullptr;
+            }
+            bool flat = false;
+            for (const auto& v : sd.views) flat = flat || (v.id == viewId && v.kind == dd::ViewKind::Flat);
+            if (!flat) throw InputError("the bend table belongs to a flat pattern view: '" + viewId + "' is not one");
+            sd.bendTable = dd::BendTableDef{viewId};
+            return nullptr;
+        });
+    });
+}
+
+void holeTableApply(an::HoleTableDef& def, const json& j) {
+    if (j.contains("marking")) def.marking = enumFrom(j.at("marking"), kHoleMarkings, "hole marking");
+    if (j.contains("marks")) def.marks = boolOr(j, "marks", true);
+    if (j.contains("decimals")) {
+        const int d = static_cast<int>(std::lround(numOr(j, "decimals", 2.0)));
+        if (d < 0 || d > 4) throw InputError("decimals must be 0..4");
+        def.decimals = d;
+    }
+    if (j.contains("threadTolerance")) {
+        def.threadTolerance = strOr(j, "threadTolerance");
+        for (char c : def.threadTolerance)
+            if (!std::isalnum(static_cast<unsigned char>(c))) throw InputError("tolerance field: letters and digits only (6H, 6g)");
+    }
+    if (j.contains("originShift")) def.originShift = point2From(j.at("originShift"), "originShift");
+}
+
+// Hole table on a view: {id?, marking?, marks?, decimals?, threadTolerance?, originShift?,
+// faceEdge? (index of a view edge of the entry face's picked line: the face of the edge),
+// originEdge? (index of a view edge: its centre or start is the origin of the coordinates)}.
+std::string addHoleTable(std::uint32_t handle, std::string sheetId, std::string viewId, std::string text) {
+    return guarded([&]() -> json {
+        Session& s = session(handle);
+        const json j = parseArg(text, "hole table");
+        return transaction(s, "addHoleTable", [&]() -> json {
+            dd::SheetDef& sd = sheetOf(s, sheetId);
+            const dd::ComputedView& cv = computedViewOf(computedSheetOf(s, sheetId), viewId);
+            an::HoleTableDef def;
+            def.id = strOr(j, "id");
+            if (def.id.empty()) def.id = freshId(s.doc, "HT");
+            def.view = viewId;
+            holeTableApply(def, j);
+            if (j.contains("faceEdge") && !j.at("faceEdge").is_null()) {
+                const std::size_t i = static_cast<std::size_t>(numOr(j, "faceEdge", -1.0));
+                if (i >= cv.sheetView.view.edges.size()) throw InputError("faceEdge is not an edge of view '" + viewId + "'");
+                const vw::ViewEdge& e = cv.sheetView.view.edges[i];
+                if (!e.faceIndex) throw InputError("the picked line has no model face");
+                def.face = take(dd::elementReference(*s.shown, m::ElementKind::Face, *e.faceIndex));
+            }
+            if (j.contains("originEdge") && !j.at("originEdge").is_null()) {
+                const std::size_t i = static_cast<std::size_t>(numOr(j, "originEdge", -1.0));
+                if (i >= cv.sheetView.view.edges.size()) throw InputError("originEdge is not an edge of view '" + viewId + "'");
+                def.origin = featurePoint(s, cv.sheetView.view.edges[i]).first;
+            }
+            const std::string id = def.id;
+            sd.holeTables.push_back(std::move(def));
+            return {{"id", id}};
+        });
+    });
+}
+
+std::string setHoleTable(std::uint32_t handle, std::string sheetId, std::string id, std::string text) {
+    return guarded([&]() -> json {
+        Session& s = session(handle);
+        const json j = parseArg(text, "hole table");
+        return transaction(s, "setHoleTable", [&]() -> json {
+            for (auto& t : sheetOf(s, sheetId).holeTables) {
+                if (t.id != id) continue;
+                holeTableApply(t, j);
+                if (j.contains("resetOrigin") && boolOr(j, "resetOrigin", false)) t.origin.reset();
+                if (j.contains("resetFace") && boolOr(j, "resetFace", false)) t.face.reset();
+                return nullptr;
+            }
+            throw InputError("unknown hole table '" + id + "'");
+        });
+    });
 }
 
 // Thread dimension (GOST 2.311, p. 5) on a view: the thread nearest to the sheet point `at`
@@ -2530,6 +2679,9 @@ EMSCRIPTEN_BINDINGS(bendcore_drawing) {
     emscripten::function("addDimensionGroup", &addDimensionGroup);
     emscripten::function("addThreadNote", &addThreadNote);
     emscripten::function("setThreadNote", &setThreadNote);
+    emscripten::function("setBendTable", &setBendTable);
+    emscripten::function("addHoleTable", &addHoleTable);
+    emscripten::function("setHoleTable", &setHoleTable);
     emscripten::function("undo", &undoEdit);
     emscripten::function("redo", &redoEdit);
     emscripten::function("specification", &specification);

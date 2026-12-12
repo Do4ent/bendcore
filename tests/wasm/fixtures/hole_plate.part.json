@@ -1,0 +1,286 @@
+{
+ "features": [
+  {
+   "id": "Body",
+   "label": "Body",
+   "links": {},
+   "options": {},
+   "parameters": {
+    "height": "20",
+    "length": "60",
+    "width": "50",
+    "x": "0",
+    "y": "0",
+    "z": "0"
+   },
+   "references": {},
+   "suppressed": false,
+   "type": "Box"
+  },
+  {
+   "id": "Cb1",
+   "label": "Cb1",
+   "links": {},
+   "options": {
+    "clearanceRow": "2",
+    "clearanceStandard": "GOST 11284",
+    "drillPoint": "true",
+    "end": "through",
+    "hand": "right",
+    "head": "counterbore",
+    "kind": "clearance",
+    "pinStandard": "GOST 3128",
+    "size": "1/2",
+    "source": "table",
+    "taperBy": "ratio",
+    "threadStandard": "metric"
+   },
+   "parameters": {
+    "cbDepth": "6.8",
+    "cbDiameter": "11",
+    "csAngle": "90",
+    "csDiameter": "11.3",
+    "depth": "20",
+    "diameter": "6.6",
+    "drillAngle": "118",
+    "drillDepth": "0",
+    "drillDiameter": "0",
+    "endDiameter": "9.4",
+    "pinDiameter": "6",
+    "pitch": "0",
+    "taperAngle": "1.1458",
+    "taperRatio": "0.02",
+    "thread": "8",
+    "threadLength": "10",
+    "x": "hx",
+    "y": "15",
+    "z": "20"
+   },
+   "references": {
+    "face": [
+     {
+      "kind": "face",
+      "name": "Body:Top",
+      "signature": {
+       "center": [
+        30.0,
+        25.0,
+        20.0
+       ],
+       "direction": [
+        0.0,
+        0.0,
+        1.0
+       ],
+       "geometry": "Plane",
+       "size": 3000.0
+      }
+     }
+    ]
+   },
+   "suppressed": false,
+   "type": "HoleWizard"
+  },
+  {
+   "id": "Cb2",
+   "label": "Cb2",
+   "links": {},
+   "options": {
+    "clearanceRow": "2",
+    "clearanceStandard": "GOST 11284",
+    "drillPoint": "true",
+    "end": "through",
+    "hand": "right",
+    "head": "counterbore",
+    "kind": "clearance",
+    "pinStandard": "GOST 3128",
+    "size": "1/2",
+    "source": "table",
+    "taperBy": "ratio",
+    "threadStandard": "metric"
+   },
+   "parameters": {
+    "cbDepth": "6.8",
+    "cbDiameter": "11",
+    "csAngle": "90",
+    "csDiameter": "11.3",
+    "depth": "20",
+    "diameter": "6.6",
+    "drillAngle": "118",
+    "drillDepth": "0",
+    "drillDiameter": "0",
+    "endDiameter": "9.4",
+    "pinDiameter": "6",
+    "pitch": "0",
+    "taperAngle": "1.1458",
+    "taperRatio": "0.02",
+    "thread": "8",
+    "threadLength": "10",
+    "x": "45",
+    "y": "15",
+    "z": "20"
+   },
+   "references": {
+    "face": [
+     {
+      "kind": "face",
+      "name": "Body:Top",
+      "signature": {
+       "center": [
+        30.938877376350195,
+        25.62591825090013,
+        20.0
+       ],
+       "direction": [
+        0.0,
+        0.0,
+        1.0
+       ],
+       "geometry": "Plane",
+       "size": 2823.285413235574
+      }
+     }
+    ]
+   },
+   "suppressed": false,
+   "type": "HoleWizard"
+  },
+  {
+   "id": "Tap",
+   "label": "Tap",
+   "links": {},
+   "options": {
+    "clearanceRow": "1",
+    "clearanceStandard": "GOST 11284",
+    "drillPoint": "false",
+    "end": "blind",
+    "hand": "right",
+    "head": "none",
+    "kind": "tapped",
+    "pinStandard": "GOST 3128",
+    "size": "1/2",
+    "source": "table",
+    "taperBy": "ratio",
+    "threadStandard": "metric"
+   },
+   "parameters": {
+    "cbDepth": "6.8",
+    "cbDiameter": "11",
+    "csAngle": "90",
+    "csDiameter": "11.3",
+    "depth": "20",
+    "diameter": "6.6",
+    "drillAngle": "118",
+    "drillDepth": "0",
+    "drillDiameter": "0",
+    "endDiameter": "9.4",
+    "pinDiameter": "6",
+    "pitch": "1.25",
+    "taperAngle": "1.1458",
+    "taperRatio": "0.02",
+    "thread": "10",
+    "threadLength": "12",
+    "x": "30",
+    "y": "35",
+    "z": "20"
+   },
+   "references": {
+    "face": [
+     {
+      "kind": "face",
+      "name": "Body:Top",
+      "signature": {
+       "center": [
+        30.0,
+        26.335423068953357,
+        20.0
+       ],
+       "direction": [
+        0.0,
+        0.0,
+        1.0
+       ],
+       "geometry": "Plane",
+       "size": 2646.5708264711484
+      }
+     }
+    ]
+   },
+   "suppressed": false,
+   "type": "HoleWizard"
+  },
+  {
+   "id": "Pl",
+   "label": "Pl",
+   "links": {},
+   "options": {
+    "clearanceRow": "1",
+    "clearanceStandard": "GOST 11284",
+    "drillPoint": "true",
+    "end": "through",
+    "hand": "right",
+    "head": "none",
+    "kind": "plain",
+    "pinStandard": "GOST 3128",
+    "size": "1/2",
+    "source": "table",
+    "taperBy": "ratio",
+    "threadStandard": "metric"
+   },
+   "parameters": {
+    "cbDepth": "6.8",
+    "cbDiameter": "11",
+    "csAngle": "90",
+    "csDiameter": "11.3",
+    "depth": "20",
+    "diameter": "6.6",
+    "drillAngle": "118",
+    "drillDepth": "0",
+    "drillDiameter": "0",
+    "endDiameter": "9.4",
+    "pinDiameter": "6",
+    "pitch": "0",
+    "taperAngle": "1.1458",
+    "taperRatio": "0.02",
+    "thread": "6",
+    "threadLength": "10",
+    "x": "10",
+    "y": "40",
+    "z": "20"
+   },
+   "references": {
+    "face": [
+     {
+      "kind": "face",
+      "name": "Body:Top",
+      "signature": {
+       "center": [
+        30.0,
+        26.133980548693593,
+        20.0
+       ],
+       "direction": [
+        0.0,
+        0.0,
+        1.0
+       ],
+       "geometry": "Plane",
+       "size": 2586.438779586031
+      }
+     }
+    ]
+   },
+   "suppressed": false,
+   "type": "HoleWizard"
+  }
+ ],
+ "format": "bendcore-part",
+ "rollback": null,
+ "variables": [
+  {
+   "expression": "15",
+   "name": "hx"
+  }
+ ],
+ "version": 11
+}

@@ -416,3 +416,41 @@ TEST(SheetMetalDrawing, ExportContainsBendLinesTableAndLabel) {
     }
     EXPECT_GE(withPattern, 1u);
 }
+
+// Деталь из файла с кэшем формы (так её сохраняет редактор): развёртка строится так же, как у
+// только что перестроенной детали.
+TEST(SheetMetalDrawing, PartLoadedWithShapeCacheGivesTheSameFlatPattern) {
+    SheetPart part(true);
+    auto text = part.doc.toJson({.includeCache = true});
+    ASSERT_TRUE(text.ok());
+    auto loaded = m::PartDocument::fromJson(text.value(), m::partRegistry());
+    ASSERT_TRUE(loaded.ok()) << loaded.error().message;
+    DrawingDocument d = flatDrawing();
+    views::ViewCache cache(8, 0);
+    auto rep = refresh(d, loaded.value(), cache);
+    ASSERT_TRUE(rep.ok()) << rep.error().message;
+    const ComputedView& u = view(d, "U");
+    EXPECT_NEAR(std::max(u.sheetView.view.bounds.width(), u.sheetView.view.bounds.height()), (40 - 5) * 2 + 50 + 2 * ba(3, 0.44, 2, 90), 1e-6);
+}
+
+// Деталь для сценариев интерфейса и узла: швеллер с переменными s (толщина), R (радиус) и K
+// (коэффициент); tests/wasm/fixtures/sheet_channel.part.json. Файл пишется только при заданной
+// переменной BENDCORE_WRITE_FIXTURES (папка), в обычном прогоне тест ничего не пишет.
+TEST(SheetMetalDrawing, WriteChannelFixture) {
+    const char* dir = std::getenv("BENDCORE_WRITE_FIXTURES");
+    if (!dir) GTEST_SKIP() << "BENDCORE_WRITE_FIXTURES is not set";
+    SheetPart part(true);
+    setVar(part.doc, "s", 2.0);
+    setVar(part.doc, "R", 3.0);
+    setVar(part.doc, "K", 0.44);
+    m::SheetMetalSettings st = *part.doc.sheetMetal();
+    st.thickness = "s";
+    st.radius = "R";
+    st.kFactor = "K";
+    ASSERT_TRUE(part.doc.setSheetMetal(st).ok());
+    part.doc.rebuild();
+    ASSERT_TRUE(m::documentFlatPattern(part.doc).ok());
+    auto text = part.doc.toJson();
+    ASSERT_TRUE(text.ok());
+    ASSERT_TRUE(saveToFile(std::string(dir) + "/sheet_channel.part.json", text.value()).ok());
+}
