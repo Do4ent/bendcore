@@ -74,6 +74,12 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/hole_wizard.test.mjs"
             --module "${BENDCORE_WASM_MODELING_OUT}")
   set_tests_properties(wasm_hole_wizard PROPERTIES TIMEOUT 600)
+  # Patterns of level 2 (PART_LEVEL2_PLAN A5): curve, sketch points, table + CSV, fill, variational,
+  # skip and mirror; volumes against formulas, v13, errors.
+  add_test(NAME wasm_patterns_level2
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/patterns_level2.test.mjs"
+            --module "${BENDCORE_WASM_MODELING_OUT}")
+  set_tests_properties(wasm_patterns_level2 PROPERTIES TIMEOUT 600)
   # Parametrics of level 2 (PART_LEVEL2_PLAN C3): conditions, measure variables, rules, project
   # variables, CSV/XLSX of the configuration table, old files.
   add_test(NAME wasm_parametrics_level2
