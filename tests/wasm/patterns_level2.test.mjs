@@ -135,10 +135,13 @@ describe('patterns of level 2 through the WASM API', () => {
     const doc = modeling.createDocument();
     try {
       seeded(doc);
-      const csv = 'x;y;z\n30,5;0;0\nL / 2;W / 3;0\n';
+      const csv = 'x;y;z\n30,5;0;0\n50;20;0\n';
       const table = modeling.tableFromCsv(csv, ['x', 'y', 'z', 'rx', 'ry', 'rz']);
-      assert.deepEqual(table.columns, ['x', 'y', 'z']);
+      assert.deepEqual(table.columns, ['x', 'y', 'z', 'rx', 'ry', 'rz'], 'the fixed columns of the pattern table');
       assert.equal(table.rows[0][0], '30.5');
+      table.rows[1][0] = 'L / 2'; // cells of the document table are expressions; CSV cells are numbers
+      table.rows[1][1] = 'W / 3';
+      assert.throws(() => modeling.tableFromCsv('x;y\nL / 2;1', ['x', 'y']), (e) => e.code === 'ParseError');
       doc.addFeature({
         type: 'TablePattern',
         id: 'Pts',
