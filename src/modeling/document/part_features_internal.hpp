@@ -39,11 +39,17 @@ Result<gp_Pln> planeFromOption(const FeatureContext& ctx, const std::string& cho
 Result<gp_Ax1> axisFromOption(const FeatureContext& ctx, const std::string& choice, const char* faceSlot,
                               const char* edgeSlot, const char* datumLink);
 
+// Bodies designated by face references of slot `slot` (any face of a body), without repeats.
+// InvalidInput: a face that belongs to no body.
+Result<std::vector<TopoDS_Shape>> bodiesOf(const FeatureContext& ctx, const char* slot);
+
 void addSketchFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 void addBodyFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 // Sweep, Loft, Rib, ThreadedHole, BodyBoolean, DeleteBody, BodyLinearPattern,
 // BodyCircularPattern, BodyMirror (advanced_features.cpp).
 void addAdvancedFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
+// SplitBody, MoveBody, ScaleBody, MirrorPart, DerivedPart (body_features.cpp, docs/modeling/BODIES_LEVEL2.md).
+void addBodyLevel2Features(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 // HoleWizard, SteppedHole, CosmeticThread (hole_features.cpp, docs/modeling/HOLES.md).
 void addHoleFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 // Sheet metal: SheetBaseFlange, SheetEdgeFlange, SheetContourFlange, SheetHem, SheetSketchedBend,

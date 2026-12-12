@@ -661,6 +661,15 @@ bool usesHoleLevel2(const NodeDefinition& n) {
     return n.type == "HoleWizard" || n.type == "SteppedHole" || n.type == "CosmeticThread";
 }
 
+// Bodies of level 2 (docs/modeling/BODIES_LEVEL2.md, A6): SplitBody, MoveBody, ScaleBody, MirrorPart and
+// DerivedPart make the document v14, so that older versions refuse a file whose bodies they would not
+// know. The condition follows v12 (parametrics): a v14 reader reads every earlier version, and a
+// document with both is v14.
+bool usesBodiesLevel2(const NodeDefinition& n) {
+    return n.type == "SplitBody" || n.type == "MoveBody" || n.type == "ScaleBody" || n.type == "MirrorPart" ||
+           n.type == "DerivedPart";
+}
+
 }  // namespace
 
 Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
@@ -674,7 +683,8 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         // from an offset/vertex/surface, end to a vertex/body/offset from a surface, draft in both
         // directions, revolve to a vertex or surface, twist, support surface) make it v10; holes of level 2 (HoleWizard,
         // SteppedHole, CosmeticThread) make it v11; measure variables, rules or
-        // project variables (parametrization level 2, C3) make it v12. A reader of version N
+        // project variables (parametrization level 2, C3) make it v12; the bodies of level 2 (A6: split,
+        // move, scale, mirror part, derived part, derived sources) make it v14. A reader of version N
         // reads all content of lower versions.
         bool dressUp2 = false;
         for (const auto& n : nodes_) dressUp2 = dressUp2 || usesDressUpLevel2(*n);
@@ -686,8 +696,10 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         bool holes2 = false;
         for (const auto& n : nodes_) holes2 = holes2 || usesHoleLevel2(*n);
         const bool parametrics = !measureVariables_.empty() || !rules_.empty() || project_.has_value();
+        bool bodies2 = !derived_.empty();
+        for (const auto& n : nodes_) bodies2 = bodies2 || usesBodiesLevel2(*n);
         json doc{{"format", kFormatName},
-                 {"version", parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
+                 {"version", bodies2 ? 14 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
         json vars = json::array();
         for (const auto& [name, expr] : variables_) vars.push_back(json{{"name", name}, {"expression", expr}});
         doc["variables"] = vars;
@@ -723,6 +735,7 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
                 entry["values"] = n->values;
                 entry["reports"] = reports;
                 entry["brep"] = base64Encode(bytes.value());
+                if (n->orientation != 1) entry["orientation"] = n->orientation;
                 if (!n->copies.empty()) {
                     // Pattern copies (FeatureInfo::copies): rows of the 3×4 matrix of each transform.
                     json copies = json::array();
@@ -812,6 +825,15 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
                                    {"messageEn", r.messageEn}, {"severity", toString(r.severity)}});
             }
             doc["rules"] = std::move(arr);
+        }
+        if (!derived_.empty()) {
+            json arr = json::array();
+            for (const DerivedSource& d : derived_) {
+                json o{{"id", d.id}, {"name", d.name}, {"revision", d.revision}, {"source", d.json}};
+                if (!d.configuration.empty()) o["configuration"] = d.configuration;
+                arr.push_back(std::move(o));
+            }
+            doc["derivedSources"] = std::move(arr);
         }
         if (project_) {
             json vars = json::array();
@@ -1064,6 +1086,17 @@ Result<PartDocument> PartDocument::fromJson(std::string_view text, std::shared_p
                 part.rules_.push_back(std::move(r));
             }
         }
+        if (doc.contains("derivedSources")) {
+            for (const auto& j : doc.at("derivedSources")) {
+                DerivedSource d;
+                d.id = j.at("id").get<std::string>();
+                d.name = j.value("name", std::string());
+                d.revision = j.value("revision", std::uint64_t(1));
+                d.json = j.at("source").get<std::string>();
+                d.configuration = j.value("configuration", std::string());
+                part.derived_.push_back(std::move(d));
+            }
+        }
         if (doc.contains("projectVariables")) {
             const auto& j = doc.at("projectVariables");
             ProjectVariablesLink link;
@@ -1095,6 +1128,7 @@ Result<PartDocument> PartDocument::fromJson(std::string_view text, std::shared_p
                 c.values = entry.at("values").get<std::map<std::string, double>>();
                 for (const auto& rep : entry.at("reports")) c.reports.push_back(resolutionFromJson(rep));
                 c.output = std::make_shared<const NamedShape>(std::move(named).value());
+                c.orientation = entry.value("orientation", 1);
                 bool copiesOk = true;
                 if (entry.contains("copies")) {
                     for (const auto& m : entry.at("copies")) {

@@ -271,6 +271,7 @@ CachedResult PartDocument::Node::snapshot() const {
     r.sketch = sketchResult;
     r.datum = datum;
     r.copies = copies;
+    r.orientation = orientation;
     return r;
 }
 
@@ -286,6 +287,7 @@ void PartDocument::Node::apply(const CachedResult& r) {
     sketchResult = r.sketch;
     datum = r.datum;
     copies = r.copies;
+    orientation = r.orientation;
     hash = r.hash;
 }
 
@@ -299,6 +301,7 @@ void PartDocument::Node::clearResults() {
     sketchResult.reset();
     datum.reset();
     copies.clear();
+    orientation = 1;
     hash.reset();
 }
 
@@ -539,6 +542,12 @@ Status checkSketch(const SketchData& s) {
     return std::monostate{};
 }
 
+// A value of an option: one of the listed ones, or any single line of a free-text option.
+bool optionValueAllowed(const OptionSpec& spec, const std::string& value) {
+    if (spec.freeText) return value.find_first_of("\r\n") == std::string::npos;
+    return std::find(spec.allowed.begin(), spec.allowed.end(), value) != spec.allowed.end();
+}
+
 }  // namespace
 
 Result<std::string> PartDocument::addFeature(FeatureSpec spec, std::optional<std::size_t> position) {
@@ -575,7 +584,7 @@ Result<std::string> PartDocument::addFeature(FeatureSpec spec, std::optional<std
     for (const auto& [name, value] : spec.options) {
         const auto specs = feature->optionSpecs();
         auto it = std::find_if(specs.begin(), specs.end(), [&](const OptionSpec& o) { return o.name == name; });
-        if (it == specs.end() || std::find(it->allowed.begin(), it->allowed.end(), value) == it->allowed.end()) {
+        if (it == specs.end() || !optionValueAllowed(*it, value)) {
             return Result<std::string>::failure(ErrorCode::InvalidInput,
                                                 "invalid option " + name + "='" + value + "' for " + spec.type);
         }
@@ -688,7 +697,7 @@ Status PartDocument::setOption(const std::string& id, const std::string& name, c
     Node* n = node(id);
     if (!n) return fail(ErrorCode::InvalidInput, "no feature '" + id + "'");
     for (const auto& o : n->feature->optionSpecs()) {
-        if (o.name == name && std::find(o.allowed.begin(), o.allowed.end(), value) != o.allowed.end()) {
+        if (o.name == name && optionValueAllowed(o, value)) {
             State before = captureState();
             n->options[name] = value;
             recordEdit("set " + id + "." + name, std::move(before));
@@ -783,6 +792,7 @@ Result<FeatureInfo> PartDocument::feature(const std::string& id) const {
     info.datum = n->datum;
     info.tool = n->tool;
     info.copies = n->copies;
+    info.orientation = n->orientation;
     return info;
 }
 
@@ -1197,6 +1207,11 @@ RebuildReport PartDocument::rebuild() {
                 h.add(name);
                 h.add(v);
             }
+            // A derived part depends on the content of its source part.
+            if (const auto so = n.options.find("sourcePart"); so != n.options.end() && !so->second.empty()) {
+                for (const auto& d : derived_)
+                    if (d.id == so->second) h.add(derivedKey(d));
+            }
             for (const auto& [slot, refs] : n.references) {
                 h.add(slot);
                 for (const auto& r : refs) {
@@ -1326,9 +1341,30 @@ RebuildReport PartDocument::rebuild() {
                 }
             }
 
+            // The source part of a derived feature (option "sourcePart"): built once per content.
+            std::shared_ptr<const NamedShape> external;
+            if (!broken) {
+                if (const auto so = n.options.find("sourcePart"); so != n.options.end() && !so->second.empty()) {
+                    auto ev = evaluateDerived(so->second);
+                    if (!ev) {
+                        markError("there is no source part '" + so->second + "' in the document");
+                        broken = true;
+                    } else if (!ev->error.empty()) {
+                        markError("source part '" + so->second + "': " + ev->error);
+                        broken = true;
+                    } else {
+                        external = ev->shape;
+                        for (const auto& w : ev->warnings) {
+                            n.messages.push_back("source part '" + so->second + "': " + w);
+                            warning = true;
+                        }
+                    }
+                }
+            }
+
             if (!broken) {
                 FeatureContext ctx(n.id, *current, values, std::move(resolved), n.options, links,
-                                   n.sketch ? &*n.sketch : nullptr, sketchValues);
+                                   n.sketch ? &*n.sketch : nullptr, sketchValues, std::move(external));
                 Result<FeatureOutput> out = Result<FeatureOutput>::failure(ErrorCode::OperationFailed, "not executed");
                 try {
                     out = n.feature->execute(ctx);
@@ -1390,6 +1426,7 @@ RebuildReport PartDocument::rebuild() {
                             n.sketchResult = out.value().sketch;
                             n.datum = out.value().datum;
                             n.copies = out.value().copies;
+                            n.orientation = out.value().orientation;
                             if (!out.value().tool.IsNull()) {
                                 n.tool = out.value().tool;
                                 n.toolMode = out.value().toolMode;

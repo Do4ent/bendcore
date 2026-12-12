@@ -569,16 +569,18 @@ Result<NamedShape> buildNamedShape(const NamingRequest& request) {
             }
         }
 
-        // Attributes the feature attaches directly (copies of a threaded wall).
+        // Attributes the feature attaches directly (copies of a threaded wall, carried threads).
         for (const auto& [element, attrs] : request.attributes) {
             auto kind = elementKindOf(element);
             if (!kind) continue;
             auto i = out.indexOf(*kind, element);
             if (!i) continue;
             auto& rec = out.records_[ki(*kind)][*i].attributes;
+            // Values of the feature replace the inherited ones (a moved thread has a new entry point).
             for (const auto& kv : attrs) {
-                if (std::none_of(rec.begin(), rec.end(), [&](const auto& a) { return a.first == kv.first; }))
-                    rec.push_back(kv);
+                auto at = std::find_if(rec.begin(), rec.end(), [&](const auto& a) { return a.first == kv.first; });
+                if (at == rec.end()) rec.push_back(kv);
+                else at->second = kv.second;
             }
         }
 

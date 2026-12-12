@@ -451,20 +451,6 @@ public:
 
 // ---------------------------------------------------------------- bodies
 
-// Bodies designated by face references (any face of the body).
-Result<std::vector<TopoDS_Shape>> bodiesOf(const FeatureContext& ctx, const char* slot) {
-    using R = Result<std::vector<TopoDS_Shape>>;
-    std::vector<TopoDS_Shape> out;
-    const NamedShape& in = ctx.input();
-    for (const auto& f : ctx.references(slot)) {
-        auto b = in.bodyOf(f);
-        if (!b) return R::failure(ErrorCode::InvalidInput, std::string("a face of slot '") + slot + "' belongs to no body");
-        const TopoDS_Shape& s = in.body(*b);
-        if (std::none_of(out.begin(), out.end(), [&](const TopoDS_Shape& x) { return x.IsSame(s); })) out.push_back(s);
-    }
-    return out;
-}
-
 class BodyBooleanFeature final : public Feature {
 public:
     std::string type() const override { return "BodyBoolean"; }
@@ -636,6 +622,20 @@ public:
 };
 
 }  // namespace
+
+// Bodies designated by face references (any face of the body).
+Result<std::vector<TopoDS_Shape>> bodiesOf(const FeatureContext& ctx, const char* slot) {
+    using R = Result<std::vector<TopoDS_Shape>>;
+    std::vector<TopoDS_Shape> out;
+    const NamedShape& in = ctx.input();
+    for (const auto& f : ctx.references(slot)) {
+        auto b = in.bodyOf(f);
+        if (!b) return R::failure(ErrorCode::InvalidInput, std::string("a face of slot '") + slot + "' belongs to no body");
+        const TopoDS_Shape& s = in.body(*b);
+        if (std::none_of(out.begin(), out.end(), [&](const TopoDS_Shape& x) { return x.IsSame(s); })) out.push_back(s);
+    }
+    return out;
+}
 
 void addAdvancedFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all) {
     all.emplace_back("Sweep", [] { return std::make_unique<SweepFeature>(); });

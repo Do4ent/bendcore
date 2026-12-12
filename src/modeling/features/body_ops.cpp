@@ -256,9 +256,6 @@ Result<FeatureResult> splitBodies(const TopoDS_Shape& bodiesShape, const SplitPa
             for (std::size_t k = 0; k < images.size(); ++k)
                 out.roles.emplace_back(images[k], "Cut" + std::to_string(i + 1) + "." + std::to_string(k + 1));
         }
-        const int solidsBefore = static_cast<int>(bodies.size()), solidsAfter = countSolids(out.shape);
-        if (solidsAfter > solidsBefore)
-            out.warnings.push_back("split: " + std::to_string(solidsAfter) + " bodies in the part");
         return out;
     } catch (const Standard_Failure& e) {
         return Error{ErrorCode::OperationFailed, occtMessage("splitBodies", e.what())};
@@ -349,10 +346,16 @@ Result<gp_Trsf> mateTransform(const TopoDS_Face& moving, const TopoDS_Face& fixe
             const gp_Dir want = type == MateType::Coincident ? n2->Reversed() : *n2;
             gp_Quaternion q;
             q.SetRotation(gp_Vec(*n1), gp_Vec(want));
-            rotation.SetRotation(q);
-            // Вращение вокруг начала координат: добавляется перенос, возвращающий точку грани на место.
-            const gp_Pnt moved = p1->Transformed(rotation);
-            const double current = gp_Vec(*p2, moved).Dot(gp_Vec(*n2));
+            // Вращение вокруг внутренней точки подвижной грани: положение грани в её плоскости сохраняется,
+            // сопряжение двигает тело только вдоль нормали неподвижной грани.
+            gp_Trsf toOrigin, back, spin;
+            toOrigin.SetTranslation(gp_Vec(*p1, gp_Pnt(0, 0, 0)));
+            back.SetTranslation(gp_Vec(gp_Pnt(0, 0, 0), *p1));
+            spin.SetRotation(q);
+            rotation = back;
+            rotation.Multiply(spin);
+            rotation.Multiply(toOrigin);
+            const double current = gp_Vec(*p2, *p1).Dot(gp_Vec(*n2));
             shift = gp_Vec(*n2) * (distance - current);
         }
         gp_Trsf t;
