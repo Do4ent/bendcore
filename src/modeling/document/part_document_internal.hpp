@@ -28,6 +28,7 @@ struct CachedResult {
     std::shared_ptr<const NamedShape> toolNamed;
     std::shared_ptr<const SketchResult> sketch;
     std::shared_ptr<const DatumResult> datum;
+    std::shared_ptr<const CurveResult> curve;
     std::vector<gp_Trsf> copies;
     int orientation = 1;
 };
@@ -60,6 +61,7 @@ struct PartDocument::Node : NodeDefinition {
     std::shared_ptr<const NamedShape> toolNamed;
     std::shared_ptr<const SketchResult> sketchResult;
     std::shared_ptr<const DatumResult> datum;
+    std::shared_ptr<const CurveResult> curve;
     std::vector<gp_Trsf> copies;
     int orientation = 1;
     std::optional<std::uint64_t> hash;  // input hash of the stored result

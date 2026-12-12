@@ -336,6 +336,7 @@ declare module 'three' {
   export class Raycaster {
     constructor();
     ray: Ray;
+    params: { Line: { threshold: number }; Points: { threshold: number } };
     setFromCamera(coords: { x: number; y: number }, camera: Camera): void;
     intersectObjects(objects: Object3D[], recursive?: boolean): Intersection[];
     intersectObject(object: Object3D, recursive?: boolean): Intersection[];

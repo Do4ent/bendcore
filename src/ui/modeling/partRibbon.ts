@@ -73,6 +73,15 @@ export const FEATURE_PLACES: Record<string, FeaturePlace> = {
   DatumPlane: { tab: 'reference', group: 'datums', icon: 'plane', size: 'large' },
   DatumAxis: { tab: 'reference', group: 'datums', icon: 'axis', size: 'large' },
   DatumPoint: { tab: 'reference', group: 'datums', icon: 'point', size: 'large' },
+  Helix: { tab: 'reference', group: 'curves', icon: 'curve-helix', size: 'large' },
+  CurveThroughPoints: { tab: 'reference', group: 'curves', icon: 'curve-points', size: 'small' },
+  ProjectedCurve: { tab: 'reference', group: 'curves', icon: 'curve-project', size: 'small' },
+  IntersectionCurve: { tab: 'reference', group: 'curves', icon: 'curve-intersection', size: 'small' },
+  CompositeCurve: { tab: 'reference', group: 'curves', icon: 'curve-composite', size: 'small' },
+  EquationCurve: { tab: 'reference', group: 'curves', icon: 'curve-equation', size: 'small' },
+  SplitLine: { tab: 'features', group: 'modify', icon: 'split-line', size: 'small' },
+  Spring: { tab: 'features', group: 'special', icon: 'spring', size: 'large' },
+  ModeledThread: { tab: 'features', group: 'holes', icon: 'thread-modeled', size: 'large' },
   DatumCsys: { tab: 'reference', group: 'datums', icon: 'csys', size: 'large' },
 };
 
@@ -84,7 +93,7 @@ export const PART_GROUPS: Record<PartTabId, string[]> = {
   sketch: ['sketch'],
   features: ['body', 'holes', 'edges', 'modify', 'special', 'sheetMetal', 'bodies', 'other'],
   patterns: ['featurePatterns', 'bodyPatterns'],
-  reference: ['datums', 'referenceData'],
+  reference: ['datums', 'curves', 'referenceData'],
   analysis: ['measure', 'configurations', 'exchange'],
 };
 

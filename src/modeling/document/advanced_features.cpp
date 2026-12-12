@@ -102,6 +102,15 @@ Result<TopoDS_Wire> pathFromChoice(const FeatureContext& ctx, const std::string&
         if (edges.empty()) return Error{ErrorCode::InvalidInput, std::string("reference slot '") + edgesSlot + "' is empty"};
         return chainEdges(edges);
     }
+    if (choice == "curve") {
+        // The curve link has the name of the sketch link with "Curve" instead of "Sketch".
+        std::string curveLink = link;
+        const auto at = curveLink.rfind("Sketch");
+        if (at != std::string::npos) curveLink.replace(at, 6, "Curve");
+        auto shape = linkedCurveShape(ctx, curveLink.c_str());
+        if (!shape) return shape.error();
+        return singleWire(shape.value());
+    }
     auto p = pathOf(ctx, link);
     if (!p) return p.error();
     names.push_back(p.value().named);
@@ -133,15 +142,19 @@ public:
                 {"supportFace", ElementKind::Face, false, true}};
     }
     std::vector<OptionSpec> optionSpecs() const override {
-        return withMode({{"path", {"sketch", "edges"}},
+        return withMode({{"path", {"sketch", "edges", "curve"}},
                          {"orientation", {"correctedFrenet", "frenet", "fixed", "binormal", "guide", "support"}},
-                         {"binormal", {"Z", "X", "Y"}},
-                         {"guide", {"sketch", "edges"}},
+                         {"binormal", {"Z", "X", "Y", "axis"}},
+                         {"guide", {"sketch", "edges", "curve"}},
                          {"thin", {"none", "inside", "outside"}},
                          {"twist", {"none", "perLength", "total"}}});
     }
     std::vector<LinkSlot> linkSlots() const override {
-        return {{"sketch", {"Sketch"}, false}, {"pathSketch", {"Sketch"}, true}, {"guideSketch", {"Sketch"}, true}};
+        return {{"sketch", {"Sketch"}, false},
+                {"pathSketch", {"Sketch"}, true},
+                {"guideSketch", {"Sketch"}, true},
+                {"pathCurve", curveLinkTypes(), true},
+                {"guideCurve", curveLinkTypes(), true}};
     }
     Result<FeatureOutput> execute(const FeatureContext& ctx) const override {
         SweepParams p;
@@ -155,6 +168,13 @@ public:
                                           : SweepOrientation::CorrectedFrenet;
         const std::string& b = ctx.option("binormal");
         p.binormal = b == "X" ? gp::DX() : b == "Y" ? gp::DY() : gp::DZ();
+        if (b == "axis" && p.orientation == SweepOrientation::Binormal) {
+            // The axis of a helix or a spring path: the section does not turn about the tangent.
+            const LinkedFeature* pc = ctx.link("pathCurve");
+            if (ctx.option("path") != "curve" || !pc || !pc->curve || !pc->curve->axis)
+                return fail(ErrorCode::InvalidInput, "binormal 'axis' needs the path 'curve' with a helix (link 'pathCurve')");
+            p.binormal = pc->curve->axis->Direction();
+        }
         if (ctx.option("thin") != "none")
             p.thin = ThinWall{ctx.parameter("thickness"), ctx.option("thin") == "outside" ? ThinSide::Outside : ThinSide::Inside};
         std::vector<std::shared_ptr<const NamedShape>> extraNames;

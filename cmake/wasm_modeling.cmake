@@ -89,6 +89,12 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/patterns_level2.test.mjs"
             --module "${BENDCORE_WASM_MODELING_OUT}")
   set_tests_properties(wasm_patterns_level2 PROPERTIES TIMEOUT 600)
+  # Curves of level 2 (PART_LEVEL2_PLAN B2a): helix, curve through points, equation curve, sweep along
+  # a helix, spring, modeled thread against formulas, v15, errors.
+  add_test(NAME wasm_curves_level2
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/curves_level2.test.mjs"
+            --module "${BENDCORE_WASM_MODELING_OUT}")
+  set_tests_properties(wasm_curves_level2 PROPERTIES TIMEOUT 1200)
   # Parametrics of level 2 (PART_LEVEL2_PLAN C3): conditions, measure variables, rules, project
   # variables, CSV/XLSX of the configuration table, old files.
   add_test(NAME wasm_parametrics_level2

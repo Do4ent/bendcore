@@ -49,8 +49,9 @@ export function patternHidden(type: string, form: FeatureForm): PatternHidden | 
     }
   }
   if (type === 'CurvePattern') {
-    if (opt(form, 'path', 'sketch') === 'sketch') references.add('pathEdges');
-    else links.add('pathSketch');
+    const path = opt(form, 'path', 'sketch');
+    if (path !== 'edges') references.add('pathEdges');
+    if (path !== 'sketch') links.add('pathSketch');
     if (opt(form, 'spacing', 'count') === 'count') parameters.add('distance');
     else parameters.add('count');
     if (opt(form, 'orientation', 'translate') !== 'faceNormal') references.add('normalFace');

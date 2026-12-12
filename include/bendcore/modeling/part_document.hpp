@@ -5,6 +5,7 @@
 // откатом, подавлением, переносом и сохранением в JSON (docs/modeling/PART_DOCUMENT.md).
 
 #include <bendcore/modeling/configuration_table.hpp>
+#include <bendcore/modeling/curves.hpp>
 #include <bendcore/modeling/feature_table.hpp>
 #include <bendcore/modeling/features.hpp>
 #include <bendcore/modeling/gear.hpp>
@@ -102,6 +103,10 @@ struct FeatureOutput {
     std::optional<FeatureMode> toolMode;
     std::shared_ptr<const SketchResult> sketch;
     std::shared_ptr<const DatumResult> datum;
+    // Curve nodes (Helix, CurveThroughPoints, ProjectedCurve, IntersectionCurve, CompositeCurve,
+    // EquationCurve; docs/modeling/CURVES_LEVEL2.md): the curve that the node adds. Like a sketch or a
+    // datum it does not change the body.
+    std::shared_ptr<const CurveResult> curve;
     // Patterns (LinearPattern, CircularPattern, BodyLinearPattern, BodyCircularPattern): rigid
     // transforms of the copies in part coordinates, seed excluded, in the order of the feature
     // (FeatureResult::copies). Mirrors are not listed (a reflection is no component placement).
@@ -126,6 +131,7 @@ struct LinkedFeature {
     std::shared_ptr<const NamedShape> toolNamed;   // tool with element names "<id>:Tool.F<k>"
     std::shared_ptr<const SketchResult> sketch;
     std::shared_ptr<const DatumResult> datum;
+    std::shared_ptr<const CurveResult> curve;
     // Runs the node again with other values of its parameters (name -> value replaces the
     // evaluated parameter) on the body the node saw at the last rebuild, with its references,
     // options, links and sketch. Used by the variational pattern. Failure: unknown parameter, a
@@ -142,11 +148,12 @@ public:
                    std::map<std::string, std::string> options,
                    std::map<std::string, const LinkedFeature*> links = {}, const SketchData* sketch = nullptr,
                    std::vector<double> sketchValues = {}, std::map<std::string, EvaluatedTable> tables = {},
-                   std::shared_ptr<const NamedShape> external = nullptr)
+                   std::shared_ptr<const NamedShape> external = nullptr,
+                   std::map<std::string, double> variables = {})
         : featureId_(std::move(featureId)), input_(input), parameters_(std::move(parameters)),
           references_(std::move(references)), options_(std::move(options)), links_(std::move(links)),
           sketch_(sketch), sketchValues_(std::move(sketchValues)), tables_(std::move(tables)),
-          external_(std::move(external)) {}
+          external_(std::move(external)), variables_(std::move(variables)) {}
 
     const std::string& featureId() const noexcept { return featureId_; }
     // Shape produced by the last valid feature before this one (may be null).
@@ -171,6 +178,9 @@ public:
     // Final shape of the source part named by the option "sourcePart" (a derived part, A6); nullptr
     // when the feature has no such option or it is empty.
     const NamedShape* external() const noexcept { return external_.get(); }
+    // Values of the document variables that the expression options of the feature use
+    // (Feature::expressionOptions); the free variables of the expressions are not among them.
+    const std::map<std::string, double>& variables() const noexcept { return variables_; }
 
 private:
     std::string featureId_;
@@ -183,6 +193,7 @@ private:
     std::vector<double> sketchValues_;
     std::map<std::string, EvaluatedTable> tables_;
     std::shared_ptr<const NamedShape> external_;
+    std::map<std::string, double> variables_;
 };
 
 // A feature type: stateless description plus the geometric operation. The document stores
@@ -199,6 +210,12 @@ public:
     // Tables of the feature (patterns of level 2: points, skipped and mirrored instances, the
     // values of a variational pattern); features without tables keep the empty list.
     virtual std::vector<TableSpec> tableSpecs() const { return {}; }
+    // Options whose text is an expression of the document variables with free variables of its own
+    // (the equation of a curve, x(t)); the document checks the syntax, evaluates the variables the
+    // expressions use (FeatureContext::variables) and rebuilds the node when their values change.
+    virtual std::vector<std::string> expressionOptions() const { return {}; }
+    // Names of the free variables of those expressions ("t").
+    virtual std::vector<std::string> expressionFreeVariables() const { return {}; }
     // true: the node carries SketchData (sketch features).
     virtual bool hasSketchData() const { return false; }
     // false: execute() never reads context.input() and returns no shape (sketch, datum). A node
@@ -259,6 +276,7 @@ struct FeatureInfo {
     std::optional<SketchData> sketch;
     std::shared_ptr<const SketchResult> sketchResult;
     std::shared_ptr<const DatumResult> datum;
+    std::shared_ptr<const CurveResult> curve;
     TopoDS_Shape tool;
     std::vector<gp_Trsf> copies;  // FeatureOutput::copies of the last build
     int orientation = 1;          // FeatureOutput::orientation of the last build
@@ -708,6 +726,9 @@ public:
     // Version 14 adds bodies of level 2 (A6: features SplitBody, MoveBody, ScaleBody, MirrorPart,
     // DerivedPart and the "derivedSources" of the document); version 13 belongs to the arrays of
     // level 2 (A5), and a reader of version 14 reads the content of 13.
+    // Version 15 adds curves of level 2 (B2a: features Helix, CurveThroughPoints, ProjectedCurve,
+    // IntersectionCurve, CompositeCurve, EquationCurve, SplitLine, Spring, ModeledThread; a sweep or
+    // a curve pattern along a curve node); a reader of version 15 reads the content of 14.
     static constexpr int kFormatVersion = 16;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing

@@ -80,6 +80,8 @@ import { firstPickSlot } from './dressUpForm';
 import { partRibbon } from './partRibbon';
 import Ribbon from '../app/Ribbon';
 import { datumGlyphs } from './datumGlyphs';
+import { curveGlyphs } from './curveGlyphs';
+import { linkSlotForCurve } from './curveForm';
 import { defaultModelingBaseUrl, loadModelingFrom } from './modelingLoader';
 import type { Remote, WasmClient } from '../worker/wasmClient';
 import { isCancelled, isModuleFault } from '../worker/wasmClient';
@@ -150,6 +152,8 @@ export interface PartModelerState {
   error: { code: string; message: string } | null;
   features: { id: string; type: string; label: string; state: string; messages: string[]; suppressed: boolean }[];
   doc: DocumentState | null;
+  /** Curves of the curve nodes (B2a): kind, length, number of drawn points and a point of the first polyline to click. */
+  curves: { id: string; kind: string; length: number; closed: boolean; components: number; deviation: number; points: number; middle: [number, number, number] }[];
   /** Variables of the document: name, expression, value (null: the expression failed). */
   variables: { name: string; expression: string; value: number | null }[];
   properties: PartProperties | null;
@@ -1492,6 +1496,22 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       activeSlot: panel.activeSlot,
       picks: Object.fromEntries(Object.entries(panel.form.references).map(([s, l]) => [s, l.map((p) => p.ref.name)])),
     },
+    curves: snapshot.features.flatMap((f) =>
+      f.curve && f.curve.polylines.length > 0
+        ? [
+            {
+              id: f.id,
+              kind: f.curve.kind,
+              length: f.curve.length,
+              closed: f.curve.closed,
+              components: f.curve.components,
+              deviation: f.curve.deviation,
+              points: f.curve.polylines.reduce((n, l) => n + l.length, 0),
+              middle: f.curve.polylines[0][Math.floor(f.curve.polylines[0].length / 2)],
+            },
+          ]
+        : [],
+    ),
     selection,
     shownTarget: shownTarget(panel),
     sketchMode: sketchMode && { featureId: sketchMode.featureId, isNew: sketchMode.isNew },
@@ -1540,6 +1560,18 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
   const props = snapshot.properties;
   const docState = snapshot.doc;
   const datums = useMemo(() => datumGlyphs(snapshot.features), [snapshot.features]);
+  const curves = useMemo(() => curveGlyphs(snapshot.features, selectedId), [snapshot.features, selectedId]);
+  /** A curve picked in the viewport: the link slot of the open panel that takes it, else the node is selected. */
+  const onPickCurve = (id: string) => {
+    const current = panelRef.current;
+    const spec = current ? specOf(current.type) : undefined;
+    const slotName = current && spec ? linkSlotForCurve(spec, current.form, snapshot.features, current.position, id) : null;
+    if (current && slotName) {
+      setPanel({ ...current, form: { ...current.form, links: { ...current.form.links, [slotName]: id } } });
+      return;
+    }
+    if (!current) selectNode(id);
+  };
   const busyPanel = panel !== null || sketchMode !== null;
   const panelSpec = panel ? specOf(panel.type) : undefined;
   const panelView = panel?.featureId ? snapshot.features.find((f) => f.id === panel.featureId) ?? null : null;
@@ -1962,6 +1994,8 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
             onPickVertex={onPickVertex}
             selectedVertices={slot && slot.kind === 'vertex' ? pickedIndices : selecting ? sel.selected.vertices : []}
             datums={datums}
+            curves={curves}
+            onPickCurve={onPickCurve}
             overlay={overlay}
             autoFrame="first"
             frameKey={frameKey}

@@ -394,6 +394,26 @@ export interface FeatureView {
   sketch?: SketchData;
   sketchResult?: SketchResultInfo;
   datum?: DatumView;
+  curve?: CurveView;
+}
+
+/**
+ * Result of a curve node (Helix, CurveThroughPoints, ProjectedCurve, IntersectionCurve, CompositeCurve,
+ * EquationCurve; docs/modeling/CURVES_LEVEL2.md): the curve as polylines (one per connected part)
+ * with the chord deviation 2e-4 of the length.
+ */
+export interface CurveView {
+  kind: 'helix' | 'spiral' | 'points' | 'projection' | 'intersection' | 'composite' | 'equation';
+  /** mm */
+  length: number;
+  closed: boolean;
+  components: number;
+  /** equation curve: the largest checked deviation from the equation, mm */
+  deviation: number;
+  /** helix and spiral: the axis */
+  axisOrigin?: Vec3;
+  axisDirection?: Vec3;
+  polylines: Vec3[][];
 }
 
 /** Result of a datum node; a coordinate system also reports its XY plane, Z axis and origin. */

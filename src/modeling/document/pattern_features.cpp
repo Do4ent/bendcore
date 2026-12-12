@@ -142,14 +142,14 @@ public:
     }
     std::vector<OptionSpec> optionSpecs() const override {
         return join(join<OptionSpec>(targetOptions(),
-                                     {{"path", {"sketch", "edges"}},
+                                     {{"path", {"sketch", "edges", "curve"}},
                                       {"spacing", {"count", "distance"}},
                                       {"orientation", {"translate", "tangent", "faceNormal"}},
                                       {"reversed", {"false", "true"}},
                                       {"anchor", {"first", "centroid", "vertex"}}}),
                     instanceOptionSpecs());
     }
-    std::vector<LinkSlot> linkSlots() const override { return join(sourceLink(), {{"pathSketch", {"Sketch"}, true}}); }
+    std::vector<LinkSlot> linkSlots() const override { return join(sourceLink(), {{"pathSketch", {"Sketch"}, true}, {"pathCurve", curveLinkTypes(), true}}); }
     std::vector<TableSpec> tableSpecs() const override { return instanceTableSpecs(); }
 
     Result<FeatureOutput> execute(const FeatureContext& ctx) const override {

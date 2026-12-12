@@ -88,6 +88,13 @@ export type DatumGlyph =
   | { kind: 'plane'; id: string; origin: Vec3; normal: Vec3 }
   | { kind: 'axis'; id: string; origin: Vec3; direction: Vec3 };
 
+/** A spatial curve of a curve node (docs/modeling/CURVES_LEVEL2.md): polylines of its connected parts. */
+export interface CurveGlyph {
+  id: string;
+  polylines: readonly (readonly Vec3[])[];
+  selected?: boolean;
+}
+
 export interface KernelViewportHandle {
   /** Client (CSS pixel) coordinates of a model point in the current view. */
   worldToClient(x: number, y: number, z: number): { x: number; y: number };
@@ -127,6 +134,9 @@ export interface KernelViewportProps {
   selectedVertices?: readonly number[];
   /** Datum points, coordinate systems, planes and axes drawn over the model. */
   datums?: readonly DatumGlyph[];
+  /** Curves of the curve nodes drawn over the model; a click near one reports its node id. */
+  curves?: readonly CurveGlyph[];
+  onPickCurve?: (id: string) => void;
   /**
    * Selection filter by geometry type (selection.ts): hover highlight, clicks and the box take only
    * faces/edges that pass it. Its `mode` is ignored: `pickMode` decides the element kind.
@@ -209,6 +219,8 @@ interface SceneState {
   /** vertex dots of the vertex mode and selected vertices; datum glyphs (not pickable) */
   marks: THREE.Group;
   datums: THREE.Group;
+  /** spatial curves (pickable lines) */
+  curves: THREE.Group;
   clip: THREE.Plane | null;
   /** measurement label: anchor in model coordinates, element placed over the viewport */
   label: { anchor: THREE.Vector3; element: HTMLDivElement } | null;
@@ -371,6 +383,25 @@ function buildDatums(datums: readonly DatumGlyph[], size: number): THREE.Object3
   return out;
 }
 
+const CURVE_COLOR = 0xd9822b;
+const CURVE_SELECTED_COLOR = 0xf2c230;
+/** Pick distance of a curve, screen pixels. */
+const CURVE_PICK_PIXELS = 6;
+
+function buildCurves(curves: readonly CurveGlyph[]): THREE.Object3D[] {
+  const out: THREE.Object3D[] = [];
+  for (const c of curves) {
+    c.polylines.forEach((poly, k) => {
+      const flat = poly.flatMap((q) => [q[0], q[1], q[2]]);
+      if (flat.length < 6) return;
+      const line = lineObject(flat, c.selected ? CURVE_SELECTED_COLOR : CURVE_COLOR, `curve-${c.id}-${k}`);
+      line.userData.curveId = c.id;
+      out.push(line);
+    });
+  }
+  return out;
+}
+
 function lineObject(points: ArrayLike<number>, color: number, name: string): THREE.Line {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(points as ArrayLike<number>), 3));
@@ -402,6 +433,8 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
   onPickVertex,
   selectedVertices,
   datums,
+  curves,
+  onPickCurve,
   filter = defaultFilter(),
   faceTypes = null,
   edgeTypes = null,
@@ -413,9 +446,13 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const stateRef = useRef<SceneState | null>(null);
+  /** The view was framed on the curves (a part without a body yet). */
+  const curveFramedRef = useRef(false);
   const meshRef = useRef<KernelMesh | null>(mesh);
   const onPickRef = useRef(onPick);
   onPickRef.current = onPick;
+  const onPickCurveRef = useRef(onPickCurve);
+  onPickCurveRef.current = onPickCurve;
   const onPickEdgeRef = useRef(onPickEdge);
   onPickEdgeRef.current = onPickEdge;
   const onPickVertexRef = useRef(onPickVertex);
@@ -474,6 +511,8 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
     scene.add(hoverGroup);
     const datumsGroup = new THREE.Group();
     scene.add(datumsGroup);
+    const curvesGroup = new THREE.Group();
+    scene.add(curvesGroup);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.screenSpacePanning = true;
@@ -499,6 +538,7 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
       tools: toolsGroup,
       marks: marksGroup,
       datums: datumsGroup,
+      curves: curvesGroup,
       clip: null,
       label: null,
       framed: false,
@@ -754,6 +794,20 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
       }
       const picked = pickAt(e.clientX, e.clientY, ray);
       if (picked && picked.kind === 'blocked') return;
+      // A spatial curve near the cursor (not over a pickable edge or vertex).
+      const curvePick = onPickCurveRef.current;
+      if (curvePick && state.curves.children.length > 0 && !(picked && (picked.kind === 'edge' || picked.kind === 'vertex'))) {
+        const rect = ray.rect;
+        const dist = camera.position.distanceTo(controls.target);
+        const perPixel = (2 * dist * Math.tan((camera.fov * Math.PI) / 360)) / Math.max(1, rect.height);
+        raycaster.params.Line = { threshold: perPixel * CURVE_PICK_PIXELS };
+        const ch = raycaster.intersectObjects(state.curves.children, false).find((h) => !state.clip || state.clip.distanceToPoint(h.point) >= 0);
+        const id = ch?.object.userData.curveId;
+        if (typeof id === 'string' && (!hit || ch!.distance <= hit.distance + perPixel * CURVE_PICK_PIXELS)) {
+          curvePick(id);
+          return;
+        }
+      }
       if (mode === 'vertex') {
         onPickVertexRef.current?.(picked && picked.kind === 'vertex' ? { op, vertexIndex: picked.vertexIndex, point: picked.point } : null);
       } else if (mode === 'edge') {
@@ -800,6 +854,7 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
       disposeModel(toolsGroup);
       disposeModel(marksGroup);
       disposeModel(datumsGroup);
+      disposeModel(curvesGroup);
       state.label?.element.remove();
       renderer.dispose();
       container.removeChild(renderer.domElement);
@@ -812,6 +867,7 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
   useEffect(() => {
     const state = stateRef.current;
     if (state) state.framed = false;
+    curveFramedRef.current = false;
   }, [frameKey]);
 
   // Box selection: the left button drags a rectangle, so it no longer orbits.
@@ -914,6 +970,32 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
     parent?.setAttribute('data-datum-planes', String(list.filter((d) => d.kind === 'plane').length));
     state.render();
   }, [datums, mesh]);
+
+  // Curves of the curve nodes.
+  useEffect(() => {
+    const state = stateRef.current;
+    if (!state) return;
+    disposeModel(state.curves);
+    const list = curves ?? [];
+    const box = new THREE.Box3();
+    for (const o of buildCurves(list)) {
+      state.curves.add(o);
+      box.expandByObject(o);
+    }
+    // Without a model the view is framed on the curves (a part that has only curves so far).
+    if (box.isEmpty()) curveFramedRef.current = false;
+    else if (!state.faces && autoFrame === 'first' && !state.framed && !curveFramedRef.current) {
+      const bs = new THREE.Sphere();
+      box.getBoundingSphere(bs);
+      frame(state, bs);
+      curveFramedRef.current = true;
+    }
+    const parent = state.renderer.domElement.parentElement;
+    parent?.setAttribute('data-curve-count', String(list.length));
+    parent?.setAttribute('data-curve-ids', list.map((c) => c.id).join(','));
+    parent?.setAttribute('data-curve-selected', list.filter((c) => c.selected).map((c) => c.id).join(','));
+    state.render();
+  }, [curves, mesh, frameKey]);
 
   // Overlay (sketch regions): translucent faces and their boundary edges.
   useEffect(() => {

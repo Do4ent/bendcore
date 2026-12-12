@@ -9,6 +9,7 @@ import type { FeatureForm } from './featureForm';
 import { bodiesRequiredGroups, bodiesVisibility } from './bodiesForm';
 import { loftHidden, loftRequiredGroups } from './loftForm';
 import { holeRequiredGroups, holeVisibility } from './holeForm';
+import { curveVisibleSpec } from './curveForm';
 import { patternVisibleSpec } from './patternForm';
 
 export interface FieldVisibility {
@@ -152,6 +153,12 @@ export function baseLevel2Hidden(type: string, form: FeatureForm): HiddenFields 
 
 /** The spec of the feature type reduced to the fields of the form's mode (other types are unchanged). */
 export function visibleSpec(spec: FeatureTypeSpec, form: FeatureForm): FeatureTypeSpec {
+  // Curves of level 2 (B2a) hide the fields of the other modes of their own types and of the curve
+  // choice of Sweep and CurvePattern on top of the reduction of those types.
+  return curveVisibleSpec(modeVisibleSpec(spec, form), form);
+}
+
+function modeVisibleSpec(spec: FeatureTypeSpec, form: FeatureForm): FeatureTypeSpec {
   const pattern = patternVisibleSpec(spec, form);
   if (pattern !== spec) return pattern;
   const hidden = baseLevel2Hidden(spec.type, form);

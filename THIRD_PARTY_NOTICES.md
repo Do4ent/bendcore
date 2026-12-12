@@ -11,6 +11,7 @@
 | Open CASCADE Technology 8.0.1 | LGPL-2.1 с исключением OCCT | `third_party/occt-8.0.1/` (исходные тексты, не в git), статические библиотеки `third_party/occt-install*` | геометрическое ядро; статическая линковка, исходные тексты и сценарии сборки приложены (`docs/kernel/OCCT_BUILD.md`) |
 | PlaneGCS (FreeCAD) | LGPL-2.1 | `third_party/planegcs/` (`NOTICE.md`, `LICENSE-LGPL-2.1.txt`) | решатель ограничений эскиза |
 | nlohmann/json | MIT | `third_party/nlohmann/` | JSON в ядре |
+| build123d (gumyr/build123d) | Apache-2.0 | исходный текст не перенесён: образец алгоритма в комментариях `src/modeling/features/curves.cpp` (винтовая линия на поверхности, `Edge.make_helix`) и `src/modeling/features/modeled_thread.cpp` (винтовое движение сечения, `thread.py`) | образец приёмов построения винтовой линии и резьбы; код bendcore написан заново на OCCT |
 
-Код из Apache-2.0 проектов в bendcore не перенесён; при первом переносе источник указывается здесь
-и в комментарии файла.
+Код из Apache-2.0 проектов в bendcore не перенесён (build123d использован как образец алгоритма, строка таблицы
+выше); при первом переносе источник указывается здесь и в комментарии файла.

@@ -50,3 +50,9 @@ export function paramCaption(t: Translate, type: string, name: string): string {
   const own = `part.param.${type}.${name}`;
   return isMessageKey(own) ? t(own) : caption(t, 'part.param.', name);
 }
+
+/** Caption of a feature option: part.option.<Type>.<name> when the type has its own, else part.option.<name>. */
+export function optionCaption(t: Translate, type: string, name: string): string {
+  const own = `part.option.${type}.${name}`;
+  return isMessageKey(own) ? t(own) : caption(t, 'part.option.', name);
+}
