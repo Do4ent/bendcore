@@ -270,6 +270,7 @@ CachedResult PartDocument::Node::snapshot() const {
     r.toolNamed = toolNamed;
     r.sketch = sketchResult;
     r.datum = datum;
+    r.curve = curve;
     r.copies = copies;
     r.orientation = orientation;
     return r;
@@ -286,6 +287,7 @@ void PartDocument::Node::apply(const CachedResult& r) {
     toolNamed = r.toolNamed;
     sketchResult = r.sketch;
     datum = r.datum;
+    curve = r.curve;
     copies = r.copies;
     orientation = r.orientation;
     hash = r.hash;
@@ -300,6 +302,7 @@ void PartDocument::Node::clearResults() {
     toolNamed.reset();
     sketchResult.reset();
     datum.reset();
+    curve.reset();
     copies.clear();
     orientation = 1;
     hash.reset();
@@ -862,6 +865,7 @@ Result<FeatureInfo> PartDocument::feature(const std::string& id) const {
     info.sketch = n->sketch;
     info.sketchResult = n->sketchResult;
     info.datum = n->datum;
+    info.curve = n->curve;
     info.tool = n->tool;
     info.copies = n->copies;
     info.orientation = n->orientation;
@@ -1221,6 +1225,37 @@ RebuildReport PartDocument::rebuild() {
         return out;
     };
 
+    // Document variables used by the expression options of a feature (the equation of a curve):
+    // syntax errors and variables without a value are reported, the free variables are skipped.
+    auto expressionVariables = [&](const Node& node, std::vector<std::string>& errors) {
+        std::map<std::string, double> out;
+        const auto optionNames = node.feature->expressionOptions();
+        if (optionNames.empty()) return out;
+        const auto freeNames = node.feature->expressionFreeVariables();
+        for (const auto& name : optionNames) {
+            const auto it = node.options.find(name);
+            if (it == node.options.end()) continue;
+            auto ast = expr::parse(it->second);
+            if (!ast) {
+                errors.push_back("option '" + name + "': " + ast.error().message);
+                continue;
+            }
+            for (const auto& used : expr::usedVariables(ast.value())) {
+                if (std::find(freeNames.begin(), freeNames.end(), used) != freeNames.end()) continue;
+                const auto v = variableValues_.find(used);
+                if (v == variableValues_.end()) {
+                    if (used == "pi") continue;
+                    errors.push_back("option '" + name + "': unknown variable '" + used + "'");
+                } else if (!v->second) {
+                    errors.push_back("option '" + name + "': variable '" + used + "': " + v->second.error().message);
+                } else {
+                    out[used] = v->second.value();
+                }
+            }
+        }
+        return out;
+    };
+
     // Runs node j again with other parameter values (LinkedFeature::reexecute).
     auto reexecuteNode = [&](std::size_t j, const std::map<std::string, double>& overrides) -> Result<FeatureOutput> {
         using RO = Result<FeatureOutput>;
@@ -1260,7 +1295,7 @@ RebuildReport PartDocument::rebuild() {
             const Node* t = k ? nodes_[*k].get() : nullptr;
             if (!t || *k >= j || (t->state != FeatureState::Ok && t->state != FeatureState::Warning))
                 return RO::failure(ErrorCode::InvalidInput, "feature '" + s.id + "': link '" + slot.name + "' to '" + it->second + "' is not available");
-            store.push_back(LinkedFeature{t->id, t->type, t->output, t->tool, t->toolMode, t->toolNamed, t->sketchResult, t->datum, {}});
+            store.push_back(LinkedFeature{t->id, t->type, t->output, t->tool, t->toolMode, t->toolNamed, t->sketchResult, t->datum, t->curve, {}});
             sl[slot.name] = &store.back();
         }
         std::map<std::string, std::vector<TopoDS_Shape>> resolved;
@@ -1325,6 +1360,7 @@ RebuildReport PartDocument::rebuild() {
         }
 
         auto tables = evaluateTables(n, paramErrors);
+        const auto exprVariables = expressionVariables(n, paramErrors);
 
         // Links to earlier nodes.
         std::deque<LinkedFeature> linked;
@@ -1359,7 +1395,7 @@ RebuildReport PartDocument::rebuild() {
                 continue;
             }
             linked.push_back(LinkedFeature{t->id, t->type, t->output, t->tool, t->toolMode, t->toolNamed,
-                                           t->sketchResult, t->datum, {}});
+                                           t->sketchResult, t->datum, t->curve, {}});
             linked.back().reexecute = [&reexecuteNode, at = *j](const std::map<std::string, double>& overrides) {
                 return reexecuteNode(at, overrides);
             };
@@ -1403,6 +1439,10 @@ RebuildReport PartDocument::rebuild() {
                 h.add(key);
             }
             for (const auto& e : linkErrors) h.add(e);
+            for (const auto& [name, v] : exprVariables) {
+                h.add(name);
+                h.add(v);
+            }
             if (n.sketch) {
                 hashSketch(h, *n.sketch);
                 for (double v : sketchValues) h.add(v);
@@ -1556,7 +1596,8 @@ RebuildReport PartDocument::rebuild() {
 
             if (!broken) {
                 FeatureContext ctx(n.id, *current, values, std::move(resolved), n.options, links,
-                                   n.sketch ? &*n.sketch : nullptr, sketchValues, tables, std::move(external));
+                                   n.sketch ? &*n.sketch : nullptr, sketchValues, tables, std::move(external),
+                                   exprVariables);
                 Result<FeatureOutput> out = Result<FeatureOutput>::failure(ErrorCode::OperationFailed, "not executed");
                 try {
                     out = n.feature->execute(ctx);
@@ -1569,8 +1610,8 @@ RebuildReport PartDocument::rebuild() {
                 if (!out) {
                     markError(out.error().message);
                 } else if (out.value().shape.IsNull()) {
-                    if (!out.value().sketch && !out.value().datum) {
-                        markError("feature produced neither a shape nor a sketch or datum");
+                    if (!out.value().sketch && !out.value().datum && !out.value().curve) {
+                        markError("feature produced neither a shape nor a sketch, datum or curve");
                     } else {
                         for (const auto& w : out.value().warnings) {
                             n.messages.push_back(w);
@@ -1578,6 +1619,7 @@ RebuildReport PartDocument::rebuild() {
                         }
                         n.sketchResult = out.value().sketch;
                         n.datum = out.value().datum;
+                        n.curve = out.value().curve;
                         n.state = warning ? FeatureState::Warning : FeatureState::Ok;
                     }
                 } else {
