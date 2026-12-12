@@ -434,10 +434,11 @@ describe('IGES corpus', () => {
       const model = manifest.models.find((m) => m.name === entry.model);
       withImported(new Uint8Array(readFileSync(path.join(corpusDir, entry.file))), 'iges', (shape, structure) => {
         relClose(shape.volumeProperties().volume, model.volume, model.volume_rel_tol * 10, 'volume');
-        relClose(shape.volumeProperties().area, model.area, model.area_rel_tol * 10, 'area');
+        relClose(shape.surfaceProperties().area, model.area, model.area_rel_tol * 10, 'area');
         assert.equal(shape.counts().faces, model.faces);
         assert.equal(shape.counts().solids, model.solids);
-        assert.equal(structure.assembly, Boolean(model.components));
+        // IGES has no product structure: a file with several solids is read as an assembly of one part per solid.
+        assert.equal(structure.assembly, Boolean(model.components) || model.solids > 1);
         if (model.components) {
           const instances = model.components.reduce((n, c) => n + c.instances, 0);
           assert.equal(structure.parts, instances);

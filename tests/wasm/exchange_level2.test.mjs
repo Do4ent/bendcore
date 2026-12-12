@@ -544,7 +544,7 @@ describe('STEP AP242 with PMI', () => {
         const { shape } = kernel.importModel(bytes, 'step');
         try {
           relClose(shape.volumeProperties().volume, boxVolume, 1e-9, 'volume after read back');
-          relClose(shape.volumeProperties().area, boxArea, 1e-9, 'area after read back');
+          relClose(shape.surfaceProperties().area, boxArea, 1e-9, 'area after read back');
         } finally {
           shape.dispose();
         }
