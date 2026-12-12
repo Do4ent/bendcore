@@ -721,7 +721,10 @@ public:
     // Version 14 adds bodies of level 2 (A6: features SplitBody, MoveBody, ScaleBody, MirrorPart,
     // DerivedPart and the "derivedSources" of the document); version 13 belongs to the arrays of
     // level 2 (A5), and a reader of version 14 reads the content of 13.
-    static constexpr int kFormatVersion = 14;
+    // Version 15 adds curves of level 2 (B2a: features Helix, CurveThroughPoints, ProjectedCurve,
+    // IntersectionCurve, CompositeCurve, EquationCurve, SplitLine, Spring, ModeledThread; a sweep or
+    // a curve pattern along a curve node); a reader of version 15 reads the content of 14.
+    static constexpr int kFormatVersion = 15;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).

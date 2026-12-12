@@ -6,6 +6,7 @@
 #include <bendcore/modeling/part_features.hpp>
 
 #include <TopoDS_Edge.hxx>
+#include <TopoDS_Shape.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Pln.hxx>
 
@@ -63,6 +64,15 @@ Result<InstanceSelection> instanceSelectionOf(const FeatureContext& ctx);
 // Bodies designated by face references of slot `slot` (any face of a body), without repeats.
 // InvalidInput: a face that belongs to no body.
 Result<std::vector<TopoDS_Shape>> bodiesOf(const FeatureContext& ctx, const char* slot);
+
+// Curve of a link slot: a curve node (Helix, CurveThroughPoints, ProjectedCurve, IntersectionCurve,
+// CompositeCurve, EquationCurve) or a sketch (one chain of its profile curves); curve_features.cpp.
+Result<TopoDS_Shape> linkedCurveShape(const FeatureContext& ctx, const char* slot);
+// Types of the curve nodes (the accepted types of a curve link).
+std::vector<std::string> curveLinkTypes();
+// Helix, CurveThroughPoints, ProjectedCurve, IntersectionCurve, CompositeCurve, EquationCurve,
+// SplitLine, Spring, ModeledThread (curve_features.cpp, docs/modeling/CURVES_LEVEL2.md).
+void addCurveFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 
 void addSketchFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 void addBodyFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);

@@ -91,6 +91,15 @@ struct ModeledThreadParams {
     std::optional<bool> internal;  // nullopt: по ориентации грани (внутренняя — грань к оси)
 };
 
+// Цилиндрическая грань под резьбу: радиус, длина вдоль оси и признак отверстия (внешняя нормаль
+// к оси). InvalidInput: грань не цилиндр.
+struct ThreadFace {
+    double radius = 0.0;
+    double length = 0.0;
+    bool internal = false;
+};
+Result<ThreadFace> threadFaceInfo(const TopoDS_Face& face);
+
 // Моделированная резьба на цилиндрической грани тела: канавка основного профиля вырезается
 // винтовым движением (ModeledThreadParams). Наружная резьба — грань диаметра d (допуск 4% шага),
 // внутренняя — грань отверстия диаметром от D1 - 0,05 P до D1 + (D - D1)/2. Объём канавки при длине,

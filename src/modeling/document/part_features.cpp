@@ -908,6 +908,7 @@ Status registerPartFeatures(FeatureRegistry& registry) {
     features::addBodyFeatures(all);
     features::addAdvancedFeatures(all);
     features::addPatternFeatures(all);
+    features::addCurveFeatures(all);
     features::addHoleFeatures(all);
     features::addBodyLevel2Features(all);
     features::addSheetMetalFeatures(all);

@@ -265,6 +265,12 @@ Result<FaceCylinder> analyseFace(const TopoDS_Face& face) {
 
 }  // namespace
 
+Result<ThreadFace> threadFaceInfo(const TopoDS_Face& face) {
+    auto fc = analyseFace(face);
+    if (!fc) return Result<ThreadFace>::failure(fc.error().code, fc.error().message);
+    return ThreadFace{fc.value().radius, fc.value().hi - fc.value().lo, fc.value().internal};
+}
+
 Result<ThreadTool> threadTool(const TopoDS_Face& face, const ModeledThreadParams& p) {
     using R = Result<ThreadTool>;
     auto fc = analyseFace(face);

@@ -173,8 +173,8 @@ struct EquationCurveResult {
     int samples = 0;         // число отрезков в итоговом приближении
 };
 
-// Кривая по уравнению: P(t) в samples + 1 точках, GeomAPI_PointsToBSpline (степень 3..8, C2); отклонение
-// проверяется в серединах и четвертях отрезков и в точках сплайна; при превышении tolerance число
+// Кривая по уравнению: P(t) в samples + 1 точках, кубический сплайн через точки (GeomAPI_Interpolate); отклонение
+// проверяется в четвертях и серединах отрезков; при превышении tolerance число
 // отрезков удваивается до 1024. InvalidInput: tMax <= tMin, не конечные значения, функция вернула
 // ошибку или не конечную точку, отклонение осталось больше tolerance.
 Result<EquationCurveResult> equationCurve(const CurveFunction& function, const EquationCurveParams& params);

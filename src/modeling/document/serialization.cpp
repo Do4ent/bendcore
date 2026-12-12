@@ -684,6 +684,24 @@ bool usesBodiesLevel2(const NodeDefinition& n) {
            n.type == "DerivedPart";
 }
 
+// Curves of level 2 (docs/modeling/CURVES_LEVEL2.md, B2a): the curve nodes (Helix, CurveThroughPoints,
+// ProjectedCurve, IntersectionCurve, CompositeCurve, EquationCurve), SplitLine, Spring, ModeledThread and
+// a Sweep or CurvePattern along a curve node (path or guide "curve", binormal "axis") make the document
+// v15, so that older versions refuse a file whose curves they would not know.
+bool usesCurvesLevel2(const NodeDefinition& n) {
+    if (n.type == "Helix" || n.type == "CurveThroughPoints" || n.type == "ProjectedCurve" || n.type == "IntersectionCurve" ||
+        n.type == "CompositeCurve" || n.type == "EquationCurve" || n.type == "SplitLine" || n.type == "Spring" ||
+        n.type == "ModeledThread")
+        return true;
+    if (n.type != "Sweep" && n.type != "CurvePattern") return false;
+    for (const char* name : {"path", "guide"}) {
+        const auto it = n.options.find(name);
+        if (it != n.options.end() && it->second == "curve") return true;
+    }
+    const auto binormal = n.options.find("binormal");
+    return binormal != n.options.end() && binormal->second == "axis";
+}
+
 }  // namespace
 
 Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
@@ -700,7 +718,9 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         // project variables (parametrization level 2, C3) make it v12; patterns of level 2 (A5: by
         // curve, by sketch points, by table, fill, variational; skipped and mirrored instances) make
         // it v13; the bodies of level 2 (A6: split, move, scale, mirror part, derived
-        // part, derived sources) make it v14. A reader of version N
+        // part, derived sources) make it v14; curves of level 2 (B2a: helix, curve through points,
+        // projection, intersection, composite and equation curves, split line, spring, modeled thread,
+        // a sweep or a pattern along a curve) make it v15. A reader of version N
         // reads all content of lower versions.
         bool dressUp2 = false;
         for (const auto& n : nodes_) dressUp2 = dressUp2 || usesDressUpLevel2(*n);
@@ -716,8 +736,10 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         for (const auto& n : nodes_) patterns2 = patterns2 || usesPatternLevel2(*n);
         bool bodies2 = !derived_.empty();
         for (const auto& n : nodes_) bodies2 = bodies2 || usesBodiesLevel2(*n);
+        bool curves2 = false;
+        for (const auto& n : nodes_) curves2 = curves2 || usesCurvesLevel2(*n);
         json doc{{"format", kFormatName},
-                 {"version", bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
+                 {"version", curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
         json vars = json::array();
         for (const auto& [name, expr] : variables_) vars.push_back(json{{"name", name}, {"expression", expr}});
         doc["variables"] = vars;
