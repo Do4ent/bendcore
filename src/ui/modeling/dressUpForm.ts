@@ -7,6 +7,7 @@
 import type { FeatureTypeSpec } from '../../wasm/bendcore_modeling_api.mjs';
 import type { FeatureForm } from './featureForm';
 import { holeRequiredGroups, holeVisibility } from './holeForm';
+import { patternVisibleSpec } from './patternForm';
 
 export interface FieldVisibility {
   parameters: ReadonlySet<string>;
@@ -147,6 +148,8 @@ export function baseLevel2Hidden(type: string, form: FeatureForm): HiddenFields 
 
 /** The spec of the feature type reduced to the fields of the form's mode (other types are unchanged). */
 export function visibleSpec(spec: FeatureTypeSpec, form: FeatureForm): FeatureTypeSpec {
+  const pattern = patternVisibleSpec(spec, form);
+  if (pattern !== spec) return pattern;
   const hidden = baseLevel2Hidden(spec.type, form);
   if (hidden) {
     return {

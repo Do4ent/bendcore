@@ -5,6 +5,7 @@
 import type {
   FeatureEdits,
   FeatureSpecInput,
+  FeatureTable,
   FeatureTypeSpec,
   FeatureView,
   LinkSlotSpec,
@@ -13,6 +14,7 @@ import type {
 import { DEFAULT_TEMPLATE, SketchTemplateForm, sketchDimensions } from './sketchDimensions';
 import { translate } from '../app/i18n';
 import { dressUpVisibility, missingGroups } from './dressUpForm';
+import { patternHidden, patternMissing } from './patternForm';
 import type { Translate } from '../app/i18n';
 
 /** A reference with the element index it was picked at in the shown target, if known. */
@@ -28,6 +30,8 @@ export interface FeatureForm {
   options: Record<string, string>;
   links: Record<string, string>;
   references: Record<string, PickedReference[]>;
+  /** Tables of the feature (patterns of level 2): cells are expressions; by table name. */
+  tables?: Record<string, { columns: string[]; rows: string[][] }>;
   /** New sketch: profile template. */
   template: SketchTemplateForm | null;
   /** Existing sketch: dimension expressions by key (sketchDimensions). */
@@ -59,6 +63,8 @@ export function newFeatureForm(spec: FeatureTypeSpec, features: readonly Feature
   for (const l of spec.links) links[l.name] = defaultLink(l, features, position);
   const references: Record<string, PickedReference[]> = {};
   for (const r of spec.references) references[r.name] = [];
+  const tables: FeatureForm['tables'] = {};
+  for (const t of spec.tables ?? []) tables[t.name] = { columns: t.freeColumns ? [] : [...t.columns], rows: [] };
   return {
     type: spec.type,
     label: '',
@@ -66,6 +72,7 @@ export function newFeatureForm(spec: FeatureTypeSpec, features: readonly Feature
     options,
     links,
     references,
+    tables,
     template: spec.hasSketch ? { ...DEFAULT_TEMPLATE } : null,
     dimensions: null,
   };
@@ -84,6 +91,13 @@ export function existingFeatureForm(spec: FeatureTypeSpec, view: FeatureView): F
     dimensions = {};
     for (const d of sketchDimensions(view.sketch)) dimensions[d.key] = d.expression;
   }
+  const tables: FeatureForm['tables'] = {};
+  for (const t of spec.tables ?? []) {
+    const own = view.tables?.[t.name];
+    tables[t.name] = own
+      ? { columns: [...own.columns], rows: own.rows.map((r) => [...r]) }
+      : { columns: t.freeColumns ? [] : [...t.columns], rows: [] };
+  }
   return {
     type: view.type,
     label: view.label,
@@ -91,6 +105,7 @@ export function existingFeatureForm(spec: FeatureTypeSpec, view: FeatureView): F
     options: { ...view.options },
     links,
     references,
+    tables,
     template: null,
     dimensions,
   };
@@ -101,8 +116,9 @@ export function existingFeatureForm(spec: FeatureTypeSpec, view: FeatureView): F
 function referenceMap(form: FeatureForm): Record<string, TopoReference[]> {
   const modes = dressUpVisibility(form.type, form);
   const out: Record<string, TopoReference[]> = {};
+  const hiddenByPattern = patternHidden(form.type, form)?.references;
   for (const [slot, picks] of Object.entries(form.references)) {
-    out[slot] = modes && !modes.references.includes(slot) ? [] : picks.map((p) => p.ref);
+    out[slot] = (modes && !modes.references.includes(slot)) || hiddenByPattern?.has(slot) ? [] : picks.map((p) => p.ref);
   }
   return out;
 }
@@ -110,7 +126,20 @@ function referenceMap(form: FeatureForm): Record<string, TopoReference[]> {
 function linkMap(form: FeatureForm): Record<string, string> {
   const modes = dressUpVisibility(form.type, form);
   const out: Record<string, string> = {};
-  for (const [slot, target] of Object.entries(form.links)) if (target && (!modes || modes.links.has(slot))) out[slot] = target;
+  const hiddenByPattern = patternHidden(form.type, form)?.links;
+  for (const [slot, target] of Object.entries(form.links))
+    if (target && (!modes || modes.links.has(slot)) && !hiddenByPattern?.has(slot)) out[slot] = target;
+  return out;
+}
+
+// Tables of the form as the API takes them. A table of a mode the form has left (the mirror list of
+// a pattern that mirrors nothing) is sent empty: the document must not keep its rows.
+function tableMap(form: FeatureForm): Record<string, FeatureTable> {
+  const hidden = patternHidden(form.type, form)?.tables;
+  const out: Record<string, FeatureTable> = {};
+  for (const [name, t] of Object.entries(form.tables ?? {})) {
+    out[name] = hidden?.has(name) ? { columns: t.columns, rows: [] } : { columns: t.columns, rows: t.rows };
+  }
   return out;
 }
 
@@ -123,6 +152,8 @@ export function toFeatureSpec(form: FeatureForm, sketch?: FeatureSpecInput['sket
     links: linkMap(form),
     references: referenceMap(form),
   };
+  const tables = tableMap(form);
+  if (Object.keys(tables).length > 0) spec.tables = tables;
   if (form.label.trim()) spec.label = form.label.trim();
   if (sketch) spec.sketch = sketch;
   return spec;
@@ -136,6 +167,8 @@ export function toFeatureEdits(form: FeatureForm, sketch?: FeatureEdits['sketch'
     links: linkMap(form),
     references: referenceMap(form),
   };
+  const tables = tableMap(form);
+  if (Object.keys(tables).length > 0) edits.tables = tables;
   if (form.label.trim()) edits.label = form.label.trim();
   if (sketch) edits.sketch = sketch;
   return edits;
@@ -167,6 +200,7 @@ export function missingInputs(
   for (const [name, expr] of Object.entries(form.parameters)) {
     if (!expr.trim()) out.push(t('part.panel.emptyExpression', { name }));
   }
+  for (const m of patternMissing(spec.type, form, slotLabel, t)) out.push(m);
   // Base operations of level 2: the vertex or face slot that the chosen start, end or orientation needs.
   for (const slot of missingGroups(spec.type, form)) out.push(t('part.panel.missingLink', { slot: slotLabel(slot) }));
   return out;
