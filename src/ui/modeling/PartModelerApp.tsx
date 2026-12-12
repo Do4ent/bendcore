@@ -18,6 +18,7 @@ import type { KernelMesh, MeshGeometry } from '../../wasm/bendcore_kernel_api.mj
 import type {
   ConfigurationCheck,
   ConfigurationTable,
+  DerivedSourceView,
   DocumentState,
   FeatureTypeSpec,
   FeatureView,
@@ -132,6 +133,8 @@ interface Snapshot {
   rules: RuleView[];
   violations: RuleViolation[];
   project: PartProjectVariables | null;
+  /** Parts inserted with a link (derived parts, A6). */
+  derived: DerivedSourceView[];
 }
 
 interface SelectionInfo {
@@ -153,6 +156,8 @@ export interface PartModelerState {
   rules: { id: string; condition: string; satisfied: boolean; error: string }[];
   violations: { id: string; severity: string; message: string; messageEn: string }[];
   project: { source: string; revision: number; variables: { name: string; value: number | null }[] } | null;
+  /** Parts inserted with a link (A6): id, file name, revision, error of the source, bodies, features that use it. */
+  derived: { id: string; name: string; revision: number; error: string; bodies: string[]; usedBy: string[] }[];
   density: number | null;
   panel: { mode: string; type: string; featureId: string | null; activeSlot: string | null; picks: Record<string, string[]> } | null;
   selection: SelectionInfo | null;
@@ -270,6 +275,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     rules: [],
     violations: [],
     project: null,
+    derived: [],
   });
   const [flat, setFlat] = useState<{ pattern: FlatPatternView } | { error: string } | null>(null);
   const flatOnRef = useRef(false);
@@ -422,7 +428,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     const doc = docRef.current;
     if (!doc) return;
     try {
-      const [features, state, variables, properties, shown, configurations, meshList, documentProperties, sectionList, measureList, sheetMetal, measures, rules, violations, project] = await Promise.all([
+      const [features, state, variables, properties, shown, configurations, meshList, documentProperties, sectionList, measureList, sheetMetal, measures, rules, violations, project, derived] = await Promise.all([
         doc.features(),
         doc.state(),
         doc.variables(),
@@ -438,6 +444,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
         doc.rules(),
         doc.violations(),
         doc.projectVariables(),
+        doc.derivedSources(),
       ]);
       // Display meshes: fetched again only when the placement of a mesh changed.
       const cache = meshCacheRef.current;
@@ -459,7 +466,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       const target = shownTarget(p);
       const bodies = target === 'final' ? properties.counts.solids : (await doc.properties(target)).counts.solids;
       if (docRef.current !== doc) return;
-      setSnapshot({ features, doc: state, variables, properties, configurations, documentProperties, sheetMetal, measures, rules, violations, project });
+      setSnapshot({ features, doc: state, variables, properties, configurations, documentProperties, sheetMetal, measures, rules, violations, project, derived });
       if (flatOnRef.current) {
         try {
           setFlat({ pattern: await doc.flatPattern() });
@@ -1044,6 +1051,47 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     });
   };
 
+  // ------------------------------------------------------------- bodies as a part, derived parts (A6)
+
+  /** Bodies of the part as a file of a new part that inserts them from this one with a link. */
+  const saveBodiesAsPartFile = async () => {
+    const doc = docRef.current;
+    if (!doc) return;
+    try {
+      const base = fileNameRef.current.replace(/\.json$/i, '');
+      const text = await doc.saveBodiesAsPartText([], base, { includeCache: true });
+      downloadText(`${base}.derived.json`, text, 'application/json');
+    } catch (e) {
+      if (!isCancelled(e)) setError(describeError(e));
+    }
+  };
+
+  /** A part from a file is inserted with a link: the source goes to the document, a derived-part node uses it. */
+  const insertPart = async (file: File) => {
+    const json = await file.text();
+    void run(async (d) => {
+      const id = await d.addDerivedSource({ name: file.name, json });
+      await d.addFeature({ type: 'DerivedPart', options: { sourcePart: id } });
+      await d.rebuild();
+    });
+  };
+
+  /** The link: a new version of the source file reaches the derived parts (the source whose name is the file's). */
+  const updateLinks = async (file: File) => {
+    const json = await file.text();
+    const sources = snapshot.derived;
+    const target = sources.find((d) => d.name === file.name) ?? (sources.length === 1 ? sources[0] : null);
+    if (!target) {
+      setNotice(t('part.derived.pickSource', { file: file.name }));
+      return;
+    }
+    void run(async (d) => {
+      const changed = await d.updateDerivedSource(target.id, json);
+      if (changed) await d.rebuild();
+      setNotice(changed ? t('part.derived.updated', { count: 1 }) : t('part.derived.unchanged'));
+    });
+  };
+
   const editMesh = (key: string | number, edits: ReferenceMeshEdits) => {
     const { name, ...rest } = edits;
     void run(async (d) => {
@@ -1423,6 +1471,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     measures: snapshot.measures.map((m) => ({ name: m.name, quantity: m.quantity, value: m.value, error: m.error })),
     rules: snapshot.rules.map((r) => ({ id: r.id, condition: r.condition, satisfied: r.satisfied, error: r.error })),
     violations: snapshot.violations.map((v) => ({ id: v.id, severity: v.severity, message: v.message, messageEn: v.messageEn })),
+    derived: snapshot.derived.map((d) => ({ id: d.id, name: d.name, revision: d.revision, error: d.error, bodies: d.bodies.map((b) => b.name), usedBy: d.usedBy })),
     project: snapshot.project && {
       source: snapshot.project.source,
       revision: snapshot.project.revision,
@@ -1506,6 +1555,8 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       measuring: tools.measurePanel.active,
       section: tools.sectionPanel && !tools.sectionPanel.disabled && !busyPanel ? tools.sectionPanel.state.enabled : null,
       configurationRows: snapshot.configurations?.rows.length ?? 0,
+      bodies: snapshot.properties?.counts.solids ?? 0,
+      derivedSources: snapshot.derived.length,
     },
     {
       newDocument: () => void newDocument(),
@@ -1547,6 +1598,17 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
         e.target.value = '';
       },
       checkConfigurations,
+      saveBodiesAsPart: () => void saveBodiesAsPartFile(),
+      insertPart: (e) => {
+        const file = e.target.files?.[0];
+        if (file) void insertPart(file);
+        e.target.value = '';
+      },
+      updateLinks: (e) => {
+        const file = e.target.files?.[0];
+        if (file) void updateLinks(file);
+        e.target.value = '';
+      },
     },
   );
 
@@ -1917,6 +1979,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
                 onOk={() => void confirm()}
                 onCancel={cancel}
                 holeStandards={holeStandards}
+                derivedSources={snapshot.derived}
               />
             ) : (
               <p className="pm-hint">{t('part.hint')}</p>

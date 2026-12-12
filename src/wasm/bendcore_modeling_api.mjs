@@ -378,6 +378,45 @@ export class PartDocumentHandle {
     return this.#call('docRemoveMesh', id);
   }
 
+  /** Parts inserted into this one with a link (A6): [{ id, name, configuration, revision, error, warnings, bodies, usedBy, mirrored }]. */
+  derivedSources() {
+    return this.#call('docDerivedSources');
+  }
+
+  /** { name, json, configuration? } -> id "Source001"; json is docSave() of the source part. */
+  addDerivedSource(spec) {
+    return this.#call('docAddDerivedSource', spec);
+  }
+
+  /** Link update from a new version of the source part; true when the content changed (then rebuild()). */
+  updateDerivedSource(id, json) {
+    return this.#call('docUpdateDerivedSource', id, json);
+  }
+
+  setDerivedSourceConfiguration(id, configuration) {
+    return this.#call('docSetDerivedSourceConfiguration', id, configuration);
+  }
+
+  removeDerivedSource(id) {
+    return this.#call('docRemoveDerivedSource', id);
+  }
+
+  /** Text of the part saved by saveBodiesAsPart (the new document is disposed): a file for "bodies as a part". */
+  saveBodiesAsPartText(bodyNames, name, options = {}) {
+    const part = this.saveBodiesAsPart(bodyNames, name);
+    try {
+      return part.save(options);
+    } finally {
+      part.dispose();
+    }
+  }
+
+  /** Saves bodies (all when the list is empty) as a new part linked to this one; returns the new document. */
+  saveBodiesAsPart(bodyNames, name) {
+    const handle = this.#call('docSaveBodiesAsPart', bodyNames, name);
+    return new PartDocumentHandle(this.#module, handle);
+  }
+
   /** { label?, unit?, rotation?, translation?, visible?, opacity? } as one undo step. */
   editMesh(id, edits) {
     return this.#call('docEditMesh', id, edits);

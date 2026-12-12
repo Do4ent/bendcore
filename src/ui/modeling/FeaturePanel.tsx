@@ -7,7 +7,7 @@
  */
 
 import React from 'react';
-import type { FeatureTypeSpec, FeatureView, HoleStandards } from '../../wasm/bendcore_modeling_api.mjs';
+import type { DerivedSourceView, FeatureTypeSpec, FeatureView, HoleStandards } from '../../wasm/bendcore_modeling_api.mjs';
 import { FeatureForm, eligibleLinks, missingInputs, withTemplateKind } from './featureForm';
 import { visibleSpec } from './dressUpForm';
 import { isHoleType, limitOption, optionValue, tableDimensions, withHoleOption } from './holeForm';
@@ -36,6 +36,8 @@ export interface FeaturePanelProps {
   onCancel: () => void;
   /** Standards tables of the kernel (hole wizard): size series of the chosen thread standard, table dimensions. */
   holeStandards?: HoleStandards | null;
+  /** Parts inserted with a link (derived part): the choice of the source and the names of its bodies. */
+  derivedSources?: readonly DerivedSourceView[];
 }
 
 const fmt = (v: number) => (Number.isFinite(v) ? Number(v.toFixed(4)).toString() : String(v));
@@ -68,6 +70,7 @@ const FeaturePanel: React.FC<FeaturePanelProps> = ({
   onOk,
   onCancel,
   holeStandards = null,
+  derivedSources = [],
 }) => {
   const { t } = useI18n();
   // Fillet, chamfer and shell show the fields of the chosen mode only (dressUpForm.ts).
@@ -195,6 +198,48 @@ const FeaturePanel: React.FC<FeaturePanelProps> = ({
           <legend>{t('part.panel.options')}</legend>
           {shown.options.map((raw) => {
             const o = isHoleType(spec.type) ? limitOption(raw, form, holeStandards) : raw;
+            if (o.freeText) {
+              const value = form.options[o.name] ?? o.allowed[0] ?? '';
+              const chosen = derivedSources.find((d) => d.id === form.options.sourcePart);
+              return (
+                <label className="pm-field" key={o.name}>
+                  <span>{caption(t, 'part.option.', o.name)}</span>
+                  {o.name === 'sourcePart' ? (
+                    <select
+                      value={value}
+                      data-testid={`option-${o.name}`}
+                      onChange={(e) => onChange({ ...form, options: { ...form.options, [o.name]: e.target.value } })}
+                    >
+                      <option value="">{t('part.derived.noSource')}</option>
+                      {derivedSources.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.id}: {d.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <>
+                      <input
+                        value={value}
+                        list={`bodies-${spec.type}`}
+                        data-testid={`option-${o.name}`}
+                        onChange={(e) => onChange({ ...form, options: { ...form.options, [o.name]: e.target.value } })}
+                      />
+                      <datalist id={`bodies-${spec.type}`}>
+                        {(chosen?.bodies ?? []).map((b) => (
+                          <option key={b.name} value={b.name} />
+                        ))}
+                      </datalist>
+                    </>
+                  )}
+                  {o.name === 'bodies' && chosen && (
+                    <em className="pm-value" data-testid="derived-bodies">
+                      {t('part.derived.sourceBodies', { bodies: chosen.bodies.map((b) => b.name).join(', ') })}
+                    </em>
+                  )}
+                </label>
+              );
+            }
             return (
               <label className="pm-field" key={o.name}>
                 <span>{caption(t, 'part.option.', o.name)}</span>

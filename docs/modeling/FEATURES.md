@@ -473,6 +473,14 @@ M8 в (10, 20), массив +15 по X, зеркало YZ, массив тел�
 или конической грани (`CosmeticThread`), резьбы G, R/Rc, K, MK, таблицы ГОСТ 11284, 12876, 3128, ISO 273, 2338,
 `threadedHole` как обёртка над `tappedHole`: подробно — `docs/modeling/HOLES.md`. Тесты: `holes` (ядро и документ).
 
+### 11.2. Тела уровня 2 (A6)
+
+Разделить тело (`SplitBody`, `BRepAlgoAPI_Splitter`), переместить или копировать (`MoveBody`: сдвиг, поворот, по паре
+точек, сопряжение), масштаб тела, в том числе с разными коэффициентами (`ScaleBody`, `BRepBuilderAPI_GTransform`),
+зеркальная деталь (`MirrorPart`, знак ориентации -1, исполнение по ГОСТ 2.113), производная деталь со связью,
+масштабом и зеркалом (`DerivedPart`) и «тела как деталь»: подробно — `docs/modeling/BODIES_LEVEL2.md`. Тесты: `bodies2`
+(ядро и документ), `wasm_bodies_level2`, `bodies_level2.spec.ts`.
+
 ## 12. Многотельная деталь
 
 Файл `bodies.cpp`; тела — `TopoDS_Solid` составного результата (`solidsOf`, `makeCompound`).

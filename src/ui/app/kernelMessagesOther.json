@@ -187,6 +187,7 @@
   "InvalidInput\tsketch.regions: entity ids start at 1": "js-api-contract",
   "InvalidInput\tsketchTemplate expects {profiles: [...]}": "js-api-contract",
   "InvalidInput\tsmallElementSize must be positive": "api-contract",
+  "InvalidInput\tsource must be an object": "js-api-contract",
   "InvalidInput\tsource name must be non-empty, without '#'": "js-api-contract",
   "InvalidInput\tspec must be an object": "js-api-contract",
   "InvalidInput\tspec must be {mode, faces, ...}": "js-api-contract",

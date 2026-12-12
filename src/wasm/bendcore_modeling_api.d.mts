@@ -26,6 +26,19 @@ export interface OptionSpec {
   name: string;
   /** First value is the default. */
   allowed: string[];
+  /** true: the value is free text (id of a source part, list of body names), `allowed[0]` is the default. */
+  freeText?: boolean;
+}
+export interface DerivedSourceView {
+  id: string;
+  name: string;
+  configuration: string;
+  revision: number;
+  error: string;
+  warnings: string[];
+  bodies: { name: string; volume: number; faces: number }[];
+  usedBy: string[];
+  mirrored: boolean;
 }
 export interface LinkSlotSpec {
   name: string;
@@ -345,6 +358,8 @@ export interface FeatureView {
   label: string;
   suppressed: boolean;
   state: FeatureState;
+  /** -1 for a feature that makes an opposite-hand (mirror) part, otherwise 1. */
+  orientation: number;
   messages: string[];
   parameters: Record<string, string>;
   values: Record<string, number>;
@@ -516,6 +531,8 @@ export interface DocumentState {
   rollback: number | null;
   canUndo: boolean;
   canRedo: boolean;
+  /** -1 for a mirror part (opposite-hand execution, GOST 2.113), otherwise 1. */
+  orientation: number;
   inTransaction: boolean;
   undoHistory: TransactionInfo[];
   redoHistory: TransactionInfo[];
@@ -749,6 +766,13 @@ export class PartDocumentHandle {
   meshes(): PartMeshInfo[];
   addMesh(spec: PartMeshSpec): string;
   removeMesh(id: string): void;
+  derivedSources(): DerivedSourceView[];
+  addDerivedSource(spec: { name: string; json: string; configuration?: string }): string;
+  updateDerivedSource(id: string, json: string): boolean;
+  setDerivedSourceConfiguration(id: string, configuration: string): void;
+  removeDerivedSource(id: string): void;
+  saveBodiesAsPart(bodyNames: string[], name: string): PartDocumentHandle;
+  saveBodiesAsPartText(bodyNames: string[], name: string, options?: { includeCache?: boolean }): string;
   editMesh(id: string, edits: PartMeshEdits): void;
   meshGeometry(id: string): MeshGeometry;
   meshSection(id: string, plane: SectionPlane): MeshSectionResult;

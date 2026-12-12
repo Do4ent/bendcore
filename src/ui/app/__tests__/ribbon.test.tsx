@@ -316,6 +316,9 @@ const partActions = (addFeature = jest.fn()): PartRibbonActions => ({
   toggleSection: noop,
   insertMesh: noop,
   checkConfigurations: noop,
+  saveBodiesAsPart: noop,
+  insertPart: noop,
+  updateLinks: noop,
 });
 
 describe('part ribbon', () => {
@@ -323,7 +326,7 @@ describe('part ribbon', () => {
     const r = partRibbon(t, partState(), partActions());
     expect(layout(r)).toEqual([
       ['Эскиз', ['Эскиз']],
-      ['Операции', ['Формообразующие', 'Кромки', 'Другие операции']],
+      ['Операции', ['Формообразующие', 'Кромки', 'Тела', 'Другие операции']],
       ['Массивы', ['Массивы операций']],
       ['Вспомогательная геометрия', ['Вспомогательные элементы', 'Справочные данные']],
       ['Анализ', ['Измерения', 'Исполнения']],
@@ -332,6 +335,24 @@ describe('part ribbon', () => {
     expect(ids(group(r, 'sketch', 'sketch'))).toEqual(['sketchPlane', 'sketch-draw', 'add-Sketch']);
     expect(ids(group(r, 'features', 'body'))).toEqual(['add-Extrude', 'add-cut']);
     expect(ribbonProblems(r.tabs, r.quick)).toEqual([]);
+  });
+
+  test('bodies of level 2: the commands of the "Тела" group follow the document state', () => {
+    const noBodies = partRibbon(t, partState({ bodies: 0, derivedSources: 0 }), partActions());
+    const items = group(noBodies, 'features', 'bodies') as RibbonCommand[];
+    expect(items.map((c) => c.testId)).toEqual(['ribbon-save-bodies-as-part', 'ribbon-insert-part', 'ribbon-update-links']);
+    expect(items.map((c) => Boolean(c.disabled))).toEqual([true, false, true]);
+    const ready = partRibbon(t, partState({ bodies: 2, derivedSources: 1 }), partActions());
+    expect((group(ready, 'features', 'bodies') as RibbonCommand[]).map((c) => Boolean(c.disabled))).toEqual([false, false, false]);
+    const withTypes = partRibbon(
+      t,
+      partState({ catalog: ['SplitBody', 'MoveBody', 'ScaleBody', 'MirrorPart', 'DerivedPart'].map((type) => ({ type })) }),
+      partActions(),
+    );
+    expect(ids(group(withTypes, 'features', 'bodies')).slice(0, 5)).toEqual([
+      'add-SplitBody', 'add-MoveBody', 'add-ScaleBody', 'add-MirrorPart', 'add-DerivedPart',
+    ]);
+    expect(allCommands(withTypes).some((c) => c.testId === 'add-TorusKnot')).toBe(false);
   });
 
   test('a feature the kernel adds later: "other features", general icon, its kernel name; primitives stay off', () => {
