@@ -52,6 +52,8 @@ import { ReferenceMeshPanel } from '../kernel/ReferenceMeshPanel';
 import type { ReferenceMeshEdits } from '../kernel/ReferenceMeshPanel';
 import { MeasurePanel, SectionPanel } from '../kernel/ViewToolsPanel';
 import { SavedMeasurementsPanel, SavedSectionsPanel } from '../kernel/SavedViewsPanel';
+import ExportDialog from '../exchange/ExportDialog';
+import type { ExportFormat, ExportOptions } from '../exchange/exchange';
 import { activeSection, datumPlaneIds, liveSectionSpec, measureOfRow, savedPlane, visibilityEdits } from '../kernel/savedViews';
 import { useViewTools } from '../kernel/useViewTools';
 import type { ViewTools } from '../kernel/useViewTools';
@@ -301,6 +303,8 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
   const [savedSections, setSavedSections] = useState<SavedSectionInfo[]>([]);
   const [savedMeasures, setSavedMeasures] = useState<SavedMeasurementInfo[]>([]);
   const [shownMeasureId, setShownMeasureId] = useState<string | null>(null);
+  /** Export dialog (docs/modeling/EXCHANGE_LEVEL2.md): the format a ribbon command preselects. */
+  const [exportDialog, setExportDialog] = useState<{ format?: ExportFormat; pmi: boolean } | null>(null);
   const [meshGeoms, setMeshGeoms] = useState<ReadonlyMap<string, MeshGeometry>>(new Map());
   /** Display meshes by id with the placement they were fetched for. */
   const meshCacheRef = useRef(new Map<string, { placement: string; geometry: MeshGeometry }>());
@@ -1506,6 +1510,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       measuring: tools.measurePanel.active,
       section: tools.sectionPanel && !tools.sectionPanel.disabled && !busyPanel ? tools.sectionPanel.state.enabled : null,
       configurationRows: snapshot.configurations?.rows.length ?? 0,
+      canExport: status === 'ready' && snapshot.properties?.volume != null,
     },
     {
       newDocument: () => void newDocument(),
@@ -1519,6 +1524,8 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       undo,
       redo,
       createDrawing: onCreateDrawing ? () => void createDrawing() : undefined,
+      exportModel: (preset) =>
+        setExportDialog(preset === 'step-pmi' ? { format: 'step', pmi: true } : { format: preset, pmi: false }),
       drawSketch: () => void newSketch(),
       plane: () => (
         <select
@@ -2021,6 +2028,25 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
               onRename={(id, label) => void run((d) => d.setMeasurementLabel(id, label))}
               onRemove={(id) => void run((d) => d.removeMeasurement(id))}
             />
+            {exportDialog && (
+              <ExportDialog
+                name={fileName}
+                initialFormat={exportDialog.format}
+                initialPmi={exportDialog.pmi}
+                measurements={savedMeasures}
+                onExport={(format: ExportFormat, options: ExportOptions) => {
+                  const doc = docRef.current;
+                  if (!doc) return Promise.reject(new Error(t('part.failed')));
+                  return doc.exportFile(format, options, 'final');
+                }}
+                onStats={async (options: ExportOptions) => {
+                  const doc = docRef.current;
+                  if (!doc) throw new Error(t('part.failed'));
+                  return doc.meshStats(options, 'final');
+                }}
+                onClose={() => setExportDialog(null)}
+              />
+            )}
             <ReferenceMeshPanel
               items={meshes.map((m) => ({
                 key: m.id,

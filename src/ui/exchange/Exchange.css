@@ -46,3 +46,8 @@
 .ex-mass dt { color: var(--kv-muted, #5b6878); }
 .ex-mass dd { margin: 0; word-break: break-word; }
 .ex-mass input { width: 90px; }
+
+/* STEP PMI: one row per saved measurement (docs/modeling/EXCHANGE_LEVEL2.md). */
+.ex-pmi { max-height: 220px; overflow: auto; margin: 4px 0; }
+.ex-pmi-row { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--kv-border, #d5dbe3); }
+.ex-pmi-row input[type='text'] { min-width: 0; max-width: 90px; }

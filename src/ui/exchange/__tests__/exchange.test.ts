@@ -15,6 +15,10 @@ import {
   inertiaDiagonal,
   inertiaProducts,
   parseDensity,
+  PRECISION_PRESETS,
+  pmiRowsOf,
+  pmiSpec,
+  presetFields,
 } from '../exchange';
 import type { ExportForm, MassProperties } from '../exchange';
 import { PartExchange } from '../partExchange';
@@ -26,6 +30,10 @@ describe('formats and names', () => {
       'Bracket.igs',
       'Bracket.stl',
       'Bracket.3mf',
+      'Bracket.glb',
+      'Bracket.gltf',
+      'Bracket.obj',
+      'Bracket.zip',
     ]);
   });
 
@@ -43,6 +51,76 @@ describe('formats and names', () => {
     expect(importFormatOf('a.IGES')).toBe('iges');
     expect(importFormatOf('a.stl')).toBeNull();
     expect(importFormatOf('step')).toBeNull();
+  });
+});
+
+describe('level 2 formats', () => {
+  const form = (patch: Partial<ExportForm>): ExportForm => ({ ...DEFAULT_EXPORT_FORM, ...patch });
+
+  test('glTF and OBJ take the mesh tolerances; colours and axes only where they apply', () => {
+    expect(exportOptions(form({ format: 'glb' }), 'P')).toEqual({ options: { name: 'P', linearDeflection: 0.05, angularDeflectionDeg: 20 } });
+    expect(exportOptions(form({ format: 'gltf', colors: false }), 'P')).toEqual({
+      options: { name: 'P', linearDeflection: 0.05, angularDeflectionDeg: 20, colors: false },
+    });
+    expect(exportOptions(form({ format: 'obj', objUp: 'y', colors: false }), 'P')).toEqual({
+      options: { name: 'P', linearDeflection: 0.05, angularDeflectionDeg: 20, objUp: 'y' },
+    });
+    expect(exportOptions(form({ format: 'obj-zip', colors: false }), 'P')).toMatchObject({ options: { colors: false, objUp: 'z' } });
+  });
+
+  test('precision presets are ordered and fill the fields', () => {
+    const { draft, standard, fine } = PRECISION_PRESETS;
+    expect(draft.linearDeflection).toBeGreaterThan(standard.linearDeflection);
+    expect(standard.linearDeflection).toBeGreaterThan(fine.linearDeflection);
+    expect(presetFields('fine')).toEqual({ linearDeflection: '0.01', angularDeflectionDeg: '10' });
+    expect(exportOptions(form({ format: 'stl', ...presetFields('draft') }), 'P')).toMatchObject({
+      options: { linearDeflection: 0.2, angularDeflectionDeg: 30 },
+    });
+  });
+
+  const measurements = [
+    { id: 'Measure001', label: 'Length', type: 'distance', value: 100, dangling: false },
+    { id: 'Measure002', label: '', type: 'area', value: 6000, dangling: false },
+    { id: 'Measure003', label: 'Hole', type: 'radius', value: 10, dangling: false },
+    { id: 'Measure004', label: 'Gone', type: 'angle', value: 90, dangling: true },
+  ];
+
+  test('PMI rows are the saved dimensions without areas and dangling ones', () => {
+    expect(pmiRowsOf(measurements).map((r) => r.id)).toEqual(['Measure001', 'Measure003']);
+  });
+
+  test('PMI spec: class, deviations, diameter; STEP with PMI is AP242', () => {
+    const rows = pmiRowsOf(measurements);
+    rows[0]!.upper = '0,1';
+    rows[0]!.lower = '-0.2';
+    rows[1]!.diameter = true;
+    rows[1]!.toleranceClass = 'H7';
+    expect(pmiSpec(rows)).toEqual({
+      dimensions: [
+        { id: 'Measure001', upper: 0.1, lower: -0.2 },
+        { id: 'Measure003', diameter: true, class: 'H7' },
+      ],
+    });
+    expect(exportOptions(form({ format: 'step', schema: 'AP214', pmi: true }), 'P', rows)).toMatchObject({
+      options: { schema: 'AP242', pmi: { dimensions: [{ id: 'Measure001' }, { id: 'Measure003' }] } },
+    });
+    rows[1]!.include = false;
+    expect(pmiSpec(rows)).toEqual({ dimensions: [{ id: 'Measure001', upper: 0.1, lower: -0.2 }] });
+  });
+
+  test('PMI spec names the row and field of a bad deviation', () => {
+    const rows = pmiRowsOf(measurements);
+    rows[0]!.upper = 'x';
+    expect(exportOptions(form({ format: 'step', pmi: true }), 'P', rows)).toEqual({ error: { field: 'pmi', row: { id: 'Measure001', field: 'upper' } } });
+    rows[0]!.upper = '-1';
+    rows[0]!.lower = '1';
+    expect(pmiSpec(rows)).toEqual({ error: { id: 'Measure001', field: 'order' } });
+  });
+
+  test('without PMI the STEP options are unchanged', () => {
+    expect(exportOptions(form({ format: 'step', schema: 'AP214' }), 'P', pmiRowsOf(measurements))).toEqual({
+      options: { name: 'P', schema: 'AP214', unit: 'mm' },
+    });
   });
 });
 

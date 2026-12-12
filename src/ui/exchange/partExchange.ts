@@ -7,7 +7,7 @@
  * the JSON changes.
  */
 
-import type { ModelingKernel, PartDocumentHandle } from '../../wasm/bendcore_modeling_api.mjs';
+import type { MeshExportStats, ModelingKernel, PartDocumentHandle, SavedMeasurementInfo } from '../../wasm/bendcore_modeling_api.mjs';
 import type { Remote, WasmClient } from '../worker/wasmClient';
 import type { ExportFormat, ExportOptions, MassProperties } from './exchange';
 
@@ -56,6 +56,16 @@ export class PartExchange {
 
   exportFile(text: string, format: ExportFormat, options: ExportOptions): Promise<Uint8Array> {
     return this.#run(async () => (await this.#document(text)).exportFile(format, options));
+  }
+
+  /** Size of the mesh formats for these deflections (the precision preview of the dialog). */
+  meshStats(text: string, options: ExportOptions): Promise<MeshExportStats> {
+    return this.#run(async () => (await this.#document(text)).meshStats(options, 'final'));
+  }
+
+  /** Saved measurements of the part: the candidates of the STEP PMI. */
+  measurements(text: string): Promise<SavedMeasurementInfo[]> {
+    return this.#run(async () => (await this.#document(text)).measurements());
   }
 
   /** null when the part has no solid body. */
