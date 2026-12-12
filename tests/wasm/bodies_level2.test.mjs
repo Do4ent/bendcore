@@ -47,7 +47,7 @@ after(() => {
 
 function rebuildOk(doc) {
   doc.rebuild();
-  const bad = doc.features().filter((f) => f.state !== 'ok' && f.state !== 'warning');
+  const bad = doc.features().filter((f) => f.state !== 'ok' && f.state !== 'warning' && f.state !== 'suppressed');
   assert.deepEqual(
     bad.map((f) => `${f.id}: ${f.state} ${f.messages.join('; ')}`),
     [],

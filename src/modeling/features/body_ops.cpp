@@ -9,6 +9,9 @@
 #include <TopoDS_Compound.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepBuilderAPI_GTransform.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepCheck_Result.hxx>
+#include <BRepTools.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepGProp.hxx>
@@ -410,6 +413,9 @@ Result<FeatureResult> scaleBodies(const TopoDS_Shape& bodiesShape, const std::ve
                 BRepBuilderAPI_GTransform tr(b, g, true);
                 if (!tr.IsDone()) return Error{ErrorCode::OperationFailed, "BRepBuilderAPI_GTransform failed"};
                 scaled = tr.Shape();
+                // The meshes of the source (viewport, export) stay on the edges as polygons on a triangulation
+                // that no longer fits the stretched surfaces: the check refuses them. The result is meshed again when needed.
+                BRepTools::Clean(scaled);
                 for (TopAbs_ShapeEnum type : {TopAbs_SOLID, TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX}) {
                     ShapeMap m;
                     TopExp::MapShapes(b, type, m);
@@ -418,8 +424,17 @@ Result<FeatureResult> scaleBodies(const TopoDS_Shape& bodiesShape, const std::ve
                         if (!img.IsNull()) pairs.emplace_back(m(i), img);
                     }
                 }
-                if (!isValidShape(scaled))
-                    return Error{ErrorCode::OperationFailed, "the affine scaling produced an invalid body"};
+                if (!isValidShape(scaled)) {
+                    BRepCheck_Analyzer analyzer(scaled, true, true);
+                    int badFaces = 0, badEdges = 0;
+                    for (TopExp_Explorer ex(scaled, TopAbs_FACE); ex.More(); ex.Next())
+                        if (!analyzer.IsValid(ex.Current())) ++badFaces;
+                    for (TopExp_Explorer ex(scaled, TopAbs_EDGE); ex.More(); ex.Next())
+                        if (!analyzer.IsValid(ex.Current())) ++badEdges;
+                    return Error{ErrorCode::OperationFailed, "the affine scaling produced an invalid body: " +
+                                                                 std::to_string(badFaces) + " faces and " + std::to_string(badEdges) +
+                                                                 " edges fail the check"};
+                }
             }
             for (const auto& [orig, img] : pairs) {
                 if (copy) out.history->AddGenerated(orig, img);

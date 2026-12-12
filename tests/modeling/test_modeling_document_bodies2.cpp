@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include <BRepBndLib.hxx>
+#include <BRepMesh_IncrementalMesh.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 
@@ -326,7 +327,9 @@ TEST(DocumentBodies2, ScaleUniformAndNonUniformMultiplyVolume) {
     const TopoDS_Shape grown = bodyNear(doc.finalShape(), gp_Pnt(55, 10, 10));
     EXPECT_NEAR(centreOf(grown).X(), 55.0, 1e-9);  // about its own centre
 
-    // Non-uniform on the plate: kx = 2, ky = 0.5, kz = 3 about the origin: volume x 3.
+    // Non-uniform on the plate: kx = 2, ky = 0.5, kz = 3 about the origin: volume x 3. The viewport has meshed the
+    // part before (polygons on triangulations on the edges): the stretched body must pass the validity check anyway.
+    BRepMesh_IncrementalMesh(doc.finalShape().shape(), 0.1);
     add(doc, {"ScaleBody", "Stretch", "", {{"kx", "2"}, {"ky", "0.5"}, {"kz", "3"}},
               {{"bodies", {bodyRef(doc, gp_Pnt(20, 10, 5))}}}, {{"mode", "nonUniform"}, {"center", "origin"}}, false});
     doc.rebuild();

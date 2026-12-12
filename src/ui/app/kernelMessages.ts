@@ -347,7 +347,7 @@ export const KERNEL_TEMPLATES: readonly (readonly [string, string])[] = [
   ['splitNoHistory', 'BRepAlgoAPI_Splitter returned no history'],
   ['gtransformFailed', 'BRepBuilderAPI_GTransform failed'],
   ['splitSideUndefined', 'a part of the body lies on the tool: its side is undefined'],
-  ['scaleInvalidBody', 'the affine scaling produced an invalid body'],
+  ['scaleInvalidBody', 'the affine scaling produced an invalid body: {a:num} faces and {b:num} edges fail the check'],
   ['derivedDidNotBuild', 'the derived part did not build: {why}'],
   ['splitVolumeMismatch', 'the parts of body #{n:num} do not add up to its volume ({a} against {b})'],
   ['splitRemovesBody', 'the split removes body #{n:num}'],
