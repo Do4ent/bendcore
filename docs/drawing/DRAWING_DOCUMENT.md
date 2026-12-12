@@ -343,6 +343,11 @@ model.properties}` и возвращают название правки; пос
 сборки) в историю не входит — её изменение приходит обновлением по модели. История не
 сохраняется в файл.
 
+Вид «Развёртка» (`ViewKind::Flat`), таблица гибов (`SheetDef::bendTable`) и таблицы отверстий
+(`SheetDef::holeTables`) — `SHEET_METAL_VIEWS.md`. В файле (версия остаётся 2, поля необязательны):
+вид `kind: "flat"` с `flatRotation`, `flatFlip`, `bendLines`; лист — `bendTable {view}` и `holeTables`;
+размер резьбы — `leader`, `leaderLength`. `ModelSnapshot::flat` — развёртка листовой детали.
+
 ## Формат файла
 
 JSON, `"format": "bendcore-drawing"`, `"version": 2` (`DrawingDocument::kFormatVersion`):

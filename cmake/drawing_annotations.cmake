@@ -17,6 +17,9 @@ add_library(bendcore_drawing_annotations STATIC
   src/drawing_v2/annotations/dimensions.cpp
   src/drawing_v2/annotations/symbols.cpp
   src/drawing_v2/annotations/threads.cpp
+  src/drawing_v2/annotations/sheet_tables.cpp
+  src/drawing_v2/annotations/sheet_metal_drawing.cpp
+  src/drawing_v2/annotations/holes.cpp
   src/drawing_v2/annotations/gears.cpp
   src/drawing_v2/annotations/bearings.cpp
   src/drawing_v2/annotations/balloon_layout.cpp

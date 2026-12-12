@@ -58,6 +58,12 @@ export interface DrawingRibbonState {
   canArrangeBalloons: boolean;
   /** The panel "Reference dimensions from model measurements" is open. */
   referenceOpen: boolean;
+  /** A flat pattern view exists on the sheet (the bend table belongs to it). */
+  hasFlat: boolean;
+  /** The sheet already has a bend table. */
+  hasBendTable: boolean;
+  /** A view is selected (hole tables are made for the selected view). */
+  hasSelectedView: boolean;
   modelChanged: boolean;
   picture: boolean;
   tab: 'sheet' | 'specification';
@@ -82,6 +88,9 @@ export interface DrawingRibbonActions {
   /** Arrow angle and "rotated" of the auxiliary view (rendered by the editor). */
   auxiliaryFields(): ReactNode;
   addAuxiliary(): void;
+  addFlat(): void;
+  addBendTable(): void;
+  addHoleTable(): void;
   update(): void;
   fit(): void;
   arrangeDimensions(): void;
@@ -209,6 +218,33 @@ export function drawingRibbon(t: Translate, s: DrawingRibbonState, a: DrawingRib
               size: 'large',
               disabled: off || !s.hasBase || !s.auxiliaryReady,
               onClick: a.addAuxiliary,
+            },
+          ],
+        },
+        {
+          id: 'sheetMetal',
+          label: t('ribbon.group.sheetMetal'),
+          items: [
+            { id: 'addFlat', testId: 'add-flat', icon: 'view-flat', label: t('drawing.flatView'), tip: t('ribbon.tip.flat'), size: 'large', disabled: off, onClick: a.addFlat },
+            {
+              id: 'addBendTable',
+              testId: 'add-bend-table',
+              icon: 'table-bend',
+              label: t('drawing.bendTable'),
+              tip: t('ribbon.tip.bendTable'),
+              size: 'large',
+              disabled: off || !s.hasFlat || s.hasBendTable,
+              onClick: a.addBendTable,
+            },
+            {
+              id: 'addHoleTable',
+              testId: 'add-hole-table',
+              icon: 'table-holes',
+              label: t('drawing.holeTable'),
+              tip: t('ribbon.tip.holeTable'),
+              size: 'large',
+              disabled: off || !s.hasSelectedView,
+              onClick: a.addHoleTable,
             },
           ],
         },

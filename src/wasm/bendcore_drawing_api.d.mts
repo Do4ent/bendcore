@@ -7,7 +7,7 @@ export { KernelError };
 
 export type GostFormat = 'A0' | 'A1' | 'A2' | 'A3' | 'A4';
 export type Orientation = 'portrait' | 'landscape';
-export type ViewKind = 'base' | 'projected' | 'axonometric' | 'section' | 'detail' | 'auxiliary';
+export type ViewKind = 'base' | 'projected' | 'axonometric' | 'section' | 'detail' | 'auxiliary' | 'flat';
 /** Projection method (GOST 2.305 / ISO 128-30: first angle = method E, third angle = method A). */
 export type ProjectionMethod = 'firstAngle' | 'thirdAngle';
 /** Sheet style: ESKD (GOST 2.104 title block) or ISO (ISO 5457 frame, ISO 7200 title block). */
@@ -102,6 +102,12 @@ export interface ViewInfo {
   hatchMaterial: HatchMaterial | null;
   /** Section views: material symbols drawn (by part or by hand). */
   hatchMaterialsShown?: HatchMaterial[];
+  /** flat: rotation of the flat pattern in the view plane (0, 90, 180, 270 degrees). */
+  flatRotation?: number;
+  /** flat: seen from side B of the sheet (the bend directions swap). */
+  flatFlip?: boolean;
+  /** flat: bend lines (GOST 2.303 line 9) with numbered leaders. */
+  bendLines?: boolean;
   inGroup: boolean;
   computedScale?: ScaleInfo;
   label?: string;
@@ -158,11 +164,56 @@ export interface ThreadNoteInfo {
   toleranceField: string;
   offset: number;
   leaderAngle: number;
+  /** The designation on a shelf of a leader instead of a dimension line (GOST 2.311, p. 5). */
+  leader: boolean;
+  leaderLength: number;
   state: 'ok' | 'dangling' | null;
   /** "M10×1,25LH-6H" */
   text?: string;
   reason?: string;
   labelPosition?: Point;
+}
+export interface TableInfo {
+  caption: string;
+  header: string[];
+  rows: string[][];
+}
+export interface BendTableInfo {
+  /** The flat pattern view the table belongs to. */
+  view: string;
+  state: 'ok' | 'dangling' | null;
+  table?: TableInfo;
+}
+export interface HoleTableInfo {
+  id: string;
+  view: string;
+  marking: 'perHole' | 'byType';
+  marks: boolean;
+  decimals: number;
+  threadTolerance: string;
+  originShift: Point;
+  hasFace: boolean;
+  hasOrigin: boolean;
+  state: 'ok' | 'dangling' | null;
+  table?: TableInfo;
+  count?: number;
+  /** Origin of the coordinates on the view (model mm). */
+  origin?: Point;
+}
+export interface HoleTableSpec {
+  id?: string;
+  marking?: 'perHole' | 'byType';
+  marks?: boolean;
+  decimals?: number;
+  threadTolerance?: string;
+  originShift?: Point;
+  /** addHoleTable: index of a view edge whose face is the entry face (default: all faces towards the viewer). */
+  faceEdge?: number | null;
+  /** addHoleTable: index of a view edge whose centre/start is the origin of the coordinates. */
+  originEdge?: number | null;
+  /** setHoleTable: go back to the default origin / all faces. */
+  resetOrigin?: boolean;
+  resetFace?: boolean;
 }
 export interface HistoryInfo {
   canUndo: boolean;
@@ -265,6 +316,9 @@ export interface SheetInfo {
     shelf?: Point;
   }[];
   threadNotes: ThreadNoteInfo[];
+  /** Bend table of the sheet (flat pattern views of a sheet metal part, GOST 2.109). */
+  bendTable: BendTableInfo | null;
+  holeTables: HoleTableInfo[];
   underlays: UnderlayInfo[];
   name?: string;
   width?: number;
@@ -453,6 +507,10 @@ export interface ViewSpec {
   /** auxiliary: arrow direction on the parent view, degrees from its x axis (or toward). */
   arrowAngle?: number;
   rotated?: boolean;
+  /** flat (add/set): rotation in the view plane, multiple of 90. */
+  flatRotation?: number;
+  flatFlip?: boolean;
+  bendLines?: boolean;
   scale?: ScaleRatio | null;
   position?: Point | null;
   hidden?: boolean;
@@ -527,7 +585,7 @@ export class DrawingHandle {
   addView(sheet: string, spec: ViewSpec): string;
   removeView(sheet: string, view: string): string[];
   moveView(sheet: string, view: string, x: number, y: number): EditResult & { moved: string; group: boolean };
-  setView(sheet: string, view: string, changes: Partial<Pick<ViewSpec, 'scale' | 'position' | 'hidden' | 'centerLines' | 'autoBalloons' | 'detailRadius' | 'balloonLine' | 'bearings' | 'bearingSymbol' | 'rotated' | 'hatchMaterial'>>): EditResult;
+  setView(sheet: string, view: string, changes: Partial<Pick<ViewSpec, 'scale' | 'position' | 'hidden' | 'centerLines' | 'autoBalloons' | 'detailRadius' | 'balloonLine' | 'bearings' | 'bearingSymbol' | 'rotated' | 'hatchMaterial' | 'flatRotation' | 'flatFlip' | 'bendLines'>>): EditResult;
   addDimension(sheet: string, view: string, picks: number[], options?: { id?: string; offset?: number; tolerance?: string; leaderAngle?: number }): string;
   /**
    * Reference dimension on a view from a saved measurement of the model (GOST 2.307 «*», ISO 129-1
@@ -559,8 +617,12 @@ export class DrawingHandle {
   /** Arranges the positions of a sheet (or one view, ГОСТ 2.109); manual positions joined and the result per view. */
   arrangeBalloons(sheet: string, view?: string): EditResult & { arranged: number; views: { view: string; line: string; ordered: boolean; crossings: number; shelfHits: number }[] };
   addDimensionGroup(sheet: string, view: string, picks: number[], options?: { mode?: 'chain' | 'baseline'; direction?: 'horizontal' | 'vertical'; offset?: number; spacing?: number }): string[];
-  addThreadNote(sheet: string, view: string, spec: { at: Point; toleranceField?: string; offset?: number; leaderAngle?: number; textShift?: number; id?: string }): EditResult & { id: string; thread: string };
-  setThreadNote(sheet: string, id: string, changes: { toleranceField?: string; offset?: number; leaderAngle?: number; textShift?: number }): EditResult;
+  addThreadNote(sheet: string, view: string, spec: { at: Point; toleranceField?: string; offset?: number; leaderAngle?: number; textShift?: number; leader?: boolean; leaderLength?: number; id?: string }): EditResult & { id: string; thread: string };
+  setThreadNote(sheet: string, id: string, changes: { toleranceField?: string; offset?: number; leaderAngle?: number; textShift?: number; leader?: boolean; leaderLength?: number }): EditResult;
+  /** Bend table of a flat pattern view; an empty view id removes it. */
+  setBendTable(sheet: string, view: string): EditResult;
+  addHoleTable(sheet: string, view: string, spec?: HoleTableSpec): EditResult & { id: string };
+  setHoleTable(sheet: string, id: string, changes: HoleTableSpec): EditResult;
   undo(): EditResult & { label: string; history: HistoryInfo };
   redo(): EditResult & { label: string; history: HistoryInfo };
   sheetPicture(sheet: string): SheetPicture;

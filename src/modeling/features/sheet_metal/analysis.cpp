@@ -297,7 +297,8 @@ Result<SheetAnalysis> analyzeSheet(const TopoDS_Shape& shape, const TopoDS_Face&
                 return R::failure(ErrorCode::InvalidInput,
                                   "closed loop of bends: the sheet cannot be unfolded without a rip (" + describe(groups[h].faces.front()) + ")");
             }
-            const SheetRegion& parent = an.regions[ri];
+            // A copy: an.regions.push_back below reallocates the vector, a reference would dangle.
+            const SheetRegion parent = an.regions[ri];
             const Group& G = groups[h];
             SheetRegion reg;
             reg.kind = G.kind;

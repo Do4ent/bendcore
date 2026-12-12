@@ -291,6 +291,18 @@ export class DrawingHandle {
     return this.#call('setThreadNote', sheet, id, text(changes));
   }
 
+  setBendTable(sheet, view) {
+    return this.#call('setBendTable', sheet, view ?? '');
+  }
+
+  addHoleTable(sheet, view, spec = {}) {
+    return this.#call('addHoleTable', sheet, view, text(spec));
+  }
+
+  setHoleTable(sheet, id, changes) {
+    return this.#call('setHoleTable', sheet, id, text(changes));
+  }
+
   /** Undoes the last drawing edit; returns { label, history, warnings, dangling }. */
   undo() {
     return this.#call('undo');
