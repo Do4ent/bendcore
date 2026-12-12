@@ -6,6 +6,7 @@
 
 import type { FeatureTypeSpec } from '../../wasm/bendcore_modeling_api.mjs';
 import type { FeatureForm } from './featureForm';
+import { bodiesRequiredGroups, bodiesVisibility } from './bodiesForm';
 import { holeRequiredGroups, holeVisibility } from './holeForm';
 import { patternVisibleSpec } from './patternForm';
 
@@ -93,7 +94,7 @@ export function dressUpVisibility(type: string, form: FeatureForm): FieldVisibil
   if (type === 'Fillet') return filletVisibility(form);
   if (type === 'Chamfer') return chamferVisibility(form);
   if (type === 'Shell') return shellVisibility(form);
-  return holeVisibility(type, form);
+  return bodiesVisibility(type, form) ?? holeVisibility(type, form);
 }
 
 /**
@@ -223,6 +224,8 @@ export function requiredGroups(type: string, form: FeatureForm): string[][] {
   }
   if (type === 'Chamfer') return opt(form, 'target', 'edges') === 'vertices' ? [['vertices']] : [['edges', 'faces', 'link:feature']];
   if (type === 'Shell') return [['faces']];
+  const bodies = bodiesRequiredGroups(type, form);
+  if (bodies) return bodies;
   return holeRequiredGroups(type);
 }
 

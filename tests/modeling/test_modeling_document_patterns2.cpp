@@ -187,7 +187,7 @@ TEST(DocumentPatterns2, TablePatternFollowsVariablesAndRoundTrips) {
     ASSERT_TRUE(text.ok()) << text.error().message;
     const json j = json::parse(text.value());
     EXPECT_EQ(j.at("version"), 13);
-    EXPECT_EQ(PartDocument::kFormatVersion, 13);
+    EXPECT_GE(PartDocument::kFormatVersion, 13);
     RebuildReport rep;
     auto loaded = PartDocument::fromJson(text.value(), partRegistry(), &rep);
     ASSERT_TRUE(loaded.ok()) << loaded.error().message;

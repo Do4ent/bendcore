@@ -64,6 +64,9 @@ struct LinkSlot {
 struct OptionSpec {
     std::string name;
     std::vector<std::string> allowed;  // first value is the default
+    // true: the value is free text without line breaks (the id of a source part, a list of body
+    // names), not one of `allowed`; `allowed` then holds the default value only (A6).
+    bool freeText = false;
 };
 
 // Table of a feature after evaluation: every cell is a number, an empty cell has no value.
@@ -103,6 +106,9 @@ struct FeatureOutput {
     // transforms of the copies in part coordinates, seed excluded, in the order of the feature
     // (FeatureResult::copies). Mirrors are not listed (a reflection is no component placement).
     std::vector<gp_Trsf> copies;
+    // Sign of the reflection that this feature applies to the whole part: -1 for a mirror part
+    // (an opposite-hand execution), 1 otherwise. PartDocument::orientationSign() multiplies them.
+    int orientation = 1;
 };
 
 // Result of an earlier node seen through a link.
@@ -130,10 +136,12 @@ public:
                    std::map<std::string, std::vector<TopoDS_Shape>> references,
                    std::map<std::string, std::string> options,
                    std::map<std::string, const LinkedFeature*> links = {}, const SketchData* sketch = nullptr,
-                   std::vector<double> sketchValues = {}, std::map<std::string, EvaluatedTable> tables = {})
+                   std::vector<double> sketchValues = {}, std::map<std::string, EvaluatedTable> tables = {},
+                   std::shared_ptr<const NamedShape> external = nullptr)
         : featureId_(std::move(featureId)), input_(input), parameters_(std::move(parameters)),
           references_(std::move(references)), options_(std::move(options)), links_(std::move(links)),
-          sketch_(sketch), sketchValues_(std::move(sketchValues)), tables_(std::move(tables)) {}
+          sketch_(sketch), sketchValues_(std::move(sketchValues)), tables_(std::move(tables)),
+          external_(std::move(external)) {}
 
     const std::string& featureId() const noexcept { return featureId_; }
     // Shape produced by the last valid feature before this one (may be null).
@@ -155,6 +163,9 @@ public:
     const std::vector<double>& sketchValues() const noexcept { return sketchValues_; }
     // Evaluated table of the feature's tableSpecs(); throws std::out_of_range for another name.
     const EvaluatedTable& table(const std::string& name) const { return tables_.at(name); }
+    // Final shape of the source part named by the option "sourcePart" (a derived part, A6); nullptr
+    // when the feature has no such option or it is empty.
+    const NamedShape* external() const noexcept { return external_.get(); }
 
 private:
     std::string featureId_;
@@ -166,6 +177,7 @@ private:
     const SketchData* sketch_ = nullptr;
     std::vector<double> sketchValues_;
     std::map<std::string, EvaluatedTable> tables_;
+    std::shared_ptr<const NamedShape> external_;
 };
 
 // A feature type: stateless description plus the geometric operation. The document stores
@@ -244,6 +256,7 @@ struct FeatureInfo {
     std::shared_ptr<const DatumResult> datum;
     TopoDS_Shape tool;
     std::vector<gp_Trsf> copies;  // FeatureOutput::copies of the last build
+    int orientation = 1;          // FeatureOutput::orientation of the last build
 };
 
 // Body of a multibody part (NamedShape::bodyNames).
@@ -280,6 +293,29 @@ std::vector<GearInfo> gearsOf(const NamedShape& shape);
 // Reference to a body: a face reference to the face of the body with the smallest element name
 // (body nodes take any face of a body). Error: no body with this name.
 Result<TopoReference> makeBodyReference(const NamedShape& shape, std::string_view bodyName);
+
+// Source part of derived parts (docs/modeling/BODIES_LEVEL2.md): a part of the "bendcore-part"
+// format kept in the document together with the name it was taken from. The feature DerivedPart
+// names it by id in its option "sourcePart" and inserts its bodies with a scale and a mirror. The
+// document keeps a copy, so that it opens without the source file; updateDerivedSource takes a
+// new version of the source and the next rebuild() brings the change to every derived feature.
+struct DerivedSource {
+    std::string id;             // "Source001"
+    std::string name;           // the part it was taken from (file name, designation)
+    std::string json;           // the source part, toJson()
+    std::string configuration;  // configuration of the source that is built ("" - the base values)
+    std::uint64_t revision = 1; // +1 at every updateDerivedSource that changed the content
+    mutable std::uint64_t contentKey = 0;  // cache of the hash of json and configuration
+};
+
+struct DerivedSourceInfo {
+    DerivedSource source;
+    std::string error;                  // empty when the source part builds and has a solid
+    std::vector<std::string> warnings;  // failed features of the source part, ...
+    std::vector<BodyInfo> bodies;       // bodies of the source part
+    std::vector<std::string> usedBy;    // ids of the features that insert it
+    bool mirrored = false;              // orientationSign() of the source part is -1
+};
 
 struct RebuildReport {
     std::vector<std::string> recomputed;  // executed in this rebuild
@@ -415,6 +451,8 @@ struct SheetMetalSettings {
                (!flatFixedFace || (flatFixedFace->name == o.flatFixedFace->name && flatFixedFace->kind == o.flatFixedFace->kind));
     }
 };
+
+struct DerivedEval;  // the built source part of a derived source (part_document_internal.hpp)
 
 class PartDocument {
 public:
@@ -604,6 +642,29 @@ public:
     std::vector<TransactionInfo> redoHistory() const;  // next redo last
     void clearHistory();
 
+    // ---- derived parts (A6; docs/modeling/BODIES_LEVEL2.md); format version 14.
+    // Adds a source part: `source.json` must be a part document (fromJson) that builds and has at
+    // least one body, `source.configuration` one of its configurations. Empty id: Source001...
+    // InvalidInput: repeated id, a source that does not load, has no body or no such configuration.
+    // One undo entry; the features that use it see it at the next rebuild().
+    Result<std::string> addDerivedSource(DerivedSource source);
+    // Takes a new version of the source part (its JSON). true: the content changed (the revision
+    // grew, call rebuild()); false: it is the same. InvalidInput as of addDerivedSource.
+    Result<bool> updateDerivedSource(const std::string& id, std::string json);
+    Status setDerivedSourceConfiguration(const std::string& id, const std::string& configuration);
+    // InvalidInput: the id is used by a feature.
+    Status removeDerivedSource(const std::string& id);
+    std::vector<DerivedSourceInfo> derivedSources() const;
+    // A new part made of the bodies `bodyNames` of this part (empty: all of them) as a derived
+    // part: it holds this part as its source (a copy of toJson() without the cache) and one
+    // feature DerivedPart that inserts the bodies, so that a change of the source reaches it
+    // through updateDerivedSource. `name` becomes the name of the new part's properties.
+    // InvalidInput: this part has no such body or no body; the new part is built.
+    Result<PartDocument> saveBodiesAsPart(const std::vector<std::string>& bodyNames, const std::string& name) const;
+    // Product of the orientation of the built features: -1 for a mirror (opposite-hand) part,
+    // 1 otherwise; two mirrors give 1.
+    int orientationSign() const;
+
     // ---- evaluation
     RebuildReport rebuild();
 
@@ -639,7 +700,10 @@ public:
     // attribute "thread.taper" of the element map).
     // Version 12 adds "measureVariables", "rules" and "projectVariables" (parametrization level 2,
     // C3) and is written for a document that has any of them.
-    static constexpr int kFormatVersion = 13;
+    // Version 14 adds bodies of level 2 (A6: features SplitBody, MoveBody, ScaleBody, MirrorPart,
+    // DerivedPart and the "derivedSources" of the document); version 13 belongs to the arrays of
+    // level 2 (A5), and a reader of version 14 reads the content of 13.
+    static constexpr int kFormatVersion = 14;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).
@@ -653,6 +717,9 @@ public:
 
 private:
     Status checkExpression(const std::string& expression) const;
+    // The built source part `id` (cached by its content and configuration); nullptr: no source.
+    std::shared_ptr<const DerivedEval> evaluateDerived(const std::string& id);
+    DerivedSource* derivedEntry(const std::string& id);
     Status validateTable(const ConfigurationTable& table) const;
     Status validateSheetMetal(const SheetMetalSettings& settings) const;
     // Variables with the overrides of the active configuration.
@@ -691,6 +758,8 @@ private:
     DocumentProperties properties_;
     std::optional<SheetMetalSettings> sheetMetal_;
     std::vector<MeshEntry> meshes_;
+    std::vector<DerivedSource> derived_;
+    std::map<std::string, std::shared_ptr<const DerivedEval>> derivedEval_;  // by source id, keyed by its content
     std::vector<SavedSection> sections_;
     std::vector<SavedMeasurement> measurements_;
     std::vector<MeasureVariable> measureVariables_;

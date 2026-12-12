@@ -52,6 +52,11 @@ export const FEATURE_PLACES: Record<string, FeaturePlace> = {
   SheetUnfold: { tab: 'features', group: 'sheetMetal', icon: 'sheet-unfold', size: 'large' },
   SheetFold: { tab: 'features', group: 'sheetMetal', icon: 'sheet-fold', size: 'large' },
   BodyBoolean: { tab: 'features', group: 'bodies', icon: 'boolean', size: 'small' },
+  SplitBody: { tab: 'features', group: 'bodies', icon: 'body-split', size: 'small' },
+  MoveBody: { tab: 'features', group: 'bodies', icon: 'body-move', size: 'small' },
+  ScaleBody: { tab: 'features', group: 'bodies', icon: 'body-scale', size: 'small' },
+  MirrorPart: { tab: 'features', group: 'bodies', icon: 'part-mirror', size: 'small' },
+  DerivedPart: { tab: 'features', group: 'bodies', icon: 'part-derived', size: 'small' },
   DeleteBody: { tab: 'features', group: 'bodies', icon: 'body-delete', size: 'small' },
   LinearPattern: { tab: 'patterns', group: 'featurePatterns', icon: 'pattern-linear', size: 'large' },
   CircularPattern: { tab: 'patterns', group: 'featurePatterns', icon: 'pattern-circular', size: 'large' },
@@ -102,6 +107,9 @@ export interface PartRibbonState {
   /** null: the section tool is unavailable (no model). */
   section: boolean | null;
   configurationRows: number;
+  /** The part has bodies / inserted parts with a link (A6). */
+  bodies?: number;
+  derivedSources?: number;
 }
 
 export interface PartRibbonActions {
@@ -120,6 +128,10 @@ export interface PartRibbonActions {
   toggleSection(): void;
   insertMesh(e: ChangeEvent<HTMLInputElement>): void;
   checkConfigurations(): void;
+  /** Bodies of level 2 (A6): the part's bodies as a separate file with a link, an inserted part, an updated link. */
+  saveBodiesAsPart(): void;
+  insertPart(e: ChangeEvent<HTMLInputElement>): void;
+  updateLinks(e: ChangeEvent<HTMLInputElement>): void;
 }
 
 function featureTip(t: Translate, type: string): string {
@@ -221,6 +233,40 @@ export function partRibbon(t: Translate, s: PartRibbonState, a: PartRibbonAction
       });
     }
   }
+  push('bodies', {
+    id: 'saveBodiesAsPart',
+    testId: 'ribbon-save-bodies-as-part',
+    icon: 'part-save',
+    label: t('ribbon.saveBodiesAsPart'),
+    tip: t('ribbon.tip.saveBodiesAsPart'),
+    size: 'small',
+    disabled: docOff || !(s.bodies && s.bodies > 0),
+    onClick: a.saveBodiesAsPart,
+  });
+  push('bodies', {
+    id: 'insertPart',
+    kind: 'file',
+    testId: 'ribbon-insert-part',
+    icon: 'insert-part',
+    label: t('ribbon.insertLinkedPart'),
+    tip: t('ribbon.tip.insertLinkedPart'),
+    size: 'small',
+    accept: '.json,application/json',
+    disabled: docOff,
+    onFiles: a.insertPart,
+  });
+  push('bodies', {
+    id: 'updateLinks',
+    kind: 'file',
+    testId: 'ribbon-update-links',
+    icon: 'link-update',
+    label: t('ribbon.updateLinks'),
+    tip: t('ribbon.tip.updateLinks'),
+    size: 'small',
+    accept: '.json,application/json',
+    disabled: docOff || !(s.derivedSources && s.derivedSources > 0),
+    onFiles: a.updateLinks,
+  });
   push('referenceData', {
     id: 'insertMesh',
     kind: 'file',

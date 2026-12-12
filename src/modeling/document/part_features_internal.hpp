@@ -60,6 +60,9 @@ Result<std::vector<TopoDS_Edge>> pathEdgesOf(const FeatureContext& ctx, const st
 std::vector<TableSpec> instanceTableSpecs();
 std::vector<OptionSpec> instanceOptionSpecs();
 Result<InstanceSelection> instanceSelectionOf(const FeatureContext& ctx);
+// Bodies designated by face references of slot `slot` (any face of a body), without repeats.
+// InvalidInput: a face that belongs to no body.
+Result<std::vector<TopoDS_Shape>> bodiesOf(const FeatureContext& ctx, const char* slot);
 
 void addSketchFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 void addBodyFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
@@ -69,6 +72,8 @@ void addAdvancedFeatures(std::vector<std::pair<std::string, FeatureRegistry::Fac
 // CurvePattern, SketchPointPattern, TablePattern, FillPattern, VariationalPattern
 // (pattern_features.cpp, docs/modeling/PATTERNS_LEVEL2.md).
 void addPatternFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
+// SplitBody, MoveBody, ScaleBody, MirrorPart, DerivedPart (body_features.cpp, docs/modeling/BODIES_LEVEL2.md).
+void addBodyLevel2Features(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 // HoleWizard, SteppedHole, CosmeticThread (hole_features.cpp, docs/modeling/HOLES.md).
 void addHoleFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 // Sheet metal: SheetBaseFlange, SheetEdgeFlange, SheetContourFlange, SheetHem, SheetSketchedBend,

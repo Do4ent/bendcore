@@ -79,6 +79,7 @@ export const READ_ONLY_METHODS = {
     'massProperties', 'measure', 'section', 'meshes', 'meshGeometry', 'meshSection', 'meshSectionSketch',
     'sections', 'measurements', 'solveSketch', 'editSketch', 'projectToSketch', 'makeReference',
     'sheetMetal', 'flatPattern', 'exportConfigurationsXlsx', 'measureVariables', 'rules', 'violations', 'projectVariables',
+    'derivedSources', 'saveBodiesAsPart', 'saveBodiesAsPartText',
   ]),
   assembly: new Set([
     'state', 'save', 'exportStep', 'exportFile', 'massProperties', 'tessellate', 'placements', 'element',

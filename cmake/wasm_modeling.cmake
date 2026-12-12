@@ -86,6 +86,11 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/parametrics_level2.test.mjs"
             --module "${BENDCORE_WASM_MODELING_OUT}")
   set_tests_properties(wasm_parametrics_level2 PROPERTIES TIMEOUT 600)
+  # Bodies of level 2 (PART_LEVEL2_PLAN A6): split, move, scale, mirror part, derived part, v14.
+  add_test(NAME wasm_bodies_level2
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/bodies_level2.test.mjs"
+            --module "${BENDCORE_WASM_MODELING_OUT}")
+  set_tests_properties(wasm_bodies_level2 PROPERTIES TIMEOUT 600)
   # Sketch editor API (docs/ui/SKETCH_EDITOR.md): definition, reference dimensions, solve, tools.
   add_test(NAME wasm_sketch_editor
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/sketch_editor.test.mjs"

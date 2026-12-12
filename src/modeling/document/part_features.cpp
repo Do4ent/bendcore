@@ -909,6 +909,7 @@ Status registerPartFeatures(FeatureRegistry& registry) {
     features::addAdvancedFeatures(all);
     features::addPatternFeatures(all);
     features::addHoleFeatures(all);
+    features::addBodyLevel2Features(all);
     features::addSheetMetalFeatures(all);
     for (const auto& [type, factory] : all) {
         auto st = registry.add(type, factory);

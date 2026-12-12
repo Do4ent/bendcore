@@ -102,6 +102,13 @@ export const CAD_ICONS: Record<string, CadIcon> = {
   'pattern-linear-body': { section: 'feature', body: p('M3 9l3 -2l3 2v4l-3 2l-3 -2z', 'M10 9l3 -2l3 2v4l-3 2l-3 -2z', 'M17 9l2 -1.3', 'M17 9v4', 'M3 19h18', 'M18 17l3 2l-3 2') },
   'pattern-circular-body': { section: 'feature', body: p('M10 2h4v4h-4z', 'M18 10h4v4h-4z', 'M10 18h4v4h-4z', 'M2 10h4v4h-4z', 'M12 12h.01') },
   'mirror-body': { section: 'feature', body: p('M12 3v18', 'M8 7l-3 -2l-3 2v6l3 2l3 -2z', 'M16 7l3 -2l3 2v6l-3 2l-3 -2z') },
+  'body-split': { section: 'feature', body: p('M5 4h14v6h-14z', 'M5 14h14v6h-14z', 'M2 12h2', 'M8 12h2', 'M14 12h2', 'M20 12h2') },
+  'body-move': { section: 'feature', body: p('M7 5l4 -2l4 2v5l-4 2l-4 -2z', 'M7 5l4 2l4 -2', 'M11 7v5', 'M13 17h8', 'M18 14l3 3l-3 3') },
+  'body-scale': { section: 'feature', body: p('M4 20v-6h6v6z', 'M4 14l10 -10', 'M9 4h5v5', 'M14 4l-5 5') },
+  'part-mirror': { section: 'feature', body: p('M12 3v3', 'M12 9v3', 'M12 15v3', 'M12 21v.01', 'M8 6l-5 3v9l5 -3z', 'M16 6l5 3v9l-5 -3z') },
+  'part-derived': { section: 'feature', body: SMALL_CUBE + p('M13 13h8v8h-8z', 'M16 16l2 2') },
+  'part-save': { section: 'feature', body: p('M6 4h9l4 4v12h-13z', 'M9 4v5h6', 'M9 20v-6h6v6') },
+  'link-update': { section: 'feature', body: p('M5 12a7 7 0 0 1 12 -5', 'M19 4v4h-4', 'M19 12a7 7 0 0 1 -12 5', 'M5 20v-4h4') },
   // sheet metal (docs/modeling/SHEET_METAL.md)
   'sheet-base': { section: 'feature', body: p('M3 17l4 -4h14l-4 4z', 'M3 17v2h14v-2', 'M17 19l4 -4v-2') },
   'sheet-edge-flange': { section: 'feature', body: p('M3 19l4 -4h12', 'M3 19h12', 'M19 15v-11', 'M15 19a4 4 0 0 0 4 -4') },

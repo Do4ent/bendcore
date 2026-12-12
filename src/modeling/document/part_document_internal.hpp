@@ -29,6 +29,7 @@ struct CachedResult {
     std::shared_ptr<const SketchResult> sketch;
     std::shared_ptr<const DatumResult> datum;
     std::vector<gp_Trsf> copies;
+    int orientation = 1;
 };
 
 // Definition of a node: what the user edits, what undo restores and what the file stores.
@@ -60,6 +61,7 @@ struct PartDocument::Node : NodeDefinition {
     std::shared_ptr<const SketchResult> sketchResult;
     std::shared_ptr<const DatumResult> datum;
     std::vector<gp_Trsf> copies;
+    int orientation = 1;
     std::optional<std::uint64_t> hash;  // input hash of the stored result
 
     std::optional<CachedResult> cache;  // from a loaded file, consumed by the first rebuild
@@ -72,6 +74,19 @@ struct PartDocument::Node : NodeDefinition {
     void apply(const CachedResult& r);
     void clearResults();
 };
+
+// The built source part of a derived source: its final shape and what the document shows about it.
+struct DerivedEval {
+    std::uint64_t key = 0;  // hash of the source content and configuration
+    std::shared_ptr<const NamedShape> shape;
+    std::string error;
+    std::vector<std::string> warnings;
+    std::vector<BodyInfo> bodies;
+    int orientation = 1;
+};
+
+// Hash of the content of a derived source (json and configuration).
+std::uint64_t derivedKey(const DerivedSource& source);
 
 // Reference mesh: definition plus the parsed file (shared between undo states).
 struct PartDocument::MeshEntry {
@@ -97,6 +112,7 @@ struct PartDocument::State {
     DocumentProperties properties;
     std::optional<SheetMetalSettings> sheetMetal;
     std::vector<MeshEntry> meshes;
+    std::vector<DerivedSource> derived;
     std::vector<SavedSection> sections;
     std::vector<SavedMeasurement> measurements;
     std::vector<MeasureVariable> measureVariables;

@@ -86,6 +86,9 @@ struct FeatureResult {
     // Массивы и зеркала: преобразования копий (без исходного экземпляра) — по ним копии
     // условной резьбы получают атрибуты (threadCopies).
     std::vector<gp_Trsf> copies;
+    // Перемещение, масштаб и зеркало тел (A6): пары (элемент входа, его образ в shape) для
+    // тел solid/face/edge/vertex — по ним документ переносит атрибуты (резьба, венец) на образы.
+    std::vector<std::pair<TopoDS_Shape, TopoDS_Shape>> images;
 };
 
 // Плоский профиль эскиза: грань (внешний контур и, возможно, отверстия) и система
@@ -561,5 +564,63 @@ Result<FeatureResult> deleteBodies(const TopoDS_Shape& bodies, const std::vector
 // Generated(элемент исходного тела) → образ элемента копии.
 Result<FeatureResult> copyBodies(const TopoDS_Shape& bodies, const std::vector<TopoDS_Shape>& selected,
                                  const std::vector<gp_Trsf>& transforms, bool merge);
+
+// ---------------------------------------------------------------- A6: разделение, перемещение, масштаб
+
+// Какие части тела оставить после разделения: все; части на стороне нормали инструмента
+// (Positive) или на противоположной (Negative). Сторона части — знак расстояния её самой
+// удалённой от инструмента вершины.
+enum class SplitKeep { All, Positive, Negative };
+
+struct SplitParams {
+    std::vector<TopoDS_Shape> targets;       // разделяемые тела (solid тела детали)
+    std::vector<TopoDS_Face> tools;          // грани-инструменты (плоскость, продолженная поверхность, грань детали)
+    SplitKeep keep = SplitKeep::All;         // по стороне; нужен ровно один инструмент
+    // Элементы входа (грани, рёбра, вершины тел): если список не пуст, остаются только части,
+    // содержащие образ хотя бы одного элемента; keep при этом должен быть All.
+    std::vector<TopoDS_Shape> keepElements;
+};
+
+// Разделение тел детали (BRepAlgoAPI_Splitter): bodies — составное тел детали. Части разделённого
+// тела — новые тела (Modified тела и граней входа), грань разреза — общая для соседних частей;
+// неразделённые тела переходят без изменений. Ошибки: инструмент не делит ни одно из тел
+// (не пересекает или не рассекает насквозь), keep по стороне при нескольких инструментах,
+// элементы сохранения не дают ни одной части, не остаётся ни одного тела. Сумма объёмов частей
+// проверяется равной объёму тела.
+Result<FeatureResult> splitBodies(const TopoDS_Shape& bodies, const SplitParams& params);
+
+// Перенос/поворот тел: selected — тела из bodies, trsf — жёсткое преобразование (поворот и перенос;
+// без зеркала и масштаба). copy: тела остаются, добавляются копии; иначе тела заменяются
+// перенесёнными (история Modified). Ошибка: тождественное преобразование.
+Result<FeatureResult> moveBodies(const TopoDS_Shape& bodies, const std::vector<TopoDS_Shape>& selected,
+                                 const gp_Trsf& trsf, bool copy);
+
+// Сопряжение, которым тело ставится относительно другого.
+//   Coincident — плоские грани соприкасаются: нормали противоположны, зазор distance вдоль
+//                внешней нормали неподвижной грани;
+//   Aligned    — плоские грани в одной плоскости: нормали сонаправлены, смещение distance;
+//   Concentric — цилиндрические/конические грани соосны, сдвиг distance вдоль оси.
+enum class MateType { Coincident, Aligned, Concentric };
+
+const char* toString(MateType type) noexcept;
+
+// Преобразование, переводящее грань moving в сопряжение с неподвижной гранью fixed: минимальный
+// поворот вокруг точки грани moving и перенос. Ошибки: грани не того типа для сопряжения.
+Result<gp_Trsf> mateTransform(const TopoDS_Face& moving, const TopoDS_Face& fixed, MateType type, double distance);
+
+// Масштаб тел: selected — тела из bodies, (kx, ky, kz) > 0 — коэффициенты вдоль осей X, Y, Z,
+// center — неподвижная точка. Равные коэффициенты — подобие (BRepBuilderAPI_Transform, аналитические
+// поверхности сохраняются), различные — аффинное преобразование (BRepBuilderAPI_GTransform,
+// поверхности становятся B-сплайнами). copy: добавляются масштабированные копии. Объём
+// тела умножается на kx·ky·kz.
+Result<FeatureResult> scaleBodies(const TopoDS_Shape& bodies, const std::vector<TopoDS_Shape>& selected, double kx,
+                                  double ky, double kz, const gp_Pnt& center, bool copy);
+
+// Зеркальная деталь: все тела bodies отражаются относительно плоскости plane (BRepBuilderAPI_Transform,
+// копия), оригиналы заменяются; объём каждого тела сохраняется, ориентация меняется.
+Result<FeatureResult> mirrorPart(const TopoDS_Shape& bodies, const gp_Ax2& plane);
+
+// Центр объёма тела (BRepGProp::VolumeProperties).
+gp_Pnt volumeCentre(const TopoDS_Shape& body);
 
 }  // namespace bendcore::modeling

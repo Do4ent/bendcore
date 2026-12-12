@@ -585,6 +585,7 @@ val featureView(const m::FeatureInfo& f, std::size_t index) {
     o.set("label", f.label);
     o.set("suppressed", f.suppressed);
     o.set("state", std::string(m::toString(f.state)));
+    o.set("orientation", f.orientation);
     o.set("messages", stringArray(f.messages));
     val params = val::object();
     for (const auto& [name, expr] : f.parameters) params.set(name, expr);
@@ -749,6 +750,7 @@ val featureCatalog() {
                 val e = val::object();
                 e.set("name", s.name);
                 e.set("allowed", stringArray(s.allowed));
+                e.set("freeText", s.freeText);
                 options.call<void>("push", e);
             }
             o.set("options", options);
@@ -1563,6 +1565,7 @@ val docState(std::uint32_t handle) {
         o.set("rollback", doc.rollback() ? val(static_cast<double>(*doc.rollback())) : val::null());
         o.set("canUndo", doc.canUndo());
         o.set("canRedo", doc.canRedo());
+        o.set("orientation", doc.orientationSign());
         o.set("inTransaction", doc.inTransaction());
         o.set("undoHistory", toJs(doc.undoHistory()));
         o.set("redoHistory", toJs(doc.redoHistory()));
@@ -2096,6 +2099,87 @@ val docAddMesh(std::uint32_t handle, val spec) {
     });
 }
 
+// ---- Derived parts (A6): sources with a link, bodies saved as a part -------------------------
+
+val derivedSourceView(const m::DerivedSourceInfo& i) {
+    val o = val::object();
+    o.set("id", i.source.id);
+    o.set("name", i.source.name);
+    o.set("configuration", i.source.configuration);
+    o.set("revision", static_cast<double>(i.source.revision));
+    o.set("error", i.error);
+    o.set("warnings", stringArray(i.warnings));
+    val bodies = val::array();
+    for (const auto& b : i.bodies) {
+        val e = val::object();
+        e.set("name", b.name);
+        e.set("volume", b.volume);
+        e.set("faces", static_cast<double>(b.faces));
+        bodies.call<void>("push", e);
+    }
+    o.set("bodies", bodies);
+    o.set("usedBy", stringArray(i.usedBy));
+    o.set("mirrored", i.mirrored);
+    return o;
+}
+
+val docDerivedSources(std::uint32_t handle) {
+    return withDocument(handle, [](m::PartDocument& doc) {
+        val out = val::array();
+        for (const auto& i : doc.derivedSources()) out.call<void>("push", derivedSourceView(i));
+        return success(out);
+    });
+}
+
+// source {name, json, configuration?}: the JSON of the part that is inserted (docSave of another document).
+val docAddDerivedSource(std::uint32_t handle, val source) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        if (!isObject(source)) throw InputError("source must be an object");
+        m::DerivedSource s;
+        s.name = requireString(source["name"], "source.name");
+        s.json = requireString(source["json"], "source.json");
+        if (present(source["configuration"])) s.configuration = requireString(source["configuration"], "source.configuration");
+        auto id = doc.addDerivedSource(std::move(s));
+        if (!id) return failure(id.error());
+        return success(val(id.value()));
+    });
+}
+
+// Link update: returns true when the content changed.
+val docUpdateDerivedSource(std::uint32_t handle, val id, val json) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        auto changed = doc.updateDerivedSource(requireString(id, "id"), requireString(json, "json"));
+        if (!changed) return failure(changed.error());
+        return success(val(changed.value()));
+    });
+}
+
+val docSetDerivedSourceConfiguration(std::uint32_t handle, val id, val configuration) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        return status(doc.setDerivedSourceConfiguration(requireString(id, "id"), requireString(configuration, "configuration")));
+    });
+}
+
+val docRemoveDerivedSource(std::uint32_t handle, val id) {
+    return withDocument(handle, [&](m::PartDocument& doc) { return status(doc.removeDerivedSource(requireString(id, "id"))); });
+}
+
+// A new document with the bodies of this part as a derived part (empty list: all bodies); returns its handle.
+val docSaveBodiesAsPart(std::uint32_t handle, val bodyNames, val name) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        std::vector<std::string> names;
+        if (present(bodyNames)) {
+            const unsigned n = bodyNames["length"].as<unsigned>();
+            for (unsigned i = 0; i < n; ++i) names.push_back(requireString(bodyNames[i], "bodyNames[]"));
+        }
+        auto derived = doc.saveBodiesAsPart(names, requireString(name, "name"));
+        if (!derived) return failure(derived.error());
+        const std::uint32_t h = nextHandle()++;
+        documents().emplace(h, std::make_unique<m::PartDocument>(std::move(derived).value()));
+        return success(val(h));
+    });
+}
+
 val docRemoveMesh(std::uint32_t handle, val id) {
     return withDocument(handle, [&](m::PartDocument& doc) { return status(doc.removeReferenceMesh(requireString(id, "id"))); });
 }
@@ -2398,6 +2482,12 @@ EMSCRIPTEN_BINDINGS(bendcore_modeling) {
     emscripten::function("docMeshes", &docMeshes);
     emscripten::function("docAddMesh", &docAddMesh);
     emscripten::function("docRemoveMesh", &docRemoveMesh);
+    emscripten::function("docDerivedSources", &docDerivedSources);
+    emscripten::function("docAddDerivedSource", &docAddDerivedSource);
+    emscripten::function("docUpdateDerivedSource", &docUpdateDerivedSource);
+    emscripten::function("docSetDerivedSourceConfiguration", &docSetDerivedSourceConfiguration);
+    emscripten::function("docRemoveDerivedSource", &docRemoveDerivedSource);
+    emscripten::function("docSaveBodiesAsPart", &docSaveBodiesAsPart);
     emscripten::function("docEditMesh", &docEditMesh);
     emscripten::function("docMeshGeometry", &docMeshGeometry);
     emscripten::function("docMeshSection", &docMeshSection);
