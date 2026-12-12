@@ -488,6 +488,16 @@ M8 в (10, 20), массив +15 по X, зеркало YZ, массив тел�
 масштабом и зеркалом (`DerivedPart`) и «тела как деталь»: подробно — `docs/modeling/BODIES_LEVEL2.md`. Тесты: `bodies2`
 (ядро и документ), `wasm_bodies_level2`, `bodies_level2.spec.ts`.
 
+### 11.4. Кривые, пружины и моделированная резьба (B2a)
+
+Узлы-кривые без тела: винтовая линия и спираль (`Helix`), кривая через точки и CSV (`CurveThroughPoints`),
+проекционная (`ProjectedCurve`), пересечения (`IntersectionCurve`), составная (`CompositeCurve`), по уравнению
+x(t), y(t), z(t) (`EquationCurve`); линия разъёма грани (`SplitLine`, `BRepFeat_SplitShape`), пружина (`Spring`,
+`MakePipeShell` с бинормалью по оси), моделированная резьба метрического профиля ГОСТ 9150 (`ModeledThread`).
+Кривую принимают `Sweep` (траектория и направляющая `curve`, бинормаль `axis`) и `CurvePattern` (`path = curve`).
+Формат файла — v15. Подробно — `docs/modeling/CURVES_LEVEL2.md`. Тесты: `features_curves`, `document_curves2`,
+`wasm_curves_level2`, `curves_level2.spec.ts`.
+
 ## 12. Многотельная деталь
 
 Файл `bodies.cpp`; тела — `TopoDS_Solid` составного результата (`solidsOf`, `makeCompound`).

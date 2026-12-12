@@ -12,7 +12,7 @@ import { FeatureForm, eligibleLinks, missingInputs, withTemplateKind } from './f
 import { visibleSpec } from './dressUpForm';
 import { isHoleType, limitOption, optionValue, tableDimensions, withHoleOption } from './holeForm';
 import { caption, useI18n } from '../app/i18n';
-import { paramCaption } from './labels';
+import { optionCaption, paramCaption } from './labels';
 import type { MessageKey } from '../app/i18n';
 import { SketchTemplateForm, sketchDimensions } from './sketchDimensions';
 import { KernelMessageText } from '../app/KernelMessageText';
@@ -208,7 +208,7 @@ const FeaturePanel: React.FC<FeaturePanelProps> = ({
               const chosen = derivedSources.find((d) => d.id === form.options.sourcePart);
               return (
                 <label className="pm-field" key={o.name}>
-                  <span>{caption(t, 'part.option.', o.name)}</span>
+                  <span>{optionCaption(t, spec.type, o.name)}</span>
                   {o.name === 'sourcePart' ? (
                     <select
                       value={value}
@@ -247,7 +247,7 @@ const FeaturePanel: React.FC<FeaturePanelProps> = ({
             }
             return (
               <label className="pm-field" key={o.name}>
-                <span>{caption(t, 'part.option.', o.name)}</span>
+                <span>{optionCaption(t, spec.type, o.name)}</span>
                 <select
                   value={isHoleType(spec.type) ? optionValue(o, form) : (form.options[o.name] ?? o.allowed[0])}
                   data-testid={`option-${o.name}`}

@@ -19,6 +19,7 @@
 #include <bendcore/kernel/result.hpp>
 #include <bendcore/kernel/shape.hpp>
 #include <bendcore/kernel/tessellation.hpp>
+#include <bendcore/modeling/curves.hpp>
 #include <bendcore/modeling/dress_up.hpp>
 #include <bendcore/modeling/hole_standards.hpp>
 #include <bendcore/modeling/thread_standards.hpp>
@@ -37,7 +38,11 @@
 #include <emscripten/bind.h>
 #include <emscripten/val.h>
 
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepTools_WireExplorer.hxx>
 #include <BRep_Tool.hxx>
+#include <GCPnts_TangentialDeflection.hxx>
+#include <TopoDS_Wire.hxx>
 #include <Standard_Failure.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Vertex.hxx>
@@ -579,6 +584,46 @@ val toJs(const std::vector<m::TransactionInfo>& items) {
     return out;
 }
 
+
+// Curve node (docs/modeling/CURVES_LEVEL2.md): kind, length, closed flag, components, helix axis,
+// deviation of an equation curve and the polylines (one per connected part) that the viewport draws.
+val curveToJs(const m::CurveResult& c) {
+    val o = val::object();
+    o.set("kind", c.kind);
+    o.set("length", c.length);
+    o.set("closed", c.closed);
+    o.set("components", c.components);
+    o.set("deviation", c.deviation);
+    if (c.axis) {
+        o.set("axisOrigin", point({c.axis->Location().X(), c.axis->Location().Y(), c.axis->Location().Z()}));
+        o.set("axisDirection", point({c.axis->Direction().X(), c.axis->Direction().Y(), c.axis->Direction().Z()}));
+    }
+    val lines = val::array();
+    const double deflection = std::max(1e-3, 2e-4 * std::max(1.0, c.length));
+    for (const TopoDS_Wire& w : m::curveWires(c.shape)) {
+        val line = val::array();
+        gp_Pnt last;
+        bool any = false;
+        for (BRepTools_WireExplorer ex(w); ex.More(); ex.Next()) {
+            BRepAdaptor_Curve ac(ex.Current());
+            // Angle step 0.08 rad (4.6 degrees) and chord deflection: the points follow every turn.
+            GCPnts_TangentialDeflection pts(ac, 0.08, deflection, 2);
+            const int n = pts.NbPoints();
+            const bool reversed = ex.Current().Orientation() == TopAbs_REVERSED;
+            for (int k = 1; k <= n; ++k) {
+                const gp_Pnt p = pts.Value(reversed ? n + 1 - k : k);
+                if (any && p.Distance(last) < 1e-9) continue;
+                line.call<void>("push", point({p.X(), p.Y(), p.Z()}));
+                last = p;
+                any = true;
+            }
+        }
+        lines.call<void>("push", line);
+    }
+    o.set("polylines", lines);
+    return o;
+}
+
 val featureView(const m::FeatureInfo& f, std::size_t index) {
     val o = val::object();
     o.set("index", static_cast<double>(index));
@@ -675,6 +720,7 @@ val featureView(const m::FeatureInfo& f, std::size_t index) {
         }
         o.set("datum", d);
     }
+    if (f.curve) o.set("curve", curveToJs(*f.curve));
     return o;
 }
 

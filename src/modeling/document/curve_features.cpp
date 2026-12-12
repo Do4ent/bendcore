@@ -251,7 +251,7 @@ public:
     std::vector<OptionSpec> optionSpecs() const override {
         return {{"source", {"table", "vertices", "both"}}, {"closed", {"false", "true"}}};
     }
-    std::vector<TableSpec> tableSpecs() const override { return {{"points", {"x", "y", "z"}, false, 2000}}; }
+    std::vector<TableSpec> tableSpecs() const override { return {{"curvePoints", {"x", "y", "z"}, false, 2000}}; }
 
     Result<FeatureOutput> execute(const FeatureContext& ctx) const override {
         const std::string& source = ctx.option("source");
@@ -259,7 +259,7 @@ public:
         if (source == "vertices" || source == "both")
             for (const TopoDS_Shape& v : ctx.references("vertices")) points.push_back(vertexPoint(v));
         if (source == "table" || source == "both") {
-            const EvaluatedTable& t = ctx.table("points");
+            const EvaluatedTable& t = ctx.table("curvePoints");
             const auto cx = t.column("x"), cy = t.column("y"), cz = t.column("z");
             if (!cx || !cy || !cz) return fail(ErrorCode::InvalidInput, "the table of points needs the columns x, y, z");
             std::size_t row = 0;
@@ -596,7 +596,7 @@ public:
     std::vector<OptionSpec> optionSpecs() const override {
         return {{"hand", {"right", "left"}},
                 {"type", {"auto", "external", "internal"}},
-                {"ends", {"blind", "runOut"}},
+                {"ends", {"stop", "runOut"}},
                 {"entry", {"min", "max"}}};
     }
 

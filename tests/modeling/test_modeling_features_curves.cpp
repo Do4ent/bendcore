@@ -380,8 +380,8 @@ TEST(SplitLine, DiagnosesCurvesOffTheFace) {
     auto off = splitFacesByCurve(b, {top}, BRepBuilderAPI_MakeEdge(gp_Pnt(15, 0, 13), gp_Pnt(15, 20, 13)));
     ASSERT_FALSE(off);
     EXPECT_EQ(off.error().code, ErrorCode::InvalidInput);
-    auto stub = splitFacesByCurve(b, {top}, BRepBuilderAPI_MakeEdge(gp_Pnt(15, 5, 10), gp_Pnt(15, 15, 10)));
-    ASSERT_FALSE(stub);
+    auto openCut = splitFacesByCurve(b, {top}, BRepBuilderAPI_MakeEdge(gp_Pnt(15, 5, 10), gp_Pnt(15, 15, 10)));
+    ASSERT_FALSE(openCut);
 }
 
 // ---------------------------------------------------------------- кривая по уравнению

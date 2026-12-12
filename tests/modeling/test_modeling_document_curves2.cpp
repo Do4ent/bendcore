@@ -199,7 +199,7 @@ TEST(DocumentCurves2, CurveThroughPointsOfATableAndOfVertices) {
         const double a = kPi * i / n;
         rows.push_back({"R*" + fixed(std::cos(a)), "R*" + fixed(std::sin(a)), "0"});
     }
-    c.tables["points"] = table({"x", "y", "z"}, rows);
+    c.tables["curvePoints"] = table({"x", "y", "z"}, rows);
     add(doc, c);
     doc.rebuild();
     ASSERT_EQ(info(doc, "Arc").state, FeatureState::Ok) << messages(info(doc, "Arc"));
@@ -242,7 +242,7 @@ TEST(DocumentCurves2, CurveThroughPointsOfATableAndOfVertices) {
     EXPECT_EQ(info(doc, "ByVertices").state, FeatureState::Ok) << messages(info(doc, "ByVertices"));
     EXPECT_LT(distanceToEdges(curveOf(doc, "ByVertices")->shape, gp_Pnt(60, 0, 20)), 1e-7);
     // A point of the table without a coordinate is diagnosed.
-    ASSERT_TRUE(doc.setTable("Arc", "points", table({"x", "y", "z"}, {{"0", "0", "0"}, {"1", "", "0"}})).ok());
+    ASSERT_TRUE(doc.setTable("Arc", "curvePoints", table({"x", "y", "z"}, {{"0", "0", "0"}, {"1", "", "0"}})).ok());
     doc.rebuild();
     EXPECT_EQ(info(doc, "Arc").state, FeatureState::Error);
     EXPECT_NE(messages(info(doc, "Arc")).find("row 2"), std::string::npos) << messages(info(doc, "Arc"));
@@ -349,8 +349,8 @@ TEST(DocumentCurves2, CompositeCurveChecksTheConnection) {
     a.type = b.type = "CurveThroughPoints";
     a.id = "A";
     b.id = "B";
-    a.tables["points"] = table({"x", "y", "z"}, {{"0", "0", "0"}, {"10", "0", "0"}, {"20", "5", "0"}});
-    b.tables["points"] = table({"x", "y", "z"}, {{"20", "5", "G"}, {"30", "5", "0"}, {"40", "0", "0"}});
+    a.tables["curvePoints"] = table({"x", "y", "z"}, {{"0", "0", "0"}, {"10", "0", "0"}, {"20", "5", "0"}});
+    b.tables["curvePoints"] = table({"x", "y", "z"}, {{"20", "5", "G"}, {"30", "5", "0"}, {"40", "0", "0"}});
     add(doc, a);
     add(doc, b);
     FeatureSpec c;
@@ -487,7 +487,7 @@ TEST(DocumentCurves2, CurvePatternAlongACurveNode) {
     FeatureSpec line;
     line.type = "CurveThroughPoints";
     line.id = "Path";
-    line.tables["points"] = table({"x", "y", "z"}, {{"10", "10", "10"}, {"90", "10", "10"}});
+    line.tables["curvePoints"] = table({"x", "y", "z"}, {{"10", "10", "10"}, {"90", "10", "10"}});
     add(doc, line);
     FeatureSpec pat;
     pat.type = "CurvePattern";

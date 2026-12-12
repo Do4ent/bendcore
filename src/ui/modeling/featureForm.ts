@@ -14,6 +14,7 @@ import type {
 import { DEFAULT_TEMPLATE, SketchTemplateForm, sketchDimensions } from './sketchDimensions';
 import { translate } from '../app/i18n';
 import { dressUpVisibility, missingGroups } from './dressUpForm';
+import { curveHidden, curveMissing } from './curveForm';
 import { patternHidden, patternMissing } from './patternForm';
 import type { Translate } from '../app/i18n';
 
@@ -117,8 +118,9 @@ function referenceMap(form: FeatureForm): Record<string, TopoReference[]> {
   const modes = dressUpVisibility(form.type, form);
   const out: Record<string, TopoReference[]> = {};
   const hiddenByPattern = patternHidden(form.type, form)?.references;
+  const hiddenByCurve = curveHidden(form.type, form)?.references;
   for (const [slot, picks] of Object.entries(form.references)) {
-    out[slot] = (modes && !modes.references.includes(slot)) || hiddenByPattern?.has(slot) ? [] : picks.map((p) => p.ref);
+    out[slot] = (modes && !modes.references.includes(slot)) || hiddenByPattern?.has(slot) || hiddenByCurve?.has(slot) ? [] : picks.map((p) => p.ref);
   }
   return out;
 }
@@ -127,8 +129,9 @@ function linkMap(form: FeatureForm): Record<string, string> {
   const modes = dressUpVisibility(form.type, form);
   const out: Record<string, string> = {};
   const hiddenByPattern = patternHidden(form.type, form)?.links;
+  const hiddenByCurve = curveHidden(form.type, form)?.links;
   for (const [slot, target] of Object.entries(form.links))
-    if (target && (!modes || modes.links.has(slot)) && !hiddenByPattern?.has(slot)) out[slot] = target;
+    if (target && (!modes || modes.links.has(slot)) && !hiddenByPattern?.has(slot) && !hiddenByCurve?.has(slot)) out[slot] = target;
   return out;
 }
 
@@ -136,9 +139,10 @@ function linkMap(form: FeatureForm): Record<string, string> {
 // a pattern that mirrors nothing) is sent empty: the document must not keep its rows.
 function tableMap(form: FeatureForm): Record<string, FeatureTable> {
   const hidden = patternHidden(form.type, form)?.tables;
+  const hiddenByCurve = curveHidden(form.type, form)?.tables;
   const out: Record<string, FeatureTable> = {};
   for (const [name, t] of Object.entries(form.tables ?? {})) {
-    out[name] = hidden?.has(name) ? { columns: t.columns, rows: [] } : { columns: t.columns, rows: t.rows };
+    out[name] = hidden?.has(name) || hiddenByCurve?.has(name) ? { columns: t.columns, rows: [] } : { columns: t.columns, rows: t.rows };
   }
   return out;
 }
@@ -191,15 +195,20 @@ export function missingInputs(
     }
     return out;
   }
+  const curveHiddenFields = curveHidden(spec.type, form);
   for (const l of spec.links) {
+    if (curveHiddenFields?.links.has(l.name)) continue;
     if (!l.optional && !form.links[l.name]) out.push(t('part.panel.missingLink', { slot: slotLabel(l.name) }));
   }
   for (const r of spec.references) {
+    if (curveHiddenFields?.references.has(r.name)) continue;
     if (!r.optional && (form.references[r.name] ?? []).length === 0) out.push(t('part.panel.missingLink', { slot: slotLabel(r.name) }));
   }
   for (const [name, expr] of Object.entries(form.parameters)) {
+    if (curveHiddenFields?.parameters.has(name)) continue;
     if (!expr.trim()) out.push(t('part.panel.emptyExpression', { name }));
   }
+  for (const m of curveMissing(spec.type, form, slotLabel, t)) out.push(m);
   for (const m of patternMissing(spec.type, form, slotLabel, t)) out.push(m);
   // Base operations of level 2: the vertex or face slot that the chosen start, end or orientation needs.
   for (const slot of missingGroups(spec.type, form)) out.push(t('part.panel.missingLink', { slot: slotLabel(slot) }));
