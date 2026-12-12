@@ -96,6 +96,7 @@ export const CAD_ICONS: Record<string, CadIcon> = {
   mirror: { section: 'feature', body: p('M12 3v18', 'M9 8l-6 2v8l6 -2z', 'M15 8l6 2v8l-6 -2z') },
   sweep: { section: 'feature', body: p('M5 18c0 -7 5 -12 14 -13') + e(5, 18.5, 3, 1.5) + e(19, 5, 1.5, 3) },
   loft: { section: 'feature', body: e(12, 5, 3, 1.5) + e(12, 18.5, 8, 2.5) + p('M9 5l-5 13.5', 'M15 5l5 13.5') },
+  boundary: { section: 'feature', body: p('M4 7c5 -3 11 -3 16 0', 'M4 17c5 3 11 3 16 0', 'M4 7c-1.5 3.3 -1.5 6.7 0 10', 'M20 7c1.5 3.3 1.5 6.7 0 10', 'M4 12c5 2 11 -2 16 0') },
   'gear-rim': { section: 'feature', body: p(GEAR) + c(12, 12, 3) },
   boolean: { section: 'feature', body: c(9, 12, 6) + c(15, 12, 6) },
   'body-delete': { section: 'feature', body: p('M10 4l6 3.5v7l-6 3.5l-6 -3.5v-7z', 'M10 11l6 -3.5', 'M10 11v7', 'M16 17l5 5', 'M21 17l-5 5') },

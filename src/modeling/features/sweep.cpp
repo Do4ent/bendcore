@@ -439,6 +439,7 @@ Result<FeatureResult> sweep(const Profile& profile, const TopoDS_Wire& pathIn, c
 // ---------------------------------------------------------------- по сечениям
 
 Result<FeatureResult> loft(const std::vector<Profile>& sections, const TopoDS_Shape& target, const LoftParams& p) {
+    if (loftUsesLevel2(p)) return loftLevel2(sections, target, p);
     if (sections.size() < 2) return Error{ErrorCode::InvalidInput, "loft needs at least two sections"};
     if (p.closed && sections.size() < 3) return Error{ErrorCode::InvalidInput, "closed loft needs at least three sections"};
     std::vector<gp_Pln> planes;

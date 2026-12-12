@@ -166,6 +166,7 @@ export type SketchProfileTemplate =
   | { kind: 'rectangle'; x: Expr; y: Expr; width: Expr; height: Expr }
   | { kind: 'circle'; cx: Expr; cy: Expr; radius: Expr }
   | { kind: 'polygon'; points: [Expr, Expr][] }
+  | { kind: 'polyline'; points: [Expr, Expr][] }
   | { kind: 'point'; x: Expr; y: Expr };
 
 export interface GeometricSignature {

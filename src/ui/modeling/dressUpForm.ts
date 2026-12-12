@@ -7,6 +7,7 @@
 import type { FeatureTypeSpec } from '../../wasm/bendcore_modeling_api.mjs';
 import type { FeatureForm } from './featureForm';
 import { bodiesRequiredGroups, bodiesVisibility } from './bodiesForm';
+import { loftHidden, loftRequiredGroups } from './loftForm';
 import { holeRequiredGroups, holeVisibility } from './holeForm';
 import { patternVisibleSpec } from './patternForm';
 
@@ -107,6 +108,8 @@ export interface HiddenFields {
   parameters: ReadonlySet<string>;
   options: ReadonlySet<string>;
   references: ReadonlySet<string>;
+  /** Link slots to hide (the loft of level 2 and the boundary operation); absent: none. */
+  links?: ReadonlySet<string>;
 }
 
 export function baseLevel2Hidden(type: string, form: FeatureForm): HiddenFields | null {
@@ -144,7 +147,7 @@ export function baseLevel2Hidden(type: string, form: FeatureForm): HiddenFields 
     if (opt(form, 'orientation', 'correctedFrenet') !== 'support') references.add('supportFace');
     return { parameters, options, references };
   }
-  return null;
+  return loftHidden(type, form);
 }
 
 /** The spec of the feature type reduced to the fields of the form's mode (other types are unchanged). */
@@ -158,6 +161,7 @@ export function visibleSpec(spec: FeatureTypeSpec, form: FeatureForm): FeatureTy
       parameters: spec.parameters.filter((p) => !hidden.parameters.has(p.name)),
       options: spec.options.filter((o) => !hidden.options.has(o.name)),
       references: spec.references.filter((r) => !hidden.references.has(r.name)),
+      links: hidden.links ? spec.links.filter((l) => !hidden.links?.has(l.name)) : spec.links,
     };
   }
   const v = dressUpVisibility(spec.type, form);
@@ -214,6 +218,8 @@ export function requiredGroups(type: string, form: FeatureForm): string[][] {
     return groups;
   }
   if (type === 'Sweep') return opt(form, 'orientation', 'correctedFrenet') === 'support' ? [['supportFace']] : [];
+  const loft = loftRequiredGroups(type, form);
+  if (loft) return loft;
   const v = dressUpVisibility(type, form);
   if (!v) return [];
   if (type === 'Fillet') {

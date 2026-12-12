@@ -27,6 +27,7 @@ export const FEATURE_PLACES: Record<string, FeaturePlace> = {
   Revolve: { tab: 'features', group: 'body', icon: 'revolve', size: 'large' },
   Sweep: { tab: 'features', group: 'body', icon: 'sweep', size: 'small' },
   Loft: { tab: 'features', group: 'body', icon: 'loft', size: 'small' },
+  Boundary: { tab: 'features', group: 'body', icon: 'boundary', size: 'small' },
   Hole: { tab: 'features', group: 'holes', icon: 'hole', size: 'large' },
   ThreadedHole: { tab: 'features', group: 'holes', icon: 'hole-threaded', size: 'large' },
   HoleWizard: { tab: 'features', group: 'holes', icon: 'hole', size: 'large' },

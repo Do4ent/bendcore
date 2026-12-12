@@ -898,10 +898,22 @@ val sketchTemplate(val spec) {
                 }
                 if (corners.size() < 3) throw InputError(what + ".points: a polygon needs at least 3 corners");
                 b.fixedPolygon(corners);
+            } else if (kind == "polyline") {
+                // Open chain of segments through fixed points: a guide, a path, a boundary curve.
+                std::vector<int> through;
+                std::size_t j = 0;
+                for (const val& c : arrayItems(p["points"], what + ".points")) {
+                    const std::string cw = what + ".points[" + std::to_string(j++) + "]";
+                    const std::vector<val> xy = arrayItems(c, cw);
+                    if (xy.size() != 2) throw InputError(cw + " must be [x, y]");
+                    through.push_back(b.point(expression(xy[0], cw + "[0]"), expression(xy[1], cw + "[1]"), true));
+                }
+                if (through.size() < 2) throw InputError(what + ".points: a polyline needs at least 2 points");
+                for (std::size_t q = 0; q + 1 < through.size(); ++q) b.line(through[q], through[q + 1]);
             } else if (kind == "point") {
                 b.point(expression(p["x"], what + ".x"), expression(p["y"], what + ".y"), true);
             } else {
-                throw InputError(what + ".kind: unknown profile '" + kind + "' (rectangle, circle, polygon, point)");
+                throw InputError(what + ".kind: unknown profile '" + kind + "' (rectangle, circle, polygon, polyline, point)");
             }
         }
         return success(toJs(b.build()));
