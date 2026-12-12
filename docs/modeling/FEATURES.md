@@ -473,6 +473,13 @@ M8 в (10, 20), массив +15 по X, зеркало YZ, массив тел�
 или конической грани (`CosmeticThread`), резьбы G, R/Rc, K, MK, таблицы ГОСТ 11284, 12876, 3128, ISO 273, 2338,
 `threadedHole` как обёртка над `tappedHole`: подробно — `docs/modeling/HOLES.md`. Тесты: `holes` (ядро и документ).
 
+### 11.2. Массивы уровня 2 (A5)
+
+Массив по кривой (`CurvePattern`), по точкам эскиза (`SketchPointPattern`), по таблице с импортом CSV
+(`TablePattern`), заполнение области (`FillPattern`), вариационный массив (`VariationalPattern`); пропуск и
+зеркальные экземпляры (таблицы `skip`, `mirrorList`, опции `mirror`, `mirrorAxis`) у всех массивов операций и тел.
+Подробно — `docs/modeling/PATTERNS_LEVEL2.md`. Тесты: `pattern2`, `patterns2` (ядро и документ).
+
 ## 12. Многотельная деталь
 
 Файл `bodies.cpp`; тела — `TopoDS_Solid` составного результата (`solidsOf`, `makeCompound`).

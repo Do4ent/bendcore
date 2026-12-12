@@ -517,6 +517,14 @@ export class ModelingKernel {
   }
 
   /**
+   * CSV text to a feature table {columns, rows} (docs/modeling/PATTERNS_LEVEL2.md). `columns`: the
+   * fixed columns of the pattern table, or null when the header of the file names them.
+   */
+  tableFromCsv(text, columns = null, maxRows = null) {
+    return unwrap(this.#module.tableFromCsv(text, columns, maxRows));
+  }
+
+  /**
    * Standards base of the hole wizard (docs/modeling/HOLES.md): tables with their sources and status,
    * clearance diameters, counterbores, countersinks, pin diameters and thread sizes of every standard.
    */

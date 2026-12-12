@@ -15,6 +15,8 @@ add_library(bendcore_modeling_features STATIC
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/dress_up.cpp
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/fillet_shapes.cpp
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/pattern.cpp
+  ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/pattern_level2.cpp
+  ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/feature_table.cpp
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/sweep.cpp
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/rib.cpp
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/thread.cpp
@@ -36,7 +38,7 @@ target_link_libraries(bendcore_modeling_features PUBLIC bendcore_kernel bendcore
 
 find_package(GTest QUIET)
 if(GTest_FOUND)
-  foreach(features_test extrude extrude2 revolve revolve2 sweep2 hole dressup dressup2 pattern history sweep loft rib thread holes bodies gear sheet_metal sheet_metal_ops)
+  foreach(features_test extrude extrude2 revolve revolve2 sweep2 hole dressup dressup2 pattern pattern2 history sweep loft rib thread holes bodies gear sheet_metal sheet_metal_ops)
     add_executable(test_modeling_features_${features_test}
       ${BENDCORE_MODELING_FEATURES_ROOT}/tests/modeling/test_modeling_features_${features_test}.cpp)
     target_include_directories(test_modeling_features_${features_test} PRIVATE

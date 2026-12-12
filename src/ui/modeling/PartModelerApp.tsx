@@ -1917,6 +1917,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
                 onOk={() => void confirm()}
                 onCancel={cancel}
                 holeStandards={holeStandards}
+                onImportCsv={(text, columns, maxRows) => Promise.resolve(kernel!.root.tableFromCsv(text, columns, maxRows))}
               />
             ) : (
               <p className="pm-hint">{t('part.hint')}</p>

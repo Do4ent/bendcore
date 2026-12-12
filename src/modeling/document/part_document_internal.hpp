@@ -40,6 +40,7 @@ struct NodeDefinition {
     std::map<std::string, std::vector<TopoReference>> references;
     std::map<std::string, std::string> options;
     std::map<std::string, std::string> links;
+    std::map<std::string, FeatureTable> tables;
     std::optional<SketchData> sketch;
     bool suppressed = false;
 };

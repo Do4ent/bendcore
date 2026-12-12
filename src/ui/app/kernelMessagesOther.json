@@ -399,6 +399,23 @@
   "forwarded\t{} ({})": "generic-wrapper",
   "forwarded\t{}: {}": "generic-wrapper",
   "message\t{}OCCT warnings: {}": "occt-diagnostic",
-  "message\t{}SimplifyResult rejected: {}": "occt-diagnostic"
+  "message\t{}SimplifyResult rejected: {}": "occt-diagnostic",
+  "InvalidInput\tfeature '{}' has not been built": "call-order",
+  "InvalidInput\tfeature '{}', parameter '{}': {}": "call-order",
+  "InvalidInput\tfeature '{}', sketch expression '{}': {}": "call-order",
+  "InvalidInput\tfeature '{}', {}": "call-order",
+  "InvalidInput\tfeature '{}': broken reference '{}': {}": "call-order",
+  "InvalidInput\tfeature '{}': link '{}' is not set": "call-order",
+  "InvalidInput\tfeature '{}': link '{}' to '{}' is not available": "call-order",
+  "InvalidInput\tfeature '{}': there is no shape before it": "call-order",
+  "InvalidInput\t{} has no table '{}'": "js-api-contract",
+  "InvalidInput\t{} must be an object {columns, rows}": "js-api-contract",
+  "InvalidInput\t{} table '{}' has {} rows, the limit is {}": "js-api-contract",
+  "InvalidInput\t{} table '{}', row {} has {} cells, expected {}": "js-api-contract",
+  "InvalidInput\t{} table '{}': '{}' is not a valid column name": "js-api-contract",
+  "InvalidInput\t{} table '{}': column '{}' is repeated": "js-api-contract",
+  "InvalidInput\t{} table '{}': the columns must be among {}, each once": "js-api-contract",
+  "forwarded\tinstance {}: {}": "generic-wrapper",
+  "forwarded\t{} table '{}': {}": "generic-wrapper"
  }
 }

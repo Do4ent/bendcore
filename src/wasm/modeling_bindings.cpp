@@ -175,6 +175,51 @@ val stringArray(const std::vector<std::string>& items) {
     return out;
 }
 
+// ------------------------------------------------------------------ tables <-> JS
+
+val tableToJs(const m::FeatureTable& t) {
+    val o = val::object();
+    o.set("columns", stringArray(t.columns));
+    val rows = val::array();
+    for (const auto& r : t.rows) rows.call<void>("push", stringArray(r));
+    o.set("rows", rows);
+    return o;
+}
+
+m::FeatureTable tableFromJs(const val& v, const std::string& what) {
+    if (!isObject(v)) throw InputError(what + " must be an object {columns, rows}");
+    m::FeatureTable t;
+    if (present(v["columns"])) {
+        const val cols = v["columns"];
+        const unsigned n = cols["length"].as<unsigned>();
+        for (unsigned i = 0; i < n; ++i) t.columns.push_back(requireString(cols[i], what + ".columns"));
+    }
+    if (present(v["rows"])) {
+        const val rows = v["rows"];
+        const unsigned n = rows["length"].as<unsigned>();
+        for (unsigned i = 0; i < n; ++i) {
+            const val row = rows[i];
+            std::vector<std::string> cells;
+            const unsigned w = row["length"].as<unsigned>();
+            for (unsigned c = 0; c < w; ++c) {
+                const val cell = row[c];
+                // A number is accepted as a cell; null/undefined is an empty cell.
+                if (!present(cell)) cells.emplace_back();
+                else if (cell.isNumber()) cells.push_back(expression(cell, what + ".rows"));
+                else cells.push_back(requireString(cell, what + ".rows"));
+            }
+            t.rows.push_back(std::move(cells));
+        }
+    }
+    return t;
+}
+
+std::map<std::string, m::FeatureTable> tablesFromJs(const val& v, const std::string& what) {
+    std::map<std::string, m::FeatureTable> out;
+    for (const std::string& key : objectKeys(v, what)) out[key] = tableFromJs(v[key], what + "." + key);
+    return out;
+}
+
 // ------------------------------------------------------------------ sketch data <-> JS
 
 val placementJs(const m::SketchPlacement& p) {
@@ -560,6 +605,9 @@ val featureView(const m::FeatureInfo& f, std::size_t index) {
         refs.set(slot, arr);
     }
     o.set("references", refs);
+    val tables = val::object();
+    for (const auto& [name, t] : f.tables) tables.set(name, tableToJs(t));
+    o.set("tables", tables);
     val reports = val::array();
     for (const auto& rep : f.referenceReports) {
         val r = val::object();
@@ -713,6 +761,16 @@ val featureCatalog() {
                 links.call<void>("push", e);
             }
             o.set("links", links);
+            val tables = val::array();
+            for (const auto& t : f->tableSpecs()) {
+                val e = val::object();
+                e.set("name", t.name);
+                e.set("columns", stringArray(t.columns));
+                e.set("freeColumns", t.freeColumns);
+                e.set("maxRows", static_cast<double>(t.maxRows));
+                tables.call<void>("push", e);
+            }
+            o.set("tables", tables);
             o.set("hasSketch", f->hasSketchData());
             out.call<void>("push", o);
         }
@@ -1519,6 +1577,23 @@ std::optional<std::size_t> positionFromJs(const val& v, const char* what) {
     return static_cast<std::size_t>(p);
 }
 
+// CSV text to a feature table. `columns` (array of names, or null/undefined): the fixed columns of
+// the table of the pattern; without them the header of the file names the columns.
+val tableFromCsvJs(val text, val columns, val maxRows) {
+    return guarded([&] {
+        std::vector<std::string> fixed;
+        if (present(columns)) {
+            const unsigned n = columns["length"].as<unsigned>();
+            for (unsigned i = 0; i < n; ++i) fixed.push_back(requireString(columns[i], "columns"));
+        }
+        std::size_t limit = 5000;
+        if (present(maxRows)) limit = static_cast<std::size_t>(std::max(1, requireInt(maxRows, "maxRows")));
+        auto t = m::tableFromCsv(requireString(text, "text"), fixed, limit);
+        if (!t) return failure(t.error());
+        return success(tableToJs(t.value()));
+    });
+}
+
 val docAddFeature(std::uint32_t handle, val spec, val position) {
     return withDocument(handle, [&](m::PartDocument& doc) {
         if (!isObject(spec)) throw InputError("feature spec must be an object");
@@ -1530,6 +1605,7 @@ val docAddFeature(std::uint32_t handle, val spec, val position) {
         if (present(spec["options"])) s.options = stringMap(spec["options"], "spec.options", false);
         if (present(spec["links"])) s.links = stringMap(spec["links"], "spec.links", false);
         if (present(spec["references"])) s.references = referencesFromJs(spec["references"], "spec.references");
+        if (present(spec["tables"])) s.tables = tablesFromJs(spec["tables"], "spec.tables");
         if (present(spec["sketch"])) s.sketch = sketchFromJs(spec["sketch"]);
         s.suppressed = optionalBool(spec, "suppressed", false, "spec");
         auto id = doc.addFeature(std::move(s), positionFromJs(position, "position"));
@@ -1553,6 +1629,8 @@ val docEditFeature(std::uint32_t handle, val idValue, val edits) {
         if (present(edits["links"])) links = stringMap(edits["links"], "edits.links", false);
         std::map<std::string, std::vector<m::TopoReference>> refs;
         if (present(edits["references"])) refs = referencesFromJs(edits["references"], "edits.references");
+        std::map<std::string, m::FeatureTable> tables;
+        if (present(edits["tables"])) tables = tablesFromJs(edits["tables"], "edits.tables");
         std::optional<m::SketchData> sketch;
         if (present(edits["sketch"])) sketch = sketchFromJs(edits["sketch"]);
         std::optional<bool> suppressed;
@@ -1578,6 +1656,9 @@ val docEditFeature(std::uint32_t handle, val idValue, val edits) {
             }
             for (auto& [slot, list] : refs) {
                 if (auto s = doc.setReferences(id, slot, list); !s) return s;
+            }
+            for (auto& [name, table] : tables) {
+                if (auto s = doc.setTable(id, name, table); !s) return s;
             }
             if (sketch) {
                 if (auto s = doc.setSketch(id, *sketch); !s) return s;
@@ -2262,6 +2343,7 @@ using namespace bendcore::wasm_modeling;
 EMSCRIPTEN_BINDINGS(bendcore_modeling) {
     emscripten::function("modelingInfo", &modelingInfo);
     emscripten::function("featureCatalog", &featureCatalog);
+    emscripten::function("tableFromCsv", &tableFromCsvJs);
     emscripten::function("holeStandards", &holeStandards);
     emscripten::function("sketchTemplate", &sketchTemplate);
     emscripten::function("docCreate", &docCreate);

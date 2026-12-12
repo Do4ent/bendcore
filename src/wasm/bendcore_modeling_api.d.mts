@@ -33,12 +33,25 @@ export interface LinkSlotSpec {
   types: string[];
   optional: boolean;
 }
+export interface TableSpecInfo {
+  name: string;
+  /** Fixed columns; with freeColumns the table may carry any columns (names of source parameters). */
+  columns: string[];
+  freeColumns: boolean;
+  maxRows: number;
+}
+/** Table of a node: cells are expressions (document variables allowed); an empty cell is "not set". */
+export interface FeatureTable {
+  columns: string[];
+  rows: Array<Array<string | number | null>>;
+}
 export interface FeatureTypeSpec {
   type: string;
   parameters: ParameterSpec[];
   references: ReferenceSlotSpec[];
   options: OptionSpec[];
   links: LinkSlotSpec[];
+  tables: TableSpecInfo[];
   hasSketch: boolean;
 }
 
@@ -351,6 +364,7 @@ export interface FeatureView {
   options: Record<string, string>;
   links: Record<string, string>;
   references: Record<string, TopoReference[]>;
+  tables: Record<string, { columns: string[]; rows: string[][] }>;
   referenceReports: ReferenceReport[];
   hasBody: boolean;
   sketch?: SketchData;
@@ -381,6 +395,7 @@ export interface FeatureSpecInput {
   options?: Record<string, string>;
   links?: Record<string, string>;
   references?: Record<string, TopoReference[]>;
+  tables?: Record<string, FeatureTable>;
   sketch?: SketchData;
   suppressed?: boolean;
 }
@@ -391,6 +406,7 @@ export interface FeatureEdits {
   options?: Record<string, string>;
   links?: Record<string, string>;
   references?: Record<string, TopoReference[]>;
+  tables?: Record<string, FeatureTable>;
   sketch?: SketchData;
   suppressed?: boolean;
 }
@@ -871,6 +887,8 @@ export interface HoleStandards {
 export class ModelingKernel {
   info(): ModelingInfo;
   catalog(): FeatureTypeSpec[];
+  /** CSV text to a table; `columns`: fixed columns of the pattern table, null: the header names them. */
+  tableFromCsv(text: string, columns?: string[] | null, maxRows?: number | null): { columns: string[]; rows: string[][] };
   holeStandards(): HoleStandards;
   sketchTemplate(spec: { profiles: SketchProfileTemplate[] }): SketchData;
   dxfSketch(bytes: Uint8Array | string, options?: DxfSketchOptions): DxfSketchImport;

@@ -539,6 +539,42 @@ Status checkSketch(const SketchData& s) {
     return std::monostate{};
 }
 
+// Table against its spec: columns, row width, row limit; returns the table with the spec's
+// columns filled in when the given one has none.
+Result<FeatureTable> checkedTable(const TableSpec& spec, FeatureTable table, const std::string& type) {
+    using R = Result<FeatureTable>;
+    const std::string where = type + " table '" + spec.name + "'";
+    if (table.columns.empty()) table.columns = spec.columns;
+    if (!spec.freeColumns) {
+        // Any subset of the spec's columns, each once, in any order; a missing column reads as "not set".
+        std::set<std::string> seen;
+        bool ok = true;
+        for (const auto& c : table.columns)
+            ok = ok && std::find(spec.columns.begin(), spec.columns.end(), c) != spec.columns.end() && seen.insert(c).second;
+        if (!ok) {
+            std::string expected;
+            for (const auto& c : spec.columns) expected += (expected.empty() ? "" : ", ") + c;
+            return R::failure(ErrorCode::InvalidInput, where + ": the columns must be among " + expected + ", each once");
+        }
+    } else {
+        std::set<std::string> seen;
+        for (const auto& c : table.columns) {
+            if (!expr::isIdentifier(c)) return R::failure(ErrorCode::InvalidInput, where + ": '" + c + "' is not a valid column name");
+            if (!seen.insert(c).second) return R::failure(ErrorCode::InvalidInput, where + ": column '" + c + "' is repeated");
+        }
+    }
+    if (table.rows.size() > spec.maxRows)
+        return R::failure(ErrorCode::InvalidInput, where + " has " + std::to_string(table.rows.size()) + " rows, the limit is " +
+                                                       std::to_string(spec.maxRows));
+    for (std::size_t r = 0; r < table.rows.size(); ++r) {
+        if (table.rows[r].size() != table.columns.size())
+            return R::failure(ErrorCode::InvalidInput, where + ", row " + std::to_string(r + 1) + " has " +
+                                                           std::to_string(table.rows[r].size()) + " cells, expected " +
+                                                           std::to_string(table.columns.size()));
+    }
+    return table;
+}
+
 }  // namespace
 
 Result<std::string> PartDocument::addFeature(FeatureSpec spec, std::optional<std::size_t> position) {
@@ -580,6 +616,21 @@ Result<std::string> PartDocument::addFeature(FeatureSpec spec, std::optional<std
                                                 "invalid option " + name + "='" + value + "' for " + spec.type);
         }
         n->options[name] = value;
+    }
+    const auto tableSpecs = feature->tableSpecs();
+    for (const auto& t : tableSpecs) n->tables[t.name] = FeatureTable{t.columns, {}};
+    for (auto& [name, table] : spec.tables) {
+        auto it = std::find_if(tableSpecs.begin(), tableSpecs.end(), [&](const TableSpec& t) { return t.name == name; });
+        if (it == tableSpecs.end()) return Result<std::string>::failure(ErrorCode::InvalidInput, spec.type + " has no table '" + name + "'");
+        auto checked = checkedTable(*it, std::move(table), spec.type);
+        if (!checked) return Result<std::string>::failure(checked.error().code, checked.error().message);
+        for (const auto& row : checked.value().rows)
+            for (const auto& cell : row) {
+                if (cell.empty()) continue;
+                auto st = checkExpression(cell);
+                if (!st) return Result<std::string>::failure(st.error().code, spec.type + " table '" + name + "': " + st.error().message);
+            }
+        n->tables[name] = std::move(checked).value();
     }
     for (const auto& slot : feature->referenceSlots()) n->references[slot.name] = {};
     for (auto& [slot, refs] : spec.references) {
@@ -715,6 +766,26 @@ Status PartDocument::setLink(const std::string& id, const std::string& slot, con
     return std::monostate{};
 }
 
+Status PartDocument::setTable(const std::string& id, const std::string& name, FeatureTable table) {
+    Node* n = node(id);
+    if (!n) return fail(ErrorCode::InvalidInput, "no feature '" + id + "'");
+    const auto specs = n->feature->tableSpecs();
+    auto it = std::find_if(specs.begin(), specs.end(), [&](const TableSpec& t) { return t.name == name; });
+    if (it == specs.end()) return fail(ErrorCode::InvalidInput, n->type + " has no table '" + name + "'");
+    auto checked = checkedTable(*it, std::move(table), n->type);
+    if (!checked) return fail(checked.error().code, checked.error().message);
+    for (const auto& row : checked.value().rows)
+        for (const auto& cell : row) {
+            if (cell.empty()) continue;
+            auto st = checkExpression(cell);
+            if (!st) return fail(st.error().code, n->type + " table '" + name + "': " + st.error().message);
+        }
+    State before = captureState();
+    n->tables[name] = std::move(checked).value();
+    recordEdit("set table " + id + "." + name, std::move(before));
+    return std::monostate{};
+}
+
 Status PartDocument::setSketch(const std::string& id, SketchData sketch) {
     Node* n = node(id);
     if (!n) return fail(ErrorCode::InvalidInput, "no feature '" + id + "'");
@@ -778,6 +849,7 @@ Result<FeatureInfo> PartDocument::feature(const std::string& id) const {
     info.referenceReports = n->reports;
     info.output = n->output;
     info.links = n->links;
+    info.tables = n->tables;
     info.sketch = n->sketch;
     info.sketchResult = n->sketchResult;
     info.datum = n->datum;
@@ -1102,11 +1174,113 @@ RebuildReport PartDocument::rebuild() {
     auto empty = std::make_shared<const NamedShape>();
     std::shared_ptr<const NamedShape> current = empty;
     std::uint64_t chain = 0x62656e64636f7265ULL;  // "bendcore"
+    // The body each node saw at this rebuild: the variational pattern runs its source again on it.
+    std::vector<std::shared_ptr<const NamedShape>> inputAt(nodes_.size());
+
+    // Tables of a node with their cells evaluated; a cell that does not evaluate is reported
+    // (at most a few per table) and counts as empty.
+    auto evaluateTables = [&](const Node& node, std::vector<std::string>& errors) {
+        std::map<std::string, EvaluatedTable> out;
+        for (const auto& [name, table] : node.tables) {
+            EvaluatedTable et;
+            et.columns = table.columns;
+            int reported = 0;
+            for (std::size_t r = 0; r < table.rows.size(); ++r) {
+                std::vector<std::optional<double>> row;
+                for (std::size_t c = 0; c < table.rows[r].size(); ++c) {
+                    const std::string& cell = table.rows[r][c];
+                    if (cell.empty()) {
+                        row.emplace_back();
+                        continue;
+                    }
+                    auto v = evaluateWith(cell, variableValues_);
+                    if (v) {
+                        row.emplace_back(v.value());
+                    } else {
+                        row.emplace_back();
+                        if (++reported <= 3)
+                            errors.push_back("table '" + name + "', row " + std::to_string(r + 1) + ", column '" + table.columns[c] +
+                                             "' = '" + cell + "': " + v.error().message);
+                    }
+                }
+                et.rows.push_back(std::move(row));
+            }
+            if (reported > 3) errors.push_back("table '" + name + "': " + std::to_string(reported - 3) + " more cells do not evaluate");
+            out[name] = std::move(et);
+        }
+        return out;
+    };
+
+    // Runs node j again with other parameter values (LinkedFeature::reexecute).
+    auto reexecuteNode = [&](std::size_t j, const std::map<std::string, double>& overrides) -> Result<FeatureOutput> {
+        using RO = Result<FeatureOutput>;
+        Node& s = *nodes_[j];
+        if (!inputAt[j]) return RO::failure(ErrorCode::InvalidInput, "feature '" + s.id + "' has not been built");
+        std::map<std::string, double> vals;
+        for (const auto& [name, e] : s.parameters) {
+            auto v = evaluateWith(e, variableValues_);
+            if (!v) return RO::failure(ErrorCode::InvalidInput, "feature '" + s.id + "', parameter '" + name + "': " + v.error().message);
+            vals[name] = v.value();
+        }
+        for (const auto& [name, v] : overrides) {
+            if (!vals.count(name))
+                return RO::failure(ErrorCode::InvalidInput, "feature '" + s.id + "' (" + s.type + ") has no parameter '" + name + "'");
+            vals[name] = v;
+        }
+        std::vector<double> sketchVals;
+        if (s.sketch) {
+            for (const std::string* e : sketchExpressions(*s.sketch)) {
+                auto v = evaluateWith(*e, variableValues_);
+                if (!v) return RO::failure(ErrorCode::InvalidInput, "feature '" + s.id + "', sketch expression '" + *e + "': " + v.error().message);
+                sketchVals.push_back(v.value());
+            }
+        }
+        std::vector<std::string> tableErrors;
+        auto tables = evaluateTables(s, tableErrors);
+        if (!tableErrors.empty()) return RO::failure(ErrorCode::InvalidInput, "feature '" + s.id + "', " + tableErrors.front());
+        std::deque<LinkedFeature> store;
+        std::map<std::string, const LinkedFeature*> sl;
+        for (const auto& slot : s.feature->linkSlots()) {
+            auto it = s.links.find(slot.name);
+            if (it == s.links.end()) {
+                if (!slot.optional) return RO::failure(ErrorCode::InvalidInput, "feature '" + s.id + "': link '" + slot.name + "' is not set");
+                continue;
+            }
+            auto k = indexOf(it->second);
+            const Node* t = k ? nodes_[*k].get() : nullptr;
+            if (!t || *k >= j || (t->state != FeatureState::Ok && t->state != FeatureState::Warning))
+                return RO::failure(ErrorCode::InvalidInput, "feature '" + s.id + "': link '" + slot.name + "' to '" + it->second + "' is not available");
+            store.push_back(LinkedFeature{t->id, t->type, t->output, t->tool, t->toolMode, t->toolNamed, t->sketchResult, t->datum, {}});
+            sl[slot.name] = &store.back();
+        }
+        std::map<std::string, std::vector<TopoDS_Shape>> resolved;
+        for (const auto& slot : s.feature->referenceSlots()) {
+            auto& shapes = resolved[slot.name];
+            for (const auto& ref : s.references[slot.name]) {
+                if (inputAt[j]->isNull())
+                    return RO::failure(ErrorCode::InvalidInput, "feature '" + s.id + "': there is no shape before it");
+                const Resolution r = resolveReference(ref, *inputAt[j]);
+                if (r.method == ResolveMethod::Broken)
+                    return RO::failure(ErrorCode::InvalidInput, "feature '" + s.id + "': broken reference '" + ref.name + "': " + r.detail);
+                for (std::size_t idx : r.indices) shapes.push_back(inputAt[j]->element(ref.kind, idx));
+            }
+        }
+        FeatureContext ctx(s.id, *inputAt[j], vals, std::move(resolved), s.options, sl, s.sketch ? &*s.sketch : nullptr,
+                           sketchVals, std::move(tables));
+        try {
+            return s.feature->execute(ctx);
+        } catch (const Standard_Failure& f) {
+            return RO::failure(ErrorCode::OperationFailed, std::string("OCCT exception: ") + f.what());
+        } catch (const std::exception& e) {
+            return RO::failure(ErrorCode::OperationFailed, e.what());
+        }
+    };
 
     for (std::size_t i = 0; i < nodes_.size(); ++i) {
         advanceTo(i);
         markPending(i);
         Node& n = *nodes_[i];
+        inputAt[i] = current;
         const bool suppressed = effectiveSuppressed(n);
         if (rollback_ && i >= *rollback_) {
             n.state = FeatureState::RolledBack;
@@ -1139,6 +1313,8 @@ RebuildReport PartDocument::rebuild() {
                 }
             }
         }
+
+        auto tables = evaluateTables(n, paramErrors);
 
         // Links to earlier nodes.
         std::deque<LinkedFeature> linked;
@@ -1173,7 +1349,10 @@ RebuildReport PartDocument::rebuild() {
                 continue;
             }
             linked.push_back(LinkedFeature{t->id, t->type, t->output, t->tool, t->toolMode, t->toolNamed,
-                                           t->sketchResult, t->datum});
+                                           t->sketchResult, t->datum, {}});
+            linked.back().reexecute = [&reexecuteNode, at = *j](const std::map<std::string, double>& overrides) {
+                return reexecuteNode(at, overrides);
+            };
             links[slot.name] = &linked.back();
             linkKeys.emplace_back(slot.name + "=" + t->id, t->hash.value_or(0));
         }
@@ -1212,6 +1391,19 @@ RebuildReport PartDocument::rebuild() {
             if (n.sketch) {
                 hashSketch(h, *n.sketch);
                 for (double v : sketchValues) h.add(v);
+            }
+            for (const auto& [name, t] : tables) {
+                h.add(name);
+                for (const auto& c : t.columns) h.add(c);
+                h.add(std::uint64_t(t.rows.size()));
+                for (const auto& row : t.rows)
+                    for (const auto& cell : row) {
+                        if (cell) {
+                            h.add(*cell);
+                        } else {
+                            h.add("empty");
+                        }
+                    }
             }
             return h.value();
         };
@@ -1328,7 +1520,7 @@ RebuildReport PartDocument::rebuild() {
 
             if (!broken) {
                 FeatureContext ctx(n.id, *current, values, std::move(resolved), n.options, links,
-                                   n.sketch ? &*n.sketch : nullptr, sketchValues);
+                                   n.sketch ? &*n.sketch : nullptr, sketchValues, tables);
                 Result<FeatureOutput> out = Result<FeatureOutput>::failure(ErrorCode::OperationFailed, "not executed");
                 try {
                     out = n.feature->execute(ctx);

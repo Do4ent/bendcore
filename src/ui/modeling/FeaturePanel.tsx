@@ -16,6 +16,8 @@ import { paramCaption } from './labels';
 import type { MessageKey } from '../app/i18n';
 import { SketchTemplateForm, sketchDimensions } from './sketchDimensions';
 import { KernelMessageText } from '../app/KernelMessageText';
+import TableEditor from './TableEditor';
+import type { FormTable } from './TableEditor';
 
 export interface FeaturePanelProps {
   mode: 'add' | 'edit';
@@ -36,6 +38,8 @@ export interface FeaturePanelProps {
   onCancel: () => void;
   /** Standards tables of the kernel (hole wizard): size series of the chosen thread standard, table dimensions. */
   holeStandards?: HoleStandards | null;
+  /** CSV text to a table through the kernel parser (tables of the patterns of level 2). */
+  onImportCsv?: (text: string, columns: string[] | null, maxRows: number) => Promise<FormTable>;
 }
 
 const fmt = (v: number) => (Number.isFinite(v) ? Number(v.toFixed(4)).toString() : String(v));
@@ -68,6 +72,7 @@ const FeaturePanel: React.FC<FeaturePanelProps> = ({
   onOk,
   onCancel,
   holeStandards = null,
+  onImportCsv,
 }) => {
   const { t } = useI18n();
   // Fillet, chamfer and shell show the fields of the chosen mode only (dressUpForm.ts).
@@ -309,6 +314,16 @@ const FeaturePanel: React.FC<FeaturePanelProps> = ({
           })}
         </fieldset>
       )}
+
+      {(shown.tables ?? []).map((ts) => (
+        <TableEditor
+          key={ts.name}
+          spec={ts}
+          table={form.tables?.[ts.name] ?? { columns: ts.freeColumns ? [] : ts.columns, rows: [] }}
+          onChange={(tb) => onChange({ ...form, tables: { ...(form.tables ?? {}), [ts.name]: tb } })}
+          onImportCsv={onImportCsv}
+        />
+      ))}
 
       {view && (
         <div className={`pm-preview-state pm-state-${view.state}`} data-testid="panel-state" data-state={view.state}>
