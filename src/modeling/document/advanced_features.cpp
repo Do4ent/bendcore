@@ -147,7 +147,9 @@ public:
                          {"binormal", {"Z", "X", "Y", "axis"}},
                          {"guide", {"sketch", "edges", "curve"}},
                          {"thin", {"none", "inside", "outside"}},
-                         {"twist", {"none", "perLength", "total"}}});
+                         {"twist", {"none", "perLength", "total"}},
+                         {"result", {"solid", "surface"}},
+                         {"caps", {"false", "true"}}});
     }
     std::vector<LinkSlot> linkSlots() const override {
         return {{"sketch", {"Sketch"}, false},
@@ -201,6 +203,15 @@ public:
             auto guide = pathFromChoice(ctx, ctx.option("guide"), "guideSketch", "guideEdges", unused);
             if (!guide) return fail(guide.error().code, "sweep guide: " + guide.error().message);
             p.guide = guide.value();
+        }
+        if (ctx.option("result") == "surface") {
+            const TopoDS_Wire pathWire = path.value();
+            const bool caps = ctx.option("caps") == "true";
+            auto out = surfaceThroughContours(ctx, "sketch", "sweep surface", [&](const SurfaceContour& c, const TopoDS_Shape& body) {
+                return sweepSurface(c, pathWire, body, p, caps);
+            });
+            if (out) for (auto& n : extraNames) out.value().namingInputs.push_back(std::move(n));
+            return out;
         }
         auto faces = regionFaces(ctx, "sketch");
         if (!faces) return faces.error();
@@ -279,7 +290,9 @@ public:
                          {"guides", {"sketch", "edges"}},
                          {"centerline", {"none", "sketch", "edges"}},
                          {"startCondition", {"none", "normal", "tangentFace", "curvatureFace"}},
-                         {"endCondition", {"none", "normal", "tangentFace", "curvatureFace"}}});
+                         {"endCondition", {"none", "normal", "tangentFace", "curvatureFace"}},
+                         {"result", {"solid", "surface"}},
+                         {"caps", {"false", "true"}}});
     }
     std::vector<LinkSlot> linkSlots() const override {
         std::vector<LinkSlot> slots;
@@ -295,6 +308,37 @@ public:
         p.mode = modeOf(ctx);
         p.ruled = ctx.option("surface") == "ruled";
         p.closed = ctx.option("closed") == "true";
+        if (ctx.option("result") == "surface") {
+            // A surface through open or closed contours: the sections, ruled or smooth, closed or open.
+            bool level2 = ctx.option("centerline") != "none" || ctx.option("startCondition") != "none" ||
+                          ctx.option("endCondition") != "none" || !ctx.table("sync").rows.empty();
+            for (int i = 1; i <= kMaxGuides; ++i)
+                level2 = level2 || ctx.link("guide" + std::to_string(i)) || !ctx.references("guideEdges" + std::to_string(i)).empty();
+            if (level2)
+                return fail(ErrorCode::Unsupported, "a loft surface has no guides, centre line, end conditions or synchronisation: use the boundary surface");
+            std::vector<SurfaceContour> contours;
+            std::vector<std::shared_ptr<const NamedShape>> names;
+            bool gap2 = false;
+            for (int i = 1; i <= kMaxSections; ++i) {
+                const std::string slot = "section" + std::to_string(i);
+                if (!ctx.link(slot)) {
+                    gap2 = true;
+                    continue;
+                }
+                if (gap2) return fail(ErrorCode::InvalidInput, "loft sections must be consecutive: '" + slot + "' follows an empty slot");
+                auto c = surfaceContoursOf(ctx, slot.c_str(), names);
+                if (!c) return fail(c.error().code, "loft surface: " + c.error().message);
+                if (c.value().size() != 1)
+                    return fail(ErrorCode::InvalidInput, "loft section '" + ctx.link(slot)->id + "' must have exactly one region, has " +
+                                                             std::to_string(c.value().size()));
+                contours.push_back(std::move(c.value().front()));
+            }
+            auto res = loftSurface(contours, ctx.input().shape(), p, ctx.option("caps") == "true");
+            if (!res) return fail(res.error().code, "loft surface: " + res.error().message);
+            FeatureOutput r = surfaceOutput(std::move(res).value());
+            r.namingInputs = std::move(names);
+            return r;
+        }
         std::vector<Profile> sections;
         FeatureOutput out;
         bool gap = false;

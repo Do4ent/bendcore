@@ -10,6 +10,9 @@
 #include <gp_Ax1.hxx>
 #include <gp_Pln.hxx>
 
+#include <bendcore/modeling/surfaces.hpp>
+
+#include <functional>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -73,6 +76,19 @@ std::vector<std::string> curveLinkTypes();
 // Helix, CurveThroughPoints, ProjectedCurve, IntersectionCurve, CompositeCurve, EquationCurve,
 // SplitLine, Spring, ModeledThread (curve_features.cpp, docs/modeling/CURVES_LEVEL2.md).
 void addCurveFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
+
+// Surface nodes: PlanarSurface, FillSurface, OffsetSurface, ExtendSurface, KnitSurface, ThickenSurface
+// (surface_features.cpp, docs/modeling/SURFACES.md).
+void addSurfaceFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
+// Output of an operation that returns the whole new state of the part with surface bodies.
+FeatureOutput surfaceOutput(FeatureResult r);
+// Contours of a sketch for a surface: the closed regions (with holes) or the open path.
+Result<std::vector<SurfaceContour>> surfaceContoursOf(const FeatureContext& ctx, const char* slot,
+                                                      std::vector<std::shared_ptr<const NamedShape>>& names);
+// `op` applied to every contour of the sketch in `slot` in turn (extrude/revolve/sweep in the surface mode).
+Result<FeatureOutput> surfaceThroughContours(
+    const FeatureContext& ctx, const char* slot, const char* what,
+    const std::function<Result<FeatureResult>(const SurfaceContour&, const TopoDS_Shape&)>& op);
 
 void addSketchFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 void addBodyFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);

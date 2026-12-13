@@ -122,7 +122,9 @@ public:
                          {"draftDirection", {"inward", "outward"}},
                          {"thin", {"none", "inside", "outside"}},
                          {"start", {"sketchPlane", "offset", "vertex", "surface"}},
-                         {"draftDirection2", {"inward", "outward"}}});
+                         {"draftDirection2", {"inward", "outward"}},
+                         {"result", {"solid", "surface"}},
+                         {"caps", {"false", "true"}}});
     }
     std::vector<LinkSlot> linkSlots() const override { return {{"sketch", {"Sketch"}, false}}; }
 
@@ -152,6 +154,24 @@ public:
         p.draftDirection2 = ctx.option("draftDirection2") == "outward" ? DraftDirection::Outward : DraftDirection::Inward;
         p.endOffset = ctx.parameter("endOffset");
         p.startOffset = ctx.parameter("startOffset");
+        if (ctx.option("result") == "surface") {
+            // A surface by extrusion of an open or a closed contour (docs/modeling/SURFACES.md).
+            if (p.extent != ExtentType::Blind && p.extent != ExtentType::Symmetric && p.extent != ExtentType::TwoSided)
+                return fail(ErrorCode::Unsupported, "a surface is extruded by a distance: the extents blind, symmetric and twoSided");
+            if (ctx.option("thin") != "none" || p.draftAngle != 0.0 || p.draftAngle2 != 0.0)
+                return fail(ErrorCode::Unsupported, "a surface extrusion has no thin wall and no draft");
+            if (ctx.option("start") != "sketchPlane" && ctx.option("start") != "offset")
+                return fail(ErrorCode::Unsupported, "a surface extrusion starts at the sketch plane or at an offset from it");
+            SurfaceExtrudeParams sp;
+            sp.extent = p.extent;
+            sp.distance = p.distance;
+            sp.distance2 = p.distance2;
+            sp.reversed = p.reversed;
+            sp.startOffset = ctx.option("start") == "offset" ? p.startOffset : 0.0;
+            sp.caps = ctx.option("caps") == "true";
+            return surfaceThroughContours(ctx, "sketch", "extrude surface",
+                                          [&](const SurfaceContour& c, const TopoDS_Shape& body) { return extrudeSurface(c, body, sp); });
+        }
         const std::string& st = ctx.option("start");
         p.start = st == "offset"    ? StartType::Offset
                   : st == "vertex"  ? StartType::Vertex
@@ -209,7 +229,9 @@ public:
         return withMode({{"extent", {"full", "angle", "symmetric", "twoSided", "upToVertex", "upToSurface"}},
                          {"axis", {"entity", "X", "Y", "Z", "edge", "datum"}},
                          {"reversed", {"false", "true"}},
-                         {"extent2", {"none", "angle", "upToVertex", "upToSurface"}}});
+                         {"extent2", {"none", "angle", "upToVertex", "upToSurface"}},
+                         {"result", {"solid", "surface"}},
+                         {"caps", {"false", "true"}}});
     }
     std::vector<LinkSlot> linkSlots() const override {
         return {{"sketch", {"Sketch"}, false}, {"axis", {"DatumAxis"}, true}};
@@ -275,6 +297,20 @@ public:
             auto ax = axisFromOption(ctx, axisChoice, "", "axisEdge", "axis");
             if (!ax) return ax.error();
             p.axis = ax.value();
+        }
+        if (ctx.option("result") == "surface") {
+            if (e != "full" && e != "angle" && e != "symmetric" && e != "twoSided")
+                return fail(ErrorCode::Unsupported, "a surface is revolved by an angle: the extents full, angle, symmetric and twoSided");
+            if (e2 != "none") return fail(ErrorCode::Unsupported, "a surface revolution has no second end condition");
+            SurfaceRevolveParams sp;
+            sp.axis = p.axis;
+            sp.extent = p.extent;
+            sp.angle = p.angle;
+            sp.angle2 = p.angle2;
+            sp.reversed = p.reversed;
+            sp.caps = ctx.option("caps") == "true";
+            return surfaceThroughContours(ctx, "sketch", "revolve surface",
+                                          [&](const SurfaceContour& c, const TopoDS_Shape& body) { return revolveSurface(c, body, sp); });
         }
         return sweepRegions(ctx, "revolve", p.mode,
                             [&](const Profile& profile, const TopoDS_Shape& body) { return revolve(profile, body, p); });
@@ -912,6 +948,7 @@ Status registerPartFeatures(FeatureRegistry& registry) {
     features::addHoleFeatures(all);
     features::addBodyLevel2Features(all);
     features::addSheetMetalFeatures(all);
+    features::addSurfaceFeatures(all);
     for (const auto& [type, factory] : all) {
         auto st = registry.add(type, factory);
         if (!st) return st;
