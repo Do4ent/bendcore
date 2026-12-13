@@ -1352,7 +1352,9 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
     state.render();
   }, [sectionLines, measure]);
 
-  return <div ref={containerRef} className="kernel-viewport" data-testid="kernel-viewport" />;
+  // data-pick-mode: the pick mode the next click uses (the 3D sketch editor sets it through an effect, so
+  // end-to-end tests wait for it before clicking the model).
+  return <div ref={containerRef} className="kernel-viewport" data-testid="kernel-viewport" data-pick-mode={pickMode} />;
 };
 
 export default KernelViewport;

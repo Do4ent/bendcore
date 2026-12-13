@@ -28,6 +28,8 @@ const state = (page: Page) =>
 
 const editor = (page: Page) => page.getByTestId('sketch3d-editor');
 const viewport = (page: Page) => page.getByTestId('kernel-viewport');
+/** Times the viewport framed the view by itself (data-frames). */
+const framesOf = async (page: Page) => Number((await viewport(page).getAttribute('data-frames')) ?? 0);
 
 async function clickModelPoint(page: Page, x: number, y: number, z: number) {
   const p = await page.evaluate(([a, b, c]) => window.bendcorePartModeler!.worldToClient(a, b, c), [x, y, z]);
@@ -155,11 +157,15 @@ test('a vertex of the model: the point attaches to it, the curve between two ver
   await page.getByTestId('panel-ok').click();
   await page.getByTestId('add-Extrude').click();
   await page.getByTestId('param-distance').fill('4');
+  const framesBefore = await framesOf(page);
   await page.getByTestId('panel-ok').click();
   await expect(page.getByTestId('feature-panel')).toHaveCount(0);
+  // The body's mesh is in the viewport and the view is framed on it before the clicks on the model.
+  await expect.poll(() => framesOf(page)).toBeGreaterThan(framesBefore);
 
   await openEditor(page);
   await expect(page.getByTestId('sketch3d-snap-vertex')).toHaveAttribute('aria-pressed', 'true');
+  await expect(viewport(page)).toHaveAttribute('data-pick-mode', 'vertex');
   await clickModelPoint(page, 3, 0, 4);
   await expect(page.getByTestId('sketch3d-points').locator('em')).toHaveCount(1);
   await clickModelPoint(page, 3, 0, 0);
@@ -179,11 +185,15 @@ test('a point on the cylindrical face: the segment parallel to X from the axis h
   await page.getByTestId('panel-ok').click();
   await page.getByTestId('add-Extrude').click();
   await page.getByTestId('param-distance').fill('4');
+  const framesBefore = await framesOf(page);
   await page.getByTestId('panel-ok').click();
   await expect(page.getByTestId('feature-panel')).toHaveCount(0);
+  // The body's mesh is in the viewport and the view is framed on it before the clicks on the model.
+  await expect.poll(() => framesOf(page)).toBeGreaterThan(framesBefore);
 
   await openEditor(page);
   await page.getByTestId('sketch3d-snap-face').click();
+  await expect(viewport(page)).toHaveAttribute('data-pick-mode', 'face');
   // A point of the side face turned to the camera.
   const a = (-50 * Math.PI) / 180;
   await clickModelPoint(page, 3 * Math.cos(a), 3 * Math.sin(a), 2);
