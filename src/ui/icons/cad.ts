@@ -26,6 +26,7 @@ const PLUS_CORNER = p('M16 19h6', 'M19 16v6');
 export const CAD_ICONS: Record<string, CadIcon> = {
   // ------------------------------------------------------------------ sketch
   sketch: { section: 'sketch', body: p('M4 20h4l10.5 -10.5a2.8 2.8 0 0 0 -4 -4l-10.5 10.5v4', 'M13.5 6.5l4 4', 'M14 20h6') },
+  sketch3d: { section: 'sketch', body: p('M12 12v-8', 'M12 12l-7 4', 'M12 12l7 4', 'M12 4l-1.5 2', 'M12 4l1.5 2') + c(5, 16, 1.5) + c(19, 16, 1.5) + p('M6.5 17.5l5.5 3l5.5 -3') },
   'sketch-line': { section: 'sketch', body: c(5, 19, 2) + c(19, 5, 2) + p('M6.5 17.5l11 -11') },
   'sketch-rectangle': { section: 'sketch', body: p('M6 6h14v10', 'M18 18h-14v-10') + c(4, 6, 2) + c(20, 18, 2) },
   'sketch-rectangle-center': { section: 'sketch', body: p('M3 6h18v12h-18z', 'M12 12l6 4') + c(12, 12, 1.5) },

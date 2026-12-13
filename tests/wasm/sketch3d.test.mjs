@@ -250,7 +250,7 @@ describe('3D sketch through the WASM API', () => {
       rebuildOk(doc);
       const text = doc.save();
       assert.equal(JSON.parse(text).version, 17);
-      const again = modeling.loadDocument(text);
+      const again = modeling.loadDocument(text).document;
       try {
         rebuildOk(again);
         assert.ok(Math.abs(feature(again, 'S3').curve.length - 320) < 1e-6);

@@ -112,15 +112,19 @@ Result<std::monostate> checkSketch3D(const Sketch3DData& d) {
         const bool geoB = *t == s3::ConstraintType::PointOnCurve || *t == s3::ConstraintType::Parallel ||
                           *t == s3::ConstraintType::Perpendicular || *t == s3::ConstraintType::Tangent ||
                           *t == s3::ConstraintType::EqualLength || *t == s3::ConstraintType::Angle;
-        auto bad = [&](const char* what) {
-            return R::failure(ErrorCode::InvalidInput, "3D sketch constraint " + std::to_string(k + 1) + " (" + c.type + "): " + what);
-        };
-        if (pointA && (c.a < 0 || c.a >= np)) return bad("point a is out of range");
-        if (pointOps && (c.b < 0 || c.b >= np)) return bad("point b is out of range");
-        if (geoA && (c.a < 0 || c.a >= ng)) return bad("curve a is out of range");
-        if (geoB && (c.b < 0 || c.b >= ng)) return bad("curve b is out of range");
-        if (*t == s3::ConstraintType::ParallelAxis && (c.b < 0 || c.b > 2)) return bad("axis b must be 0 (X), 1 (Y) or 2 (Z)");
-        if (c.driven && !isDimensionType(*t)) return bad("only a dimension can be a reference");
+        const std::string number = std::to_string(k + 1);
+        if (pointA && (c.a < 0 || c.a >= np))
+            return R::failure(ErrorCode::InvalidInput, "3D sketch constraint " + number + " (" + c.type + "): point a is out of range");
+        if (pointOps && (c.b < 0 || c.b >= np))
+            return R::failure(ErrorCode::InvalidInput, "3D sketch constraint " + number + " (" + c.type + "): point b is out of range");
+        if (geoA && (c.a < 0 || c.a >= ng))
+            return R::failure(ErrorCode::InvalidInput, "3D sketch constraint " + number + " (" + c.type + "): curve a is out of range");
+        if (geoB && (c.b < 0 || c.b >= ng))
+            return R::failure(ErrorCode::InvalidInput, "3D sketch constraint " + number + " (" + c.type + "): curve b is out of range");
+        if (*t == s3::ConstraintType::ParallelAxis && (c.b < 0 || c.b > 2))
+            return R::failure(ErrorCode::InvalidInput, "3D sketch constraint " + number + " (" + c.type + "): axis b must be 0 (X), 1 (Y) or 2 (Z)");
+        if (c.driven && !isDimensionType(*t))
+            return R::failure(ErrorCode::InvalidInput, "3D sketch constraint " + number + " (" + c.type + "): only a dimension can be a reference");
     }
     return std::monostate{};
 }
@@ -437,7 +441,10 @@ Result<Sketch3DSolved> solveSketch3D(const Sketch3DData& data, const std::vector
     for (int k : rep.conflicting) conflictNames += (conflictNames.empty() ? "" : ", ") + nameOf(k);
     if (rep.status != s3::Status::Solved) {
         result->message = rep.conflicting.empty() ? "the solver did not converge" : "constraints conflict: " + conflictNames;
-        if (conflictsAreErrors) return R::failure(ErrorCode::InvalidInput, "3D sketch " + result->message);
+        if (conflictsAreErrors) {
+            if (rep.conflicting.empty()) return R::failure(ErrorCode::InvalidInput, "3D sketch the solver did not converge");
+            return R::failure(ErrorCode::InvalidInput, "3D sketch constraints conflict: " + conflictNames);
+        }
     }
     for (int k : rep.redundant) {
         result->message += (result->message.empty() ? "" : "; ");

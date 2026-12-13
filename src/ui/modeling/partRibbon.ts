@@ -23,6 +23,7 @@ export interface FeaturePlace {
 /** Place of each feature type the editor knows on the ribbon. */
 export const FEATURE_PLACES: Record<string, FeaturePlace> = {
   Sketch: { tab: 'sketch', group: 'sketch', icon: 'sketch', size: 'large' },
+  Sketch3D: { tab: 'sketch', group: 'sketch', icon: 'sketch3d', size: 'large' },
   Extrude: { tab: 'features', group: 'body', icon: 'extrude', size: 'large' },
   Revolve: { tab: 'features', group: 'body', icon: 'revolve', size: 'large' },
   Sweep: { tab: 'features', group: 'body', icon: 'sweep', size: 'small' },

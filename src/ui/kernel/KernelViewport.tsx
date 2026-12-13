@@ -44,8 +44,10 @@ import {
 } from './selection';
 import type { BoxResult, SelectOp, SelectionFilter } from './selection';
 import type { MeshPick, ReferenceMeshDisplay } from './referenceMeshObject';
+import { planePoint, rayPlane } from './sketch3dOverlay';
+import type { Sketch3DClick, Sketch3DOverlay } from './sketch3dOverlay';
 
-export type { MeshPick, ReferenceMeshDisplay, BoxResult, SelectOp, SelectionFilter };
+export type { MeshPick, ReferenceMeshDisplay, BoxResult, SelectOp, SelectionFilter, Sketch3DClick, Sketch3DOverlay };
 
 export interface FacePick {
   /** Shift adds to the selection, Ctrl removes from it (selection.ts, selectOp). */
@@ -178,6 +180,14 @@ export interface KernelViewportProps {
   referenceMeshes?: readonly ReferenceMeshDisplay[];
   /** When set, a click that hits a reference mesh before the model picks a point on it. */
   onPickMesh?: ((pick: MeshPick) => void) | null;
+  /**
+   * 3D sketch being edited (docs/modeling/SKETCH3D.md): its points and curves are drawn over the model, the
+   * drawing plane as a frame. While it is set a click does not select model elements but is reported to
+   * `onSketch3dClick`, the cursor on the drawing plane to `onSketch3dMove`.
+   */
+  sketch3d?: Sketch3DOverlay | null;
+  onSketch3dMove?: (point: [number, number, number] | null) => void;
+  onSketch3dClick?: (click: Sketch3DClick) => void;
 }
 
 const FACE_COLOR = 0xb8c4d6;
@@ -221,6 +231,8 @@ interface SceneState {
   datums: THREE.Group;
   /** spatial curves (pickable lines) */
   curves: THREE.Group;
+  /** the 3D sketch being edited: points, curves, drawing plane (not pickable by the model picks) */
+  sketch3d: THREE.Group;
   clip: THREE.Plane | null;
   /** measurement label: anchor in model coordinates, element placed over the viewport */
   label: { anchor: THREE.Vector3; element: HTMLDivElement } | null;
@@ -387,6 +399,47 @@ const CURVE_COLOR = 0xd9822b;
 const CURVE_SELECTED_COLOR = 0xf2c230;
 /** Pick distance of a curve, screen pixels. */
 const CURVE_PICK_PIXELS = 6;
+/** Pick distance of a point of the 3D sketch, screen pixels. */
+const SKETCH_POINT_TOLERANCE = 10;
+const SKETCH_COLORS = { defined: 0x1b7f3b, free: 0x1f5fd6, conflict: 0xd62828 };
+const SKETCH_SELECTED = 0xff8c1a;
+const SKETCH_ATTACHED = 0x7a3fd1;
+const SKETCH_PLANE = 0x8895a7;
+
+/** Objects of the 3D sketch overlay: curves and points coloured by their definition, the plane frame, the rubber band. */
+function buildSketch3d(sk: Sketch3DOverlay, size: number): THREE.Object3D[] {
+  const out: THREE.Object3D[] = [];
+  sk.curves.forEach((c, k) => {
+    if (c.polyline.length < 2) return;
+    const color = c.selected ? SKETCH_SELECTED : c.construction ? SKETCH_PLANE : SKETCH_COLORS[c.state];
+    const line = lineObject(c.polyline.flat(), color, `sketch3d-curve-${k}`);
+    out.push(line);
+  });
+  sk.points.forEach((g, i) => {
+    const color = g.selected ? SKETCH_SELECTED : g.attached ? SKETCH_ATTACHED : SKETCH_COLORS[g.state];
+    const o = pointsObject(g.point, color, g.selected ? 13 : 10, `sketch3d-point-${i}`);
+    o.userData.state = g.state;
+    out.push(o);
+  });
+  if (sk.plane) {
+    const corners = [
+      [1, 1],
+      [-1, 1],
+      [-1, -1],
+      [1, -1],
+      [1, 1],
+    ].flatMap(([u, v]) => planePoint(sk.plane!.axis, sk.plane!.offset, u * size, v * size));
+    out.push(lineObject(corners, SKETCH_PLANE, 'sketch3d-plane'));
+    for (let k = -1; k <= 1; k += 0.5) {
+      if (k === 1 || k === -1) continue;
+      out.push(lineObject([...planePoint(sk.plane.axis, sk.plane.offset, k * size, -size), ...planePoint(sk.plane.axis, sk.plane.offset, k * size, size)], SKETCH_PLANE, 'sketch3d-grid'));
+      out.push(lineObject([...planePoint(sk.plane.axis, sk.plane.offset, -size, k * size), ...planePoint(sk.plane.axis, sk.plane.offset, size, k * size)], SKETCH_PLANE, 'sketch3d-grid'));
+    }
+  }
+  if (sk.preview && sk.preview.length >= 2) out.push(lineObject(sk.preview.flat(), SKETCH_SELECTED, 'sketch3d-preview'));
+  if (sk.cursor) out.push(pointsObject(sk.cursor, SKETCH_SELECTED, 7, 'sketch3d-cursor'));
+  return out;
+}
 
 function buildCurves(curves: readonly CurveGlyph[]): THREE.Object3D[] {
   const out: THREE.Object3D[] = [];
@@ -429,6 +482,9 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
   measure = null,
   referenceMeshes,
   onPickMesh = null,
+  sketch3d = null,
+  onSketch3dMove,
+  onSketch3dClick,
   vertices = null,
   onPickVertex,
   selectedVertices,
@@ -459,6 +515,12 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
   onPickVertexRef.current = onPickVertex;
   const verticesRef = useRef(vertices);
   verticesRef.current = vertices;
+  const sketch3dRef = useRef(sketch3d);
+  sketch3dRef.current = sketch3d;
+  const onSketch3dMoveRef = useRef(onSketch3dMove);
+  onSketch3dMoveRef.current = onSketch3dMove;
+  const onSketch3dClickRef = useRef(onSketch3dClick);
+  onSketch3dClickRef.current = onSketch3dClick;
   const onPickMeshRef = useRef(onPickMesh);
   onPickMeshRef.current = onPickMesh;
   const pickModeRef = useRef(pickMode);
@@ -513,6 +575,8 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
     scene.add(datumsGroup);
     const curvesGroup = new THREE.Group();
     scene.add(curvesGroup);
+    const sketch3dGroup = new THREE.Group();
+    scene.add(sketch3dGroup);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.screenSpacePanning = true;
@@ -539,6 +603,7 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
       marks: marksGroup,
       datums: datumsGroup,
       curves: curvesGroup,
+      sketch3d: sketch3dGroup,
       clip: null,
       label: null,
       framed: false,
@@ -729,7 +794,37 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
       down = { x: e.clientX, y: e.clientY };
       if (hoverKey) setHover(null);
     };
+    /** The drawing plane of the 3D sketch under the cursor (null: no sketch, or the ray misses the plane). */
+    const planeUnder = (clientX: number, clientY: number): Vec3 | null => {
+      const sk = sketch3dRef.current;
+      if (!sk || !sk.plane) return null;
+      const { raycaster } = castRay(clientX, clientY);
+      const o = raycaster.ray.origin;
+      const d = raycaster.ray.direction;
+      return rayPlane([o.x, o.y, o.z], [d.x, d.y, d.z], sk.plane.axis, sk.plane.offset);
+    };
+    /** Index of the sketch point nearest to the cursor within the pick distance on the screen. */
+    const sketchPointUnder = (clientX: number, clientY: number): number | null => {
+      const sk = sketchRefPoints();
+      const rect = renderer.domElement.getBoundingClientRect();
+      let best = -1;
+      let bestDistance = SKETCH_POINT_TOLERANCE;
+      sk.forEach((g, i) => {
+        const q = new THREE.Vector3(...g.point).project(camera);
+        if (!(q.z > -1 && q.z < 1)) return;
+        const dist = Math.hypot(rect.left + ((q.x + 1) / 2) * rect.width - clientX, rect.top + ((1 - q.y) / 2) * rect.height - clientY);
+        if (dist < bestDistance) {
+          bestDistance = dist;
+          best = i;
+        }
+      });
+      return best >= 0 ? best : null;
+    };
+    const sketchRefPoints = () => sketch3dRef.current?.points ?? [];
     const onPointerMove = (e: PointerEvent) => {
+      if (sketch3dRef.current && !down) {
+        onSketch3dMoveRef.current?.(planeUnder(e.clientX, e.clientY));
+      }
       if (down) {
         if (boxSelectRef.current && (e.buttons & 1) !== 0 && Math.hypot(e.clientX - down.x, e.clientY - down.y) > CLICK_TOLERANCE) {
           drawBox(down.x, down.y, e.clientX, e.clientY);
@@ -744,6 +839,7 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
       });
     };
     const onPointerLeave = () => {
+      if (sketch3dRef.current) onSketch3dMoveRef.current?.(null);
       if (hoverKey) setHover(null);
     };
     const finishBox = (start: { x: number; y: number }, e: PointerEvent): void => {
@@ -779,6 +875,26 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
       }
       const current = meshRef.current;
       const mode = pickModeRef.current;
+      if (sketch3dRef.current) {
+        // While a 3D sketch is edited a click is the editor's input: a sketch point, a model element or the plane.
+        const ray3 = castRay(e.clientX, e.clientY);
+        const picked = mode === 'none' ? null : pickAt(e.clientX, e.clientY, ray3);
+        const element =
+          picked && picked.kind === 'vertex'
+            ? { kind: 'vertex' as const, index: picked.vertexIndex, point: picked.point }
+            : picked && picked.kind === 'edge'
+              ? { kind: 'edge' as const, index: picked.edgeIndex, point: picked.point }
+              : picked && picked.kind === 'face'
+                ? { kind: 'face' as const, index: picked.faceIndex, point: picked.point }
+                : null;
+        onSketch3dClickRef.current?.({
+          sketchPoint: sketchPointUnder(e.clientX, e.clientY),
+          picked: element,
+          plane: planeUnder(e.clientX, e.clientY),
+          shift: e.shiftKey,
+        });
+        return;
+      }
       if (mode === 'none') return;
       const ray = castRay(e.clientX, e.clientY);
       const { raycaster, hit } = ray;
@@ -855,6 +971,7 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
       disposeModel(marksGroup);
       disposeModel(datumsGroup);
       disposeModel(curvesGroup);
+      disposeModel(sketch3dGroup);
       state.label?.element.remove();
       renderer.dispose();
       container.removeChild(renderer.domElement);
@@ -996,6 +1113,26 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
     parent?.setAttribute('data-curve-selected', list.filter((c) => c.selected).map((c) => c.id).join(','));
     state.render();
   }, [curves, mesh, frameKey]);
+
+  // The 3D sketch being edited.
+  useEffect(() => {
+    const state = stateRef.current;
+    if (!state) return;
+    disposeModel(state.sketch3d);
+    const parent = state.renderer.domElement.parentElement;
+    if (sketch3d) {
+      const radius = state.faces?.geometry.boundingSphere?.radius ?? 0;
+      const size = Math.max(radius * 1.2, 40);
+      for (const o of buildSketch3d(sketch3d, size)) state.sketch3d.add(o);
+      parent?.setAttribute('data-sketch3d-points', String(sketch3d.points.length));
+      parent?.setAttribute('data-sketch3d-curves', String(sketch3d.curves.length));
+      parent?.setAttribute('data-sketch3d-plane', sketch3d.plane ? `${sketch3d.plane.axis}@${sketch3d.plane.offset}` : '');
+      parent?.setAttribute('data-sketch3d-states', sketch3d.points.map((g) => g.state[0]).join(''));
+    } else {
+      for (const a of ['points', 'curves', 'plane', 'states']) parent?.removeAttribute(`data-sketch3d-${a}`);
+    }
+    state.render();
+  }, [sketch3d, mesh]);
 
   // Overlay (sketch regions): translucent faces and their boundary edges.
   useEffect(() => {

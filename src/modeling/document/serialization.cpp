@@ -1011,7 +1011,7 @@ Result<PartDocument> PartDocument::fromJson(std::string_view text, std::shared_p
             if (f.contains("sketch")) spec.sketch = sketchFromJson(f.at("sketch"));
             if (f.contains("sketch3d")) {
                 auto d = sketch3dFromJson(f.at("sketch3d").dump());
-                if (!d) return R::failure(ErrorCode::ParseError, "feature '" + spec.id + "': " + d.error().message);
+                if (!d) return R::failure(ErrorCode::ParseError, "feature '" + spec.id + "', 3D sketch data: " + d.error().message);
                 spec.sketch3d = std::move(d).value();
             }
             if (f.contains("tables")) {
