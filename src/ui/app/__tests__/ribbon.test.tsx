@@ -331,12 +331,35 @@ describe('part ribbon', () => {
       ['Операции', ['Формообразующие', 'Кромки', 'Тела', 'Другие операции']],
       ['Массивы', ['Массивы операций']],
       ['Вспомогательная геометрия', ['Вспомогательные элементы', 'Справочные данные']],
-      ['Анализ', ['Измерения', 'Исполнения', 'Обмен']],
+      ['Анализ', ['Измерения', 'Анализ геометрии', 'Исполнения', 'Обмен']],
     ]);
     expect(ids(r.quick)).toEqual(['doc-new', 'doc-open', 'doc-save', 'doc-create-drawing', 'undo', 'redo']);
     expect(ids(group(r, 'sketch', 'sketch'))).toEqual(['sketchPlane', 'sketch-draw', 'add-Sketch']);
     expect(ids(group(r, 'features', 'body'))).toEqual(['add-Extrude', 'add-cut']);
     expect(ribbonProblems(r.tabs, r.quick)).toEqual([]);
+  });
+
+  test('geometry analysis (B6): a command per kind, the open one is active, a click asks for its panel', () => {
+    const toggleAnalysis = jest.fn();
+    const r = partRibbon(t, partState({ analysis: 'zebra' }), { ...partActions(), toggleAnalysis });
+    const items = group(r, 'analysis', 'geometryAnalysis') as RibbonCommand[];
+    expect(items.map((c) => c.testId)).toEqual([
+      'ribbon-analysis-draft',
+      'ribbon-analysis-thickness',
+      'ribbon-analysis-curvature',
+      'ribbon-analysis-comb',
+      'ribbon-analysis-zebra',
+      'ribbon-analysis-check',
+      'ribbon-analysis-compare',
+      'ribbon-analysis-undercut',
+    ]);
+    expect(items.filter((c) => c.active).map((c) => c.testId)).toEqual(['ribbon-analysis-zebra']);
+    items[0].onClick?.();
+    expect(toggleAnalysis).toHaveBeenCalledWith('draft');
+    for (const c of items) expect(hasIcon(c.icon ?? '')).toBe(true);
+    // a panel of a feature is open: the analyses are off, except the one shown
+    const busy = group(partRibbon(t, partState({ busy: true, analysis: 'check' }), partActions()), 'analysis', 'geometryAnalysis') as RibbonCommand[];
+    expect(busy.filter((c) => !c.disabled).map((c) => c.testId)).toEqual(['ribbon-analysis-check']);
   });
 
   test('bodies of level 2: the commands of the "Тела" group follow the document state', () => {

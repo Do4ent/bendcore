@@ -10,6 +10,8 @@ import type { MessageKey, Translate } from '../app/i18n';
 import type { RibbonCommand, RibbonGroup, RibbonItem, RibbonTab } from '../app/ribbonModel';
 import { FALLBACK_ICON } from '../icons';
 import { toolbarTypes } from './labels';
+import { ANALYSIS_KINDS } from './analysisForm';
+import type { AnalysisKind } from '../../wasm/bendcore_modeling_api.mjs';
 
 export type PartTabId = 'sketch' | 'features' | 'patterns' | 'reference' | 'analysis';
 
@@ -100,7 +102,7 @@ export const PART_GROUPS: Record<PartTabId, string[]> = {
   features: ['body', 'surfaces', 'holes', 'edges', 'modify', 'special', 'sheetMetal', 'bodies', 'other'],
   patterns: ['featurePatterns', 'bodyPatterns'],
   reference: ['datums', 'curves', 'referenceData'],
-  analysis: ['measure', 'configurations', 'exchange'],
+  analysis: ['measure', 'geometryAnalysis', 'configurations', 'exchange'],
 };
 
 export interface CatalogType {
@@ -123,6 +125,8 @@ export interface PartRibbonState {
   /** null: the section tool is unavailable (no model). */
   section: boolean | null;
   configurationRows: number;
+  /** Analysis shown in the panel (B6); null: the panel is closed. */
+  analysis?: AnalysisKind | null;
   /** The part has bodies / inserted parts with a link (A6). */
   bodies?: number;
   derivedSources?: number;
@@ -146,6 +150,8 @@ export interface PartRibbonActions {
   addFeature(type: string, options?: Record<string, string>): void;
   toggleMeasure(): void;
   toggleSection(): void;
+  /** Opens the panel of a geometry analysis (docs/modeling/ANALYSIS_LEVEL2.md); a second click closes it. */
+  toggleAnalysis?: (kind: AnalysisKind) => void;
   insertMesh(e: ChangeEvent<HTMLInputElement>): void;
   checkConfigurations(): void;
   /** Bodies of level 2 (A6): the part's bodies as a separate file with a link, an inserted part, an updated link. */
@@ -321,6 +327,19 @@ export function partRibbon(t: Translate, s: PartRibbonState, a: PartRibbonAction
     disabled: s.section === null,
     onClick: a.toggleSection,
   });
+  for (const kind of ANALYSIS_KINDS) {
+    push('geometryAnalysis', {
+      id: `analysis:${kind}`,
+      testId: `ribbon-analysis-${kind}`,
+      icon: `analysis-${kind}`,
+      label: t(`ribbon.analysis.${kind}` as MessageKey),
+      tip: t(`ribbon.tip.analysis.${kind}` as MessageKey),
+      size: kind === 'draft' || kind === 'thickness' || kind === 'check' || kind === 'zebra' ? 'large' : 'small',
+      active: s.analysis === kind,
+      disabled: docOff && s.analysis !== kind,
+      onClick: () => a.toggleAnalysis?.(kind),
+    });
+  }
   push('configurations', {
     id: 'checkConfigurations',
     testId: 'ribbon-check-configurations',

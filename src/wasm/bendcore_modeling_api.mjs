@@ -512,6 +512,37 @@ export class PartDocumentHandle {
   }
 
   /**
+   * Geometry analysis (docs/modeling/ANALYSIS_LEVEL2.md). Saved analyses with their elements found again:
+   * [{ id, name, kind, numbers, texts, elements: [{ kind, name, index }], dangling, reason }].
+   */
+  analyses() {
+    return this.#call('docAnalyses');
+  }
+
+  /** { kind, name?, numbers?, texts?, elements?: [{ kind, index }] } (indices of the target shape) -> id. */
+  addAnalysis(spec) {
+    return this.#call('docAddAnalysis', spec);
+  }
+
+  editAnalysis(id, edits) {
+    return this.#call('docEditAnalysis', id, edits);
+  }
+
+  removeAnalysis(id) {
+    return this.#call('docRemoveAnalysis', id);
+  }
+
+  /**
+   * Runs an analysis (a spec as of addAnalysis, or the id of a saved one) without changing the model: the
+   * result is arrays over the vertices of its own mesh (draft, thickness, curvature, compare, undercut), a
+   * comb of curvature or a list of findings (check). options.referenceBrep: text BRep that replaces the
+   * reference of a comparison. A zebra has no result of the kernel: the viewer draws it.
+   */
+  runAnalysis(spec, options) {
+    return this.#call('docRunAnalysis', spec, options);
+  }
+
+  /**
    * Solves sketch data in the context of sketch node `featureId` (variables, placement, projected
    * edges) without changing the document (docs/ui/SKETCH_EDITOR.md): solved points and curves,
    * intersections, dof, definition, conflicting/redundant constraints, profile regions and the

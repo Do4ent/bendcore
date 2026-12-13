@@ -125,7 +125,15 @@ declare module 'three' {
     color: Color;
     emissive: Color;
     shininess: number;
-    constructor(params?: MaterialParameters & { emissive?: number | string; shininess?: number; depthWrite?: boolean });
+    constructor(params?: MaterialParameters & { emissive?: number | string; shininess?: number; depthWrite?: boolean; vertexColors?: boolean });
+  }
+
+  export class ShaderMaterial extends Material {
+    constructor(params?: MaterialParameters & {
+      vertexShader?: string;
+      fragmentShader?: string;
+      uniforms?: Record<string, { value: unknown }>;
+    });
   }
 
   export class MeshBasicMaterial extends Material {

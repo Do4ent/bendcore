@@ -35,6 +35,8 @@ import type {
   PartMaterial,
   PartMesh,
   SavedMeasurementInfo,
+  SavedAnalysisInfo,
+  AnalysisKind,
   SavedSectionInfo,
   PartProperties,
   MeasureVariableSpec,
@@ -54,6 +56,9 @@ import { ReferenceMeshPanel } from '../kernel/ReferenceMeshPanel';
 import type { ReferenceMeshEdits } from '../kernel/ReferenceMeshPanel';
 import { MeasurePanel, SectionPanel } from '../kernel/ViewToolsPanel';
 import { SavedMeasurementsPanel, SavedSectionsPanel } from '../kernel/SavedViewsPanel';
+import AnalysisPanel from './AnalysisPanel';
+import type { AnalysisHighlight } from './AnalysisPanel';
+import type { AnalysisOverlay } from '../kernel/KernelViewport';
 import ExportDialog from '../exchange/ExportDialog';
 import type { ExportFormat, ExportOptions } from '../exchange/exchange';
 import { activeSection, datumPlaneIds, liveSectionSpec, measureOfRow, savedPlane, visibilityEdits } from '../kernel/savedViews';
@@ -204,6 +209,11 @@ export interface PartModelerState {
   /** Saved sections and measurements, as the document lists them (docs/ui/KERNEL_VIEWPORT.md). */
   savedSections: SavedSectionInfo[];
   savedMeasures: SavedMeasurementInfo[];
+  /** Saved geometry analyses (B6) and the analysis the panel shows. */
+  savedAnalyses: SavedAnalysisInfo[];
+  analysisKind: AnalysisKind | null;
+  /** Faces and edges an analysis row highlights in the viewport (replace the picked ones while set). */
+  analysisHighlight: AnalysisHighlight | null;
   /** Saved measurement drawn in the viewport. */
   shownMeasureId: string | null;
 }
@@ -323,6 +333,10 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
   const [savedSections, setSavedSections] = useState<SavedSectionInfo[]>([]);
   const [savedMeasures, setSavedMeasures] = useState<SavedMeasurementInfo[]>([]);
   const [shownMeasureId, setShownMeasureId] = useState<string | null>(null);
+  const [savedAnalyses, setSavedAnalyses] = useState<SavedAnalysisInfo[]>([]);
+  const [analysisKind, setAnalysisKind] = useState<AnalysisKind | null>(null);
+  const [analysisOverlay, setAnalysisOverlay] = useState<AnalysisOverlay | null>(null);
+  const [analysisHighlight, setAnalysisHighlight] = useState<AnalysisHighlight | null>(null);
   /** Export dialog (docs/modeling/EXCHANGE_LEVEL2.md): the format a ribbon command preselects. */
   const [exportDialog, setExportDialog] = useState<{ format?: ExportFormat; pmi: boolean } | null>(null);
   const [meshGeoms, setMeshGeoms] = useState<ReadonlyMap<string, MeshGeometry>>(new Map());
@@ -446,7 +460,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     const doc = docRef.current;
     if (!doc) return;
     try {
-      const [features, state, variables, properties, shown, configurations, meshList, documentProperties, sectionList, measureList, sheetMetal, measures, rules, violations, project, derived, surfaces] = await Promise.all([
+      const [features, state, variables, properties, shown, configurations, meshList, documentProperties, sectionList, measureList, sheetMetal, measures, rules, violations, project, derived, surfaces, analysisList] = await Promise.all([
         doc.features(),
         doc.state(),
         doc.variables(),
@@ -464,6 +478,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
         doc.projectVariables(),
         doc.derivedSources(),
         doc.surfaceBodies(),
+        doc.analyses(),
       ]);
       // Display meshes: fetched again only when the placement of a mesh changed.
       const cache = meshCacheRef.current;
@@ -496,6 +511,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       setMeshes(meshList);
       setSavedSections(sectionList);
       setSavedMeasures(measureList);
+      setSavedAnalyses(analysisList);
       setMeshGeoms(geoms);
       setShownBodies(bodies);
       // Surface bodies: hidden ones leave the mesh of the final shape; a failed knit shows the shape before it with
@@ -1075,6 +1091,9 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       return parts.reduce((a, b) => a + b, 0);
     },
   });
+  // A pick in the viewport replaces the faces and edges an analysis row highlighted.
+  const pickedKey = JSON.stringify([sel.selected.faces, sel.selected.edges]);
+  useEffect(() => setAnalysisHighlight(null), [pickedKey]);
   const selRef = useRef(sel);
   selRef.current = sel;
 
@@ -1558,6 +1577,9 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     meshes,
     savedSections,
     savedMeasures,
+    savedAnalyses,
+    analysisKind,
+    analysisHighlight,
     shownMeasureId,
   };
   useEffect(() => {
@@ -1619,6 +1641,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       redoName: docState?.redoHistory.at(-1)?.name ?? null,
       canCreateDrawing: Boolean(onCreateDrawing),
       measuring: tools.measurePanel.active,
+      analysis: analysisKind,
       section: tools.sectionPanel && !tools.sectionPanel.disabled && !busyPanel ? tools.sectionPanel.state.enabled : null,
       configurationRows: snapshot.configurations?.rows.length ?? 0,
       bodies: snapshot.properties?.counts.solids ?? 0,
@@ -1657,6 +1680,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       ),
       addFeature: (type, options) => openAdd(type, options),
       toggleMeasure: () => tools.measurePanel.onActive(!tools.measurePanel.active),
+      toggleAnalysis: (kind) => setAnalysisKind((k) => (k === kind ? null : kind)),
       toggleSection: () => {
         const sp = tools.sectionPanel;
         if (sp) sp.onChange({ ...sp.state, enabled: !sp.state.enabled });
@@ -2004,8 +2028,8 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
           <KernelViewport
             mesh={mesh}
             selectedFace={null}
-            selectedFaces={measuring ? toolFaces : slot && slot.kind === 'face' ? pickedIndices : selecting ? sel.selected.faces : []}
-            selectedEdges={measuring ? toolEdges : slot && slot.kind === 'edge' ? pickedIndices : freeEdges.length > 0 ? freeEdges : selecting ? sel.selected.edges : []}
+            selectedFaces={analysisHighlight ? analysisHighlight.faces : measuring ? toolFaces : slot && slot.kind === 'face' ? pickedIndices : selecting ? sel.selected.faces : []}
+            selectedEdges={analysisHighlight ? analysisHighlight.edges : measuring ? toolEdges : slot && slot.kind === 'edge' ? pickedIndices : freeEdges.length > 0 ? freeEdges : selecting ? sel.selected.edges : []}
             selectedBodies={selecting ? sel.selected.bodies : []}
             filter={sel.filter}
             faceTypes={mesh?.faceTypes ?? null}
@@ -2026,6 +2050,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
             datums={datums}
             curves={curves}
             onPickCurve={onPickCurve}
+            analysis={analysisOverlay}
             overlay={overlay}
             autoFrame="first"
             frameKey={frameKey}
@@ -2155,6 +2180,36 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
               onFlip={(id, flip) => editSection(id, { flip })}
               onRemove={(id) => void run((d) => d.removeSection(id))}
             />
+            {analysisKind && (
+              <AnalysisPanel
+                kind={analysisKind}
+                onKind={setAnalysisKind}
+                onClose={() => {
+                  setAnalysisKind(null);
+                  setAnalysisOverlay(null);
+                  setAnalysisHighlight(null);
+                }}
+                hasBody={(snapshot.properties?.counts.solids ?? 0) > 0}
+                features={snapshot.features}
+                selection={sel.selected}
+                saved={savedAnalyses}
+                modelKey={mesh}
+                run={(spec, options) => {
+                  const doc = docRef.current;
+                  if (!doc) return Promise.reject(new Error(t('part.failed')));
+                  return doc.runAnalysis(spec, options);
+                }}
+                save={(spec) =>
+                  run(async (d) => {
+                    await d.addAnalysis(spec);
+                  })
+                }
+                rename={(id, name) => void run((d) => d.editAnalysis(id, { name }))}
+                remove={(id) => void run((d) => d.removeAnalysis(id))}
+                onOverlay={setAnalysisOverlay}
+                onHighlight={setAnalysisHighlight}
+              />
+            )}
             <SavedMeasurementsPanel
               rows={savedMeasures}
               canSave={tools.savableMeasure !== null && !busyPanel}

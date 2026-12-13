@@ -44,6 +44,8 @@ import {
 } from './selection';
 import type { BoxResult, SelectOp, SelectionFilter } from './selection';
 import type { MeshPick, ReferenceMeshDisplay } from './referenceMeshObject';
+import { ZEBRA_VERTEX_GLSL, zebraFragmentGlsl, zebraProblem, zebraUniforms } from './zebra';
+import type { ZebraParams } from './zebra';
 
 export type { MeshPick, ReferenceMeshDisplay, BoxResult, SelectOp, SelectionFilter };
 
@@ -114,6 +116,20 @@ export interface MeasureOverlay {
   label: string;
 }
 
+/**
+ * Result of a geometry analysis drawn over the model (docs/modeling/ANALYSIS_LEVEL2.md). The model is not
+ * changed: `mesh` with `colors` (rgb per vertex) is a colour map drawn in front of the faces, `lines` and
+ * `points` are combs, findings and extremes, `zebra` replaces the shading of the model by stripes.
+ */
+export interface AnalysisOverlay {
+  mesh?: { positions: Float32Array; normals: Float32Array; indices: Uint32Array } | null;
+  colors?: Float32Array | null;
+  lines?: readonly { points: ArrayLike<number>; color: number }[];
+  /** xyz triples drawn as dots */
+  points?: readonly { points: ArrayLike<number>; color: number; size?: number }[];
+  zebra?: ZebraParams | null;
+}
+
 export interface KernelViewportProps {
   mesh: KernelMesh | null;
   selectedFace: number | null;
@@ -155,6 +171,8 @@ export interface KernelViewportProps {
    */
   boxSelect?: boolean;
   onBoxSelect?: (result: BoxResult, op: SelectOp, kind: 'inside' | 'cross') => void;
+  /** A geometry analysis drawn over the model (colour map, comb, zebra); not pickable. */
+  analysis?: AnalysisOverlay | null;
   /** Translucent mesh drawn over the model (e.g. sketch regions); not pickable. */
   overlay?: KernelMesh | null;
   /**
@@ -221,6 +239,10 @@ interface SceneState {
   datums: THREE.Group;
   /** spatial curves (pickable lines) */
   curves: THREE.Group;
+  /** geometry analysis: colour map, lines, points */
+  analysis: THREE.Group;
+  /** the shading material of the faces while a zebra is shown */
+  zebraBackup: THREE.Material | null;
   clip: THREE.Plane | null;
   /** measurement label: anchor in model coordinates, element placed over the viewport */
   label: { anchor: THREE.Vector3; element: HTMLDivElement } | null;
@@ -426,6 +448,7 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
   selectedFaces,
   selectedEdges,
   overlay,
+  analysis = null,
   autoFrame = 'always',
   frameKey,
   bodyCount = null,
@@ -518,6 +541,8 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
     scene.add(datumsGroup);
     const curvesGroup = new THREE.Group();
     scene.add(curvesGroup);
+    const analysisGroup = new THREE.Group();
+    scene.add(analysisGroup);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.screenSpacePanning = true;
@@ -544,6 +569,8 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
       marks: marksGroup,
       datums: datumsGroup,
       curves: curvesGroup,
+      analysis: analysisGroup,
+      zebraBackup: null,
       clip: null,
       label: null,
       framed: false,
@@ -889,6 +916,7 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
     if (!state) return;
     disposeModel(state.model);
     state.faces = null;
+    state.zebraBackup = null;
     state.edgeBuffers = null;
     if (mesh && mesh.indices.length > 0) {
       const faces = buildFaces(mesh);
@@ -1001,6 +1029,81 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
     parent?.setAttribute('data-curve-selected', list.filter((c) => c.selected).map((c) => c.id).join(','));
     state.render();
   }, [curves, mesh, frameKey]);
+
+  // Geometry analysis: colour map over the faces, lines and dots, zebra shading of the model.
+  useEffect(() => {
+    const state = stateRef.current;
+    if (!state) return;
+    disposeModel(state.analysis);
+    const parent = state.renderer.domElement.parentElement;
+    const a = analysis;
+    if (a?.mesh && a.mesh.indices.length > 0 && a.colors && a.colors.length === a.mesh.positions.length) {
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(a.mesh.positions, 3));
+      geometry.setAttribute('normal', new THREE.BufferAttribute(a.mesh.normals, 3));
+      geometry.setAttribute('color', new THREE.BufferAttribute(a.colors, 3));
+      geometry.setIndex(new THREE.BufferAttribute(a.mesh.indices, 1));
+      const material = new THREE.MeshPhongMaterial({
+        vertexColors: true,
+        shininess: 20,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      const object = new THREE.Mesh(geometry, material);
+      object.name = 'analysis-map';
+      state.analysis.add(object);
+    }
+    for (const line of a?.lines ?? []) {
+      if (line.points.length >= 6) {
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(line.points as ArrayLike<number>), 3));
+        const o = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: line.color, depthTest: false }));
+        o.renderOrder = 12;
+        o.name = 'analysis-lines';
+        state.analysis.add(o);
+      }
+    }
+    for (const dots of a?.points ?? []) {
+      if (dots.points.length >= 3) {
+        const o = pointsObject(dots.points, dots.color, dots.size ?? 9, 'analysis-points');
+        o.renderOrder = 13;
+        state.analysis.add(o);
+      }
+    }
+    // Zebra: the shading material of the model becomes a shader of the stripes (selected faces keep theirs).
+    const faces = state.faces;
+    if (faces && Array.isArray(faces.material)) {
+      const materials = faces.material as THREE.Material[];
+      if (state.zebraBackup && a?.zebra == null) {
+        materials[0].dispose();
+        materials[0] = state.zebraBackup;
+        state.zebraBackup = null;
+      }
+      if (a?.zebra && zebraProblem(a.zebra) === null) {
+        const u = zebraUniforms(a.zebra);
+        const shader = new THREE.ShaderMaterial({
+          vertexShader: ZEBRA_VERTEX_GLSL,
+          fragmentShader: zebraFragmentGlsl(),
+          uniforms: {
+            uCount: { value: u.count },
+            uWidth: { value: u.width },
+            uDir: { value: new THREE.Vector3(...u.dir) },
+            uMode: { value: u.mode },
+          },
+          polygonOffset: true,
+          polygonOffsetFactor: 1,
+          polygonOffsetUnits: 1,
+        });
+        if (!state.zebraBackup) state.zebraBackup = materials[0];
+        else materials[0].dispose();
+        materials[0] = shader;
+      }
+    }
+    parent?.setAttribute('data-analysis', a ? (a.zebra ? 'zebra' : a.mesh ? 'map' : 'lines') : 'none');
+    parent?.setAttribute('data-analysis-vertices', String(a?.mesh ? a.mesh.positions.length / 3 : 0));
+    state.render();
+  }, [analysis, mesh]);
 
   // Overlay (sketch regions): translucent faces and their boundary edges.
   useEffect(() => {
