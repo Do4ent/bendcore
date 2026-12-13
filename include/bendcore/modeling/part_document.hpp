@@ -13,6 +13,7 @@
 #include <bendcore/modeling/parametrics.hpp>
 #include <bendcore/modeling/saved_views.hpp>
 #include <bendcore/modeling/part_sketch.hpp>
+#include <bendcore/modeling/sketch3d.hpp>
 #include <bendcore/kernel/reference_mesh.hpp>
 
 #include <BRepTools_History.hxx>
@@ -172,6 +173,9 @@ public:
     // Sketch data of a sketch node (nullptr for other features) and the values of
     // sketchExpressions(*sketch()) in the same order.
     const SketchData* sketch() const noexcept { return sketch_; }
+    // Data of a Sketch3D node (nullptr for other features); its values (sketch3dExpressions order) are in sketchValues().
+    const Sketch3DData* sketch3d() const noexcept { return sketch3d_; }
+    void setSketch3D(const Sketch3DData* data) noexcept { sketch3d_ = data; }
     const std::vector<double>& sketchValues() const noexcept { return sketchValues_; }
     // Evaluated table of the feature's tableSpecs(); throws std::out_of_range for another name.
     const EvaluatedTable& table(const std::string& name) const { return tables_.at(name); }
@@ -190,6 +194,7 @@ private:
     std::map<std::string, std::string> options_;
     std::map<std::string, const LinkedFeature*> links_;
     const SketchData* sketch_ = nullptr;
+    const Sketch3DData* sketch3d_ = nullptr;
     std::vector<double> sketchValues_;
     std::map<std::string, EvaluatedTable> tables_;
     std::shared_ptr<const NamedShape> external_;
@@ -218,6 +223,8 @@ public:
     virtual std::vector<std::string> expressionFreeVariables() const { return {}; }
     // true: the node carries SketchData (sketch features).
     virtual bool hasSketchData() const { return false; }
+    // true: the node carries Sketch3DData (the Sketch3D feature, B2b).
+    virtual bool hasSketch3DData() const { return false; }
     // false: execute() never reads context.input() and returns no shape (sketch, datum). A node
     // of such a feature without references does not depend on the body before it: its input
     // hash leaves the body chain out, so an edit upstream does not recompute it.
@@ -248,6 +255,7 @@ struct FeatureSpec {
     bool suppressed = false;
     std::map<std::string, std::string> links;       // slot -> id of an earlier feature
     std::optional<SketchData> sketch;               // sketch features only
+    std::optional<Sketch3DData> sketch3d;           // Sketch3D only
     std::map<std::string, FeatureTable> tables;     // by FeatureTable name; cells are expressions
 };
 
@@ -274,6 +282,7 @@ struct FeatureInfo {
     std::map<std::string, std::string> links;
     std::map<std::string, FeatureTable> tables;     // expressions as stored
     std::optional<SketchData> sketch;
+    std::optional<Sketch3DData> sketch3d;
     std::shared_ptr<const SketchResult> sketchResult;
     std::shared_ptr<const DatumResult> datum;
     std::shared_ptr<const CurveResult> curve;
@@ -603,6 +612,15 @@ public:
     // parses; at most spec.maxRows rows. InvalidInput otherwise.
     Status setTable(const std::string& id, const std::string& name, FeatureTable table);
     Status setSketch(const std::string& id, SketchData sketch);
+    // Replaces the data of a Sketch3D node (B2b). Errors: unknown feature, a feature without 3D sketch data,
+    // malformed data or an expression that does not parse.
+    Status setSketch3D(const std::string& id, Sketch3DData sketch);
+    // Solves 3D sketch data that is not (yet) in the document, for the editor: expressions are evaluated with the
+    // variables of the document, the references (slots vertices, edges, faces) are resolved against the body
+    // before node `beforeId` (empty: the final body). Conflicting constraints are reported, not an error.
+    Result<Sketch3DSolved> solveSketch3DDraft(const Sketch3DData& data,
+                                              const std::map<std::string, std::vector<TopoReference>>& references,
+                                              const std::string& beforeId = {}) const;
     Status setLabel(const std::string& id, const std::string& label);
     // Features at index >= position are rolled back; nullopt removes the marker.
     Status setRollback(std::optional<std::size_t> position);
@@ -729,7 +747,7 @@ public:
     // Version 15 adds curves of level 2 (B2a: features Helix, CurveThroughPoints, ProjectedCurve,
     // IntersectionCurve, CompositeCurve, EquationCurve, SplitLine, Spring, ModeledThread; a sweep or
     // a curve pattern along a curve node); a reader of version 15 reads the content of 14.
-    static constexpr int kFormatVersion = 16;
+    static constexpr int kFormatVersion = 17;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).

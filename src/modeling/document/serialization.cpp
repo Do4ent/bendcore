@@ -727,6 +727,19 @@ bool usesCurvesLevel2(const NodeDefinition& n) {
     return binormal != n.options.end() && binormal->second == "axis";
 }
 
+// 3D sketch (docs/modeling/SKETCH3D.md, B2b): a Sketch3D node and a Loft whose guides or centre line are curves
+// (options guides/centerline = "curve") make the document v17, so that older versions refuse a file whose 3D
+// sketch or curve guides they would not reproduce.
+bool usesSketch3D(const NodeDefinition& n) {
+    if (n.type == "Sketch3D" || n.sketch3d.has_value()) return true;
+    if (n.type != "Loft") return false;
+    for (const char* name : {"guides", "centerline"}) {
+        const auto it = n.options.find(name);
+        if (it != n.options.end() && it->second == "curve") return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
@@ -765,8 +778,10 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         for (const auto& n : nodes_) bodies2 = bodies2 || usesBodiesLevel2(*n);
         bool curves2 = false;
         for (const auto& n : nodes_) curves2 = curves2 || usesCurvesLevel2(*n);
+        bool sketch3d = false;
+        for (const auto& n : nodes_) sketch3d = sketch3d || usesSketch3D(*n);
         json doc{{"format", kFormatName},
-                 {"version", loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
+                 {"version", sketch3d ? 17 : loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
         json vars = json::array();
         for (const auto& [name, expr] : variables_) vars.push_back(json{{"name", name}, {"expression", expr}});
         doc["variables"] = vars;
@@ -789,6 +804,7 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
                    {"references", refs},
                    {"links", n->links}};
             if (n->sketch) f["sketch"] = sketchToJson(*n->sketch);
+            if (n->sketch3d) f["sketch3d"] = json::parse(sketch3dToJson(*n->sketch3d));
             json tables = json::object();
             for (const auto& [name, t] : n->tables)
                 if (!t.rows.empty()) tables[name] = json{{"columns", t.columns}, {"rows", t.rows}};
@@ -993,6 +1009,11 @@ Result<PartDocument> PartDocument::fromJson(std::string_view text, std::shared_p
             }
             spec.links = f.value("links", std::map<std::string, std::string>());
             if (f.contains("sketch")) spec.sketch = sketchFromJson(f.at("sketch"));
+            if (f.contains("sketch3d")) {
+                auto d = sketch3dFromJson(f.at("sketch3d").dump());
+                if (!d) return R::failure(ErrorCode::ParseError, "feature '" + spec.id + "': " + d.error().message);
+                spec.sketch3d = std::move(d).value();
+            }
             if (f.contains("tables")) {
                 if (!f.at("tables").is_object()) return R::failure(ErrorCode::ParseError, "feature '" + spec.id + "': tables must be an object");
                 for (const auto& [name, t] : f.at("tables").items()) {

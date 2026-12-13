@@ -74,6 +74,9 @@ std::vector<std::string> curveLinkTypes();
 // SplitLine, Spring, ModeledThread (curve_features.cpp, docs/modeling/CURVES_LEVEL2.md).
 void addCurveFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 
+// Sketch3D (sketch3d_features.cpp, docs/modeling/SKETCH3D.md).
+void addSketch3DFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
+
 void addSketchFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 void addBodyFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 // Sweep, Loft, Rib, ThreadedHole, BodyBoolean, DeleteBody, BodyLinearPattern,

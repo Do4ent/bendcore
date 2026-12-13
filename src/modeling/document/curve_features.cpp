@@ -69,7 +69,7 @@ constexpr double kDeg = M_PI / 180.0;
 
 const std::vector<std::string>& curveNodeTypes() {
     static const std::vector<std::string> types = {"Helix",           "CurveThroughPoints", "ProjectedCurve",
-                                                   "IntersectionCurve", "CompositeCurve",     "EquationCurve"};
+                                                   "IntersectionCurve", "CompositeCurve",     "EquationCurve",  "Sketch3D"};
     return types;
 }
 

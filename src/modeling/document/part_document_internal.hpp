@@ -44,6 +44,7 @@ struct NodeDefinition {
     std::map<std::string, std::string> links;
     std::map<std::string, FeatureTable> tables;
     std::optional<SketchData> sketch;
+    std::optional<Sketch3DData> sketch3d;
     bool suppressed = false;
 };
 
