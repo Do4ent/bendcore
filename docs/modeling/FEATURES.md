@@ -503,6 +503,15 @@ x(t), y(t), z(t) (`EquationCurve`); линия разъёма грани (`Split
 Формат файла — v15. Подробно — `docs/modeling/CURVES_LEVEL2.md`. Тесты: `features_curves`, `document_curves2`,
 `wasm_curves_level2`, `curves_level2.spec.ts`.
 
+### 11.5. 3D-эскиз (B2b)
+
+Узел-кривая `Sketch3D`: отрезки, дуги (по трём точкам и по центру), сплайны в пространстве; точки привязываются к
+вершинам, рёбрам и граням модели; связи и размеры — выражения документа, решатель на Eigen (Левенберг — Марквардт) с
+диагностикой степеней свободы и противоречий по именам. Результат — траектория и направляющая `Sweep`, путь
+`CurvePattern`, направляющие и центральная линия `Loft` (`guides`/`centerline` = `curve`), вход `CompositeCurve`.
+Формат файла — v17. Подробно — `docs/modeling/SKETCH3D.md`. Тесты: `modeling_sketch3d_solver`,
+`modeling_document_sketch3d`, `wasm_sketch3d`, `sketch3d.spec.ts`.
+
 ## 12. Многотельная деталь
 
 Файл `bodies.cpp`; тела — `TopoDS_Solid` составного результата (`solidsOf`, `makeCompound`).

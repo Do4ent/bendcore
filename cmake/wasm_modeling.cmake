@@ -107,6 +107,12 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/curves_level2.test.mjs"
             --module "${BENDCORE_WASM_MODELING_OUT}")
   set_tests_properties(wasm_curves_level2 PROPERTIES TIMEOUT 1200)
+  # 3D sketch (PART_LEVEL2_PLAN B2b): box of twelve segments, tetrahedron, attachment to a cylindrical
+  # face, diagnostics, sweep along a polyline with rounded corners, v17.
+  add_test(NAME wasm_sketch3d
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/sketch3d.test.mjs"
+            --module "${BENDCORE_WASM_MODELING_OUT}")
+  set_tests_properties(wasm_sketch3d PROPERTIES TIMEOUT 600)
   # Parametrics of level 2 (PART_LEVEL2_PLAN C3): conditions, measure variables, rules, project
   # variables, CSV/XLSX of the configuration table, old files.
   add_test(NAME wasm_parametrics_level2

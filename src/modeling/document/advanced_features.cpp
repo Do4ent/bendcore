@@ -251,6 +251,19 @@ constexpr int kMaxGuides = 6;
 Result<std::optional<TopoDS_Wire>> optionalCurve(const FeatureContext& ctx, const std::string& source, const std::string& link,
                                                  const std::string& edges, std::vector<std::shared_ptr<const NamedShape>>& names) {
     using R = Result<std::optional<TopoDS_Wire>>;
+    if (source == "curve") {
+        // The curve link: "guide<i>" -> "guideCurve<i>", "centerSketch" -> "centerCurve".
+        std::string curveLink = link;
+        const auto at = curveLink.rfind("Sketch");
+        if (at != std::string::npos) curveLink.replace(at, 6, "Curve");
+        else if (curveLink.rfind("guide", 0) == 0) curveLink = "guideCurve" + curveLink.substr(5);
+        if (!ctx.link(curveLink)) return std::optional<TopoDS_Wire>();
+        auto shape = linkedCurveShape(ctx, curveLink.c_str());
+        if (!shape) return R::failure(shape.error().code, shape.error().message);
+        auto w = singleWire(shape.value());
+        if (!w) return R::failure(w.error().code, w.error().message);
+        return std::optional<TopoDS_Wire>(w.value());
+    }
     if (source == "edges") {
         const auto& refs = ctx.references(edges);
         if (refs.empty()) return std::optional<TopoDS_Wire>();
@@ -287,8 +300,8 @@ public:
     std::vector<OptionSpec> optionSpecs() const override {
         return withMode({{"surface", {"smooth", "ruled"}},
                          {"closed", {"false", "true"}},
-                         {"guides", {"sketch", "edges"}},
-                         {"centerline", {"none", "sketch", "edges"}},
+                         {"guides", {"sketch", "edges", "curve"}},
+                         {"centerline", {"none", "sketch", "edges", "curve"}},
                          {"startCondition", {"none", "normal", "tangentFace", "curvatureFace"}},
                          {"endCondition", {"none", "normal", "tangentFace", "curvatureFace"}},
                          {"result", {"solid", "surface"}},
@@ -299,6 +312,8 @@ public:
         for (int i = 1; i <= kMaxSections; ++i) slots.push_back({"section" + std::to_string(i), {"Sketch"}, i > 2});
         for (int i = 1; i <= kMaxGuides; ++i) slots.push_back({"guide" + std::to_string(i), {"Sketch"}, true});
         slots.push_back({"centerSketch", {"Sketch"}, true});
+        for (int i = 1; i <= kMaxGuides; ++i) slots.push_back({"guideCurve" + std::to_string(i), curveLinkTypes(), true});
+        slots.push_back({"centerCurve", curveLinkTypes(), true});
         return slots;
     }
     // Pairs "section, vertex" (both from 1): the vertices of the contours matched in the order of the rows.

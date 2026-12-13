@@ -669,6 +669,17 @@ Result<std::string> PartDocument::addFeature(FeatureSpec spec, std::optional<std
     } else if (spec.sketch) {
         return Result<std::string>::failure(ErrorCode::InvalidInput, spec.type + " does not take sketch data");
     }
+    if (feature->hasSketch3DData()) {
+        n->sketch3d = spec.sketch3d ? std::move(*spec.sketch3d) : Sketch3DData{};
+        auto st = checkSketch3D(*n->sketch3d);
+        if (!st) return Result<std::string>::failure(st.error().code, st.error().message);
+        for (const std::string* e : sketch3dExpressions(*n->sketch3d)) {
+            auto ck = checkExpression(*e);
+            if (!ck) return Result<std::string>::failure(ck.error().code, "3D sketch: " + ck.error().message);
+        }
+    } else if (spec.sketch3d) {
+        return Result<std::string>::failure(ErrorCode::InvalidInput, spec.type + " does not take 3D sketch data");
+    }
     n->id = spec.id;
     n->type = spec.type;
     n->label = spec.label.empty() ? spec.id : spec.label;
@@ -813,6 +824,55 @@ Status PartDocument::setSketch(const std::string& id, SketchData sketch) {
     return std::monostate{};
 }
 
+Status PartDocument::setSketch3D(const std::string& id, Sketch3DData sketch) {
+    Node* n = node(id);
+    if (!n) return fail(ErrorCode::InvalidInput, "no feature '" + id + "'");
+    if (!n->feature->hasSketch3DData()) return fail(ErrorCode::InvalidInput, n->type + " does not take 3D sketch data");
+    auto st = checkSketch3D(sketch);
+    if (!st) return fail(st.error().code, st.error().message);
+    for (const std::string* e : sketch3dExpressions(sketch)) {
+        auto ck = checkExpression(*e);
+        if (!ck) return fail(ck.error().code, "3D sketch: " + ck.error().message);
+    }
+    State before = captureState();
+    n->sketch3d = std::move(sketch);
+    recordEdit("edit 3D sketch " + id, std::move(before));
+    return std::monostate{};
+}
+
+Result<Sketch3DSolved> PartDocument::solveSketch3DDraft(const Sketch3DData& data,
+                                                         const std::map<std::string, std::vector<TopoReference>>& references,
+                                                         const std::string& beforeId) const {
+    using R = Result<Sketch3DSolved>;
+    std::vector<double> values;
+    for (const std::string* e : sketch3dExpressions(data)) {
+        auto v = evaluateWith(*e, variableValues_);
+        if (!v) return R::failure(ErrorCode::InvalidInput, "3D sketch expression '" + *e + "': " + v.error().message);
+        values.push_back(v.value());
+    }
+    NamedShape body;
+    if (beforeId.empty()) {
+        body = finalShape();
+    } else {
+        auto in = inputOf(beforeId);
+        if (!in) return R::failure(in.error().code, in.error().message);
+        body = std::move(in).value();
+    }
+    Sketch3DModel model;
+    for (const auto& [slot, list] : references) {
+        std::vector<TopoDS_Shape>* out = slot == "vertices" ? &model.vertices : slot == "edges" ? &model.edges
+                                         : slot == "faces"  ? &model.faces : nullptr;
+        if (!out) return R::failure(ErrorCode::InvalidInput, "3D sketch has no reference slot '" + slot + "'");
+        for (const auto& ref : list) {
+            if (body.isNull()) return R::failure(ErrorCode::InvalidInput, "there is no body to attach the 3D sketch to");
+            const Resolution r = resolveReference(ref, body);
+            if (r.method == ResolveMethod::Broken) return R::failure(ErrorCode::InvalidInput, "broken reference '" + ref.name + "': " + r.detail);
+            for (std::size_t idx : r.indices) out->push_back(body.element(ref.kind, idx));
+        }
+    }
+    return solveSketch3D(data, values, model, false);
+}
+
 Status PartDocument::setLabel(const std::string& id, const std::string& label) {
     Node* n = node(id);
     if (!n) return fail(ErrorCode::InvalidInput, "no feature '" + id + "'");
@@ -866,6 +926,7 @@ Result<FeatureInfo> PartDocument::feature(const std::string& id) const {
     info.links = n->links;
     info.tables = n->tables;
     info.sketch = n->sketch;
+    info.sketch3d = n->sketch3d;
     info.sketchResult = n->sketchResult;
     info.datum = n->datum;
     info.curve = n->curve;
@@ -1310,6 +1371,13 @@ RebuildReport PartDocument::rebuild() {
                 sketchVals.push_back(v.value());
             }
         }
+        if (s.sketch3d) {
+            for (const std::string* e : sketch3dExpressions(*s.sketch3d)) {
+                auto v = evaluateWith(*e, variableValues_);
+                if (!v) return RO::failure(ErrorCode::InvalidInput, "feature '" + s.id + "', 3D sketch expression '" + *e + "': " + v.error().message);
+                sketchVals.push_back(v.value());
+            }
+        }
         std::vector<std::string> tableErrors;
         auto tables = evaluateTables(s, tableErrors);
         if (!tableErrors.empty()) return RO::failure(ErrorCode::InvalidInput, "feature '" + s.id + "', " + tableErrors.front());
@@ -1348,6 +1416,7 @@ RebuildReport PartDocument::rebuild() {
         }
         FeatureContext ctx(s.id, *view, vals, std::move(resolved), s.options, sl, s.sketch ? &*s.sketch : nullptr,
                            sketchVals, std::move(tables));
+        if (s.sketch3d) ctx.setSketch3D(&*s.sketch3d);
         try {
             return s.feature->execute(ctx);
         } catch (const Standard_Failure& f) {
@@ -1391,6 +1460,19 @@ RebuildReport PartDocument::rebuild() {
                     sketchValues.push_back(0.0);
                     paramErrors.push_back("sketch expression #" + std::to_string(k + 1) + " '" + *exprs[k] +
                                           "': " + v.error().message);
+                }
+            }
+        }
+
+        if (n.sketch3d) {
+            const auto exprs = sketch3dExpressions(*n.sketch3d);
+            for (std::size_t k = 0; k < exprs.size(); ++k) {
+                auto v = evaluateWith(*exprs[k], variableValues_);
+                if (v) {
+                    sketchValues.push_back(v.value());
+                } else {
+                    sketchValues.push_back(0.0);
+                    paramErrors.push_back("3D sketch expression #" + std::to_string(k + 1) + " '" + *exprs[k] + "': " + v.error().message);
                 }
             }
         }
@@ -1481,6 +1563,10 @@ RebuildReport PartDocument::rebuild() {
             }
             if (n.sketch) {
                 hashSketch(h, *n.sketch);
+                for (double v : sketchValues) h.add(v);
+            }
+            if (n.sketch3d) {
+                h.add(sketch3dToJson(*n.sketch3d));
                 for (double v : sketchValues) h.add(v);
             }
             for (const auto& [name, t] : tables) {
@@ -1648,6 +1734,7 @@ RebuildReport PartDocument::rebuild() {
                 FeatureContext ctx(n.id, *view, values, std::move(resolved), n.options, links,
                                    n.sketch ? &*n.sketch : nullptr, sketchValues, tables, std::move(external),
                                    exprVariables);
+                if (n.sketch3d) ctx.setSketch3D(&*n.sketch3d);
                 Result<FeatureOutput> out = Result<FeatureOutput>::failure(ErrorCode::OperationFailed, "not executed");
                 try {
                     out = n.feature->execute(ctx);

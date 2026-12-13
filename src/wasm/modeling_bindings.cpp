@@ -544,6 +544,59 @@ std::map<std::string, std::vector<m::TopoReference>> referencesFromJs(const val&
     return out;
 }
 
+
+// ---- 3D sketch (docs/modeling/SKETCH3D.md): the data travel as plain JS objects, converted through JSON text.
+m::Sketch3DData sketch3dFromJs(const val& v) {
+    if (!isObject(v)) throw InputError("3D sketch data must be an object");
+    const std::string text = val::global("JSON").call<std::string>("stringify", v);
+    auto d = m::sketch3dFromJson(text);
+    if (!d) throw InputError(d.error().message);
+    return std::move(d).value();
+}
+
+val sketch3dToJs(const m::Sketch3DData& d) {
+    return val::global("JSON").call<val>("parse", m::sketch3dToJson(d));
+}
+
+val polylineOf(const TopoDS_Edge& e) {
+    val line = val::array();
+    if (e.IsNull()) return line;
+    BRepAdaptor_Curve ac(e);
+    GCPnts_TangentialDeflection pts(ac, 0.08, 1e-3, 2);
+    for (int k = 1; k <= pts.NbPoints(); ++k) {
+        const gp_Pnt p = pts.Value(k);
+        line.call<void>("push", point({p.X(), p.Y(), p.Z()}));
+    }
+    return line;
+}
+
+val sketch3dResultToJs(const m::Sketch3DResult& r) {
+    val o = val::object();
+    o.set("status", std::string(bendcore::modeling::sketch3d::toString(r.status)));
+    o.set("definition", r.definition);
+    o.set("dof", r.dof);
+    o.set("message", r.message);
+    val pts = val::array(), pd = val::array(), gd = val::array(), names = val::array(), conf = val::array(),
+        red = val::array(), vals = val::array(), res = val::array();
+    for (const auto& p : r.points) pts.call<void>("push", point({p[0], p[1], p[2]}));
+    for (bool b : r.pointDefined) pd.call<void>("push", b);
+    for (bool b : r.geometryDefined) gd.call<void>("push", b);
+    for (const auto& n : r.constraintNames) names.call<void>("push", n);
+    for (int k : r.conflicting) conf.call<void>("push", k);
+    for (int k : r.redundant) red.call<void>("push", k);
+    for (double v : r.constraintValues) vals.call<void>("push", v);
+    for (double v : r.constraintResiduals) res.call<void>("push", v);
+    o.set("points", pts);
+    o.set("pointDefined", pd);
+    o.set("geometryDefined", gd);
+    o.set("constraintNames", names);
+    o.set("conflicting", conf);
+    o.set("redundant", red);
+    o.set("constraintValues", vals);
+    o.set("constraintResiduals", res);
+    return o;
+}
+
 // ------------------------------------------------------------------ document views
 
 val violationsToJs(const std::vector<m::RuleViolation>& list) {
@@ -594,6 +647,7 @@ val curveToJs(const m::CurveResult& c) {
     o.set("closed", c.closed);
     o.set("components", c.components);
     o.set("deviation", c.deviation);
+    if (c.sketch3d) o.set("dof", c.sketch3d->dof);
     if (c.axis) {
         o.set("axisOrigin", point({c.axis->Location().X(), c.axis->Location().Y(), c.axis->Location().Z()}));
         o.set("axisDirection", point({c.axis->Direction().X(), c.axis->Direction().Y(), c.axis->Direction().Z()}));
@@ -721,6 +775,8 @@ val featureView(const m::FeatureInfo& f, std::size_t index) {
         o.set("datum", d);
     }
     if (f.curve) o.set("curve", curveToJs(*f.curve));
+    if (f.sketch3d) o.set("sketch3d", sketch3dToJs(*f.sketch3d));
+    if (f.curve && f.curve->sketch3d) o.set("sketch3dResult", sketch3dResultToJs(*f.curve->sketch3d));
     return o;
 }
 
@@ -1670,6 +1726,7 @@ val docAddFeature(std::uint32_t handle, val spec, val position) {
         if (present(spec["references"])) s.references = referencesFromJs(spec["references"], "spec.references");
         if (present(spec["tables"])) s.tables = tablesFromJs(spec["tables"], "spec.tables");
         if (present(spec["sketch"])) s.sketch = sketchFromJs(spec["sketch"]);
+        if (present(spec["sketch3d"])) s.sketch3d = sketch3dFromJs(spec["sketch3d"]);
         s.suppressed = optionalBool(spec, "suppressed", false, "spec");
         auto id = doc.addFeature(std::move(s), positionFromJs(position, "position"));
         if (!id) return failure(id.error());
@@ -1696,6 +1753,8 @@ val docEditFeature(std::uint32_t handle, val idValue, val edits) {
         if (present(edits["tables"])) tables = tablesFromJs(edits["tables"], "edits.tables");
         std::optional<m::SketchData> sketch;
         if (present(edits["sketch"])) sketch = sketchFromJs(edits["sketch"]);
+        std::optional<m::Sketch3DData> sketch3d;
+        if (present(edits["sketch3d"])) sketch3d = sketch3dFromJs(edits["sketch3d"]);
         std::optional<bool> suppressed;
         if (present(edits["suppressed"])) suppressed = optionalBool(edits, "suppressed", false, "edits");
 
@@ -1726,6 +1785,9 @@ val docEditFeature(std::uint32_t handle, val idValue, val edits) {
             if (sketch) {
                 if (auto s = doc.setSketch(id, *sketch); !s) return s;
             }
+            if (sketch3d) {
+                if (auto s = doc.setSketch3D(id, *sketch3d); !s) return s;
+            }
             if (suppressed) {
                 if (auto s = doc.setSuppressed(id, *suppressed); !s) return s;
             }
@@ -1740,6 +1802,25 @@ val docEditFeature(std::uint32_t handle, val idValue, val edits) {
             }
         }
         return status(result);
+    });
+}
+
+// Solves 3D sketch data for the editor (docs/modeling/SKETCH3D.md): expressions with the variables of the document,
+// references (slots vertices, edges, faces) resolved against the body before node `beforeId` (null: the final body).
+// The result has the diagnostics of the solver and one polyline per curve (null where it cannot be built).
+val docSolveSketch3D(std::uint32_t handle, val data, val references, val beforeId) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        const m::Sketch3DData d = sketch3dFromJs(data);
+        std::map<std::string, std::vector<m::TopoReference>> refs;
+        if (present(references)) refs = referencesFromJs(references, "references");
+        const std::string before = present(beforeId) ? requireString(beforeId, "beforeId") : std::string();
+        auto solved = doc.solveSketch3DDraft(d, refs, before);
+        if (!solved) return failure(solved.error());
+        val o = sketch3dResultToJs(*solved.value().result);
+        val lines = val::array();
+        for (const TopoDS_Edge& e : solved.value().edges) lines.call<void>("push", e.IsNull() ? val::null() : polylineOf(e));
+        o.set("polylines", lines);
+        return success(o);
     });
 }
 
@@ -2789,6 +2870,7 @@ EMSCRIPTEN_BINDINGS(bendcore_modeling) {
     emscripten::function("docState", &docState);
     emscripten::function("docAddFeature", &docAddFeature);
     emscripten::function("docEditFeature", &docEditFeature);
+    emscripten::function("docSolveSketch3D", &docSolveSketch3D);
     emscripten::function("docRemoveFeature", &docRemoveFeature);
     emscripten::function("docMoveFeature", &docMoveFeature);
     emscripten::function("docSetSuppressed", &docSetSuppressed);

@@ -89,6 +89,8 @@ Result<std::vector<SurfaceContour>> surfaceContoursOf(const FeatureContext& ctx,
 Result<FeatureOutput> surfaceThroughContours(
     const FeatureContext& ctx, const char* slot, const char* what,
     const std::function<Result<FeatureResult>(const SurfaceContour&, const TopoDS_Shape&)>& op);
+// Sketch3D (sketch3d_features.cpp, docs/modeling/SKETCH3D.md).
+void addSketch3DFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 
 void addSketchFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 void addBodyFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);

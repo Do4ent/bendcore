@@ -8,6 +8,7 @@ import { caption, isMessageKey, type Translate } from '../app/i18n';
 /** Toolbar order of the feature types the editor knows; the kernel catalog decides what is shown. */
 export const TOOLBAR_TYPES = [
   'Sketch',
+  'Sketch3D',
   'Extrude',
   'Revolve',
   'Hole',

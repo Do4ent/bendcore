@@ -44,7 +44,9 @@ import type {
   PartProjectVariables,
   RuleView,
   RuleViolation,
+  Sketch3DData,
   SketchData,
+  TopoReference,
   VariableView,
 } from '../../wasm/bendcore_modeling_api.mjs';
 import KernelViewport from '../kernel/KernelViewport';
@@ -73,6 +75,10 @@ import { SheetMetalPanel } from './SheetMetalPanel';
 import { kernelMessageLine, localizeKernelError } from '../app/kernelMessages';
 import FeatureTree from './FeatureTree';
 import SketchEditor from './sketch/SketchEditor';
+import Sketch3DEditor from './sketch3d/Sketch3DEditor';
+import type { Sketch3DBinding } from './sketch3d/Sketch3DEditor';
+import { emptyRefs, emptySketch3D } from './sketch3d/sketch3dModel';
+import type { Sketch3DRefs } from './sketch3d/sketch3dModel';
 import {
   FeatureForm,
   existingFeatureForm,
@@ -181,6 +187,8 @@ export interface PartModelerState {
   selection: SelectionInfo | null;
   /** Shape shown in the viewport (target string of the document API). */
   shownTarget: string;
+  /** 3D sketch being edited: its node (null: a new one) and whether it is new. */
+  sketch3d: { featureId: string | null; isNew: boolean } | null;
   /** Sketch being edited in the sketch editor. */
   sketchMode: { featureId: string; isNew: boolean } | null;
   /** Material of the part ('custom': density typed by hand) and the library size. */
@@ -244,7 +252,9 @@ const fmt = (v: number | null | undefined, digits = 3) =>
 const fmtVec = (v: number[]) => `(${v.map((c) => fmt(c, 2)).join(', ')})`;
 
 /** Shape the viewport shows: the input of the edited node while picking references, else the result. */
-function shownTarget(panel: PanelState | null): string {
+function shownTarget(panel: PanelState | null, sketch3dTarget: string | null = null): string {
+  // While a 3D sketch is edited the body its attachments refer to is shown.
+  if (sketch3dTarget) return sketch3dTarget;
   if (panel && panel.activeSlot) return panel.featureId ? `before:${panel.featureId}` : 'final';
   return 'final';
 }
@@ -329,6 +339,19 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     restore: { data: SketchData; history: SketchData[] } | null;
   } | null>(null);
   const [sketchPlane, setSketchPlane] = useState('XY');
+  /** 3D sketch being edited (docs/modeling/SKETCH3D.md): the node (null: a new one, added on "Done") and the body its attachments refer to. */
+  const [sketch3d, setSketch3d] = useState<{
+    featureId: string | null;
+    target: string;
+    position: number;
+    initial: { data: Sketch3DData; refs: Sketch3DRefs<TopoReference> };
+  } | null>(null);
+  const sketch3dRef = useRef(sketch3d);
+  sketch3dRef.current = sketch3d;
+  /** Target of the shape shown while a 3D sketch is edited (read by refresh). */
+  const sketch3dTargetRef = useRef<string | null>(null);
+  /** Glyphs, pick mode and handlers the 3D sketch editor hands to the viewport. */
+  const [sketch3dBinding, setSketch3dBinding] = useState<Sketch3DBinding | null>(null);
   const [meshes, setMeshes] = useState<PartMeshInfo[]>([]);
   const [savedSections, setSavedSections] = useState<SavedSectionInfo[]>([]);
   const [savedMeasures, setSavedMeasures] = useState<SavedMeasurementInfo[]>([]);
@@ -465,7 +488,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
         doc.state(),
         doc.variables(),
         doc.properties('final', densityValue()),
-        doc.tessellate(shownTarget(p), MESH_PARAMS),
+        doc.tessellate(shownTarget(p, sketch3dTargetRef.current), MESH_PARAMS),
         doc.configurations(),
         doc.meshes(),
         doc.documentProperties(),
@@ -497,7 +520,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       const sketch = features.find((f) => f.id === sketchId && f.type === 'Sketch');
       const sketchMesh = sketch?.sketchResult?.hasFaces ? await doc.tessellate(`sketch:${sketch.id}`, MESH_PARAMS) : null;
       // Bodies of the shape shown (the viewport frames new bodies outside the view).
-      const target = shownTarget(p);
+      const target = shownTarget(p, sketch3dTargetRef.current);
       const bodies = target === 'final' ? properties.counts.solids : (await doc.properties(target)).counts.solids;
       if (docRef.current !== doc) return;
       setSnapshot({ features, doc: state, variables, properties, configurations, documentProperties, sheetMetal, measures, rules, violations, project, derived, surfaces });
@@ -1268,10 +1291,12 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
   const treeAction = (f: FeatureView, action: TreeAction) => {
     switch (action) {
       case 'edit':
-        openEdit(f);
+        if (f.type === 'Sketch3D') void editSketch3d(f);
+        else openEdit(f);
         return;
       case 'editSketch':
-        void editSketch(f);
+        if (f.type === 'Sketch3D') void editSketch3d(f);
+        else void editSketch(f);
         return;
       case 'suppress':
       case 'unsuppress':
@@ -1485,6 +1510,83 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     }, null);
   };
 
+  // ------------------------------------------------------------- 3D sketch editor (docs/modeling/SKETCH3D.md)
+
+  const refsOf = (f: FeatureView): Sketch3DRefs<TopoReference> => ({
+    vertices: f.references.vertices ?? [],
+    edges: f.references.edges ?? [],
+    faces: f.references.faces ?? [],
+  });
+
+  const leaveSketch3d = () => {
+    sketch3dTargetRef.current = null;
+    setSketch3d(null);
+    setSketch3dBinding(null);
+  };
+
+  /** A new 3D sketch: the node is added when the editor is done, inside the transaction opened here. */
+  const newSketch3d = async () => {
+    const doc = docRef.current;
+    if (!doc || panelRef.current || sketchModeRef.current || sketch3dRef.current) return;
+    const position = snapshot.doc?.rollback ?? snapshot.features.length;
+    if (!(await run((d) => d.beginTransaction(t('sketch3d.tx.add')), null))) return;
+    sketch3dTargetRef.current = 'final';
+    setSketch3d({ featureId: null, target: 'final', position, initial: { data: emptySketch3D(), refs: emptyRefs<TopoReference>() } });
+    await run(() => undefined, null);
+  };
+
+  const editSketch3d = async (f: FeatureView) => {
+    if (panelRef.current || sketchModeRef.current || sketch3dRef.current || !f.sketch3d) return;
+    const data = f.sketch3d;
+    const refs = refsOf(f);
+    if (!(await run((d) => d.beginTransaction(t('sketch3d.tx.edit', { feature: f.label })), null))) return;
+    const target = `before:${f.id}`;
+    sketch3dTargetRef.current = target;
+    setSketch3d({ featureId: f.id, target, position: f.index, initial: { data, refs } });
+    await run(() => undefined, null);
+  };
+
+  const exitSketch3d = (result: { data: Sketch3DData; refs: Sketch3DRefs<TopoReference> }) => {
+    const mode = sketch3dRef.current;
+    if (!mode) return;
+    leaveSketch3d();
+    const references = { vertices: result.refs.vertices, edges: result.refs.edges, faces: result.refs.faces };
+    void run(async (d) => {
+      let id = mode.featureId;
+      if (id === null) id = await d.addFeature({ type: 'Sketch3D', sketch3d: result.data, references }, mode.position);
+      else await d.editFeature(id, { sketch3d: result.data, references });
+      await d.rebuild();
+      await d.commitTransaction();
+      setSelectedId(id);
+      selectedRef.current = id;
+    }, null);
+  };
+
+  const cancelSketch3d = () => {
+    leaveSketch3d();
+    void run(async (d) => {
+      await d.abortTransaction();
+      await d.rebuild();
+    }, null);
+  };
+
+  const solveSketch3d = useCallback(
+    async (data: Sketch3DData, refs: Sketch3DRefs<TopoReference>) => {
+      const doc = docRef.current;
+      const mode = sketch3dRef.current;
+      if (!doc || !mode) throw new Error(t('part.failed'));
+      return doc.solveSketch3D(data, { vertices: refs.vertices, edges: refs.edges, faces: refs.faces }, mode.featureId);
+    },
+    [t],
+  );
+
+  const makeSketch3dReference = useCallback(async (kind: 'vertex' | 'edge' | 'face', index: number) => {
+    const doc = docRef.current;
+    const mode = sketch3dRef.current;
+    if (!doc || !mode) throw new Error('no document');
+    return doc.makeReference(mode.target, kind, index);
+  }, []);
+
   const cancelSketch = () => {
     closeSketch();
     void run(async (d) => {
@@ -1493,7 +1595,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     }, null);
   };
 
-  useHotkeys(active && !sketchMode, {
+  useHotkeys(active && !sketchMode && !sketch3d, {
     undo,
     redo,
     save: () => void saveFile(),
@@ -1559,7 +1661,8 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
         : [],
     ),
     selection,
-    shownTarget: shownTarget(panel),
+    shownTarget: shownTarget(panel, sketch3d ? sketch3d.target : null),
+    sketch3d: sketch3d && { featureId: sketch3d.featureId, isNew: sketch3d.featureId === null },
     sketchMode: sketchMode && { featureId: sketchMode.featureId, isNew: sketchMode.isNew },
     material: { id: materialId, density: densityValue(), libraryCount: materials.length },
     documentProperties: snapshot.documentProperties,
@@ -1621,7 +1724,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     }
     if (!current) selectNode(id);
   };
-  const busyPanel = panel !== null || sketchMode !== null;
+  const busyPanel = panel !== null || sketchMode !== null || sketch3d !== null;
   const panelSpec = panel ? specOf(panel.type) : undefined;
   const panelView = panel?.featureId ? snapshot.features.find((f) => f.id === panel.featureId) ?? null : null;
 
@@ -1678,7 +1781,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
           <option value="face">{t('part.selectedFace')}</option>
         </select>
       ),
-      addFeature: (type, options) => openAdd(type, options),
+      addFeature: (type, options) => (type === 'Sketch3D' ? void newSketch3d() : openAdd(type, options)),
       toggleMeasure: () => tools.measurePanel.onActive(!tools.measurePanel.active),
       toggleAnalysis: (kind) => setAnalysisKind((k) => (k === kind ? null : kind)),
       toggleSection: () => {
@@ -2041,7 +2144,10 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
             clip={tools.viewport.clip}
             sectionLines={tools.viewport.sectionLines}
             measure={tools.viewport.measure}
-            pickMode={pickMode}
+            pickMode={sketch3d ? sketch3dBinding?.pickMode ?? 'none' : pickMode}
+            sketch3d={sketch3d ? sketch3dBinding?.overlay ?? null : null}
+            onSketch3dMove={(point) => sketch3dBinding?.move(point)}
+            onSketch3dClick={(click) => sketch3dBinding?.click(click)}
             onPick={onPickFace}
             onPickEdge={onPickEdge}
             vertices={mesh?.vertices ?? null}
@@ -2062,7 +2168,19 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
             }}
           />
           <aside className="pm-right kv-panel">
-            {panel && panelSpec ? (
+            {sketch3d ? (
+              <Sketch3DEditor
+                key={sketch3d.featureId ?? 'new'}
+                featureId={sketch3d.featureId ?? t('part.feature.Sketch3D')}
+                initial={sketch3d.initial}
+                solve={solveSketch3d}
+                makeReference={makeSketch3dReference}
+                hasBody={!!mesh && mesh.faceSpans.length > 0}
+                bind={setSketch3dBinding}
+                onExit={exitSketch3d}
+                onCancel={cancelSketch3d}
+              />
+            ) : panel && panelSpec ? (
               <FeaturePanel
                 mode={panel.mode}
                 spec={panelSpec}

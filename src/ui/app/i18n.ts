@@ -14,6 +14,7 @@ import { createContext, useContext } from 'react';
 import { shellEn, shellRu } from './messages/shell';
 import { partEn, partRu } from './messages/part';
 import { sketchEn, sketchRu } from './messages/sketch';
+import { sketch3dEn, sketch3dRu } from './messages/sketch3d';
 import { assemblyEn, assemblyRu } from './messages/assembly';
 import { drawingEn, drawingRu } from './messages/drawing';
 import { viewerEn, viewerRu } from './messages/viewer';
@@ -26,17 +27,18 @@ import { analysisEn, analysisRu } from './messages/analysis';
 export type Lang = 'ru' | 'en';
 export const LANGS: Lang[] = ['ru', 'en'];
 
-export const ru = { ...shellRu, ...partRu, ...sketchRu, ...assemblyRu, ...drawingRu, ...viewerRu, ...exchangeRu, ...kernelRu, ...toolsRu, ...ribbonRu, ...analysisRu } as const;
+export const ru = { ...shellRu, ...partRu, ...sketchRu, ...sketch3dRu, ...assemblyRu, ...drawingRu, ...viewerRu, ...exchangeRu, ...kernelRu, ...toolsRu, ...ribbonRu, ...analysisRu } as const;
 
 export type MessageKey = keyof typeof ru;
 
-export const en: Record<MessageKey, string> = { ...shellEn, ...partEn, ...sketchEn, ...assemblyEn, ...drawingEn, ...viewerEn, ...exchangeEn, ...kernelEn, ...toolsEn, ...ribbonEn, ...analysisEn };
+export const en: Record<MessageKey, string> = { ...shellEn, ...partEn, ...sketchEn, ...sketch3dEn, ...assemblyEn, ...drawingEn, ...viewerEn, ...exchangeEn, ...kernelEn, ...toolsEn, ...ribbonEn, ...analysisEn };
 
 /** The per-area dictionaries, for the test that no key is defined twice. */
 export const AREAS: Record<string, { ru: Record<string, string>; en: Record<string, string> }> = {
   shell: { ru: shellRu, en: shellEn },
   part: { ru: partRu, en: partEn },
   sketch: { ru: sketchRu, en: sketchEn },
+  sketch3d: { ru: sketch3dRu, en: sketch3dEn },
   assembly: { ru: assemblyRu, en: assemblyEn },
   drawing: { ru: drawingRu, en: drawingEn },
   viewer: { ru: viewerRu, en: viewerEn },

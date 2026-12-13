@@ -233,6 +233,12 @@ describe('feature form', () => {
 });
 
 describe('tree actions', () => {
+  it('a 3D sketch opens in its editor: no parameter panel, "edit sketch" only', () => {
+    const node = { ...tree[0], type: 'Sketch3D' };
+    expect(treeActions(node, 4, null)).toEqual(['editSketch', 'suppress', 'remove', 'moveDown', 'rollbackHere']);
+    expect(treeActions(node, 4, 0)).toEqual(['suppress', 'remove', 'moveDown', 'rollbackHere']);
+  });
+
   it('offers moves within the tree, rollback after the node, suppress toggle', () => {
     expect(treeActions(tree[0], 4, null)).toEqual(['edit', ...(tree[0].type === 'Sketch' ? ['editSketch'] : []), 'suppress', 'remove', 'moveDown', 'rollbackHere']);
     expect(treeActions(tree[3], 4, null)).toEqual(['edit', 'suppress', 'remove', 'moveUp']);

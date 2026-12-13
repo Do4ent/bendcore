@@ -2,7 +2,7 @@
 # naming (docs/modeling/PART_DOCUMENT.md, docs/modeling/TOPOLOGICAL_NAMING.md).
 # Included from the BENDCORE_WITH_OCCT block of the root CMakeLists.txt.
 
-if(NOT TARGET bendcore_kernel OR NOT TARGET bendcore_modeling_sketch OR NOT TARGET bendcore_modeling_features)
+if(NOT TARGET bendcore_kernel OR NOT TARGET bendcore_modeling_sketch OR NOT TARGET bendcore_modeling_sketch3d OR NOT TARGET bendcore_modeling_features)
   message(WARNING "bendcore_modeling_document: bendcore_kernel, bendcore_modeling_sketch or "
                   "bendcore_modeling_features is not defined - module skipped")
   return()
@@ -24,6 +24,7 @@ add_library(bendcore_modeling_document STATIC
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/advanced_features.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/pattern_features.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/curve_features.cpp
+  ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/sketch3d_features.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/hole_features.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/body_features.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/derived_parts.cpp
@@ -41,7 +42,7 @@ target_include_directories(bendcore_modeling_document PUBLIC "${BENDCORE_MODELIN
 target_include_directories(bendcore_modeling_document PRIVATE "${BENDCORE_MODELING_DOC_ROOT}/third_party")
 # Expressions: bendcore_formula (src/formula.cpp, tested by test_formula_comprehensive).
 # Operations: bendcore_modeling_features; sketches and datums: bendcore_modeling_sketch.
-target_link_libraries(bendcore_modeling_document PUBLIC bendcore_kernel bendcore_modeling_sketch
+target_link_libraries(bendcore_modeling_document PUBLIC bendcore_kernel bendcore_modeling_sketch bendcore_modeling_sketch3d
   bendcore_modeling_features PRIVATE bendcore_formula)
 # Material column of the configuration table: ids of kernel::builtInMaterials(); reference
 # meshes (kernel/reference_mesh.hpp is part of the public header part_document.hpp).
@@ -55,7 +56,7 @@ if(NOT GTest_FOUND)
   return()
 endif()
 
-foreach(_t naming tree io survival sketch sketch2 sketch_blocks reference_parts advanced multibody gear datum configurations reference_mesh properties saved_views dressup2 sheet_metal base2 holes parametrics xlsx patterns2 bodies2 loft2 curves2 surfaces analysis2)
+foreach(_t naming tree io survival sketch sketch2 sketch_blocks reference_parts advanced multibody gear datum configurations reference_mesh properties saved_views dressup2 sheet_metal base2 holes parametrics xlsx patterns2 bodies2 loft2 curves2 surfaces analysis2 sketch3d)
   add_executable(test_modeling_document_${_t}
     ${BENDCORE_MODELING_DOC_ROOT}/tests/modeling/test_modeling_document_${_t}.cpp)
   target_include_directories(test_modeling_document_${_t} PRIVATE "${BENDCORE_MODELING_DOC_ROOT}/third_party")

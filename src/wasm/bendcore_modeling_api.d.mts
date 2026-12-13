@@ -373,6 +373,61 @@ export interface SketchProjectOutcome {
   references: number;
 }
 
+/** Point of a 3D sketch: expressions in mm; attach 'vertex' | 'edge' | 'face' refers to the slot vertices | edges | faces. */
+export interface Sketch3DPoint {
+  x: string;
+  y: string;
+  z: string;
+  attach?: '' | 'vertex' | 'edge' | 'face';
+  ref?: number;
+  /** edge, not sliding: fraction of the edge length (0..1) */
+  param?: string;
+  slide?: boolean;
+}
+
+export interface Sketch3DGeometry {
+  type: 'line' | 'arc3' | 'arcCenter' | 'spline';
+  points: number[];
+  construction?: boolean;
+  large?: boolean;
+}
+
+export type Sketch3DConstraintType =
+  | 'coincident' | 'fix' | 'parallelAxis' | 'parallel' | 'perpendicular' | 'pointOnCurve' | 'tangent'
+  | 'equalLength' | 'distance' | 'length' | 'angle' | 'radius';
+
+export interface Sketch3DConstraint {
+  type: Sketch3DConstraintType;
+  a: number;
+  b: number;
+  value: string;
+  driven?: boolean;
+  name?: string;
+}
+
+export interface Sketch3DData {
+  points: Sketch3DPoint[];
+  geometry: Sketch3DGeometry[];
+  constraints: Sketch3DConstraint[];
+}
+
+export interface Sketch3DSolution {
+  status: 'solved' | 'conflicting' | 'notConverged' | 'invalid';
+  definition: 'fully-defined' | 'under-defined' | 'over-defined';
+  dof: number;
+  message: string;
+  points: Vec3[];
+  pointDefined: boolean[];
+  geometryDefined: boolean[];
+  constraintNames: string[];
+  conflicting: number[];
+  redundant: number[];
+  constraintValues: number[];
+  constraintResiduals: number[];
+  /** solveSketch3D only: one polyline per curve (null: the curve cannot be built) */
+  polylines?: (Vec3[] | null)[];
+}
+
 export interface FeatureView {
   index: number;
   id: string;
@@ -395,6 +450,9 @@ export interface FeatureView {
   sketchResult?: SketchResultInfo;
   datum?: DatumView;
   curve?: CurveView;
+  /** Sketch3D node: the data and the solution of the last rebuild. */
+  sketch3d?: Sketch3DData;
+  sketch3dResult?: Sketch3DSolution;
 }
 
 /**
@@ -403,7 +461,9 @@ export interface FeatureView {
  * with the chord deviation 2e-4 of the length.
  */
 export interface CurveView {
-  kind: 'helix' | 'spiral' | 'points' | 'projection' | 'intersection' | 'composite' | 'equation';
+  kind: 'helix' | 'spiral' | 'points' | 'projection' | 'intersection' | 'composite' | 'equation' | 'sketch3d';
+  /** Sketch3D: degrees of freedom of the sketch */
+  dof?: number;
   /** mm */
   length: number;
   closed: boolean;
@@ -456,6 +516,7 @@ export interface FeatureSpecInput {
   references?: Record<string, TopoReference[]>;
   tables?: Record<string, FeatureTable>;
   sketch?: SketchData;
+  sketch3d?: Sketch3DData;
   suppressed?: boolean;
 }
 
@@ -467,6 +528,7 @@ export interface FeatureEdits {
   references?: Record<string, TopoReference[]>;
   tables?: Record<string, FeatureTable>;
   sketch?: SketchData;
+  sketch3d?: Sketch3DData;
   suppressed?: boolean;
 }
 
@@ -989,6 +1051,8 @@ export class PartDocumentHandle {
   runAnalysis(spec: AnalysisSpec | string, options?: { referenceBrep?: string; referenceStep?: string }): AnalysisResult;
   removeMeasurement(id: string): void;
   setMeasurementLabel(id: string, label: string): void;
+  /** 3D sketch for the editor: references { vertices, edges, faces } resolved before node `beforeId` (null: final body). */
+  solveSketch3D(sketch3d: Sketch3DData, references?: { vertices?: TopoReference[]; edges?: TopoReference[]; faces?: TopoReference[] }, beforeId?: string | null): Sketch3DSolution;
   solveSketch(featureId: string, sketch: SketchData, options?: { drag?: { point: number; x: number; y: number }; lite?: boolean }): SketchSolution;
   editSketch(featureId: string, sketch: SketchData, tool: SketchTool): SketchEditOutcome;
   /** Adds curves derived from faces of the body the sketch is drawn on: silhouette (seen along the sketch normal),

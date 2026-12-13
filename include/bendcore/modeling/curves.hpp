@@ -29,6 +29,8 @@
 
 namespace bendcore::modeling {
 
+struct Sketch3DResult;
+
 // Результат узла-кривой (PartDocument: FeatureOutput::curve, LinkedFeature::curve).
 struct CurveResult {
     // TopoDS_Wire (одна связная цепочка) или TopoDS_Compound из проволок (несколько связных
@@ -36,11 +38,12 @@ struct CurveResult {
     TopoDS_Shape shape;
     // Рёбра кривой с именами "<узел>:E<k>" (k — порядок обхода); null, если именование не удалось.
     std::shared_ptr<const NamedShape> named;
-    std::string kind;        // "helix", "spiral", "points", "projection", "intersection", "composite", "equation"
+    std::string kind;        // "helix", "spiral", "points", "projection", "intersection", "composite", "equation", "sketch3d"
     double length = 0.0;     // длина всех рёбер, мм
     bool closed = false;     // каждая связная часть замкнута
     int components = 1;      // число связных частей
     std::optional<gp_Ax1> axis;  // ось винтовой линии (направление оси и точка начала витка)
+    std::shared_ptr<const Sketch3DResult> sketch3d;  // узел Sketch3D: решённые точки и диагностика связей
     double deviation = 0.0;  // кривая по уравнению: наибольшее отклонение от аналитической, мм
 };
 

@@ -7,7 +7,7 @@ import type { FeatureForm } from './featureForm';
 
 const opt = (form: FeatureForm, name: string, fallback: string): string => form.options[name] ?? fallback;
 
-/** Guide curves of a loft (link slots guide1..guide6, reference slots guideEdges1..guideEdges6). */
+/** Guide curves of a loft (link slots guide1..guide6 and guideCurve1..guideCurve6, reference slots guideEdges1..guideEdges6). */
 export const LOFT_GUIDES = 6;
 /** Curves of a boundary operation (link slots curve1..curve8, reference slots curve1Edges.., curve1Face..). */
 export const BOUNDARY_CURVES = 8;
@@ -33,8 +33,11 @@ export function loftHidden(type: string, form: FeatureForm): LoftHidden | null {
     const centre = opt(form, 'centerline', 'none');
     for (const name of numbered('guideEdges', LOFT_GUIDES)) if (guides !== 'edges') references.add(name);
     for (const name of numbered('guide', LOFT_GUIDES)) if (guides !== 'sketch') links.add(name);
+    // Curve nodes (3D sketch, helix, ...) as guides and centre line (B2b).
+    for (const name of numbered('guideCurve', LOFT_GUIDES)) if (guides !== 'curve') links.add(name);
     if (centre !== 'edges') references.add('centerEdges');
     if (centre !== 'sketch') links.add('centerSketch');
+    if (centre !== 'curve') links.add('centerCurve');
     for (const end of ['start', 'end']) {
       const condition = opt(form, `${end}Condition`, 'none');
       if (condition === 'none') parameters.add(`${end}Weight`);
@@ -72,6 +75,7 @@ export function loftRequiredGroups(type: string, form: FeatureForm): string[][] 
     const centre = opt(form, 'centerline', 'none');
     if (centre === 'edges') groups.push(['centerEdges']);
     if (centre === 'sketch') groups.push(['link:centerSketch']);
+    if (centre === 'curve') groups.push(['link:centerCurve']);
     return groups;
   }
   if (type === 'Boundary') {

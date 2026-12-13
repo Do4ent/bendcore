@@ -21,8 +21,8 @@ const LOFT: FeatureTypeSpec = {
   ],
   options: [
     { name: 'mode', allowed: ['boss', 'cut', 'newBody'] },
-    { name: 'guides', allowed: ['sketch', 'edges'] },
-    { name: 'centerline', allowed: ['none', 'sketch', 'edges'] },
+    { name: 'guides', allowed: ['sketch', 'edges', 'curve'] },
+    { name: 'centerline', allowed: ['none', 'sketch', 'edges', 'curve'] },
     { name: 'startCondition', allowed: ['none', 'normal', 'tangentFace', 'curvatureFace'] },
     { name: 'endCondition', allowed: ['none', 'normal', 'tangentFace', 'curvatureFace'] },
   ],
@@ -30,6 +30,8 @@ const LOFT: FeatureTypeSpec = {
     { name: 'section1', types: ['Sketch'], optional: false },
     ...numbered('guide', 6).map((name) => ({ name, types: ['Sketch'], optional: true })),
     { name: 'centerSketch', types: ['Sketch'], optional: true },
+    ...numbered('guideCurve', 6).map((name) => ({ name, types: ['Sketch3D', 'Helix'], optional: true })),
+    { name: 'centerCurve', types: ['Sketch3D', 'Helix'], optional: true },
   ],
   tables: [{ name: 'sync', columns: ['section', 'vertex'], freeColumns: false, maxRows: 256 }],
   hasSketch: false,
@@ -44,7 +46,7 @@ const BOUNDARY: FeatureTypeSpec = {
     { name: 'boundaryLayout', allowed: ['network', 'loop'] },
     { name: 'result', allowed: ['surface', 'solid'] },
     ...numbered('curve', 8).flatMap((c) => [
-      { name: `${c}Source`, allowed: ['sketch', 'edges'] },
+      { name: `${c}Source`, allowed: ['sketch', 'edges', 'curve'] },
       { name: `${c}Direction`, allowed: ['1', '2'] },
       { name: `${c}Continuity`, allowed: ['G0', 'G1', 'G2'] },
     ]),
@@ -62,7 +64,7 @@ describe('loft of level 2: fields follow the choices', () => {
     const h = loftHidden('Loft', form(LOFT))!;
     expect(names(h.parameters)).toEqual(['endWeight', 'startWeight']);
     expect(names(h.references)).toEqual([...numbered('guideEdges', 6), 'centerEdges', 'endSupport', 'startSupport'].sort());
-    expect(names(h.links)).toEqual(['centerSketch']);
+    expect(names(h.links)).toEqual(['centerCurve', 'centerSketch', ...numbered('guideCurve', 6)].sort());
     const spec = visibleSpec(LOFT, form(LOFT));
     expect(spec.links.map((l) => l.name)).toEqual(['section1', ...numbered('guide', 6)]);
     expect(spec.parameters).toEqual([]);
@@ -70,10 +72,19 @@ describe('loft of level 2: fields follow the choices', () => {
 
   test('guides from edges swap the slots; a centre line sketch or edges shows its slot', () => {
     const h = loftHidden('Loft', form(LOFT, { guides: 'edges', centerline: 'sketch' }))!;
-    expect(names(h.links)).toEqual(numbered('guide', 6).sort());
+    expect(names(h.links)).toEqual([...numbered('guide', 6), ...numbered('guideCurve', 6), 'centerCurve'].sort());
     expect(h.references.has('guideEdges1')).toBe(false);
     expect(h.links.has('centerSketch')).toBe(false);
     expect(loftHidden('Loft', form(LOFT, { centerline: 'edges' }))!.references.has('centerEdges')).toBe(false);
+  });
+
+  test('curve nodes as guides and as centre line (3D sketch): their link slots are shown and required', () => {
+    const h = loftHidden('Loft', form(LOFT, { guides: 'curve', centerline: 'curve' }))!;
+    expect(h.links.has('guideCurve1')).toBe(false);
+    expect(h.links.has('guideCurve6')).toBe(false);
+    expect(h.links.has('centerCurve')).toBe(false);
+    expect(names(h.links)).toEqual([...numbered('guide', 6), 'centerSketch'].sort());
+    expect(loftRequiredGroups('Loft', form(LOFT, { centerline: 'curve' }))).toEqual([['link:centerCurve']]);
   });
 
   test('an end condition shows its weight; a face is asked for tangency and curvature only', () => {
