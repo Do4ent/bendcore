@@ -97,6 +97,10 @@ struct DeletionRecord {
 
 struct NamingRequest;
 class NamedShape;
+
+// Surface bodies of a shape: the free shells and free faces that no solid holds, compounds entered
+// (NamedShape::surface). Shapes that are the same sub-shape appear once.
+std::vector<TopoDS_Shape> freeSurfacesOf(const TopoDS_Shape& shape);
 Result<NamedShape> buildNamedShape(const NamingRequest& request);
 
 // A shape together with its element map. Element indices follow TopExp::MapShapes order,
@@ -112,7 +116,8 @@ public:
     static Result<NamedShape> fromRecords(TopoDS_Shape shape,
                                           std::array<std::vector<ElementRecord>, 3> records,
                                           std::map<std::string, DeletionRecord> deletions,
-                                          std::vector<std::string> bodyNames = {});
+                                          std::vector<std::string> bodyNames = {},
+                                          std::vector<std::string> surfaceNames = {});
 
     bool isNull() const noexcept { return shape_.IsNull(); }
     const TopoDS_Shape& shape() const noexcept { return shape_; }
@@ -141,6 +146,23 @@ public:
     // Body that contains a face, edge or vertex of the shape (the first one for shared elements).
     std::optional<std::size_t> bodyOf(const TopoDS_Shape& element) const;
 
+    // Surface bodies (B4a, docs/modeling/SURFACES.md): the free shells and free faces of the shape (not
+    // a part of a solid; compounds are entered), in the order of the traversal. A surface body keeps
+    // the name of the input surface body it descends from (the same shell or face, Modified images,
+    // images of its faces through history); a new one is named after the feature that created it
+    // ("<feature>", several: "<feature>;B<i>"); empty names given to fromRecords become "Surface<i>".
+    std::size_t surfaceCount() const noexcept { return surfaceNames_.size(); }
+    const TopoDS_Shape& surface(std::size_t index) const;
+    const std::string& surfaceName(std::size_t index) const { return surfaceNames_.at(index); }
+    const std::vector<std::string>& surfaceNames() const noexcept { return surfaceNames_; }
+    std::optional<std::size_t> findSurface(std::string_view name) const;
+    // Surface body that contains a face, edge or vertex of the shape (the first one for shared elements).
+    std::optional<std::size_t> surfaceOf(const TopoDS_Shape& element) const;
+    // The part without its surface bodies: the solids only, with the records of their elements and
+    // their body names (a null shape when there is no solid). The shape itself when it has no
+    // surface body. Solid operations see the part through this view (docs/modeling/SURFACES.md).
+    Result<NamedShape> solidsOnly() const;
+
     // Bounding-box diagonal (mm), normalisation for signatureDistance; 1 for empty shapes.
     double scale() const noexcept { return scale_; }
 
@@ -156,6 +178,8 @@ private:
     std::map<std::string, DeletionRecord> deletions_;
     kernel::ShapeIndexMap solids_;
     std::vector<std::string> bodyNames_;
+    std::vector<TopoDS_Shape> surfaces_;
+    std::vector<std::string> surfaceNames_;
     double scale_ = 1.0;
 };
 

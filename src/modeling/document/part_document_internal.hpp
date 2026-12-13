@@ -117,6 +117,7 @@ struct PartDocument::State {
     std::vector<DerivedSource> derived;
     std::vector<SavedSection> sections;
     std::vector<SavedMeasurement> measurements;
+    std::vector<std::string> hiddenSurfaces;
     std::vector<MeasureVariable> measureVariables;
     std::vector<ParameterRule> rules;
     std::optional<ProjectVariablesLink> project;

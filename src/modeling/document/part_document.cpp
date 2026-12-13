@@ -8,7 +8,10 @@
 #include <bendcore/kernel/shape.hpp>
 
 #include <Standard_Failure.hxx>
+#include <BRep_Builder.hxx>
 #include <TopExp.hxx>
+#include <TopoDS_Compound.hxx>
+#include <TopoDS_Iterator.hxx>
 #include <TopExp_Explorer.hxx>
 
 #include <algorithm>
@@ -1029,6 +1032,33 @@ void hashSketch(Hasher& h, const SketchData& s) {
 
 }  // namespace
 
+namespace {
+
+// A node that works with the surface bodies of the part itself: a feature of the surface kind or one whose
+// option "result" is "surface". The other nodes are solid operations.
+bool surfaceAware(const Feature& feature, const std::map<std::string, std::string>& options) {
+    if (feature.usesSurfaceBodies()) return true;
+    const auto it = options.find("result");
+    return it != options.end() && it->second == "surface";
+}
+
+// The shape a solid operation made, with the surface bodies of its input back in (unchanged, so that
+// their element names pass through the naming as unchanged elements).
+TopoDS_Shape withSurfaceBodies(const TopoDS_Shape& result, const NamedShape& input) {
+    TopoDS_Compound c;
+    BRep_Builder b;
+    b.MakeCompound(c);
+    if (result.ShapeType() == TopAbs_COMPOUND) {
+        for (TopoDS_Iterator it(result); it.More(); it.Next()) b.Add(c, it.Value());
+    } else {
+        b.Add(c, result);
+    }
+    for (std::size_t i = 0; i < input.surfaceCount(); ++i) b.Add(c, input.surface(i));
+    return c;
+}
+
+}  // namespace
+
 RebuildReport PartDocument::rebuild() {
     RebuildReport report;
     const auto allVariables = effectiveAllVariables();
@@ -1310,7 +1340,13 @@ RebuildReport PartDocument::rebuild() {
                 for (std::size_t idx : r.indices) shapes.push_back(inputAt[j]->element(ref.kind, idx));
             }
         }
-        FeatureContext ctx(s.id, *inputAt[j], vals, std::move(resolved), s.options, sl, s.sketch ? &*s.sketch : nullptr,
+        std::shared_ptr<const NamedShape> view = inputAt[j];
+        if (view->surfaceCount() > 0 && !surfaceAware(*s.feature, s.options)) {
+            auto v = view->solidsOnly();
+            if (!v) return RO::failure(v.error().code, v.error().message);
+            view = std::make_shared<const NamedShape>(std::move(v).value());
+        }
+        FeatureContext ctx(s.id, *view, vals, std::move(resolved), s.options, sl, s.sketch ? &*s.sketch : nullptr,
                            sketchVals, std::move(tables));
         try {
             return s.feature->execute(ctx);
@@ -1594,8 +1630,22 @@ RebuildReport PartDocument::rebuild() {
                 }
             }
 
+            // Solid operations see the solids only; the surface bodies come back after the operation.
+            std::shared_ptr<const NamedShape> view = current;
+            bool solidView = false;
+            if (!broken && current->surfaceCount() > 0 && !surfaceAware(*n.feature, n.options)) {
+                auto v = current->solidsOnly();
+                if (!v) {
+                    markError(v.error().message);
+                    broken = true;
+                } else {
+                    view = std::make_shared<const NamedShape>(std::move(v).value());
+                    solidView = true;
+                }
+            }
+
             if (!broken) {
-                FeatureContext ctx(n.id, *current, values, std::move(resolved), n.options, links,
+                FeatureContext ctx(n.id, *view, values, std::move(resolved), n.options, links,
                                    n.sketch ? &*n.sketch : nullptr, sketchValues, tables, std::move(external),
                                    exprVariables);
                 Result<FeatureOutput> out = Result<FeatureOutput>::failure(ErrorCode::OperationFailed, "not executed");
@@ -1607,6 +1657,8 @@ RebuildReport PartDocument::rebuild() {
                 } catch (const std::exception& e) {
                     out = Result<FeatureOutput>::failure(ErrorCode::OperationFailed, e.what());
                 }
+                if (out && solidView && !out.value().shape.IsNull())
+                    out.value().shape = withSurfaceBodies(out.value().shape, *current);
                 if (!out) {
                     markError(out.error().message);
                 } else if (out.value().shape.IsNull()) {

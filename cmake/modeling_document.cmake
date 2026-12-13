@@ -32,6 +32,8 @@ add_library(bendcore_modeling_document STATIC
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/configuration_xlsx.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/configurations.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/reference_meshes.cpp
+  ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/surface_bodies.cpp
+  ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/surface_features.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/saved_views.cpp)
 target_compile_features(bendcore_modeling_document PUBLIC cxx_std_20)
 target_include_directories(bendcore_modeling_document PUBLIC "${BENDCORE_MODELING_DOC_ROOT}/include")
