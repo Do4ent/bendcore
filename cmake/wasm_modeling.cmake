@@ -78,6 +78,12 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/loft_boundary.test.mjs"
             --module "${BENDCORE_WASM_MODELING_OUT}")
   set_tests_properties(wasm_loft_boundary PROPERTIES TIMEOUT 600)
+  # Surface modelling (PART_LEVEL2_PLAN B4a): surface bodies, planar, fill, offset, extension, knit, thicken
+  # against formulas, visibility, v18, errors.
+  add_test(NAME wasm_surfaces
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/surfaces.test.mjs"
+            --module "${BENDCORE_WASM_MODELING_OUT}")
+  set_tests_properties(wasm_surfaces PROPERTIES TIMEOUT 600)
   # Hole wizard, stepped hole, cosmetic thread (PART_LEVEL2_PLAN A4): volumes against formulas, v11, errors.
   add_test(NAME wasm_hole_wizard
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/hole_wizard.test.mjs"
