@@ -264,6 +264,16 @@ export class PartDocumentHandle {
     this.#call('docEditFeature', id, edits);
   }
 
+  /**
+   * Solves 3D sketch data for the editor (docs/modeling/SKETCH3D.md): returns the solved points, degrees of
+   * freedom, definition, constraint names (conflicting, redundant), measured dimensions and a polyline per curve.
+   * `references` ({ vertices, edges, faces }: TopoReference lists) are resolved in the body before node `beforeId`
+   * (null: the final body).
+   */
+  solveSketch3D(sketch3d, references = {}, beforeId = null) {
+    return this.#call('docSolveSketch3D', sketch3d, references, beforeId);
+  }
+
   removeFeature(id) {
     this.#call('docRemoveFeature', id);
   }
