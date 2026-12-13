@@ -161,6 +161,9 @@ export interface PartModelerState {
   /** Variables of the document: name, expression, value (null: the expression failed). */
   variables: { name: string; expression: string; value: number | null }[];
   properties: PartProperties | null;
+  /** Surface bodies of the part (B4a) and the number of triangles of the mesh shown (hidden surfaces are not in it). */
+  surfaces: { name: string; area: number; faces: number; freeEdges: number; closed: boolean; visible: boolean }[];
+  shownTriangles: number;
   /** Level 2 parametrics: measure variables, validation rules, violated rules, project variable set. */
   measures: { name: string; quantity: string; value: number | null; error: string }[];
   rules: { id: string; condition: string; satisfied: boolean; error: string }[];
@@ -1501,6 +1504,8 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     doc: snapshot.doc,
     variables: snapshot.variables.map((v) => ({ name: v.name, expression: v.expression, value: v.value })),
     properties: snapshot.properties,
+    surfaces: snapshot.surfaces,
+    shownTriangles: mesh ? Math.floor(mesh.indices.length / 3) : 0,
     measures: snapshot.measures.map((m) => ({ name: m.name, quantity: m.quantity, value: m.value, error: m.error })),
     rules: snapshot.rules.map((r) => ({ id: r.id, condition: r.condition, satisfied: r.satisfied, error: r.error })),
     violations: snapshot.violations.map((v) => ({ id: v.id, severity: v.severity, message: v.message, messageEn: v.messageEn })),
