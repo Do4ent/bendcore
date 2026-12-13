@@ -501,6 +501,19 @@
   "OperationFailed\t{}: cannot make a solid from the shell": "construction-check",
   "OperationFailed\t{}: cannot rebuild the contour": "construction-check",
   "OperationFailed\t{}: sewing gave no shell": "construction-check",
-  "message\tresult is a surface without faces": "construction-check"
+  "message\tresult is a surface without faces": "construction-check",
+  "InvalidInput\telement map has {} surface names, the shape has {} surface bodies": "call-order",
+  "InvalidInput\tthere is no surface body '{}' in the part": "js-api-contract",
+  "InvalidInput\tvisible must be a boolean": "js-api-contract",
+  "OperationFailed\tBRepOffsetAPI_MakeOffsetShape failed (the offset is larger than the radius of curvature, or the surface is not offsettable)": "occt-diagnostic",
+  "OperationFailed\tBRepOffsetAPI_MakePipeShell failed for the contour #{}": "occt-diagnostic",
+  "OperationFailed\tBRepOffsetAPI_ThruSections failed for the contour #{}": "occt-diagnostic",
+  "OperationFailed\tBRepPrimAPI_MakeRevol failed (the contour crosses the axis?)": "occt-diagnostic",
+  "OperationFailed\tsewing gave no shape": "construction-check",
+  "OperationFailed\tsewing gave no shell": "construction-check",
+  "OperationFailed\tsolid view: an element has no record": "call-order",
+  "OperationFailed\tsolid view: {}": "call-order",
+  "OperationFailed\t{} built an invalid surface": "construction-check",
+  "OperationFailed\t{} built no surface": "construction-check"
  }
 }

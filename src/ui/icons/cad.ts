@@ -97,6 +97,13 @@ export const CAD_ICONS: Record<string, CadIcon> = {
   sweep: { section: 'feature', body: p('M5 18c0 -7 5 -12 14 -13') + e(5, 18.5, 3, 1.5) + e(19, 5, 1.5, 3) },
   loft: { section: 'feature', body: e(12, 5, 3, 1.5) + e(12, 18.5, 8, 2.5) + p('M9 5l-5 13.5', 'M15 5l5 13.5') },
   boundary: { section: 'feature', body: p('M4 7c5 -3 11 -3 16 0', 'M4 17c5 3 11 3 16 0', 'M4 7c-1.5 3.3 -1.5 6.7 0 10', 'M20 7c1.5 3.3 1.5 6.7 0 10', 'M4 12c5 2 11 -2 16 0') },
+  // surfaces (docs/modeling/SURFACES.md)
+  'surface-planar': { section: 'feature', body: p('M4 18l4 -10h13l-4 10z', 'M10 13h5') },
+  'surface-fill': { section: 'feature', body: p('M4 7c5 -3 11 -3 16 0', 'M4 17c5 3 11 3 16 0', 'M4 7v10', 'M20 7v10', 'M9 12h6', 'M12 9v6') },
+  'surface-offset': { section: 'feature', body: p('M3 9c5 -4 13 -4 18 0', 'M3 17c5 -4 13 -4 18 0', 'M12 7v8', 'M10 13l2 2l2 -2') },
+  'surface-extend': { section: 'feature', body: p('M3 18l3 -9h7l-3 9z', 'M15 9h5', 'M12 18h5', 'M18.5 6l2.5 3l-2.5 3') },
+  'surface-knit': { section: 'feature', body: p('M3 8l8 -3v10l-8 3z', 'M13 5l8 3v10l-8 -3z', 'M12 4v3', 'M12 10v3', 'M12 16v3') },
+  'surface-thicken': { section: 'feature', body: p('M3 10l9 -5l9 5', 'M3 15l9 -5l9 5', 'M3 10v5', 'M21 10v5', 'M12 5v5') },
   'gear-rim': { section: 'feature', body: p(GEAR) + c(12, 12, 3) },
   boolean: { section: 'feature', body: c(9, 12, 6) + c(15, 12, 6) },
   'body-delete': { section: 'feature', body: p('M10 4l6 3.5v7l-6 3.5l-6 -3.5v-7z', 'M10 11l6 -3.5', 'M10 11v7', 'M16 17l5 5', 'M21 17l-5 5') },

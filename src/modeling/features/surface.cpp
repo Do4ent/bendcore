@@ -388,11 +388,11 @@ Result<FeatureResult> planarSurface(const TopoDS_Shape& target, const std::vecto
         std::vector<TopoDS_Shape> faces;
         std::vector<std::pair<TopoDS_Shape, std::string>> roles;
         for (std::size_t k = 0; k < contours.size(); ++k) {
-            const std::string where = contours.size() > 1 ? " (contour " + std::to_string(k + 1) + ")" : "";
-            if (contours[k].empty()) return Error{ErrorCode::InvalidInput, "planar surface: empty contour" + where};
+            const std::string where = "planar surface: contour " + std::to_string(k + 1) + ": ";
+            if (contours[k].empty()) return Error{ErrorCode::InvalidInput, where + "the contour has no wire"};
             std::vector<TopoDS_Wire> wires;
             for (const auto& w : contours[k]) {
-                if (!BRep_Tool::IsClosed(w)) return Error{ErrorCode::InvalidInput, "planar surface: the contour is not closed" + where};
+                if (!BRep_Tool::IsClosed(w)) return Error{ErrorCode::InvalidInput, where + "the contour is not closed"};
                 auto cp = transformCopy(w, gp_Trsf());
                 if (!cp) return cp.error();
                 for (const auto& [o, c] : cp.value().pairs) history->AddModified(o, c);
@@ -403,12 +403,12 @@ Result<FeatureResult> planarSurface(const TopoDS_Shape& target, const std::vecto
                 pln = *plane;
             } else {
                 BRepBuilderAPI_MakeFace probe(wires.front(), true);
-                if (!probe.IsDone()) return Error{ErrorCode::InvalidInput, "planar surface: the contour is not planar" + where};
+                if (!probe.IsDone()) return Error{ErrorCode::InvalidInput, where + "the contour is not planar"};
                 BRep_Tool::Surface(probe.Face());
                 pln = BRepAdaptor_Surface(probe.Face()).Plane();
             }
             BRepBuilderAPI_MakeFace mf(pln, wires.front(), true);
-            if (!mf.IsDone()) return Error{ErrorCode::InvalidInput, "planar surface: the contour does not lie in the plane" + where};
+            if (!mf.IsDone()) return Error{ErrorCode::InvalidInput, where + "the contour does not lie in the plane"};
             // The holes are added against the outer contour; their given orientation does not matter.
             for (std::size_t i = 1; i < wires.size(); ++i) {
                 const TopoDS_Wire hole = TopoDS::Wire(wires[i]);
@@ -417,7 +417,7 @@ Result<FeatureResult> planarSurface(const TopoDS_Shape& target, const std::vecto
                 mf.Add(isValidShape(probe.Face()) ? hole : TopoDS::Wire(hole.Reversed()));
             }
             TopoDS_Face face = mf.Face();
-            if (!isValidShape(face)) return Error{ErrorCode::InvalidInput, "planar surface: the contours do not bound a valid face (a hole outside the outer contour or crossing it)" + where};
+            if (!isValidShape(face)) return Error{ErrorCode::InvalidInput, where + "the contours do not bound a valid face (a hole outside the outer contour or crossing it)"};
             faces.push_back(face);
             roles.emplace_back(face, "Face" + std::to_string(k + 1));
         }

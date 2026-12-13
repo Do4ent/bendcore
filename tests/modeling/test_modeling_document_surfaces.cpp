@@ -156,7 +156,7 @@ TEST(SurfacesDocument, PlanarSurfaceWithHoleExtendAndThickenFollowSizes) {
     NamedShape s = doc.finalShape();
     const TopoDS_Shape edge = singleLine(s.shape(), 1, 40, 0);
     ASSERT_FALSE(edge.IsNull());
-    add(doc, {"ExtendSurface", "Ext", "", {{"distance", "10"}}, {{"edges", {refTo(s, edge)}}}, {{"type", "same"}}, false});
+    add(doc, {"ExtendSurface", "Ext", "", {{"distance", "10"}}, {{"edges", {refTo(s, edge)}}}, {{"type", "sameSurface"}}, false});
     doc.rebuild();
     ASSERT_TRUE(built(doc, "Ext")) << messages(info(doc, "Ext"));
     EXPECT_NEAR(totalArea(doc), 50.0 * 30, 1e-6);
@@ -171,7 +171,7 @@ TEST(SurfacesDocument, PlanarSurfaceWithHoleExtendAndThickenFollowSizes) {
     s = doc.finalShape();
     const TopoDS_Shape face = anyFace(s);
     ASSERT_FALSE(face.IsNull());
-    add(doc, {"ThickenSurface", "Th", "", {{"thickness", "1.5"}}, {{"faces", {refTo(s, face)}}}, {{"side", "both"}}, false});
+    add(doc, {"ThickenSurface", "Th", "", {{"thickness", "1.5"}}, {{"faces", {refTo(s, face)}}}, {{"side", "bothSides"}}, false});
     doc.rebuild();
     ASSERT_TRUE(built(doc, "Th")) << messages(info(doc, "Th")) << messages(info(doc, "Ext"));
     EXPECT_NEAR(solidsVolume(doc), 70.0 * 20 * 3.0, 1e-4 * 4200);

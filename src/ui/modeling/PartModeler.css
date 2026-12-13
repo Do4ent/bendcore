@@ -147,3 +147,12 @@
 .pm-rule-error { border-color: #c0392b; background: rgba(192, 57, 43, 0.12); }
 .pm-rule-warning { border-color: #d68910; background: rgba(214, 137, 16, 0.12); }
 .pm-measure-errors { color: #c0392b; font-size: 11px; }
+
+/* Surface bodies of the part (B4a): the folder under the feature tree */
+.pm-surfaces { margin-top: 8px; border-top: 1px solid var(--pm-border, #d0d6de); padding-top: 6px; }
+.pm-surfaces h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+.pm-surface { display: flex; align-items: center; gap: 6px; padding: 2px 4px; font-size: 13px; }
+.pm-surface-hidden .pm-surface-name { opacity: 0.5; text-decoration: line-through; }
+.pm-surface-eye { border: 0; background: transparent; cursor: pointer; font-size: 14px; line-height: 1; padding: 2px 4px; }
+.pm-surface-area { margin-left: auto; font-variant-numeric: tabular-nums; }
+.pm-surface-state { font-size: 12px; opacity: 0.7; }

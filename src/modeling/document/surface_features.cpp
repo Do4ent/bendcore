@@ -50,19 +50,19 @@ Result<std::pair<TopoDS_Wire, std::shared_ptr<const NamedShape>>> openPathOf(con
 }
 
 // Elements of the part chosen by a reference slot of the given kind (empty slot: an error).
-Result<std::vector<TopoDS_Face>> facesOf(const FeatureContext& ctx, const char* slot, const char* what) {
+Result<std::vector<TopoDS_Face>> facesOf(const FeatureContext& ctx, const char* slot, const char*) {
     using R = Result<std::vector<TopoDS_Face>>;
     const auto& refs = ctx.references(slot);
-    if (refs.empty()) return R::failure(ErrorCode::InvalidInput, std::string(what) + " needs faces: choose them in '" + slot + "'");
+    if (refs.empty()) return R::failure(ErrorCode::InvalidInput, std::string("no faces chosen: choose them in '") + slot + "'");
     std::vector<TopoDS_Face> faces;
     for (const auto& r : refs) faces.push_back(TopoDS::Face(r));
     return faces;
 }
 
-Result<std::vector<TopoDS_Edge>> edgesOf(const FeatureContext& ctx, const char* slot, const char* what) {
+Result<std::vector<TopoDS_Edge>> edgesOf(const FeatureContext& ctx, const char* slot, const char*) {
     using R = Result<std::vector<TopoDS_Edge>>;
     const auto& refs = ctx.references(slot);
-    if (refs.empty()) return R::failure(ErrorCode::InvalidInput, std::string(what) + " needs edges: choose them in '" + slot + "'");
+    if (refs.empty()) return R::failure(ErrorCode::InvalidInput, std::string("no edges chosen: choose them in '") + slot + "'");
     std::vector<TopoDS_Edge> edges;
     for (const auto& r : refs) edges.push_back(TopoDS::Edge(r));
     return edges;
@@ -70,7 +70,7 @@ Result<std::vector<TopoDS_Edge>> edgesOf(const FeatureContext& ctx, const char* 
 
 Result<FeatureOutput> checkedDistance(const FeatureContext& ctx, const char* name, double& v) {
     v = ctx.parameter(name);
-    if (!std::isfinite(v) || v == 0.0) return fail(ErrorCode::InvalidInput, std::string("'") + name + "' must be a non-zero number");
+    if (!std::isfinite(v) || v == 0.0) return fail(ErrorCode::InvalidInput, "the offset distance must be a non-zero number");
     return FeatureOutput{};
 }
 
@@ -107,7 +107,7 @@ public:
             out.namingInputs.push_back(sk->sketch->faces);
         }
         auto res = planarSurface(ctx.input().shape(), contours, plane);
-        if (!res) return fail(res.error().code, "planar surface: " + res.error().message);
+        if (!res) return fail(res.error().code, res.error().message);
         FeatureOutput r = surfaceOutput(std::move(res).value());
         r.namingInputs = std::move(out.namingInputs);
         return r;
@@ -193,7 +193,7 @@ public:
         if (auto st = checkedDistance(ctx, "distance", d); !st) return st;
         if (ctx.option("flip") == "true") d = -d;
         auto res = offsetSurface(ctx.input().shape(), faces.value(), d);
-        if (!res) return fail(res.error().code, "offset surface: " + res.error().message);
+        if (!res) return fail(res.error().code, res.error().message);
         return surfaceOutput(std::move(res).value());
     }
 };
@@ -205,7 +205,7 @@ public:
     std::string type() const override { return "ExtendSurface"; }
     std::vector<ParameterSpec> parameterSpecs() const override { return {{"distance", "5"}}; }
     std::vector<ReferenceSlot> referenceSlots() const override { return {{"edges", ElementKind::Edge, true, false}}; }
-    std::vector<OptionSpec> optionSpecs() const override { return {{"type", {"same", "linear"}}}; }
+    std::vector<OptionSpec> optionSpecs() const override { return {{"type", {"sameSurface", "linear"}}}; }
     std::vector<LinkSlot> linkSlots() const override { return {}; }
     bool usesSurfaceBodies() const override { return true; }
 
@@ -216,7 +216,7 @@ public:
         if (!(std::isfinite(d) && d > 0.0)) return fail(ErrorCode::InvalidInput, "the extension distance must be positive");
         auto res = extendSurface(ctx.input().shape(), edges.value(), d,
                                  ctx.option("type") == "linear" ? ExtendMode::Linear : ExtendMode::SameSurface);
-        if (!res) return fail(res.error().code, "extend surface: " + res.error().message);
+        if (!res) return fail(res.error().code, res.error().message);
         return surfaceOutput(std::move(res).value());
     }
 };
@@ -241,19 +241,15 @@ public:
         KnitReport report;
         auto res = knitSurface(ctx.input().shape(), faces.value(), ctx.parameter("tolerance"), solid, modeOf(ctx), &report);
         if (!res) {
-            std::string message = "knit: " + res.error().message;
-            if (!report.freeEdges.empty()) {
-                // The names of the free edges: the interface highlights them.
-                std::string names;
-                for (const auto& e : report.freeEdges) {
-                    const auto idx = ctx.input().indexOf(ElementKind::Edge, e);
-                    if (!idx) continue;
-                    if (!names.empty()) names += ", ";
-                    names += ctx.input().record(ElementKind::Edge, *idx).name;
-                }
-                if (!names.empty()) message += "; free edges: " + names;
+            // The names of the free edges: the interface highlights them.
+            std::string names;
+            for (const auto& e : report.freeEdges) {
+                const auto idx = ctx.input().indexOf(ElementKind::Edge, e);
+                if (!idx) continue;
+                if (!names.empty()) names += ", ";
+                names += ctx.input().record(ElementKind::Edge, *idx).name;
             }
-            return fail(res.error().code, message);
+            return fail(res.error().code, names.empty() ? res.error().message : res.error().message + "; free edges: " + names);
         }
         return surfaceOutput(std::move(res).value());
     }
@@ -267,7 +263,7 @@ public:
     std::vector<ParameterSpec> parameterSpecs() const override { return {{"thickness", "2"}}; }
     std::vector<ReferenceSlot> referenceSlots() const override { return {{"faces", ElementKind::Face, true, false}}; }
     std::vector<OptionSpec> optionSpecs() const override {
-        return {{"side", {"outside", "inside", "both"}}, {"mode", {"newBody", "boss", "cut"}}};
+        return {{"side", {"outside", "inside", "bothSides"}}, {"mode", {"newBody", "boss", "cut"}}};
     }
     std::vector<LinkSlot> linkSlots() const override { return {}; }
     bool usesSurfaceBodies() const override { return true; }
@@ -279,9 +275,9 @@ public:
         if (!(std::isfinite(t) && t > 0.0)) return fail(ErrorCode::InvalidInput, "the thickness must be positive");
         const std::string& s = ctx.option("side");
         auto res = thickenSurface(ctx.input().shape(), faces.value(), t,
-                                  s == "inside" ? ThickenSide::Inside : s == "both" ? ThickenSide::Both : ThickenSide::Outside,
+                                  s == "inside" ? ThickenSide::Inside : s == "bothSides" ? ThickenSide::Both : ThickenSide::Outside,
                                   modeOf(ctx));
-        if (!res) return fail(res.error().code, "thicken: " + res.error().message);
+        if (!res) return fail(res.error().code, res.error().message);
         return surfaceOutput(std::move(res).value());
     }
 };

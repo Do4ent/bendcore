@@ -41,6 +41,12 @@ using namespace detail;
 
 namespace {
 
+std::string numberText(double v) {
+    std::ostringstream os;
+    os << v;
+    return os.str();
+}
+
 // The surface bodies of `target` that hold the faces; error for a face of a solid or unknown.
 Result<std::vector<TopoDS_Shape>> bodiesHolding(const TopoDS_Shape& target, const std::vector<TopoDS_Face>& faces, const char* what) {
     using R = Result<std::vector<TopoDS_Shape>>;
@@ -56,9 +62,9 @@ Result<std::vector<TopoDS_Shape>> bodiesHolding(const TopoDS_Shape& target, cons
             if (!indexIn(out, s)) out.push_back(s);
             break;
         }
-        if (!found) return R::failure(ErrorCode::InvalidInput, std::string(what) + ": a chosen face belongs to a solid, not to a surface body");
+        if (!found) return R::failure(ErrorCode::InvalidInput, "a chosen face belongs to a solid, not to a surface body");
     }
-    if (out.empty()) return R::failure(ErrorCode::InvalidInput, std::string(what) + ": choose the faces of surface bodies");
+    if (out.empty()) return R::failure(ErrorCode::InvalidInput, "choose the faces of surface bodies");
     return out;
 }
 
@@ -210,7 +216,7 @@ Result<FeatureResult> knitSurface(const TopoDS_Shape& target, const std::vector<
         }
         if (!freeOriginal.empty())
             return Error{ErrorCode::OperationFailed, "the surfaces are not a closed set: " + std::to_string(freeOriginal.size()) + " free edge(s) after sewing with the tolerance " +
-                                                         std::to_string(tolerance) + " mm"};
+                                                         numberText(tolerance) + " mm"};
         std::vector<TopoDS_Shape> shells;
         for (TopExp_Explorer ex(sewn, TopAbs_SHELL); ex.More(); ex.Next()) shells.push_back(ex.Current());
         if (shells.empty()) return Error{ErrorCode::OperationFailed, "sewing gave no shell"};
