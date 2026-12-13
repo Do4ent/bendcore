@@ -6,7 +6,7 @@ import { expect, test, Page } from '@playwright/test';
 
 interface ModelerState {
   features: { id: string; type: string; state: string; messages: string[] }[];
-  properties: { volume: number | null; area: number | null; counts: { solids: number; faces: number; surfaces: number } } | null;
+  properties: { volume: number | null; area: number | null; counts: { solids: number; faces: number }; surfaceBodies: number } | null;
   surfaces: { name: string; area: number; faces: number; freeEdges: number; closed: boolean; visible: boolean }[];
   shownTriangles: number;
   panel: { activeSlot: string | null; featureId?: string } | null;
@@ -82,7 +82,7 @@ test('extrusion as a surface: the fields follow the result; the body is in the f
   await previewAndOk(page);
   const s = await state(page);
   expect(s.properties!.counts.solids).toBe(0);
-  expect(s.properties!.counts.surfaces).toBe(1);
+  expect(s.properties!.surfaceBodies).toBe(1);
   expect(s.properties!.volume).toBeNull();
   expect(s.surfaces).toHaveLength(1);
   expect(Math.abs(s.surfaces[0].area - 300)).toBeLessThan(1e-6);
@@ -94,7 +94,7 @@ test('extrusion as a surface: the fields follow the result; the body is in the f
   await page.getByTestId(`surface-eye-${name}`).click();
   await expect(page.getByTestId(`surface-${name}`)).toHaveAttribute('data-visible', 'false');
   await expect.poll(async () => (await state(page)).shownTriangles).toBe(0);
-  expect((await state(page)).properties!.counts.surfaces).toBe(1);
+  expect((await state(page)).properties!.surfaceBodies).toBe(1);
   await page.getByTestId(`surface-eye-${name}`).click();
   await expect(page.getByTestId(`surface-${name}`)).toHaveAttribute('data-visible', 'true');
   await expect.poll(async () => (await state(page)).shownTriangles).toBeGreaterThan(0);
@@ -116,7 +116,7 @@ test('thicken: a picked surface becomes a solid of volume S * t', async ({ page 
     .toBeLessThan(1e-4);
   const s = await state(page);
   expect(s.properties!.counts.solids).toBe(1);
-  expect(s.properties!.counts.surfaces).toBe(0);
+  expect(s.properties!.surfaceBodies).toBe(0);
   await expect(page.getByTestId('surfaces-folder')).toHaveCount(0);
 });
 

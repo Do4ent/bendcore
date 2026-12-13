@@ -2125,10 +2125,10 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
                 <dd>{props?.boundingBox ? `${fmtVec(props.boundingBox.min)} – ${fmtVec(props.boundingBox.max)}` : '—'}</dd>
                 <dt>{t('part.facesEdges')}</dt>
                 <dd>{props ? `${props.counts.faces} / ${props.counts.edges}` : '—'}</dd>
-                {props && props.counts.surfaces > 0 && (
+                {props && props.surfaceBodies > 0 && (
                   <>
                     <dt>{t('part.surfaces.title')}</dt>
-                    <dd data-testid="prop-surfaces">{props.counts.surfaces}</dd>
+                    <dd data-testid="prop-surfaces">{props.surfaceBodies}</dd>
                   </>
                 )}
                 {selection && (

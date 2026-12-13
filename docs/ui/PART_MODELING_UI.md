@@ -98,6 +98,7 @@ try {
 | `element(target, kind, index)` | запись карты элементов: `name, origin, feature, aliases, signature` |
 | `tessellate(target, params)` | сетка цели (`PartMesh`) с `faceSpans`, полилиниями рёбер и `vertices` (xyz вершин в порядке индексов элементов); пустое дерево — пустая сетка |
 | `properties(target, density?)` | объём и центр масс (если есть тела), площадь, габарит, число элементов; масса, кг = V·1e-9·ρ при ρ в кг/м³ |
+| `surfaceBodies()`, `setSurfaceVisible(name, visible)`, `findElements(target, kind, names)` | поверхностные тела детали (имя, площадь, число граней и свободных рёбер, замкнутость, видимость; `docs/modeling/SURFACES.md`); видимость — одна запись истории, хранится в файле; индексы элементов по именам (свободные рёбра неудачной сшивки). `tessellate` возвращает ещё `faceSurfaces` и `edgeSurfaces` (номер поверхностного тела граней и рёбер, `0xFFFFFFFF` — нет), `properties` — `surfaceBodies` |
 | `save({includeCache})`, `dispose()` | файл, освобождение |
 | `configurations()` | таблица параметров: `columns [{kind: variable \| suppression \| material, target, title}]`, `rows [{designation, fullDesignation, name, cells}]`, `active`, `material` (id материала активного исполнения) |
 | `setConfigurations(table)`, `setConfigurationCell(row, column, value)`, `addConfigurationColumn({kind, target})` | правка таблицы (одна запись истории; проверка документом — `InvalidInput` с причиной) |
@@ -369,6 +370,16 @@ API модуля: `meshes()`, `addMesh(spec)`, `removeMesh(id)`, `editMesh(id, e
 `tests/e2e-modeling/reference_mesh.spec.ts` (вставка, 12 треугольников, объём 1000, тела нет,
 расстояние между углами верхней грани 14,142 мм, дюймы → 254 и отмена, сечение z = 5 в эскиз и
 отмена, битый файл — ошибка).
+
+### Поверхности (B4a)
+
+Лента «Операции», группа «Поверхности» (шесть команд), результат «поверхность» у выдавливания, вращения,
+кинематики и «по сечениям» (`surfaceForm.ts`: какие поля и обязательные входы зависят от выбора). Под
+деревом построения — папка «Поверхности» (`FeatureTree`): имя, площадь, «замкнутая оболочка» или «есть
+свободные рёбра», кнопка видимости. Скрытое поверхностное тело убирается из сетки (`surfaceView.ts`,
+`hideSurfaceBodies`; индексы граней и рёбер сохраняются, выбор работает). Неудачная сшивка: выберите узел в
+дереве — показывается тело до него, свободные рёбра (имена из сообщения «free edges: …») подсвечены, число —
+под деревом. Проверка: Playwright `surfaces.spec.ts`, Jest `surfaceForm.test.ts`.
 
 ### Подписи параметров
 

@@ -104,7 +104,7 @@ describe('surface modelling', () => {
       assert.equal(bodies[0].closed, false);
       const props = doc.properties('final');
       assert.equal(props.counts.solids, 0);
-      assert.equal(props.counts.surfaces, 1);
+      assert.equal(props.surfaceBodies, 1);
       assert.equal(props.volume, null, 'a surface has no volume');
       const name = bodies[0].name;
       doc.setVariable('r2', '25');
@@ -125,7 +125,7 @@ describe('surface modelling', () => {
       rebuildOk(doc);
       const props = doc.properties('final');
       assert.equal(props.counts.solids, 1);
-      assert.equal(props.counts.surfaces, 1);
+      assert.equal(props.surfaceBodies, 1);
       relClose(props.volume, 40 * 30 * 20, 1e-9, 'the volume is the sum over the solids');
       const full = doc.tessellate('final', MESH);
       assert.ok(full.faceSurfaces instanceof Uint32Array, 'faceSurfaces');
@@ -202,7 +202,7 @@ describe('surface modelling', () => {
       rebuildOk(doc);
       const props = doc.properties('final');
       assert.equal(props.counts.solids, 1);
-      assert.equal(props.counts.surfaces, 0);
+      assert.equal(props.surfaceBodies, 0);
       relClose(props.volume, 70 * 20 * 3, 1e-4, 'thickened to both sides');
     } finally {
       doc.dispose();
@@ -224,13 +224,13 @@ describe('surface modelling', () => {
         references: { faces: [doc.makeReference('final', 'face', 0)] },
       });
       rebuildOk(doc);
-      const areas = doc.surfaceBodies().map((b) => b.area).sort((x, y) => x - y);
-      assert.equal(areas.length, 2, 'the source stays');
-      const outer = 2 * Math.PI * 15 * 20;
-      const inner = 2 * Math.PI * 5 * 20;
-      assert.ok(Math.abs(areas[1] - outer) < 1e-4 * outer || Math.abs(areas[0] - inner) < 1e-4 * inner || Math.abs(areas[1] - 2 * Math.PI * 10 * 20) < 1, `areas ${areas}`);
-      const radii = areas.map((x) => x / (2 * Math.PI * 20));
-      assert.ok(radii.some((r) => Math.abs(r - 15) < 1e-3 || Math.abs(r - 5) < 1e-3), `an offset radius R +- d: ${radii}`);
+      const radiusOf = (b) => b.area / (2 * Math.PI * 20);
+      const radii = () => doc.surfaceBodies().map(radiusOf).sort((x, y) => x - y);
+      assert.equal(doc.surfaceBodies().length, 2, 'the source stays');
+      assert.ok(Math.abs(radii()[0] - 5) < 1e-6 && Math.abs(radii()[1] - 10) < 1e-6, `flipped: R - d = 5 and the source 10: ${radii()}`);
+      doc.editFeature('Off', { options: { flip: 'false' } });
+      rebuildOk(doc);
+      assert.ok(Math.abs(radii()[0] - 10) < 1e-6 && Math.abs(radii()[1] - 15) < 1e-6, `along the normal: R + d = 15: ${radii()}`);
     } finally {
       doc.dispose();
     }

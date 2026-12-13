@@ -1989,8 +1989,8 @@ val docProperties(std::uint32_t handle, val target, val density) {
         counts.set("faces", static_cast<double>(c.faces));
         counts.set("edges", static_cast<double>(c.edges));
         counts.set("vertices", static_cast<double>(c.vertices));
-        counts.set("surfaces", static_cast<double>(shape.surfaceCount()));
         o.set("counts", counts);
+        o.set("surfaceBodies", static_cast<double>(shape.surfaceCount()));
         o.set("volume", val::null());
         o.set("centerOfMass", val::null());
         o.set("mass", val::null());

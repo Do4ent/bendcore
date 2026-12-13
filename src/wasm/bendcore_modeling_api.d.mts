@@ -606,7 +606,9 @@ export interface VariableView {
 }
 
 export interface PartProperties {
-  counts: { solids: number; faces: number; edges: number; vertices: number; surfaces: number };
+  counts: { solids: number; faces: number; edges: number; vertices: number };
+  /** Number of surface bodies (free shells and faces; docs/modeling/SURFACES.md). */
+  surfaceBodies: number;
   volume: number | null;
   centerOfMass: Vec3 | null;
   /** kg, when a density was given and the target has solids. */
