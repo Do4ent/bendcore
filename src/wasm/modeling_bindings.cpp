@@ -1893,6 +1893,8 @@ val docTessellate(std::uint32_t handle, val target, val params) {
             out.set("missingFaces", typedArray("Uint32Array", noi));
             out.set("missingEdges", typedArray("Uint32Array", noi));
             out.set("vertices", typedArray("Float32Array", nof));
+            out.set("faceSurfaces", typedArray("Uint32Array", noi));
+            out.set("edgeSurfaces", typedArray("Uint32Array", noi));
             return success(out);
         }
         auto mesh = k::tessellate(k::Shape(shape.shape()), p);
@@ -1945,9 +1947,25 @@ val docTessellate(std::uint32_t handle, val target, val params) {
                 if (fi && *fi < faceBodies.size()) faceBodies[*fi] = body;
             }
         }
+        // Surface body of every face and edge (0xFFFFFFFF: none), in the order of NamedShape::surface:
+        // the viewer hides the elements of the hidden surface bodies (docs/modeling/SURFACES.md).
+        std::vector<std::uint32_t> faceSurfaces(topo.value().faces().size(), 0xFFFFFFFFu);
+        std::vector<std::uint32_t> edgeSurfaces(topo.value().edges().size(), 0xFFFFFFFFu);
+        for (std::size_t si = 0; si < shape.surfaceCount(); ++si) {
+            for (TopExp_Explorer face(shape.surface(si), TopAbs_FACE); face.More(); face.Next()) {
+                const auto fi = topo.value().faceIndex(face.Current());
+                if (fi && *fi < faceSurfaces.size()) faceSurfaces[*fi] = static_cast<std::uint32_t>(si);
+            }
+            for (TopExp_Explorer edge(shape.surface(si), TopAbs_EDGE); edge.More(); edge.Next()) {
+                const auto ei = topo.value().edgeIndex(edge.Current());
+                if (ei && *ei < edgeSurfaces.size()) edgeSurfaces[*ei] = static_cast<std::uint32_t>(si);
+            }
+        }
         out.set("faceTypes", faceTypes);
         out.set("edgeTypes", edgeTypes);
         out.set("faceBodies", typedArray("Uint32Array", faceBodies));
+        out.set("faceSurfaces", typedArray("Uint32Array", faceSurfaces));
+        out.set("edgeSurfaces", typedArray("Uint32Array", edgeSurfaces));
         return success(out);
     });
 }
@@ -1972,6 +1990,7 @@ val docProperties(std::uint32_t handle, val target, val density) {
         counts.set("edges", static_cast<double>(c.edges));
         counts.set("vertices", static_cast<double>(c.vertices));
         o.set("counts", counts);
+        o.set("surfaceBodies", static_cast<double>(shape.surfaceCount()));
         o.set("volume", val::null());
         o.set("centerOfMass", val::null());
         o.set("mass", val::null());
@@ -1997,6 +2016,46 @@ val docProperties(std::uint32_t handle, val target, val density) {
         box.set("max", point(b.value().max));
         o.set("boundingBox", box);
         return success(o);
+    });
+}
+
+// Surface bodies of the part (docs/modeling/SURFACES.md): name, area, faces, free edges, closed, visible.
+val docSurfaceBodies(std::uint32_t handle) {
+    return withDocument(handle, [](m::PartDocument& doc) {
+        val out = val::array();
+        for (const m::SurfaceInfo& b : doc.surfaceBodies()) {
+            val o = val::object();
+            o.set("name", b.name);
+            o.set("area", b.area);
+            o.set("faces", static_cast<double>(b.faces));
+            o.set("freeEdges", static_cast<double>(b.freeEdges));
+            o.set("closed", b.closed);
+            o.set("visible", b.visible);
+            out.call<void>("push", o);
+        }
+        return success(out);
+    });
+}
+
+val docSetSurfaceVisible(std::uint32_t handle, val name, val visible) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        if (!visible.isTrue() && !visible.isFalse()) throw InputError("visible must be a boolean");
+        return status(doc.setSurfaceVisible(requireString(name, "name"), visible.isTrue()));
+    });
+}
+
+// Indices of the elements of the final shape with the given names (the free edges that a failed knit
+// reports); a name that no element carries gives -1.
+val docFindElements(std::uint32_t handle, val target, val kind, val names) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        const m::NamedShape shape = targetShape(doc, target);
+        const m::ElementKind k = kindFromJs(kind, "kind");
+        val out = val::array();
+        for (const val& n : arrayItems(names, "names")) {
+            const auto at = shape.find(k, requireString(n, "name"));
+            out.call<void>("push", at ? static_cast<double>(*at) : -1.0);
+        }
+        return success(out);
     });
 }
 
@@ -2745,6 +2804,9 @@ EMSCRIPTEN_BINDINGS(bendcore_modeling) {
     emscripten::function("docExpandEdges", &docExpandEdges);
     emscripten::function("docTessellate", &docTessellate);
     emscripten::function("docProperties", &docProperties);
+    emscripten::function("docSurfaceBodies", &docSurfaceBodies);
+    emscripten::function("docSetSurfaceVisible", &docSetSurfaceVisible);
+    emscripten::function("docFindElements", &docFindElements);
     emscripten::function("docExport", &docExport);
     emscripten::function("docMeshStats", &docMeshStats);
     emscripten::function("docMassProperties", &docMassProperties);

@@ -8,6 +8,9 @@
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
+#include <BRep_Builder.hxx>
+#include <TopoDS_Compound.hxx>
+#include <TopoDS_Iterator.hxx>
 #include <NCollection_IndexedDataMap.hxx>
 #include <NCollection_List.hxx>
 #include <OSD_Parallel.hxx>
@@ -173,6 +176,35 @@ std::optional<ResolveMethod> resolveMethodFromString(std::string_view text) noex
 
 // ---------------------------------------------------------------- NamedShape
 
+namespace {
+
+void collectFreeSurfaces(const TopoDS_Shape& s, kernel::ShapeIndexMap& seen, std::vector<TopoDS_Shape>& out) {
+    switch (s.ShapeType()) {
+        case TopAbs_COMPOUND:
+        case TopAbs_COMPSOLID:
+            for (TopoDS_Iterator it(s); it.More(); it.Next()) collectFreeSurfaces(it.Value(), seen, out);
+            break;
+        case TopAbs_SHELL:
+        case TopAbs_FACE:
+            if (seen.FindIndex(s) == 0) {
+                seen.Add(s);
+                out.push_back(s);
+            }
+            break;
+        default: break;  // a solid holds its own shells; wires, edges and vertices are not surfaces
+    }
+}
+
+}  // namespace
+
+std::vector<TopoDS_Shape> freeSurfacesOf(const TopoDS_Shape& shape) {
+    std::vector<TopoDS_Shape> out;
+    if (shape.IsNull()) return out;
+    kernel::ShapeIndexMap seen;
+    collectFreeSurfaces(shape, seen, out);
+    return out;
+}
+
 void NamedShape::indexShape() {
     for (ElementKind kind : kKinds) {
         maps_[ki(kind)].Clear();
@@ -180,6 +212,7 @@ void NamedShape::indexShape() {
     }
     solids_.Clear();
     if (!shape_.IsNull()) TopExp::MapShapes(shape_, TopAbs_SOLID, solids_);
+    surfaces_ = freeSurfacesOf(shape_);
     scale_ = 1.0;
     if (!shape_.IsNull()) {
         Bnd_Box box;
@@ -203,7 +236,8 @@ void NamedShape::rebuildNameIndex() {
 Result<NamedShape> NamedShape::fromRecords(TopoDS_Shape shape,
                                            std::array<std::vector<ElementRecord>, 3> records,
                                            std::map<std::string, DeletionRecord> deletions,
-                                           std::vector<std::string> bodyNames) {
+                                           std::vector<std::string> bodyNames,
+                                           std::vector<std::string> surfaceNames) {
     NamedShape out;
     out.shape_ = std::move(shape);
     try {
@@ -228,9 +262,18 @@ Result<NamedShape> NamedShape::fromRecords(TopoDS_Shape shape,
                                            "element map has " + std::to_string(bodyNames.size()) +
                                                " body names, the shape has " + std::to_string(solids) + " solids");
     }
+    if (surfaceNames.empty()) {
+        for (std::size_t i = 0; i < out.surfaces_.size(); ++i) surfaceNames.push_back("Surface" + std::to_string(i + 1));
+    } else if (surfaceNames.size() != out.surfaces_.size()) {
+        return Result<NamedShape>::failure(ErrorCode::InvalidInput,
+                                           "element map has " + std::to_string(surfaceNames.size()) +
+                                               " surface names, the shape has " + std::to_string(out.surfaces_.size()) +
+                                               " surface bodies");
+    }
     out.records_ = std::move(records);
     out.deletions_ = std::move(deletions);
     out.bodyNames_ = std::move(bodyNames);
+    out.surfaceNames_ = std::move(surfaceNames);
     out.rebuildNameIndex();
     return out;
 }
@@ -244,6 +287,66 @@ std::optional<std::size_t> NamedShape::findBody(std::string_view name) const {
     for (std::size_t i = 0; i < bodyNames_.size(); ++i)
         if (bodyNames_[i] == name) return i;
     return std::nullopt;
+}
+
+const TopoDS_Shape& NamedShape::surface(std::size_t index) const {
+    if (index >= surfaces_.size()) throw std::out_of_range("NamedShape::surface: index out of range");
+    return surfaces_[index];
+}
+
+std::optional<std::size_t> NamedShape::findSurface(std::string_view name) const {
+    for (std::size_t i = 0; i < surfaceNames_.size(); ++i)
+        if (surfaceNames_[i] == name) return i;
+    return std::nullopt;
+}
+
+std::optional<std::size_t> NamedShape::surfaceOf(const TopoDS_Shape& element) const {
+    if (element.IsNull()) return std::nullopt;
+    for (std::size_t i = 0; i < surfaces_.size(); ++i) {
+        kernel::ShapeIndexMap m;
+        TopExp::MapShapes(surfaces_[i], element.ShapeType(), m);
+        if (m.Contains(element)) return i;
+    }
+    return std::nullopt;
+}
+
+Result<NamedShape> NamedShape::solidsOnly() const {
+    if (shape_.IsNull() || surfaces_.empty()) return *this;
+    try {
+        std::vector<TopoDS_Shape> solids;
+        for (int i = 1; i <= solids_.Extent(); ++i) solids.push_back(solids_(i));
+        if (solids.empty()) return NamedShape{};
+        TopoDS_Shape view;
+        if (solids.size() == 1) {
+            view = solids.front();
+        } else {
+            TopoDS_Compound c;
+            BRep_Builder b;
+            b.MakeCompound(c);
+            for (const auto& s : solids) b.Add(c, s);
+            view = c;
+        }
+        std::array<std::vector<ElementRecord>, 3> records;
+        for (ElementKind kind : kKinds) {
+            kernel::ShapeIndexMap m;
+            TopExp::MapShapes(view, topAbs(kind), m);
+            for (int i = 1; i <= m.Extent(); ++i) {
+                const auto at = indexOf(kind, m(i));
+                if (!at) return Result<NamedShape>::failure(ErrorCode::OperationFailed, "solid view: an element has no record");
+                records[ki(kind)].push_back(records_[ki(kind)][*at]);
+            }
+        }
+        std::vector<std::string> names;
+        kernel::ShapeIndexMap viewSolids;
+        TopExp::MapShapes(view, TopAbs_SOLID, viewSolids);
+        for (int i = 1; i <= viewSolids.Extent(); ++i) {
+            const int at = solids_.FindIndex(viewSolids(i));
+            names.push_back(at > 0 ? bodyNames_[static_cast<std::size_t>(at - 1)] : "Body" + std::to_string(i));
+        }
+        return fromRecords(view, std::move(records), deletions_, std::move(names));
+    } catch (const Standard_Failure& f) {
+        return Result<NamedShape>::failure(ErrorCode::OperationFailed, std::string("solid view: ") + f.what());
+    }
 }
 
 std::optional<std::size_t> NamedShape::bodyOf(const TopoDS_Shape& element) const {
@@ -290,25 +393,27 @@ namespace {
 
 // Body names (NamedShape::bodyNames): inherited from the bodies of inputs[0] through the same
 // solid, its Modified images or the images of its faces; new solids are named after the feature.
-void nameBodies(const NamingRequest& request, const kernel::ShapeIndexMap& solids, std::vector<std::string>& names) {
+// The same rule names the surface bodies of a part (free shells and faces) from the surface bodies of
+// the input. `inputBodies` are the bodies of inputs[0] with their names.
+void nameBodyGroup(const NamingRequest& request, const kernel::ShapeIndexMap& solids,
+                   const std::vector<std::pair<TopoDS_Shape, std::string>>& inputBodies, std::vector<std::string>& names) {
     const std::size_t n = static_cast<std::size_t>(solids.Extent());
     names.assign(n, std::string());
     if (n == 0) return;
     std::vector<std::map<std::string, int>> votes(n);
-    const NamedShape* input = request.inputs.empty() ? nullptr : request.inputs.front();
     const auto& history = request.history;
     auto solidIndex = [&](const TopoDS_Shape& s) -> std::optional<std::size_t> {
         const int i = solids.FindIndex(s);
         if (i <= 0) return std::nullopt;
         return static_cast<std::size_t>(i - 1);
     };
-    if (input && input->bodyCount() > 0) {
+    if (!inputBodies.empty()) {
         NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher> faceSolids;
         bool faceMapBuilt = false;
         constexpr int kSolidVote = 1 << 20;
-        for (std::size_t b = 0; b < input->bodyCount(); ++b) {
-            const TopoDS_Shape& s = input->body(b);
-            const std::string& name = input->bodyName(b);
+        for (std::size_t b = 0; b < inputBodies.size(); ++b) {
+            const TopoDS_Shape& s = inputBodies[b].first;
+            const std::string& name = inputBodies[b].second;
             bool direct = false;
             if (auto i = solidIndex(s)) {
                 votes[*i][name] += kSolidVote;
@@ -322,7 +427,7 @@ void nameBodies(const NamingRequest& request, const kernel::ShapeIndexMap& solid
                     }
             }
             // One body in, one solid out: the solid itself (or its image) decides.
-            if (direct && n == 1 && input->bodyCount() == 1) continue;
+            if (direct && n == 1 && inputBodies.size() == 1) continue;
             // Faces of the input body and their images vote for the result solids that hold them.
             if (!faceMapBuilt) {
                 for (int i = 1; i <= solids.Extent(); ++i) {
@@ -387,6 +492,24 @@ void nameBodies(const NamingRequest& request, const kernel::ShapeIndexMap& solid
     std::sort(fresh.begin(), fresh.end(), geometric);
     for (std::size_t k = 0; k < fresh.size(); ++k)
         names[fresh[k]] = fresh.size() == 1 ? request.featureId : request.featureId + ";B" + std::to_string(k + 1);
+}
+
+void nameBodies(const NamingRequest& request, const kernel::ShapeIndexMap& solids, std::vector<std::string>& names) {
+    std::vector<std::pair<TopoDS_Shape, std::string>> in;
+    const NamedShape* input = request.inputs.empty() ? nullptr : request.inputs.front();
+    if (input)
+        for (std::size_t b = 0; b < input->bodyCount(); ++b) in.emplace_back(input->body(b), input->bodyName(b));
+    nameBodyGroup(request, solids, in, names);
+}
+
+void nameSurfaces(const NamingRequest& request, const std::vector<TopoDS_Shape>& surfaces, std::vector<std::string>& names) {
+    kernel::ShapeIndexMap map;
+    for (const auto& s : surfaces) map.Add(s);
+    std::vector<std::pair<TopoDS_Shape, std::string>> in;
+    const NamedShape* input = request.inputs.empty() ? nullptr : request.inputs.front();
+    if (input)
+        for (std::size_t b = 0; b < input->surfaceCount(); ++b) in.emplace_back(input->surface(b), input->surfaceName(b));
+    nameBodyGroup(request, map, in, names);
 }
 
 }  // namespace
@@ -687,6 +810,7 @@ Result<NamedShape> buildNamedShape(const NamingRequest& request) {
             }
         }
         nameBodies(request, out.solids_, out.bodyNames_);
+        nameSurfaces(request, out.surfaces_, out.surfaceNames_);
         return out;
     } catch (const Standard_Failure& failure) {
         return Result<NamedShape>::failure(ErrorCode::OperationFailed,

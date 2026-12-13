@@ -5,7 +5,7 @@
  */
 
 import React, { useEffect, useState } from 'react';
-import type { FeatureView } from '../../wasm/bendcore_modeling_api.mjs';
+import type { FeatureView, SurfaceBodyInfo } from '../../wasm/bendcore_modeling_api.mjs';
 import { TREE_ACTION_KEYS, TreeAction, treeActions } from './treeActions';
 import { caption, useI18n } from '../app/i18n';
 import { KernelMessageText } from '../app/KernelMessageText';
@@ -19,6 +19,11 @@ export interface FeatureTreeProps {
   onSelect: (id: string | null) => void;
   onAction: (feature: FeatureView, action: TreeAction) => void;
   onClearRollback: () => void;
+  /** Surface bodies of the part (the folder "Поверхности"); absent or empty: no folder. */
+  surfaces?: readonly SurfaceBodyInfo[];
+  /** Free edges of a failed knit that the model shows highlighted. */
+  freeEdgeCount?: number;
+  onToggleSurface?: (name: string, visible: boolean) => void;
 }
 
 const STATE_MARK: Record<string, string> = {
@@ -37,6 +42,9 @@ const FeatureTree: React.FC<FeatureTreeProps> = ({
   onSelect,
   onAction,
   onClearRollback,
+  surfaces = [],
+  freeEdgeCount = 0,
+  onToggleSurface,
 }) => {
   const { t } = useI18n();
   const [menuFor, setMenuFor] = useState<string | null>(null);
@@ -125,6 +133,40 @@ const FeatureTree: React.FC<FeatureTreeProps> = ({
         <p className="pm-hint">{t('part.tree.empty')}</p>
       ) : (
         <ul data-testid="feature-tree">{rows}</ul>
+      )}
+      {freeEdgeCount > 0 && (
+        <p className="pm-hint" data-testid="free-edges-note">
+          {t('part.surfaces.freeEdges')} ({freeEdgeCount})
+        </p>
+      )}
+      {surfaces.length > 0 && (
+        <div className="pm-surfaces" data-testid="surfaces-folder">
+          <h3>
+            {t('part.surfaces.title')} ({surfaces.length})
+          </h3>
+          <ul>
+            {surfaces.map((s) => (
+              <li key={s.name} className={`pm-surface${s.visible ? '' : ' pm-surface-hidden'}`} data-testid={`surface-${s.name}`} data-visible={s.visible ? 'true' : 'false'}>
+                <button
+                  type="button"
+                  className="pm-surface-eye"
+                  data-testid={`surface-eye-${s.name}`}
+                  aria-label={t(s.visible ? 'part.surfaces.hide' : 'part.surfaces.show')}
+                  aria-pressed={s.visible}
+                  disabled={disabled}
+                  onClick={() => onToggleSurface?.(s.name, !s.visible)}
+                >
+                  {s.visible ? '◉' : '○'}
+                </button>
+                <span className="pm-surface-name">{s.name}</span>
+                <span className="pm-surface-area" data-testid={`surface-area-${s.name}`} title={t('part.surfaces.area')}>
+                  {s.area.toFixed(1)}
+                </span>
+                <span className="pm-surface-state">{t(s.closed ? 'part.surfaces.closed' : 'part.surfaces.open')}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
     </section>
   );

@@ -222,7 +222,8 @@ json elementsToJson(const NamedShape& shape) {
     for (const auto& [name, d] : shape.deletions()) {
         del[name] = json{{"feature", d.feature}, {"successors", d.successors}};
     }
-    return json{{"elements", kinds}, {"deletions", del}, {"bodies", shape.bodyNames()}};
+    return json{{"elements", kinds}, {"deletions", del}, {"bodies", shape.bodyNames()},
+                {"surfaces", shape.surfaceNames()}};
 }
 
 Result<NamedShape> namedShapeFromJson(const std::string& brep64, const json& j) {
@@ -259,7 +260,13 @@ Result<NamedShape> namedShapeFromJson(const std::string& brep64, const json& j) 
     auto bodies = j.at("bodies").get<std::vector<std::string>>();
     if (bodies.empty() && TopExp_Explorer(shape.value().occt(), TopAbs_SOLID).More())
         return Result<NamedShape>::failure(ErrorCode::ParseError, "cache: no body names");
-    return NamedShape::fromRecords(shape.value().occt(), std::move(records), std::move(deletions), std::move(bodies));
+    // Surface bodies (B4a) likewise; a cache written before them has no free faces.
+    std::vector<std::string> surfaces;
+    if (j.contains("surfaces")) surfaces = j.at("surfaces").get<std::vector<std::string>>();
+    if (surfaces.empty() && !freeSurfacesOf(shape.value().occt()).empty())
+        return Result<NamedShape>::failure(ErrorCode::ParseError, "cache: no surface body names");
+    return NamedShape::fromRecords(shape.value().occt(), std::move(records), std::move(deletions), std::move(bodies),
+                                   std::move(surfaces));
 }
 
 std::string numberText(double v) {
@@ -727,6 +734,19 @@ bool usesCurvesLevel2(const NodeDefinition& n) {
     return binormal != n.options.end() && binormal->second == "axis";
 }
 
+// Surface bodies of level 2 (docs/modeling/SURFACES.md, B4a): the surface features and a surface result of
+// Extrude, Revolve, Sweep or Loft make the document v18, so that older versions refuse a file whose surfaces
+// they would not reproduce (they would build a solid or fail). The condition follows v16: a v18 reader reads
+// every earlier version.
+bool usesSurfacesLevel2(const NodeDefinition& n) {
+    if (n.type == "PlanarSurface" || n.type == "FillSurface" || n.type == "OffsetSurface" || n.type == "ExtendSurface" ||
+        n.type == "KnitSurface" || n.type == "ThickenSurface")
+        return true;
+    if (n.type != "Extrude" && n.type != "Revolve" && n.type != "Sweep" && n.type != "Loft") return false;
+    const auto it = n.options.find("result");
+    return it != n.options.end() && it->second == "surface";
+}
+
 }  // namespace
 
 Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
@@ -745,7 +765,7 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         // it v13; the bodies of level 2 (A6: split, move, scale, mirror part, derived
         // part, derived sources) make it v14; curves of level 2 (B2a: helix, curve through points,
         // projection, intersection, composite and equation curves, split line, spring, modeled thread,
-        // a sweep or a pattern along a curve) make it v15. A reader of version N
+        // a sweep or a pattern along a curve) make it v15; surface bodies of level 2 (B4a) make it v18. A reader of version N
         // reads all content of lower versions.
         bool dressUp2 = false;
         for (const auto& n : nodes_) dressUp2 = dressUp2 || usesDressUpLevel2(*n);
@@ -765,8 +785,10 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         for (const auto& n : nodes_) bodies2 = bodies2 || usesBodiesLevel2(*n);
         bool curves2 = false;
         for (const auto& n : nodes_) curves2 = curves2 || usesCurvesLevel2(*n);
+        bool surfaces2 = !hiddenSurfaces_.empty();
+        for (const auto& n : nodes_) surfaces2 = surfaces2 || usesSurfacesLevel2(*n);
         json doc{{"format", kFormatName},
-                 {"version", loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
+                 {"version", surfaces2 ? 18 : loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
         json vars = json::array();
         for (const auto& [name, expr] : variables_) vars.push_back(json{{"name", name}, {"expression", expr}});
         doc["variables"] = vars;
@@ -856,6 +878,7 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
             }
             doc["referenceMeshes"] = meshes;
         }
+        if (!hiddenSurfaces_.empty()) doc["hiddenSurfaces"] = hiddenSurfaces_;
         if (!sections_.empty()) {
             json arr = json::array();
             for (const SectionInfo& i : sections()) {
@@ -1101,6 +1124,7 @@ Result<PartDocument> PartDocument::fromJson(std::string_view text, std::shared_p
                 if (!id) return R::failure(id.error().code, "reference mesh: " + id.error().message);
             }
         }
+        if (doc.contains("hiddenSurfaces")) part.hiddenSurfaces_ = doc.at("hiddenSurfaces").get<std::vector<std::string>>();
         if (doc.contains("sections")) {
             for (const auto& j : doc.at("sections")) {
                 SavedSection e;

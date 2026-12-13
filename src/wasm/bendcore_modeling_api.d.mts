@@ -429,6 +429,21 @@ export interface DatumView {
 /** Mesh of a part target: the kernel mesh plus vertex positions (xyz triples, index = element index). */
 export interface PartMesh extends KernelMesh {
   vertices: Float32Array;
+  /** Surface body of every face / edge (0xFFFFFFFF: none), in the order of PartDocument.surfaceBodies(). */
+  faceSurfaces?: Uint32Array;
+  edgeSurfaces?: Uint32Array;
+}
+
+/** Surface body of a part: a free shell or face (docs/modeling/SURFACES.md). */
+export interface SurfaceBodyInfo {
+  name: string;
+  /** mm^2 */
+  area: number;
+  faces: number;
+  /** edges that one face bounds; 0: a closed shell */
+  freeEdges: number;
+  closed: boolean;
+  visible: boolean;
 }
 
 export interface FeatureSpecInput {
@@ -592,6 +607,8 @@ export interface VariableView {
 
 export interface PartProperties {
   counts: { solids: number; faces: number; edges: number; vertices: number };
+  /** Number of surface bodies (free shells and faces; docs/modeling/SURFACES.md). */
+  surfaceBodies: number;
   volume: number | null;
   centerOfMass: Vec3 | null;
   /** kg, when a density was given and the target has solids. */
@@ -802,6 +819,10 @@ export class PartDocumentHandle {
   expandEdges(target: ShapeTarget, mode: 'tangentChain' | 'faceEdges', indices: number[]): number[];
   tessellate(target?: ShapeTarget, params?: TessellationParams): PartMesh;
   properties(target?: ShapeTarget, density?: number | null): PartProperties;
+  surfaceBodies(): SurfaceBodyInfo[];
+  setSurfaceVisible(name: string, visible: boolean): void;
+  /** Indices of the elements with these names (-1: none). */
+  findElements(target: ShapeTarget, kind: ElementKind, names: string[]): number[];
   exportFile(format: ExportFormat, options?: ExportOptions, target?: ShapeTarget): Uint8Array;
   /** Size of the mesh export with these deflections: triangles, vertices, mesh area and volume. */
   meshStats(options?: ExportOptions, target?: ShapeTarget): MeshExportStats;

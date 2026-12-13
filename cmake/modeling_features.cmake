@@ -21,6 +21,8 @@ add_library(bendcore_modeling_features STATIC
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/loft_network.cpp
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/loft_level2.cpp
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/boundary.cpp
+  ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/surface.cpp
+  ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/surface_edit.cpp
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/curves.cpp
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/modeled_thread.cpp
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/rib.cpp
@@ -44,7 +46,7 @@ target_link_libraries(bendcore_modeling_features PUBLIC bendcore_kernel bendcore
 
 find_package(GTest QUIET)
 if(GTest_FOUND)
-  foreach(features_test extrude extrude2 revolve revolve2 sweep2 loft2 boundary hole dressup dressup2 pattern pattern2 history sweep loft rib thread holes bodies bodies2 gear sheet_metal sheet_metal_ops curves)
+  foreach(features_test extrude extrude2 revolve revolve2 sweep2 loft2 boundary surface hole dressup dressup2 pattern pattern2 history sweep loft rib thread holes bodies bodies2 gear sheet_metal sheet_metal_ops curves)
     add_executable(test_modeling_features_${features_test}
       ${BENDCORE_MODELING_FEATURES_ROOT}/tests/modeling/test_modeling_features_${features_test}.cpp)
     target_include_directories(test_modeling_features_${features_test} PRIVATE

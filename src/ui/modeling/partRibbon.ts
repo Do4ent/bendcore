@@ -28,6 +28,12 @@ export const FEATURE_PLACES: Record<string, FeaturePlace> = {
   Sweep: { tab: 'features', group: 'body', icon: 'sweep', size: 'small' },
   Loft: { tab: 'features', group: 'body', icon: 'loft', size: 'small' },
   Boundary: { tab: 'features', group: 'body', icon: 'boundary', size: 'small' },
+  PlanarSurface: { tab: 'features', group: 'surfaces', icon: 'surface-planar', size: 'large' },
+  FillSurface: { tab: 'features', group: 'surfaces', icon: 'surface-fill', size: 'large' },
+  OffsetSurface: { tab: 'features', group: 'surfaces', icon: 'surface-offset', size: 'small' },
+  ExtendSurface: { tab: 'features', group: 'surfaces', icon: 'surface-extend', size: 'small' },
+  KnitSurface: { tab: 'features', group: 'surfaces', icon: 'surface-knit', size: 'small' },
+  ThickenSurface: { tab: 'features', group: 'surfaces', icon: 'surface-thicken', size: 'small' },
   Hole: { tab: 'features', group: 'holes', icon: 'hole', size: 'large' },
   ThreadedHole: { tab: 'features', group: 'holes', icon: 'hole-threaded', size: 'large' },
   HoleWizard: { tab: 'features', group: 'holes', icon: 'hole', size: 'large' },
@@ -91,7 +97,7 @@ export const OTHER_PLACE: FeaturePlace = { tab: 'features', group: 'other', icon
 /** Groups of each tab in order. */
 export const PART_GROUPS: Record<PartTabId, string[]> = {
   sketch: ['sketch'],
-  features: ['body', 'holes', 'edges', 'modify', 'special', 'sheetMetal', 'bodies', 'other'],
+  features: ['body', 'surfaces', 'holes', 'edges', 'modify', 'special', 'sheetMetal', 'bodies', 'other'],
   patterns: ['featurePatterns', 'bodyPatterns'],
   reference: ['datums', 'curves', 'referenceData'],
   analysis: ['measure', 'configurations', 'exchange'],

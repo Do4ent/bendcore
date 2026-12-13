@@ -32,6 +32,8 @@ add_library(bendcore_modeling_document STATIC
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/configuration_xlsx.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/configurations.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/reference_meshes.cpp
+  ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/surface_bodies.cpp
+  ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/surface_features.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/saved_views.cpp)
 target_compile_features(bendcore_modeling_document PUBLIC cxx_std_20)
 target_include_directories(bendcore_modeling_document PUBLIC "${BENDCORE_MODELING_DOC_ROOT}/include")
@@ -50,7 +52,7 @@ if(NOT GTest_FOUND)
   return()
 endif()
 
-foreach(_t naming tree io survival sketch sketch2 sketch_blocks reference_parts advanced multibody gear datum configurations reference_mesh properties saved_views dressup2 sheet_metal base2 holes parametrics xlsx patterns2 bodies2 loft2 curves2)
+foreach(_t naming tree io survival sketch sketch2 sketch_blocks reference_parts advanced multibody gear datum configurations reference_mesh properties saved_views dressup2 sheet_metal base2 holes parametrics xlsx patterns2 bodies2 loft2 curves2 surfaces)
   add_executable(test_modeling_document_${_t}
     ${BENDCORE_MODELING_DOC_ROOT}/tests/modeling/test_modeling_document_${_t}.cpp)
   target_include_directories(test_modeling_document_${_t} PRIVATE "${BENDCORE_MODELING_DOC_ROOT}/third_party")

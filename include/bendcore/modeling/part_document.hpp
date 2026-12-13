@@ -114,10 +114,11 @@ struct FeatureOutput {
     // Sign of the reflection that this feature applies to the whole part: -1 for a mirror part
     // (an opposite-hand execution), 1 otherwise. PartDocument::orientationSign() multiplies them.
     int orientation = 1;
-    // true: the result is a surface (free faces, a shell), not a solid (the Boundary feature, B3). The
-    // part keeps it with the body it was made for (a compound of solids and free faces); the faces
-    // are named, visible and selectable like any face. Solid features cannot use a part that has
-    // no solid: they report "contains no solid".
+    // true: the result is a surface (free faces, a shell), not a solid (B3 Boundary; B4a surface
+    // features). `shape` is then the whole new state of the part: a compound of the solids, the
+    // surface bodies that stay and the new ones. The part may hold several surface bodies next to the
+    // solids (NamedShape::surface...); their faces and edges are named, visible and selectable like
+    // any face. Solid features see the solids only (Feature::usesSurfaceBodies).
     bool surface = false;
 };
 
@@ -222,6 +223,11 @@ public:
     // of such a feature without references does not depend on the body before it: its input
     // hash leaves the body chain out, so an edit upstream does not recompute it.
     virtual bool readsInputBody() const { return true; }
+    // true: the feature works with the surface bodies of the part (B4a: it adds, changes or consumes
+    // them) and sees the whole shape. false: a solid operation, it sees the solids only; the document
+    // gives it the part without its surface bodies and puts them back, unchanged, into the result
+    // (docs/modeling/SURFACES.md). A node whose option "result" is "surface" is surface-aware too.
+    virtual bool usesSurfaceBodies() const { return false; }
     virtual Result<FeatureOutput> execute(const FeatureContext& context) const = 0;
 };
 
@@ -287,6 +293,16 @@ struct BodyInfo {
     std::string name;
     double volume = 0.0;      // mm^3
     std::size_t faces = 0;
+};
+
+// Surface body of a part (B4a): a free shell or face; NamedShape::surfaceName.
+struct SurfaceInfo {
+    std::string name;
+    double area = 0.0;          // mm^2
+    std::size_t faces = 0;
+    std::size_t freeEdges = 0;  // edges that one face of the body bounds: 0 - a closed shell
+    bool closed = false;        // a shell without free edges (it can become a solid: KnitSurface)
+    bool visible = true;
 };
 
 // Face with a cosmetic thread (attributes "thread.*" in the element map).
@@ -702,6 +718,13 @@ public:
     NamedShape finalShape() const;
     // Bodies of the final shape (multibody part): name, volume, number of faces.
     std::vector<BodyInfo> bodies() const;
+    // Surface bodies of the final shape (folder "Surfaces" of the tree): name, area, faces, free edges,
+    // visibility. The solid operations do not see them (docs/modeling/SURFACES.md).
+    std::vector<SurfaceInfo> surfaceBodies() const;
+    // Visibility of a surface body (display only: the body stays in the model; recorded for undo).
+    // InvalidInput: the final shape has no surface body of this name. Kept in the file (format 18).
+    Status setSurfaceVisible(const std::string& name, bool visible);
+    const std::vector<std::string>& hiddenSurfaces() const noexcept { return hiddenSurfaces_; }
 
     // ---- persistence (format "bendcore-part", version kFormatVersion)
     // Version 4 adds "configurations", version 5 "referenceMeshes", version 6 "sections" and
@@ -729,7 +752,11 @@ public:
     // Version 15 adds curves of level 2 (B2a: features Helix, CurveThroughPoints, ProjectedCurve,
     // IntersectionCurve, CompositeCurve, EquationCurve, SplitLine, Spring, ModeledThread; a sweep or
     // a curve pattern along a curve node); a reader of version 15 reads the content of 14.
-    static constexpr int kFormatVersion = 16;
+    // Version 16 adds the loft of level 2 and the boundary operation (B3). Version 18 adds the surface
+    // bodies of level 2 (B4a: the features PlanarSurface, FillSurface, OffsetSurface, ExtendSurface,
+    // KnitSurface, ThickenSurface, the option "result" = "surface" of Extrude, Revolve, Sweep and Loft,
+    // and the "hiddenSurfaces" of the document); a reader of version 18 reads the content of 16.
+    static constexpr int kFormatVersion = 18;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).
@@ -788,6 +815,7 @@ private:
     std::map<std::string, std::shared_ptr<const DerivedEval>> derivedEval_;  // by source id, keyed by its content
     std::vector<SavedSection> sections_;
     std::vector<SavedMeasurement> measurements_;
+    std::vector<std::string> hiddenSurfaces_;  // names of the hidden surface bodies
     std::vector<MeasureVariable> measureVariables_;
     std::vector<ParameterRule> rules_;
     std::optional<ProjectVariablesLink> project_;

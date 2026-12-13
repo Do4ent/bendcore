@@ -27,6 +27,7 @@ import type {
   MeasureSpecWithMesh,
   ModelingKernel,
   PartMeshInfo,
+  SurfaceBodyInfo,
   PartDocumentHandle,
   PartDocumentProperties,
   FlatPatternView,
@@ -84,6 +85,7 @@ import { curveGlyphs } from './curveGlyphs';
 import { linkSlotForCurve } from './curveForm';
 import { defaultModelingBaseUrl, loadModelingFrom } from './modelingLoader';
 import type { Remote, WasmClient } from '../worker/wasmClient';
+import { freeEdgeNames, hiddenSurfaceIndices, hideSurfaceBodies } from './surfaceView';
 import { isCancelled, isModuleFault } from '../worker/wasmClient';
 import { EditJournal, READ_ONLY_METHODS, packJournal, unpackJournal } from '../worker/editJournal';
 import { documentFromFileText, saveDocument } from '../app/documentFile';
@@ -139,6 +141,8 @@ interface Snapshot {
   project: PartProjectVariables | null;
   /** Parts inserted with a link (derived parts, A6). */
   derived: DerivedSourceView[];
+  /** Surface bodies of the part (B4a): name, area, visibility. */
+  surfaces: SurfaceBodyInfo[];
 }
 
 interface SelectionInfo {
@@ -157,6 +161,9 @@ export interface PartModelerState {
   /** Variables of the document: name, expression, value (null: the expression failed). */
   variables: { name: string; expression: string; value: number | null }[];
   properties: PartProperties | null;
+  /** Surface bodies of the part (B4a) and the number of triangles of the mesh shown (hidden surfaces are not in it). */
+  surfaces: { name: string; area: number; faces: number; freeEdges: number; closed: boolean; visible: boolean }[];
+  shownTriangles: number;
   /** Level 2 parametrics: measure variables, validation rules, violated rules, project variable set. */
   measures: { name: string; quantity: string; value: number | null; error: string }[];
   rules: { id: string; condition: string; satisfied: boolean; error: string }[];
@@ -282,7 +289,10 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     violations: [],
     project: null,
     derived: [],
+    surfaces: [],
   });
+  /** Free edges of a failed knit, highlighted in the model shown (kernel indices of `before:<knit>`). */
+  const [freeEdges, setFreeEdges] = useState<number[]>([]);
   const [flat, setFlat] = useState<{ pattern: FlatPatternView } | { error: string } | null>(null);
   const flatOnRef = useRef(false);
   const [configChecks, setConfigChecks] = useState<ConfigurationCheck[] | null>(null);
@@ -436,7 +446,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     const doc = docRef.current;
     if (!doc) return;
     try {
-      const [features, state, variables, properties, shown, configurations, meshList, documentProperties, sectionList, measureList, sheetMetal, measures, rules, violations, project, derived] = await Promise.all([
+      const [features, state, variables, properties, shown, configurations, meshList, documentProperties, sectionList, measureList, sheetMetal, measures, rules, violations, project, derived, surfaces] = await Promise.all([
         doc.features(),
         doc.state(),
         doc.variables(),
@@ -453,6 +463,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
         doc.violations(),
         doc.projectVariables(),
         doc.derivedSources(),
+        doc.surfaceBodies(),
       ]);
       // Display meshes: fetched again only when the placement of a mesh changed.
       const cache = meshCacheRef.current;
@@ -474,7 +485,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       const target = shownTarget(p);
       const bodies = target === 'final' ? properties.counts.solids : (await doc.properties(target)).counts.solids;
       if (docRef.current !== doc) return;
-      setSnapshot({ features, doc: state, variables, properties, configurations, documentProperties, sheetMetal, measures, rules, violations, project, derived });
+      setSnapshot({ features, doc: state, variables, properties, configurations, documentProperties, sheetMetal, measures, rules, violations, project, derived, surfaces });
       if (flatOnRef.current) {
         try {
           setFlat({ pattern: await doc.flatPattern() });
@@ -487,7 +498,21 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       setSavedMeasures(measureList);
       setMeshGeoms(geoms);
       setShownBodies(bodies);
-      setMesh(shown);
+      // Surface bodies: hidden ones leave the mesh of the final shape; a failed knit shows the shape before it with
+      // its free edges highlighted (the node is selected in the tree).
+      let shownMesh = shown;
+      let free: number[] = [];
+      const knit = target === 'final' ? features.find((f) => f.id === selected && f.type === 'KnitSurface' && f.state === 'error') : undefined;
+      const freeNames = knit ? freeEdgeNames(knit.messages) : [];
+      if (knit && freeNames.length > 0) {
+        shownMesh = await doc.tessellate(`before:${knit.id}`, MESH_PARAMS);
+        free = (await doc.findElements(`before:${knit.id}`, 'edge', freeNames)).filter((i) => i >= 0);
+      } else if (target === 'final') {
+        shownMesh = hideSurfaceBodies(shown, hiddenSurfaceIndices(surfaces));
+      }
+      if (docRef.current !== doc) return;
+      setFreeEdges(free);
+      setMesh(shownMesh);
       setOverlay(sketchMesh);
     } catch (e) {
       if (!isCancelled(e)) setError(describeError(e));
@@ -1479,6 +1504,8 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     doc: snapshot.doc,
     variables: snapshot.variables.map((v) => ({ name: v.name, expression: v.expression, value: v.value })),
     properties: snapshot.properties,
+    surfaces: snapshot.surfaces,
+    shownTriangles: mesh ? Math.floor(mesh.indices.length / 3) : 0,
     measures: snapshot.measures.map((m) => ({ name: m.name, quantity: m.quantity, value: m.value, error: m.error })),
     rules: snapshot.rules.map((r) => ({ id: r.id, condition: r.condition, satisfied: r.satisfied, error: r.error })),
     violations: snapshot.violations.map((v) => ({ id: v.id, severity: v.severity, message: v.message, messageEn: v.messageEn })),
@@ -1702,6 +1729,9 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
                 await d.rebuild();
               })
             }
+            surfaces={snapshot.surfaces}
+            freeEdgeCount={freeEdges.length}
+            onToggleSurface={(name, visible) => void run(async (d) => d.setSurfaceVisible(name, visible))}
           />
           <DocumentPropertiesPanel
             properties={snapshot.documentProperties}
@@ -1975,7 +2005,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
             mesh={mesh}
             selectedFace={null}
             selectedFaces={measuring ? toolFaces : slot && slot.kind === 'face' ? pickedIndices : selecting ? sel.selected.faces : []}
-            selectedEdges={measuring ? toolEdges : slot && slot.kind === 'edge' ? pickedIndices : selecting ? sel.selected.edges : []}
+            selectedEdges={measuring ? toolEdges : slot && slot.kind === 'edge' ? pickedIndices : freeEdges.length > 0 ? freeEdges : selecting ? sel.selected.edges : []}
             selectedBodies={selecting ? sel.selected.bodies : []}
             filter={sel.filter}
             faceTypes={mesh?.faceTypes ?? null}
@@ -2095,6 +2125,12 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
                 <dd>{props?.boundingBox ? `${fmtVec(props.boundingBox.min)} – ${fmtVec(props.boundingBox.max)}` : '—'}</dd>
                 <dt>{t('part.facesEdges')}</dt>
                 <dd>{props ? `${props.counts.faces} / ${props.counts.edges}` : '—'}</dd>
+                {props && props.surfaceBodies > 0 && (
+                  <>
+                    <dt>{t('part.surfaces.title')}</dt>
+                    <dd data-testid="prop-surfaces">{props.surfaceBodies}</dd>
+                  </>
+                )}
                 {selection && (
                   <>
                     <dt>{selection.kind === 'face' ? t('part.face') : t('part.edge')}</dt>

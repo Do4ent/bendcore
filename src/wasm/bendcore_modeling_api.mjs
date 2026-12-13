@@ -331,6 +331,21 @@ export class PartDocumentHandle {
     return this.#call('docTessellate', target, params);
   }
 
+  /** Surface bodies of the part: [{ name, area, faces, freeEdges, closed, visible }] (docs/modeling/SURFACES.md). */
+  surfaceBodies() {
+    return this.#call('docSurfaceBodies');
+  }
+
+  /** Shows or hides a surface body (display only; one undo entry, kept in the file). */
+  setSurfaceVisible(name, visible) {
+    this.#call('docSetSurfaceVisible', name, visible);
+  }
+
+  /** Indices of the elements of `kind` with the given names in the target (-1: no such element). */
+  findElements(target, kind, names) {
+    return this.#call('docFindElements', target, kind, names);
+  }
+
   /** { counts, volume, centerOfMass, mass, area, boundingBox }; density in kg/m^3, mass in kg. */
   properties(target = 'final', density = null) {
     return this.#call('docProperties', target, density);

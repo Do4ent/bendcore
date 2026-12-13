@@ -253,7 +253,12 @@ function buildFaces(mesh: KernelMesh): THREE.Mesh {
     geometry.addGroup(mesh.faceSpans[s + 1], mesh.faceSpans[s + 2], 0);
   }
   geometry.computeBoundingSphere();
-  const offset = { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 };
+  // A surface body (a shell without volume, PART_LEVEL2_PLAN B4a) has no inside: both its sides are drawn and
+  // picked. Solids keep the cheaper front-side material, so a section shows their cap and not their inside.
+  const surfaces = (mesh as { faceSurfaces?: ArrayLike<number> }).faceSurfaces;
+  let hasSurface = false;
+  for (let i = 0; surfaces && i < surfaces.length && !hasSurface; ++i) hasSurface = surfaces[i] !== 0xffffffff;
+  const offset = { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1, side: hasSurface ? THREE.DoubleSide : THREE.FrontSide };
   const materials = [
     new THREE.MeshPhongMaterial({ color: FACE_COLOR, shininess: 40, ...offset }),
     new THREE.MeshPhongMaterial({ color: SELECTED_COLOR, shininess: 40, ...offset }),
