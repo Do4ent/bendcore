@@ -2,7 +2,7 @@
 # naming (docs/modeling/PART_DOCUMENT.md, docs/modeling/TOPOLOGICAL_NAMING.md).
 # Included from the BENDCORE_WITH_OCCT block of the root CMakeLists.txt.
 
-if(NOT TARGET bendcore_kernel OR NOT TARGET bendcore_modeling_sketch OR NOT TARGET bendcore_modeling_features)
+if(NOT TARGET bendcore_kernel OR NOT TARGET bendcore_modeling_sketch OR NOT TARGET bendcore_modeling_sketch3d OR NOT TARGET bendcore_modeling_features)
   message(WARNING "bendcore_modeling_document: bendcore_kernel, bendcore_modeling_sketch or "
                   "bendcore_modeling_features is not defined - module skipped")
   return()
@@ -38,7 +38,7 @@ target_include_directories(bendcore_modeling_document PUBLIC "${BENDCORE_MODELIN
 target_include_directories(bendcore_modeling_document PRIVATE "${BENDCORE_MODELING_DOC_ROOT}/third_party")
 # Expressions: bendcore_formula (src/formula.cpp, tested by test_formula_comprehensive).
 # Operations: bendcore_modeling_features; sketches and datums: bendcore_modeling_sketch.
-target_link_libraries(bendcore_modeling_document PUBLIC bendcore_kernel bendcore_modeling_sketch
+target_link_libraries(bendcore_modeling_document PUBLIC bendcore_kernel bendcore_modeling_sketch bendcore_modeling_sketch3d
   bendcore_modeling_features PRIVATE bendcore_formula)
 # Material column of the configuration table: ids of kernel::builtInMaterials(); reference
 # meshes (kernel/reference_mesh.hpp is part of the public header part_document.hpp).
