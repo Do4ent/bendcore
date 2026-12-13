@@ -504,6 +504,8 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
   const stateRef = useRef<SceneState | null>(null);
   /** The view was framed on the curves (a part without a body yet). */
   const curveFramedRef = useRef(false);
+  /** The view was framed on the 3D sketch being edited (a part without a body yet). */
+  const sketch3dFramedRef = useRef(false);
   const meshRef = useRef<KernelMesh | null>(mesh);
   const onPickRef = useRef(onPick);
   onPickRef.current = onPick;
@@ -1124,11 +1126,27 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
       const radius = state.faces?.geometry.boundingSphere?.radius ?? 0;
       const size = Math.max(radius * 1.2, 40);
       for (const o of buildSketch3d(sketch3d, size)) state.sketch3d.add(o);
+      // Without a model the view is framed on the origin and the points of the sketch.
+      if (!state.faces && !state.framed && !sketch3dFramedRef.current) {
+        const lo: Vec3 = [-40, -40, -40];
+        const hi: Vec3 = [40, 40, 40];
+        for (const g of sketch3d.points) {
+          for (let k = 0; k < 3; ++k) {
+            lo[k] = Math.min(lo[k], g.point[k]);
+            hi[k] = Math.max(hi[k], g.point[k]);
+          }
+        }
+        const bs = new THREE.Sphere();
+        new THREE.Box3(new THREE.Vector3(...lo), new THREE.Vector3(...hi)).getBoundingSphere(bs);
+        frame(state, bs);
+        sketch3dFramedRef.current = true;
+      }
       parent?.setAttribute('data-sketch3d-points', String(sketch3d.points.length));
       parent?.setAttribute('data-sketch3d-curves', String(sketch3d.curves.length));
       parent?.setAttribute('data-sketch3d-plane', sketch3d.plane ? `${sketch3d.plane.axis}@${sketch3d.plane.offset}` : '');
       parent?.setAttribute('data-sketch3d-states', sketch3d.points.map((g) => g.state[0]).join(''));
     } else {
+      sketch3dFramedRef.current = false;
       for (const a of ['points', 'curves', 'plane', 'states']) parent?.removeAttribute(`data-sketch3d-${a}`);
     }
     state.render();

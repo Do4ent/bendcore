@@ -6,7 +6,7 @@ WASM — `src/wasm/modeling_bindings.cpp` (`featureView().curve`), интерф�
 `src/ui/kernel/KernelViewport.tsx`. Тесты: `tests/modeling/test_modeling_features_curves.cpp` (ядро),
 `tests/modeling/test_modeling_document_curves2.cpp` (документ, 11), `tests/wasm/curves_level2.test.mjs`,
 `tests/e2e-modeling/curves_level2.spec.ts`, `src/ui/modeling/__tests__/curveForm.test.ts`. Формат файла детали —
-v15 (признак `usesCurvesLevel2` в `serialization.cpp`). Трёхмерный эскиз с решателем (B2b) в этот этап не входит.
+v15 (признак `usesCurvesLevel2` в `serialization.cpp`). Трёхмерный эскиз с решателем (B2b) описан в `docs/modeling/SKETCH3D.md`; его узел `Sketch3D` — такая же кривая и принимается теми же связями.
 
 Приём построения винтовой линии и винтового движения сечения взят из build123d (Apache-2.0,
 <https://github.com/gumyr/build123d>, `Edge.make_helix`, `thread.py`) как образец алгоритма: исходный текст не
