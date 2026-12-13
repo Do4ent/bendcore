@@ -32,7 +32,8 @@ add_library(bendcore_modeling_document STATIC
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/configuration_xlsx.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/configurations.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/reference_meshes.cpp
-  ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/saved_views.cpp)
+  ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/saved_views.cpp
+  ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/analyses.cpp)
 target_compile_features(bendcore_modeling_document PUBLIC cxx_std_20)
 target_include_directories(bendcore_modeling_document PUBLIC "${BENDCORE_MODELING_DOC_ROOT}/include")
 target_include_directories(bendcore_modeling_document PRIVATE "${BENDCORE_MODELING_DOC_ROOT}/third_party")
@@ -43,6 +44,8 @@ target_link_libraries(bendcore_modeling_document PUBLIC bendcore_kernel bendcore
 # Material column of the configuration table: ids of kernel::builtInMaterials(); reference
 # meshes (kernel/reference_mesh.hpp is part of the public header part_document.hpp).
 target_link_libraries(bendcore_modeling_document PUBLIC bendcore_kernel_analysis)
+# Geometry analyses of the part (B6).
+target_link_libraries(bendcore_modeling_document PUBLIC bendcore_modeling_analysis)
 
 find_package(GTest QUIET)
 if(NOT GTest_FOUND)
@@ -50,7 +53,7 @@ if(NOT GTest_FOUND)
   return()
 endif()
 
-foreach(_t naming tree io survival sketch sketch2 sketch_blocks reference_parts advanced multibody gear datum configurations reference_mesh properties saved_views dressup2 sheet_metal base2 holes parametrics xlsx patterns2 bodies2 loft2 curves2)
+foreach(_t naming tree io survival sketch sketch2 sketch_blocks reference_parts advanced multibody gear datum configurations reference_mesh properties saved_views dressup2 sheet_metal base2 holes parametrics xlsx patterns2 bodies2 loft2 curves2 analysis2)
   add_executable(test_modeling_document_${_t}
     ${BENDCORE_MODELING_DOC_ROOT}/tests/modeling/test_modeling_document_${_t}.cpp)
   target_include_directories(test_modeling_document_${_t} PRIVATE "${BENDCORE_MODELING_DOC_ROOT}/third_party")

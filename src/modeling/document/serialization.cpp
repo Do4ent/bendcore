@@ -727,6 +727,10 @@ bool usesCurvesLevel2(const NodeDefinition& n) {
     return binormal != n.options.end() && binormal->second == "axis";
 }
 
+// Saved geometry analyses (docs/modeling/ANALYSIS_LEVEL2.md, B6) make the document v19: an older reader
+// would drop them. Version 17 (B2b) and 18 (B4a) are written by other stages; a v19 reader reads them.
+bool usesAnalysisLevel2(const std::vector<SavedAnalysis>& analyses) { return !analyses.empty(); }
+
 }  // namespace
 
 Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
@@ -766,7 +770,7 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         bool curves2 = false;
         for (const auto& n : nodes_) curves2 = curves2 || usesCurvesLevel2(*n);
         json doc{{"format", kFormatName},
-                 {"version", loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
+                 {"version", usesAnalysisLevel2(analyses_) ? 19 : loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
         json vars = json::array();
         for (const auto& [name, expr] : variables_) vars.push_back(json{{"name", name}, {"expression", expr}});
         doc["variables"] = vars;
@@ -878,6 +882,19 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
                 arr.push_back(std::move(o));
             }
             doc["measurements"] = arr;
+        }
+        if (usesAnalysisLevel2(analyses_)) {
+            json arr = json::array();
+            for (const SavedAnalysis& e : analyses_) {
+                json o{{"id", e.id}, {"name", e.name}, {"kind", toString(e.kind)}, {"numbers", json::object()}, {"texts", json::object()}};
+                for (const auto& [key, value] : e.numbers) o["numbers"][key] = value;
+                for (const auto& [key, value] : e.texts) o["texts"][key] = value;
+                json elements = json::array();
+                for (const TopoReference& r : e.elements) elements.push_back(referenceToJson(r));
+                o["elements"] = std::move(elements);
+                arr.push_back(std::move(o));
+            }
+            doc["analyses"] = std::move(arr);
         }
         if (!measureVariables_.empty()) {
             json arr = json::array();
@@ -1134,6 +1151,26 @@ Result<PartDocument> PartDocument::fromJson(std::string_view text, std::shared_p
                 e.value = j.value("value", 0.0);
                 e.unit = j.value("unit", std::string(measurementUnit(e.type)));
                 part.measurements_.push_back(std::move(e));
+            }
+        }
+        if (doc.contains("analyses")) {
+            for (const auto& j : doc.at("analyses")) {
+                SavedAnalysis e;
+                e.id = j.at("id").get<std::string>();
+                e.name = j.value("name", e.id);
+                const std::string kind = j.at("kind").get<std::string>();
+                const auto k = analysisKindFromString(kind);
+                if (!k) return R::failure(ErrorCode::ParseError, "analysis '" + e.id + "': unknown kind '" + kind + "'");
+                e.kind = *k;
+                if (j.contains("numbers"))
+                    for (const auto& [key, value] : j.at("numbers").items()) e.numbers[key] = value.get<double>();
+                if (j.contains("texts"))
+                    for (const auto& [key, value] : j.at("texts").items()) e.texts[key] = value.get<std::string>();
+                if (j.contains("elements"))
+                    for (const auto& r : j.at("elements")) e.elements.push_back(referenceFromJson(r));
+                auto valid = validateAnalysis(e);
+                if (!valid) return R::failure(ErrorCode::ParseError, "analysis '" + e.id + "': " + valid.error().message);
+                part.analyses_.push_back(std::move(e));
             }
         }
         if (doc.contains("measureVariables")) {

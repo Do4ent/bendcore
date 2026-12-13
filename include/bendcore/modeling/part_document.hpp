@@ -11,6 +11,7 @@
 #include <bendcore/modeling/gear.hpp>
 #include <bendcore/modeling/naming.hpp>
 #include <bendcore/modeling/parametrics.hpp>
+#include <bendcore/modeling/saved_analysis.hpp>
 #include <bendcore/modeling/saved_views.hpp>
 #include <bendcore/modeling/part_sketch.hpp>
 #include <bendcore/kernel/reference_mesh.hpp>
@@ -648,6 +649,19 @@ public:
     Status setMeasurementLabel(const std::string& id, const std::string& label);
     std::vector<MeasurementInfo> measurements() const;
 
+    // ---- saved geometry analyses (B6; docs/modeling/ANALYSIS_LEVEL2.md), format version 19. Not part
+    // of the tree: they change nothing, no rebuild; recorded for undo. Empty id: Analysis001...; empty
+    // name: the id. InvalidInput: unknown parameter or kind, a value that is not finite, duplicate id.
+    Result<std::string> addAnalysis(SavedAnalysis analysis);
+    Status editAnalysis(const std::string& id, SavedAnalysis analysis);  // the id stays
+    Status removeAnalysis(const std::string& id);
+    // The saved analyses with their elements found again in the target shape.
+    std::vector<AnalysisInfo> analyses() const;
+    // Runs an analysis (saved or not) on its target: the final shape, or a step of the tree ("before:<id>",
+    // "after:<id>"). `external` replaces the reference of a comparison (an imported body). InvalidInput
+    // for a dangling element, an unusable direction or a missing target; the errors of the analyses.
+    Result<AnalysisRun> runAnalysis(const SavedAnalysis& analysis, const TopoDS_Shape* external = nullptr) const;
+
     // ---- undo / redo. Every successful editing call (variables, features, rollback) is
     // recorded; calls between beginTransaction and commitTransaction form one entry.
     // undo/redo restore the definitions and rebuild; results of restored states are reused
@@ -729,7 +743,9 @@ public:
     // Version 15 adds curves of level 2 (B2a: features Helix, CurveThroughPoints, ProjectedCurve,
     // IntersectionCurve, CompositeCurve, EquationCurve, SplitLine, Spring, ModeledThread; a sweep or
     // a curve pattern along a curve node); a reader of version 15 reads the content of 14.
-    static constexpr int kFormatVersion = 16;
+    // Version 19 adds the saved geometry analyses (B6: "analyses"); 17 and 18 belong to other stages
+    // of level 2, a reader of version 19 reads the content of 16.
+    static constexpr int kFormatVersion = 19;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).
@@ -788,6 +804,7 @@ private:
     std::map<std::string, std::shared_ptr<const DerivedEval>> derivedEval_;  // by source id, keyed by its content
     std::vector<SavedSection> sections_;
     std::vector<SavedMeasurement> measurements_;
+    std::vector<SavedAnalysis> analyses_;
     std::vector<MeasureVariable> measureVariables_;
     std::vector<ParameterRule> rules_;
     std::optional<ProjectVariablesLink> project_;
