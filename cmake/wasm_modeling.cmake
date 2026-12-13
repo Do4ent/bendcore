@@ -26,10 +26,11 @@ add_executable(bendcore_modeling_wasm
   ${BENDCORE_WASM_MODELING_ROOT}/src/wasm/modeling_bindings.cpp
   ${BENDCORE_WASM_MODELING_ROOT}/src/wasm/sketch_editor_bindings.cpp
   ${BENDCORE_WASM_MODELING_ROOT}/src/wasm/dxf_sketch_bindings.cpp
+  ${BENDCORE_WASM_MODELING_ROOT}/src/wasm/analysis_bindings.cpp
   # ISO 286 limit deviations for the PMI of the STEP export: the one self-contained source of
   # the drawing annotations (no link to the drawing library).
   ${BENDCORE_WASM_MODELING_ROOT}/src/drawing_v2/annotations/tolerances.cpp)
-target_link_libraries(bendcore_modeling_wasm PRIVATE bendcore_modeling_document bendcore_modeling_sketch bendcore_formula
+target_link_libraries(bendcore_modeling_wasm PRIVATE bendcore_modeling_document bendcore_modeling_analysis bendcore_modeling_sketch bendcore_formula
   bendcore_dxf
   bendcore_kernel_xcaf bendcore_kernel_analysis)  # export and mass properties, docs/ui/DATA_EXCHANGE.md
 target_compile_options(bendcore_modeling_wasm PRIVATE -${BENDCORE_WASM_MODELING_OPT})
@@ -78,6 +79,11 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/loft_boundary.test.mjs"
             --module "${BENDCORE_WASM_MODELING_OUT}")
   set_tests_properties(wasm_loft_boundary PROPERTIES TIMEOUT 600)
+  # Geometry analysis (PART_LEVEL2_PLAN B6): draft, thickness, curvature, check, comparison, undercut, saved analyses, v19.
+  add_test(NAME wasm_analysis_level2
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/analysis_level2.test.mjs"
+            --module "${BENDCORE_WASM_MODELING_OUT}")
+  set_tests_properties(wasm_analysis_level2 PROPERTIES TIMEOUT 600)
   # Hole wizard, stepped hole, cosmetic thread (PART_LEVEL2_PLAN A4): volumes against formulas, v11, errors.
   add_test(NAME wasm_hole_wizard
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/hole_wizard.test.mjs"

@@ -744,6 +744,136 @@ export interface SavedMeasurementSpec {
   label?: string;
 }
 
+/** Geometry analysis (docs/modeling/ANALYSIS_LEVEL2.md, B6). */
+export type AnalysisKind = 'draft' | 'thickness' | 'curvature' | 'comb' | 'zebra' | 'check' | 'compare' | 'undercut';
+export interface AnalysisSpec {
+  kind: AnalysisKind;
+  name?: string;
+  /** names per kind: see the document; an unknown name is refused */
+  numbers?: Record<string, number>;
+  /** target (final | before:<id> | after:<id>), direction (axis | vector | face | edge | datum), axis ("+Z"), datum, against, quantity, mode */
+  texts?: Record<string, string>;
+  /** faces or edges (indices of the target shape): direction, faces to analyse, edges of the comb */
+  elements?: { kind: 'face' | 'edge'; index: number }[];
+}
+export interface SavedAnalysisInfo {
+  id: string;
+  name: string;
+  kind: AnalysisKind;
+  numbers: Record<string, number>;
+  texts: Record<string, string>;
+  elements: { kind: 'face' | 'edge'; name: string; index: number | null }[];
+  dangling: boolean;
+  reason: string;
+}
+/** Mesh of an analysis result: the values are per vertex of this mesh. */
+export interface AnalysisMesh {
+  positions: Float32Array;
+  normals: Float32Array;
+  indices: Uint32Array;
+  /** triples face, first index, index count */
+  faceSpans: Uint32Array;
+  vertexFace: Uint32Array;
+}
+export type DraftClassName = 'positive' | 'insufficient' | 'negative' | 'vertical' | 'straddle';
+export interface DraftAnalysis {
+  kind: 'draft';
+  mesh: AnalysisMesh;
+  /** degrees per vertex */
+  angle: Float32Array;
+  /** 0 positive, 1 insufficient, 2 negative, 3 vertical, 4 straddle */
+  vertexClass: Uint8Array;
+  faces: { face: number; minAngle: number; maxAngle: number; area: number; class: DraftClassName }[];
+  faceCount: Record<DraftClassName, number>;
+  area: Record<DraftClassName, number>;
+}
+export interface ThicknessAnalysis {
+  kind: 'thickness';
+  mesh: AnalysisMesh;
+  /** mm per vertex, NaN: no hit or not analysed */
+  thickness: Float32Array;
+  min: number | null;
+  max: number | null;
+  mean: number | null;
+  minPoint: Vec3;
+  maxPoint: Vec3;
+  analysed: number;
+  thin: number;
+  thick: number;
+  thinFaces: Uint32Array;
+  thickFaces: Uint32Array;
+}
+export interface CurvatureAnalysis {
+  kind: 'curvature';
+  mesh: AnalysisMesh;
+  /** 1/mm^2 and 1/mm per vertex, NaN where not defined */
+  gaussian: Float32Array;
+  mean: Float32Array;
+  minGaussian: number | null;
+  maxGaussian: number | null;
+  minMean: number | null;
+  maxMean: number | null;
+}
+export interface CombAnalysis {
+  kind: 'comb';
+  /** hairs: base xyz, tip xyz per hair */
+  edges: { edge: number; hairs: Float32Array; curvature: Float32Array; minRadius: number | null; maxCurvature: number }[];
+  maxCurvature: number;
+}
+export type CheckCategoryName = 'invalid' | 'smallEdge' | 'smallFace' | 'freeEdge' | 'gap' | 'selfIntersection';
+export interface CheckFinding {
+  category: CheckCategoryName;
+  kind: string;
+  faces: Uint32Array;
+  edges: Uint32Array;
+  vertices: Uint32Array;
+  /** length, area or gap width; null when not measured */
+  value: number | null;
+  status: string;
+  point: Vec3;
+}
+export interface CheckAnalysis {
+  kind: 'check';
+  valid: boolean;
+  freeBoundWires: number;
+  items: CheckFinding[];
+  counts: Record<CheckCategoryName, number>;
+}
+export interface CompareAnalysis {
+  kind: 'compare';
+  mesh: AnalysisMesh;
+  /** mm per vertex, signed when the reference is a solid (positive outside it) */
+  deviation: Float32Array;
+  max: number;
+  mean: number;
+  rms: number;
+  minSigned: number;
+  maxSigned: number;
+  maxPoint: Vec3;
+  signed: boolean;
+  reverseMax: number | null;
+  histogram: Uint32Array;
+}
+export interface UndercutAnalysis {
+  kind: 'undercut';
+  mesh: AnalysisMesh;
+  /** 0..1 per vertex */
+  blocked: Float32Array;
+  faces: { face: number; blockedRatio: number; blockDistance: number; boxMin: Vec3; boxMax: Vec3 }[];
+  blockedArea: number;
+  boxMin: Vec3;
+  boxMax: Vec3;
+}
+export type AnalysisResult =
+  | DraftAnalysis
+  | ThicknessAnalysis
+  | CurvatureAnalysis
+  | CombAnalysis
+  | CheckAnalysis
+  | CompareAnalysis
+  | UndercutAnalysis
+  | { kind: 'zebra' };
+
 export class PartDocumentHandle {
   readonly handle: number;
   readonly disposed: boolean;
@@ -830,6 +960,12 @@ export class PartDocumentHandle {
   removeSection(id: string): void;
   measurements(): SavedMeasurementInfo[];
   addMeasurement(spec: SavedMeasurementSpec): string;
+  analyses(): SavedAnalysisInfo[];
+  addAnalysis(spec: AnalysisSpec): string;
+  editAnalysis(id: string, edits: Partial<AnalysisSpec>): void;
+  removeAnalysis(id: string): void;
+  /** Runs an analysis without changing the model; `spec` is a spec or the id of a saved analysis. */
+  runAnalysis(spec: AnalysisSpec | string, options?: { referenceBrep?: string; referenceStep?: string }): AnalysisResult;
   removeMeasurement(id: string): void;
   setMeasurementLabel(id: string, label: string): void;
   solveSketch(featureId: string, sketch: SketchData, options?: { drag?: { point: number; x: number; y: number }; lite?: boolean }): SketchSolution;
