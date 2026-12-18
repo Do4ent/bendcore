@@ -89,6 +89,9 @@ Result<std::vector<SurfaceContour>> surfaceContoursOf(const FeatureContext& ctx,
 Result<FeatureOutput> surfaceThroughContours(
     const FeatureContext& ctx, const char* slot, const char* what,
     const std::function<Result<FeatureResult>(const SurfaceContour&, const TopoDS_Shape&)>& op);
+// Direct editing: ImportBody, DeleteFaceHeal, OffsetFaces, MoveFace, ChangeFilletRadius, ChangeChamfer, EditHole,
+// EditBoss, FaceDimension (direct_edit_features.cpp, docs/modeling/DIRECT_EDIT.md).
+void addDirectEditFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 // Sketch3D (sketch3d_features.cpp, docs/modeling/SKETCH3D.md).
 void addSketch3DFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 

@@ -501,6 +501,23 @@ struct SheetMetalSettings {
     }
 };
 
+// Element of a body recognised from its faces (B5, docs/modeling/DIRECT_EDIT.md): a hole, a fillet, a chamfer or a boss.
+struct RecognizedInfo {
+    std::string id;    // "<kind>:<name of the first face>", stable while the face keeps its name
+    std::string kind;  // "hole" | "fillet" | "chamfer" | "boss"
+    std::vector<std::string> faces;  // element names of its faces
+    double diameter = 0.0;           // hole, boss (mm)
+    double depth = 0.0;              // hole: cylindrical depth, boss: height (mm)
+    bool through = false;            // hole
+    std::string bottom;              // hole: "none" | "flat" | "cone"
+    double radius = 0.0;             // fillet (mm)
+    double length = 0.0;             // fillet, chamfer (mm)
+    double distance1 = 0.0;          // chamfer (mm)
+    double distance2 = 0.0;
+    bool convex = true;
+    std::string editType;            // the node that edits it: EditHole, ChangeFilletRadius, ChangeChamfer, EditBoss
+};
+
 struct DerivedEval;  // the built source part of a derived source (part_document_internal.hpp)
 
 class PartDocument {
@@ -736,6 +753,15 @@ public:
     // 1 otherwise; two mirrors give 1.
     int orientationSign() const;
 
+    // ---- recognition of the elements of a body (B5; docs/modeling/DIRECT_EDIT.md), format version 21.
+    // The holes, fillets, chamfers and bosses of the shape the feature `beforeId` sees (empty: the final shape),
+    // with the names of their faces. InvalidInput: no such feature or no body.
+    Result<std::vector<RecognizedInfo>> recognizedElements(const std::string& beforeId = {}) const;
+    // Adds the editable node of a recognised element (EditHole, ChangeFilletRadius, ChangeChamfer, EditBoss) with its
+    // numbers and faces, at the end of the tree (before the rollback marker). Returns the id of the new node.
+    // InvalidInput: no such element (the id comes from recognizedElements of the final shape).
+    Result<std::string> convertRecognized(const std::string& elementId);
+
     // ---- evaluation
     RebuildReport rebuild();
 
@@ -790,8 +816,10 @@ public:
     // and the "hiddenSurfaces" of the document); a reader of version 18 reads the content of 16.
     // Version 17 adds the 3D sketch (B2b: the node Sketch3D and the curve guides or centre line of Loft).
     // Version 19 adds the saved geometry analyses (B6: "analyses"); a reader of version 19 reads every
-    // earlier version.
-    static constexpr int kFormatVersion = 19;
+    // earlier version. Version 21 adds the direct editing nodes (B5: ImportBody, DeleteFaceHeal, OffsetFaces,
+    // MoveFace, ChangeFilletRadius, ChangeChamfer, EditHole, EditBoss, FaceDimension); version 20 belongs to
+    // another stage.
+    static constexpr int kFormatVersion = 21;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).
