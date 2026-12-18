@@ -22,6 +22,13 @@ import { KernelError, faceOfTriangle } from './bendcore_kernel_api.mjs';
 
 export { KernelError, faceOfTriangle };
 
+// Base64 of file bytes (works in the browser and in Node; chunks keep the argument list of fromCharCode short).
+function bytesToBase64(bytes) {
+  let text = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(text);
+}
+
 function unwrap(result) {
   if (!result.ok) throw new KernelError(result.code, result.message);
   return result.value;
@@ -344,6 +351,30 @@ export class PartDocumentHandle {
   /** Surface bodies of the part: [{ name, area, faces, freeEdges, closed, visible }] (docs/modeling/SURFACES.md). */
   surfaceBodies() {
     return this.#call('docSurfaceBodies');
+  }
+
+  /**
+   * Holes, fillets, chamfers and bosses recognised in the shape before node `beforeId` (default: the final
+   * shape): [{ id, kind, faces: [names], diameter, depth, through, bottom, radius, length, distance1, distance2,
+   * convex, editType }] (docs/modeling/DIRECT_EDIT.md).
+   */
+  recognizedElements(beforeId = '') {
+    return this.#call('docRecognizedElements', beforeId);
+  }
+
+  /** Adds the editable node (EditHole, ChangeFilletRadius, ChangeChamfer, EditBoss) of a recognised element; returns its id. */
+  convertRecognized(elementId) {
+    return this.#call('docConvertRecognized', elementId);
+  }
+
+  /**
+   * Adds an ImportBody node with the bytes of a STEP / IGES / BRep file (Uint8Array); the direct editing
+   * operations work on it. Returns the id of the node.
+   */
+  importBody(bytes, format = 'step', id = undefined) {
+    const spec = { type: 'ImportBody', options: { format, data: bytesToBase64(bytes) } };
+    if (id) spec.id = id;
+    return this.addFeature(spec);
   }
 
   /** Shows or hides a surface body (display only; one undo entry, kept in the file). */

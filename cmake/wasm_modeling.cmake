@@ -85,6 +85,11 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/surfaces.test.mjs"
             --module "${BENDCORE_WASM_MODELING_OUT}")
   set_tests_properties(wasm_surfaces PROPERTIES TIMEOUT 600)
+  # Direct editing (PART_LEVEL2_PLAN B5): imported body, recognised holes, offset of faces, v21.
+  add_test(NAME wasm_direct_edit
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/direct_edit.test.mjs"
+            --module "${BENDCORE_WASM_MODELING_OUT}")
+  set_tests_properties(wasm_direct_edit PROPERTIES TIMEOUT 600)
   # Geometry analysis (PART_LEVEL2_PLAN B6): draft, thickness, curvature, check, comparison, undercut, saved analyses, v19.
   add_test(NAME wasm_analysis_level2
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/analysis_level2.test.mjs"

@@ -2118,6 +2118,46 @@ val docSurfaceBodies(std::uint32_t handle) {
     });
 }
 
+// Elements recognised in the shape before node `beforeId` (empty: the final shape): holes, fillets, chamfers,
+// bosses with the names of their faces (docs/modeling/DIRECT_EDIT.md).
+val docRecognizedElements(std::uint32_t handle, val beforeId) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        const std::string before = present(beforeId) ? requireString(beforeId, "beforeId") : std::string();
+        auto found = doc.recognizedElements(before);
+        if (!found) return failure(found.error());
+        val out = val::array();
+        for (const m::RecognizedInfo& r : found.value()) {
+            val o = val::object();
+            o.set("id", r.id);
+            o.set("kind", r.kind);
+            val names = val::array();
+            for (const std::string& n : r.faces) names.call<void>("push", n);
+            o.set("faces", names);
+            o.set("diameter", r.diameter);
+            o.set("depth", r.depth);
+            o.set("through", r.through);
+            o.set("bottom", r.bottom);
+            o.set("radius", r.radius);
+            o.set("length", r.length);
+            o.set("distance1", r.distance1);
+            o.set("distance2", r.distance2);
+            o.set("convex", r.convex);
+            o.set("editType", r.editType);
+            out.call<void>("push", o);
+        }
+        return success(out);
+    });
+}
+
+// Adds the editable node of a recognised element; returns its id.
+val docConvertRecognized(std::uint32_t handle, val elementId) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        auto id = doc.convertRecognized(requireString(elementId, "elementId"));
+        if (!id) return failure(id.error());
+        return success(val(id.value()));
+    });
+}
+
 val docSetSurfaceVisible(std::uint32_t handle, val name, val visible) {
     return withDocument(handle, [&](m::PartDocument& doc) {
         if (!visible.isTrue() && !visible.isFalse()) throw InputError("visible must be a boolean");
@@ -2887,6 +2927,8 @@ EMSCRIPTEN_BINDINGS(bendcore_modeling) {
     emscripten::function("docTessellate", &docTessellate);
     emscripten::function("docProperties", &docProperties);
     emscripten::function("docSurfaceBodies", &docSurfaceBodies);
+    emscripten::function("docRecognizedElements", &docRecognizedElements);
+    emscripten::function("docConvertRecognized", &docConvertRecognized);
     emscripten::function("docSetSurfaceVisible", &docSetSurfaceVisible);
     emscripten::function("docFindElements", &docFindElements);
     emscripten::function("docExport", &docExport);
