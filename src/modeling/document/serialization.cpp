@@ -761,6 +761,10 @@ bool usesDirectEdit(const NodeDefinition& n) {
            n.type == "ChangeFilletRadius" || n.type == "ChangeChamfer" || n.type == "EditHole" || n.type == "EditBoss" ||
            n.type == "FaceDimension";
 }
+// Frames (docs/modeling/FRAMES.md, C2a): the nodes Frame and TrimExtendMember make the document v23, so that older
+// versions refuse a file whose members they would not reproduce. Version 22 is written by another stage; a v23
+// reader reads every earlier version.
+bool usesFrame(const NodeDefinition& n) { return n.type == "Frame" || n.type == "TrimExtendMember"; }
 // Saved geometry analyses (docs/modeling/ANALYSIS_LEVEL2.md, B6) make the document v19: an older reader
 // would drop them. Version 17 (B2b) and 18 (B4a) are written by other stages; a v19 reader reads them.
 bool usesAnalysisLevel2(const std::vector<SavedAnalysis>& analyses) { return !analyses.empty(); }
@@ -823,8 +827,10 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         for (const auto& n : nodes_) surfaces2b = surfaces2b || usesSurfacesLevel2b(*n);
         bool directEdit = false;
         for (const auto& n : nodes_) directEdit = directEdit || usesDirectEdit(*n);
+        bool frames = false;
+        for (const auto& n : nodes_) frames = frames || usesFrame(*n);
         json doc{{"format", kFormatName},
-                 {"version", directEdit ? 21 : surfaces2b ? 20 : usesAnalysisLevel2(analyses_) ? 19 : surfaces2 ? 18 : sketch3d ? 17 : loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
+                 {"version", frames ? 23 : directEdit ? 21 : surfaces2b ? 20 : usesAnalysisLevel2(analyses_) ? 19 : surfaces2 ? 18 : sketch3d ? 17 : loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
         json vars = json::array();
         for (const auto& [name, expr] : variables_) vars.push_back(json{{"name", name}, {"expression", expr}});
         doc["variables"] = vars;
@@ -853,7 +859,7 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
                 if (!t.rows.empty()) tables[name] = json{{"columns", t.columns}, {"rows", t.rows}};
             if (!tables.empty()) f["tables"] = std::move(tables);
             features.push_back(std::move(f));
-            if (options.includeCache && n->output && n->hash) {
+            if (options.includeCache && n->output && n->hash && !n->frame) {
                 auto bytes = kernel::writeBrepBinary(kernel::Shape(n->output->shape()));
                 if (!bytes) return Result<std::string>::failure(bytes.error().code, "cache of " + n->id + ": " + bytes.error().message);
                 json reports = json::array();

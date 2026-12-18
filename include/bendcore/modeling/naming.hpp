@@ -203,6 +203,8 @@ struct NamingRequest {
     // naming (first value per key wins over inherited ones): the copies of a threaded wall made
     // by a pattern or a mirror (features.hpp threadCopies). Elements not in the result are ignored.
     std::vector<std::pair<TopoDS_Shape, ElementAttributes>> attributes;
+    // Names that the feature gives to result solids (a frame member: its position); they win over the inherited ones.
+    std::vector<std::pair<TopoDS_Shape, std::string>> bodyNames;
 };
 
 // Builds the element map of `result`. Errors: InvalidInput (null result, empty feature id).

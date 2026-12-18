@@ -274,6 +274,7 @@ CachedResult PartDocument::Node::snapshot() const {
     r.sketch = sketchResult;
     r.datum = datum;
     r.curve = curve;
+    r.frame = frame;
     r.copies = copies;
     r.orientation = orientation;
     return r;
@@ -291,6 +292,7 @@ void PartDocument::Node::apply(const CachedResult& r) {
     sketchResult = r.sketch;
     datum = r.datum;
     curve = r.curve;
+    frame = r.frame;
     copies = r.copies;
     orientation = r.orientation;
     hash = r.hash;
@@ -306,6 +308,7 @@ void PartDocument::Node::clearResults() {
     sketchResult.reset();
     datum.reset();
     curve.reset();
+    frame.reset();
     copies.clear();
     orientation = 1;
     hash.reset();
@@ -930,6 +933,7 @@ Result<FeatureInfo> PartDocument::feature(const std::string& id) const {
     info.sketchResult = n->sketchResult;
     info.datum = n->datum;
     info.curve = n->curve;
+    info.frame = n->frame;
     info.tool = n->tool;
     info.copies = n->copies;
     info.orientation = n->orientation;
@@ -1393,7 +1397,7 @@ RebuildReport PartDocument::rebuild() {
             const Node* t = k ? nodes_[*k].get() : nullptr;
             if (!t || *k >= j || (t->state != FeatureState::Ok && t->state != FeatureState::Warning))
                 return RO::failure(ErrorCode::InvalidInput, "feature '" + s.id + "': link '" + slot.name + "' to '" + it->second + "' is not available");
-            store.push_back(LinkedFeature{t->id, t->type, t->output, t->tool, t->toolMode, t->toolNamed, t->sketchResult, t->datum, t->curve, {}});
+            store.push_back(LinkedFeature{t->id, t->type, t->output, t->tool, t->toolMode, t->toolNamed, t->sketchResult, t->datum, t->curve, t->frame, {}});
             sl[slot.name] = &store.back();
         }
         std::map<std::string, std::vector<TopoDS_Shape>> resolved;
@@ -1513,7 +1517,7 @@ RebuildReport PartDocument::rebuild() {
                 continue;
             }
             linked.push_back(LinkedFeature{t->id, t->type, t->output, t->tool, t->toolMode, t->toolNamed,
-                                           t->sketchResult, t->datum, t->curve, {}});
+                                           t->sketchResult, t->datum, t->curve, t->frame, {}});
             linked.back().reexecute = [&reexecuteNode, at = *j](const std::map<std::string, double>& overrides) {
                 return reexecuteNode(at, overrides);
             };
@@ -1789,6 +1793,7 @@ RebuildReport PartDocument::rebuild() {
                         }
                         req.roles = out.value().roles;
                         req.attributes = out.value().attributes;
+                        req.bodyNames = out.value().bodyNames;
                         auto named = buildNamedShape(req);
                         if (!named) {
                             markError(named.error().message);
@@ -1801,6 +1806,7 @@ RebuildReport PartDocument::rebuild() {
                             n.sketchResult = out.value().sketch;
                             n.datum = out.value().datum;
                             n.copies = out.value().copies;
+                            n.frame = out.value().frame;
                             n.orientation = out.value().orientation;
                             if (!out.value().tool.IsNull()) {
                                 n.tool = out.value().tool;
