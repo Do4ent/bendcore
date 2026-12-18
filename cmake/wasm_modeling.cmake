@@ -85,6 +85,12 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/surfaces.test.mjs"
             --module "${BENDCORE_WASM_MODELING_OUT}")
   set_tests_properties(wasm_surfaces PROPERTIES TIMEOUT 600)
+  # Surface operations, second part (PART_LEVEL2_PLAN B4b): trim, cut, replace face, ruled, delete face, mid surface
+  # against formulas, pair preview, v20, errors.
+  add_test(NAME wasm_surfaces2
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/surfaces2.test.mjs"
+            --module "${BENDCORE_WASM_MODELING_OUT}")
+  set_tests_properties(wasm_surfaces2 PROPERTIES TIMEOUT 600)
   # Geometry analysis (PART_LEVEL2_PLAN B6): draft, thickness, curvature, check, comparison, undercut, saved analyses, v19.
   add_test(NAME wasm_analysis_level2
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/analysis_level2.test.mjs"

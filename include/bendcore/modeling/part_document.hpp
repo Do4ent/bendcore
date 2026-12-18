@@ -791,7 +791,7 @@ public:
     // Version 17 adds the 3D sketch (B2b: the node Sketch3D and the curve guides or centre line of Loft).
     // Version 19 adds the saved geometry analyses (B6: "analyses"); a reader of version 19 reads every
     // earlier version.
-    static constexpr int kFormatVersion = 19;
+    static constexpr int kFormatVersion = 20;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).

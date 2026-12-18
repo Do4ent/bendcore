@@ -54,3 +54,17 @@ export function freeEdgeNames(messages: readonly string[]): string[] {
   }
   return [];
 }
+
+/** Names of the faces in a message of a failed replace face or mid surface ("...; faces: F3, F7"), or an empty list. */
+export function problemFaceNames(messages: readonly string[]): string[] {
+  for (const m of messages) {
+    const at = m.lastIndexOf('; faces: ');
+    if (at < 0) continue;
+    return m
+      .slice(at + '; faces: '.length)
+      .split(',')
+      .map((n) => n.trim())
+      .filter((n) => n.length > 0);
+  }
+  return [];
+}

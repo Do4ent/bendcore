@@ -7,7 +7,20 @@ import type { FeatureForm } from './featureForm';
 const opt = (form: FeatureForm, name: string, fallback: string): string => form.options[name] ?? fallback;
 
 /** Types of the surface features of the ribbon group "Поверхности". */
-export const SURFACE_TYPES = ['PlanarSurface', 'FillSurface', 'OffsetSurface', 'ExtendSurface', 'KnitSurface', 'ThickenSurface'] as const;
+export const SURFACE_TYPES = [
+  'PlanarSurface',
+  'FillSurface',
+  'OffsetSurface',
+  'ExtendSurface',
+  'KnitSurface',
+  'ThickenSurface',
+  'TrimSurface',
+  'CutWithSurface',
+  'ReplaceFace',
+  'RuledSurface',
+  'DeleteFace',
+  'MidSurface',
+] as const;
 
 /** Types that have the option "result" (solid or surface). */
 export const RESULT_TYPES = ['Extrude', 'Revolve', 'Sweep', 'Loft'] as const;
@@ -41,9 +54,43 @@ export function surfaceHidden(type: string, form: FeatureForm): SurfaceHidden | 
     case 'KnitSurface':
       if (opt(form, 'solid', 'false') !== 'true') options.add('mode');
       return { parameters, options, references, links };
+    case 'TrimSurface': {
+      const mutual = opt(form, 'trim', 'byTool') === 'mutual';
+      const tool = opt(form, 'tool', 'surface');
+      if (mutual) {
+        options.add('tool');
+        parameters.add('offset');
+        links.add('sketch');
+        links.add('plane');
+      } else {
+        options.add('keepTool');
+        if (tool !== 'surface' && tool !== 'planeFace') references.add('tools');
+        if (tool === 'surface' || tool === 'planeFace') parameters.add('offset');
+        if (tool !== 'sketch') links.add('sketch');
+        if (tool !== 'datum') links.add('plane');
+      }
+      return { parameters, options, references, links };
+    }
+    case 'RuledSurface':
+      if (opt(form, 'ruling', 'normal') !== 'angle') parameters.add('angle');
+      return { parameters, options, references, links };
+    case 'DeleteFace':
+      if (opt(form, 'hole', 'patch') !== 'patch') options.add('continuity');
+      return { parameters, options, references, links };
+    case 'MidSurface':
+      if (opt(form, 'pairs', 'auto') === 'manual') {
+        references.add('bodies');
+        parameters.add('threshold');
+      } else {
+        references.add('faces');
+        references.add('faces2');
+      }
+      return { parameters, options, references, links };
     case 'OffsetSurface':
     case 'ExtendSurface':
     case 'ThickenSurface':
+    case 'CutWithSurface':
+    case 'ReplaceFace':
       return { parameters, options, references, links };
     default:
       return null;
@@ -61,7 +108,24 @@ export function surfaceRequiredGroups(type: string, form: FeatureForm): string[]
     case 'OffsetSurface':
     case 'KnitSurface':
     case 'ThickenSurface':
+    case 'DeleteFace':
       return [['faces']];
+    case 'TrimSurface': {
+      const tool = opt(form, 'tool', 'surface');
+      if (opt(form, 'trim', 'byTool') === 'mutual') return [['faces'], ['tools']];
+      if (tool === 'surface' || tool === 'planeFace') return [['faces'], ['tools']];
+      if (tool === 'datum') return [['faces'], ['link:plane']];
+      if (tool === 'sketch') return [['faces'], ['link:sketch']];
+      return [['faces']];
+    }
+    case 'CutWithSurface':
+      return [['tools']];
+    case 'ReplaceFace':
+      return [['faces'], ['tools']];
+    case 'RuledSurface':
+      return [['edges']];
+    case 'MidSurface':
+      return opt(form, 'pairs', 'auto') === 'manual' ? [['faces'], ['faces2']] : [];
     default:
       return null;
   }

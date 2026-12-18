@@ -351,6 +351,14 @@ export class PartDocumentHandle {
     this.#call('docSetSurfaceVisible', name, visible);
   }
 
+  /**
+   * Pairs of parallel faces of thin walls for the mid surface: [{ first, second, thickness }], face indices in the
+   * target. `threshold` is the largest wall thickness; `bodyFaces` (face indices) limit the search to their solids.
+   */
+  findMidPairs(target, threshold, bodyFaces = []) {
+    return this.#call('docFindMidPairs', target, threshold, bodyFaces);
+  }
+
   /** Indices of the elements of `kind` with the given names in the target (-1: no such element). */
   findElements(target, kind, names) {
     return this.#call('docFindElements', target, kind, names);

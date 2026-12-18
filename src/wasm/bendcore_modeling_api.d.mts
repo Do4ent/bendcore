@@ -1013,6 +1013,8 @@ export class PartDocumentHandle {
   properties(target?: ShapeTarget, density?: number | null): PartProperties;
   surfaceBodies(): SurfaceBodyInfo[];
   setSurfaceVisible(name: string, visible: boolean): void;
+  /** Pairs of parallel faces of thin walls for the mid surface (face indices in the target, distance in mm). */
+  findMidPairs(target: ShapeTarget, threshold: number, bodyFaces?: number[]): { first: number; second: number; thickness: number }[];
   /** Indices of the elements with these names (-1: none). */
   findElements(target: ShapeTarget, kind: ElementKind, names: string[]): number[];
   exportFile(format: ExportFormat, options?: ExportOptions, target?: ShapeTarget): Uint8Array;

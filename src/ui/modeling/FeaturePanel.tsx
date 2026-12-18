@@ -12,7 +12,7 @@ import { FeatureForm, eligibleLinks, missingInputs, withTemplateKind } from './f
 import { visibleSpec } from './dressUpForm';
 import { isHoleType, limitOption, optionValue, tableDimensions, withHoleOption } from './holeForm';
 import { caption, useI18n } from '../app/i18n';
-import { optionCaption, paramCaption } from './labels';
+import { optionCaption, paramCaption, valueCaption } from './labels';
 import type { MessageKey } from '../app/i18n';
 import { SketchTemplateForm, sketchDimensions } from './sketchDimensions';
 import { KernelMessageText } from '../app/KernelMessageText';
@@ -33,6 +33,8 @@ export interface FeaturePanelProps {
   onActivateSlot: (slot: string | null) => void;
   /** Fillet and chamfer: adds the edges that continue the picked edges smoothly (tangent chain). */
   onExpandChain?: () => void;
+  /** Mid surface, manual pairs: fills the slots 'faces' and 'faces2' with the pairs the kernel finds. */
+  onFindMidPairs?: () => void;
   onPreview: () => void;
   onOk: () => void;
   onCancel: () => void;
@@ -70,6 +72,7 @@ const FeaturePanel: React.FC<FeaturePanelProps> = ({
   onChange,
   onActivateSlot,
   onExpandChain,
+  onFindMidPairs,
   onPreview,
   onOk,
   onCancel,
@@ -261,7 +264,7 @@ const FeaturePanel: React.FC<FeaturePanelProps> = ({
                 >
                   {o.allowed.map((v) => (
                     <option key={v} value={v}>
-                      {caption(t, 'part.value.', v)}
+                      {valueCaption(t, spec.type, v)}
                     </option>
                   ))}
                 </select>
@@ -340,6 +343,11 @@ const FeaturePanel: React.FC<FeaturePanelProps> = ({
                     </li>
                   ))}
                 </ul>
+                {onFindMidPairs && r.name === 'faces2' && (
+                  <button type="button" data-testid="slot-mid-pairs" onClick={onFindMidPairs}>
+                    {t('part.panel.midPairs')}
+                  </button>
+                )}
                 {onExpandChain && r.name === 'edges' && picks.some((p) => p.index !== null) && (
                   <button type="button" data-testid="slot-chain-edges" onClick={onExpandChain}>
                     {t('part.panel.tangentChain')}
