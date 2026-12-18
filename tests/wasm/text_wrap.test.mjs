@@ -52,22 +52,29 @@ function rectangleOfI(bytes) {
   assert.ok(sub >= 0, 'cmap format 4');
   const segX2 = dv.getUint16(sub + 6);
   const ends = sub + 14, starts = ends + segX2 + 2, deltas = starts + segX2, ranges = deltas + segX2;
-  const code = 'I'.codePointAt(0);
-  let glyph = 0;
-  for (let s = 0; s < segX2; s += 2) {
-    if (dv.getUint16(ends + s) >= code) {
-      assert.ok(dv.getUint16(starts + s) <= code);
-      const ro = dv.getUint16(ranges + s);
-      glyph = ro === 0 ? (code + dv.getInt16(deltas + s)) & 0xffff : dv.getUint16(ranges + s + ro + 2 * (code - dv.getUint16(starts + s)));
-      break;
+  const glyphOf = (ch) => {
+    const code = ch.codePointAt(0);
+    for (let s = 0; s < segX2; s += 2) {
+      if (dv.getUint16(ends + s) >= code) {
+        assert.ok(dv.getUint16(starts + s) <= code);
+        const ro = dv.getUint16(ranges + s);
+        return ro === 0 ? (code + dv.getInt16(deltas + s)) & 0xffff : dv.getUint16(ranges + s + ro + 2 * (code - dv.getUint16(starts + s)));
+      }
     }
-  }
-  const off = longLoca ? dv.getUint32(tables.loca + 4 * glyph) : 2 * dv.getUint16(tables.loca + 2 * glyph);
-  const g = tables.glyf + off;
+    return 0;
+  };
+  const header = (glyph) => {
+    const off = longLoca ? dv.getUint32(tables.loca + 4 * glyph) : 2 * dv.getUint16(tables.loca + 2 * glyph);
+    return tables.glyf + off;
+  };
+  const g = header(glyphOf('I'));
   // The header holds the bounding box of the glyph: for the rectangle I it is the contour.
   const w = dv.getInt16(g + 6) - dv.getInt16(g + 2);
   const h = dv.getInt16(g + 8) - dv.getInt16(g + 4);
-  const capHeight = dv.getInt16(tables['OS/2'] + 88);
+  // Cap height: OS/2 sCapHeight (version >= 2), otherwise yMax of the glyph H.
+  const os2 = tables['OS/2'];
+  let capHeight = dv.getUint16(os2) >= 2 ? dv.getInt16(os2 + 88) : 0;
+  if (capHeight <= 0) capHeight = dv.getInt16(header(glyphOf('H')) + 8);
   return { w, h, capHeight, unitsPerEm };
 }
 
@@ -112,17 +119,20 @@ function rebuildOk(doc) {
 const feature = (doc, id) => doc.features().find((f) => f.id === id);
 const volume = (doc) => doc.properties('final').volume;
 
-function faceWhere(mesh, pred, what) {
+function faceWhere(mesh, pred, what, minSpanZ = 0) {
   const found = [];
   for (let s = 0; s < mesh.faceSpans.length; s += 3) {
     const first = mesh.faceSpans[s + 1];
     const count = mesh.faceSpans[s + 2];
     let all = true;
+    let lo = Infinity, hi = -Infinity;
     for (let k = first; k < first + count && all; ++k) {
       const v = mesh.indices[k] * 3;
       all = pred(mesh.positions[v], mesh.positions[v + 1], mesh.positions[v + 2]);
+      lo = Math.min(lo, mesh.positions[v + 2]);
+      hi = Math.max(hi, mesh.positions[v + 2]);
     }
-    if (all) found.push(mesh.faceSpans[s]);
+    if (all && hi - lo >= minSpanZ) found.push(mesh.faceSpans[s]);
   }
   assert.equal(found.length, 1, `${what}: ${found.length} faces match`);
   return found[0];
@@ -162,7 +172,7 @@ describe('text in the sketch, wrap and emboss through the WASM API', () => {
       doc.addFeature({ type: 'Extrude', id: 'Cyl', parameters: { distance: '40' }, links: { sketch: 'Base' } });
       rebuildOk(doc);
       const mesh = doc.tessellate('final', MESH);
-      const side = faceWhere(mesh, (x, y, z) => z > 1e-6 && z < 40 - 1e-6 && Math.abs(Math.hypot(x, y) - 10) < 1e-3, 'side');
+      const side = faceWhere(mesh, (x, y) => Math.abs(Math.hypot(x, y) - 10) < 1e-3, 'side', 30);
       doc.addFeature({ type: 'Sketch', id: 'Label', options: { plane: 'XY' }, sketch: modeling.sketchTemplate({ profiles: [{ kind: 'text', x: '0', y: '0', text: 'I', height: '8' }] }) });
       doc.addFeature({ type: 'Wrap', id: 'W', references: { face: [doc.makeReference('final', 'face', side)] }, links: { sketch: 'Label' } });
       doc.addFeature({ type: 'Emboss', id: 'Em', parameters: { depth: 'h' }, links: { source: 'W' } });
@@ -227,7 +237,7 @@ describe('text in the sketch, wrap and emboss through the WASM API', () => {
       doc.editFeature('T', { sketch: modeling.sketchTemplate({ profiles: [{ kind: 'text', x: '0', y: '0', text: 'I', height: '10', font: 'Nope' }] }) });
       doc.rebuild();
       assert.equal(feature(doc, 'T').state, 'error');
-      assert.ok(/Nope/.test(feature(doc, 'T').messages.join(' ')));
+      assert.ok(/Nope/.test(feature(doc, "T").messages.join(" ")), feature(doc, "T").messages.join("; "));
     });
   });
 });

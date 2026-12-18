@@ -55,20 +55,25 @@ function areaOfI(h: number): number {
   }
   const segX2 = b.readUInt16BE(sub + 6);
   const ends = sub + 14, starts = ends + segX2 + 2, deltas = starts + segX2, ranges = deltas + segX2;
-  const code = 73;
-  let glyph = 0;
-  for (let s = 0; s < segX2; s += 2) {
-    if (b.readUInt16BE(ends + s) >= code) {
-      const ro = b.readUInt16BE(ranges + s);
-      glyph = ro === 0 ? (code + b.readInt16BE(deltas + s)) & 0xffff : b.readUInt16BE(ranges + s + ro + 2 * (code - b.readUInt16BE(starts + s)));
-      break;
+  const header = (code: number) => {
+    let glyph = 0;
+    for (let s = 0; s < segX2; s += 2) {
+      if (b.readUInt16BE(ends + s) >= code) {
+        const ro = b.readUInt16BE(ranges + s);
+        glyph = ro === 0 ? (code + b.readInt16BE(deltas + s)) & 0xffff : b.readUInt16BE(ranges + s + ro + 2 * (code - b.readUInt16BE(starts + s)));
+        break;
+      }
     }
-  }
-  const off = longLoca ? b.readUInt32BE(tables.loca + 4 * glyph) : 2 * b.readUInt16BE(tables.loca + 2 * glyph);
-  const g = tables.glyf + off;
+    return tables.glyf + (longLoca ? b.readUInt32BE(tables.loca + 4 * glyph) : 2 * b.readUInt16BE(tables.loca + 2 * glyph));
+  };
+  const g = header(73);
   const w = b.readInt16BE(g + 6) - b.readInt16BE(g + 2);
   const hh = b.readInt16BE(g + 8) - b.readInt16BE(g + 4);
-  const k = h / b.readInt16BE(tables['OS/2'] + 88);
+  // Cap height: OS/2 sCapHeight (version >= 2), otherwise yMax of the glyph H.
+  const os2 = tables['OS/2'];
+  let cap = b.readUInt16BE(os2) >= 2 ? b.readInt16BE(os2 + 88) : 0;
+  if (cap <= 0) cap = b.readInt16BE(header(72) + 8);
+  const k = h / cap;
   return w * k * hh * k;
 }
 
@@ -111,7 +116,7 @@ test('text tool: glyph curves are regions with the area of the letter; the extru
   // Edit the sketch: select the text, change the height; the dependent extrusion follows.
   const sketchId = (await modeler(page)).features[0].id;
   await page.getByTestId(`tree-menu-${sketchId}`).click();
-  await page.getByTestId('action-edit').click();
+  await page.getByTestId('action-editSketch').click();
   await expect(page.getByTestId('sketch-panel')).toBeVisible();
   await page.getByTestId('sketch-fit').click();
   const glyph = (await editor(page)).curves.find((c) => c.type === 'text')!;

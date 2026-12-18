@@ -1107,6 +1107,14 @@ void hashSketch(Hasher& h, const SketchData& s) {
         h.add(g.periodic ? "periodic" : "open");
         h.add(g.counterClockwise ? "ccw" : "cw");
         h.add(g.construction ? "construction" : "profile");
+        if (g.type == SketchGeometryType::Text) {
+            // The strings of a text are not numeric sketch values: they must change the node's key.
+            h.add(g.text);
+            h.add(g.font);
+            h.add(g.alignH);
+            h.add(g.alignV);
+            h.add(std::uint64_t(static_cast<std::int64_t>(g.base)));
+        }
     }
     h.add(std::uint64_t(s.constraints.size()));
     for (const auto& c : s.constraints) {

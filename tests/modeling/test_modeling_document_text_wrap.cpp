@@ -113,6 +113,27 @@ TEST(TextWrapDocument, MissingGlyphAndFontAreDiagnosed) {
     EXPECT_NE(messages(info(doc2, "S")).find("No such font"), std::string::npos) << messages(info(doc2, "S"));
 }
 
+// The strings of a text (text, font, alignment) are not numbers: an edit of them must invalidate the node.
+TEST(TextWrapDocument, EditingTheTextStringOrTheFontRebuildsTheSketch) {
+    PartDocument doc(partRegistry());
+    add(doc, sketchOn("S", "XY", textSketch("\xF4\x8F\xBF\xBD", "10")));
+    doc.rebuild();
+    ASSERT_EQ(info(doc, "S").state, FeatureState::Error);
+    ASSERT_TRUE(doc.setSketch("S", textSketch("I", "10")));
+    doc.rebuild();
+    EXPECT_TRUE(built(doc, "S")) << messages(info(doc, "S"));
+    SketchData data = textSketch("I", "10");
+    data.geometry.back().font = "No such font";
+    ASSERT_TRUE(doc.setSketch("S", data));
+    doc.rebuild();
+    EXPECT_EQ(info(doc, "S").state, FeatureState::Error);
+    data.geometry.back().font.clear();
+    data.geometry.back().alignH = "center";
+    ASSERT_TRUE(doc.setSketch("S", data));
+    doc.rebuild();
+    EXPECT_TRUE(built(doc, "S")) << messages(info(doc, "S"));
+}
+
 TEST(TextWrapDocument, WrappedReliefAndEngravingOnACylinderFollowTheRadius) {
     PartDocument doc(partRegistry());
     setVar(doc, "R", 10);
