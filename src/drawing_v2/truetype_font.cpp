@@ -1,7 +1,9 @@
 #include <bendcore/drawing_v2/truetype_font.hpp>
 
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <utility>
@@ -255,6 +257,221 @@ int TrueTypeFont::glyphYMax(std::uint16_t glyph) const {
     }
     if (end <= start || end - start < 10 || end > glyfLength_) return 0;
     return r.s16(glyfOffset_ + start + 8);
+}
+
+namespace {
+
+constexpr int kMaxCompositeDepth = 8;
+
+// Loca range [start, end) of a glyph inside glyf; false when the glyph is not in the file.
+bool glyphRange(const Reader& r, int format, std::uint32_t locaOffset, std::uint32_t glyfLength, std::uint16_t numGlyphs,
+                std::uint16_t glyph, std::uint32_t& start, std::uint32_t& end) {
+    if (glyph >= numGlyphs) return false;
+    if (format) {
+        start = r.u32(locaOffset + 4u * glyph);
+        end = r.u32(locaOffset + 4u * (glyph + 1u));
+    } else {
+        start = 2u * r.u16(locaOffset + 2u * glyph);
+        end = 2u * r.u16(locaOffset + 2u * (glyph + 1u));
+    }
+    return end <= glyfLength && start <= end;
+}
+
+}  // namespace
+
+Result<GlyphOutline> TrueTypeFont::glyphOutline(std::uint16_t glyph) const {
+    const Reader r{data_};
+    GlyphOutline out;
+    out.advance = advanceWidth(glyph < numGlyphs_ ? glyph : std::uint16_t(0));
+    if (glyph >= numGlyphs_) return fontError("glyph " + std::to_string(glyph) + " is not in the font");
+
+    // Recursive reader: appends the contours of `g` transformed by [a b; c d] and (dx, dy).
+    struct Matrix {
+        double a = 1, b = 0, c = 0, d = 1, dx = 0, dy = 0;
+    };
+    std::string failure;
+    std::function<bool(std::uint16_t, const Matrix&, int)> read = [&](std::uint16_t g, const Matrix& m, int depth) -> bool {
+        if (depth > kMaxCompositeDepth) {
+            failure = "composite glyph nesting is deeper than 8";
+            return false;
+        }
+        std::uint32_t start = 0, end = 0;
+        if (!glyphRange(r, indexToLocFormat_, locaOffset_, glyfLength_, numGlyphs_, g, start, end)) {
+            failure = "glyph " + std::to_string(g) + " is outside of the glyf table";
+            return false;
+        }
+        if (end == start) return true;  // empty glyph (space)
+        if (end - start < 10) {
+            failure = "glyph " + std::to_string(g) + " has a short header";
+            return false;
+        }
+        const std::uint32_t base = glyfOffset_ + start;
+        const std::uint32_t limit = glyfOffset_ + end;
+        const int nContours = r.s16(base);
+        std::uint32_t p = base + 10;
+        if (nContours >= 0) {
+            if (!r.in(p, std::uint32_t(nContours) * 2 + 2) || p + std::uint32_t(nContours) * 2 + 2 > limit) {
+                failure = "glyph " + std::to_string(g) + ": truncated contour ends";
+                return false;
+            }
+            std::vector<int> ends(static_cast<std::size_t>(nContours));
+            for (int i = 0; i < nContours; ++i) ends[std::size_t(i)] = r.u16(p + 2u * std::uint32_t(i));
+            p += 2u * std::uint32_t(nContours);
+            if (nContours == 0) return true;
+            if (p + 2 > limit) {
+                failure = "glyph " + std::to_string(g) + ": truncated instruction length";
+                return false;
+            }
+            const std::uint32_t instr = r.u16(p);
+            p += 2;
+            if (p + instr > limit) {
+                failure = "glyph " + std::to_string(g) + ": truncated instructions";
+                return false;
+            }
+            p += instr;
+            const int nPoints = nContours ? ends.back() + 1 : 0;
+            for (int i = 1; i < nContours; ++i) {
+                if (ends[std::size_t(i)] < ends[std::size_t(i - 1)]) {
+                    failure = "glyph " + std::to_string(g) + ": contour ends are not increasing";
+                    return false;
+                }
+            }
+            std::vector<std::uint8_t> flags;
+            flags.reserve(std::size_t(nPoints));
+            while (int(flags.size()) < nPoints) {
+                if (p >= limit) {
+                    failure = "glyph " + std::to_string(g) + ": truncated flags";
+                    return false;
+                }
+                const std::uint8_t f = data_[p++];
+                flags.push_back(f);
+                if (f & 8) {
+                    if (p >= limit) {
+                        failure = "glyph " + std::to_string(g) + ": truncated flag repeat";
+                        return false;
+                    }
+                    int rep = data_[p++];
+                    while (rep-- > 0 && int(flags.size()) < nPoints) flags.push_back(f);
+                }
+            }
+            std::vector<int> xs(static_cast<std::size_t>(nPoints), 0);
+            std::vector<int> ys(static_cast<std::size_t>(nPoints), 0);
+            for (int axis = 0; axis < 2; ++axis) {
+                int value = 0;
+                for (int i = 0; i < nPoints; ++i) {
+                    const std::uint8_t f = flags[std::size_t(i)];
+                    const std::uint8_t shortBit = axis == 0 ? 2 : 4;
+                    const std::uint8_t sameBit = axis == 0 ? 16 : 32;
+                    if (f & shortBit) {
+                        if (p >= limit) {
+                            failure = "glyph " + std::to_string(g) + ": truncated coordinates";
+                            return false;
+                        }
+                        const int delta = data_[p++];
+                        value += (f & sameBit) ? delta : -delta;
+                    } else if (!(f & sameBit)) {
+                        if (p + 2 > limit) {
+                            failure = "glyph " + std::to_string(g) + ": truncated coordinates";
+                            return false;
+                        }
+                        value += r.s16(p);
+                        p += 2;
+                    }
+                    (axis == 0 ? xs : ys)[std::size_t(i)] = value;
+                }
+            }
+            int first = 0;
+            for (int c = 0; c < nContours; ++c) {
+                GlyphContour contour;
+                for (int i = first; i <= ends[std::size_t(c)]; ++i) {
+                    const double x = xs[std::size_t(i)], y = ys[std::size_t(i)];
+                    GlyphPoint pt;
+                    pt.x = int(std::lround(m.a * x + m.c * y + m.dx));
+                    pt.y = int(std::lround(m.b * x + m.d * y + m.dy));
+                    pt.onCurve = (flags[std::size_t(i)] & 1) != 0;
+                    contour.points.push_back(pt);
+                }
+                first = ends[std::size_t(c)] + 1;
+                if (!contour.points.empty()) out.contours.push_back(std::move(contour));
+            }
+            return true;
+        }
+        // Composite glyph.
+        for (;;) {
+            if (p + 4 > limit) {
+                failure = "glyph " + std::to_string(g) + ": truncated composite";
+                return false;
+            }
+            const std::uint16_t flags = r.u16(p);
+            const std::uint16_t component = r.u16(p + 2);
+            p += 4;
+            if (!(flags & 0x0002)) {
+                failure = "glyph " + std::to_string(g) + ": composite glyph with point matching is not supported";
+                return false;
+            }
+            double ox = 0, oy = 0;
+            if (flags & 0x0001) {
+                if (p + 4 > limit) {
+                    failure = "glyph " + std::to_string(g) + ": truncated composite offsets";
+                    return false;
+                }
+                ox = r.s16(p);
+                oy = r.s16(p + 2);
+                p += 4;
+            } else {
+                if (p + 2 > limit) {
+                    failure = "glyph " + std::to_string(g) + ": truncated composite offsets";
+                    return false;
+                }
+                ox = std::int8_t(data_[p]);
+                oy = std::int8_t(data_[p + 1]);
+                p += 2;
+            }
+            auto f2dot14 = [&](std::uint32_t at) { return double(r.s16(at)) / 16384.0; };
+            Matrix sub;
+            if (flags & 0x0008) {
+                if (p + 2 > limit) {
+                    failure = "glyph " + std::to_string(g) + ": truncated composite scale";
+                    return false;
+                }
+                sub.a = sub.d = f2dot14(p);
+                p += 2;
+            } else if (flags & 0x0040) {
+                if (p + 4 > limit) {
+                    failure = "glyph " + std::to_string(g) + ": truncated composite scale";
+                    return false;
+                }
+                sub.a = f2dot14(p);
+                sub.d = f2dot14(p + 2);
+                p += 4;
+            } else if (flags & 0x0080) {
+                if (p + 8 > limit) {
+                    failure = "glyph " + std::to_string(g) + ": truncated composite matrix";
+                    return false;
+                }
+                sub.a = f2dot14(p);
+                sub.b = f2dot14(p + 2);
+                sub.c = f2dot14(p + 4);
+                sub.d = f2dot14(p + 6);
+                p += 8;
+            }
+            sub.dx = ox;
+            sub.dy = oy;
+            // Compose: component point -> sub -> m.
+            Matrix total;
+            total.a = m.a * sub.a + m.c * sub.b;
+            total.b = m.b * sub.a + m.d * sub.b;
+            total.c = m.a * sub.c + m.c * sub.d;
+            total.d = m.b * sub.c + m.d * sub.d;
+            total.dx = m.a * sub.dx + m.c * sub.dy + m.dx;
+            total.dy = m.b * sub.dx + m.d * sub.dy + m.dy;
+            if (!read(component, total, depth + 1)) return false;
+            if (!(flags & 0x0020)) break;
+        }
+        return true;
+    };
+    if (!read(glyph, Matrix{}, 0)) return fontError(failure);
+    return out;
 }
 
 double TrueTypeFont::textWidthMm(std::u32string_view text, double capHeightMm) const {

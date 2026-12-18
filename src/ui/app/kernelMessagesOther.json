@@ -327,7 +327,7 @@
   "InvalidInput\t{}: unknown mate type '{}' (coincident, concentric, distance, angle, parallel, perpendicular, tangent, rigid)": "js-api-contract",
   "InvalidInput\t{}: unknown use '{}' (auto, axis, point)": "js-api-contract",
   "InvalidInput\t{}: {}": "generic-wrapper",
-  "InvalidInput\t{}[{}].type: unknown curve type '{}' (line, circle, arc, ellipse, elliptical-arc, bspline, interpolated-spline, conic, parabola, block-instance, derived)": "js-api-contract",
+  "InvalidInput\t{}[{}].type: unknown curve type '{}' (line, circle, arc, ellipse, elliptical-arc, bspline, interpolated-spline, conic, parabola, block-instance, derived, text)": "js-api-contract",
   "InvalidShape\tshape has no geometry to bound": "null-input",
   "IoError\tRWGltf_CafWriter could not write the glTF file": "occt-diagnostic",
   "IoError\tRWObj_CafWriter could not write the OBJ file": "occt-diagnostic",
@@ -464,7 +464,7 @@
   "InvalidInput\tthe support face has no surface": "api-contract",
   "InvalidInput\tthe face of the end condition has no surface": "api-contract",
   "InvalidInput\tcurve #{} of {} is empty": "api-contract",
-  "InvalidInput\tprofiles[{}].kind: unknown profile '{}' (rectangle, circle, polygon, polyline, point)": "js-api-contract",
+  "InvalidInput\t{}.kind: unknown profile '{}' (rectangle, circle, polygon, polyline, point, text)": "js-api-contract",
   "InvalidInput\tprofiles[{}].points: a polyline needs at least 2 points": "js-api-contract",
   "InvalidInput\tsection #{} has no edges": "construction-check",
   "OperationFailed\tboundary solid: cannot make a solid from the shell": "construction-check",
@@ -514,6 +514,10 @@
   "OperationFailed\tsolid view: an element has no record": "call-order",
   "OperationFailed\tsolid view: {}": "call-order",
   "OperationFailed\t{} built an invalid surface": "construction-check",
-  "OperationFailed\t{} built no surface": "construction-check"
+  "OperationFailed\t{} built no surface": "construction-check",
+  "InvalidInput\tfont '{}': {}": "js-api-contract",
+  "forwarded\temboss: {}": "generic-wrapper",
+  "forwarded\twrap: {}": "generic-wrapper",
+  "forwarded\t{} (region {})": "generic-wrapper"
  }
 }

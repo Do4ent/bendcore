@@ -45,6 +45,13 @@ struct CurveResult {
     std::optional<gp_Ax1> axis;  // ось винтовой линии (направление оси и точка начала витка)
     std::shared_ptr<const Sketch3DResult> sketch3d;  // узел Sketch3D: решённые точки и диагностика связей
     double deviation = 0.0;  // кривая по уравнению: наибольшее отклонение от аналитической, мм
+    // Wrap node (C1, docs/modeling/TEXT_WRAP.md): the wrapped regions of the sketch (faces of the surface,
+    // normal outward, holes inside), the face they lie on, the kind of the mapping ("plane", "cylinder",
+    // "cone", "extrusion", "projected") and their total area. `shape` holds the boundary edges.
+    std::vector<TopoDS_Face> faces;
+    TopoDS_Face support;
+    std::string surface;
+    double faceArea = 0.0;
 };
 
 // Длина всех рёбер формы, мм.

@@ -467,7 +467,7 @@ describe('sketch ribbon', () => {
     expect(ids(group(r, 'sketchEdit', 'draw'))).toEqual([
       'tool-select', 'tool-line', 'tool-rectangle', 'tool-rectangle-center', 'tool-circle', 'tool-circle-3', 'tool-arc', 'tool-arc-3',
       'tool-arc-tangent', 'tool-ellipse', 'tool-elliptical-arc', 'tool-spline', 'tool-spline-fit', 'tool-conic', 'tool-parabola', 'tool-polygon',
-      'tool-point',
+      'tool-point', 'tool-text',
     ]);
     expect(ids(group(r, 'sketchEdit', 'dimensions'))).toEqual(['tool-dimension', 'tool-regions', 'sketch-auto-dimension']);
     expect(ids(group(r, 'sketchEdit', 'constrain'))).toEqual(['sketch-auto-constrain']);

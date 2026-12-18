@@ -46,6 +46,34 @@ target_link_options(bendcore_modeling_wasm PRIVATE
   -sENVIRONMENT=web,node -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB
   -sSTACK_SIZE=8MB -sNO_EXIT_RUNTIME=1)
 
+# Text in sketches (docs/modeling/TEXT_WRAP.md): the module has no file system, the page passes the bytes of a
+# TrueType font to registerTextFont(). DejaVu Sans (Bitstream Vera license + public domain changes: redistribution
+# allowed) is copied from the build host next to the module together with its license text, as for the drawings.
+find_file(BENDCORE_MODELING_FONT_FILE DejaVuSans.ttf
+  PATHS /usr/share/fonts/truetype/dejavu /usr/share/fonts/dejavu /usr/share/fonts/TTF
+        /usr/local/share/fonts /opt/homebrew/share/fonts
+  NO_CMAKE_FIND_ROOT_PATH
+  DOC "TrueType font served next to bendcore_modeling_wasm (DejaVu Sans)")
+find_file(BENDCORE_MODELING_FONT_LICENSE copyright
+  PATHS /usr/share/doc/fonts-dejavu-core /usr/share/doc/fonts-dejavu
+  NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH
+  DOC "License text of the font (Bitstream Vera / DejaVu)")
+if(BENDCORE_MODELING_FONT_FILE)
+  add_custom_command(TARGET bendcore_modeling_wasm POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${BENDCORE_MODELING_FONT_FILE}"
+            "${BENDCORE_WASM_MODELING_OUT}/DejaVuSans.ttf"
+    VERBATIM)
+  if(BENDCORE_MODELING_FONT_LICENSE)
+    add_custom_command(TARGET bendcore_modeling_wasm POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${BENDCORE_MODELING_FONT_LICENSE}"
+              "${BENDCORE_WASM_MODELING_OUT}/DejaVuSans-LICENSE.txt"
+      VERBATIM)
+  endif()
+else()
+  message(WARNING "bendcore_modeling_wasm: DejaVuSans.ttf not found - set BENDCORE_MODELING_FONT_FILE; "
+                  "texts in sketches need a TrueType font next to the module")
+endif()
+
 add_custom_command(TARGET bendcore_modeling_wasm POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           "${BENDCORE_WASM_MODELING_ROOT}/src/wasm/bendcore_modeling_api.mjs"
@@ -118,6 +146,12 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/curves_level2.test.mjs"
             --module "${BENDCORE_WASM_MODELING_OUT}")
   set_tests_properties(wasm_curves_level2 PROPERTIES TIMEOUT 1200)
+  # Text in the sketch, wrapping and embossing (PART_LEVEL2_PLAN C1): glyph areas, wrapped lengths, relief and
+  # engraving volumes against formulas, v22, diagnostics of a missing font and glyph.
+  add_test(NAME wasm_text_wrap
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/text_wrap.test.mjs"
+            --module "${BENDCORE_WASM_MODELING_OUT}")
+  set_tests_properties(wasm_text_wrap PROPERTIES TIMEOUT 600)
   # 3D sketch (PART_LEVEL2_PLAN B2b): box of twelve segments, tetrahedron, attachment to a cylindrical
   # face, diagnostics, sweep along a polyline with rounded corners, v17.
   add_test(NAME wasm_sketch3d

@@ -15,6 +15,27 @@
 
 namespace bendcore::drawing_v2 {
 
+// Point of a glyph contour in font units (y up). A TrueType contour is a closed chain of such
+// points: two consecutive on-curve points are joined by a straight segment, an off-curve point
+// is the control point of a quadratic Bezier arc between its neighbours (two consecutive
+// off-curve points have an implied on-curve point in the middle).
+struct GlyphPoint {
+    int x = 0;
+    int y = 0;
+    bool onCurve = true;
+};
+
+struct GlyphContour {
+    std::vector<GlyphPoint> points;
+};
+
+// Outline of one glyph (table glyf): simple and composite glyphs, composite components are
+// placed with their offsets and scale/2x2 transforms (point matching is not supported).
+struct GlyphOutline {
+    std::vector<GlyphContour> contours;
+    int advance = 0;  // advance width, font units
+};
+
 class TrueTypeFont final : public TextMetrics {
 public:
     static Result<TrueTypeFont> loadFile(const std::string& path);
@@ -43,6 +64,10 @@ public:
     std::uint16_t advanceWidth(std::uint16_t glyph) const;
     // Верх контура глифа (yMax из glyf); 0 для пустого глифа.
     int glyphYMax(std::uint16_t glyph) const;
+    // Контуры глифа из таблицы glyf (простые и составные глифы). Пустой глиф (пробел) даёт
+    // ноль контуров. Ошибка ParseError: глиф вне файла, обрезанные данные, составной глиф с
+    // совмещением точек или с вложенностью глубже 8.
+    Result<GlyphOutline> glyphOutline(std::uint16_t glyph) const;
 
     // Отношение высоты прописных к кеглю (capHeight / unitsPerEm).
     double capHeightRatio() const { return double(capHeight_) / double(unitsPerEm_); }

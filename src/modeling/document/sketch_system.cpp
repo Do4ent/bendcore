@@ -3,6 +3,8 @@
 
 #include <bendcore/modeling/sketch_system.hpp>
 
+#include <array>
+
 #include <Geom2dAPI_Interpolate.hxx>
 #include <Geom2d_BSplineCurve.hxx>
 #include <NCollection_Array1.hxx>
@@ -139,6 +141,7 @@ std::vector<std::size_t> sketchExtraOffsets(const SketchData& data) {
             case SketchGeometryType::InterpolatedSpline: ix += 2 * g.tangents.size(); break;
             case SketchGeometryType::BlockInstance: ix += 2; break;
             case SketchGeometryType::Derived: ix += 1; break;
+            case SketchGeometryType::Text: ix += 5; break;
             default: break;
         }
     }
@@ -258,9 +261,13 @@ Result<SketchSystem> buildSketchSystem(const SketchSystemInput& in) {
     auto extra = [&]() { return in.extraValues.at(ix++); };
     std::vector<double> rho(ng, 0.5), angle(ng, 0.0), scaleOf(ng, 1.0), distance(ng, 0.0);
     std::vector<std::vector<std::pair<double, double>>> tangentValues(ng);
+    std::vector<std::array<double, 5>> textValues(ng);  // height, angle, slant, spacing, offset
     for (std::size_t g = 0; g < ng; ++g) {
         const SketchGeometryDef& def = data.geometry[g];
         switch (def.type) {
+            case SketchGeometryType::Text:
+                for (double& v : textValues[g]) v = extra();
+                break;
             case SketchGeometryType::Conic: rho[g] = extra(); break;
             case SketchGeometryType::InterpolatedSpline:
                 for (std::size_t t = 0; t < def.tangents.size(); ++t) {
@@ -301,7 +308,8 @@ Result<SketchSystem> buildSketchSystem(const SketchSystemInput& in) {
     for (std::size_t g = 0; g < ng; ++g) {
         const SketchGeometryDef& def = data.geometry[g];
         const std::string where = "sketch entity " + std::to_string(g + 1) + " (" + toString(def.type) + ")";
-        const bool group = def.type == SketchGeometryType::BlockInstance || def.type == SketchGeometryType::Derived;
+        const bool group = def.type == SketchGeometryType::BlockInstance || def.type == SketchGeometryType::Derived ||
+                           def.type == SketchGeometryType::Text;
         if (group && g + 1 >= 2000) return R::failure(ErrorCode::InvalidInput, where + ": groups are limited to the first 1999 entities");
         const int groupBase = static_cast<int>(g + 1) * kSketchGroupBase;
         try {
@@ -508,6 +516,39 @@ Result<SketchSystem> buildSketchSystem(const SketchSystemInput& in) {
                     }
                     break;
                 }
+                case SketchGeometryType::Text: {
+                    SketchSystem::Text t;
+                    t.geometry = g;
+                    const auto& te = textValues[g];
+                    t.spec.text = def.text;
+                    t.spec.height = te[0];
+                    t.spec.angleDegrees = te[1];
+                    t.spec.slantDegrees = te[2];
+                    t.spec.spacing = te[3];
+                    t.spec.curveOffset = te[4];
+                    const auto ah = textAlignHFromString(def.alignH);
+                    const auto av = textAlignVFromString(def.alignV);
+                    if (!ah) throw std::invalid_argument("unknown horizontal alignment '" + def.alignH + "' (left, center, right)");
+                    if (!av) throw std::invalid_argument("unknown vertical alignment '" + def.alignV + "' (bottom, middle, top)");
+                    t.spec.alignH = *ah;
+                    t.spec.alignV = *av;
+                    if (def.text.empty()) throw std::invalid_argument("the text is empty");
+                    if (!(t.spec.height > 0.0)) throw std::invalid_argument("the height must be positive, is " + num(t.spec.height));
+                    if (!(t.spec.spacing > 0.0)) throw std::invalid_argument("the character spacing factor must be positive, is " + num(t.spec.spacing));
+                    t.font = def.font;
+                    t.construction = def.construction;
+                    if (def.base >= 1) {
+                        if (static_cast<std::size_t>(def.base) > g || out.geometryEntity[static_cast<std::size_t>(def.base) - 1] == 0) {
+                            throw std::invalid_argument("the base curve (entity " + std::to_string(def.base) +
+                                                        ") must be a plain curve defined before the text");
+                        }
+                        t.baseEntity = out.geometryEntity[static_cast<std::size_t>(def.base) - 1];
+                    } else {
+                        t.anchor = checkPoint(def.center, "anchor");
+                    }
+                    out.texts.push_back(std::move(t));
+                    break;
+                }
                 case SketchGeometryType::Derived: {
                     if (g >= in.derived.size()) throw std::invalid_argument("derived curves were not resolved");
                     int pointNo = 0;
@@ -695,6 +736,36 @@ sketch2d::Report solveSketchSystem(SketchSystem& sys) {
     return report;
 }
 
+Result<std::vector<SketchCurve>> sketchTextCurves(const SketchSystem& sys, double tolerance) {
+    std::vector<SketchCurve> out;
+    for (const SketchSystem::Text& t : sys.texts) {
+        const std::string where = "sketch entity " + std::to_string(t.geometry + 1) + " (text)";
+        auto font = findTextFont(t.font);
+        if (!font) return Result<std::vector<SketchCurve>>::failure(font.error().code, where + ": " + font.error().message);
+        TextSpec spec = t.spec;
+        const auto& sk = sys.bs.sketch();
+        if (t.baseEntity != 0) {
+            auto base = sys.bs.curve(t.baseEntity, tolerance);
+            if (!base) return Result<std::vector<SketchCurve>>::failure(base.error().code, where + ": " + base.error().message);
+            spec.curve = base.value().geometry;
+        } else {
+            const auto p = sk.point(t.anchor);
+            spec.anchor = {p.x, p.y};
+        }
+        auto shape = buildText(*font.value(), spec);
+        if (!shape) return Result<std::vector<SketchCurve>>::failure(shape.error().code, where + ": " + shape.error().message);
+        const int groupBase = static_cast<int>(t.geometry + 1) * kSketchGroupBase;
+        for (std::size_t k = 0; k < shape.value().curves.size(); ++k) {
+            SketchCurve c;
+            c.id = static_cast<SketchEntityId>(groupBase + static_cast<int>(k) + 1);
+            c.geometry = shape.value().curves[k];
+            c.construction = t.construction;
+            out.push_back(std::move(c));
+        }
+    }
+    return out;
+}
+
 Result<std::vector<SketchCurve>> sketchSystemCurves(const SketchSystem& sys, double tolerance) {
     auto curves = sys.bs.curves(tolerance);
     if (!curves) return curves.error();
@@ -705,6 +776,9 @@ Result<std::vector<SketchCurve>> sketchSystemCurves(const SketchSystem& sys, dou
         c.id = it->second;
         out.push_back(std::move(c));
     }
+    auto text = sketchTextCurves(sys, tolerance);
+    if (!text) return text.error();
+    for (SketchCurve& c : text.value()) out.push_back(std::move(c));
     return out;
 }
 

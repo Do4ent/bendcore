@@ -658,6 +658,15 @@ export class ModelingKernel {
     return this.#module.modelingInfo();
   }
 
+  /**
+   * Registers a TrueType font (Uint8Array) for the texts of sketches: the module has no file system, the page
+   * fetches the font once (docs/modeling/TEXT_WRAP.md). The first font is the default. -> { name, fonts }
+   */
+  registerTextFont(fontBytes, source = 'font.ttf') {
+    if (!(fontBytes instanceof Uint8Array)) throw new KernelError('InvalidInput', 'registerTextFont() expects a Uint8Array');
+    return unwrap(this.#module.registerTextFont(fontBytes, source));
+  }
+
   /** Feature types with their parameters, reference slots, options and link slots. */
   catalog() {
     return unwrap(this.#module.featureCatalog());

@@ -113,6 +113,11 @@ struct KnitReport {
 Result<FeatureResult> knitSurface(const TopoDS_Shape& target, const std::vector<TopoDS_Face>& faces, double tolerance,
                                   bool makeSolid, FeatureMode mode, KnitReport* report = nullptr);
 
+// Solid between the faces and their offset by `offset` along the face normal (negative: against it): the
+// two skins and ruled walls along the free edges (the relief of an embossed text). The faces are not in a
+// part: used by Emboss. Error: the offset fails (the offset exceeds the radius of curvature).
+Result<TopoDS_Shape> thickenFacesToSolid(const std::vector<TopoDS_Face>& faces, double offset);
+
 enum class ThickenSide { Outside, Inside, Both };
 // Thickened surface: the bodies holding `faces` become a solid of thickness `thickness` (Both: on each side).
 Result<FeatureResult> thickenSurface(const TopoDS_Shape& target, const std::vector<TopoDS_Face>& faces, double thickness,

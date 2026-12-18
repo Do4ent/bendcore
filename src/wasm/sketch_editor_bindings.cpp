@@ -155,6 +155,9 @@ std::vector<std::string> expressionNames(const m::SketchData& data) {
                 out.push_back(where + " scale");
                 break;
             case m::SketchGeometryType::Derived: out.push_back(where + " distance"); break;
+            case m::SketchGeometryType::Text:
+                for (const char* name : {"height", "angle", "slant", "spacing", "offset"}) out.push_back(where + " " + name);
+                break;
             default: break;
         }
     }
@@ -590,6 +593,27 @@ val docSketchSolve(std::uint32_t handle, val featureId, val sketch, val options)
             if (!smp.curve.IsNull()) pieces.emplace_back(did, smp.curve);
             curves.call<void>("push", co);
         }
+        // Glyph curves of the texts (entity numbers (g + 1)·base + k + 1): laid out at the solved anchors.
+        if (!b.texts.empty()) {
+            auto glyphs = m::sketchTextCurves(b, tol);
+            if (!glyphs) {
+                o.set("textError", glyphs.error().message);
+            } else {
+                for (const m::SketchCurve& curve : glyphs.value()) {
+                    val co = val::object();
+                    co.set("entity", static_cast<double>(curve.id));
+                    co.set("type", std::string("text"));
+                    co.set("construction", curve.construction);
+                    co.set("projection", -1);
+                    co.set("defined", true);
+                    Sampled smp = sample(curve, tol);
+                    co.set("polyline", typedArray("Float64Array", smp.xy));
+                    co.set("midpoint", smp.mid ? xyArray(smp.mid->x, smp.mid->y) : val::null());
+                    profileCurves.push_back(curve);
+                    curves.call<void>("push", co);
+                }
+            }
+        }
         o.set("curves", curves);
 
         // Pairwise intersections of the curves (snap targets of the editor).
@@ -783,13 +807,20 @@ Converted toData(const Built& b, const m::SketchData& original) {
     out.geometryMap.assign(ng + 1, 0);
     for (std::size_t g = 0; g < ng; ++g) {
         m::SketchGeometryDef def = original.geometry[g];
-        const bool group = def.type == m::SketchGeometryType::BlockInstance || def.type == m::SketchGeometryType::Derived;
+        const bool group = def.type == m::SketchGeometryType::BlockInstance || def.type == m::SketchGeometryType::Derived ||
+                           def.type == m::SketchGeometryType::Text;
         const bool kept = group || def.type == m::SketchGeometryType::InterpolatedSpline ||
                           def.type == m::SketchGeometryType::Conic || def.type == m::SketchGeometryType::Parabola;
         if (!group && b.bs.entity(b.geometryEntity[g]).removed) continue;
         if (kept) {
             for (int* f : {&def.start, &def.end, &def.center, &def.focus, &def.control}) *f = dataPt(*f);
             for (int& p : def.poles) p = dataPt(p);
+            if (def.type == m::SketchGeometryType::Text && def.base > 0) {
+                // The base curve is an earlier plain entity: its new number.
+                const int nb = out.geometryMap[static_cast<std::size_t>(def.base)];
+                if (nb == 0) throw std::logic_error("the base curve of a text was removed");
+                def.base = nb;
+            }
         } else {
             fromEntity(b.bs.entity(b.geometryEntity[g]), def);
         }

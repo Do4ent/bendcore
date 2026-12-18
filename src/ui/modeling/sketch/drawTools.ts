@@ -26,7 +26,8 @@ export type DrawTool =
   | 'conic'
   | 'parabola'
   | 'polygon'
-  | 'point';
+  | 'point'
+  | 'text';
 
 /** Tools drawn by the kernel (editSketch) from their picks: the regular polygon. */
 export type KernelDrawTool = 'polygon';
@@ -53,6 +54,7 @@ export const DRAW_TOOLS: DrawTool[] = [
   'parabola',
   'polygon',
   'point',
+  'text',
 ];
 
 /** Picks a tool needs; the spline takes any number >= 2 and is finished explicitly. */
@@ -73,6 +75,7 @@ export const PICK_COUNT: Record<DrawTool, number> = {
   parabola: 3,
   polygon: 2,
   point: 1,
+  text: 1,
 };
 
 /** Prompt (message key) for pick number `n` (0-based); the last one repeats. */
@@ -93,10 +96,25 @@ export const PICK_HINTS: Record<DrawTool, MessageKey[]> = {
   parabola: ['sketch.pick.arcStart', 'sketch.pick.arcEnd', 'sketch.pick.conicControl'],
   polygon: ['sketch.pick.center', 'sketch.pick.polygonRim'],
   point: ['sketch.pick.point'],
+  text: ['sketch.pick.textAnchor'],
 };
+
+/** Fields of a text of the sketch (docs/modeling/TEXT_WRAP.md); numbers are expressions. */
+export interface TextOptions {
+  text: string;
+  font?: string;
+  height: string;
+  slant?: string;
+  spacing?: string;
+  angle?: string;
+  alignH?: 'left' | 'center' | 'right';
+  alignV?: 'bottom' | 'middle' | 'top';
+}
 
 export interface DrawOptions {
   construction?: boolean;
+  /** Text tool: the string and its layout. */
+  text?: TextOptions;
   /** Conic: weight parameter rho of the middle pole, 0 < rho < 1 (default 0.4: an ellipse arc). */
   rho?: number;
   /** Angle (degrees) within which a drawn line gets a horizontal / vertical constraint. */
@@ -285,6 +303,24 @@ export function drawShape(
       const before = data.points.length;
       pointForSnap(data, picks[0]);
       if (data.points.length === before) throw new DrawError('sketch.err.pointExists');
+      return { data, created };
+    }
+    case 'text': {
+      const o = options.text;
+      if (!o || o.text.trim() === '') throw new DrawError('sketch.err.textEmpty');
+      const anchor = pointForSnap(data, picks[0]);
+      geo({
+        type: 'text',
+        center: anchor,
+        text: o.text,
+        font: o.font ?? '',
+        height: o.height,
+        slant: o.slant ?? '0',
+        spacing: o.spacing ?? '1',
+        angle: o.angle ?? '0',
+        alignH: o.alignH ?? 'left',
+        alignV: o.alignV ?? 'bottom',
+      });
       return { data, created };
     }
     case 'line': {

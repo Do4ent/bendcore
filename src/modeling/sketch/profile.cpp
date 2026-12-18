@@ -831,7 +831,7 @@ Result<SketchProfile> SketchProfile::build(const SketchPlacement& placement,
             region.area = loop.area;
             for (std::size_t hole : region.holeLoops) region.area -= profile.loops_[hole].area;
             GProp_GProps props;
-            BRepGProp::SurfaceProperties(region.face, props);
+            BRepGProp::SurfaceProperties(region.face, props, 1e-7);
             if (!(props.Mass() > 0.0) || std::abs(props.Mass() - region.area) > 1e-3 * std::max(1.0, region.area)) {
                 return R::failure(ErrorCode::OperationFailed,
                                   "face of region " + std::to_string(i) + " is inconsistent with its boundary (area " +

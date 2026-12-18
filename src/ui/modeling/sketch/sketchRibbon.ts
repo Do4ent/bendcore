@@ -40,6 +40,7 @@ export const SKETCH_TOOL_ICONS: Record<SketchRibbonTool, string> = {
   parabola: 'sketch-parabola',
   polygon: 'sketch-polygon',
   point: 'sketch-point',
+  text: 'sketch-text',
   trim: 'sketch-trim',
   extend: 'sketch-extend',
   fillet: 'sketch-fillet',

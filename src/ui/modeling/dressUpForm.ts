@@ -243,6 +243,8 @@ export function requiredGroups(type: string, form: FeatureForm): string[][] {
   if (type === 'Sweep') return opt(form, 'orientation', 'correctedFrenet') === 'support' ? [['supportFace']] : [];
   const loft = loftRequiredGroups(type, form);
   if (loft) return loft;
+  if (type === 'Wrap') return [['face'], ['link:sketch']];
+  if (type === 'Emboss') return [['link:source']];
   const surface = surfaceRequiredGroups(type, form) ?? directEditRequiredGroups(type, form);
   if (surface) return surface;
   const v = dressUpVisibility(type, form);

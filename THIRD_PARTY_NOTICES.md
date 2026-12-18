@@ -12,6 +12,7 @@
 | PlaneGCS (FreeCAD) | LGPL-2.1 | `third_party/planegcs/` (`NOTICE.md`, `LICENSE-LGPL-2.1.txt`) | решатель ограничений эскиза |
 | nlohmann/json | MIT | `third_party/nlohmann/` | JSON в ядре |
 | build123d (gumyr/build123d) | Apache-2.0 | исходный текст не перенесён: образец алгоритма в комментариях `src/modeling/features/curves.cpp` (винтовая линия на поверхности, `Edge.make_helix`) и `src/modeling/features/modeled_thread.cpp` (винтовое движение сечения, `thread.py`) | образец приёмов построения винтовой линии и резьбы; код bendcore написан заново на OCCT |
+| DejaVu Sans (Bitstream Vera + общественное достояние) | свободная лицензия Bitstream Vera/DejaVu (распространение разрешено, переименование изменённых версий) | в репозиторий не добавлен: `cmake/wasm_modeling.cmake` и `cmake/wasm_drawing.cmake` копируют `DejaVuSans.ttf` и `DejaVuSans-LICENSE.txt` из системы рядом с модулем | шрифт контуров текста эскиза (`docs/modeling/TEXT_WRAP.md`) и надписей чертежа |
 
 Код из Apache-2.0 проектов в bendcore не перенесён (build123d использован как образец алгоритма, строка таблицы
 выше); при первом переносе источник указывается здесь и в комментарии файла.
