@@ -122,11 +122,11 @@ describe('frames through the WASM API', () => {
       const first = trimmed.find((t) => t[0] === 'Pos1.1');
       assert.ok(Math.abs(first[1] - (1400 - 100 + 20)) < 1e-6);
       // A bad profile is an error with the table listed.
-      doc.setOption('F', 'designation', '9x9x9');
+      doc.editFeature('F', { options: { designation: '9x9x9' } });
       doc.rebuild();
       assert.equal(feature(doc, 'F').state, 'error');
       assert.ok(feature(doc, 'F').messages.join(' ').includes('40x40x3'));
-      doc.setOption('F', 'designation', '40x40x3');
+      doc.editFeature('F', { options: { designation: '40x40x3' } });
       rebuildOk(doc);
       const text = doc.save();
       assert.equal(JSON.parse(text).version, 23);
