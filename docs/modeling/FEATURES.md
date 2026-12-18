@@ -383,7 +383,7 @@ A·L с погрешностью 1e-4, торец повёрнут ровно н
 
 Уровень 2 (направляющие, центральная кривая, условия на концах, сопоставление вершин) и граничная операция
 `boundary(target, BoundaryParams)` описаны в `docs/modeling/LOFT_BOUNDARY.md`.
-Поверхностные операции (поверхность выдавливанием, вращением, по траектории и по сечениям, плоская поверхность, заполнение, смещение, продление, сшивка, утолщение; `include/bendcore/modeling/surfaces.hpp`) описаны в `docs/modeling/SURFACES.md`.
+Поверхностные операции (поверхность выдавливанием, вращением, по траектории и по сечениям, плоская поверхность, заполнение, смещение, продление, сшивка, утолщение; `include/bendcore/modeling/surfaces.hpp`) описаны в `docs/modeling/SURFACES.md`. Часть 2 (этап B4b): обрезка поверхности (`TrimSurface`, взаимная и инструментом — поверхностью, плоскостью, эскизом), вырез поверхностью (`CutWithSurface`), замена грани (`ReplaceFace`), линейчатая поверхность от рёбер (`RuledSurface`: по касательной, по нормали, под углом), удаление грани с заплаткой (`DeleteFace`), срединная поверхность тонкостенной детали (`MidSurface`: автопоиск пар и ручной выбор); API — `trimSurface`, `cutWithSurface`, `replaceFace`, `ruledSurface`, `deleteFace`, `findMidSurfacePairs`, `midSurface` в `surfaces.hpp`; описание и эталоны — `docs/modeling/SURFACES.md`, раздел 6.
 
 ## 10. Ребро жёсткости — `rib(contour, placement, target, RibParams)`
 

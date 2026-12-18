@@ -76,7 +76,7 @@ function faceWhere(doc, predicate) {
   return hits[0];
 }
 const ref = (doc, index) => doc.makeReference('final', 'face', index);
-const planeAtZ = (z) => (s) => s.geometry === 'plane' && Math.abs(s.center[2] - z) < 1e-6 && Math.abs(Math.abs(s.direction[2]) - 1) < 1e-9;
+const planeAtZ = (z) => (s) => s.geometry === 'Plane' && Math.abs(s.center[2] - z) < 1e-6 && Math.abs(Math.abs(s.direction[2]) - 1) < 1e-9;
 
 describe('surface operations, second part', () => {
   test('the catalog lists the six nodes', () => {
@@ -129,10 +129,10 @@ describe('surface operations, second part', () => {
       });
       rebuildOk(doc);
       relClose(surfaceArea(doc), 40 * 30, 1e-9, 'both parts');
-      doc.setOption('Tr', 'keep', 'negative');
+      doc.editFeature('Tr', { options: { keep: 'negative' } });
       rebuildOk(doc);
       relClose(surfaceArea(doc), 15 * 30, 1e-9, 'the strip [0, 15]');
-      doc.setOption('Tr', 'keep', 'positive');
+      doc.editFeature('Tr', { options: { keep: 'positive' } });
       doc.setVariable('a', '60');
       rebuildOk(doc);
       relClose(surfaceArea(doc), 45 * 30, 1e-9, 'the strip [15, 60]');
@@ -150,7 +150,7 @@ describe('surface operations, second part', () => {
       doc.addFeature({ type: 'Extrude', id: 'Slope', parameters: { distance: '100' }, options: { result: 'surface', extent: 'symmetric' }, links: { sketch: 'S' } });
       rebuildOk(doc);
       const top = faceWhere(doc, planeAtZ(10));
-      const slope = faceWhere(doc, (s) => s.geometry === 'plane' && s.size > 2000);
+      const slope = faceWhere(doc, (s) => s.geometry === 'Plane' && s.size > 2000);
       doc.addFeature({ type: 'ReplaceFace', id: 'Rep', references: { faces: [ref(doc, top)], tools: [ref(doc, slope)] } });
       rebuildOk(doc);
       const mean = (z2) => 10 + ((z2 - 10) * 15) / 30;
@@ -194,11 +194,12 @@ describe('surface operations, second part', () => {
     const doc = modeling.createDocument();
     try {
       doc.addFeature({ type: 'Box', id: 'Block', parameters: { length: '40', width: '30', height: '20' } });
+      rebuildOk(doc);
       const top = faceWhere(doc, planeAtZ(20));
       doc.addFeature({ type: 'DeleteFace', id: 'Del', options: { hole: 'patch' }, references: { faces: [ref(doc, top)] } });
       rebuildOk(doc);
       relClose(solidVolume(doc), 40 * 30 * 20, 1e-6, 'patched');
-      doc.setOption('Del', 'hole', 'open');
+      doc.editFeature('Del', { options: { hole: 'open' } });
       rebuildOk(doc);
       assert.equal(doc.surfaceBodies().length, 1);
       relClose(doc.surfaceBodies()[0].area, 40 * 30 + 2 * 40 * 20 + 2 * 30 * 20, 1e-9, 'five faces');
@@ -213,13 +214,14 @@ describe('surface operations, second part', () => {
     try {
       doc.setVariable('t', '2');
       doc.addFeature({ type: 'Box', id: 'Plate', parameters: { length: '40', width: '30', height: 't' } });
+      rebuildOk(doc);
       const pairs = doc.findMidPairs('final', 5);
       assert.equal(pairs.length, 1);
       relClose(pairs[0].thickness, 2, 1e-9, 'preview thickness');
       doc.addFeature({ type: 'MidSurface', id: 'Mid', parameters: { threshold: '5' }, options: { pairs: 'auto' } });
       rebuildOk(doc);
       relClose(surfaceArea(doc), 40 * 30, 1e-9, 'mid surface');
-      const mid = faceWhere(doc, (s) => s.geometry === 'plane' && Math.abs(s.center[2] - 1) < 1e-6 && Math.abs(s.size - 1200) < 1e-6);
+      const mid = faceWhere(doc, (s) => s.geometry === 'Plane' && Math.abs(s.center[2] - 1) < 1e-6 && Math.abs(s.size - 1200) < 1e-6);
       assert.ok(mid >= 0, 'the mid surface lies at t/2');
       doc.setVariable('t', '4');
       rebuildOk(doc);
