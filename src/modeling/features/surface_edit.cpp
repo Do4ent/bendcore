@@ -165,6 +165,19 @@ Result<TopoDS_Shape> thickenShell(const TopoDS_Shape& shell, double offset, Hist
 
 }  // namespace
 
+Result<TopoDS_Shape> thickenFacesToSolid(const std::vector<TopoDS_Face>& faces, double offset) {
+    if (faces.empty()) return Error{ErrorCode::InvalidInput, "thicken: no faces"};
+    if (!(std::isfinite(offset) && offset != 0.0)) return Error{ErrorCode::InvalidInput, "thicken: the thickness must be a non-zero number"};
+    std::vector<TopoDS_Shape> list(faces.begin(), faces.end());
+    const TopoDS_Shape all = compoundOf(list);
+    History h = newHistory();
+    try {
+        return thickenShell(all, offset, h, all);
+    } catch (const Standard_Failure& e) {
+        return Error{ErrorCode::OperationFailed, std::string("thicken: ") + e.what()};
+    }
+}
+
 // ---------------------------------------------------------------- knit
 
 Result<FeatureResult> knitSurface(const TopoDS_Shape& target, const std::vector<TopoDS_Face>& faces, double tolerance, bool makeSolid,
