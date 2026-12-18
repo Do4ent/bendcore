@@ -80,6 +80,8 @@ void addCurveFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factor
 // Surface nodes: PlanarSurface, FillSurface, OffsetSurface, ExtendSurface, KnitSurface, ThickenSurface
 // (surface_features.cpp, docs/modeling/SURFACES.md).
 void addSurfaceFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
+// Wrap, Emboss (wrap_features.cpp, docs/modeling/TEXT_WRAP.md).
+void addWrapFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 // Output of an operation that returns the whole new state of the part with surface bodies.
 FeatureOutput surfaceOutput(FeatureResult r);
 // Contours of a sketch for a surface: the closed regions (with holes) or the open path.

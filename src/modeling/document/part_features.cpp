@@ -950,6 +950,7 @@ Status registerPartFeatures(FeatureRegistry& registry) {
     features::addBodyLevel2Features(all);
     features::addSheetMetalFeatures(all);
     features::addSurfaceFeatures(all);
+    features::addWrapFeatures(all);
     for (const auto& [type, factory] : all) {
         auto st = registry.add(type, factory);
         if (!st) return st;
