@@ -668,6 +668,10 @@ inv α(r) (Симпсон) — расхождение ≤ 1e-5; число гр�
 тесты, ограничения). Код: `include/bendcore/modeling/sheet_metal.hpp`,
 `src/modeling/features/sheet_metal/`; тесты ядра — `tests/modeling/test_modeling_features_sheet_metal*.cpp`.
 
+## 14b. Рамы
+
+Узлы `Frame` (профиль вдоль рёбер или 3D-эскиза: группы, соединения под ус/встык/внахлёст, зазор, привязка, поворот, зеркало) и `TrimExtendMember` (подрезка и удлинение по плоскости или телу); библиотека профилей ГОСТ/EN, список отрезков и CSV. Подробно — `docs/modeling/FRAMES.md`; код — `src/modeling/features/frame*.cpp`, `src/modeling/document/frame_features.cpp`.
+
 ## 14. Известные ограничения раздела
 
 Кинематика и сечения строят тело одним вызовом OCCT: при самопересечении (радиус траектории
