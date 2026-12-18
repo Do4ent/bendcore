@@ -162,6 +162,22 @@ export class PartDocumentHandle {
     return bom && typeof csv === 'string' && !csv.startsWith('\uFEFF') ? `\uFEFF${csv}` : csv;
   }
 
+  /**
+   * Cut list of a frame node (docs/modeling/FRAMES.md; empty id: the last frame node): rows
+   * { position, standard, designation, length, angle1, angle2, endKind1, endKind2, quantity, massEach,
+   * massTotal, segments, bodies }.
+   */
+  cutList(id = '') {
+    return this.#call('docCutList', id);
+  }
+
+  /** The cut list as CSV text; with the byte order mark (default) it starts with U+FEFF, as the table of configurations. */
+  exportCutListCsv(id = '', options = {}) {
+    const csv = this.#call('docExportCutListCsv', id);
+    const bom = !options || options.bom === undefined || options.bom === null ? true : Boolean(options.bom);
+    return bom && typeof csv === 'string' && !csv.startsWith('\uFEFF') ? `\uFEFF${csv}` : csv;
+  }
+
   /** Replaces the table by a CSV file (';' separator, decimal point or comma). */
   importConfigurationsCsv(text) {
     this.#call('docImportConfigurationsCsv', text);
@@ -677,6 +693,11 @@ export class ModelingKernel {
    */
   holeStandards() {
     return unwrap(this.#module.holeStandards());
+  }
+
+  /** Library of frame profiles (docs/modeling/FRAMES.md): { standards: [{ id, title, source, kind, verified, sizes }], anchors }. */
+  frameProfiles() {
+    return unwrap(this.#module.frameProfiles());
   }
 
   /** Sketch data from profile templates (rectangle, circle, polygon, polyline, point). */

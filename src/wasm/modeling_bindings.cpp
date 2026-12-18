@@ -639,6 +639,64 @@ val toJs(const std::vector<m::TransactionInfo>& items) {
 }
 
 
+// Frame node (docs/modeling/FRAMES.md): members with the measured length, cut angles, masses, and the cut list.
+val cutRowToJs(const m::CutListRow& r) {
+    val o = val::object();
+    o.set("position", r.position);
+    o.set("standard", r.standard);
+    o.set("designation", r.designation);
+    o.set("length", r.length);
+    o.set("angle1", r.angle[0]);
+    o.set("angle2", r.angle[1]);
+    o.set("endKind1", r.endKind[0]);
+    o.set("endKind2", r.endKind[1]);
+    o.set("quantity", r.quantity);
+    o.set("massEach", r.massEach);
+    o.set("massTotal", r.massTotal);
+    val segs = val::array();
+    for (int s : r.segments) segs.call<void>("push", s);
+    o.set("segments", segs);
+    val bodies = val::array();
+    for (const auto& b : r.bodies) bodies.call<void>("push", b);
+    o.set("bodies", bodies);
+    return o;
+}
+
+val frameToJs(const m::FrameResult& f) {
+    val o = val::object();
+    val members = val::array();
+    for (const auto& m : f.members) {
+        val e = val::object();
+        e.set("segment", m.segment);
+        e.set("position", m.position);
+        e.set("index", m.index);
+        e.set("bodyName", m.bodyName);
+        e.set("standard", m.profile.standard);
+        e.set("designation", m.profile.designation);
+        e.set("length", m.length);
+        e.set("axisLength", m.axisLength);
+        e.set("angle1", m.angle[0]);
+        e.set("angle2", m.angle[1]);
+        e.set("endKind1", m.endKind[0]);
+        e.set("endKind2", m.endKind[1]);
+        e.set("area", m.area);
+        e.set("massPerMeter", m.massPerMeter);
+        e.set("tableMassPerMeter", m.tableMassPerMeter);
+        e.set("mass", m.mass);
+        e.set("origin", point({m.origin.X(), m.origin.Y(), m.origin.Z()}));
+        e.set("direction", point({m.direction.X(), m.direction.Y(), m.direction.Z()}));
+        members.call<void>("push", e);
+    }
+    o.set("members", members);
+    val rows = val::array();
+    for (const auto& r : f.rows) rows.call<void>("push", cutRowToJs(r));
+    o.set("rows", rows);
+    val warnings = val::array();
+    for (const auto& w : f.warnings) warnings.call<void>("push", w);
+    o.set("warnings", warnings);
+    return o;
+}
+
 // Curve node (docs/modeling/CURVES_LEVEL2.md): kind, length, closed flag, components, helix axis,
 // deviation of an equation curve and the polylines (one per connected part) that the viewport draws.
 val curveToJs(const m::CurveResult& c) {
@@ -776,6 +834,7 @@ val featureView(const m::FeatureInfo& f, std::size_t index) {
         o.set("datum", d);
     }
     if (f.curve) o.set("curve", curveToJs(*f.curve));
+    if (f.frame) o.set("frame", frameToJs(*f.frame));
     if (f.sketch3d) o.set("sketch3d", sketch3dToJs(*f.sketch3d));
     if (f.curve && f.curve->sketch3d) o.set("sketch3dResult", sketch3dResultToJs(*f.curve->sketch3d));
     return o;
@@ -882,6 +941,60 @@ val featureCatalog() {
             out.call<void>("push", o);
         }
         return success(out);
+    });
+}
+
+// Library of frame profiles (docs/modeling/FRAMES.md): the standards with their sizes, the section area and the
+// theoretical mass of a metre computed from the section, the anchors.
+val frameProfiles() {
+    return guarded([] {
+        val out = val::object();
+        val standards = val::array();
+        for (const auto& st : m::frameProfileStandards()) {
+            val e = val::object();
+            e.set("id", st.id);
+            e.set("title", st.title);
+            e.set("source", st.source);
+            e.set("kind", std::string(m::toString(st.kind)));
+            e.set("verified", st.verified);
+            val sizes = val::array();
+            for (const auto& z : st.sizes) {
+                val s = val::object();
+                s.set("designation", z.designation);
+                s.set("tableMass", z.mass);
+                auto face = m::profileSection(st, z);
+                const double area = face ? m::profileArea(face.value()) : 0.0;
+                s.set("area", area);
+                s.set("massPerMeter", area * 1e-6 * m::kFrameSteelDensity);
+                sizes.call<void>("push", s);
+            }
+            e.set("sizes", sizes);
+            standards.call<void>("push", e);
+        }
+        out.set("standards", standards);
+        val anchors = val::array();
+        for (const auto& a : m::profileAnchorNames()) anchors.call<void>("push", a);
+        out.set("anchors", anchors);
+        return success(out);
+    });
+}
+
+// Cut list of a frame node (empty id: the last one) as rows, and as CSV.
+val docCutList(std::uint32_t handle, val id) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        auto rows = doc.cutList(present(id) ? requireString(id, "id") : std::string());
+        if (!rows) return failure(rows.error());
+        val a = val::array();
+        for (const auto& r : rows.value()) a.call<void>("push", cutRowToJs(r));
+        return success(a);
+    });
+}
+
+val docExportCutListCsv(std::uint32_t handle, val id) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        auto csv = doc.exportCutListCsv(present(id) ? requireString(id, "id") : std::string());
+        if (!csv) return failure(csv.error());
+        return success(val(csv.value()));
     });
 }
 
@@ -2923,6 +3036,9 @@ EMSCRIPTEN_BINDINGS(bendcore_modeling) {
     emscripten::function("featureCatalog", &featureCatalog);
     emscripten::function("tableFromCsv", &tableFromCsvJs);
     emscripten::function("holeStandards", &holeStandards);
+    emscripten::function("frameProfiles", &frameProfiles);
+    emscripten::function("docCutList", &docCutList);
+    emscripten::function("docExportCutListCsv", &docExportCutListCsv);
     emscripten::function("sketchTemplate", &sketchTemplate);
     emscripten::function("docCreate", &docCreate);
     emscripten::function("docLoad", &docLoad);

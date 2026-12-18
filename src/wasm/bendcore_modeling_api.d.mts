@@ -428,6 +428,74 @@ export interface Sketch3DSolution {
   polylines?: (Vec3[] | null)[];
 }
 
+/** A row of the cut list of a frame (docs/modeling/FRAMES.md). Lengths in mm, angles in degrees, masses in kg. */
+export interface CutListRow {
+  position: number;
+  standard: string;
+  designation: string;
+  length: number;
+  angle1: number;
+  angle2: number;
+  endKind1: 'square' | 'miter' | 'butt' | 'overlap' | 'trim';
+  endKind2: 'square' | 'miter' | 'butt' | 'overlap' | 'trim';
+  quantity: number;
+  massEach: number;
+  massTotal: number;
+  segments: number[];
+  bodies: string[];
+}
+
+export interface FrameMemberView {
+  segment: number;
+  position: number;
+  index: number;
+  bodyName: string;
+  standard: string;
+  designation: string;
+  length: number;
+  axisLength: number;
+  angle1: number;
+  angle2: number;
+  endKind1: string;
+  endKind2: string;
+  area: number;
+  massPerMeter: number;
+  tableMassPerMeter: number;
+  mass: number;
+  origin: Vec3;
+  direction: Vec3;
+}
+
+export interface FrameView {
+  members: FrameMemberView[];
+  rows: CutListRow[];
+  warnings: string[];
+}
+
+export interface FrameProfileSize {
+  designation: string;
+  /** Theoretical mass of a metre from the table, kg/m (0: the table gives none). */
+  tableMass: number;
+  /** Section area computed from the dimensions, mm^2. */
+  area: number;
+  /** Mass of a metre computed from the section at 7850 kg/m^3. */
+  massPerMeter: number;
+}
+
+export interface FrameProfileStandard {
+  id: string;
+  title: string;
+  source: string;
+  kind: 'equalAngle' | 'unequalAngle' | 'channel' | 'ibeam' | 'rectHollow' | 'pipe' | 'flatBar' | 'roundBar';
+  verified: boolean;
+  sizes: FrameProfileSize[];
+}
+
+export interface FrameProfileLibrary {
+  standards: FrameProfileStandard[];
+  anchors: string[];
+}
+
 export interface FeatureView {
   index: number;
   id: string;
@@ -450,6 +518,8 @@ export interface FeatureView {
   sketchResult?: SketchResultInfo;
   datum?: DatumView;
   curve?: CurveView;
+  /** Frame and TrimExtendMember nodes: the members and the cut list. */
+  frame?: FrameView;
   /** Sketch3D node: the data and the solution of the last rebuild. */
   sketch3d?: Sketch3DData;
   sketch3dResult?: Sketch3DSolution;
@@ -988,6 +1058,10 @@ export class PartDocumentHandle {
   activateConfiguration(designation: string): void;
   checkConfigurations(): ConfigurationCheck[];
   exportConfigurationsCsv(options?: { decimal?: '.' | ','; bom?: boolean }): string;
+  /** Cut list of a frame node (empty id: the last one). */
+  cutList(id?: string): CutListRow[];
+  /** The cut list as CSV; with the byte order mark by default. */
+  exportCutListCsv(id?: string, options?: { bom?: boolean }): string;
   importConfigurationsCsv(text: string): void;
   exportConfigurationsXlsx(): Uint8Array;
   importConfigurationsXlsx(bytes: Uint8Array): void;
@@ -1190,6 +1264,8 @@ export class ModelingKernel {
   /** CSV text to a table; `columns`: fixed columns of the pattern table, null: the header names them. */
   tableFromCsv(text: string, columns?: string[] | null, maxRows?: number | null): { columns: string[]; rows: string[][] };
   holeStandards(): HoleStandards;
+  /** Library of frame profiles with the sizes of every standard. */
+  frameProfiles(): FrameProfileLibrary;
   sketchTemplate(spec: { profiles: SketchProfileTemplate[] }): SketchData;
   dxfSketch(bytes: Uint8Array | string, options?: DxfSketchOptions): DxfSketchImport;
   createDocument(): PartDocumentHandle;
