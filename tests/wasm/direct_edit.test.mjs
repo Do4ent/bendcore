@@ -109,7 +109,7 @@ describe('direct editing through the part document API', () => {
     }
   });
 
-  test('offset of the top face by d and a move of the top face give a^2 (a + d); the file is v21', () => {
+  test('offset of the top face by d gives the volume of the layer; the file is v21', () => {
     const doc = modeling.createDocument();
     try {
       doc.importBody(plateStep(), 'step', 'Import');
@@ -126,14 +126,58 @@ describe('direct editing through the part document API', () => {
       relClose(volume(doc), (12000 - Math.PI * 250) + (1200 - Math.PI * 25) * 3, 1e-6, 'offset +3');
       const json = doc.save();
       assert.equal(JSON.parse(json).version, 21, 'direct editing: format v21');
-      const again = modeling.createDocument();
+      const again = modeling.loadDocument(json).document;
       try {
-        again.loadDocument(json);
         rebuildOk(again);
         relClose(volume(again), volume(doc), 1e-9, 'reloaded volume');
       } finally {
         again.dispose();
       }
+      const newer = JSON.parse(json);
+      newer.version = 99;
+      assert.throws(() => modeling.loadDocument(JSON.stringify(newer)), (e) => e.code === 'Unsupported');
+    } finally {
+      doc.dispose();
+    }
+  });
+
+  test('move of the top face along the normal and a dimension between faces change the volume by the layer', () => {
+    const doc = modeling.createDocument();
+    try {
+      doc.importBody(plateStep(), 'step', 'Import');
+      rebuildOk(doc);
+      const mesh = doc.tessellate('final', MESH);
+      const top = faceWhere(mesh, (x, y, z) => Math.abs(z - 10) < 1e-6, 'top face');
+      const bottom = faceWhere(mesh, (x, y, z) => Math.abs(z) < 1e-6, 'bottom face');
+      const topRef = doc.makeReference('final', 'face', top);
+      const layer = 1200 - Math.PI * 25;
+      doc.addFeature({
+        type: 'MoveFace',
+        id: 'Lift',
+        parameters: { distance: '4' },
+        options: { kind: 'translate', direction: 'normal' },
+        references: { faces: [topRef] },
+      });
+      rebuildOk(doc);
+      relClose(volume(doc), 12000 - Math.PI * 250 + layer * 4, 1e-6, 'move +4');
+      // The plate is now 14 thick; the dimension between the bottom and the top face is set to 9.
+      const mesh2 = doc.tessellate('final', MESH);
+      const top2 = faceWhere(mesh2, (x, y, z) => Math.abs(z - 14) < 1e-6, 'moved top face');
+      const bottom2 = faceWhere(mesh2, (x, y, z) => Math.abs(z) < 1e-6, 'bottom face');
+      assert.ok(bottom >= 0 && bottom2 >= 0);
+      doc.addFeature({
+        type: 'FaceDimension',
+        id: 'Thick',
+        parameters: { value: '9' },
+        options: { kind: 'distance' },
+        references: { fixed: [doc.makeReference('final', 'face', bottom2)], moved: [doc.makeReference('final', 'face', top2)] },
+      });
+      rebuildOk(doc);
+      relClose(volume(doc), 12000 - Math.PI * 250 - layer * 1, 1e-6, 'dimension 9');
+      // Changing the size of the move changes the dependent dimension node, not the references.
+      doc.editFeature('Lift', { parameters: { distance: '2' } });
+      rebuildOk(doc);
+      relClose(volume(doc), 12000 - Math.PI * 250 - layer * 1, 1e-6, 'dimension 9 after the move 2');
     } finally {
       doc.dispose();
     }

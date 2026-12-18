@@ -51,7 +51,10 @@ async function buildBlock(page: Page, W: number, D: number, H: number) {
   await expectVolumeNear(page, W * D * H, 1e-9);
 }
 
-async function clickModelPoint(page: Page, x: number, y: number, z: number) {
+async function clickModelPoint(page: Page, x: number, y: number, z: number, mode: 'face' | 'edge') {
+  // The viewport takes the pick mode of the open slot through an effect: a click before it is a free click.
+  await expect(page.getByTestId('kernel-viewport')).toHaveAttribute('data-pick-mode', mode);
+  await expect.poll(async () => Number((await page.getByTestId('kernel-viewport').getAttribute('data-frames')) ?? 0)).toBeGreaterThan(0);
   const p = await page.evaluate(([a, b, c]) => window.bendcorePartModeler!.worldToClient(a, b, c), [x, y, z]);
   await page.mouse.click(p.x, p.y);
 }
@@ -77,7 +80,7 @@ test('offset of a picked face and the radius of a recognised fillet', async ({ p
   await page.getByTestId('add-OffsetFaces').click();
   await page.getByTestId('param-distance').fill('5');
   await expect(page.getByTestId('panel-missing')).toBeVisible();
-  await clickModelPoint(page, W / 2, D / 2, H);
+  await clickModelPoint(page, W / 2, D / 2, H, 'face');
   await expect.poll(async () => (await state(page)).panel!.picks.faces.length).toBe(1);
   await page.getByTestId('panel-ok').click();
   await expect(page.getByTestId('feature-panel')).toHaveCount(0);
@@ -87,7 +90,7 @@ test('offset of a picked face and the radius of a recognised fillet', async ({ p
   const L = H + 5;
   await page.getByTestId('add-Fillet').click();
   await page.getByTestId('param-radius').fill('3');
-  await clickModelPoint(page, W, 0, L / 2);
+  await clickModelPoint(page, W, 0, L / 2, 'edge');
   await expect.poll(async () => (await state(page)).panel!.picks.edges.length).toBe(1);
   await page.getByTestId('panel-ok').click();
   await expect(page.getByTestId('feature-panel')).toHaveCount(0);
