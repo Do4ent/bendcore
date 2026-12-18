@@ -6,6 +6,7 @@
 
 #include <bendcore/formula.hpp>
 #include <bendcore/kernel/shape.hpp>
+#include <bendcore/modeling/sketch_text.hpp>
 
 #include <Standard_Failure.hxx>
 #include <BRep_Builder.hxx>
@@ -384,6 +385,10 @@ Status checkSketch(const SketchData& s) {
         if (e > kSketchGroupBase && group(e) && e % kSketchGroupBase != 0) return std::monostate{};
         if (e < 1 || e > ng) return fail(ErrorCode::InvalidInput, where + ": no sketch entity " + std::to_string(e));
         const auto t = s.geometry[static_cast<std::size_t>(e - 1)].type;
+        if (t == SketchGeometryType::Text) {
+            return fail(ErrorCode::InvalidInput, where + ": sketch entity " + std::to_string(e) +
+                                                     " is a text; its glyph curves cannot be constrained, constrain its anchor point");
+        }
         if (t == SketchGeometryType::BlockInstance || t == SketchGeometryType::Derived) {
             return fail(ErrorCode::InvalidInput, where + ": sketch entity " + std::to_string(e) +
                                                      " is a group; reference its curves (" + std::to_string(e) + "*" +
@@ -450,6 +455,28 @@ Status checkSketch(const SketchData& s) {
             case SketchGeometryType::Derived:
                 if (g.derive != "silhouette" && g.derive != "section" && g.derive != "offset") {
                     return fail(ErrorCode::InvalidInput, where + ": unknown derived mode '" + g.derive + "' (silhouette, section, offset)");
+                }
+                break;
+            case SketchGeometryType::Text:
+                if (g.text.empty()) return fail(ErrorCode::InvalidInput, where + ": the text is empty");
+                if (!textAlignHFromString(g.alignH)) {
+                    return fail(ErrorCode::InvalidInput, where + ": unknown horizontal alignment '" + g.alignH + "' (left, center, right)");
+                }
+                if (!textAlignVFromString(g.alignV)) {
+                    return fail(ErrorCode::InvalidInput, where + ": unknown vertical alignment '" + g.alignV + "' (bottom, middle, top)");
+                }
+                if (g.base >= 1) {
+                    if (g.base > ng || static_cast<std::size_t>(g.base) > k) {
+                        return fail(ErrorCode::InvalidInput, where + ": the base curve " + std::to_string(g.base) +
+                                                                 " must be an earlier sketch entity");
+                    }
+                    const auto bt = s.geometry[static_cast<std::size_t>(g.base) - 1].type;
+                    if (bt == SketchGeometryType::BlockInstance || bt == SketchGeometryType::Derived || bt == SketchGeometryType::Text) {
+                        return fail(ErrorCode::InvalidInput, where + ": the base curve must be a plain curve, entity " + std::to_string(g.base) +
+                                                                 " is a " + toString(bt));
+                    }
+                } else if (!(st = point(g.center, where))) {
+                    return fail(ErrorCode::InvalidInput, where + ": a text needs an anchor point (center) or a base curve (base)");
                 }
                 break;
         }

@@ -790,8 +790,9 @@ public:
     // and the "hiddenSurfaces" of the document); a reader of version 18 reads the content of 16.
     // Version 17 adds the 3D sketch (B2b: the node Sketch3D and the curve guides or centre line of Loft).
     // Version 19 adds the saved geometry analyses (B6: "analyses"); a reader of version 19 reads every
-    // earlier version.
-    static constexpr int kFormatVersion = 19;
+    // earlier version. Version 22 adds the text of a sketch and the nodes Wrap and Emboss (C1,
+    // docs/modeling/TEXT_WRAP.md); the numbers 20 and 21 belong to other stages.
+    static constexpr int kFormatVersion = 22;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).

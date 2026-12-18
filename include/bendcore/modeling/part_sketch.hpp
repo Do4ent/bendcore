@@ -37,6 +37,8 @@ enum class SketchGeometryType {
     Parabola,            // quadratic Bezier (parabola arc): start, control, end
     BlockInstance,       // instance of a sketch block (group with its own frame)
     Derived,             // curves derived from the model: silhouette, section, offset of face edges
+    // Sketch text (docs/modeling/TEXT_WRAP.md): the outlines of the glyphs of a TrueType font.
+    Text,
 };
 
 const char* toString(SketchGeometryType type) noexcept;
@@ -79,6 +81,14 @@ inline constexpr int kSketchGroupBase = 1000000;
 //                   angle (expression, degrees), scale (expression, > 0); its curves are rigid
 //   Derived:        derive = "silhouette" | "section" | "offset"; sources = indices into the
 //                   sketch's "derived" face references; distance (expression, offset only)
+//   Text:           text (UTF-8, '\n' = line break), font (name of a registered font, empty: the default),
+//                   height (expression: height of the capital letters, mm), angle (rotation, degrees),
+//                   slant (italic shear, degrees), spacing (factor of the advances), alignH
+//                   ("left" | "center" | "right"), alignV ("bottom" | "middle" | "top"); center = the
+//                   anchor point (any point, also constrained or dimensioned); base >= 1: entity id of a curve
+//                   of the sketch that the text follows (the anchor is then not used), offset = position
+//                   along it, mm (see TextSpec). The glyph curves are computed after the solve; they are
+//                   the group curves (g + 1)·kSketchGroupBase + k + 1 and cannot be constrained.
 struct SketchGeometryDef {
     SketchGeometryType type = SketchGeometryType::Line;
     int start = -1;
@@ -105,6 +115,16 @@ struct SketchGeometryDef {
     std::string derive;
     std::vector<int> sources;
     std::string distance = "0";
+    // Text
+    std::string text;
+    std::string font;
+    std::string height = "5";
+    std::string slant = "0";
+    std::string spacing = "1";
+    std::string offset = "0";
+    std::string alignH = "left";
+    std::string alignV = "bottom";
+    int base = -1;
 };
 
 enum class SketchConstraintType {
@@ -202,7 +222,7 @@ SketchGeometryDef projectedDefinition(SketchData& data, const Curve2d& projectio
 
 // Expressions of a sketch in evaluation order: points (x, y), geometry (radius), constraints
 // (value), then the level-2 extras: per geometry — Conic rho; InterpolatedSpline tangents (angle,
-// weight); BlockInstance angle, scale; Derived distance; per block — points (x, y), geometry
+// weight); BlockInstance angle, scale; Derived distance; Text height, angle, slant, spacing, offset; per block — points (x, y), geometry
 // (radius). The document evaluates them; the sketch feature receives the values in this order.
 std::vector<const std::string*> sketchExpressions(const SketchData& data);
 
@@ -232,6 +252,8 @@ public:
     SketchEntityId blockInstance(int block, int origin, std::string angle = "0", std::string scale = "1");
     SketchEntityId derived(std::string mode, std::vector<int> sources, std::string distance = "0",
                            bool construction = true);
+    // Text at the anchor point `anchor` (a data point), the height of the capitals as an expression.
+    SketchEntityId text(int anchor, std::string text, std::string height, bool construction = false);
     int constrain(SketchConstraintType type, int a, int b, std::string value = "0", int c = -1);
     // Reference (driven) dimension: measured after the solve, does not drive the sketch.
     int reference(SketchConstraintType type, int a, int b = -1, int c = -1);

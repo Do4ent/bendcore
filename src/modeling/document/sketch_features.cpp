@@ -40,6 +40,7 @@ const char* toString(SketchGeometryType type) noexcept {
         case SketchGeometryType::Parabola: return "parabola";
         case SketchGeometryType::BlockInstance: return "block-instance";
         case SketchGeometryType::Derived: return "derived";
+        case SketchGeometryType::Text: return "text";
     }
     return "unknown";
 }
@@ -48,7 +49,7 @@ std::optional<SketchGeometryType> sketchGeometryTypeFromString(std::string_view 
     for (auto t : {SketchGeometryType::Line, SketchGeometryType::Circle, SketchGeometryType::Arc,
                    SketchGeometryType::Ellipse, SketchGeometryType::EllipticalArc, SketchGeometryType::BSpline,
                    SketchGeometryType::InterpolatedSpline, SketchGeometryType::Conic, SketchGeometryType::Parabola,
-                   SketchGeometryType::BlockInstance, SketchGeometryType::Derived}) {
+                   SketchGeometryType::BlockInstance, SketchGeometryType::Derived, SketchGeometryType::Text}) {
         if (text == toString(t)) return t;
     }
     return std::nullopt;
@@ -298,6 +299,13 @@ std::vector<const std::string*> sketchExpressions(const SketchData& data) {
                 out.push_back(&g.scale);
                 break;
             case SketchGeometryType::Derived: out.push_back(&g.distance); break;
+            case SketchGeometryType::Text:
+                out.push_back(&g.height);
+                out.push_back(&g.angle);
+                out.push_back(&g.slant);
+                out.push_back(&g.spacing);
+                out.push_back(&g.offset);
+                break;
             default: break;
         }
     }
@@ -490,6 +498,17 @@ SketchEntityId SketchBuilder::derived(std::string mode, std::vector<int> sources
     g.derive = std::move(mode);
     g.sources = std::move(sources);
     g.distance = std::move(distance);
+    g.construction = construction;
+    data_.geometry.push_back(g);
+    return static_cast<SketchEntityId>(data_.geometry.size());
+}
+
+SketchEntityId SketchBuilder::text(int anchor, std::string text, std::string height, bool construction) {
+    SketchGeometryDef g;
+    g.type = SketchGeometryType::Text;
+    g.center = anchor;
+    g.text = std::move(text);
+    g.height = std::move(height);
     g.construction = construction;
     data_.geometry.push_back(g);
     return static_cast<SketchEntityId>(data_.geometry.size());

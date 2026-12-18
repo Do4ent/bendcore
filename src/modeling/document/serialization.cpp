@@ -371,6 +371,19 @@ json geometryToJson(const SketchGeometryDef& g) {
             e["sources"] = g.sources;
             e["distance"] = g.distance;
         }
+        // Sketch text (format v22).
+        if (g.type == SketchGeometryType::Text) {
+            e["text"] = g.text;
+            e["font"] = g.font;
+            e["height"] = g.height;
+            e["angle"] = g.angle;
+            e["slant"] = g.slant;
+            e["spacing"] = g.spacing;
+            e["offset"] = g.offset;
+            e["alignH"] = g.alignH;
+            e["alignV"] = g.alignV;
+            e["base"] = g.base;
+        }
         return e;
 }
 
@@ -436,6 +449,15 @@ SketchGeometryDef geometryFromJson(const json& g) {
         d.derive = g.value("derive", std::string());
         d.sources = integerArray<int>(g, "sources");
         d.distance = g.value("distance", std::string("0"));
+        d.text = g.value("text", std::string());
+        d.font = g.value("font", std::string());
+        d.height = g.value("height", std::string("5"));
+        d.slant = g.value("slant", std::string("0"));
+        d.spacing = g.value("spacing", std::string("1"));
+        d.offset = g.value("offset", std::string("0"));
+        d.alignH = g.value("alignH", std::string("left"));
+        d.alignV = g.value("alignV", std::string("bottom"));
+        d.base = integerValue<int>(g, "base", -1);
         return d;
 }
 
@@ -746,6 +768,15 @@ bool usesSurfacesLevel2(const NodeDefinition& n) {
     const auto it = n.options.find("result");
     return it != n.options.end() && it->second == "surface";
 }
+// Text, wrapping and embossing (docs/modeling/TEXT_WRAP.md, C1): a sketch with a text, and the nodes Wrap and Emboss
+// make the document v22, so that older versions refuse a file whose text, wrapped faces or relief they would not
+// reproduce. A v22 reader reads every earlier version.
+bool usesTextWrap(const NodeDefinition& n) {
+    if (n.type == "Wrap" || n.type == "Emboss") return true;
+    if (!n.sketch) return false;
+    return std::any_of(n.sketch->geometry.begin(), n.sketch->geometry.end(),
+                       [](const SketchGeometryDef& g) { return g.type == SketchGeometryType::Text; });
+}
 // Saved geometry analyses (docs/modeling/ANALYSIS_LEVEL2.md, B6) make the document v19: an older reader
 // would drop them. Version 17 (B2b) and 18 (B4a) are written by other stages; a v19 reader reads them.
 bool usesAnalysisLevel2(const std::vector<SavedAnalysis>& analyses) { return !analyses.empty(); }
@@ -804,8 +835,10 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         for (const auto& n : nodes_) sketch3d = sketch3d || usesSketch3D(*n);
         bool surfaces2 = !hiddenSurfaces_.empty();
         for (const auto& n : nodes_) surfaces2 = surfaces2 || usesSurfacesLevel2(*n);
+        bool textWrap = false;
+        for (const auto& n : nodes_) textWrap = textWrap || usesTextWrap(*n);
         json doc{{"format", kFormatName},
-                 {"version", usesAnalysisLevel2(analyses_) ? 19 : surfaces2 ? 18 : sketch3d ? 17 : loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
+                 {"version", textWrap ? 22 : usesAnalysisLevel2(analyses_) ? 19 : surfaces2 ? 18 : sketch3d ? 17 : loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
         json vars = json::array();
         for (const auto& [name, expr] : variables_) vars.push_back(json{{"name", name}, {"expression", expr}});
         doc["variables"] = vars;

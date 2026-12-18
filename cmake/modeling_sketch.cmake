@@ -14,10 +14,11 @@ add_library(bendcore_modeling_sketch STATIC
   ${BENDCORE_MODELING_SKETCH_ROOT}/src/modeling/sketch/sketch_auto.cpp
   ${BENDCORE_MODELING_SKETCH_ROOT}/src/modeling/sketch/projection.cpp
   ${BENDCORE_MODELING_SKETCH_ROOT}/src/modeling/sketch/derived.cpp
+  ${BENDCORE_MODELING_SKETCH_ROOT}/src/modeling/sketch/text.cpp
   ${BENDCORE_MODELING_SKETCH_ROOT}/src/modeling/sketch/reference_geometry.cpp)
 target_compile_features(bendcore_modeling_sketch PUBLIC cxx_std_20)
 target_include_directories(bendcore_modeling_sketch PUBLIC "${BENDCORE_MODELING_SKETCH_ROOT}/include")
-target_link_libraries(bendcore_modeling_sketch PUBLIC bendcore_kernel bendcore_sketch2d)
+target_link_libraries(bendcore_modeling_sketch PUBLIC bendcore_kernel bendcore_sketch2d bendcore_drawing_v2)
 
 find_package(GTest QUIET)
 if(GTest_FOUND)
