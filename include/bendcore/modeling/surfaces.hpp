@@ -3,6 +3,8 @@
 // Surface modelling (B4a, docs/modeling/SURFACES.md): surfaces by extrusion, revolution, sweep and loft on
 // open and closed contours, a planar surface, a fill (N-sided patch), an offset surface, an extension, a
 // knit (sewing, a solid from a closed set) and a thickened surface.
+// B4b: trim (mutual and by a tool), replace face, cut with a surface, ruled surface, delete face with a patch
+// and the mid surface of a thin-walled part.
 //
 // Every operation takes the shape of the part (`target`: solids and surface bodies) and returns the new
 // state of the whole part in FeatureResult::shape (the compound of the bodies that stay and the new ones),
@@ -115,5 +117,85 @@ enum class ThickenSide { Outside, Inside, Both };
 // Thickened surface: the bodies holding `faces` become a solid of thickness `thickness` (Both: on each side).
 Result<FeatureResult> thickenSurface(const TopoDS_Shape& target, const std::vector<TopoDS_Face>& faces, double thickness,
                                      ThickenSide side, FeatureMode mode);
+
+// ---------------------------------------------------------------------------------------------- B4b
+
+// Which side of a tool surface stays: Positive is the side the normal of the tool faces points to.
+enum class SurfaceSide { Positive, Negative, All };
+
+// Trim: the surface bodies that hold `faces` are split by the tool and the parts on the chosen side stay.
+// `tools` are faces of the part (surface bodies, solids) or standalone faces (a big plane, a swept sketch).
+// `mutual`: `tools` are faces of a second surface body, which is split by the first one in turn
+// (`keepTool` is its side). Error: the tool does not cross the surface, a part lies on the tool.
+struct TrimParams {
+    std::vector<TopoDS_Face> faces;
+    std::vector<TopoDS_Face> tools;
+    bool mutual = false;
+    SurfaceSide keep = SurfaceSide::Positive;
+    SurfaceSide keepTool = SurfaceSide::Positive;
+    bool extend = false;  // grow the tool faces past the surface first (a plane or a spline continues)
+};
+Result<FeatureResult> trimSurface(const TopoDS_Shape& target, const TrimParams& p);
+
+// Cut with a surface: the solids (`bodies`; empty: all) that the tool divides lose the material on the side
+// of the normal of the tool (`flip`: on the other side). The tool is the whole surface body of each face of
+// `tools`; `extend` grows the tool surfaces past the bodies first. `keepSurface`: the tool body stays.
+struct CutParams {
+    std::vector<TopoDS_Shape> bodies;
+    std::vector<TopoDS_Face> tools;
+    bool flip = false;
+    bool extend = false;
+    bool keepSurface = true;
+};
+Result<FeatureResult> cutWithSurface(const TopoDS_Shape& target, const CutParams& p);
+
+// The faces of a replace-face or mid-surface operation that make it fail ("faces: <names>" of the message).
+struct FaceReport {
+    std::vector<TopoDS_Face> faces;
+};
+// Replace face: the faces `faces` of solids are replaced by the surface bodies of `tools` (the surface is
+// extended past the body, the body is divided by it, the part beyond is removed; a surface above a planar face
+// adds the material up to it). The kept side is the side the inside of the body (against the normal of the
+// replaced face) is on. `keepSurface`: the surface body stays. Error: the surface overlaps no part of a face
+// (report->faces holds those faces) or does not reach through the body.
+Result<FeatureResult> replaceFace(const TopoDS_Shape& target, const std::vector<TopoDS_Face>& faces,
+                                  const std::vector<TopoDS_Face>& tools, bool keepSurface, FaceReport* report = nullptr);
+
+// Ruled surface on edges: a strip of `length` from every edge in the direction D = cos(a) * W + sin(a) * N,
+// where W is the tangent of the supporting face perpendicular to the edge and away from the face, N its normal
+// (Tangent: a = 0, Normal: a = 90 degrees, Angle: `angle`). `flip` reverses D. The supporting face of an edge is
+// the one in `supports` that holds it, else the only face of the part that holds it.
+enum class RuledType { Tangent, Normal, Angle };
+struct RuledParams {
+    RuledType type = RuledType::Normal;
+    double length = 10.0;
+    double angle = 0.0;  // rad, from the tangent plane towards the normal (RuledType::Angle)
+    bool flip = false;
+    std::vector<TopoDS_Face> supports;
+};
+Result<FeatureResult> ruledSurface(const TopoDS_Shape& target, const std::vector<TopoDS_Edge>& edges, const RuledParams& p);
+
+// Delete face: the faces are removed from their solid or surface body. Patch: every hole is closed by a
+// planar face (a planar loop with G0) or by a fill with the continuity to the faces around it, and a closed
+// shell of a solid becomes a solid again. Open: the hole stays (a solid becomes a surface body).
+enum class PatchMode { Patch, Open };
+Result<FeatureResult> deleteFace(const TopoDS_Shape& target, const std::vector<TopoDS_Face>& faces, PatchMode mode,
+                                 BoundaryContinuity continuity = BoundaryContinuity::G0);
+
+// Mid surface of thin walls. A pair is two faces of one solid that are parallel offsets of each other
+// (planes, coaxial cylinders and cones, concentric spheres and tori) with material between them.
+struct MidPair {
+    TopoDS_Face first, second;
+    double thickness = 0.0;  // distance between the faces, mm
+};
+// Automatic search over the solids `bodies` (empty: all solids): pairs whose thickness is at most `threshold`
+// (a face is in one pair, the thinnest first).
+Result<std::vector<MidPair>> findMidSurfacePairs(const TopoDS_Shape& target, const std::vector<TopoDS_Shape>& bodies,
+                                                 double threshold);
+// Mid surfaces of the given pairs (thickness is computed here): the part of the surface half way between the
+// faces where both overlap, as new surface bodies; the solids stay. Error: a pair that is no offset pair or
+// does not overlap (report->faces holds its faces).
+Result<FeatureResult> midSurface(const TopoDS_Shape& target, const std::vector<std::pair<TopoDS_Face, TopoDS_Face>>& pairs,
+                                 FaceReport* report = nullptr);
 
 }  // namespace bendcore::modeling
