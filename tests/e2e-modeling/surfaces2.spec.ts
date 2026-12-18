@@ -141,11 +141,14 @@ test('mid surface of a plate: automatic pairs, then the manual pairs found by th
 
 test('replace face with a surface that does not overlap it fails and names the faces', async ({ page }) => {
   await plate(page, 20, 20, 10);
-  await wall(page, '100; 100', '120; 100');
+  await wall(page, '0; -5', '20; -5');
   await openPanel(page, 'ReplaceFace');
   await clickModelPoint(page, 10, 10, 10);
+  await expect(page.getByTestId('picks-faces').locator('li')).toHaveCount(1);
   await page.getByTestId('slot-pick-tools').click();
-  await clickModelPoint(page, 110, 100, 5);
+  await expect(page.getByTestId('slot-tools')).toHaveClass(/pm-slot-active/);
+  await clickModelPoint(page, 10, -5, 5);
+  await expect(page.getByTestId('picks-tools').locator('li')).toHaveCount(1);
   await expect(page.getByTestId('panel-missing')).toHaveCount(0);
   await page.getByTestId('panel-preview').click();
   await expect(page.getByTestId('panel-state')).toHaveAttribute('data-state', 'error');
