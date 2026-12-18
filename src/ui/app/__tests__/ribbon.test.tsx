@@ -328,7 +328,7 @@ describe('part ribbon', () => {
     const r = partRibbon(t, partState(), partActions());
     expect(layout(r)).toEqual([
       ['Эскиз', ['Эскиз']],
-      ['Операции', ['Формообразующие', 'Кромки', 'Тела', 'Другие операции']],
+      ['Операции', ['Формообразующие', 'Кромки', 'Тела', 'Прямое редактирование', 'Другие операции']],
       ['Массивы', ['Массивы операций']],
       ['Вспомогательная геометрия', ['Вспомогательные элементы', 'Справочные данные']],
       ['Анализ', ['Измерения', 'Анализ геометрии', 'Исполнения', 'Обмен']],
@@ -336,6 +336,27 @@ describe('part ribbon', () => {
     expect(ids(r.quick)).toEqual(['doc-new', 'doc-open', 'doc-save', 'doc-create-drawing', 'undo', 'redo']);
     expect(ids(group(r, 'sketch', 'sketch'))).toEqual(['sketchPlane', 'sketch-draw', 'add-Sketch']);
     expect(ids(group(r, 'features', 'body'))).toEqual(['add-Extrude', 'add-cut']);
+    expect(ribbonProblems(r.tabs, r.quick)).toEqual([]);
+  });
+
+  test('direct editing (B5): the operations, the import and the panel of recognised elements in one group', () => {
+    const addFeature = jest.fn();
+    const toggleRecognized = jest.fn();
+    const state = partState({
+      catalog: [{ type: 'Extrude' }, { type: 'ImportBody' }, { type: 'DeleteFaceHeal' }, { type: 'OffsetFaces' }, { type: 'MoveFace' }, { type: 'FaceDimension' }, { type: 'EditHole' }],
+      recognized: true,
+    });
+    const r = partRibbon(t, state, { ...partActions(addFeature), importBody: noop, toggleRecognized });
+    const items = group(r, 'features', 'directEdit') as RibbonCommand[];
+    expect(ids(items)).toEqual(['add-DeleteFaceHeal', 'add-OffsetFaces', 'add-MoveFace', 'add-FaceDimension', 'add-EditHole', 'ribbon-import-body', 'ribbon-recognized']);
+    // The imported body comes from a file: it has no button of its own among the operations.
+    expect(ids(items)).not.toContain('add-ImportBody');
+    const panel = items.find((i) => i.testId === 'ribbon-recognized');
+    expect(panel?.active).toBe(true);
+    panel?.onClick?.();
+    expect(toggleRecognized).toHaveBeenCalledTimes(1);
+    items.find((i) => i.testId === 'add-MoveFace')?.onClick?.();
+    expect(addFeature).toHaveBeenCalledWith('MoveFace');
     expect(ribbonProblems(r.tabs, r.quick)).toEqual([]);
   });
 

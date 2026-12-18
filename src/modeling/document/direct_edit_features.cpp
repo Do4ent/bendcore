@@ -54,7 +54,7 @@ Result<std::string> decodeBase64(const std::string& text) {
     return out;
 }
 
-// The names of the faces of a report, for a message: "; faces: F3, F5".
+// The names of the faces of a report for a message ("F3, F5"); empty when none is known.
 std::string faceNames(const FeatureContext& ctx, const DirectEditReport& report) {
     std::string names;
     for (const auto& f : report.faces) {
@@ -63,11 +63,17 @@ std::string faceNames(const FeatureContext& ctx, const DirectEditReport& report)
         if (!names.empty()) names += ", ";
         names += ctx.input().record(ElementKind::Face, *idx).name;
     }
-    return names.empty() ? std::string() : "; faces: " + names;
+    return names;
 }
 
 Result<FeatureOutput> failWith(const FeatureContext& ctx, const Error& e, const DirectEditReport& report) {
-    return fail(e.code, e.message + faceNames(ctx, report));
+    const std::string names = faceNames(ctx, report);
+    if (names.empty()) return fail(e.code, e.message);
+    // One branch per code the operations report, so that the message is a literal for the template check.
+    if (e.code == ErrorCode::Unsupported) return fail(ErrorCode::Unsupported, e.message + "; faces: " + names);
+    if (e.code == ErrorCode::InvalidInput) return fail(ErrorCode::InvalidInput, e.message + "; faces: " + names);
+    if (e.code == ErrorCode::OperationFailed) return fail(ErrorCode::OperationFailed, e.message + "; faces: " + names);
+    return fail(e.code, e.message + "; faces: " + names);
 }
 
 FeatureOutput outputOf(FeatureResult r) {
