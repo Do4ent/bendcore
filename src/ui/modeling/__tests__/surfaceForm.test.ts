@@ -3,7 +3,7 @@ import { missingGroups, visibleSpec } from '../dressUpForm';
 import { newFeatureForm } from '../featureForm';
 import type { FeatureForm } from '../featureForm';
 import { SURFACE_TYPES, surfaceHidden, surfaceRequiredGroups } from '../surfaceForm';
-import { freeEdgeNames, hiddenSurfaceIndices, hideSurfaceBodies } from '../surfaceView';
+import { freeEdgeNames, hiddenSurfaceIndices, hideSurfaceBodies, problemFaceNames } from '../surfaceView';
 
 const slot = (name: string, kind: 'face' | 'edge', optional = false) => ({ name, kind, multiple: true, optional });
 
@@ -51,6 +51,83 @@ const EXTRUDE: FeatureTypeSpec = {
   hasSketch: false,
 };
 
+const TRIM: FeatureTypeSpec = {
+  type: 'TrimSurface',
+  parameters: [{ name: 'offset', defaultExpression: '0' }],
+  references: [slot('faces', 'face'), slot('tools', 'face', true)],
+  options: [
+    { name: 'trim', allowed: ['byTool', 'mutual'] },
+    { name: 'tool', allowed: ['surface', 'XY', 'XZ', 'YZ', 'planeFace', 'datum', 'sketch'] },
+    { name: 'keep', allowed: ['positive', 'negative', 'all'] },
+    { name: 'keepTool', allowed: ['positive', 'negative', 'all'] },
+    { name: 'extend', allowed: ['false', 'true'] },
+  ],
+  links: [
+    { name: 'sketch', types: ['Sketch'], optional: true },
+    { name: 'plane', types: ['DatumPlane', 'DatumCsys'], optional: true },
+  ],
+  tables: [],
+  hasSketch: false,
+};
+const CUT: FeatureTypeSpec = {
+  type: 'CutWithSurface',
+  parameters: [],
+  references: [slot('bodies', 'face', true), slot('tools', 'face')],
+  options: [
+    { name: 'flip', allowed: ['false', 'true'] },
+    { name: 'extend', allowed: ['false', 'true'] },
+    { name: 'keepSurface', allowed: ['true', 'false'] },
+  ],
+  links: [],
+  tables: [],
+  hasSketch: false,
+};
+const REPLACE: FeatureTypeSpec = {
+  type: 'ReplaceFace',
+  parameters: [],
+  references: [slot('faces', 'face'), slot('tools', 'face')],
+  options: [{ name: 'keepSurface', allowed: ['false', 'true'] }],
+  links: [],
+  tables: [],
+  hasSketch: false,
+};
+const RULED: FeatureTypeSpec = {
+  type: 'RuledSurface',
+  parameters: [
+    { name: 'length', defaultExpression: '10' },
+    { name: 'angle', defaultExpression: '45' },
+  ],
+  references: [slot('edges', 'edge'), slot('supports', 'face', true)],
+  options: [
+    { name: 'ruling', allowed: ['normal', 'tangent', 'angle'] },
+    { name: 'flip', allowed: ['false', 'true'] },
+  ],
+  links: [],
+  tables: [],
+  hasSketch: false,
+};
+const DELETE: FeatureTypeSpec = {
+  type: 'DeleteFace',
+  parameters: [],
+  references: [slot('faces', 'face')],
+  options: [
+    { name: 'hole', allowed: ['patch', 'open'] },
+    { name: 'continuity', allowed: ['G0', 'G1', 'G2'] },
+  ],
+  links: [],
+  tables: [],
+  hasSketch: false,
+};
+const MID: FeatureTypeSpec = {
+  type: 'MidSurface',
+  parameters: [{ name: 'threshold', defaultExpression: '10' }],
+  references: [slot('bodies', 'face', true), slot('faces', 'face', true), slot('faces2', 'face', true)],
+  options: [{ name: 'pairs', allowed: ['auto', 'manual'] }],
+  links: [],
+  tables: [],
+  hasSketch: false,
+};
+
 const formOf = (spec: FeatureTypeSpec, options: Record<string, string> = {}): FeatureForm => {
   const form = newFeatureForm(spec, [], 0);
   return { ...form, options: { ...form.options, ...options } };
@@ -58,8 +135,63 @@ const formOf = (spec: FeatureTypeSpec, options: Record<string, string> = {}): Fe
 const names = (xs: readonly { name: string }[]) => xs.map((x) => x.name);
 
 describe('fields of the surface features', () => {
-  test('the six commands of the group', () => {
-    expect([...SURFACE_TYPES]).toEqual(['PlanarSurface', 'FillSurface', 'OffsetSurface', 'ExtendSurface', 'KnitSurface', 'ThickenSurface']);
+  test('the twelve commands of the group', () => {
+    expect([...SURFACE_TYPES]).toEqual([
+      'PlanarSurface',
+      'FillSurface',
+      'OffsetSurface',
+      'ExtendSurface',
+      'KnitSurface',
+      'ThickenSurface',
+      'TrimSurface',
+      'CutWithSurface',
+      'ReplaceFace',
+      'RuledSurface',
+      'DeleteFace',
+      'MidSurface',
+    ]);
+  });
+
+  test('trim: the tool decides the inputs, the mutual mode takes surfaces only', () => {
+    const byTool = (options: Record<string, string>) => formOf(TRIM, options);
+    const surface = visibleSpec(TRIM, byTool({ trim: 'byTool', tool: 'surface' }));
+    expect(names(surface.references)).toEqual(['faces', 'tools']);
+    expect(names(surface.options)).toEqual(['trim', 'tool', 'keep', 'extend']);
+    expect(names(surface.parameters)).toEqual([]);
+    expect(names(surface.links)).toEqual([]);
+    const plane = visibleSpec(TRIM, byTool({ trim: 'byTool', tool: 'XY' }));
+    expect(names(plane.references)).toEqual(['faces']);
+    expect(names(plane.parameters)).toEqual(['offset']);
+    expect(names(visibleSpec(TRIM, byTool({ trim: 'byTool', tool: 'sketch' })).links)).toEqual(['sketch']);
+    expect(names(visibleSpec(TRIM, byTool({ trim: 'byTool', tool: 'datum' })).links)).toEqual(['plane']);
+    const mutual = visibleSpec(TRIM, byTool({ trim: 'mutual' }));
+    expect(names(mutual.options)).toEqual(['trim', 'keep', 'keepTool', 'extend']);
+    expect(names(mutual.references)).toEqual(['faces', 'tools']);
+    expect(missingGroups('TrimSurface', byTool({ trim: 'byTool', tool: 'XY' }))).toEqual(['faces']);
+    expect(missingGroups('TrimSurface', byTool({ trim: 'byTool', tool: 'sketch' }))).toEqual(['faces', 'sketch']);
+    expect(missingGroups('TrimSurface', byTool({ trim: 'mutual' }))).toEqual(['faces', 'tools']);
+  });
+
+  test('cut, replace face, ruled surface, delete face: required inputs and mode fields', () => {
+    expect(missingGroups('CutWithSurface', formOf(CUT))).toEqual(['tools']);
+    expect(missingGroups('ReplaceFace', formOf(REPLACE))).toEqual(['faces', 'tools']);
+    expect(missingGroups('RuledSurface', formOf(RULED))).toEqual(['edges']);
+    expect(names(visibleSpec(RULED, formOf(RULED, { ruling: 'normal' })).parameters)).toEqual(['length']);
+    expect(names(visibleSpec(RULED, formOf(RULED, { ruling: 'angle' })).parameters)).toEqual(['length', 'angle']);
+    expect(missingGroups('DeleteFace', formOf(DELETE))).toEqual(['faces']);
+    expect(names(visibleSpec(DELETE, formOf(DELETE, { hole: 'patch' })).options)).toEqual(['hole', 'continuity']);
+    expect(names(visibleSpec(DELETE, formOf(DELETE, { hole: 'open' })).options)).toEqual(['hole']);
+  });
+
+  test('mid surface: the automatic search takes bodies and a threshold, the manual one takes pairs', () => {
+    const auto = visibleSpec(MID, formOf(MID, { pairs: 'auto' }));
+    expect(names(auto.references)).toEqual(['bodies']);
+    expect(names(auto.parameters)).toEqual(['threshold']);
+    expect(missingGroups('MidSurface', formOf(MID, { pairs: 'auto' }))).toEqual([]);
+    const manual = visibleSpec(MID, formOf(MID, { pairs: 'manual' }));
+    expect(names(manual.references)).toEqual(['faces', 'faces2']);
+    expect(names(manual.parameters)).toEqual([]);
+    expect(missingGroups('MidSurface', formOf(MID, { pairs: 'manual' }))).toEqual(['faces', 'faces2']);
   });
 
   test('planar surface: the contour source decides the sketch link or the edges', () => {
@@ -134,6 +266,11 @@ describe('display of the surface bodies', () => {
 
   test('nothing hidden: the mesh itself', () => {
     expect(hideSurfaceBodies(mesh, new Set())).toBe(mesh);
+  });
+
+  test('faces of a failed replace face message', () => {
+    expect(problemFaceNames(['replace face: the surface does not overlap the faces; faces: Block.F3, Slope.F1'])).toEqual(['Block.F3', 'Slope.F1']);
+    expect(problemFaceNames(['something else'])).toEqual([]);
   });
 
   test('free edges of a knit message', () => {

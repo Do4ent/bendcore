@@ -314,9 +314,9 @@ std::string faceNames(const FeatureContext& ctx, const std::vector<TopoDS_Face>&
     return names;
 }
 
-Result<FeatureOutput> failWithFaces(const FeatureContext& ctx, const Error& e, const std::vector<TopoDS_Face>& faces) {
+Result<FeatureOutput> failWithFaces(const FeatureContext& ctx, const Result<FeatureResult>& res, const std::vector<TopoDS_Face>& faces) {
     const std::string names = faceNames(ctx, faces);
-    return fail(e.code, names.empty() ? e.message : e.message + "; faces: " + names);
+    return fail(res.error().code, names.empty() ? res.error().message : res.error().message + "; faces: " + names);
 }
 
 SurfaceSide sideOf(const std::string& v) {
@@ -476,7 +476,7 @@ public:
         if (!tools) return tools.error();
         FaceReport report;
         auto res = replaceFace(ctx.input().shape(), faces.value(), tools.value(), ctx.option("keepSurface") == "true", &report);
-        if (!res) return failWithFaces(ctx, res.error(), report.faces);
+        if (!res) return failWithFaces(ctx, res, report.faces);
         return surfaceOutput(std::move(res).value());
     }
 };
@@ -569,7 +569,7 @@ public:
         }
         FaceReport report;
         auto res = midSurface(ctx.input().shape(), pairs, &report);
-        if (!res) return failWithFaces(ctx, res.error(), report.faces);
+        if (!res) return failWithFaces(ctx, res, report.faces);
         return surfaceOutput(std::move(res).value());
     }
 };

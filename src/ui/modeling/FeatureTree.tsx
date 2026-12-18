@@ -23,6 +23,8 @@ export interface FeatureTreeProps {
   surfaces?: readonly SurfaceBodyInfo[];
   /** Free edges of a failed knit that the model shows highlighted. */
   freeEdgeCount?: number;
+  /** Faces named in the message of a failed replace face or mid surface (highlighted in the model). */
+  problemFaceCount?: number;
   onToggleSurface?: (name: string, visible: boolean) => void;
 }
 
@@ -44,6 +46,7 @@ const FeatureTree: React.FC<FeatureTreeProps> = ({
   onClearRollback,
   surfaces = [],
   freeEdgeCount = 0,
+  problemFaceCount = 0,
   onToggleSurface,
 }) => {
   const { t } = useI18n();
@@ -137,6 +140,11 @@ const FeatureTree: React.FC<FeatureTreeProps> = ({
       {freeEdgeCount > 0 && (
         <p className="pm-hint" data-testid="free-edges-note">
           {t('part.surfaces.freeEdges')} ({freeEdgeCount})
+        </p>
+      )}
+      {problemFaceCount > 0 && (
+        <p className="pm-hint" data-testid="problem-faces-note">
+          {t('part.surfaces.problemFaces')} ({problemFaceCount})
         </p>
       )}
       {surfaces.length > 0 && (

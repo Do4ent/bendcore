@@ -96,7 +96,7 @@ import { curveGlyphs } from './curveGlyphs';
 import { linkSlotForCurve } from './curveForm';
 import { defaultModelingBaseUrl, loadModelingFrom } from './modelingLoader';
 import type { Remote, WasmClient } from '../worker/wasmClient';
-import { freeEdgeNames, hiddenSurfaceIndices, hideSurfaceBodies } from './surfaceView';
+import { freeEdgeNames, hiddenSurfaceIndices, hideSurfaceBodies, problemFaceNames } from './surfaceView';
 import { isCancelled, isModuleFault } from '../worker/wasmClient';
 import { EditJournal, READ_ONLY_METHODS, packJournal, unpackJournal } from '../worker/editJournal';
 import { documentFromFileText, saveDocument } from '../app/documentFile';
@@ -313,6 +313,8 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
   });
   /** Free edges of a failed knit, highlighted in the model shown (kernel indices of `before:<knit>`). */
   const [freeEdges, setFreeEdges] = useState<number[]>([]);
+  /** Faces named in the message of a failed replace face or mid surface (kernel indices of `before:<node>`). */
+  const [problemFaces, setProblemFaces] = useState<number[]>([]);
   const [flat, setFlat] = useState<{ pattern: FlatPatternView } | { error: string } | null>(null);
   const flatOnRef = useRef(false);
   const [configChecks, setConfigChecks] = useState<ConfigurationCheck[] | null>(null);
@@ -543,7 +545,13 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       let free: number[] = [];
       const knit = target === 'final' ? features.find((f) => f.id === selected && f.type === 'KnitSurface' && f.state === 'error') : undefined;
       const freeNames = knit ? freeEdgeNames(knit.messages) : [];
-      if (knit && freeNames.length > 0) {
+      let faces: number[] = [];
+      const failed = target === 'final' ? features.find((f) => f.id === selected && (f.type === 'ReplaceFace' || f.type === 'MidSurface') && f.state === 'error') : undefined;
+      const faceNames = failed ? problemFaceNames(failed.messages) : [];
+      if (failed && faceNames.length > 0) {
+        shownMesh = await doc.tessellate(`before:${failed.id}`, MESH_PARAMS);
+        faces = (await doc.findElements(`before:${failed.id}`, 'face', faceNames)).filter((i) => i >= 0);
+      } else if (knit && freeNames.length > 0) {
         shownMesh = await doc.tessellate(`before:${knit.id}`, MESH_PARAMS);
         free = (await doc.findElements(`before:${knit.id}`, 'edge', freeNames)).filter((i) => i >= 0);
       } else if (target === 'final') {
@@ -551,6 +559,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       }
       if (docRef.current !== doc) return;
       setFreeEdges(free);
+      setProblemFaces(faces);
       setMesh(shownMesh);
       setOverlay(sketchMesh);
     } catch (e) {
@@ -883,6 +892,30 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       const before = current.form.references.edges ?? [];
       const merged = [...before, ...refs.filter((r) => !before.some((b) => b.ref.name === r.ref.name))];
       setPanel({ ...current, form: { ...current.form, references: { ...current.form.references, edges: merged } } });
+    } catch (e) {
+      if (!isCancelled(e)) setError(describeError(e));
+    }
+  };
+
+  /** Mid surface, manual pairs: the pairs of parallel faces the kernel finds go to the slots 'faces' and 'faces2'. */
+  const findMidPairs = async () => {
+    const doc = docRef.current;
+    const p = panelRef.current;
+    if (!doc || !p) return;
+    try {
+      const threshold = Number(p.form.parameters.threshold ?? '10');
+      const pairs = await doc.findMidPairs(shownTarget(p), Number.isFinite(threshold) ? threshold : 10, []);
+      if (pairs.length === 0) {
+        setError({ code: 'OperationFailed', message: tRef.current('part.panel.midPairsNone') });
+        return;
+      }
+      const target = shownTarget(p);
+      const make = async (index: number) => ({ ref: await doc.makeReference(target, 'face', index), index });
+      const first = await Promise.all(pairs.map((x) => make(x.first)));
+      const second = await Promise.all(pairs.map((x) => make(x.second)));
+      const current = panelRef.current;
+      if (!current) return;
+      setPanel({ ...current, form: { ...current.form, references: { ...current.form.references, faces: first, faces2: second } } });
     } catch (e) {
       if (!isCancelled(e)) setError(describeError(e));
     }
@@ -1858,6 +1891,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
             }
             surfaces={snapshot.surfaces}
             freeEdgeCount={freeEdges.length}
+            problemFaceCount={problemFaces.length}
             onToggleSurface={(name, visible) => void run(async (d) => d.setSurfaceVisible(name, visible))}
           />
           <DocumentPropertiesPanel
@@ -2131,7 +2165,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
           <KernelViewport
             mesh={mesh}
             selectedFace={null}
-            selectedFaces={analysisHighlight ? analysisHighlight.faces : measuring ? toolFaces : slot && slot.kind === 'face' ? pickedIndices : selecting ? sel.selected.faces : []}
+            selectedFaces={analysisHighlight ? analysisHighlight.faces : measuring ? toolFaces : slot && slot.kind === 'face' ? pickedIndices : problemFaces.length > 0 ? problemFaces : selecting ? sel.selected.faces : []}
             selectedEdges={analysisHighlight ? analysisHighlight.edges : measuring ? toolEdges : slot && slot.kind === 'edge' ? pickedIndices : freeEdges.length > 0 ? freeEdges : selecting ? sel.selected.edges : []}
             selectedBodies={selecting ? sel.selected.bodies : []}
             filter={sel.filter}
@@ -2192,6 +2226,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
                 onChange={changeForm}
                 onActivateSlot={activateSlot}
                 onExpandChain={panel.type === 'Fillet' || panel.type === 'Chamfer' ? () => void expandChain() : undefined}
+                onFindMidPairs={panel.type === 'MidSurface' && panel.form.options.pairs === 'manual' ? () => void findMidPairs() : undefined}
                 onPreview={() => void preview()}
                 onOk={() => void confirm()}
                 onCancel={cancel}

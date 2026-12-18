@@ -57,3 +57,9 @@ export function optionCaption(t: Translate, type: string, name: string): string 
   const own = `part.option.${type}.${name}`;
   return isMessageKey(own) ? t(own) : caption(t, 'part.option.', name);
 }
+
+/** Caption of an option value: part.value.<Type>.<value> when the type has its own wording, else part.value.<value>. */
+export function valueCaption(t: Translate, type: string, value: string): string {
+  const own = `part.value.${type}.${value}`;
+  return isMessageKey(own) ? t(own) : caption(t, 'part.value.', value);
+}

@@ -26,6 +26,7 @@
 #include <bendcore/modeling/naming.hpp>
 #include <bendcore/modeling/part_document.hpp>
 #include <bendcore/modeling/part_features.hpp>
+#include <bendcore/modeling/surfaces.hpp>
 #include <bendcore/modeling/part_sketch.hpp>
 #include <bendcore/modeling/sheet_document.hpp>
 
@@ -2125,6 +2126,49 @@ val docSetSurfaceVisible(std::uint32_t handle, val name, val visible) {
     });
 }
 
+// Pairs of parallel faces of a thin-walled part that the mid surface takes (docs/modeling/SURFACES.md): face
+// indices in the target shape and the distance between them. `bodyFaces` (optional) are faces of the solids
+// to search in; empty means all solids; `threshold` is the largest wall thickness in mm.
+val docFindMidPairs(std::uint32_t handle, val target, double threshold, val bodyFaces) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        const m::NamedShape shape = targetShape(doc, target);
+        std::vector<TopoDS_Shape> bodies;
+        if (present(bodyFaces)) {
+            for (const val& v : arrayItems(bodyFaces, "bodyFaces")) {
+                const double raw = v.as<double>();
+                if (!(raw >= 0.0) || raw >= static_cast<double>(shape.count(m::ElementKind::Face)))
+                    throw InputError("bodyFaces: face " + std::to_string(static_cast<long long>(raw)) + " does not exist");
+                const TopoDS_Shape& face = shape.element(m::ElementKind::Face, static_cast<std::size_t>(raw));
+                bool found = false;
+                for (TopExp_Explorer sol(shape.shape(), TopAbs_SOLID); sol.More() && !found; sol.Next())
+                    for (TopExp_Explorer f(sol.Current(), TopAbs_FACE); f.More(); f.Next())
+                        if (f.Current().IsSame(face)) {
+                            bodies.push_back(sol.Current());
+                            found = true;
+                            break;
+                        }
+                if (!found) throw InputError("bodyFaces: face " + std::to_string(static_cast<long long>(raw)) + " belongs to no solid body");
+            }
+        }
+        auto pairs = m::findMidSurfacePairs(shape.shape(), bodies, threshold);
+        if (!pairs) throw InputError(pairs.error().message);
+        auto indexOf = [&](const TopoDS_Face& f) {
+            for (std::size_t i = 0; i < shape.count(m::ElementKind::Face); ++i)
+                if (shape.element(m::ElementKind::Face, i).IsSame(f)) return static_cast<double>(i);
+            return -1.0;
+        };
+        val out = val::array();
+        for (const m::MidPair& pr : pairs.value()) {
+            val o = val::object();
+            o.set("first", indexOf(pr.first));
+            o.set("second", indexOf(pr.second));
+            o.set("thickness", pr.thickness);
+            out.call<void>("push", o);
+        }
+        return success(out);
+    });
+}
+
 // Indices of the elements of the final shape with the given names (the free edges that a failed knit
 // reports); a name that no element carries gives -1.
 val docFindElements(std::uint32_t handle, val target, val kind, val names) {
@@ -2888,6 +2932,7 @@ EMSCRIPTEN_BINDINGS(bendcore_modeling) {
     emscripten::function("docProperties", &docProperties);
     emscripten::function("docSurfaceBodies", &docSurfaceBodies);
     emscripten::function("docSetSurfaceVisible", &docSetSurfaceVisible);
+    emscripten::function("docFindMidPairs", &docFindMidPairs);
     emscripten::function("docFindElements", &docFindElements);
     emscripten::function("docExport", &docExport);
     emscripten::function("docMeshStats", &docMeshStats);
