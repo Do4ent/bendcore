@@ -37,6 +37,8 @@ export const FEATURE_PLACES: Record<string, FeaturePlace> = {
   ExtendSurface: { tab: 'features', group: 'surfaces', icon: 'surface-extend', size: 'small' },
   KnitSurface: { tab: 'features', group: 'surfaces', icon: 'surface-knit', size: 'small' },
   ThickenSurface: { tab: 'features', group: 'surfaces', icon: 'surface-thicken', size: 'small' },
+  Wrap: { tab: 'features', group: 'textRelief', icon: 'wrap', size: 'large' },
+  Emboss: { tab: 'features', group: 'textRelief', icon: 'emboss', size: 'large' },
   Hole: { tab: 'features', group: 'holes', icon: 'hole', size: 'large' },
   ThreadedHole: { tab: 'features', group: 'holes', icon: 'hole-threaded', size: 'large' },
   HoleWizard: { tab: 'features', group: 'holes', icon: 'hole', size: 'large' },
@@ -100,7 +102,7 @@ export const OTHER_PLACE: FeaturePlace = { tab: 'features', group: 'other', icon
 /** Groups of each tab in order. */
 export const PART_GROUPS: Record<PartTabId, string[]> = {
   sketch: ['sketch'],
-  features: ['body', 'surfaces', 'holes', 'edges', 'modify', 'special', 'sheetMetal', 'bodies', 'other'],
+  features: ['body', 'surfaces', 'textRelief', 'holes', 'edges', 'modify', 'special', 'sheetMetal', 'bodies', 'other'],
   patterns: ['featurePatterns', 'bodyPatterns'],
   reference: ['datums', 'curves', 'referenceData'],
   analysis: ['measure', 'geometryAnalysis', 'configurations', 'exchange'],

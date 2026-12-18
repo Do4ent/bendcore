@@ -90,6 +90,9 @@ sketch2d::Report solveSketchSystem(SketchSystem& system);
 // curves of the texts (group ids of the text). Errors (InvalidInput): no font, a character that the
 // font lacks, a text that does not fit its curve; the message starts with the entity ("sketch entity 3 (text): ...").
 Result<std::vector<SketchCurve>> sketchSystemCurves(const SketchSystem& system, double tolerance);
+// Only the glyph curves of the texts of the system (ids (g + 1)·kSketchGroupBase + k + 1), laid out at the solved
+// anchor points or along the solved base curves. The sketch editor shows them after every solve.
+Result<std::vector<SketchCurve>> sketchTextCurves(const SketchSystem& system, double tolerance);
 
 // Number of extra values of the data (the tail of sketchExpressions after the constraints).
 std::size_t sketchExtraCount(const SketchData& data);

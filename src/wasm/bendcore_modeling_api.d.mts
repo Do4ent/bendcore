@@ -101,7 +101,8 @@ export type SketchGeometryType =
   | 'conic'
   | 'parabola'
   | 'block-instance'
-  | 'derived';
+  | 'derived'
+  | 'text';
 export interface SketchGeometryDef {
   type: SketchGeometryType;
   start: number;
@@ -137,6 +138,20 @@ export interface SketchGeometryDef {
   sources?: number[];
   /** derived offset: distance (expression) */
   distance?: string;
+  /**
+   * text: the string, font name ('' = the default font), cap height, rotation (`angle`), slant, spacing, offset along the
+   * base curve (expressions; degrees for angle and slant), alignments, `center` = anchor point or `base` = the number of
+   * an earlier curve to run along (-1: none). Glyph curves have the numbers (entity + 1)·base + k + 1.
+   */
+  text?: string;
+  font?: string;
+  height?: string;
+  slant?: string;
+  spacing?: string;
+  offset?: string;
+  alignH?: 'left' | 'center' | 'right';
+  alignV?: 'bottom' | 'middle' | 'top';
+  base?: number;
 }
 export interface SketchConstraintDef {
   type: string;
@@ -289,6 +304,8 @@ export interface SketchSolution {
   constraintValues: number[];
   /** per constraint: residual at the solution (0 for reference dimensions) */
   residuals: number[];
+  /** a text of the sketch could not be laid out (missing font or character); the glyph curves are absent then */
+  textError?: string;
   curves: SketchSolvedCurve[];
   intersections: { x: number; y: number; a: number; b: number }[];
   /** null when the sketch did not solve exactly (conflict, no convergence) or with options.lite */
@@ -461,7 +478,11 @@ export interface FeatureView {
  * with the chord deviation 2e-4 of the length.
  */
 export interface CurveView {
-  kind: 'helix' | 'spiral' | 'points' | 'projection' | 'intersection' | 'composite' | 'equation' | 'sketch3d';
+  kind: 'helix' | 'spiral' | 'points' | 'projection' | 'intersection' | 'composite' | 'equation' | 'sketch3d' | 'wrap';
+  /** wrap: kind of the mapping ('plane', 'cylinder', 'cone', 'extrusion', 'projected'), number of wrapped regions, their area, mm^2 */
+  surface?: string;
+  regions?: number;
+  area?: number;
   /** Sketch3D: degrees of freedom of the sketch */
   dof?: number;
   /** mm */
@@ -1162,6 +1183,8 @@ export interface HoleStandards {
 
 export class ModelingKernel {
   info(): ModelingInfo;
+  /** Registers a TrueType font for sketch texts; the first one is the default (docs/modeling/TEXT_WRAP.md). */
+  registerTextFont(fontBytes: Uint8Array, source?: string): { name: string; fonts: number };
   catalog(): FeatureTypeSpec[];
   /** CSV text to a table; `columns`: fixed columns of the pattern table, null: the header names them. */
   tableFromCsv(text: string, columns?: string[] | null, maxRows?: number | null): { columns: string[]; rows: string[][] };

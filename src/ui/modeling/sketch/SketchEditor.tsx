@@ -229,7 +229,13 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
     deriveDistance: '5',
     blockAngle: '0',
     blockScale: '1',
+    textString: 'Text',
+    textHeight: '5',
+    textSlant: '0',
+    textSpacing: '1',
+    textAngle: '0',
   });
+  const [textAlign, setTextAlign] = useState<{ h: 'left' | 'center' | 'right'; v: 'bottom' | 'middle' | 'top' }>({ h: 'left', v: 'bottom' });
   const [polygonKind, setPolygonKind] = useState<'inscribed' | 'circumscribed'>('inscribed');
   const [blockIndex, setBlockIndex] = useState(0);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
@@ -276,7 +282,7 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
         solutionRef.current = sol;
         setData(sol.sketch);
         setSolution(sol);
-        setMessage(null);
+        setMessage(sol.textError ? t('sketch.text.error', { message: sol.textError }) : null);
         return sol;
       } catch (e) {
         setMessage(errorText(e));
@@ -626,6 +632,17 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
 
   const positions = () => (solutionRef.current?.points ?? []).map((p) => ({ x: p.x, y: p.y }));
 
+  /** Fields of the text tool (expressions are checked by the kernel when the sketch is solved). */
+  const textOptions = () => ({
+    text: params.textString,
+    height: params.textHeight.trim(),
+    slant: params.textSlant.trim(),
+    spacing: params.textSpacing.trim(),
+    angle: params.textAngle.trim(),
+    alignH: textAlign.h,
+    alignV: textAlign.v,
+  });
+
   const finishShape = (all: Snap[]) => {
     if (!isDrawTool(tool)) return;
     const drawTool = tool;
@@ -651,7 +668,7 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
           setPicks([]);
           return;
         }
-        const shape = drawShape(dataRef.current, drawTool, all, positions(), { construction, rho });
+        const shape = drawShape(dataRef.current, drawTool, all, positions(), { construction, rho, text: textOptions() });
         const sol = await solveAndCommit(shape.data, true);
         setPicks(sol && shape.next ? [shape.next] : []);
       } catch (e) {
@@ -717,7 +734,7 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
         };
       } else {
         const rho = Number(params.rho);
-        const shape = drawShape(dataRef.current, tool as ShapeTool, all, positions(), { construction, rho: Number.isFinite(rho) ? rho : undefined });
+        const shape = drawShape(dataRef.current, tool as ShapeTool, all, positions(), { construction, rho: Number.isFinite(rho) ? rho : undefined, text: textOptions() });
         build = async () => shape;
       }
     } catch {
@@ -972,6 +989,25 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
     const p = pending.at ?? pendingGraphic?.text ?? null;
     return p ? canvasRef.current.sketchToClient(p.x, p.y) : null;
   })();
+  /** Entity number of the selected text (any of its glyph curves selects it), or null. */
+  const selText = (() => {
+    for (const r of selection) {
+      if (r.kind !== 'entity' || !isGroupId(r.id)) continue;
+      const g = groupOf(r.id);
+      if (data.geometry[g - 1]?.type === 'text') return g;
+    }
+    return null;
+  })();
+  /** Changes the fields of a text; the kernel lays the glyphs out again when it solves the data. */
+  const editText = (entity: number, change: Partial<SketchData['geometry'][number]>) => {
+    const next = cloneSketch(dataRef.current);
+    const g = next.geometry[entity - 1];
+    if (!g || g.type !== 'text') return;
+    const before = JSON.stringify(g);
+    Object.assign(g, change);
+    if (JSON.stringify(g) === before) return;
+    void commit(next);
+  };
   const paramField = (key: keyof typeof params, text: string) => (
     <label className="sk-param">
       <span>{text}</span>
@@ -1188,6 +1224,40 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
         </fieldset>
         )}
 
+        {tool === 'text' && (
+          <fieldset className="pm-group sk-tools" data-testid="sketch-text-params">
+            <legend>{t('sketch.tool.text')}</legend>
+            <label className="sk-param">
+              <span>{t('sketch.text.string')}</span>
+              <input value={params.textString} data-testid="sketch-param-textString" onChange={(e) => setParams({ ...params, textString: e.target.value })} />
+            </label>
+            {paramField('textHeight', t('sketch.text.height'))}
+            {paramField('textSlant', t('sketch.text.slant'))}
+            {paramField('textSpacing', t('sketch.text.spacing'))}
+            {paramField('textAngle', t('sketch.text.angle'))}
+            <label className="sk-param">
+              <span>{t('sketch.text.alignH')}</span>
+              <select value={textAlign.h} data-testid="sketch-text-align-h" onChange={(e) => setTextAlign({ ...textAlign, h: e.target.value as 'left' | 'center' | 'right' })}>
+                {(['left', 'center', 'right'] as const).map((v) => (
+                  <option key={v} value={v}>
+                    {t(`sketch.text.align.${v}`)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="sk-param">
+              <span>{t('sketch.text.alignV')}</span>
+              <select value={textAlign.v} data-testid="sketch-text-align-v" onChange={(e) => setTextAlign({ ...textAlign, v: e.target.value as 'bottom' | 'middle' | 'top' })}>
+                {(['bottom', 'middle', 'top'] as const).map((v) => (
+                  <option key={v} value={v}>
+                    {t(`sketch.text.align.${v}`)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </fieldset>
+        )}
+
         {(tool === 'polygon' || tool === 'conic' || tool === 'derive-offset' || tool === 'insert-block') && (
           <fieldset className="pm-group sk-tools" data-testid="sketch-tool-params">
             <legend>{t(`sketch.tool.${tool}`)}</legend>
@@ -1230,6 +1300,58 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
               {t('sketch.selected')} {selPoints.length > 0 ? t('sketch.selectedPoints', { count: selPoints.length }) : ''}{' '}
               {selEntities.length > 0 ? t('sketch.selectedCurves', { count: selEntities.length }) : ''}
             </legend>
+            {selText !== null && (
+              <div className="sk-subtools" data-testid="sketch-text-edit">
+                <label className="sk-param">
+                  <span>{t('sketch.text.string')}</span>
+                  <input
+                    key={`text-${selText}`}
+                    defaultValue={data.geometry[selText - 1].text ?? ''}
+                    data-testid="sketch-text-string"
+                    onBlur={(e) => editText(selText, { text: e.target.value })}
+                    onKeyDown={(e) => e.key === 'Enter' && editText(selText, { text: (e.target as HTMLInputElement).value })}
+                  />
+                </label>
+                {(
+                  [
+                    ['height', 'sketch.text.height'],
+                    ['slant', 'sketch.text.slant'],
+                    ['spacing', 'sketch.text.spacing'],
+                    ['angle', 'sketch.text.angle'],
+                  ] as const
+                ).map(([field, label]) => (
+                  <label className="sk-param" key={`${selText}-${field}`}>
+                    <span>{t(label)}</span>
+                    <input
+                      defaultValue={data.geometry[selText - 1][field] ?? ''}
+                      data-testid={`sketch-text-${field}`}
+                      onBlur={(e) => editText(selText, { [field]: e.target.value.trim() })}
+                      onKeyDown={(e) => e.key === 'Enter' && editText(selText, { [field]: (e.target as HTMLInputElement).value.trim() })}
+                    />
+                  </label>
+                ))}
+                <label className="sk-param">
+                  <span>{t('sketch.text.alignH')}</span>
+                  <select value={data.geometry[selText - 1].alignH ?? 'left'} data-testid="sketch-text-edit-align-h" onChange={(e) => editText(selText, { alignH: e.target.value as 'left' | 'center' | 'right' })}>
+                    {(['left', 'center', 'right'] as const).map((v) => (
+                      <option key={v} value={v}>
+                        {t(`sketch.text.align.${v}`)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="sk-param">
+                  <span>{t('sketch.text.alignV')}</span>
+                  <select value={data.geometry[selText - 1].alignV ?? 'bottom'} data-testid="sketch-text-edit-align-v" onChange={(e) => editText(selText, { alignV: e.target.value as 'bottom' | 'middle' | 'top' })}>
+                    {(['bottom', 'middle', 'top'] as const).map((v) => (
+                      <option key={v} value={v}>
+                        {t(`sketch.text.align.${v}`)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            )}
             {proposals.map((p) => (
               <button type="button" key={p.caption ?? p.type} data-testid={`constraint-${p.caption ?? p.type}`} onClick={() => applyConstraint(p)}>
                 <Icon name={constraintIcon(p.type)} size={16} />

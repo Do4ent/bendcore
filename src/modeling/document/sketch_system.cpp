@@ -736,16 +736,8 @@ sketch2d::Report solveSketchSystem(SketchSystem& sys) {
     return report;
 }
 
-Result<std::vector<SketchCurve>> sketchSystemCurves(const SketchSystem& sys, double tolerance) {
-    auto curves = sys.bs.curves(tolerance);
-    if (!curves) return curves.error();
+Result<std::vector<SketchCurve>> sketchTextCurves(const SketchSystem& sys, double tolerance) {
     std::vector<SketchCurve> out;
-    for (SketchCurve c : curves.value()) {
-        auto it = sys.dataEntity.find(c.id);
-        if (it == sys.dataEntity.end()) continue;  // entity created by an editing tool, not in the data
-        c.id = it->second;
-        out.push_back(std::move(c));
-    }
     for (const SketchSystem::Text& t : sys.texts) {
         const std::string where = "sketch entity " + std::to_string(t.geometry + 1) + " (text)";
         auto font = findTextFont(t.font);
@@ -771,6 +763,22 @@ Result<std::vector<SketchCurve>> sketchSystemCurves(const SketchSystem& sys, dou
             out.push_back(std::move(c));
         }
     }
+    return out;
+}
+
+Result<std::vector<SketchCurve>> sketchSystemCurves(const SketchSystem& sys, double tolerance) {
+    auto curves = sys.bs.curves(tolerance);
+    if (!curves) return curves.error();
+    std::vector<SketchCurve> out;
+    for (SketchCurve c : curves.value()) {
+        auto it = sys.dataEntity.find(c.id);
+        if (it == sys.dataEntity.end()) continue;  // entity created by an editing tool, not in the data
+        c.id = it->second;
+        out.push_back(std::move(c));
+    }
+    auto text = sketchTextCurves(sys, tolerance);
+    if (!text) return text.error();
+    for (SketchCurve& c : text.value()) out.push_back(std::move(c));
     return out;
 }
 

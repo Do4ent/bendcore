@@ -27,12 +27,14 @@
 #include <bendcore/modeling/part_document.hpp>
 #include <bendcore/modeling/part_features.hpp>
 #include <bendcore/modeling/part_sketch.hpp>
+#include <bendcore/modeling/sketch_text.hpp>
 #include <bendcore/modeling/sheet_document.hpp>
 
 #include "analysis_common.hpp"
 #include "exchange_common.hpp"
 #include "modeling_bindings_internal.hpp"
 
+#include <tuple>
 #include <TopExp_Explorer.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <emscripten/bind.h>
@@ -299,6 +301,19 @@ val geometryJs(const m::SketchGeometryDef& g) {
         o.set("angle", g.angle);
         o.set("scale", g.scale);
     }
+    if (g.type == m::SketchGeometryType::Text) {
+        // Text (docs/modeling/TEXT_WRAP.md): `center` is the anchor point, `base` an earlier curve to run along.
+        o.set("text", g.text);
+        o.set("font", g.font);
+        o.set("height", g.height);
+        o.set("angle", g.angle);
+        o.set("slant", g.slant);
+        o.set("spacing", g.spacing);
+        o.set("offset", g.offset);
+        o.set("alignH", g.alignH);
+        o.set("alignV", g.alignV);
+        o.set("base", g.base);
+    }
     if (g.type == m::SketchGeometryType::Derived) {
         val sources = val::array();
         for (int s : g.sources) sources.call<void>("push", s);
@@ -362,7 +377,7 @@ m::SketchGeometryDef geometryFromJs(const val& g, const std::string& what) {
     const auto t = m::sketchGeometryTypeFromString(type);
     if (!t) {
         throw InputError(what + ".type: unknown curve type '" + type +
-                         "' (line, circle, arc, ellipse, elliptical-arc, bspline, interpolated-spline, conic, parabola, block-instance, derived)");
+                         "' (line, circle, arc, ellipse, elliptical-arc, bspline, interpolated-spline, conic, parabola, block-instance, derived, text)");
     }
     def.type = *t;
     def.start = optionalInt(g, "start", -1, what);
@@ -380,6 +395,17 @@ m::SketchGeometryDef geometryFromJs(const val& g, const std::string& what) {
     if (present(g["rho"])) def.rho = expression(g["rho"], what + ".rho");
     if (present(g["angle"])) def.angle = expression(g["angle"], what + ".angle");
     if (present(g["scale"])) def.scale = expression(g["scale"], what + ".scale");
+    if (def.type == m::SketchGeometryType::Text) {
+        if (present(g["text"])) def.text = requireString(g["text"], what + ".text");
+        if (present(g["font"])) def.font = requireString(g["font"], what + ".font");
+        if (present(g["height"])) def.height = expression(g["height"], what + ".height");
+        if (present(g["slant"])) def.slant = expression(g["slant"], what + ".slant");
+        if (present(g["spacing"])) def.spacing = expression(g["spacing"], what + ".spacing");
+        if (present(g["offset"])) def.offset = expression(g["offset"], what + ".offset");
+        if (present(g["alignH"])) def.alignH = requireString(g["alignH"], what + ".alignH");
+        if (present(g["alignV"])) def.alignV = requireString(g["alignV"], what + ".alignV");
+        def.base = optionalInt(g, "base", -1, what);
+    }
     if (present(g["distance"])) def.distance = expression(g["distance"], what + ".distance");
     if (present(g["derive"])) def.derive = requireString(g["derive"], what + ".derive");
     if (present(g["sources"])) {
@@ -648,6 +674,12 @@ val curveToJs(const m::CurveResult& c) {
     o.set("components", c.components);
     o.set("deviation", c.deviation);
     if (c.sketch3d) o.set("dof", c.sketch3d->dof);
+    if (!c.faces.empty()) {
+        // Wrap node: the kind of the mapping, the wrapped regions and their area.
+        o.set("surface", c.surface);
+        o.set("regions", static_cast<double>(c.faces.size()));
+        o.set("area", c.faceArea);
+    }
     if (c.axis) {
         o.set("axisOrigin", point({c.axis->Location().X(), c.axis->Location().Y(), c.axis->Location().Z()}));
         o.set("axisDirection", point({c.axis->Direction().X(), c.axis->Direction().Y(), c.axis->Direction().Z()}));
@@ -815,6 +847,20 @@ m::NamedShape targetShape(const m::PartDocument& doc, const val& targetValue) {
 
 // ------------------------------------------------------------------ module-level functions
 
+// Registers a TrueType font for the texts of sketches (the module has no file system: the page passes the bytes of
+// the font file once; docs/modeling/TEXT_WRAP.md). The first font is the default one of a text without a font name.
+val registerTextFontJs(std::string bytes, std::string source) {
+    return guarded([&] {
+        std::vector<std::uint8_t> data(bytes.begin(), bytes.end());
+        auto name = m::registerTextFont(std::move(data), source);
+        if (!name) throw InputError("font '" + source + "': " + name.error().message);
+        val out = val::object();
+        out.set("name", name.value());
+        out.set("fonts", static_cast<double>(m::textFonts().size()));
+        return success(out);
+    });
+}
+
 val modelingInfo() {
     val out = val::object();
     out.set("occtVersion", std::string(OCC_VERSION_COMPLETE));
@@ -978,6 +1024,7 @@ val sketchTemplate(val spec) {
         const std::vector<val> profiles = arrayItems(spec["profiles"], "profiles");
         if (profiles.empty()) throw InputError("profiles must not be empty");
         m::SketchBuilder b;
+        std::vector<std::tuple<m::SketchEntityId, val, std::string>> texts;
         std::size_t i = 0;
         for (const val& p : profiles) {
             const std::string what = "profiles[" + std::to_string(i++) + "]";
@@ -1014,11 +1061,26 @@ val sketchTemplate(val spec) {
                 for (std::size_t q = 0; q + 1 < through.size(); ++q) b.line(through[q], through[q + 1]);
             } else if (kind == "point") {
                 b.point(expression(p["x"], what + ".x"), expression(p["y"], what + ".y"), true);
+            } else if (kind == "text") {
+                // Text at the fixed anchor (x, y): the other fields are those of the geometry (docs/modeling/TEXT_WRAP.md).
+                const int anchor = b.point(expression(p["x"], what + ".x"), expression(p["y"], what + ".y"), true);
+                const m::SketchEntityId id = b.text(anchor, requireString(p["text"], what + ".text"), expression(p["height"], what + ".height"));
+                texts.emplace_back(id, p, what);
             } else {
-                throw InputError(what + ".kind: unknown profile '" + kind + "' (rectangle, circle, polygon, polyline, point)");
+                throw InputError(what + ".kind: unknown profile '" + kind + "' (rectangle, circle, polygon, polyline, point, text)");
             }
         }
-        return success(toJs(b.build()));
+        m::SketchData data = b.build();
+        for (const auto& [id, p, what] : texts) {
+            m::SketchGeometryDef& g = data.geometry[static_cast<std::size_t>(id) - 1];
+            if (present(p["font"])) g.font = requireString(p["font"], what + ".font");
+            if (present(p["angle"])) g.angle = expression(p["angle"], what + ".angle");
+            if (present(p["slant"])) g.slant = expression(p["slant"], what + ".slant");
+            if (present(p["spacing"])) g.spacing = expression(p["spacing"], what + ".spacing");
+            if (present(p["alignH"])) g.alignH = requireString(p["alignH"], what + ".alignH");
+            if (present(p["alignV"])) g.alignV = requireString(p["alignV"], what + ".alignV");
+        }
+        return success(toJs(data));
     });
 }
 
@@ -2836,6 +2898,7 @@ using namespace bendcore::wasm_modeling;
 
 EMSCRIPTEN_BINDINGS(bendcore_modeling) {
     emscripten::function("modelingInfo", &modelingInfo);
+    emscripten::function("registerTextFont", &registerTextFontJs);
     emscripten::function("featureCatalog", &featureCatalog);
     emscripten::function("tableFromCsv", &tableFromCsvJs);
     emscripten::function("holeStandards", &holeStandards);
