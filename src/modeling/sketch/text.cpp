@@ -71,16 +71,7 @@ struct RawContour {
 
 Pt mid(const Pt& a, const Pt& b) { return {(a.first + b.first) / 2, (a.second + b.second) / 2}; }
 
-RawCurve splineOf(const std::vector<Pt>& poles) {
-    RawCurve c;
-    c.line = false;
-    c.poles = poles;
-    return c;
-}
-
-// The chain of curves of one glyph contour (closed). Consecutive quadratic arcs form one spline;
-// a contour that is one spline only is split in two, so that every closed chain has two curves
-// at least.
+// The chain of curves of one glyph contour (closed), one curve per segment.
 RawContour contourCurves(const dv::GlyphContour& contour) {
     RawContour out;
     const auto& P = contour.points;
@@ -131,56 +122,18 @@ RawContour contourCurves(const dv::GlyphContour& contour) {
         }
     }
     if (segs.size() < 2) return out;
-    // Runs of quads; the chain is cyclic: start the walk after a line when there is one.
-    std::size_t startAt = 0;
-    bool anyLine = false;
-    for (std::size_t i = 0; i < segs.size(); ++i) {
-        if (segs[i].line) {
-            anyLine = true;
-            startAt = (i + 1) % segs.size();
-            break;
-        }
-    }
-    if (!anyLine) {
-        // A closed run: split it at the middle (a single arc is cut by de Casteljau).
-        std::vector<Seg> s = segs;
-        if (s.size() == 1) return out;
-        const std::size_t h = s.size() / 2;
-        std::vector<Pt> a{s[0].a}, b{s[h].a};
-        for (std::size_t i = 0; i < h; ++i) {
-            a.push_back(s[i].c);
-            a.push_back(s[i].d);
-        }
-        for (std::size_t i = h; i < s.size(); ++i) {
-            b.push_back(s[i].c);
-            b.push_back(s[i].d);
-        }
-        out.curves.push_back(splineOf(a));
-        out.curves.push_back(splineOf(b));
-        return out;
-    }
-    std::vector<Pt> run;
-    auto flush = [&]() {
-        if (!run.empty()) out.curves.push_back(splineOf(run));
-        run.clear();
-    };
-    for (std::size_t k = 0; k < segs.size(); ++k) {
-        const Seg& s = segs[(startAt + k) % segs.size()];
+    // Every straight segment is a line and every quadratic arc is a Bezier B-spline of degree 2:
+    // single arcs never touch themselves, which keeps the profile checks of long runs out of the way.
+    for (const Seg& s : segs) {
+        RawCurve c;
         if (s.line) {
-            flush();
-            RawCurve c;
             c.line = true;
             c.poles = {s.a, s.d};
-            out.curves.push_back(std::move(c));
         } else {
-            if (run.empty()) run.push_back(s.a);
-            run.push_back(s.c);
-            run.push_back(s.d);
+            c.poles = {s.a, s.c, s.d};
         }
+        out.curves.push_back(std::move(c));
     }
-    flush();
-    // A contour of one arc run only never reaches here (it has a line); one closed spline with
-    // one line is fine. A single quad that closes on itself needs a second curve: cannot happen.
     return out;
 }
 
