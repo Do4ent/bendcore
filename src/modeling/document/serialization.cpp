@@ -746,6 +746,12 @@ bool usesSurfacesLevel2(const NodeDefinition& n) {
     const auto it = n.options.find("result");
     return it != n.options.end() && it->second == "surface";
 }
+// Surface operations on bodies (docs/modeling/SURFACES.md, B4b): trim, cut with a surface, replace face, ruled
+// surface, delete face and mid surface make the document v20 (a v20 reader reads every earlier version).
+bool usesSurfacesLevel2b(const NodeDefinition& n) {
+    return n.type == "TrimSurface" || n.type == "CutWithSurface" || n.type == "ReplaceFace" || n.type == "RuledSurface" ||
+           n.type == "DeleteFace" || n.type == "MidSurface";
+}
 // Saved geometry analyses (docs/modeling/ANALYSIS_LEVEL2.md, B6) make the document v19: an older reader
 // would drop them. Version 17 (B2b) and 18 (B4a) are written by other stages; a v19 reader reads them.
 bool usesAnalysisLevel2(const std::vector<SavedAnalysis>& analyses) { return !analyses.empty(); }
@@ -780,7 +786,7 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         // it v13; the bodies of level 2 (A6: split, move, scale, mirror part, derived
         // part, derived sources) make it v14; curves of level 2 (B2a: helix, curve through points,
         // projection, intersection, composite and equation curves, split line, spring, modeled thread,
-        // a sweep or a pattern along a curve) make it v15; surface bodies of level 2 (B4a) make it v18. A reader of version N
+        // a sweep or a pattern along a curve) make it v15; surface bodies of level 2 (B4a) make it v18; the surface operations on bodies (B4b) make it v20. A reader of version N
         // reads all content of lower versions.
         bool dressUp2 = false;
         for (const auto& n : nodes_) dressUp2 = dressUp2 || usesDressUpLevel2(*n);
@@ -804,8 +810,10 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         for (const auto& n : nodes_) sketch3d = sketch3d || usesSketch3D(*n);
         bool surfaces2 = !hiddenSurfaces_.empty();
         for (const auto& n : nodes_) surfaces2 = surfaces2 || usesSurfacesLevel2(*n);
+        bool surfaces2b = false;
+        for (const auto& n : nodes_) surfaces2b = surfaces2b || usesSurfacesLevel2b(*n);
         json doc{{"format", kFormatName},
-                 {"version", usesAnalysisLevel2(analyses_) ? 19 : surfaces2 ? 18 : sketch3d ? 17 : loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
+                 {"version", surfaces2b ? 20 : usesAnalysisLevel2(analyses_) ? 19 : surfaces2 ? 18 : sketch3d ? 17 : loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
         json vars = json::array();
         for (const auto& [name, expr] : variables_) vars.push_back(json{{"name", name}, {"expression", expr}});
         doc["variables"] = vars;

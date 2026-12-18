@@ -1,14 +1,22 @@
 // Surface nodes of the part document (B4a, docs/modeling/SURFACES.md): PlanarSurface, FillSurface,
-// OffsetSurface, ExtendSurface, KnitSurface, ThickenSurface, and the shared part of the "result: surface"
+// OffsetSurface, ExtendSurface, KnitSurface, ThickenSurface, and (B4b) TrimSurface, CutWithSurface, ReplaceFace,
+// RuledSurface, DeleteFace, MidSurface, and the shared part of the "result: surface"
 // option of Extrude, Revolve, Sweep and Loft.
 
 #include "part_features_internal.hpp"
 
 #include "../features/feature_common.hpp"
+#include "../features/surface_common.hpp"
 
 #include <bendcore/modeling/surfaces.hpp>
 
+#include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
 #include <BRep_Tool.hxx>
+#include <Bnd_Box.hxx>
+#include <gp_Trsf.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
@@ -282,6 +290,290 @@ public:
     }
 };
 
+
+// ---------------------------------------------------------------- B4b: the surface operations on bodies
+
+constexpr double kDeg = M_PI / 180.0;
+
+// Faces of a reference slot that may stay empty.
+std::vector<TopoDS_Face> optionalFacesOf(const FeatureContext& ctx, const char* slot) {
+    std::vector<TopoDS_Face> faces;
+    for (const auto& r : ctx.references(slot)) faces.push_back(TopoDS::Face(r));
+    return faces;
+}
+
+// Names of the faces in the input of the node: "F3, F5" (the interface highlights them).
+std::string faceNames(const FeatureContext& ctx, const std::vector<TopoDS_Face>& faces) {
+    std::string names;
+    for (const auto& f : faces) {
+        const auto idx = ctx.input().indexOf(ElementKind::Face, f);
+        if (!idx) continue;
+        if (!names.empty()) names += ", ";
+        names += ctx.input().record(ElementKind::Face, *idx).name;
+    }
+    return names;
+}
+
+Result<FeatureOutput> failWithFaces(const FeatureContext& ctx, const Error& e, const std::vector<TopoDS_Face>& faces) {
+    const std::string names = faceNames(ctx, faces);
+    return fail(e.code, names.empty() ? e.message : e.message + "; faces: " + names);
+}
+
+SurfaceSide sideOf(const std::string& v) {
+    return v == "negative" ? SurfaceSide::Negative : v == "all" ? SurfaceSide::All : SurfaceSide::Positive;
+}
+
+// A square face of the plane that covers the part with a margin.
+TopoDS_Face planeCovering(const gp_Pln& pln, const TopoDS_Shape& part, double size) {
+    Bnd_Box box;
+    BRepBndLib::Add(part, box);
+    gp_Pnt c = pln.Location();
+    if (!box.IsVoid()) {
+        double x0, y0, z0, x1, y1, z1;
+        box.Get(x0, y0, z0, x1, y1, z1);
+        c = gp_Pnt((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+    }
+    const gp_Vec d(pln.Location(), c);
+    const double u = d.Dot(gp_Vec(pln.XAxis().Direction())), v = d.Dot(gp_Vec(pln.YAxis().Direction()));
+    return TopoDS::Face(BRepBuilderAPI_MakeFace(pln, u - size, u + size, v - size, v + size).Face());
+}
+
+// The tool of a trim: faces of surface bodies, a plane as large as the part, or the curves of a sketch swept
+// through the part along the normal of the sketch.
+Result<std::vector<TopoDS_Face>> trimToolFaces(const FeatureContext& ctx, std::vector<std::shared_ptr<const NamedShape>>& names) {
+    using R = Result<std::vector<TopoDS_Face>>;
+    const std::string& tool = ctx.option("tool");
+    const TopoDS_Shape& part = ctx.input().shape();
+    const double size = 2.0 * std::max(1.0, fc::boundingDiagonal({part})) + std::abs(ctx.parameter("offset"));
+    if (tool == "surface") {
+        auto faces = facesOf(ctx, "tools", "trim");
+        if (!faces) return R::failure(faces.error().code, "trim: " + faces.error().message);
+        return faces.value();
+    }
+    if (tool == "sketch") {
+        const LinkedFeature* sk = ctx.link("sketch");
+        if (!sk || !sk->sketch) return R::failure(ErrorCode::InvalidInput, "link 'sketch' must name a sketch");
+        auto path = openPathOf(*sk);
+        if (!path) return R::failure(path.error().code, "trim sketch: " + path.error().message);
+        names.push_back(path.value().second);
+        const gp_Dir n = sk->sketch->placement.frame().Direction();
+        const double offset = ctx.parameter("offset");
+        gp_Trsf back;
+        back.SetTranslation(gp_Vec(n) * (offset - size));
+        const TopoDS_Shape start = BRepBuilderAPI_Transform(path.value().first, back, true).Shape();
+        const TopoDS_Shape swept = BRepPrimAPI_MakePrism(start, gp_Vec(n) * (2.0 * size)).Shape();
+        std::vector<TopoDS_Face> faces = uniqueFacesOf(swept);
+        if (faces.empty()) return R::failure(ErrorCode::OperationFailed, "trim: the sketch gives no surface");
+        return faces;
+    }
+    auto pln = planeFromOption(ctx, tool == "planeFace" ? "face" : tool, "tools", "plane");
+    if (!pln) return R::failure(pln.error().code, pln.error().message);
+    gp_Pln moved = pln.value();
+    const double offset = ctx.parameter("offset");
+    if (offset != 0.0) moved.Translate(gp_Vec(moved.Axis().Direction()) * offset);
+    return std::vector<TopoDS_Face>{planeCovering(moved, part, size)};
+}
+
+class TrimSurfaceFeature final : public Feature {
+public:
+    std::string type() const override { return "TrimSurface"; }
+    std::vector<ParameterSpec> parameterSpecs() const override { return {{"offset", "0"}}; }
+    std::vector<ReferenceSlot> referenceSlots() const override {
+        return {{"faces", ElementKind::Face, true, false}, {"tools", ElementKind::Face, true, true}};
+    }
+    std::vector<OptionSpec> optionSpecs() const override {
+        return {{"trim", {"byTool", "mutual"}},
+                {"tool", {"surface", "XY", "XZ", "YZ", "planeFace", "datum", "sketch"}},
+                {"keep", {"positive", "negative", "all"}},
+                {"keepTool", {"positive", "negative", "all"}},
+                {"extend", {"false", "true"}}};
+    }
+    std::vector<LinkSlot> linkSlots() const override {
+        return {{"sketch", {"Sketch"}, true}, {"plane", {"DatumPlane", "DatumCsys"}, true}};
+    }
+    bool usesSurfaceBodies() const override { return true; }
+
+    Result<FeatureOutput> execute(const FeatureContext& ctx) const override {
+        auto faces = facesOf(ctx, "faces", "trim");
+        if (!faces) return faces.error();
+        TrimParams p;
+        p.faces = faces.value();
+        p.mutual = ctx.option("trim") == "mutual";
+        p.keep = sideOf(ctx.option("keep"));
+        p.keepTool = sideOf(ctx.option("keepTool"));
+        p.extend = ctx.option("extend") == "true";
+        FeatureOutput names;
+        if (p.mutual) {
+            auto tools = facesOf(ctx, "tools", "mutual trim");
+            if (!tools) return tools.error();
+            p.tools = tools.value();
+        } else {
+            auto tools = trimToolFaces(ctx, names.namingInputs);
+            if (!tools) return fail(tools.error().code, tools.error().message);
+            p.tools = tools.value();
+        }
+        auto res = trimSurface(ctx.input().shape(), p);
+        if (!res) return fail(res.error().code, res.error().message);
+        FeatureOutput out = surfaceOutput(std::move(res).value());
+        out.namingInputs = std::move(names.namingInputs);
+        return out;
+    }
+};
+
+class CutWithSurfaceFeature final : public Feature {
+public:
+    std::string type() const override { return "CutWithSurface"; }
+    std::vector<ParameterSpec> parameterSpecs() const override { return {}; }
+    std::vector<ReferenceSlot> referenceSlots() const override {
+        return {{"bodies", ElementKind::Face, true, true}, {"tools", ElementKind::Face, true, false}};
+    }
+    std::vector<OptionSpec> optionSpecs() const override {
+        return {{"flip", {"false", "true"}}, {"extend", {"false", "true"}}, {"keepSurface", {"true", "false"}}};
+    }
+    std::vector<LinkSlot> linkSlots() const override { return {}; }
+    bool usesSurfaceBodies() const override { return true; }
+
+    Result<FeatureOutput> execute(const FeatureContext& ctx) const override {
+        auto tools = facesOf(ctx, "tools", "cut with a surface");
+        if (!tools) return tools.error();
+        CutParams p;
+        p.tools = tools.value();
+        p.flip = ctx.option("flip") == "true";
+        p.extend = ctx.option("extend") == "true";
+        p.keepSurface = ctx.option("keepSurface") != "false";
+        const PartBodies pb = partBodiesOf(ctx.input().shape());
+        for (const auto& f : ctx.references("bodies")) {
+            bool found = false;
+            for (const auto& s : pb.solids)
+                if (fc::containsSubShape(s, f)) {
+                    p.bodies.push_back(s);
+                    found = true;
+                    break;
+                }
+            if (!found) return fail(ErrorCode::InvalidInput, "a chosen face belongs to no solid body");
+        }
+        auto res = cutWithSurface(ctx.input().shape(), p);
+        if (!res) return fail(res.error().code, res.error().message);
+        return surfaceOutput(std::move(res).value());
+    }
+};
+
+class ReplaceFaceFeature final : public Feature {
+public:
+    std::string type() const override { return "ReplaceFace"; }
+    std::vector<ParameterSpec> parameterSpecs() const override { return {}; }
+    std::vector<ReferenceSlot> referenceSlots() const override {
+        return {{"faces", ElementKind::Face, true, false}, {"tools", ElementKind::Face, true, false}};
+    }
+    std::vector<OptionSpec> optionSpecs() const override { return {{"keepSurface", {"false", "true"}}}; }
+    std::vector<LinkSlot> linkSlots() const override { return {}; }
+    bool usesSurfaceBodies() const override { return true; }
+
+    Result<FeatureOutput> execute(const FeatureContext& ctx) const override {
+        auto faces = facesOf(ctx, "faces", "replace face");
+        if (!faces) return faces.error();
+        auto tools = facesOf(ctx, "tools", "replace face");
+        if (!tools) return tools.error();
+        FaceReport report;
+        auto res = replaceFace(ctx.input().shape(), faces.value(), tools.value(), ctx.option("keepSurface") == "true", &report);
+        if (!res) return failWithFaces(ctx, res.error(), report.faces);
+        return surfaceOutput(std::move(res).value());
+    }
+};
+
+class RuledSurfaceFeature final : public Feature {
+public:
+    std::string type() const override { return "RuledSurface"; }
+    std::vector<ParameterSpec> parameterSpecs() const override { return {{"length", "10"}, {"angle", "45"}}; }
+    std::vector<ReferenceSlot> referenceSlots() const override {
+        return {{"edges", ElementKind::Edge, true, false}, {"supports", ElementKind::Face, true, true}};
+    }
+    std::vector<OptionSpec> optionSpecs() const override { return {{"ruling", {"normal", "tangent", "angle"}}, {"flip", {"false", "true"}}}; }
+    std::vector<LinkSlot> linkSlots() const override { return {}; }
+    bool usesSurfaceBodies() const override { return true; }
+
+    Result<FeatureOutput> execute(const FeatureContext& ctx) const override {
+        auto edges = edgesOf(ctx, "edges", "ruled surface");
+        if (!edges) return edges.error();
+        RuledParams p;
+        const std::string& t = ctx.option("ruling");
+        p.type = t == "tangent" ? RuledType::Tangent : t == "angle" ? RuledType::Angle : RuledType::Normal;
+        p.length = ctx.parameter("length");
+        p.angle = ctx.parameter("angle") * kDeg;
+        p.flip = ctx.option("flip") == "true";
+        p.supports = optionalFacesOf(ctx, "supports");
+        if (!(std::isfinite(p.length) && p.length > 0.0)) return fail(ErrorCode::InvalidInput, "the length of the ruled surface must be positive");
+        auto res = ruledSurface(ctx.input().shape(), edges.value(), p);
+        if (!res) return fail(res.error().code, res.error().message);
+        return surfaceOutput(std::move(res).value());
+    }
+};
+
+class DeleteFaceFeature final : public Feature {
+public:
+    std::string type() const override { return "DeleteFace"; }
+    std::vector<ParameterSpec> parameterSpecs() const override { return {}; }
+    std::vector<ReferenceSlot> referenceSlots() const override { return {{"faces", ElementKind::Face, true, false}}; }
+    std::vector<OptionSpec> optionSpecs() const override { return {{"hole", {"patch", "open"}}, {"continuity", {"G0", "G1", "G2"}}}; }
+    std::vector<LinkSlot> linkSlots() const override { return {}; }
+    bool usesSurfaceBodies() const override { return true; }
+
+    Result<FeatureOutput> execute(const FeatureContext& ctx) const override {
+        auto faces = facesOf(ctx, "faces", "delete face");
+        if (!faces) return faces.error();
+        const std::string& c = ctx.option("continuity");
+        auto res = deleteFace(ctx.input().shape(), faces.value(), ctx.option("hole") == "open" ? PatchMode::Open : PatchMode::Patch,
+                              c == "G1" ? BoundaryContinuity::G1 : c == "G2" ? BoundaryContinuity::G2 : BoundaryContinuity::G0);
+        if (!res) return fail(res.error().code, res.error().message);
+        return surfaceOutput(std::move(res).value());
+    }
+};
+
+class MidSurfaceFeature final : public Feature {
+public:
+    std::string type() const override { return "MidSurface"; }
+    std::vector<ParameterSpec> parameterSpecs() const override { return {{"threshold", "10"}}; }
+    std::vector<ReferenceSlot> referenceSlots() const override {
+        return {{"bodies", ElementKind::Face, true, true}, {"faces", ElementKind::Face, true, true}, {"faces2", ElementKind::Face, true, true}};
+    }
+    std::vector<OptionSpec> optionSpecs() const override { return {{"pairs", {"auto", "manual"}}}; }
+    std::vector<LinkSlot> linkSlots() const override { return {}; }
+    bool usesSurfaceBodies() const override { return true; }
+
+    Result<FeatureOutput> execute(const FeatureContext& ctx) const override {
+        std::vector<std::pair<TopoDS_Face, TopoDS_Face>> pairs;
+        if (ctx.option("pairs") == "manual") {
+            const auto first = optionalFacesOf(ctx, "faces"), second = optionalFacesOf(ctx, "faces2");
+            if (first.empty() || first.size() != second.size())
+                return fail(ErrorCode::InvalidInput, "mid surface: choose the same number of faces in 'faces' and 'faces2', one pair after another");
+            for (std::size_t i = 0; i < first.size(); ++i) pairs.emplace_back(first[i], second[i]);
+        } else {
+            const PartBodies pb = partBodiesOf(ctx.input().shape());
+            std::vector<TopoDS_Shape> bodies;
+            for (const auto& f : ctx.references("bodies")) {
+                bool found = false;
+                for (const auto& s : pb.solids)
+                    if (fc::containsSubShape(s, f)) {
+                        bodies.push_back(s);
+                        found = true;
+                        break;
+                    }
+                if (!found) return fail(ErrorCode::InvalidInput, "a chosen face belongs to no solid body");
+            }
+            const double threshold = ctx.parameter("threshold");
+            auto found = findMidSurfacePairs(ctx.input().shape(), bodies, threshold);
+            if (!found) return fail(found.error().code, found.error().message);
+            if (found.value().empty())
+                return fail(ErrorCode::OperationFailed, "mid surface: no pair of parallel faces within the thickness threshold " + detail::num(threshold) + " mm");
+            for (const auto& m : found.value()) pairs.emplace_back(m.first, m.second);
+        }
+        FaceReport report;
+        auto res = midSurface(ctx.input().shape(), pairs, &report);
+        if (!res) return failWithFaces(ctx, res.error(), report.faces);
+        return surfaceOutput(std::move(res).value());
+    }
+};
+
 }  // namespace
 
 FeatureOutput surfaceOutput(FeatureResult r) {
@@ -353,6 +645,12 @@ void addSurfaceFeatures(std::vector<std::pair<std::string, FeatureRegistry::Fact
     all.emplace_back("ExtendSurface", [] { return std::make_unique<ExtendSurfaceFeature>(); });
     all.emplace_back("KnitSurface", [] { return std::make_unique<KnitSurfaceFeature>(); });
     all.emplace_back("ThickenSurface", [] { return std::make_unique<ThickenSurfaceFeature>(); });
+    all.emplace_back("TrimSurface", [] { return std::make_unique<TrimSurfaceFeature>(); });
+    all.emplace_back("CutWithSurface", [] { return std::make_unique<CutWithSurfaceFeature>(); });
+    all.emplace_back("ReplaceFace", [] { return std::make_unique<ReplaceFaceFeature>(); });
+    all.emplace_back("RuledSurface", [] { return std::make_unique<RuledSurfaceFeature>(); });
+    all.emplace_back("DeleteFace", [] { return std::make_unique<DeleteFaceFeature>(); });
+    all.emplace_back("MidSurface", [] { return std::make_unique<MidSurfaceFeature>(); });
 }
 
 }  // namespace features
