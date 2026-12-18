@@ -98,6 +98,17 @@ export const CAD_ICONS: Record<string, CadIcon> = {
   sweep: { section: 'feature', body: p('M5 18c0 -7 5 -12 14 -13') + e(5, 18.5, 3, 1.5) + e(19, 5, 1.5, 3) },
   loft: { section: 'feature', body: e(12, 5, 3, 1.5) + e(12, 18.5, 8, 2.5) + p('M9 5l-5 13.5', 'M15 5l5 13.5') },
   boundary: { section: 'feature', body: p('M4 7c5 -3 11 -3 16 0', 'M4 17c5 3 11 3 16 0', 'M4 7c-1.5 3.3 -1.5 6.7 0 10', 'M20 7c1.5 3.3 1.5 6.7 0 10', 'M4 12c5 2 11 -2 16 0') },
+  // direct editing (docs/modeling/DIRECT_EDIT.md)
+  'direct-delete-face': { section: 'feature', body: p('M4 8h10v10h-10z', 'M14 8l5 -3v10l-5 3', 'M7 11l4 4', 'M11 11l-4 4') },
+  'direct-offset-face': { section: 'feature', body: p('M4 11h12v8h-12z', 'M4 11l4 -4h12l-4 4', 'M20 7v8l-4 4', 'M10 5v-2', 'M8 4l2 -2l2 2') },
+  'direct-move-face': { section: 'feature', body: p('M3 12l4 -4h9v9l-4 4h-9z', 'M16 8l4 -4', 'M17 4h3v3') },
+  'direct-dimension': { section: 'feature', body: p('M5 4v16', 'M19 4v16', 'M5 12h14', 'M8 9l-3 3l3 3', 'M16 9l3 3l-3 3') },
+  'direct-fillet': { section: 'feature', body: p('M4 20v-9a7 7 0 0 1 7 -7h9', 'M4 20h16', 'M8 16v-4a4 4 0 0 1 4 -4h4') },
+  'direct-chamfer': { section: 'feature', body: p('M4 20v-9l7 -7h9', 'M4 20h16', 'M8 16v-4l4 -4h4') },
+  'direct-hole': { section: 'feature', body: p('M3 8h18v10h-18z', 'M9 8v10', 'M15 8v10', 'M9 13h6') },
+  'direct-boss': { section: 'feature', body: p('M3 18h18', 'M8 18v-9h8v9', 'M8 9a4 2 0 0 1 8 0') },
+  'direct-import': { section: 'feature', body: p('M12 3v11', 'M8 10l4 4l4 -4', 'M4 15v5h16v-5') },
+  'direct-recognize': { section: 'feature', body: p('M4 6h16v12h-16z', 'M9 12a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0', 'M16 9l2 -2', 'M4 18l5 -4') },
   // surfaces (docs/modeling/SURFACES.md)
   'surface-planar': { section: 'feature', body: p('M4 18l4 -10h13l-4 10z', 'M10 13h5') },
   'surface-fill': { section: 'feature', body: p('M4 7c5 -3 11 -3 16 0', 'M4 17c5 3 11 3 16 0', 'M4 7v10', 'M20 7v10', 'M9 12h6', 'M12 9v6') },

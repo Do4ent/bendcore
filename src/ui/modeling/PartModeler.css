@@ -174,3 +174,9 @@
 .s3d-list button[data-state='defined'] { border-color: #1b7f3b; }
 .s3d-list button[data-state='free'] { border-color: #1f5fd6; }
 .s3d-list button[data-state='conflict'] { border-color: #d62828; }
+
+/* Panel of the elements recognised in the body (direct editing, B5) */
+.pm-recognized { list-style: none; margin: 4px 0; padding: 0; }
+.pm-recognized li { display: flex; gap: 6px; align-items: center; margin-bottom: 4px; }
+.pm-recognized li > button:first-child { flex: 1; text-align: left; }
+.pm-recognized li[data-active='true'] > button:first-child { outline: 2px solid var(--pm-accent, #2f6fdb); }

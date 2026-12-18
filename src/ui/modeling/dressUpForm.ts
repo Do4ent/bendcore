@@ -9,6 +9,7 @@ import type { FeatureForm } from './featureForm';
 import { bodiesRequiredGroups, bodiesVisibility } from './bodiesForm';
 import { loftHidden, loftRequiredGroups } from './loftForm';
 import { surfaceHidden, surfaceRequiredGroups } from './surfaceForm';
+import { directEditHidden, directEditRequiredGroups } from './directEditForm';
 import { holeRequiredGroups, holeVisibility } from './holeForm';
 import { curveVisibleSpec } from './curveForm';
 import { patternVisibleSpec } from './patternForm';
@@ -116,7 +117,7 @@ export interface HiddenFields {
 
 export function baseLevel2Hidden(type: string, form: FeatureForm): HiddenFields | null {
   const core = baseLevel2HiddenCore(type, form);
-  const surface = surfaceHidden(type, form);
+  const surface = surfaceHidden(type, form) ?? directEditHidden(type, form);
   if (!surface) return core;
   if (!core) return surface;
   const union = <T,>(a: ReadonlySet<T> | undefined, b: ReadonlySet<T>): Set<T> => new Set([...(a ?? []), ...b]);
@@ -242,7 +243,7 @@ export function requiredGroups(type: string, form: FeatureForm): string[][] {
   if (type === 'Sweep') return opt(form, 'orientation', 'correctedFrenet') === 'support' ? [['supportFace']] : [];
   const loft = loftRequiredGroups(type, form);
   if (loft) return loft;
-  const surface = surfaceRequiredGroups(type, form);
+  const surface = surfaceRequiredGroups(type, form) ?? directEditRequiredGroups(type, form);
   if (surface) return surface;
   const v = dressUpVisibility(type, form);
   if (!v) return [];

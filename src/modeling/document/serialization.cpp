@@ -752,6 +752,15 @@ bool usesSurfacesLevel2b(const NodeDefinition& n) {
     return n.type == "TrimSurface" || n.type == "CutWithSurface" || n.type == "ReplaceFace" || n.type == "RuledSurface" ||
            n.type == "DeleteFace" || n.type == "MidSurface";
 }
+// Direct editing (docs/modeling/DIRECT_EDIT.md, B5): the nodes ImportBody, DeleteFaceHeal, OffsetFaces, MoveFace,
+// ChangeFilletRadius, ChangeChamfer, EditHole, EditBoss and FaceDimension make the document v21, so that older versions
+// refuse a file whose face edits they would not reproduce. Version 20 is written by another stage; a v21 reader reads
+// every earlier version.
+bool usesDirectEdit(const NodeDefinition& n) {
+    return n.type == "ImportBody" || n.type == "DeleteFaceHeal" || n.type == "OffsetFaces" || n.type == "MoveFace" ||
+           n.type == "ChangeFilletRadius" || n.type == "ChangeChamfer" || n.type == "EditHole" || n.type == "EditBoss" ||
+           n.type == "FaceDimension";
+}
 // Saved geometry analyses (docs/modeling/ANALYSIS_LEVEL2.md, B6) make the document v19: an older reader
 // would drop them. Version 17 (B2b) and 18 (B4a) are written by other stages; a v19 reader reads them.
 bool usesAnalysisLevel2(const std::vector<SavedAnalysis>& analyses) { return !analyses.empty(); }
@@ -812,8 +821,10 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         for (const auto& n : nodes_) surfaces2 = surfaces2 || usesSurfacesLevel2(*n);
         bool surfaces2b = false;
         for (const auto& n : nodes_) surfaces2b = surfaces2b || usesSurfacesLevel2b(*n);
+        bool directEdit = false;
+        for (const auto& n : nodes_) directEdit = directEdit || usesDirectEdit(*n);
         json doc{{"format", kFormatName},
-                 {"version", surfaces2b ? 20 : usesAnalysisLevel2(analyses_) ? 19 : surfaces2 ? 18 : sketch3d ? 17 : loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
+                 {"version", directEdit ? 21 : surfaces2b ? 20 : usesAnalysisLevel2(analyses_) ? 19 : surfaces2 ? 18 : sketch3d ? 17 : loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
         json vars = json::array();
         for (const auto& [name, expr] : variables_) vars.push_back(json{{"name", name}, {"expression", expr}});
         doc["variables"] = vars;

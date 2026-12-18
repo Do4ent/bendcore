@@ -98,7 +98,18 @@ export const FEATURE_PLACES: Record<string, FeaturePlace> = {
   Spring: { tab: 'features', group: 'special', icon: 'spring', size: 'large' },
   ModeledThread: { tab: 'features', group: 'holes', icon: 'thread-modeled', size: 'large' },
   DatumCsys: { tab: 'reference', group: 'datums', icon: 'csys', size: 'large' },
+  DeleteFaceHeal: { tab: 'features', group: 'directEdit', icon: 'direct-delete-face', size: 'large' },
+  OffsetFaces: { tab: 'features', group: 'directEdit', icon: 'direct-offset-face', size: 'large' },
+  MoveFace: { tab: 'features', group: 'directEdit', icon: 'direct-move-face', size: 'large' },
+  FaceDimension: { tab: 'features', group: 'directEdit', icon: 'direct-dimension', size: 'small' },
+  ChangeFilletRadius: { tab: 'features', group: 'directEdit', icon: 'direct-fillet', size: 'small' },
+  ChangeChamfer: { tab: 'features', group: 'directEdit', icon: 'direct-chamfer', size: 'small' },
+  EditHole: { tab: 'features', group: 'directEdit', icon: 'direct-hole', size: 'small' },
+  EditBoss: { tab: 'features', group: 'directEdit', icon: 'direct-boss', size: 'small' },
 };
+
+/** Feature types that only the commands of the ribbon add (their data come from a file, not from the form). */
+export const FILE_ONLY_TYPES: ReadonlySet<string> = new Set(['ImportBody']);
 
 /** Place of a catalog type the editor does not know (a feature the kernel adds later). */
 export const OTHER_PLACE: FeaturePlace = { tab: 'features', group: 'other', icon: FALLBACK_ICON, size: 'small' };
@@ -106,7 +117,7 @@ export const OTHER_PLACE: FeaturePlace = { tab: 'features', group: 'other', icon
 /** Groups of each tab in order. */
 export const PART_GROUPS: Record<PartTabId, string[]> = {
   sketch: ['sketch'],
-  features: ['body', 'surfaces', 'holes', 'edges', 'modify', 'special', 'sheetMetal', 'bodies', 'other'],
+  features: ['body', 'surfaces', 'holes', 'edges', 'modify', 'special', 'sheetMetal', 'bodies', 'directEdit', 'other'],
   patterns: ['featurePatterns', 'bodyPatterns'],
   reference: ['datums', 'curves', 'referenceData'],
   analysis: ['measure', 'geometryAnalysis', 'configurations', 'exchange'],
@@ -134,6 +145,8 @@ export interface PartRibbonState {
   configurationRows: number;
   /** Analysis shown in the panel (B6); null: the panel is closed. */
   analysis?: AnalysisKind | null;
+  /** The panel of recognised elements (B5) is open. */
+  recognized?: boolean;
   /** The part has bodies / inserted parts with a link (A6). */
   bodies?: number;
   derivedSources?: number;
@@ -165,6 +178,9 @@ export interface PartRibbonActions {
   saveBodiesAsPart(): void;
   insertPart(e: ChangeEvent<HTMLInputElement>): void;
   updateLinks(e: ChangeEvent<HTMLInputElement>): void;
+  /** Direct editing (B5): a STEP / IGES / BRep file becomes the body of the part; the panel of recognised elements. */
+  importBody?: (e: ChangeEvent<HTMLInputElement>) => void;
+  toggleRecognized?: () => void;
 }
 
 function featureTip(t: Translate, type: string): string {
@@ -240,6 +256,7 @@ export function partRibbon(t: Translate, s: PartRibbonState, a: PartRibbonAction
     onClick: a.drawSketch,
   });
   for (const type of toolbarTypes(s.catalog.map((c) => c.type))) {
+    if (FILE_ONLY_TYPES.has(type)) continue;
     const place = FEATURE_PLACES[type] ?? OTHER_PLACE;
     push(place.group, {
       id: `feature:${type}`,
@@ -299,6 +316,29 @@ export function partRibbon(t: Translate, s: PartRibbonState, a: PartRibbonAction
     accept: '.json,application/json',
     disabled: docOff || !(s.derivedSources && s.derivedSources > 0),
     onFiles: a.updateLinks,
+  });
+  push('directEdit', {
+    id: 'importBody',
+    kind: 'file',
+    testId: 'ribbon-import-body',
+    icon: 'direct-import',
+    label: t('ribbon.importBody'),
+    tip: t('ribbon.tip.importBody'),
+    size: 'large',
+    accept: '.step,.stp,.iges,.igs,.brep',
+    disabled: docOff || !a.importBody,
+    onFiles: (e) => a.importBody?.(e),
+  });
+  push('directEdit', {
+    id: 'recognized',
+    testId: 'ribbon-recognized',
+    icon: 'direct-recognize',
+    label: t('ribbon.recognized'),
+    tip: t('ribbon.tip.recognized'),
+    size: 'large',
+    active: Boolean(s.recognized),
+    disabled: docOff || !a.toggleRecognized,
+    onClick: () => a.toggleRecognized?.(),
   });
   push('referenceData', {
     id: 'insertMesh',

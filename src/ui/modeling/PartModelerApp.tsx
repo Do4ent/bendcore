@@ -59,6 +59,7 @@ import type { ReferenceMeshEdits } from '../kernel/ReferenceMeshPanel';
 import { MeasurePanel, SectionPanel } from '../kernel/ViewToolsPanel';
 import { SavedMeasurementsPanel, SavedSectionsPanel } from '../kernel/SavedViewsPanel';
 import AnalysisPanel from './AnalysisPanel';
+import RecognizedPanel from './RecognizedPanel';
 import type { AnalysisHighlight } from './AnalysisPanel';
 import type { AnalysisOverlay } from '../kernel/KernelViewport';
 import ExportDialog from '../exchange/ExportDialog';
@@ -360,6 +361,8 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
   const [shownMeasureId, setShownMeasureId] = useState<string | null>(null);
   const [savedAnalyses, setSavedAnalyses] = useState<SavedAnalysisInfo[]>([]);
   const [analysisKind, setAnalysisKind] = useState<AnalysisKind | null>(null);
+  /** Panel of the elements recognised in the body (direct editing, B5). */
+  const [recognizedOpen, setRecognizedOpen] = useState(false);
   const [analysisOverlay, setAnalysisOverlay] = useState<AnalysisOverlay | null>(null);
   const [analysisHighlight, setAnalysisHighlight] = useState<AnalysisHighlight | null>(null);
   /** Export dialog (docs/modeling/EXCHANGE_LEVEL2.md): the format a ribbon command preselects. */
@@ -1203,6 +1206,17 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     });
   };
 
+  /** A STEP / IGES / BRep file becomes the body of the part (direct editing, B5). */
+  const importBody = async (file: File) => {
+    const name = file.name.toLowerCase();
+    const format = name.endsWith('.brep') ? 'brep' : name.endsWith('.iges') || name.endsWith('.igs') ? 'iges' : 'step';
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    void run(async (d) => {
+      await d.importBody(bytes, format);
+      await d.rebuild();
+    });
+  };
+
   const editMesh = (key: string | number, edits: ReferenceMeshEdits) => {
     const { name, ...rest } = edits;
     void run(async (d) => {
@@ -1778,6 +1792,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       canCreateDrawing: Boolean(onCreateDrawing),
       measuring: tools.measurePanel.active,
       analysis: analysisKind,
+      recognized: recognizedOpen,
       section: tools.sectionPanel && !tools.sectionPanel.disabled && !busyPanel ? tools.sectionPanel.state.enabled : null,
       configurationRows: snapshot.configurations?.rows.length ?? 0,
       bodies: snapshot.properties?.counts.solids ?? 0,
@@ -1817,6 +1832,12 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       addFeature: (type, options) => (type === 'Sketch3D' ? void newSketch3d() : openAdd(type, options)),
       toggleMeasure: () => tools.measurePanel.onActive(!tools.measurePanel.active),
       toggleAnalysis: (kind) => setAnalysisKind((k) => (k === kind ? null : kind)),
+      toggleRecognized: () => setRecognizedOpen((o) => !o),
+      importBody: (e) => {
+        const file = e.target.files?.[0];
+        if (file) void importBody(file);
+        e.target.value = '';
+      },
       toggleSection: () => {
         const sp = tools.sectionPanel;
         if (sp) sp.onChange({ ...sp.state, enabled: !sp.state.enabled });
@@ -2361,6 +2382,24 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
                 remove={(id) => void run((d) => d.removeAnalysis(id))}
                 onOverlay={setAnalysisOverlay}
                 onHighlight={setAnalysisHighlight}
+              />
+            )}
+            {recognizedOpen && (
+              <RecognizedPanel
+                list={async () => (docRef.current ? await docRef.current.recognizedElements() : [])}
+                faceIndices={async (names) => (docRef.current ? await docRef.current.findElements('final', 'face', [...names]) : [])}
+                convert={(id) =>
+                  run(async (d) => {
+                    await d.convertRecognized(id);
+                    await d.rebuild();
+                  })
+                }
+                modelKey={mesh}
+                onHighlight={setAnalysisHighlight}
+                onClose={() => {
+                  setRecognizedOpen(false);
+                  setAnalysisHighlight(null);
+                }}
               />
             )}
             <SavedMeasurementsPanel

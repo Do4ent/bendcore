@@ -19,6 +19,19 @@
 поверхность не достраивается до пересечения на углах. Рабочий каталог ветки был основан на старом коммите без
 `src/modeling`; приведён к `ff5e388` (`git reset --hard` в собственном worktree).
 
+## 2026-12-18 — B5 «Прямое редактирование» (ветка worktree-agent-a93fcefbb253a5b66)
+
+Сделано: узлы `DeleteFaceHeal`, `OffsetFaces`, `MoveFace`, `FaceDimension`, `ChangeFilletRadius`, `ChangeChamfer`,
+`EditHole`, `EditBoss`; распознавание отверстий, скруглений, фасок и бобышек; формат v21 (`usesDirectEdit`);
+WASM `recognizedElements`, `convertRecognized`, `importBody`; группа ленты «Прямое редактирование», панель «Элементы
+тела», сообщения RU/EN, шаблоны сообщений ядра. Описание — `docs/modeling/DIRECT_EDIT.md`.
+
+Решение: в документе детали не было узла импорта, добавлен базовый `ImportBody` (файл STEP/IGES/BRep в base64).
+Проверки: native ctest 171/171; node `wasm_direct_edit` 3/3 (st и mt); Playwright st 82/82, mt — свои спеки
+`direct_edit` и `ribbon` 4/4; Jest modeling и app зелёные, `tsc` чистый, `check_no_stubs` без нарушений.
+Полный Jest: 7 наборов не запускаются из-за отсутствия `three` и `@tabler/icons` в node_modules этого worktree
+(не связано с этапом). Открыто: проверка человеком на STEP из других систем; перемещение не меняет топологию.
+
 ## 2026-12-13 — Приёмка пятой волны: B2b, B4a, B6 плана «Деталь, уровень 2»
 
 Проверено руководителем по каждой ветке в её собственном каталоге сборки (без `restore_env.sh`):

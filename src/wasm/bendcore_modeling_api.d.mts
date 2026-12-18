@@ -487,6 +487,22 @@ export interface DatumView {
 }
 
 /** Mesh of a part target: the kernel mesh plus vertex positions (xyz triples, index = element index). */
+export interface RecognizedElement {
+  id: string;
+  kind: 'hole' | 'fillet' | 'chamfer' | 'boss';
+  faces: string[];
+  diameter: number;
+  depth: number;
+  through: boolean;
+  bottom: 'none' | 'flat' | 'cone' | '';
+  radius: number;
+  length: number;
+  distance1: number;
+  distance2: number;
+  convex: boolean;
+  editType: string;
+}
+
 export interface PartMesh extends KernelMesh {
   vertices: Float32Array;
   /** Surface body of every face / edge (0xFFFFFFFF: none), in the order of PartDocument.surfaceBodies(). */
@@ -1012,6 +1028,12 @@ export class PartDocumentHandle {
   tessellate(target?: ShapeTarget, params?: TessellationParams): PartMesh;
   properties(target?: ShapeTarget, density?: number | null): PartProperties;
   surfaceBodies(): SurfaceBodyInfo[];
+  /** Holes, fillets, chamfers and bosses recognised in the shape before node `beforeId` (default: the final shape). */
+  recognizedElements(beforeId?: string): RecognizedElement[];
+  /** Adds the editable node of a recognised element; returns its id. */
+  convertRecognized(elementId: string): string;
+  /** Adds an ImportBody node from the bytes of a STEP / IGES / BRep file; returns its id. */
+  importBody(bytes: Uint8Array, format?: 'step' | 'iges' | 'brep', id?: string): string;
   setSurfaceVisible(name: string, visible: boolean): void;
   /** Pairs of parallel faces of thin walls for the mid surface (face indices in the target, distance in mm). */
   findMidPairs(target: ShapeTarget, threshold: number, bodyFaces?: number[]): { first: number; second: number; thickness: number }[];
