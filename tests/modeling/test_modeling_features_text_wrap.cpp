@@ -13,6 +13,9 @@
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepGProp.hxx>
 #include <Geom2d_Line.hxx>
+#include <Geom_Ellipse.hxx>
+#include <Geom_SurfaceOfLinearExtrusion.hxx>
+#include <Geom_TrimmedCurve.hxx>
 #include <Geom_Plane.hxx>
 #include <gtest/gtest.h>
 
@@ -192,4 +195,25 @@ TEST(TextWrap, SphereIsProjectedWithAWarning) {
     EXPECT_FALSE(w.value().developable());
     ASSERT_FALSE(w.value().warnings().empty());
     EXPECT_NE(w.value().warnings()[0].find("cannot be developed"), std::string::npos);
+}
+
+TEST(TextWrap, ExtrusionOfAnEllipseKeepsLengthsAndArea) {
+    // A cylindrical wall over an ellipse arc: developable, unrolled along the arc length of the ellipse.
+    opencascade::handle<Geom_Ellipse> ell = new Geom_Ellipse(gp_Ax2(gp_Pnt(), gp_Dir(0, 0, 1)), 20.0, 10.0);
+    opencascade::handle<Geom_TrimmedCurve> arc = new Geom_TrimmedCurve(ell, 0.3, 2.6);
+    opencascade::handle<Geom_SurfaceOfLinearExtrusion> surf = new Geom_SurfaceOfLinearExtrusion(arc, gp_Dir(0, 0, 1));
+    const TopoDS_Face f = BRepBuilderAPI_MakeFace(surf, 0.3, 2.6, 0.0, 30.0, 1e-7).Face();
+    const SurfaceWrapper w = wrapper(f);
+    EXPECT_EQ(w.kind(), WrapKind::Extrusion);
+    EXPECT_TRUE(w.warnings().empty());
+    for (const auto& dir : {gp_Dir2d(1, 0), gp_Dir2d(0, 1), gp_Dir2d(1, 1)}) {
+        opencascade::handle<Geom2d_Line> line = new Geom2d_Line(gp_Pnt2d(-6, -4), dir);
+        auto e = w.wrapCurve(line, 0.0, 12.0);
+        ASSERT_TRUE(e.ok()) << e.error().message;
+        EXPECT_NEAR(edgeLength(e.value()), 12.0, 1e-4);
+    }
+    auto face = w.wrapFace(flatRect(10.0, 8.0));
+    ASSERT_TRUE(face.ok()) << face.error().message;
+    EXPECT_TRUE(valid(face.value()));
+    EXPECT_NEAR(precise(face.value(), true), 80.0, 80.0 * 1e-4);
 }

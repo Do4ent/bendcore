@@ -53,6 +53,14 @@ async function loadFrom(
     }
     case 'modeling': {
       const k = await loadModeling(glue.default, options);
+      // The font of the texts of sketches (docs/modeling/TEXT_WRAP.md) is served next to the module. Without it
+      // the module still works; a text then reports that no font is loaded.
+      try {
+        const response = await fetch(new URL(DRAWING_FONT_FILE, baseUrl).href);
+        if (response.ok) k.registerTextFont(new Uint8Array(await response.arrayBuffer()), DRAWING_FONT_FILE);
+      } catch {
+        // see above
+      }
       return { root: k, info: k.info() };
     }
     case 'assembly': {

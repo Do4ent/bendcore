@@ -512,6 +512,15 @@ x(t), y(t), z(t) (`EquationCurve`); линия разъёма грани (`Split
 Формат файла — v17. Подробно — `docs/modeling/SKETCH3D.md`. Тесты: `modeling_sketch3d_solver`,
 `modeling_document_sketch3d`, `wasm_sketch3d`, `sketch3d.spec.ts`.
 
+### 11.6. Текст, обёртывание и тиснение (C1)
+
+Текст в эскизе (`Text`, контуры глифов из таблицы `glyf` собственного разборщика TrueType, B-сплайны степени 2),
+`Wrap` — развёртка областей эскиза на плоскость, цилиндр, конус и поверхность выдавливания точным отображением
+параметров (на остальных — проекция с предупреждением), `Emboss` — выпуклый рельеф или гравировка контуров на глубину по
+нормали грани (`BRepPrimAPI_MakePrism`, `thickenFacesToSolid`, `applyTool`). Формат файла — v22. Подробно —
+`docs/modeling/TEXT_WRAP.md`. Тесты: `sketch_text`, `features_text_wrap`, `document_text_wrap`, `wasm_text_wrap`,
+`text_wrap.spec.ts`.
+
 ## 12. Многотельная деталь
 
 Файл `bodies.cpp`; тела — `TopoDS_Solid` составного результата (`solidsOf`, `makeCompound`).
