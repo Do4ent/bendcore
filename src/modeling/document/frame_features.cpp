@@ -124,7 +124,7 @@ Result<FrameSettings> settingsOf(const FeatureContext& ctx) {
         if (!arr.is_array()) return R::failure(ErrorCode::InvalidInput, "option 'groups' must be a JSON array of groups");
         for (std::size_t k = 0; k < arr.size(); ++k) {
             const json& g = arr[k];
-            const std::string where = "group " + std::to_string(k + 1);
+            const std::string where = "frame group " + std::to_string(k + 1);
             FrameGroup fg;
             auto c = choiceFrom(g, s.profile, where);
             if (!c) return R::failure(c.error().code, c.error().message);
@@ -151,7 +151,7 @@ Result<FrameSettings> settingsOf(const FeatureContext& ctx) {
                 j.type = arr[k].value("type", s.joint);
                 j.continues = arr[k].value("continues", 0);
             } catch (const json::exception& e) {
-                return R::failure(ErrorCode::InvalidInput, "joint " + std::to_string(k + 1) + ": " + e.what());
+                return R::failure(ErrorCode::InvalidInput, "frame joint " + std::to_string(k + 1) + ": " + e.what());
             }
             s.joints.push_back(j);
         }

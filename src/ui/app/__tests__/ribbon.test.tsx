@@ -331,6 +331,7 @@ describe('part ribbon', () => {
       ['Операции', ['Формообразующие', 'Кромки', 'Тела', 'Прямое редактирование', 'Другие операции']],
       ['Массивы', ['Массивы операций']],
       ['Вспомогательная геометрия', ['Вспомогательные элементы', 'Справочные данные']],
+      ['Рама', ['Список отрезков']],
       ['Анализ', ['Измерения', 'Анализ геометрии', 'Исполнения', 'Обмен']],
     ]);
     expect(ids(r.quick)).toEqual(['doc-new', 'doc-open', 'doc-save', 'doc-create-drawing', 'undo', 'redo']);
@@ -431,14 +432,14 @@ describe('part ribbon', () => {
     expect(idleBy('undo').tip).toBe(t('part.undoNamed', { name: 'Edit Body' }));
     expect(idleBy('redo').disabled).toBe(true);
     expect(idleBy('ribbon-check-configurations').disabled).toBe(true);
-    expect(partRibbon(t, partState({ section: null }), partActions()).tabs[4].groups[0].items.find((i) => i.id === 'section')).toMatchObject({ disabled: true });
+    expect(partRibbon(t, partState({ section: null }), partActions()).tabs[5].groups[0].items.find((i) => i.id === 'section')).toMatchObject({ disabled: true });
     expect(partRibbon(t, partState({ canCreateDrawing: false }), partActions()).quick.map((c) => c.testId)).not.toContain('doc-create-drawing');
   });
 
   test('exchange group: four export commands, each opens the dialog with its preset; none without a body', () => {
     const exportModel = jest.fn();
     const r = partRibbon(t, partState(), { ...partActions(), exportModel });
-    const group = r.tabs[4].groups.find((g) => g.id === 'exchange')!;
+    const group = r.tabs[5].groups.find((g) => g.id === 'exchange')!;
     expect(group.items.map((i) => i.id)).toEqual(['exportModel', 'exportGltf', 'exportObj', 'exportStepPmi']);
     const cmds = allCommands(r);
     for (const id of ['ribbon-export', 'ribbon-export-gltf', 'ribbon-export-obj', 'ribbon-export-step-pmi']) {
@@ -455,7 +456,7 @@ describe('part ribbon', () => {
 
   test('English captions', () => {
     const r = partRibbon(tr('en'), partState(), partActions());
-    expect(r.tabs.map((x) => x.label)).toEqual(['Sketch', 'Features', 'Patterns', 'Reference geometry', 'Analysis']);
+    expect(r.tabs.map((x) => x.label)).toEqual(['Sketch', 'Features', 'Patterns', 'Reference geometry', 'Frame', 'Analysis']);
     expect(allCommands(r).find((c) => c.testId === 'add-cut')!.label).toBe('Cut');
   });
 });

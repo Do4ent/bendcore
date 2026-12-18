@@ -13,7 +13,7 @@ import { toolbarTypes } from './labels';
 import { ANALYSIS_KINDS } from './analysisForm';
 import type { AnalysisKind } from '../../wasm/bendcore_modeling_api.mjs';
 
-export type PartTabId = 'sketch' | 'features' | 'patterns' | 'reference' | 'analysis';
+export type PartTabId = 'sketch' | 'features' | 'patterns' | 'reference' | 'frame' | 'analysis';
 
 export interface FeaturePlace {
   tab: PartTabId;
@@ -106,6 +106,8 @@ export const FEATURE_PLACES: Record<string, FeaturePlace> = {
   ChangeChamfer: { tab: 'features', group: 'directEdit', icon: 'direct-chamfer', size: 'small' },
   EditHole: { tab: 'features', group: 'directEdit', icon: 'direct-hole', size: 'small' },
   EditBoss: { tab: 'features', group: 'directEdit', icon: 'direct-boss', size: 'small' },
+  Frame: { tab: 'frame', group: 'frameMembers', icon: 'frame', size: 'large' },
+  TrimExtendMember: { tab: 'frame', group: 'frameMembers', icon: 'frame-trim', size: 'large' },
 };
 
 /** Feature types that only the commands of the ribbon add (their data come from a file, not from the form). */
@@ -120,6 +122,7 @@ export const PART_GROUPS: Record<PartTabId, string[]> = {
   features: ['body', 'surfaces', 'holes', 'edges', 'modify', 'special', 'sheetMetal', 'bodies', 'directEdit', 'other'],
   patterns: ['featurePatterns', 'bodyPatterns'],
   reference: ['datums', 'curves', 'referenceData'],
+  frame: ['frameMembers', 'frameCutList'],
   analysis: ['measure', 'geometryAnalysis', 'configurations', 'exchange'],
 };
 
@@ -145,6 +148,10 @@ export interface PartRibbonState {
   configurationRows: number;
   /** Analysis shown in the panel (B6); null: the panel is closed. */
   analysis?: AnalysisKind | null;
+  /** The cut list panel (C2a) is open. */
+  cutList?: boolean;
+  /** Part has a frame node (the cut list can be shown). */
+  hasFrame?: boolean;
   /** The panel of recognised elements (B5) is open. */
   recognized?: boolean;
   /** The part has bodies / inserted parts with a link (A6). */
@@ -181,6 +188,8 @@ export interface PartRibbonActions {
   /** Direct editing (B5): a STEP / IGES / BRep file becomes the body of the part; the panel of recognised elements. */
   importBody?: (e: ChangeEvent<HTMLInputElement>) => void;
   toggleRecognized?: () => void;
+  /** Frames (C2a): opens or closes the cut list panel. */
+  toggleCutList?: () => void;
 }
 
 function featureTip(t: Translate, type: string): string {
@@ -339,6 +348,17 @@ export function partRibbon(t: Translate, s: PartRibbonState, a: PartRibbonAction
     active: Boolean(s.recognized),
     disabled: docOff || !a.toggleRecognized,
     onClick: () => a.toggleRecognized?.(),
+  });
+  push('frameCutList', {
+    id: 'frameCutList',
+    testId: 'ribbon-frame-cutlist',
+    icon: 'frame-cutlist',
+    label: t('ribbon.frameCutList'),
+    tip: t('ribbon.tip.frameCutList'),
+    size: 'large',
+    active: Boolean(s.cutList),
+    disabled: !s.ready || !s.hasFrame || !a.toggleCutList,
+    onClick: () => a.toggleCutList?.(),
   });
   push('referenceData', {
     id: 'insertMesh',
