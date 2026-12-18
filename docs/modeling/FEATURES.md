@@ -385,6 +385,8 @@ A·L с погрешностью 1e-4, торец повёрнут ровно н
 `boundary(target, BoundaryParams)` описаны в `docs/modeling/LOFT_BOUNDARY.md`.
 Поверхностные операции (поверхность выдавливанием, вращением, по траектории и по сечениям, плоская поверхность, заполнение, смещение, продление, сшивка, утолщение; `include/bendcore/modeling/surfaces.hpp`) описаны в `docs/modeling/SURFACES.md`.
 
+Прямое редактирование (этап B5: удаление грани с залечиванием `DeleteFaceHeal`, смещение граней `OffsetFaces`, перемещение и поворот грани `MoveFace`, размер между гранями `FaceDimension`, замена скругления, фаски, отверстия и бобышки `ChangeFilletRadius`, `ChangeChamfer`, `EditHole`, `EditBoss`, распознавание элементов тела, узел `ImportBody`; `include/bendcore/modeling/direct_edit.hpp`) описано в `docs/modeling/DIRECT_EDIT.md`: операции работают на результате любого узла и на импортированном теле, ссылки на грани переживают перестроение.
+
 ## 10. Ребро жёсткости — `rib(contour, placement, target, RibParams)`
 
 Файл `rib.cpp`. Контур — открытая проволока в плоскости эскиза (проверка 9 точек на каждом
