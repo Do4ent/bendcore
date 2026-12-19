@@ -13,6 +13,8 @@ add_library(bendcore_modeling_features STATIC
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/hole_standards.cpp
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/frame_profiles.cpp
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/frame.cpp
+  ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/mesh_body.cpp
+  ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/mesh_segment.cpp
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/thread_standards.cpp
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/dress_up.cpp
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/fillet_shapes.cpp
@@ -55,10 +57,13 @@ add_library(bendcore_modeling_features STATIC
 target_compile_features(bendcore_modeling_features PUBLIC cxx_std_20)
 target_include_directories(bendcore_modeling_features PUBLIC "${BENDCORE_MODELING_FEATURES_ROOT}/include")
 target_link_libraries(bendcore_modeling_features PUBLIC bendcore_kernel bendcore_kernel_healing)
+if(TARGET bendcore_kernel_analysis)
+  target_link_libraries(bendcore_modeling_features PUBLIC bendcore_kernel_analysis)
+endif()
 
 find_package(GTest QUIET)
 if(GTest_FOUND)
-  foreach(features_test extrude extrude2 revolve revolve2 sweep2 loft2 boundary surface surface2 hole dressup dressup2 pattern pattern2 history sweep loft rib thread holes bodies bodies2 gear sheet_metal sheet_metal_ops curves direct_edit text_wrap frame)
+  foreach(features_test extrude extrude2 revolve revolve2 sweep2 loft2 boundary surface surface2 hole dressup dressup2 pattern pattern2 history sweep loft rib thread holes bodies bodies2 gear sheet_metal sheet_metal_ops curves direct_edit text_wrap frame mesh_body)
     add_executable(test_modeling_features_${features_test}
       ${BENDCORE_MODELING_FEATURES_ROOT}/tests/modeling/test_modeling_features_${features_test}.cpp)
     target_include_directories(test_modeling_features_${features_test} PRIVATE
