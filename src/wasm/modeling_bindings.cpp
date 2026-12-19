@@ -2745,7 +2745,7 @@ val docAddMesh(std::uint32_t handle, val spec) {
             s.format = *f;
         } else {
             const auto f = k::meshFileFormatOfName(s.fileName);
-            if (!f) throw InputError("mesh file '" + s.fileName + "' is neither .stl nor .3mf");
+            if (!f) throw InputError("mesh file '" + s.fileName + "' is neither .stl, .3mf nor .obj");
             s.format = *f;
         }
         try {

@@ -1150,7 +1150,7 @@ export const KERNEL_TEMPLATES: readonly (readonly [string, string])[] = [
   ['threeMfNoModel', '3MF: the package has no 3D model part'],
   ['threeMfModel', '3MF model: {what}'],
   ['meshScalePositive', 'mesh scale must be positive'],
-  ['meshFileKind', 'mesh file \'{file}\' is neither .stl nor .3mf'],
+  ['meshFileKind', 'mesh file \'{file}\' is neither .stl, .3mf nor .obj'],
   // Fully localized: assembly files, part files, gear and misc messages (kernel message coverage, step 1)
   ['asmFileRefPath', 'reference path must be a non-empty array'],
   ['asmFileRefOccurrence', 'reference to unknown top-level occurrence {o:num}'],

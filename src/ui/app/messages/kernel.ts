@@ -1099,7 +1099,7 @@ export const kernelRu = {
   'kernel.msg.threeMfNoModel': '3MF: в пакете нет 3D-модели',
   'kernel.msg.threeMfModel': 'модель 3MF: {what}',
   'kernel.msg.meshScalePositive': 'масштаб сетки должен быть положительным',
-  'kernel.msg.meshFileKind': 'файл сетки «{file}» — не STL и не 3MF',
+  'kernel.msg.meshFileKind': 'файл сетки «{file}» — не STL, не 3MF и не OBJ',
   // Fully localized: assembly files, part files, gear and misc messages (kernel message coverage, step 1)
   'kernel.msg.asmFileRefPath': 'Путь ссылки в файле сборки должен быть непустым массивом',
   'kernel.msg.asmFileRefOccurrence': 'Ссылка указывает на несуществующее вхождение верхнего уровня {o}',
@@ -3544,7 +3544,7 @@ export const kernelEn: Record<keyof typeof kernelRu, string> = {
   'kernel.msg.threeMfNoModel': '3MF: the package has no 3D model part',
   'kernel.msg.threeMfModel': '3MF model: {what}',
   'kernel.msg.meshScalePositive': 'mesh scale must be positive',
-  'kernel.msg.meshFileKind': 'mesh file \'{file}\' is neither .stl nor .3mf',
+  'kernel.msg.meshFileKind': 'mesh file \'{file}\' is neither .stl, .3mf nor .obj',
   // Fully localized: assembly files, part files, gear and misc messages (kernel message coverage, step 1)
   'kernel.msg.asmFileRefPath': 'reference path must be a non-empty array',
   'kernel.msg.asmFileRefOccurrence': 'reference to unknown top-level occurrence {o}',
