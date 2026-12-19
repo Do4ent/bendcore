@@ -149,8 +149,12 @@ API: `PartDocument::cutList(id)`, `exportCutListCsv(id)`; WASM `cutList`, `expor
 (треугольник) и катет с прерывистостью («4», «4-50Z100»); окружность Ø3,5 на изломе — по замкнутому контуру;
 флажок на изломе — монтажный шов. `weldMarks` расставляет выноски списка швов по проекции точки привязки шва
 (функция проекции задана вызывающим, выноски расходятся по вертикали). Механизм выносок: `arrowHead` и
-`SymbolGeometry` — общие с `frameLeader` и `leaderNote`. Подключение к виду документа чертежа (`DrawingDocument`) в
-этом этапе не сделано: выноски строятся по списку швов и проекции, выводятся `renderSymbol`.
+`SymbolGeometry` — общие с `frameLeader` и `leaderNote`. Подключение к виду документа чертежа
+(`DrawingDocument`): `snapshotPart` берёт `weldList` последнего узла рамы в `ModelSnapshot.welds` (параметры швов входят
+в `contentHash`); `update` кладёт швы в `ComputedView.welds` базового, проекционного и вспомогательного видов; `render`
+строит `weldMarks` с проекцией `frame.project` + `toSheet` и выводит `renderSymbol`, поэтому выноски идут в PDF, DXF и
+SVG. У вида флаг `ViewDef.welds` (по умолчанию включён, в файле чертежа поле `welds`; переключатель «Показывать швы»
+в редакторе чертежа). Тесты: `tests/drawing_v2/test_drawing_welds.cpp`, `tests/e2e-drawing/weld_marks.spec.ts`.
 
 ## 12. Ограничения части 2
 
