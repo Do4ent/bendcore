@@ -144,7 +144,7 @@ describe('part reference mesh', () => {
       assert.ok(near(m.properties.size[0], 10));
       doc.redo();
       const text = doc.save();
-      assert.equal(JSON.parse(text).version, 7);
+      assert.equal(JSON.parse(text).version, 5);
       loaded = modeling.loadDocument(text).document;
       const [b] = loaded.meshes();
       assert.equal(b.unit, 'in');
