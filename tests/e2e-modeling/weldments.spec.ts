@@ -92,11 +92,13 @@ test('caps, plate and welds on a frame: cut list parts, weld table with GOST mar
 
   await page.getByTestId('ribbon-frame-cutlist').click();
   await expect(page.getByTestId('cutlist-panel')).toBeVisible();
-  // Members (2 positions), then the caps (one row of two) and the plate.
-  await expect(page.locator('[data-testid^="cutlist-row-"]')).toHaveCount(4);
-  expect(await page.getByTestId('cutlist-quantity-3').innerText()).toBe('2');
-  expect(await page.getByTestId('cutlist-row-3').innerText()).toContain('Заглушка');
-  expect(await page.getByTestId('cutlist-row-4').innerText()).toContain('Накладка');
+  // The member rows (butt joints: the lengths differ, several positions), then the caps (one row of two) and the plate.
+  const rows = page.locator('[data-testid^="cutlist-row-"]');
+  await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(4);
+  const n = await rows.count();
+  expect(await page.getByTestId(`cutlist-quantity-${n - 1}`).innerText()).toBe('2');
+  expect(await page.getByTestId(`cutlist-row-${n - 1}`).innerText()).toContain('Заглушка');
+  expect(await page.getByTestId(`cutlist-row-${n}`).innerText()).toContain('Накладка');
 
   // Weld table: the mark by GOST 2.312, the leg, the length of the seam round the plate 2(100 + 24).
   await expect(page.getByTestId('weld-table')).toBeVisible();
