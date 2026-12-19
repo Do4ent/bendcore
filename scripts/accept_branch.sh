@@ -13,6 +13,15 @@
 set -u
 cd "$(dirname "$0")/.."
 
+# Без настроенных каталогов сборки все шаги WASM и Playwright падают на отсутствующих модулях и
+# занимают часы по таймаутам: прерываемся сразу с указанием команды настройки.
+for d in build-occt build-wasm-all; do
+  if [ ! -f "$d/build.ninja" ]; then
+    echo "accept_branch: нет $d/build.ninja — настройте сборку (docs/ui/APP_SHELL.md, «Сборка»)" >&2
+    exit 1
+  fi
+done
+
 failures=0
 step() {
   local name="$1"; shift
