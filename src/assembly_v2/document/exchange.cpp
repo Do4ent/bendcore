@@ -63,6 +63,7 @@ Result<kernel::AssemblyDocument> AssemblyDocument::toXcaf() const {
     };
     visit(root());
     kernel::AssemblyDocument out;
+    std::vector<kernel::AssemblyDefinition> flexibleDefinitions;  // прототипы гибких вхождений
     for (DefinitionId id : order) {
         const Definition& d = definitions_[id];
         kernel::AssemblyDefinition x;
@@ -84,12 +85,38 @@ Result<kernel::AssemblyDocument> AssemblyDocument::toXcaf() const {
             c.name = o.name;
             if (!o.designation.empty()) c.referenceDesignator = o.designation;
             c.definition = index.at(o.definition);
+            if (o.flexible && id == root()) {
+                // Гибкая подсборка: у вхождения свои положения деталей, поэтому оно пишется своим
+                // прототипом — плоским составом деталей в СК вхождения.
+                auto comps = flexibleComponents(o.id);
+                if (!comps) return comps.error();
+                kernel::AssemblyDefinition flat;
+                flat.kind = kernel::DefinitionKind::Assembly;
+                flat.name = definitions_[o.definition].name;
+                flat.color = definitions_[o.definition].color;
+                if (!definitions_[o.definition].properties.designation.empty())
+                    flat.productId = definitions_[o.definition].properties.designation;
+                flat.description = definitions_[o.definition].properties.name;
+                for (const auto& [path, pose] : comps.value()) {
+                    const Occurrence* leaf = findOccurrence(path.back());
+                    kernel::AssemblyComponent lc;
+                    lc.name = leaf->name;
+                    if (!leaf->designation.empty()) lc.referenceDesignator = leaf->designation;
+                    lc.definition = index.at(leaf->definition);
+                    lc.location = toLocation(pose.placement);
+                    lc.color = leaf->color;
+                    flat.components.push_back(std::move(lc));
+                }
+                c.definition = order.size() + flexibleDefinitions.size();
+                flexibleDefinitions.push_back(std::move(flat));
+            }
             c.location = toLocation(o.placement);
             c.color = o.color;
             x.components.push_back(std::move(c));
         }
         out.definitions.push_back(std::move(x));
     }
+    for (kernel::AssemblyDefinition& f : flexibleDefinitions) out.definitions.push_back(std::move(f));
     out.roots = {0};
     return out;
 }
