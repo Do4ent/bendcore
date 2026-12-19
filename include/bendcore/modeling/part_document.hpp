@@ -661,6 +661,8 @@ public:
     Result<std::vector<CutListRow>> cutList(const std::string& id = {}) const;
     // The same as CSV (cutListCsv).
     Result<std::string> exportCutListCsv(const std::string& id = {}) const;
+    // Weld seams of a frame node (stage C2b, docs/modeling/FRAMES.md section 9): type, leg, length; the last frame node when `id` is empty.
+    Result<std::vector<WeldSeam>> weldList(const std::string& id = {}) const;
 
     // Solves 3D sketch data that is not (yet) in the document, for the editor: expressions are evaluated with the
     // variables of the document, the references (slots vertices, edges, faces) are resolved against the body
@@ -834,7 +836,8 @@ public:
     // surface operations on bodies (B4b).
     // Version 22 adds the text of a sketch and the nodes Wrap and Emboss (C1, docs/modeling/TEXT_WRAP.md).
     // Version 23 adds the frames (C2a: the nodes Frame and TrimExtendMember, docs/modeling/FRAMES.md).
-    static constexpr int kFormatVersion = 23;
+    // Version 24 adds the weldments (C2b: the nodes EndCap, Gusset, Plate and Weld).
+    static constexpr int kFormatVersion = 24;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).
