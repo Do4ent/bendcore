@@ -1,6 +1,6 @@
-// Анализ сборки уровня 2 (docs/assembly/ANALYSIS.md): масса, центр масс и тензор инерции с
-// подсборками (формулы тел и теорема Штейнера), покупное изделие, зазоры (сферы d − r1 − r2),
-// соосность отверстий, проверка пересечений уровня 2, формат v8. Эталоны — формулы теста.
+// Level-2 assembly analysis (docs/assembly/ANALYSIS.md): mass, centre of mass and inertia tensor with
+// subassemblies (solid formulas and the parallel axis theorem), purchased item, clearances (spheres d - r1 - r2),
+// hole coaxiality, level-2 interference check, format v8. The references are formulas in the test.
 
 #include "assembly_document_helpers.hpp"
 
@@ -22,7 +22,7 @@ namespace {
 
 constexpr double kMm3ToM3 = 1e-9;
 
-// Тензор бруска a×b×c массы m относительно центра, оси — стороны.
+// Tensor of a box a x b x c of mass m about its centre, axes along the sides.
 Mat boxInertia(double m, double a, double b, double c) {
     Mat i = Mat::Zero();
     i(0, 0) = m / 12.0 * (b * b + c * c);
@@ -31,7 +31,7 @@ Mat boxInertia(double m, double a, double b, double c) {
     return i;
 }
 
-// Цилиндр радиуса r высоты h с осью Z.
+// Cylinder of radius r and height h along Z.
 Mat cylinderInertia(double m, double r, double h) {
     Mat i = Mat::Zero();
     i(0, 0) = i(1, 1) = m * (3 * r * r + h * h) / 12.0;
@@ -65,7 +65,7 @@ const MassNode* nodeNamed(const AssemblyMassReport& r, const std::string& name) 
 
 }  // namespace
 
-// ------------------------------------------------------------------------------- масса
+// ------------------------------------------------------------------------------- mass
 
 TEST(AssemblyAnalysisMass, TwoLevelAssemblyMatchesSumAndCenterFormula) {
     AssemblyDocument doc;
@@ -85,7 +85,7 @@ TEST(AssemblyAnalysisMass, TwoLevelAssemblyMatchesSumAndCenterFormula) {
     EXPECT_EQ(rep.parts, 3u);
     ASSERT_TRUE(rep.total.has_value());
 
-    // Эталон: масса и центр масс по формулам, тензор — Штейнер от тел.
+    // Reference: mass and centre of mass by formulas, the tensor by Steiner from the solids.
     const double mBrick = 10 * 20 * 30 * kMm3ToM3 * 7850.0;
     const double mRod = kPi * 25 * 40 * kMm3ToM3 * 2700.0;
     const Mat R = unitPlacement.rotationMatrix();
@@ -104,7 +104,7 @@ TEST(AssemblyAnalysisMass, TwoLevelAssemblyMatchesSumAndCenterFormula) {
     const Mat got = toMat(rep.total->inertiaAtCenter);
     EXPECT_LT((got - expected).norm(), 2e-8 * expected.norm());
 
-    // Узел подсборки: сумма её деталей.
+    // A subassembly node: the sum of its parts.
     const MassNode* u = nodeNamed(rep, "U");
     ASSERT_NE(u, nullptr);
     EXPECT_EQ(u->kind, DefinitionKind::Assembly);
@@ -118,7 +118,7 @@ TEST(AssemblyAnalysisMass, TwoLevelAssemblyMatchesSumAndCenterFormula) {
     EXPECT_EQ(r1->level, 1);
     EXPECT_NEAR(r1->mass->mass, mRod, 1e-12);
 
-    // Подавление подсборки убирает её массу.
+    // Suppressing the subassembly removes its mass.
     ASSERT_TRUE(doc.setOccurrenceSuppressed(4, true).ok());
     auto s = computeAssemblyMass(doc);
     ASSERT_TRUE(s.ok());
@@ -128,7 +128,7 @@ TEST(AssemblyAnalysisMass, TwoLevelAssemblyMatchesSumAndCenterFormula) {
 }
 
 TEST(AssemblyAnalysisMass, SteinerForTwoCylindersOnAnAxis) {
-    // Два цилиндра R = 5, h = 20 на расстоянии d = 30 по X: Izz = 2·(m·R²/2 + m·(d/2)²),
+    // Two cylinders R = 5, h = 20 at a distance d = 30 along X: Izz = 2*(m*R^2/2 + m*(d/2)^2),
     // Ixx = 2·m·(3R² + h²)/12, Iyy = Ixx + 2·m·(d/2)².
     AssemblyDocument doc;
     const DefinitionId c = doc.addPart("Cyl", {cylinder(0, 0, 0, 5, 20), nullptr}, steel()).value();
@@ -143,20 +143,20 @@ TEST(AssemblyAnalysisMass, SteinerForTwoCylindersOnAnAxis) {
     EXPECT_NEAR(i(1, 1), 2 * m * (3 * 25 + 400) / 12.0 + 2 * m * 15 * 15, 1e-9 * m * 1000);
     EXPECT_NEAR(i(0, 1), 0.0, 1e-9 * m * 1000);
     expectVecNear(toVec(r.value().total->centerOfMass), Vec3(15, 0, 10), 1e-9);
-    // Главные моменты: по возрастанию, Ixx — наименьший.
+    // Principal moments ascending, Ixx is the smallest.
     EXPECT_LE(r.value().total->principal.moments[0], r.value().total->principal.moments[1]);
     EXPECT_NEAR(r.value().total->principal.moments[0], i(0, 0), 1e-9 * m * 1000);
 }
 
 TEST(AssemblyAnalysisMass, PurchasedItemOverridesMassAndCenter) {
     AssemblyDocument doc;
-    // Покупное изделие: «ящик» 20×20×20 массой 5 кг, центр масс смещён на (3, 0, 0) в СК детали.
+    // Purchased item: a 20x20x20 box of 5 kg, centre of mass shifted by (3, 0, 0) in the part frame.
     PartProperties bought;
     bought.massOverride = 5.0;
     bought.centerOfMassOverride = std::array<double, 3>{13.0, 10.0, 10.0};
     const DefinitionId motor = doc.addPart("Motor", {box(0, 0, 0, 20, 20, 20), nullptr}, bought).value();
     PartProperties plain;
-    plain.massOverride = 2.0;  // центр — центр объёма
+    plain.massOverride = 2.0;  // centre is the volume centre
     const DefinitionId cap = doc.addPart("Cap", {box(0, 0, 0, 10, 10, 10), nullptr}, plain).value();
     ASSERT_TRUE(doc.addOccurrence(motor, Transform::fromTranslation(Vec3(100, 0, 0)), "M").ok());
     ASSERT_TRUE(doc.addOccurrence(cap, Transform::identity(), "C").ok());
@@ -168,17 +168,17 @@ TEST(AssemblyAnalysisMass, PurchasedItemOverridesMassAndCenter) {
     const MassNode* m = nodeNamed(r.value(), "M");
     ASSERT_NE(m, nullptr);
     EXPECT_TRUE(m->overridden);
-    // Тензор — однородного бруска той же формы, масса 5 кг.
+    // The tensor is that of a uniform box of the same shape, mass 5 kg.
     EXPECT_LT((toMat(m->mass->inertiaAtCenter) - boxInertia(5.0, 20, 20, 20)).norm(), 1e-9);
     EXPECT_NEAR(m->volume, 8000.0, 1e-9);
 
-    // BOM берёт ту же массу.
+    // The BOM takes the same mass.
     auto bom = flatBom(doc);
     ASSERT_TRUE(bom.ok());
     ASSERT_TRUE(bom.value().totalMass.has_value());
     EXPECT_NEAR(*bom.value().totalMass, 7.0, 1e-12);
 
-    // Недопустимое: масса <= 0, центр без массы, масса подсборки.
+    // Invalid: mass <= 0, centre without a mass, mass of a subassembly.
     PartProperties bad;
     bad.massOverride = -1.0;
     EXPECT_EQ(doc.setProperties(motor, bad).error().code, ErrorCode::InvalidInput);
@@ -208,12 +208,12 @@ TEST(AssemblyAnalysisMass, PartWithoutDensityIsListedAndTotalsCoverTheRest) {
     EXPECT_NEAR(r.value().volume, 2000.0, 1e-9);
     const MassNode* u = nodeNamed(r.value(), "U");
     ASSERT_NE(u, nullptr);
-    EXPECT_FALSE(u->mass.has_value());  // в подсборке есть деталь без массы
+    EXPECT_FALSE(u->mass.has_value());  // a part without a mass in the subassembly
     EXPECT_EQ(u->missing.size(), 1u);
     EXPECT_TRUE(nodeNamed(r.value(), "U/A1")->mass.has_value());
 }
 
-// ------------------------------------------------------------------------------- зазоры
+// ------------------------------------------------------------------------------- clearances
 
 TEST(AssemblyAnalysisClearance, SphereGapIsDistanceMinusRadii) {
     AssemblyDocument doc;
@@ -232,13 +232,13 @@ TEST(AssemblyAnalysisClearance, SphereGapIsDistanceMinusRadii) {
     expectVecNear(p.pointA, Vec3(5, 0, 0), 1e-6);
     expectVecNear(p.pointB, Vec3(17, 0, 0), 1e-6);
     EXPECT_NEAR(*r.value().minimum, 12.0, 1e-6);
-    // Порог меньше зазора — нарушения нет.
+    // A threshold below the gap: no violation.
     o.threshold = 12.0;
     auto none = checkClearance(doc, o);
     ASSERT_TRUE(none.ok());
     EXPECT_TRUE(none.value().pairs.empty());
     EXPECT_EQ(none.value().violations, 0u);
-    // Минимальное расстояние между группами — без порога.
+    // Minimum distance between groups, no threshold.
     auto d = minimumDistance(doc, {"a", {{1}}}, {"b", {{2}}});
     ASSERT_TRUE(d.ok());
     EXPECT_NEAR(d.value().distance, 12.0, 1e-6);
@@ -249,31 +249,31 @@ TEST(AssemblyAnalysisClearance, GroupsAndContacts) {
     const DefinitionId b = doc.addPart("Box", {box(0, 0, 0, 10, 10, 10), nullptr}).value();
     const DefinitionId unit = doc.addSubassembly("Unit").value();
     ASSERT_TRUE(doc.addOccurrence(b, Transform::identity(), "P1", unit).ok());
-    ASSERT_TRUE(doc.addOccurrence(b, Transform::fromTranslation(Vec3(10, 0, 0)), "P2", unit).ok());  // касается P1
+    ASSERT_TRUE(doc.addOccurrence(b, Transform::fromTranslation(Vec3(10, 0, 0)), "P2", unit).ok());  // touches P1
     const OccurrenceId u = doc.addOccurrence(unit, Transform::identity(), "U").value();
-    const OccurrenceId c = doc.addOccurrence(b, Transform::fromTranslation(Vec3(22.5, 0, 0)), "C").value();  // зазор 2,5 до P2
+    const OccurrenceId c = doc.addOccurrence(b, Transform::fromTranslation(Vec3(22.5, 0, 0)), "C").value();  // gap of 2.5 to P2
     const OccurrenceId e = doc.addOccurrence(b, Transform::fromTranslation(Vec3(100, 0, 0)), "Far").value();
 
     ClearanceOptions o;
     o.threshold = 5.0;
-    auto parts = checkClearance(doc, o);  // каждая деталь — тело
+    auto parts = checkClearance(doc, o);  // every part is a body
     ASSERT_TRUE(parts.ok());
     EXPECT_EQ(parts.value().totalPairs, 6u);
-    ASSERT_EQ(parts.value().pairs.size(), 1u);  // касание P1–P2 не в списке
+    ASSERT_EQ(parts.value().pairs.size(), 1u);  // the P1-P2 contact is not listed
     EXPECT_NEAR(parts.value().pairs[0].distance, 2.5, 1e-9);
     EXPECT_EQ(parts.value().contacts, 1u);
     EXPECT_EQ(parts.value().violations, 1u);
     o.includeContacts = true;
     auto withContacts = checkClearance(doc, o);
     ASSERT_EQ(withContacts.value().pairs.size(), 2u);
-    EXPECT_EQ(withContacts.value().pairs[0].kind, ClearanceKind::Contact);  // по возрастанию расстояния
-    // Без пар одной подсборки.
+    EXPECT_EQ(withContacts.value().pairs[0].kind, ClearanceKind::Contact);  // ascending distance
+    // Without pairs of one subassembly.
     o.includeSameTopLevel = false;
     auto noSame = checkClearance(doc, o);
     EXPECT_EQ(noSame.value().totalPairs, 5u);
     EXPECT_EQ(noSame.value().pairs.size(), 1u);
 
-    // Группы: подсборка U против C и Far.
+    // Groups: subassembly U against C and Far.
     ClearanceOptions g;
     g.threshold = 5.0;
     g.groups = {{"Unit", {{u}}}, {"C", {{c}}}, {"Far", {{e}}}};
@@ -283,7 +283,7 @@ TEST(AssemblyAnalysisClearance, GroupsAndContacts) {
     ASSERT_EQ(groups.value().pairs.size(), 1u);
     EXPECT_NEAR(groups.value().pairs[0].distance, 2.5, 1e-9);
     EXPECT_EQ(groups.value().bodies[groups.value().pairs[0].a].name, "Unit");
-    // Деталь в двух группах и пустой путь — ошибки.
+    // A part in two groups and an empty path are errors.
     g.groups = {{"X", {{u}}}, {"Y", {{u, 1}}}};
     EXPECT_EQ(checkClearance(doc, g).error().code, ErrorCode::InvalidInput);
     g.groups = {{"X", {{999}}}};
@@ -293,7 +293,7 @@ TEST(AssemblyAnalysisClearance, GroupsAndContacts) {
     EXPECT_EQ(checkClearance(doc, g).error().code, ErrorCode::InvalidInput);
 }
 
-// ------------------------------------------------------------------------------- соосность
+// ------------------------------------------------------------------------------- coaxiality
 
 namespace {
 
@@ -306,9 +306,9 @@ TopoDS_Shape plateWithHole(double thickness, double hx, double hy, double r) {
 TEST(AssemblyAnalysisCoaxiality, OffsetAngleAndDiameterAreReported) {
     AssemblyDocument doc;
     const DefinitionId p1 = doc.addPart("P1", {plateWithHole(10, 30, 30, 5), nullptr}).value();
-    const DefinitionId p2 = doc.addPart("P2", {plateWithHole(10, 30.05, 30, 5), nullptr}).value();  // смещение 0,05
-    const DefinitionId p3 = doc.addPart("P3", {plateWithHole(10, 30, 30, 6), nullptr}).value();     // другой диаметр
-    const DefinitionId p4 = doc.addPart("P4", {plateWithHole(10, 30, 30.3, 5), nullptr}).value();   // смещение 0,3
+    const DefinitionId p2 = doc.addPart("P2", {plateWithHole(10, 30.05, 30, 5), nullptr}).value();  // offset 0.05
+    const DefinitionId p3 = doc.addPart("P3", {plateWithHole(10, 30, 30, 6), nullptr}).value();     // another diameter
+    const DefinitionId p4 = doc.addPart("P4", {plateWithHole(10, 30, 30.3, 5), nullptr}).value();   // offset 0.3
     ASSERT_TRUE(doc.addOccurrence(p1, Transform::identity(), "A").ok());
     ASSERT_TRUE(doc.addOccurrence(p2, Transform::fromTranslation(Vec3(0, 0, 10)), "B").ok());
     ASSERT_TRUE(doc.addOccurrence(p3, Transform::fromTranslation(Vec3(0, 0, 20)), "C").ok());
@@ -318,7 +318,7 @@ TEST(AssemblyAnalysisCoaxiality, OffsetAngleAndDiameterAreReported) {
     const CoaxialityReport& rep = r.value();
     ASSERT_EQ(rep.holes.size(), 4u);
     EXPECT_NEAR(rep.holes[0].radius, 5.0, 1e-9);
-    EXPECT_NEAR(rep.holes[0].length, 10.0 + 2.0, 1e-9 + 2.0);  // грань отверстия — по толщине плиты
+    EXPECT_NEAR(rep.holes[0].length, 10.0 + 2.0, 1e-9 + 2.0);  // the hole face spans the plate thickness
     EXPECT_EQ(rep.pairs.size(), 6u);
 
     auto pair = [&](const std::string& a, const std::string& b) -> const CoaxialPair* {
@@ -342,27 +342,27 @@ TEST(AssemblyAnalysisCoaxiality, OffsetAngleAndDiameterAreReported) {
     EXPECT_NEAR(ad->offset, 0.3, 1e-9);
     EXPECT_TRUE(ad->offsetExceeded);
     EXPECT_FALSE(ad->diameterDiffers);
-    EXPECT_EQ(rep.deviations, 5u);  // все пары, кроме A–B
-    EXPECT_FALSE(rep.pairs.front().ok());  // с отклонением — первыми
+    EXPECT_EQ(rep.deviations, 5u);  // all pairs except A-B
+    EXPECT_FALSE(rep.pairs.front().ok());  // pairs with a deviation come first
     EXPECT_TRUE(rep.pairs.back().ok());
 
-    // Допуск больше смещения — пара в допуске; без пар в допуске они не в отчёте.
+    // A tolerance above the offset: the pair is within tolerance; pairs within tolerance are left out of the report unless asked for.
     CoaxialityOptions o;
     o.tolerance = 0.5;
     o.reportAligned = false;
     auto loose = checkCoaxiality(doc, o);
     ASSERT_TRUE(loose.ok());
     for (const CoaxialPair& p : loose.value().pairs) EXPECT_FALSE(p.ok());
-    EXPECT_EQ(loose.value().pairs.size(), 3u);  // пары с C (диаметр): A–C, B–C, C–D
+    EXPECT_EQ(loose.value().pairs.size(), 3u);  // pairs with C (diameter): A-C, B-C, C-D
     EXPECT_EQ(checkCoaxiality(doc, CoaxialityOptions{-1}).error().code, ErrorCode::InvalidInput);
 }
 
 TEST(AssemblyAnalysisCoaxiality, TiltedAxisAndFarHolesAndShafts) {
     AssemblyDocument doc;
     const DefinitionId p1 = doc.addPart("P1", {plateWithHole(10, 30, 30, 5), nullptr}).value();
-    // Второе отверстие на расстоянии 20 мм (больше радиуса): другое отверстие, пары нет.
+    // A second hole 20 mm away (more than the radius): another hole, no pair.
     const DefinitionId p2 = doc.addPart("P2", {plateWithHole(10, 50, 30, 5), nullptr}).value();
-    // Вал — наружный цилиндр — отверстием не считается.
+    // A shaft - an outer cylinder - is not a hole.
     const DefinitionId shaft = doc.addPart("Shaft", {cylinder(30, 30, 0, 5, 40), nullptr}).value();
     ASSERT_TRUE(doc.addOccurrence(p1, Transform::identity(), "A").ok());
     ASSERT_TRUE(doc.addOccurrence(p2, Transform::fromTranslation(Vec3(0, 0, 10)), "B").ok());
@@ -372,14 +372,14 @@ TEST(AssemblyAnalysisCoaxiality, TiltedAxisAndFarHolesAndShafts) {
     EXPECT_EQ(r.value().holes.size(), 2u);
     EXPECT_TRUE(r.value().pairs.empty());
 
-    // Плита наклонена на 2° вокруг оси Y через центр отверстия: ось отклонена на 2°.
+    // The plate is tilted by 2 degrees about Y through the hole centre: the axis deviates by 2 degrees.
     AssemblyDocument d2;
     const DefinitionId q1 = d2.addPart("Q1", {plateWithHole(10, 30, 30, 5), nullptr}).value();
     ASSERT_TRUE(d2.addOccurrence(q1, Transform::identity(), "A").ok());
     const Transform tilt = Transform::fromAxisAngle(Vec3::UnitY(), 2.0 * kPi / 180.0, Vec3::Zero());
     const Vec3 hole(30, 30, 5);
     Transform t = tilt;
-    t.position = Vec3(0, 0, 10) + hole - tilt.rotation * hole;  // отверстие остаётся на оси x = 30, y = 30
+    t.position = Vec3(0, 0, 10) + hole - tilt.rotation * hole;  // the hole stays on the axis x = 30, y = 30
     ASSERT_TRUE(d2.addOccurrence(q1, t, "B").ok());
     auto tr = checkCoaxiality(d2);
     ASSERT_TRUE(tr.ok());
@@ -389,7 +389,7 @@ TEST(AssemblyAnalysisCoaxiality, TiltedAxisAndFarHolesAndShafts) {
     EXPECT_LT(tr.value().pairs[0].offset, 0.5);
 }
 
-// ------------------------------------------------------------------------------- пересечения уровня 2
+// ------------------------------------------------------------------------------- level-2 interference
 
 TEST(AssemblyAnalysisInterference, OverlapVolumeIsProductOfOverlapLengthsAndSorted) {
     AssemblyDocument doc;
@@ -398,13 +398,13 @@ TEST(AssemblyAnalysisInterference, OverlapVolumeIsProductOfOverlapLengthsAndSort
     const DefinitionId c = doc.addPart("C", {box(25, 15, 8, 20, 20, 20), nullptr}).value();
     ASSERT_TRUE(doc.addOccurrence(a, Transform::identity(), "A").ok());
     ASSERT_TRUE(doc.addOccurrence(c, Transform::identity(), "C").ok());  // C ∩ A: 5·5·2 = 50
-    ASSERT_TRUE(doc.addOccurrence(b, Transform::identity(), "B").ok());  // B ∩ A: 20·15·4 = 1200? см. ниже
+    ASSERT_TRUE(doc.addOccurrence(b, Transform::identity(), "B").ok());  // B and A: 20*15*4 = 1200
     InterferenceOptions o;
     o.sortByVolume = true;
     auto r = checkInterference(doc, o);
     ASSERT_TRUE(r.ok()) << r.error().message;
-    // A [0,30]×[0,20]×[0,10], B [10,50]×[5,25]×[−5,4]: перекрытия 20 × 15 × 4 = 1200.
-    // A и C [25,45]×[15,35]×[8,28]: 5 × 5 × 2 = 50. B и C: [25,50]×[15,25]×[8,4] — пусто по z.
+    // A [0,30]x[0,20]x[0,10], B [10,50]x[5,25]x[-5,4]: overlap 20 x 15 x 4 = 1200 (z overlap [0,4]).
+    // A and C [25,45]x[15,35]x[8,28]: 5 x 5 x 2 = 50. B and C: z ranges [-5,4] and [8,28] do not meet.
     ASSERT_EQ(r.value().pairs.size(), 2u);
     EXPECT_NEAR(r.value().pairs[0].volume, 1200.0, 1e-6);
     EXPECT_NEAR(r.value().pairs[1].volume, 50.0, 1e-6);
@@ -419,8 +419,8 @@ TEST(AssemblyAnalysisInterference, CoincidentFacesAreAClassOfTheirOwn) {
     AssemblyDocument doc;
     const DefinitionId b = doc.addPart("Box", {box(0, 0, 0, 20, 20, 20), nullptr}).value();
     ASSERT_TRUE(doc.addOccurrence(b, Transform::identity(), "A").ok());
-    ASSERT_TRUE(doc.addOccurrence(b, Transform::fromTranslation(Vec3(20, 5, 0)), "B").ok());   // грань x = 20, перекрытие 15×20 = 300
-    ASSERT_TRUE(doc.addOccurrence(b, Transform::fromTranslation(Vec3(20, -20, 0)), "E").ok());  // ребро x = 20, y = 0 — касание по ребру
+    ASSERT_TRUE(doc.addOccurrence(b, Transform::fromTranslation(Vec3(20, 5, 0)), "B").ok());   // face x = 20, overlap 15x20 = 300
+    ASSERT_TRUE(doc.addOccurrence(b, Transform::fromTranslation(Vec3(20, -20, 0)), "E").ok());  // edge x = 20, y = 0: edge contact only
     InterferenceOptions o;
     auto base = checkInterference(doc, o);
     ASSERT_TRUE(base.ok());
@@ -437,7 +437,7 @@ TEST(AssemblyAnalysisInterference, CoincidentFacesAreAClassOfTheirOwn) {
             EXPECT_NEAR(p.coincidentArea, 300.0, 1e-6);
             sawFace = true;
         } else if ((x == "A" && y == "E") || (x == "E" && y == "A")) {
-            EXPECT_EQ(p.kind, ContactKind::Touching);  // только ребро: площади нет
+            EXPECT_EQ(p.kind, ContactKind::Touching);  // edge only: no area
             EXPECT_NEAR(p.coincidentArea, 0.0, 1e-9);
         }
     }
@@ -446,18 +446,18 @@ TEST(AssemblyAnalysisInterference, CoincidentFacesAreAClassOfTheirOwn) {
 
 TEST(AssemblyAnalysisInterference, FastenerThreadInTappedHoleIsNotAnError) {
     AssemblyDocument doc;
-    // Плита 60×60×20 со сквозным отверстием r = 4,2 (резьбовое под стержень r = 5), болт: стержень
-    // r = 5 от z = −30 до 0 (в СК детали), головка r = 8, высота 5. Болт поставлен головкой на z = 20.
+    // A 60x60x20 plate with a through hole r = 4.2 (threaded for a shank r = 5), a bolt: shank
+    // r = 5 from z = -30 to 0 (part frame), head r = 8, height 5. The bolt sits with its head on z = 20.
     const DefinitionId plate = doc.addPart("Plate", {plateWithHole(20, 30, 30, 4.2), nullptr}).value();
     const DefinitionId blt = doc.addPart("Bolt", {bolt(5, 30, 8, 5), nullptr}).value();
-    // Болт во втором отверстии без резьбового зазора: плита без отверстия.
+    // A bolt in a second hole without thread clearance: a plate without a hole.
     const DefinitionId solid = doc.addPart("Solid", {box(0, 0, 0, 60, 60, 20), nullptr}).value();
     ASSERT_TRUE(doc.addOccurrence(plate, Transform::identity(), "Plate").ok());
     ASSERT_TRUE(doc.addOccurrence(blt, Transform::fromTranslation(Vec3(30, 30, 20)), "Bolt").ok());
     InterferenceOptions o;
     auto without = checkInterference(doc, o);
     ASSERT_TRUE(without.ok()) << without.error().message;
-    const double ring = kPi * (25.0 - 4.2 * 4.2) * 20.0;  // кольцо между r = 4,2 и r = 5 по толщине плиты
+    const double ring = kPi * (25.0 - 4.2 * 4.2) * 20.0;  // ring between r = 4.2 and r = 5 over the plate thickness
     bool found = false;
     for (const InterferencePair& p : without.value().pairs)
         if (p.kind == ContactKind::Interference) {
@@ -480,7 +480,7 @@ TEST(AssemblyAnalysisInterference, FastenerThreadInTappedHoleIsNotAnError) {
         }
     EXPECT_EQ(threads, 1);
 
-    // Без отверстия — настоящее пересечение, фильтр его не скрывает.
+    // Without a hole it is a real interference, the filter does not hide it.
     AssemblyDocument d2;
     const DefinitionId b2 = d2.addPart("Bolt", {bolt(5, 30, 8, 5), nullptr}).value();
     const DefinitionId s2 = d2.addPart("Solid", {box(0, 0, 0, 60, 60, 20), nullptr}).value();
@@ -493,7 +493,7 @@ TEST(AssemblyAnalysisInterference, FastenerThreadInTappedHoleIsNotAnError) {
     EXPECT_EQ(solidR.value().fastenerVolume, 0.0);
     (void)solid;
 
-    // Отверстие слишком мало для резьбы (r = 3, глубина 40% радиуса стержня): пересечение.
+    // The hole is too small for a thread (r = 3, depth 40% of the shank radius): interference.
     AssemblyDocument d3;
     const DefinitionId p3 = d3.addPart("Plate", {plateWithHole(20, 30, 30, 3.0), nullptr}).value();
     const DefinitionId b3 = d3.addPart("Bolt", {bolt(5, 30, 8, 5), nullptr}).value();
@@ -505,7 +505,7 @@ TEST(AssemblyAnalysisInterference, FastenerThreadInTappedHoleIsNotAnError) {
     EXPECT_NEAR(small.value().totalVolume, kPi * (25.0 - 9.0) * 20.0, 1e-6 * 1000);
     EXPECT_EQ(small.value().fastenerVolume, 0.0);
 
-    // Болт смещён от оси отверстия на 1 мм: не резьбовое соединение — пересечение.
+    // The bolt is 1 mm off the hole axis: not a threaded joint, an interference.
     AssemblyDocument d4;
     const DefinitionId p4 = d4.addPart("Plate", {plateWithHole(20, 30, 30, 4.2), nullptr}).value();
     const DefinitionId b4 = d4.addPart("Bolt", {bolt(5, 30, 8, 5), nullptr}).value();
@@ -518,7 +518,7 @@ TEST(AssemblyAnalysisInterference, FastenerThreadInTappedHoleIsNotAnError) {
     EXPECT_GT(off.value().totalVolume, 0.0);
 }
 
-// ------------------------------------------------------------------------------- формат v8
+// ------------------------------------------------------------------------------- format v8
 
 TEST(AssemblyAnalysisFormat, Version8RoundTripAndMigration) {
     EXPECT_EQ(AssemblyDocument::kFormatVersion, 8);
@@ -552,7 +552,7 @@ TEST(AssemblyAnalysisFormat, Version8RoundTripAndMigration) {
     ASSERT_TRUE(again.ok());
     EXPECT_EQ(again.value(), text.value());
 
-    // Файл v5: нет полей v8 — значения по умолчанию, миграция.
+    // A v5 file: no v8 fields - defaults, migration.
     auto j = nlohmann::json::parse(text.value());
     j["version"] = 5;
     j.erase("analysis");
@@ -566,7 +566,7 @@ TEST(AssemblyAnalysisFormat, Version8RoundTripAndMigration) {
     EXPECT_EQ(old.value().report.fileVersion, 5);
     EXPECT_EQ(old.value().document.analysisSettings(), AnalysisSettings{});
     EXPECT_FALSE(old.value().document.definition(def).properties.massOverride.has_value());
-    // Версия новее — Unsupported; повреждённые поля — ParseError.
+    // A newer version is Unsupported; corrupted fields are ParseError.
     j["version"] = AssemblyDocument::kFormatVersion + 1;
     EXPECT_EQ(AssemblyDocument::fromJson(j.dump(), LoadOptions{}).error().code, ErrorCode::Unsupported);
     auto broken = nlohmann::json::parse(text.value());

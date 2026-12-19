@@ -1,10 +1,10 @@
-// Время анализа уровня 2 на эталонных сборках из 100 и 1000 вхождений (docs/qa/PERFORMANCE.md, раздел 9):
-// рама-основание и сетка ячеек cols × rows; в ячейке плитка 12×12×10 с резьбовым отверстием ⌀3,4,
-// крышка такой же плитки сверху и штифт (стержень ⌀4 × 10 через крышку, головка ⌀8 × 3) — три вхождения
-// на ячейку, 3·cells + 1 вхождений; плитки соседних ячеек касаются гранями. Положения — по построению.
-// Эталоны — счёт по построению: три зазора 4 мм на пару соседних ячеек, кольцо резьбового пересечения
-// π(2² − 1,7²)·10 на штифт, соосные пары отверстий плитки и крышки одной ячейки, масса — сумма по формулам.
-// Запуск: ctest -R assembly_document_analysis_performance (исключён из обычного прогона по имени).
+// Time of the level-2 analysis on reference assemblies of 100 and 1000 occurrences (docs/qa/PERFORMANCE.md, section 9):
+// a base frame and a grid of cols x rows cells; a cell has a 12x12x10 tile with a threaded hole D3.4,
+// a cover tile of the same size on top and a pin (shank D4 x 10 through the cover, head D8 x 3) - three
+// occurrences per cell, 3*cells + 1 occurrences; tiles of neighbouring cells touch with their faces. Positions are by construction.
+// References are counts by construction: three gaps of 4 mm per pair of neighbouring cells, the thread ring
+// pi*(2^2 - 1.7^2)*10 per pin, coaxial hole pairs of the tile and cover of one cell, the mass as a sum of formulas.
+// Run: ctest -R assembly_document_analysis_performance (excluded from the regular run by name).
 
 #include "assembly_document_helpers.hpp"
 
@@ -69,8 +69,8 @@ void runCase(int cols, int rows) {
         ASSERT_TRUE(r.ok()) << r.error().message;
         clearance = std::move(r).value();
     });
-    // Пара соседних ячеек даёт три зазора ровно 4 мм: головка–головка (12 − 2·4) и стержень каждого штифта
-    // (r = 2) от крышки соседней ячейки (6 − 2).
+    // A pair of neighbouring cells gives three gaps of exactly 4 mm: head to head (12 - 2*4) and the shank of each pin
+    // (r = 2) to the cover of the neighbouring cell (6 - 2).
     const std::size_t neighbours = static_cast<std::size_t>((cols - 1) * rows + (rows - 1) * cols);
     std::size_t headGaps = 0;
     for (const ClearancePair& p : clearance.pairs)
@@ -102,7 +102,7 @@ void runCase(int cols, int rows) {
         ASSERT_TRUE(r.ok()) << r.error().message;
         report = std::move(r).value();
     });
-    // Штифт проходит крышку (стержень от z = kT до 2kT): кольцо π(r² − r_h²)·kT на штифт.
+    // The pin goes through the cover (shank from z = kT to 2kT): ring pi*(r^2 - r_h^2)*kT per pin.
     const double ring = kPi * (kShaftR * kShaftR - kHoleR * kHoleR) * kT;
     EXPECT_NEAR(report.fastenerVolume, cells * ring, 1e-6 * cells * ring);
     EXPECT_NEAR(report.totalVolume, 0.0, 1e-6);

@@ -1,4 +1,4 @@
-// Анализ сборки уровня 2: масса, зазоры, соосность отверстий (docs/assembly/ANALYSIS.md).
+// Level-2 assembly analysis: mass, clearances, hole coaxiality (docs/assembly/ANALYSIS.md).
 
 #include <bendcore/assembly_v2/analysis.hpp>
 
@@ -46,12 +46,12 @@ bool hasPrefix(const OccurrencePath& path, const OccurrencePath& prefix) {
 
 }  // namespace
 
-// ------------------------------------------------------------------------- масса
+// ----- mass
 
 namespace {
 
 struct LocalMass {
-    kernel::MassProperties props;  // собственная СК детали; mass = 0, если масса неизвестна
+    kernel::MassProperties props;  // part frame; mass = 0 when the mass is unknown
     bool known = false;
     bool overridden = false;
     double volume = 0.0;
@@ -63,7 +63,7 @@ Result<LocalMass> localMass(const Definition& d) {
     const PartProperties& pr = d.properties;
     const std::string label = "part '" + d.name + "': ";
     if (pr.density && !(*pr.density >= 0.0)) return Error{ErrorCode::InvalidInput, label + "negative density"};
-    // Геометрия при плотности 1000 кг/м³ (шкала не важна: масса и тензор пересчитываются).
+    // Geometry at a density of 1000 kg/m^3 (the scale does not matter: mass and tensor are rescaled).
     const bool useDensity = !pr.massOverride && pr.density && *pr.density > 0.0;
     auto base = kernel::computeMassProperties(kernel::Shape(d.shape), useDensity ? *pr.density : 1000.0);
     if (!base) return Error{base.error().code, label + base.error().message};
@@ -126,7 +126,7 @@ Result<AssemblyMassReport> computeAssemblyMass(const AssemblyDocument& document)
             rep.volume += lm.volume;
             rep.area += lm.area;
 
-            // Подсборки пути, затем сама деталь.
+            // The subassemblies of the path, then the part itself.
             for (std::size_t len = 1; len <= p.path.size(); ++len) {
                 const OccurrencePath prefix(p.path.begin(), p.path.begin() + static_cast<std::ptrdiff_t>(len));
                 auto n = nodeOf.find(prefix);
@@ -172,7 +172,7 @@ Result<AssemblyMassReport> computeAssemblyMass(const AssemblyDocument& document)
     return rep;
 }
 
-// ------------------------------------------------------------------------- зазоры
+// ----- clearances
 
 const char* toString(ClearanceKind kind) noexcept {
     switch (kind) {
@@ -188,10 +188,10 @@ struct Body {
     ClearanceBody info;
     TopoDS_Shape shape;
     Bnd_Box box;
-    std::size_t topLevel = 0;  // path[0] детали, если она одна (без групп)
+    std::size_t topLevel = 0;  // path[0] of the part when it is alone (no groups)
 };
 
-// Тела: детали или группы (docs/assembly/ANALYSIS.md, раздел 2).
+// Bodies: parts or groups (docs/assembly/ANALYSIS.md, section 2).
 Result<std::vector<Body>> buildBodies(const std::vector<PlacedOccurrence>& placed,
                                       const std::vector<ClearanceGroup>& groups) {
     std::vector<Body> bodies;
@@ -283,7 +283,7 @@ Result<ClearanceReport> checkClearance(const AssemblyDocument& document, const C
     };
     detail::PairRunner runner(options.parallelPairs);
     try {
-        // Габариты, расширенные на половину порога: пересекаются, если зазор по каждой оси не больше порога.
+        // Boxes enlarged by half the threshold: they overlap when the gap along every axis is at most the threshold.
         const double half = 0.5 * options.threshold + std::max(options.contactTolerance, 1e-9);
         runner.forEach(n, [&](int, std::size_t i) {
             BRepBndLib::AddOptimal(bodies[i].shape, bodies[i].box, false, false);
@@ -362,7 +362,7 @@ Result<MinimumDistance> minimumDistance(const AssemblyDocument& document, const 
     return MinimumDistance{d.distance, d.a, d.b};
 }
 
-// ------------------------------------------------------------------------- соосность отверстий
+// ----- hole coaxiality
 
 Result<CoaxialityReport> checkCoaxiality(const AssemblyDocument& document, const CoaxialityOptions& options) {
     for (double v : {options.tolerance, options.angleTolerance, options.diameterTolerance, options.matchAngle,
