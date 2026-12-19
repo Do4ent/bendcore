@@ -34,7 +34,7 @@ test('ribbon in the shell: part, assembly and viewer tabs, a command, languages,
   const P = activePanel(page);
   await expect(P.getByTestId('modeling-status')).toHaveText('Ядро готово');
   const partRibbon = P.getByTestId('part-ribbon');
-  await expect(partRibbon.getByRole('tab')).toHaveText(['Эскиз', 'Операции', 'Массивы', 'Вспомогательная геометрия', 'Анализ']);
+  await expect(partRibbon.getByRole('tab')).toHaveText(['Эскиз', 'Операции', 'Массивы', 'Вспомогательная геометрия', 'Рама', 'Анализ']);
   await P.getByTestId('add-Sketch').click();
   await P.getByTestId('sketch-width').fill('30');
   await P.getByTestId('sketch-height').fill('20');
@@ -58,7 +58,7 @@ test('ribbon in the shell: part, assembly and viewer tabs, a command, languages,
 
   // English: tabs, groups and captions from the dictionaries.
   await page.getByTestId('lang').selectOption('en');
-  await expect(partRibbon.getByRole('tab')).toHaveText(['Sketch', 'Features', 'Patterns', 'Reference geometry', 'Analysis']);
+  await expect(partRibbon.getByRole('tab')).toHaveText(['Sketch', 'Features', 'Patterns', 'Reference geometry', 'Frame', 'Analysis']);
   await expect(P.getByRole('group', { name: 'Shape' })).toBeVisible();
   await expect(P.getByTestId('add-Extrude')).toHaveAccessibleName('Extrude');
   await page.getByTestId('lang').selectOption('ru');
