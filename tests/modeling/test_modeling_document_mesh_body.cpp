@@ -132,7 +132,7 @@ TEST(MeshBodyDocument, FitSurfacesRecognisesTheCylinder) {
         if (result->regions[i].kind == MeshSurfaceKind::Cylinder) cylIndex = i;
     auto area = doc.meshRegionArea("Fit", cylIndex);
     ASSERT_TRUE(area.ok());
-    EXPECT_NEAR(area.value(), n * 2.0 * R * std::sin(M_PI / n) * H, 1e-9);
+    EXPECT_NEAR(area.value(), n * 2.0 * R * std::sin(M_PI / n) * H, 1e-4);  // STL stores float32
     EXPECT_FALSE(doc.meshRegionArea("Fit", 9).ok());
     EXPECT_FALSE(doc.meshRegionArea("Nope", 0).ok());
     const double exact = M_PI * R * R * H;
