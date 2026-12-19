@@ -46,11 +46,13 @@ function weldedFramePart(): string {
     process.stdout.write(doc.save());
     doc.dispose();
   `;
-  const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { maxBuffer: 1 << 28, encoding: 'utf8' });
-  if (run.status !== 0) throw new Error(run.stderr);
   fs.mkdirSync(out, { recursive: true });
+  // A file, not --eval: the pthread workers of the threaded module inherit the node arguments.
+  const scriptFile = path.join(out, 'welded_frame_fixture.mjs');
+  fs.writeFileSync(scriptFile, script.replace('process.stdout.write(doc.save());', `fs.writeFileSync(process.argv[2], doc.save());`).replace('const dir', "import fs from 'node:fs';\n    const dir"));
   const file = path.join(out, 'welded_frame.bcpart.json');
-  fs.writeFileSync(file, run.stdout);
+  const run = spawnSync(process.execPath, [scriptFile, file], { maxBuffer: 1 << 28, encoding: 'utf8' });
+  if (run.status !== 0) throw new Error(run.stderr);
   return file;
 }
 
