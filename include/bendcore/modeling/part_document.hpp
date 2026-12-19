@@ -820,7 +820,9 @@ public:
     // MoveFace, ChangeFilletRadius, ChangeChamfer, EditHole, EditBoss, FaceDimension); version 20 adds the
     // surface operations on bodies (B4b).
     // Version 22 adds the text of a sketch and the nodes Wrap and Emboss (C1, docs/modeling/TEXT_WRAP.md).
-    static constexpr int kFormatVersion = 22;
+    // Version 25 adds the mould nodes MoldScale, PartingLine, PartingSurface and MoldSplit (D1, docs/modeling/MOLDS.md);
+    // versions 23 and 24 belong to C2a and C2b.
+    static constexpr int kFormatVersion = 25;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).
