@@ -126,7 +126,12 @@ test('limit distance: bounds from the ribbon, drag past either bound stops on it
   expect(down).toBeCloseTo(downState === 'min' ? 5 : 25, 6);
   await expect(page.getByTestId(`mate-limit-${s.mates[1].id}`)).toContainText(downState === 'min' ? 'нижнем' : 'верхнем');
 
-  // Undo takes the mate away, the shaft is free along the axis again.
+  // Undo: the two drags first, then the mate itself leaves the document.
+  for (let k = 0; k < 2; ++k) {
+    await page.keyboard.press('Control+z');
+    await page.evaluate(() => window.bendcoreAssembly!.idle());
+  }
+  expect((await pageState(page)).mates.length).toBe(2);
   await page.keyboard.press('Control+z');
   await expect.poll(async () => (await pageState(page)).mates.length).toBe(1);
 });

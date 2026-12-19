@@ -35,7 +35,7 @@ async function pageState(page: Page) {
       occurrences: s.state?.occurrences ?? [],
       mates: s.state?.mates ?? [],
       solve: s.state?.solve ?? null,
-      slots: s.mateSlots.map((x) => (x ? x.ref : null)),
+      slots: s.mateSlots.slice(0, 2).map((x) => (x ? x.ref : null)),
       hole: s.hole ? s.hole.ref : null,
       explode: s.explode,
       parts: s.parts.map((p) => ({ path: p.path, position: p.world.position })),
