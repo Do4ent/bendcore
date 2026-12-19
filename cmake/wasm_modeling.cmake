@@ -134,6 +134,11 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/frame.test.mjs"
             --module "${BENDCORE_WASM_MODELING_OUT}")
   set_tests_properties(wasm_frame PROPERTIES TIMEOUT 600)
+  # Mesh to B-rep (PART_LEVEL2_PLAN D2): cube, cylinder, sphere from STL, clip, distances, boolean, v26.
+  add_test(NAME wasm_mesh_body
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/mesh_body.test.mjs"
+            --module "${BENDCORE_WASM_MODELING_OUT}")
+  set_tests_properties(wasm_mesh_body PROPERTIES TIMEOUT 600)
   # Hole wizard, stepped hole, cosmetic thread (PART_LEVEL2_PLAN A4): volumes against formulas, v11, errors.
   add_test(NAME wasm_hole_wizard
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/hole_wizard.test.mjs"

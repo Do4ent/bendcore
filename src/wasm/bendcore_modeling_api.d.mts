@@ -483,6 +483,42 @@ export interface FrameMemberView {
   direction: Vec3;
 }
 
+export type MeshSurfaceKind = 'plane' | 'cylinder' | 'sphere' | 'cone';
+
+/** A region of facets recognised as an analytic surface. Lengths in mm, angles in radians. */
+export interface MeshRegionView {
+  index: number;
+  kind: MeshSurfaceKind;
+  triangles: number;
+  area: number;
+  /** plane: a point; cylinder: a point of the axis; sphere: the centre; cone: the apex */
+  origin: Vec3;
+  /** plane: the normal; cylinder and cone: the axis */
+  axis: Vec3;
+  radius: number;
+  halfAngle: number;
+  maxError: number;
+  rmsError: number;
+  /** an analytic face was made of the region (else it stays facets) */
+  built: boolean;
+}
+
+export interface MeshNodeResultView {
+  mesh: string;
+  fitted: boolean;
+  closed: boolean;
+  triangles: number;
+  skipped: number;
+  faces: number;
+  shells: number;
+  nonManifoldEdges: number;
+  freeEdges: { a: Vec3; b: Vec3 }[];
+  regions: MeshRegionView[];
+  tolerance: number;
+  facets: number;
+  warnings: string[];
+}
+
 export interface FrameView {
   members: FrameMemberView[];
   rows: CutListRow[];
@@ -537,6 +573,8 @@ export interface FeatureView {
   curve?: CurveView;
   /** Frame and TrimExtendMember nodes: the members and the cut list. */
   frame?: FrameView;
+  /** MeshToBody, MeshFitSurfaces and MeshBoolean nodes: the check of the body, the recognised regions (docs/modeling/MESH_TO_BREP.md). */
+  meshResult?: MeshNodeResultView;
   /** Sketch3D node: the data and the solution of the last rebuild. */
   sketch3d?: Sketch3DData;
   sketch3dResult?: Sketch3DSolution;
@@ -1156,6 +1194,13 @@ export class PartDocumentHandle {
   meshGeometry(id: string): MeshGeometry;
   meshSection(id: string, plane: SectionPlane): MeshSectionResult;
   meshSectionSketch(id: string, plane: 'XY' | 'XZ' | 'YZ', offset: number): string;
+  /** Facets of a region of a built mesh node (triangle indices of the placed mesh). */
+  meshRegionTriangles(nodeId: string, region: number): Uint32Array;
+  meshRegionArea(nodeId: string, region: number): number;
+  /** The cut of a placed mesh by a plane as a new reference mesh; returns its id. */
+  clipMesh(id: string, plane: SectionPlane, cap?: boolean, newId?: string): string;
+  meshPointDistance(id: string, point: Vec3): number;
+  meshDistance(a: string, b: string): number;
   sections(): SavedSectionInfo[];
   addSection(spec: SavedSectionSpec): string;
   editSection(id: string, edits: SavedSectionSpec): void;

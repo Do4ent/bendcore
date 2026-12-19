@@ -688,6 +688,53 @@ val cutRowToJs(const m::CutListRow& r) {
     return o;
 }
 
+// Mesh node result (docs/modeling/MESH_TO_BREP.md): {mesh, fitted, closed, triangles, skipped, faces, shells,
+// nonManifoldEdges, freeEdges: [{a, b}], regions: [{index, kind, triangles, area, origin, axis, radius, halfAngle,
+// maxError, rmsError, built}], tolerance, facets, warnings}.
+val meshResultToJs(const m::MeshNodeResult& r) {
+    val o = val::object();
+    o.set("mesh", r.mesh);
+    o.set("fitted", r.fitted);
+    o.set("closed", r.info.closed);
+    o.set("triangles", static_cast<double>(r.info.triangles));
+    o.set("skipped", static_cast<double>(r.info.skipped));
+    o.set("faces", static_cast<double>(r.info.faces));
+    o.set("shells", static_cast<double>(r.info.shells));
+    o.set("nonManifoldEdges", static_cast<double>(r.info.nonManifoldEdges));
+    val free = val::array();
+    for (const auto& e : r.info.freeEdges) {
+        val f = val::object();
+        f.set("a", point(e.a));
+        f.set("b", point(e.b));
+        free.call<void>("push", f);
+    }
+    o.set("freeEdges", free);
+    val regions = val::array();
+    for (std::size_t i = 0; i < r.regions.size(); ++i) {
+        const m::MeshRegion& g = r.regions[i];
+        val e = val::object();
+        e.set("index", static_cast<double>(i));
+        e.set("kind", std::string(m::toString(g.kind)));
+        e.set("triangles", static_cast<double>(g.triangles.size()));
+        e.set("area", g.area);
+        e.set("origin", point(g.origin));
+        e.set("axis", point(g.axis));
+        e.set("radius", g.radius);
+        e.set("halfAngle", g.halfAngle);
+        e.set("maxError", g.maxError);
+        e.set("rmsError", g.rmsError);
+        e.set("built", g.built);
+        regions.call<void>("push", e);
+    }
+    o.set("regions", regions);
+    o.set("tolerance", r.tolerance);
+    o.set("facets", static_cast<double>(r.facets));
+    val warnings = val::array();
+    for (const auto& w : r.warnings) warnings.call<void>("push", w);
+    o.set("warnings", warnings);
+    return o;
+}
+
 val frameToJs(const m::FrameResult& f) {
     val o = val::object();
     val members = val::array();
@@ -867,6 +914,7 @@ val featureView(const m::FeatureInfo& f, std::size_t index) {
     }
     if (f.curve) o.set("curve", curveToJs(*f.curve));
     if (f.frame) o.set("frame", frameToJs(*f.frame));
+    if (f.meshResult) o.set("meshResult", meshResultToJs(*f.meshResult));
     if (f.sketch3d) o.set("sketch3d", sketch3dToJs(*f.sketch3d));
     if (f.curve && f.curve->sketch3d) o.set("sketch3dResult", sketch3dResultToJs(*f.curve->sketch3d));
     return o;
@@ -2930,6 +2978,60 @@ val docMeshSectionSketch(std::uint32_t handle, val id, val plane, val offset) {
     });
 }
 
+// Facets of region `region` of a built mesh node: Uint32Array of triangle indices of the placed mesh (for the highlight).
+val docMeshRegionTriangles(std::uint32_t handle, val node, val region) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        auto info = doc.feature(requireString(node, "node"));
+        if (!info) return failure(info.error());
+        if (!info.value().meshResult) throw InputError("the feature is not a built mesh node");
+        if (!region.isNumber()) throw InputError("region must be a number");
+        const double r = region.as<double>();
+        const auto& regions = info.value().meshResult->regions;
+        if (!(r >= 0.0) || r >= static_cast<double>(regions.size()) || r != std::floor(r)) throw InputError("no such region");
+        const auto& tris = regions[static_cast<std::size_t>(r)].triangles;
+        return success(val::global("Uint32Array").new_(emscripten::typed_memory_view(tris.size(), tris.data())));
+    });
+}
+
+val docMeshRegionArea(std::uint32_t handle, val node, val region) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        if (!region.isNumber()) throw InputError("region must be a number");
+        auto a = doc.meshRegionArea(requireString(node, "node"), static_cast<std::size_t>(region.as<double>()));
+        if (!a) return failure(a.error());
+        return success(val(a.value()));
+    });
+}
+
+// plane {origin, normal}, cap: boolean, newId?: string -> id of the new reference mesh.
+val docClipMesh(std::uint32_t handle, val id, val plane, val cap, val newId) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        if (!isObject(plane)) throw InputError("plane must be {origin, normal}");
+        const k::Point3 origin = vec3Arg(plane["origin"], "plane.origin");
+        const k::Point3 normal = vec3Arg(plane["normal"], "plane.normal");
+        if (!cap.isTrue() && !cap.isFalse()) throw InputError("cap must be a boolean");
+        auto r = doc.clipReferenceMesh(requireString(id, "id"), k::SectionPlane{origin, normal}, cap.isTrue(),
+                                       present(newId) ? requireString(newId, "newId") : std::string());
+        if (!r) return failure(r.error());
+        return success(val(r.value()));
+    });
+}
+
+val docMeshPointDistance(std::uint32_t handle, val id, val point) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        auto d = doc.referenceMeshPointDistance(requireString(id, "id"), vec3Arg(point, "point"));
+        if (!d) return failure(d.error());
+        return success(val(d.value()));
+    });
+}
+
+val docMeshDistance(std::uint32_t handle, val a, val b) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        auto d = doc.referenceMeshDistance(requireString(a, "a"), requireString(b, "b"));
+        if (!d) return failure(d.error());
+        return success(val(d.value()));
+    });
+}
+
 // Section of a target shape by the plane {origin, normal}: area and contour polylines.
 val docSection(std::uint32_t handle, val target, val plane, double deflection) {
     return withDocument(handle, [&](m::PartDocument& doc) {
@@ -3173,6 +3275,11 @@ EMSCRIPTEN_BINDINGS(bendcore_modeling) {
     emscripten::function("docMeshGeometry", &docMeshGeometry);
     emscripten::function("docMeshSection", &docMeshSection);
     emscripten::function("docMeshSectionSketch", &docMeshSectionSketch);
+    emscripten::function("docMeshRegionTriangles", &docMeshRegionTriangles);
+    emscripten::function("docMeshRegionArea", &docMeshRegionArea);
+    emscripten::function("docClipMesh", &docClipMesh);
+    emscripten::function("docMeshPointDistance", &docMeshPointDistance);
+    emscripten::function("docMeshDistance", &docMeshDistance);
     emscripten::function("docSections", &docSections);
     emscripten::function("docAddSection", &docAddSection);
     emscripten::function("docEditSection", &docEditSection);

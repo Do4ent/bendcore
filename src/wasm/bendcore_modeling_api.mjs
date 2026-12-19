@@ -530,6 +530,34 @@ export class PartDocumentHandle {
     return this.#call('docMeshSectionSketch', id, plane, offset);
   }
 
+  /** Facets (Uint32Array of triangle indices of the placed mesh) of region `region` of a built mesh node: for the highlight. */
+  meshRegionTriangles(nodeId, region) {
+    return this.#call('docMeshRegionTriangles', nodeId, region);
+  }
+
+  /** Area (mm^2) of region `region` of the mesh node. */
+  meshRegionArea(nodeId, region) {
+    return this.#call('docMeshRegionArea', nodeId, region);
+  }
+
+  /**
+   * Keeps the part of the placed mesh on the side the normal points away from, as a new reference mesh (STL, mm):
+   * { origin, normal }, cap (closed mesh: the cut is closed by a planar face), optional new id -> id.
+   */
+  clipMesh(id, plane, cap = true, newId = '') {
+    return this.#call('docClipMesh', id, plane, cap, newId);
+  }
+
+  /** Distance (mm) of a point [x, y, z] to the surface of the placed mesh. */
+  meshPointDistance(id, point) {
+    return this.#call('docMeshPointDistance', id, point);
+  }
+
+  /** Smallest distance (mm) between the surfaces of two placed meshes (vertex to triangle, both ways). */
+  meshDistance(a, b) {
+    return this.#call('docMeshDistance', a, b);
+  }
+
   /**
    * Saved sections (docs/ui/KERNEL_VIEWPORT.md, "Сохранённые сечения и измерения"), kept in the
    * file: [{ id, name, plane: 'X'|'Y'|'Z'|'datum', datum, offset, flip, visible, dangling, reason,
