@@ -952,6 +952,7 @@ Status registerPartFeatures(FeatureRegistry& registry) {
     features::addSurfaceFeatures(all);
     features::addDirectEditFeatures(all);
     features::addWrapFeatures(all);
+    features::addFrameFeatures(all);
     for (const auto& [type, factory] : all) {
         auto st = registry.add(type, factory);
         if (!st) return st;

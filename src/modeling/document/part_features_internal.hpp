@@ -94,6 +94,9 @@ Result<FeatureOutput> surfaceThroughContours(
 // Direct editing: ImportBody, DeleteFaceHeal, OffsetFaces, MoveFace, ChangeFilletRadius, ChangeChamfer, EditHole,
 // EditBoss, FaceDimension (direct_edit_features.cpp, docs/modeling/DIRECT_EDIT.md).
 void addDirectEditFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
+
+// Frames: Frame, TrimExtendMember (frame_features.cpp, docs/modeling/FRAMES.md).
+void addFrameFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 // Sketch3D (sketch3d_features.cpp, docs/modeling/SKETCH3D.md).
 void addSketch3DFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 

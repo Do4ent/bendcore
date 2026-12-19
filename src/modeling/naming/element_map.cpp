@@ -500,6 +500,10 @@ void nameBodies(const NamingRequest& request, const kernel::ShapeIndexMap& solid
     if (input)
         for (std::size_t b = 0; b < input->bodyCount(); ++b) in.emplace_back(input->body(b), input->bodyName(b));
     nameBodyGroup(request, solids, in, names);
+    for (const auto& [shape, name] : request.bodyNames) {
+        const int i = solids.FindIndex(shape);
+        if (i > 0) names[static_cast<std::size_t>(i - 1)] = name;
+    }
 }
 
 void nameSurfaces(const NamingRequest& request, const std::vector<TopoDS_Shape>& surfaces, std::vector<std::string>& names) {

@@ -63,7 +63,7 @@ test.beforeEach(async ({ page }) => {
 
 test('part ribbon: tabs, commands, unavailable commands, tooltip, display mode, collapsing, sketch ribbon', async ({ page }) => {
   // Tabs of the part editor; the first one is "Эскиз".
-  await expect(page.getByRole('tab')).toHaveText(['Эскиз', 'Операции', 'Массивы', 'Вспомогательная геометрия', 'Анализ']);
+  await expect(page.getByRole('tab')).toHaveText(['Эскиз', 'Операции', 'Массивы', 'Вспомогательная геометрия', 'Рама', 'Анализ']);
   await expect(ribbon(page)).toHaveAttribute('data-active-tab', 'sketch');
   await page.getByTestId('ribbon-tab-patterns').click();
   await expect(ribbon(page)).toHaveAttribute('data-active-tab', 'patterns');

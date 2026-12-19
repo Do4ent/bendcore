@@ -8,6 +8,7 @@
 #include <bendcore/modeling/curves.hpp>
 #include <bendcore/modeling/feature_table.hpp>
 #include <bendcore/modeling/features.hpp>
+#include <bendcore/modeling/frame.hpp>
 #include <bendcore/modeling/gear.hpp>
 #include <bendcore/modeling/naming.hpp>
 #include <bendcore/modeling/parametrics.hpp>
@@ -109,6 +110,10 @@ struct FeatureOutput {
     // EquationCurve; docs/modeling/CURVES_LEVEL2.md): the curve that the node adds. Like a sketch or a
     // datum it does not change the body.
     std::shared_ptr<const CurveResult> curve;
+    // Frame nodes (Frame, TrimExtendMember; docs/modeling/FRAMES.md): the members and the cut list.
+    std::shared_ptr<const FrameResult> frame;
+    // Names of result solids that the feature gives itself (the position of a frame member): the solid and its name.
+    std::vector<std::pair<TopoDS_Shape, std::string>> bodyNames;
     // Patterns (LinearPattern, CircularPattern, BodyLinearPattern, BodyCircularPattern): rigid
     // transforms of the copies in part coordinates, seed excluded, in the order of the feature
     // (FeatureResult::copies). Mirrors are not listed (a reflection is no component placement).
@@ -135,6 +140,7 @@ struct LinkedFeature {
     std::shared_ptr<const SketchResult> sketch;
     std::shared_ptr<const DatumResult> datum;
     std::shared_ptr<const CurveResult> curve;
+    std::shared_ptr<const FrameResult> frame;
     // Runs the node again with other values of its parameters (name -> value replaces the
     // evaluated parameter) on the body the node saw at the last rebuild, with its references,
     // options, links and sketch. Used by the variational pattern. Failure: unknown parameter, a
@@ -293,6 +299,7 @@ struct FeatureInfo {
     std::shared_ptr<const SketchResult> sketchResult;
     std::shared_ptr<const DatumResult> datum;
     std::shared_ptr<const CurveResult> curve;
+    std::shared_ptr<const FrameResult> frame;  // Frame and TrimExtendMember nodes
     TopoDS_Shape tool;
     std::vector<gp_Trsf> copies;  // FeatureOutput::copies of the last build
     int orientation = 1;          // FeatureOutput::orientation of the last build
@@ -649,6 +656,12 @@ public:
     // Replaces the data of a Sketch3D node (B2b). Errors: unknown feature, a feature without 3D sketch data,
     // malformed data or an expression that does not parse.
     Status setSketch3D(const std::string& id, Sketch3DData sketch);
+    // Cut list of a frame node (docs/modeling/FRAMES.md): the rows of the node `id`, or of the last frame node
+    // when `id` is empty. Errors: no such node, the node is not a frame node or is not built.
+    Result<std::vector<CutListRow>> cutList(const std::string& id = {}) const;
+    // The same as CSV (cutListCsv).
+    Result<std::string> exportCutListCsv(const std::string& id = {}) const;
+
     // Solves 3D sketch data that is not (yet) in the document, for the editor: expressions are evaluated with the
     // variables of the document, the references (slots vertices, edges, faces) are resolved against the body
     // before node `beforeId` (empty: the final body). Conflicting constraints are reported, not an error.
@@ -820,7 +833,8 @@ public:
     // MoveFace, ChangeFilletRadius, ChangeChamfer, EditHole, EditBoss, FaceDimension); version 20 adds the
     // surface operations on bodies (B4b).
     // Version 22 adds the text of a sketch and the nodes Wrap and Emboss (C1, docs/modeling/TEXT_WRAP.md).
-    static constexpr int kFormatVersion = 22;
+    // Version 23 adds the frames (C2a: the nodes Frame and TrimExtendMember, docs/modeling/FRAMES.md).
+    static constexpr int kFormatVersion = 23;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).

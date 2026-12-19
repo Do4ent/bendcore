@@ -7,7 +7,7 @@
  */
 
 import React from 'react';
-import type { DerivedSourceView, FeatureTypeSpec, FeatureView, HoleStandards } from '../../wasm/bendcore_modeling_api.mjs';
+import type { DerivedSourceView, FeatureTypeSpec, FeatureView, FrameProfileLibrary, HoleStandards } from '../../wasm/bendcore_modeling_api.mjs';
 import { FeatureForm, eligibleLinks, missingInputs, withTemplateKind } from './featureForm';
 import { visibleSpec } from './dressUpForm';
 import { isHoleType, limitOption, optionValue, tableDimensions, withHoleOption } from './holeForm';
@@ -17,6 +17,7 @@ import type { MessageKey } from '../app/i18n';
 import { SketchTemplateForm, sketchDimensions } from './sketchDimensions';
 import { KernelMessageText } from '../app/KernelMessageText';
 import TableEditor from './TableEditor';
+import FrameFields from './FrameFields';
 import type { FormTable } from './TableEditor';
 
 export interface FeaturePanelProps {
@@ -44,7 +45,12 @@ export interface FeaturePanelProps {
   onImportCsv?: (text: string, columns: string[] | null, maxRows: number) => Promise<FormTable>;
   /** Parts inserted with a link (derived part): the choice of the source and the names of its bodies. */
   derivedSources?: readonly DerivedSourceView[];
+  /** Library of frame profiles (C2a): the choice of the standard and the size of a Frame node. */
+  frameLibrary?: FrameProfileLibrary | null;
 }
+
+/** Options of a Frame node that FrameFields edits (the generic form skips them). */
+const FRAME_OWN_OPTIONS: ReadonlySet<string> = new Set(['standard', 'designation', 'groups', 'joints']);
 
 const fmt = (v: number) => (Number.isFinite(v) ? Number(v.toFixed(4)).toString() : String(v));
 
@@ -79,10 +85,12 @@ const FeaturePanel: React.FC<FeaturePanelProps> = ({
   holeStandards = null,
   onImportCsv,
   derivedSources = [],
+  frameLibrary = null,
 }) => {
   const { t } = useI18n();
   // Fillet, chamfer and shell show the fields of the chosen mode only (dressUpForm.ts).
-  const shown = visibleSpec(spec, form);
+  const shown0 = visibleSpec(spec, form);
+  const shown = spec.type === 'Frame' ? { ...shown0, options: shown0.options.filter((o) => !FRAME_OWN_OPTIONS.has(o.name)) } : shown0;
   const slot = (s: string) => caption(t, 'part.slot.', s);
   const dimsOfTable = tableDimensions(form, holeStandards);
   const tableHint = dimsOfTable
@@ -200,6 +208,8 @@ const FeaturePanel: React.FC<FeaturePanelProps> = ({
           ))}
         </fieldset>
       )}
+
+      {spec.type === 'Frame' && <FrameFields form={form} library={frameLibrary} anchors={frameLibrary?.anchors ?? []} onChange={onChange} />}
 
       {shown.options.length > 0 && (
         <fieldset className="pm-group">

@@ -23,6 +23,7 @@ import type {
   FeatureTypeSpec,
   FeatureView,
   HoleStandards,
+  FrameProfileLibrary,
   LibraryMaterial,
   MeasureSpecWithMesh,
   ModelingKernel,
@@ -60,6 +61,7 @@ import { MeasurePanel, SectionPanel } from '../kernel/ViewToolsPanel';
 import { SavedMeasurementsPanel, SavedSectionsPanel } from '../kernel/SavedViewsPanel';
 import AnalysisPanel from './AnalysisPanel';
 import RecognizedPanel from './RecognizedPanel';
+import CutListPanel from './CutListPanel';
 import type { AnalysisHighlight } from './AnalysisPanel';
 import type { AnalysisOverlay } from '../kernel/KernelViewport';
 import ExportDialog from '../exchange/ExportDialog';
@@ -363,6 +365,9 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
   const [analysisKind, setAnalysisKind] = useState<AnalysisKind | null>(null);
   /** Panel of the elements recognised in the body (direct editing, B5). */
   const [recognizedOpen, setRecognizedOpen] = useState(false);
+  const [cutListOpen, setCutListOpen] = useState(false);
+  const [cutListFrame, setCutListFrame] = useState<string | null>(null);
+  const [frameLibrary, setFrameLibrary] = useState<FrameProfileLibrary | null>(null);
   const [analysisOverlay, setAnalysisOverlay] = useState<AnalysisOverlay | null>(null);
   const [analysisHighlight, setAnalysisHighlight] = useState<AnalysisHighlight | null>(null);
   /** Export dialog (docs/modeling/EXCHANGE_LEVEL2.md): the format a ribbon command preselects. */
@@ -653,6 +658,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       const cat = await client.root.catalog();
       const standards = await Promise.resolve(client.root.holeStandards()).catch(() => null);
       const library = await client.root.materials();
+      const frameProfiles = await Promise.resolve(client.root.frameProfiles()).catch(() => null);
       let doc: PartDoc;
       let restored: { record: JournalRecord | null; outcome: RecoveryOutcome } | null = null;
       const stored = initial?.journal ? unpackJournal(initial.journal, initial.text) : null;
@@ -680,6 +686,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       setKernel(client);
       setCatalog(cat);
       setHoleStandards(standards);
+      setFrameLibrary(frameProfiles);
       setMaterials(library);
       setStatus('ready');
       baselineRef.current = !!initial && !initialDirty && restored !== null;
@@ -1793,6 +1800,8 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       measuring: tools.measurePanel.active,
       analysis: analysisKind,
       recognized: recognizedOpen,
+      cutList: cutListOpen,
+      hasFrame: snapshot.features.some((f) => f.frame),
       section: tools.sectionPanel && !tools.sectionPanel.disabled && !busyPanel ? tools.sectionPanel.state.enabled : null,
       configurationRows: snapshot.configurations?.rows.length ?? 0,
       bodies: snapshot.properties?.counts.solids ?? 0,
@@ -1833,6 +1842,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       toggleMeasure: () => tools.measurePanel.onActive(!tools.measurePanel.active),
       toggleAnalysis: (kind) => setAnalysisKind((k) => (k === kind ? null : kind)),
       toggleRecognized: () => setRecognizedOpen((o) => !o),
+      toggleCutList: () => setCutListOpen((o) => !o),
       importBody: (e) => {
         const file = e.target.files?.[0];
         if (file) void importBody(file);
@@ -2254,6 +2264,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
                 holeStandards={holeStandards}
                 onImportCsv={(text, columns, maxRows) => Promise.resolve(kernel!.root.tableFromCsv(text, columns, maxRows))}
                 derivedSources={snapshot.derived}
+                frameLibrary={frameLibrary}
               />
             ) : (
               <p className="pm-hint">{t('part.hint')}</p>
@@ -2382,6 +2393,23 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
                 remove={(id) => void run((d) => d.removeAnalysis(id))}
                 onOverlay={setAnalysisOverlay}
                 onHighlight={setAnalysisHighlight}
+              />
+            )}
+            {cutListOpen && (
+              <CutListPanel
+                frames={snapshot.features.filter((f) => f.frame).map((f) => ({ id: f.id, label: f.label || f.id, rows: f.frame!.rows }))}
+                selected={cutListFrame}
+                onSelect={setCutListFrame}
+                onExportCsv={(id) => {
+                  const doc = docRef.current;
+                  if (!doc) return;
+                  void Promise.resolve(doc.exportCutListCsv(id))
+                    .then((csv) => downloadText(`${fileNameRef.current.replace(/\.json$/i, '')}.${id}.cutlist.csv`, csv, 'text/csv'))
+                    .catch((e) => {
+                      if (!isCancelled(e)) setError(describeError(e));
+                    });
+                }}
+                onClose={() => setCutListOpen(false)}
               />
             )}
             {recognizedOpen && (
