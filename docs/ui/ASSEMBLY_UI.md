@@ -100,12 +100,13 @@ try {
 | `insertPart({name, format: 'part-json' \| 'step', data, placement, properties, fixed, parent, beside})` | `PartDocument::fromJson` + `partDataFromDocument` (карта имён элементов) или `kernel::readStep`; `addPart` + `addOccurrence`; `beside` — габарит детали на 20 мм правее габарита сборки по +X, низ на уровне низа сборки |
 | `insertPart({…, source, configuration})` | документ детали с таблицей параметров регистрируется как источник детали (`source`, по умолчанию `<name>.part.json`), определение получает источник `<source>` или `<source>#<configuration>` (`addPartFromSource`, свойства исполнения); повторная вставка того же источника и исполнения — то же определение |
 | `insertOccurrence({definition, …})` | ещё одно вхождение того же определения |
+| `setOccurrence(id, {flexible})`, `setComponent(path, {placement, fixed})`, `dragBeginComponent(path, point)`, `addMate({…, definition})` | гибкие подсборки (`ASSEMBLY_DOCUMENT.md`, раздел 16): режим вхождения, положение и фиксация детали гибкой подсборки по пути `[вхождение, …, деталь]`, перетаскивание детали, сопряжение, записанное в определение подсборки; `state()` отдаёт `flexible`, `components` и `definitionMates` |
 | `insertSubassembly({source, …})` | `addSubassemblyFromSource`: текст файла подсборки берётся из `AssemblyKernel.registerSource(name, text)` |
 | `removeOccurrence`, `setOccurrence(id, {fixed, suppressed, name, designation, placement, color, configuration})`, `setProperties(def, {designation, name, material, density})` | правка состава; `configuration` — `setOccurrenceConfiguration` (исполнение документа детали или внешней подсборки, `''` — как сохранена; шаг истории «Component configuration») |
 | `addMate`, `editMate`, `removeMate`, `setMateSuppressed`, `solve()` | сопряжения: `type` — `coincident`, `concentric`, `distance`, `angle` (значение в градусах), `parallel`, `perpendicular`, `tangent` (`internal`), `rigid`; `alignment` — `closest`, `aligned`, `anti-aligned`; ссылки `{path, kind: face/edge/vertex, index \| name, use: auto/axis/point}` |
 | `dragBegin(occ, point)`, `dragMove(target)`, `dragEnd()`, `dragCancel()` | перетаскивание: рабочая копия документа решается `AssemblyDocument::drag` (мягкая цель, затем жёсткие сопряжения); `dragEnd` записывает копию одним шагом «Drag component»; во время перетаскивания правки отклоняются |
 | `addPattern({kind: linear \| circular \| feature, seed, …})`, `removePattern` | массивы компонентов (угловой шаг кругового — в градусах) |
-| `addExplodedView({name, steps: [{occurrences, direction, distance}]})`, `removeExplodedView` | разнесённые виды |
+| `addExplodedView({name, steps: [{occurrences, nested, direction, distance}]})`, `removeExplodedView` | разнесённые виды; `nested` — пути `[вхождение, …, вложенное]` (`ASSEMBLY_DOCUMENT.md`, раздел 7) |
 | `tessellate({params, skip, view, progress})` | сетка каждого определения детали в её СК (ключ — по форме OCCT, сетки повторно не передаются, если ключ в `skip`) и все вхождения с мировой матрицей; `view/progress` — положения разнесённого вида (`explodedPlacements`, документ не меняется) |
 | `placements({view, progress})` | только мировые положения (ползунок разнесённого вида) |
 | `element(ref)` | тип геометрии элемента, имя из карты элементов, сущность сопряжения в мировой СК |
@@ -458,6 +459,17 @@ node tests/assembly-fixtures/make_parts.mjs --module build-wasm/wasm_modeling
 экспорт CSV с запятой (заголовок и строка «-01;;1;-01»), импорт исправленного текста меняет
 наименование -01, активное исполнение сохраняется.
 
+## Гибкие подсборки
+
+Дерево сборки: у подсборки метка «Жёсткая» / «Гибкая» (`data-testid=mode-<id>`, атрибут
+`data-flexible`) и кнопка-переключатель (`flex-<id>`, `aria-pressed`); переключение — одна запись
+истории («Flexible subassembly» / «Rigid subassembly»). Детали гибкой подсборки перетаскиваются
+(`dragBeginComponent`); строка вложенного компонента в дереве выбирается щелчком и
+используется шагом разнесённого вида «Добавить шаг для вложенного компонента»
+(`explode-add-nested-step`). Тексты — RU/EN, `src/ui/app/messages/assembly.ts`. Проверка:
+Jest `assemblyTreeFlexible`, node `tests/wasm/assembly_flexible.test.mjs`
+(`wasm_assembly_flexible`), Playwright `tests/e2e-assembly/flexible.spec.ts`.
+
 ## Выполнение в Web Worker (фаза 5)
 
 Страница вызывает модуль не напрямую, а через воркер (`docs/ui/APP_SHELL.md`): загрузчик
@@ -480,8 +492,8 @@ node tests/assembly-fixtures/make_parts.mjs --module build-wasm/wasm_modeling
   новой странице такая деталь берётся из встроенной геометрии, `MissingEmbedded`, пока документ
   детали не вставлен заново).
 - Вершины в сборке не выбираются (в сетках сборки нет положений вершин); рамка считается по
-  проекции без учёта закрытости; перетаскивание — только вхождений верхнего уровня (вложенное
-  перетаскивает свою подсборку). Площадь сечения сборки — сумма по деталям (перекрытия считаются
+  проекции без учёта закрытости; перетаскивание — вхождений верхнего уровня (вложенное
+  перетаскивает свою подсборку, кроме деталей гибкой подсборки, которые тянутся по отдельности). Площадь сечения сборки — сумма по деталям (перекрытия считаются
   дважды).
 - Плоскость перетаскивания — плоскость грани или камеры; для движений, перпендикулярных
   обеим, нужно несколько жестов.

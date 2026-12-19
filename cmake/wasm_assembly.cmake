@@ -50,6 +50,13 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_document.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_document PROPERTIES TIMEOUT 600)
+  # Flexible subassemblies: the law of motion against the flat assembly and formulas, two
+  # occurrences in different positions, the Rigid/Flexible switch, nested exploded steps
+  # (docs/assembly/ASSEMBLY_DOCUMENT.md, section 16).
+  add_test(NAME wasm_assembly_flexible
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_flexible.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_flexible PROPERTIES TIMEOUT 300)
   # Component configurations: two components of different configurations of one part document,
   # BOM and mass by configuration (docs/assembly/ASSEMBLY_DOCUMENT.md, "Исполнения деталей").
   add_test(NAME wasm_assembly_configurations
