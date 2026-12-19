@@ -59,6 +59,7 @@ import type { ReferenceMeshEdits } from '../kernel/ReferenceMeshPanel';
 import { MeasurePanel, SectionPanel } from '../kernel/ViewToolsPanel';
 import { SavedMeasurementsPanel, SavedSectionsPanel } from '../kernel/SavedViewsPanel';
 import AnalysisPanel from './AnalysisPanel';
+import MoldCheckPanel from './MoldCheckPanel';
 import RecognizedPanel from './RecognizedPanel';
 import type { AnalysisHighlight } from './AnalysisPanel';
 import type { AnalysisOverlay } from '../kernel/KernelViewport';
@@ -363,6 +364,8 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
   const [analysisKind, setAnalysisKind] = useState<AnalysisKind | null>(null);
   /** Panel of the elements recognised in the body (direct editing, B5). */
   const [recognizedOpen, setRecognizedOpen] = useState(false);
+  /** The panel of the check before the mould split (D1) is open. */
+  const [moldCheckOpen, setMoldCheckOpen] = useState(false);
   const [analysisOverlay, setAnalysisOverlay] = useState<AnalysisOverlay | null>(null);
   const [analysisHighlight, setAnalysisHighlight] = useState<AnalysisHighlight | null>(null);
   /** Export dialog (docs/modeling/EXCHANGE_LEVEL2.md): the format a ribbon command preselects. */
@@ -1793,6 +1796,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       measuring: tools.measurePanel.active,
       analysis: analysisKind,
       recognized: recognizedOpen,
+      moldCheck: moldCheckOpen,
       section: tools.sectionPanel && !tools.sectionPanel.disabled && !busyPanel ? tools.sectionPanel.state.enabled : null,
       configurationRows: snapshot.configurations?.rows.length ?? 0,
       bodies: snapshot.properties?.counts.solids ?? 0,
@@ -1833,6 +1837,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       toggleMeasure: () => tools.measurePanel.onActive(!tools.measurePanel.active),
       toggleAnalysis: (kind) => setAnalysisKind((k) => (k === kind ? null : kind)),
       toggleRecognized: () => setRecognizedOpen((o) => !o),
+      toggleMoldCheck: () => setMoldCheckOpen((o) => !o),
       importBody: (e) => {
         const file = e.target.files?.[0];
         if (file) void importBody(file);
@@ -2382,6 +2387,21 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
                 remove={(id) => void run((d) => d.removeAnalysis(id))}
                 onOverlay={setAnalysisOverlay}
                 onHighlight={setAnalysisHighlight}
+              />
+            )}
+            {moldCheckOpen && (
+              <MoldCheckPanel
+                check={(pull, threshold) => {
+                  const doc = docRef.current;
+                  if (!doc) return Promise.reject(new Error(t('part.failed')));
+                  return doc.moldCheck('final', pull, threshold);
+                }}
+                modelKey={mesh}
+                onHighlight={setAnalysisHighlight}
+                onClose={() => {
+                  setMoldCheckOpen(false);
+                  setAnalysisHighlight(null);
+                }}
               />
             )}
             {recognizedOpen && (

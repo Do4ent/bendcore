@@ -535,11 +535,10 @@ Result<FeatureResult> moldSplit(const TopoDS_Shape& target, const MoldSplitParam
                 return Error{ErrorCode::OperationFailed, "a piece of the blank lies on the parting plane: its side is undefined"};
             (h > level ? matrix : punch).push_back(piece);
         }
-        if (matrix.empty() || punch.empty()) {
-            std::string msg = "the parting surface does not divide the blank into two halves";
-            if (!p.extend) msg += ": widen it so that it reaches the walls of the blank (at least " + std::to_string(0.5 * diag) + " mm) or extend it";
-            return Error{ErrorCode::OperationFailed, msg};
-        }
+        if (matrix.empty() || punch.empty())
+            return Error{ErrorCode::OperationFailed,
+                         p.extend ? "the parting surface does not divide the blank into two halves"
+                                  : "the parting surface does not divide the blank into two halves: widen it so that it reaches the walls of the blank or extend it"};
 
         // Signs: the faces of the part extended along their direction through the blank, minus the part.
         std::vector<TopoDS_Shape> signSolids;
