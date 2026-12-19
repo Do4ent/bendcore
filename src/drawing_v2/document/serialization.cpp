@@ -497,6 +497,7 @@ Result<std::string> DrawingDocument::toJson() const {
                     {"hidden", v.hidden},
                     {"centerLines", v.centerLines},
                     {"threads", v.threads},
+                    {"welds", v.welds},
                     {"gears", v.gears},
                     {"autoBalloons", v.autoBalloons},
                     {"method", enumName(v.method, kHlr)},
@@ -730,6 +731,7 @@ Result<DrawingDocument> DrawingDocument::fromJson(std::string_view text, int* lo
                 v.hidden = flag(jv, "hidden", true);
                 v.centerLines = flag(jv, "centerLines", true);
                 v.threads = flag(jv, "threads", true);
+                v.welds = flag(jv, "welds", true);
                 v.gears = flag(jv, "gears", true);
                 v.rotated = flag(jv, "rotated", false);
                 v.flatRotation = integer(jv, "flatRotation", 0);

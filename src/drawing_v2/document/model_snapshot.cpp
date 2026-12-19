@@ -187,11 +187,17 @@ Result<ModelSnapshot> snapshotPart(const modeling::PartDocument& document, const
     s.measurements = partMeasurements(document, named, !s.gears.empty());
     s.named = std::make_shared<const modeling::NamedShape>(std::move(named));
     s.historyNames = true;
+    if (auto w = document.weldList(); w) s.welds = std::move(w).value();
     s.properties = properties;
     s.documentProperties = partDocumentProperties(document);
     auto hash = views::shapeContentHash(s.shape);
     if (!hash) return hash.error();
     s.contentHash = hash.value();
+    // Швы не меняют форму, если они косметические: хэш включает их параметры, чтобы чертёж обновлялся.
+    for (const modeling::WeldSeam& w : s.welds) {
+        s.contentHash = s.contentHash * 1099511628211ull ^ std::hash<std::string>{}(w.name + w.designation + w.standard + w.kind);
+        s.contentHash = s.contentHash * 1099511628211ull ^ std::hash<double>{}(w.leg * 31.0 + w.length + w.dashLength + w.pitch);
+    }
     // Листовая деталь: плоский образец для вида «Развёртка». Параметры листа берутся из атрибутов
     // граней итогового тела; не листовая деталь развёртки не имеет (flatError пуст), ошибка
     // построения развёртки — в flatError (вид «Развёртка» сообщит её при обновлении).

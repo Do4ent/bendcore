@@ -1350,6 +1350,20 @@ export default function DrawingEditorApp({
                       </label>
                     </div>
                   )}
+                  {(selected.kind === 'base' || selected.kind === 'projected' || selected.kind === 'auxiliary') && (
+                    <label className="dr-check">
+                      <input
+                        type="checkbox"
+                        data-testid="view-welds"
+                        checked={selected.welds !== false}
+                        onChange={(e) => {
+                          const welds = e.target.checked;
+                          run(t('drawing.done.weldsChanged'), (d) => d.setView(sheet.id, selected.id, { welds }));
+                        }}
+                      />
+                      {t('drawing.showWelds')}
+                    </label>
+                  )}
                   {selected.kind === 'auxiliary' && (
                     <label className="dr-check">
                       <input
