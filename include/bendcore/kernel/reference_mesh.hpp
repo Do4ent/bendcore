@@ -22,9 +22,9 @@
 
 namespace bendcore::kernel {
 
-enum class MeshFileFormat { Stl, ThreeMf };
+enum class MeshFileFormat { Stl, ThreeMf, Obj };
 
-// "stl" | "3mf"; from a file name: the extension, case-insensitive.
+// "stl" | "3mf" | "obj"; from a file name: the extension, case-insensitive.
 const char* toString(MeshFileFormat format) noexcept;
 std::optional<MeshFileFormat> meshFileFormatFromString(std::string_view text) noexcept;
 std::optional<MeshFileFormat> meshFileFormatOfName(std::string_view fileName) noexcept;
@@ -35,7 +35,7 @@ struct MeshReadLimits {
 };
 
 struct MeshReadReport {
-    std::string encoding;            // "binary" | "ascii" (STL), "3mf"
+    std::string encoding;            // "binary" | "ascii" (STL), "3mf", "obj"
     std::size_t facetsRead = 0;      // triangles in the file
     std::size_t degenerateDropped = 0;  // zero-area triangles (and triangles collapsed by welding)
     std::size_t objects = 1;         // 3MF build items
@@ -49,7 +49,8 @@ struct ReferenceMeshData {
 // Reads a mesh file. Errors:
 //   InvalidInput  empty file, file over limits.maxBytes, more than limits.maxTriangles,
 //                 no triangle of non-zero area;
-//   ParseError    truncated or malformed binary/ASCII STL, non-finite coordinates, 3MF
+//   ParseError    truncated or malformed binary/ASCII STL, OBJ (a face index out of range, a bad number),
+//                 non-finite coordinates, 3MF
 //                 without a model part, malformed model XML;
 //   Unsupported   3MF components or a deflated 3MF entry in a build without zlib.
 // Vertices are welded by exact equality of their coordinates; a triangle is degenerate when its

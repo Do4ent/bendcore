@@ -2072,7 +2072,7 @@ val asmInsertMesh(std::uint32_t handle, val spec) {
             format = *f;
         } else {
             const auto f = k::meshFileFormatOfName(fileName);
-            if (!f) throw InputError("mesh file '" + fileName + "' is neither .stl nor .3mf");
+            if (!f) throw InputError("mesh file '" + fileName + "' is neither .stl, .3mf nor .obj");
             format = *f;
         }
         std::string data;

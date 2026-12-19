@@ -16,6 +16,7 @@ import { partEn, partRu } from './messages/part';
 import { sketchEn, sketchRu } from './messages/sketch';
 import { sketch3dEn, sketch3dRu } from './messages/sketch3d';
 import { frameEn, frameRu } from './messages/frame';
+import { meshEn, meshRu } from './messages/mesh';
 import { assemblyEn, assemblyRu } from './messages/assembly';
 import { drawingEn, drawingRu } from './messages/drawing';
 import { viewerEn, viewerRu } from './messages/viewer';
@@ -28,11 +29,11 @@ import { analysisEn, analysisRu } from './messages/analysis';
 export type Lang = 'ru' | 'en';
 export const LANGS: Lang[] = ['ru', 'en'];
 
-export const ru = { ...shellRu, ...partRu, ...sketchRu, ...sketch3dRu, ...frameRu, ...assemblyRu, ...drawingRu, ...viewerRu, ...exchangeRu, ...kernelRu, ...toolsRu, ...ribbonRu, ...analysisRu } as const;
+export const ru = { ...shellRu, ...partRu, ...sketchRu, ...sketch3dRu, ...frameRu, ...meshRu, ...assemblyRu, ...drawingRu, ...viewerRu, ...exchangeRu, ...kernelRu, ...toolsRu, ...ribbonRu, ...analysisRu } as const;
 
 export type MessageKey = keyof typeof ru;
 
-export const en: Record<MessageKey, string> = { ...shellEn, ...partEn, ...sketchEn, ...sketch3dEn, ...frameEn, ...assemblyEn, ...drawingEn, ...viewerEn, ...exchangeEn, ...kernelEn, ...toolsEn, ...ribbonEn, ...analysisEn };
+export const en: Record<MessageKey, string> = { ...shellEn, ...partEn, ...sketchEn, ...sketch3dEn, ...frameEn, ...meshEn, ...assemblyEn, ...drawingEn, ...viewerEn, ...exchangeEn, ...kernelEn, ...toolsEn, ...ribbonEn, ...analysisEn };
 
 /** The per-area dictionaries, for the test that no key is defined twice. */
 export const AREAS: Record<string, { ru: Record<string, string>; en: Record<string, string> }> = {
@@ -41,6 +42,7 @@ export const AREAS: Record<string, { ru: Record<string, string>; en: Record<stri
   sketch: { ru: sketchRu, en: sketchEn },
   sketch3d: { ru: sketch3dRu, en: sketch3dEn },
   frame: { ru: frameRu, en: frameEn },
+  mesh: { ru: meshRu, en: meshEn },
   assembly: { ru: assemblyRu, en: assemblyEn },
   drawing: { ru: drawingRu, en: drawingEn },
   viewer: { ru: viewerRu, en: viewerEn },

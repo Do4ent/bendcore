@@ -63,6 +63,7 @@ import AnalysisPanel from './AnalysisPanel';
 import MoldCheckPanel from './MoldCheckPanel';
 import RecognizedPanel from './RecognizedPanel';
 import CutListPanel from './CutListPanel';
+import MeshPanel from './MeshPanel';
 import type { AnalysisHighlight } from './AnalysisPanel';
 import type { AnalysisOverlay } from '../kernel/KernelViewport';
 import ExportDialog from '../exchange/ExportDialog';
@@ -367,6 +368,11 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
   /** Panel of the elements recognised in the body (direct editing, B5). */
   const [recognizedOpen, setRecognizedOpen] = useState(false);
   const [cutListOpen, setCutListOpen] = useState(false);
+  /** Mesh panel (D2): the node shown, the highlighted region and the facets of it. */
+  const [meshPanelOpen, setMeshPanelOpen] = useState(false);
+  const [meshNode, setMeshNode] = useState<string | null>(null);
+  const [meshHighlight, setMeshHighlight] = useState<{ node: string; region: number } | null>(null);
+  const [meshHighlightTriangles, setMeshHighlightTriangles] = useState<{ mesh: string; triangles: Uint32Array } | null>(null);
   const [cutListFrame, setCutListFrame] = useState<string | null>(null);
   const [frameLibrary, setFrameLibrary] = useState<FrameProfileLibrary | null>(null);
   /** The panel of the check before the mould split (D1) is open. */
@@ -1061,9 +1067,11 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     () =>
       visibleMeshes.flatMap((m) => {
         const g = meshGeoms.get(m.id);
-        return g ? [{ key: m.id, positions: g.positions, indices: g.indices, opacity: m.opacity }] : [];
+        return g
+          ? [{ key: m.id, positions: g.positions, indices: g.indices, opacity: m.opacity, highlight: meshHighlightTriangles?.mesh === m.id ? meshHighlightTriangles.triangles : null }]
+          : [];
       }),
-    [visibleMeshes, meshGeoms],
+    [visibleMeshes, meshGeoms, meshHighlightTriangles],
   );
   const visibleMeshIdsRef = useRef<string[]>([]);
   visibleMeshIdsRef.current = visibleMeshes.map((m) => m.id);
@@ -1804,6 +1812,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       analysis: analysisKind,
       recognized: recognizedOpen,
       cutList: cutListOpen,
+      meshPanel: meshPanelOpen,
       hasFrame: snapshot.features.some((f) => f.frame),
       moldCheck: moldCheckOpen,
       section: tools.sectionPanel && !tools.sectionPanel.disabled && !busyPanel ? tools.sectionPanel.state.enabled : null,
@@ -1848,6 +1857,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       toggleRecognized: () => setRecognizedOpen((o) => !o),
       toggleCutList: () => setCutListOpen((o) => !o),
       toggleMoldCheck: () => setMoldCheckOpen((o) => !o),
+      toggleMeshPanel: () => setMeshPanelOpen((o) => !o),
       importBody: (e) => {
         const file = e.target.files?.[0];
         if (file) void importBody(file);
@@ -2270,6 +2280,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
                 onImportCsv={(text, columns, maxRows) => Promise.resolve(kernel!.root.tableFromCsv(text, columns, maxRows))}
                 derivedSources={snapshot.derived}
                 frameLibrary={frameLibrary}
+                meshes={meshes.map((m) => ({ id: m.id, label: m.label }))}
               />
             ) : (
               <p className="pm-hint">{t('part.hint')}</p>
@@ -2429,6 +2440,46 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
                 onClose={() => {
                   setMoldCheckOpen(false);
                   setAnalysisHighlight(null);
+                }}
+              />
+            )}
+            {meshPanelOpen && (
+              <MeshPanel
+                nodes={snapshot.features.filter((f) => f.meshResult).map((f) => ({ id: f.id, label: f.label || f.id, result: f.meshResult! }))}
+                meshes={meshes.map((m) => ({ id: m.id, label: m.label, closed: m.properties.closed, volume: m.properties.volume ?? 0 }))}
+                selectedNode={meshNode}
+                onSelectNode={setMeshNode}
+                highlight={meshHighlight}
+                onHighlight={(h) => {
+                  setMeshHighlight(h);
+                  const node = h ? snapshot.features.find((f) => f.id === h.node) : null;
+                  const doc = docRef.current;
+                  if (!h || !node?.meshResult || !doc) {
+                    setMeshHighlightTriangles(null);
+                    return;
+                  }
+                  const mesh = node.meshResult.mesh;
+                  void Promise.resolve(doc.meshRegionTriangles(h.node, h.region)).then(
+                    (triangles) => setMeshHighlightTriangles({ mesh, triangles }),
+                    (e) => {
+                      if (!isCancelled(e)) setError(describeError(e));
+                    },
+                  );
+                }}
+                onClip={async (id, plane, cap) => {
+                  let created = '';
+                  await run(async (d) => {
+                    created = await d.clipMesh(id, plane, cap);
+                  });
+                  return created;
+                }}
+                onDistance={async (a, b) => Promise.resolve(docRef.current!.meshDistance(a, b))}
+                onPointDistance={async (id, p) => Promise.resolve(docRef.current!.meshPointDistance(id, p))}
+                onRegionArea={async (node, region) => Promise.resolve(docRef.current!.meshRegionArea(node, region))}
+                onClose={() => {
+                  setMeshPanelOpen(false);
+                  setMeshHighlight(null);
+                  setMeshHighlightTriangles(null);
                 }}
               />
             )}

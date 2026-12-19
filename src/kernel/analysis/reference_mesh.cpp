@@ -398,13 +398,84 @@ Vec closestOnTriangle(const Vec& p, const Vec& a, const Vec& b, const Vec& c) {
     return add(a, add(mul(ab, vb * denom), mul(ac, vc * denom)));
 }
 
+// ------------------------------------------------------------------ OBJ
+
+// Wavefront OBJ (text): "v x y z" vertices and "f" faces (indices 1-based or negative from the end, "i/j/k"
+// forms, polygons are fanned). Other statements (vt, vn, o, g, usemtl, ...) are ignored.
+Result<ReferenceMeshData> readObjMesh(std::string_view data, const MeshReadLimits& limits) {
+    using R = Result<ReferenceMeshData>;
+    std::vector<Vec> verts;
+    SoupBuilder soup;
+    MeshReadReport report;
+    report.encoding = "obj";
+    std::size_t pos = 0, line = 0;
+    while (pos < data.size()) {
+        std::size_t end = data.find('\n', pos);
+        if (end == std::string_view::npos) end = data.size();
+        std::string_view text = data.substr(pos, end - pos);
+        pos = end + 1;
+        ++line;
+        const auto hash = text.find('#');
+        if (hash != std::string_view::npos) text = text.substr(0, hash);
+        std::size_t i = 0;
+        auto skipSpace = [&] {
+            while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r')) ++i;
+        };
+        auto token = [&]() {
+            skipSpace();
+            const std::size_t b = i;
+            while (i < text.size() && text[i] != ' ' && text[i] != '\t' && text[i] != '\r') ++i;
+            return text.substr(b, i - b);
+        };
+        const std::string_view key = token();
+        if (key == "v") {
+            Vec v{};
+            for (int k = 0; k < 3; ++k) {
+                const std::string_view t = token();
+                if (!parseNumber(t, v[k]))
+                    return R::failure(ErrorCode::ParseError, "OBJ, line " + std::to_string(line) + ": '" + std::string(t) + "' is not a number");
+            }
+            verts.push_back(v);
+        } else if (key == "f") {
+            std::vector<std::size_t> idx;
+            for (std::string_view t = token(); !t.empty(); t = token()) {
+                const auto slash = t.find('/');
+                const std::string_view num = t.substr(0, slash);
+                long long v = 0;
+                const auto r = std::from_chars(num.data(), num.data() + num.size(), v);
+                if (r.ec != std::errc() || r.ptr != num.data() + num.size() || v == 0)
+                    return R::failure(ErrorCode::ParseError, "OBJ, line " + std::to_string(line) + ": bad face index '" + std::string(t) + "'");
+                const long long at = v > 0 ? v - 1 : static_cast<long long>(verts.size()) + v;
+                if (at < 0 || at >= static_cast<long long>(verts.size()))
+                    return R::failure(ErrorCode::ParseError, "OBJ, line " + std::to_string(line) + ": face index " + std::to_string(v) + " is out of range");
+                idx.push_back(static_cast<std::size_t>(at));
+            }
+            if (idx.size() < 3) return R::failure(ErrorCode::ParseError, "OBJ, line " + std::to_string(line) + ": a face needs at least three vertices");
+            for (std::size_t k = 1; k + 1 < idx.size(); ++k) {
+                soup.corners.push_back(verts[idx[0]]);
+                soup.corners.push_back(verts[idx[k]]);
+                soup.corners.push_back(verts[idx[k + 1]]);
+                ++report.facetsRead;
+            }
+            if (report.facetsRead > limits.maxTriangles)
+                return R::failure(ErrorCode::InvalidInput, "the mesh has more than " + std::to_string(limits.maxTriangles) + " triangles, the limit is " +
+                                                               std::to_string(limits.maxTriangles));
+        }
+    }
+    if (report.facetsRead == 0) return R::failure(ErrorCode::InvalidInput, "the mesh has no triangle of non-zero area");
+    return soup.build(std::move(report));
+}
+
 }  // namespace
 
-const char* toString(MeshFileFormat format) noexcept { return format == MeshFileFormat::ThreeMf ? "3mf" : "stl"; }
+const char* toString(MeshFileFormat format) noexcept {
+    return format == MeshFileFormat::ThreeMf ? "3mf" : format == MeshFileFormat::Obj ? "obj" : "stl";
+}
 
 std::optional<MeshFileFormat> meshFileFormatFromString(std::string_view text) noexcept {
     if (text == "stl") return MeshFileFormat::Stl;
     if (text == "3mf") return MeshFileFormat::ThreeMf;
+    if (text == "obj") return MeshFileFormat::Obj;
     return std::nullopt;
 }
 
@@ -424,6 +495,7 @@ Result<ReferenceMeshData> readReferenceMesh(std::string_view data, MeshFileForma
                                                        megabytes(limits.maxBytes) + " MB");
     }
     try {
+        if (format == MeshFileFormat::Obj) return readObjMesh(data, limits);
         return format == MeshFileFormat::ThreeMf ? read3mfMesh(data, limits) : readStlMesh(data, limits);
     } catch (const std::bad_alloc&) {
         return R::failure(ErrorCode::InvalidInput, "the mesh file is " + megabytes(data.size()) + " MB, the limit is " +

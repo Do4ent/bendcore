@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 
 export const REFERENCE_MESH_COLOR = 0xb07d2b;
+export const REFERENCE_MESH_HIGHLIGHT = 0x1f9d55;
 
 /** Reference mesh drawn translucent; positions in model/world mm. */
 export interface ReferenceMeshDisplay {
@@ -12,6 +13,8 @@ export interface ReferenceMeshDisplay {
   positions: Float32Array;
   indices: Uint32Array;
   opacity: number;
+  /** Facets drawn in the highlight colour (a recognised region of a mesh node, D2); indices of triangles. */
+  highlight?: Uint32Array | null;
 }
 
 /** A click on a reference mesh: its key, the kernel triangle and the hit point. */
@@ -38,6 +41,23 @@ export function buildReferenceMesh(m: ReferenceMeshDisplay): THREE.Mesh {
   mesh.name = 'reference-mesh';
   mesh.userData.key = m.key;
   mesh.renderOrder = 5;
+  if (m.highlight && m.highlight.length > 0) {
+    // The facets of the region: a child that the picking (which does not descend) ignores.
+    const index: number[] = [];
+    for (const t of m.highlight) if (3 * t + 2 < m.indices.length) index.push(m.indices[3 * t], m.indices[3 * t + 1], m.indices[3 * t + 2]);
+    const hg = new THREE.BufferGeometry();
+    hg.setAttribute('position', new THREE.BufferAttribute(m.positions, 3));
+    hg.setIndex(index);
+    hg.computeVertexNormals();
+    const hm = new THREE.Mesh(
+      hg,
+      new THREE.MeshPhongMaterial({ color: REFERENCE_MESH_HIGHLIGHT, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
+    );
+    hm.name = 'reference-mesh-highlight';
+    hm.renderOrder = 6;
+    mesh.add(hm);
+    mesh.userData.highlightFacets = m.highlight.length;
+  }
   return mesh;
 }
 

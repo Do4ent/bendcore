@@ -47,6 +47,8 @@ export interface FeaturePanelProps {
   derivedSources?: readonly DerivedSourceView[];
   /** Library of frame profiles (C2a): the choice of the standard and the size of a Frame node. */
   frameLibrary?: FrameProfileLibrary | null;
+  /** Reference meshes of the part (D2): the choice of the mesh of a mesh node. */
+  meshes?: readonly { id: string; label: string }[];
 }
 
 /** Options of a Frame node that FrameFields edits (the generic form skips them). */
@@ -86,6 +88,7 @@ const FeaturePanel: React.FC<FeaturePanelProps> = ({
   onImportCsv,
   derivedSources = [],
   frameLibrary = null,
+  meshes = [],
 }) => {
   const { t } = useI18n();
   // Fillet, chamfer and shell show the fields of the chosen mode only (dressUpForm.ts).
@@ -222,7 +225,20 @@ const FeaturePanel: React.FC<FeaturePanelProps> = ({
               return (
                 <label className="pm-field" key={o.name}>
                   <span>{optionCaption(t, spec.type, o.name)}</span>
-                  {o.name === 'sourcePart' ? (
+                  {o.name === 'mesh' ? (
+                    <select
+                      value={value}
+                      data-testid="option-mesh"
+                      onChange={(e) => onChange({ ...form, options: { ...form.options, [o.name]: e.target.value } })}
+                    >
+                      <option value="">{t('mesh.clip.mesh')}</option>
+                      {meshes.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.id}: {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  ) : o.name === 'sourcePart' ? (
                     <select
                       value={value}
                       data-testid={`option-${o.name}`}

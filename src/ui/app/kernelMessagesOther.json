@@ -535,6 +535,11 @@
   "OperationFailed\ta shut-off loop bounds no planar face": "construction-check",
   "OperationFailed\tmould split: BRepAlgoAPI_Splitter failed (the parting surface does not divide the blank)": "construction-check",
   "forwarded\tmould check: {}": "generic-wrapper",
-  "forwarded\tparting line: {}": "generic-wrapper"
+  "forwarded\tparting line: {}": "generic-wrapper",
+  "InvalidInput\tcap must be a boolean": "js-api-contract",
+  "InvalidInput\tno such region": "js-api-contract",
+  "InvalidInput\tplane must be {origin, normal}": "js-api-contract",
+  "InvalidInput\tregion must be a number": "js-api-contract",
+  "InvalidInput\tthe feature is not a built mesh node": "js-api-contract"
  }
 }

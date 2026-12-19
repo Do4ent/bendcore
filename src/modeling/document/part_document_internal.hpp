@@ -30,6 +30,7 @@ struct CachedResult {
     std::shared_ptr<const DatumResult> datum;
     std::shared_ptr<const CurveResult> curve;
     std::shared_ptr<const FrameResult> frame;
+    std::shared_ptr<const MeshNodeResult> meshResult;
     std::vector<gp_Trsf> copies;
     int orientation = 1;
 };
@@ -65,6 +66,7 @@ struct PartDocument::Node : NodeDefinition {
     std::shared_ptr<const DatumResult> datum;
     std::shared_ptr<const CurveResult> curve;
     std::shared_ptr<const FrameResult> frame;
+    std::shared_ptr<const MeshNodeResult> meshResult;
     std::vector<gp_Trsf> copies;
     int orientation = 1;
     std::optional<std::uint64_t> hash;  // input hash of the stored result

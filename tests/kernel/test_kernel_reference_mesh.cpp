@@ -353,7 +353,29 @@ TEST(ReferenceMesh, PlacementPickingAndNearestPoint) {
 TEST(ReferenceMesh, FormatNames) {
     EXPECT_EQ(meshFileFormatOfName("Part.STL"), MeshFileFormat::Stl);
     EXPECT_EQ(meshFileFormatOfName("a.b.3mf"), MeshFileFormat::ThreeMf);
-    EXPECT_FALSE(meshFileFormatOfName("model.obj").has_value());
+    EXPECT_FALSE(meshFileFormatOfName("model.step").has_value());  // OBJ is read since D2
     EXPECT_FALSE(meshFileFormatOfName("noext").has_value());
     EXPECT_STREQ(toString(MeshFileFormat::ThreeMf), "3mf");
+}
+
+// OBJ (D2): quads are fanned, indices may be negative, "v/vt/vn" forms and comments are accepted.
+TEST(ReferenceMesh, ObjCubeFromQuads) {
+    const std::string obj =
+        "# cube\nv 0 0 0\nv 10 0 0\nv 10 10 0\nv 0 10 0\nv 0 0 10\nv 10 0 10\nv 10 10 10\nv 0 10 10\n"
+        "vn 0 0 1\nf 1/1/1 4 3 2\nf 5 6 7 8\nf 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n";
+    const ReferenceMeshData m = readOk(obj, MeshFileFormat::Obj);
+    EXPECT_EQ(m.report.encoding, "obj");
+    EXPECT_EQ(m.report.facetsRead, 12u);
+    const MeshProperties p = meshProperties(m.mesh);
+    EXPECT_EQ(p.vertices, 8u);
+    EXPECT_TRUE(p.closed);
+    EXPECT_NEAR(p.volume, 1000.0, 1e-9);
+    EXPECT_EQ(meshFileFormatOfName("part.OBJ"), MeshFileFormat::Obj);
+    EXPECT_STREQ(toString(MeshFileFormat::Obj), "obj");
+    const auto neg = readReferenceMesh("v 0 0 0\nv 1 0 0\nv 0 1 0\nf -3 -2 -1\n", MeshFileFormat::Obj);
+    ASSERT_TRUE(neg.ok());
+    EXPECT_EQ(neg.value().mesh.triangles.size(), 1u);
+    EXPECT_FALSE(readReferenceMesh("v 0 0 0\nv 1 0 0\nf 1 2 3\n", MeshFileFormat::Obj).ok());
+    EXPECT_FALSE(readReferenceMesh("v 0 0 0\nv 1 0 x\n", MeshFileFormat::Obj).ok());
+    EXPECT_FALSE(readReferenceMesh("v 0 0 0\nf 1 1\n", MeshFileFormat::Obj).ok());
 }
