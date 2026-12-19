@@ -42,7 +42,13 @@ export type MateType =
   | 'parallel'
   | 'perpendicular'
   | 'tangent'
-  | 'rigid';
+  | 'rigid'
+  | 'limit-distance'
+  | 'limit-angle'
+  | 'symmetric'
+  | 'width';
+/** Limit mate in the current solution: inactive (inside the range), at the minimum or the maximum. */
+export type LimitState = 'inactive' | 'min' | 'max';
 export type Alignment = 'closest' | 'aligned' | 'anti-aligned';
 export type MateStatus = 'solved' | 'redundant' | 'conflicting' | 'unsolved' | 'broken' | 'suppressed';
 
@@ -77,10 +83,19 @@ export interface MateSpec {
   type: MateType;
   a: GeometryRef;
   b: GeometryRef;
-  /** Distance in mm; angle in degrees. */
+  /** Distance in mm; angle in degrees. limit-*: the lower bound (mm / degrees). width: the share
+   *  of the slot in (0, 1), 0.5 is the centre. */
   value?: number;
+  /** limit-distance (mm) and limit-angle (degrees): the upper bound. */
+  max?: number;
   alignment?: Alignment;
   internal?: boolean;
+  /** concentric: lock the rotation about the common axis (the angle at the time of adding). */
+  lockRotation?: boolean;
+  /** symmetric: [plane of symmetry]; width: [second face of A, second face of B] (the faces of a
+   *  pair belong to the occurrence of a / b); angle: [reference direction] — an oriented angle,
+   *  aligned gives +angle, anti-aligned −angle (flip). */
+  extra?: GeometryRef[];
   name?: string;
 }
 
@@ -152,8 +167,14 @@ export interface MateInfo {
   a: GeometryRef;
   b: GeometryRef;
   value: number;
+  /** limit mates: the upper bound. */
+  max: number;
   alignment: Alignment;
   internal: boolean;
+  lockRotation: boolean;
+  extra: GeometryRef[];
+  /** limit mates: state in the current solution and the measured value (mm / degrees); else null. */
+  limit: { state: LimitState; measure: number } | null;
   suppressed: boolean;
   broken: string;
   status: MateStatus;
@@ -167,6 +188,8 @@ export interface SubsystemInfo {
   rank: number;
   redundantMates: number[];
   conflictingMates: number[];
+  /** Limit mates of the subsystem (active set); measure in mm or radians. */
+  limits: { mate: number; state: LimitState; measure: number }[];
 }
 
 export interface SolveReport {
