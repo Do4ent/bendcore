@@ -267,7 +267,9 @@ E enumFrom(const std::string& s, const E (&values)[N], const char* what) {
 
 constexpr MateType kMateTypes[] = {MateType::Coincident, MateType::Concentric, MateType::Distance,
                                    MateType::Angle,      MateType::Parallel,   MateType::Perpendicular,
-                                   MateType::Tangent,    MateType::Rigid,      MateType::Gear};
+                                   MateType::Tangent,    MateType::Rigid,      MateType::Gear,
+                                   MateType::LimitDistance, MateType::LimitAngle, MateType::Symmetric,
+                                   MateType::Width};
 constexpr EntityUse kUses[] = {EntityUse::Auto, EntityUse::Axis, EntityUse::Point};
 constexpr PatternKind kPatternKinds[] = {PatternKind::Linear, PatternKind::Circular, PatternKind::Feature};
 
@@ -635,9 +637,11 @@ Result<ReplaceReport> AssemblyDocument::setOccurrenceConfiguration(OccurrenceId 
     }
     // Ссылки сопряжений внутрь подсборки — на вхождения нового состава (по ID в файле).
     for (DocumentMate& m : mates_)
-        for (GeometryRef* r : {&m.spec.a, &m.spec.b})
+        for (std::size_t k = 0; k < m.spec.sideCount(); ++k) {
+            GeometryRef* r = &m.spec.side(k);
             if (r->path.size() > 1 && r->path[0] == id)
                 if (auto p = remapPathInto(r->path, *target)) r->path = std::move(*p);
+        }
     for (ComponentPattern& p : patterns_)
         if (auto* f = std::get_if<FeaturePatternSpec>(&p.spec))
             if (f->seedHole.path.size() > 1 && f->seedHole.path[0] == id)
@@ -750,6 +754,20 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                       {"internalTangency", m.spec.internalTangency},
                       {"suppressed", m.suppressed},
                       {"bound", json::array({boundJson(m.bound[0]), boundJson(m.bound[1])})}};
+            // v6: сопряжения уровня 2. Поля пишутся только когда задействованы (v5-читатели их не знают).
+            if (m.spec.type == MateType::LimitDistance || m.spec.type == MateType::LimitAngle)
+                j["valueMax"] = m.spec.valueMax;
+            if (m.spec.lockRotation) j["lockRotation"] = true;
+            if (m.lockPhase) j["lockPhase"] = *m.lockPhase;
+            if (!m.spec.extra.empty()) {
+                json extra = json::array(), extraBound = json::array();
+                for (std::size_t k = 0; k < m.spec.extra.size(); ++k) {
+                    extra.push_back(refJson(m.spec.extra[k]));
+                    extraBound.push_back(boundJson(m.extraBound[k]));
+                }
+                j["extra"] = std::move(extra);
+                j["extraBound"] = std::move(extraBound);
+            }
             if (m.rigidRelative) j["rigidRelative"] = placementJson(*m.rigidRelative);
             if (m.gearPhase) j["gearPhase"] = json::array({(*m.gearPhase)(0), (*m.gearPhase)(1)});
             if (m.broken()) j["broken"] = m.brokenReason;
@@ -1184,6 +1202,23 @@ private:
             dm.spec.value = m.contains("value") ? number(m, "value") : 0.0;
             dm.spec.alignment = alignmentFrom(text(m, "alignment", "Closest"));
             dm.spec.internalTangency = flag(m, "internalTangency");
+            // v6: сопряжения уровня 2 (в v1–v5 полей нет — значения по умолчанию).
+            dm.spec.valueMax = m.contains("valueMax") ? number(m, "valueMax") : 0.0;
+            dm.spec.lockRotation = flag(m, "lockRotation");
+            if (m.contains("lockPhase")) dm.lockPhase = number(m, "lockPhase");
+            if (dm.spec.lockRotation && !dm.lockPhase)
+                bad("mate " + std::to_string(dm.id) + " locks rotation but has no lockPhase");
+            if (m.contains("extra")) {
+                const json& extra = m.at("extra");
+                if (!extra.is_array()) bad("mate extra must be an array");
+                for (const json& e : extra) dm.spec.extra.push_back(readRef(e, pathError));
+            }
+            const bool needsExtra = dm.spec.type == MateType::Symmetric || dm.spec.type == MateType::Width;
+            if (needsExtra && dm.spec.extra.size() != (dm.spec.type == MateType::Width ? 2u : 1u))
+                bad("mate " + std::to_string(dm.id) + " has a wrong number of extra references");
+            if (!needsExtra && dm.spec.type != MateType::Angle && !dm.spec.extra.empty())
+                bad("mate " + std::to_string(dm.id) + " must not have extra references");
+            dm.extraBound.resize(dm.spec.extra.size());
             dm.suppressed = flag(m, "suppressed");
             dm.brokenReason = text(m, "broken");
             if (m.contains("rigidRelative")) dm.rigidRelative = placementFrom(m.at("rigidRelative"), version_);
@@ -1205,11 +1240,17 @@ private:
                 if (!b.is_array() || b.size() != 2) bad("mate bound must have two sides");
                 dm.bound[0] = readBound(b[0], dm.spec.a, touched);
                 dm.bound[1] = readBound(b[1], dm.spec.b, touched);
+                if (!dm.spec.extra.empty()) {
+                    const json eb = m.contains("extraBound") ? m.at("extraBound") : json::array();
+                    if (!eb.is_array() || eb.size() != dm.spec.extra.size()) bad("mate extraBound must match extra");
+                    for (std::size_t k = 0; k < dm.spec.extra.size(); ++k)
+                        dm.extraBound[k] = readBound(eb[k], dm.spec.extra[k], touched);
+                }
             } else {
                 // v1 (без сигнатур) и жёсткие сопряжения: привязка по текущей геометрии.
-                for (int k = 0; k < 2; ++k) {
-                    const GeometryRef& ref = k == 0 ? dm.spec.a : dm.spec.b;
-                    if (auto s = doc_->bindSide(ref, dm.bound[k], !rigid); !s && dm.brokenReason.empty())
+                for (std::size_t k = 0; k < dm.spec.sideCount(); ++k) {
+                    const GeometryRef& ref = dm.spec.side(k);
+                    if (auto s = doc_->bindSide(ref, dm.boundAt(k), !rigid); !s && dm.brokenReason.empty())
                         dm.brokenReason = s.error().message;
                     if (auto def = doc_->terminalDefinition(ref.path); def && affected_.count(def.value()))
                         touched.insert(def.value());
