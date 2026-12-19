@@ -101,6 +101,10 @@ void addDirectEditFeatures(std::vector<std::pair<std::string, FeatureRegistry::F
 void addFrameFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 // Mesh nodes: MeshToBody, MeshFitSurfaces, MeshBoolean (mesh_features.cpp, docs/modeling/MESH_TO_BREP.md).
 void addMeshFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
+// Members of a frame chosen by body names ("Pos2.1"), position prefixes ("Pos2") or "all" (frame_features.cpp).
+Result<std::vector<std::size_t>> selectMembers(const FrameResult& frame, const std::string& text);
+// EndCap, Gusset, Plate, Weld (weldment_features.cpp, docs/modeling/FRAMES.md sections 8 and 9).
+void addWeldmentFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 // Sketch3D (sketch3d_features.cpp, docs/modeling/SKETCH3D.md).
 void addSketch3DFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 

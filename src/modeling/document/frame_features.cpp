@@ -230,39 +230,6 @@ public:
     }
 };
 
-// Members chosen by a list of body names ("Pos2.1"), position prefixes ("Pos2") or "all".
-Result<std::vector<std::size_t>> selectMembers(const FrameResult& frame, const std::string& text) {
-    using R = Result<std::vector<std::size_t>>;
-    std::vector<std::size_t> out;
-    std::string token;
-    std::vector<std::string> tokens;
-    for (char c : text + ",") {
-        if (c == ',' || c == ';' || std::isspace(static_cast<unsigned char>(c))) {
-            if (!token.empty()) tokens.push_back(token);
-            token.clear();
-        } else {
-            token += c;
-        }
-    }
-    if (tokens.empty()) tokens.push_back("all");
-    for (const auto& t : tokens) {
-        bool any = false;
-        for (std::size_t i = 0; i < frame.members.size(); ++i) {
-            const std::string& n = frame.members[i].bodyName;
-            if (t == "all" || n == t || n.rfind(t + ".", 0) == 0) {
-                if (std::find(out.begin(), out.end(), i) == out.end()) out.push_back(i);
-                any = true;
-            }
-        }
-        if (!any) {
-            std::string list;
-            for (const auto& m : frame.members) list += (list.empty() ? "" : ", ") + m.bodyName;
-            return R::failure(ErrorCode::InvalidInput, "no member '" + t + "' in the frame; members: " + list);
-        }
-    }
-    return out;
-}
-
 class TrimExtendMemberFeature final : public Feature {
 public:
     std::string type() const override { return "TrimExtendMember"; }
@@ -276,7 +243,7 @@ public:
                 {"members", {""}, true}};
     }
     std::vector<LinkSlot> linkSlots() const override {
-        return {{"frame", {"Frame", "TrimExtendMember"}, false}, {"plane", {"DatumPlane", "DatumCsys"}, true}};
+        return {{"frame", {"Frame", "TrimExtendMember", "EndCap", "Gusset", "Plate", "Weld"}, false}, {"plane", {"DatumPlane", "DatumCsys"}, true}};
     }
 
     Result<FeatureOutput> execute(const FeatureContext& ctx) const override {
@@ -346,6 +313,7 @@ public:
             next.rows[static_cast<std::size_t>(next.members[i].position - 1)].bodies.push_back(names[i]);
         }
         FeatureOutput out;
+        appendPartRows(next);
         out.shape = compoundOf(parts);
         out.bodyNames = hints;
         out.frame = std::make_shared<const FrameResult>(std::move(next));
@@ -354,6 +322,39 @@ public:
 };
 
 }  // namespace
+
+// Members chosen by a list of body names ("Pos2.1"), position prefixes ("Pos2") or "all".
+Result<std::vector<std::size_t>> selectMembers(const FrameResult& frame, const std::string& text) {
+    using R = Result<std::vector<std::size_t>>;
+    std::vector<std::size_t> out;
+    std::string token;
+    std::vector<std::string> tokens;
+    for (char c : text + ",") {
+        if (c == ',' || c == ';' || std::isspace(static_cast<unsigned char>(c))) {
+            if (!token.empty()) tokens.push_back(token);
+            token.clear();
+        } else {
+            token += c;
+        }
+    }
+    if (tokens.empty()) tokens.push_back("all");
+    for (const auto& t : tokens) {
+        bool any = false;
+        for (std::size_t i = 0; i < frame.members.size(); ++i) {
+            const std::string& n = frame.members[i].bodyName;
+            if (t == "all" || n == t || n.rfind(t + ".", 0) == 0) {
+                if (std::find(out.begin(), out.end(), i) == out.end()) out.push_back(i);
+                any = true;
+            }
+        }
+        if (!any) {
+            std::string list;
+            for (const auto& m : frame.members) list += (list.empty() ? "" : ", ") + m.bodyName;
+            return R::failure(ErrorCode::InvalidInput, "no member '" + t + "' in the frame; members: " + list);
+        }
+    }
+    return out;
+}
 
 void addFrameFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all) {
     all.emplace_back("Frame", [] { return std::make_unique<FrameFeature>(); });

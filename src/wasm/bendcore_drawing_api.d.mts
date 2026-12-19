@@ -108,6 +108,8 @@ export interface ViewInfo {
   flatFlip?: boolean;
   /** flat: bend lines (GOST 2.303 line 9) with numbered leaders. */
   bendLines?: boolean;
+  /** Weld marks by GOST 2.312 on the view (default true). */
+  welds?: boolean;
   inGroup: boolean;
   computedScale?: ScaleInfo;
   label?: string;
@@ -511,6 +513,7 @@ export interface ViewSpec {
   flatRotation?: number;
   flatFlip?: boolean;
   bendLines?: boolean;
+  welds?: boolean;
   scale?: ScaleRatio | null;
   position?: Point | null;
   hidden?: boolean;
@@ -585,7 +588,7 @@ export class DrawingHandle {
   addView(sheet: string, spec: ViewSpec): string;
   removeView(sheet: string, view: string): string[];
   moveView(sheet: string, view: string, x: number, y: number): EditResult & { moved: string; group: boolean };
-  setView(sheet: string, view: string, changes: Partial<Pick<ViewSpec, 'scale' | 'position' | 'hidden' | 'centerLines' | 'autoBalloons' | 'detailRadius' | 'balloonLine' | 'bearings' | 'bearingSymbol' | 'rotated' | 'hatchMaterial' | 'flatRotation' | 'flatFlip' | 'bendLines'>>): EditResult;
+  setView(sheet: string, view: string, changes: Partial<Pick<ViewSpec, 'scale' | 'position' | 'hidden' | 'centerLines' | 'autoBalloons' | 'detailRadius' | 'balloonLine' | 'bearings' | 'bearingSymbol' | 'rotated' | 'hatchMaterial' | 'flatRotation' | 'flatFlip' | 'bendLines' | 'welds'>>): EditResult;
   addDimension(sheet: string, view: string, picks: number[], options?: { id?: string; offset?: number; tolerance?: string; leaderAngle?: number }): string;
   /**
    * Reference dimension on a view from a saved measurement of the model (GOST 2.307 «*», ISO 129-1

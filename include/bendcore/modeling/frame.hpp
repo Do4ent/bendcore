@@ -91,12 +91,54 @@ struct CutListRow {
     double massTotal = 0.0;           // kg
     std::vector<int> segments;        // 1-based
     std::vector<std::string> bodies;  // names of the bodies
+    // "member" for profile members; "EndCap", "Gusset", "Plate" for the parts of stage C2b (weldments.hpp): the
+    // same row layout, `standard` holds the kind, `designation` the size, `length` is 0.
+    std::string kind = "member";
+};
+
+// A plate part welded to the members: end cap, gusset or plate (docs/modeling/FRAMES.md, section 8).
+struct WeldPart {
+    std::string kind;        // "EndCap", "Gusset", "Plate"
+    std::string bodyName;    // "Cap1", "Gus1", "Plt1"
+    std::string host;        // body name of the member (the first member for a gusset)
+    std::string host2;       // second member of a gusset
+    std::string size;        // "t=5" with the other size keys, for the cut list
+    double thickness = 0.0;  // mm
+    double area = 0.0;       // mm^2, area of the contour (the base of the prism)
+    double volume = 0.0;     // mm^3
+    double mass = 0.0;       // kg, at kFrameSteelDensity
+    TopoDS_Shape solid;      // not stored in the document
+};
+
+// A weld seam: cosmetic (a mark for the drawing) or a volume fillet weld (docs/modeling/FRAMES.md, section 9).
+struct WeldSeam {
+    std::string name;          // "W1"
+    std::string kind;          // "cosmetic" or "fillet"
+    std::string standard;      // "GOST 5264" or "GOST 14771"
+    std::string designation;   // joint designation of the standard: "T1" (Latin or Cyrillic letters as typed)
+    std::string bodyA, bodyB;  // the host and the attached body
+    double leg = 0.0;          // k, mm
+    double length = 0.0;       // mm, total length of the seam (dashes only for an intermittent seam)
+    double dashLength = 0.0;   // intermittent seam: length of a dash, 0 = continuous
+    double pitch = 0.0;        // intermittent seam: step of the dashes
+    std::string pattern = "chain";  // "chain" (50Z100) or "staggered" (50/100)
+    bool contour = false;      // closed contour sign (all round)
+    bool field = false;        // assembly (field) seam flag
+    bool visible = true;       // the symbol stands above the shelf (visible side) or below it
+    double volume = 0.0;       // mm^3, fillet seam; 0 for a cosmetic one
+    double mass = 0.0;         // kg
+    int edgeCount = 0;
+    gp_Pnt anchor;             // a point of the seam for the leader of the drawing
+    std::vector<std::pair<gp_Pnt, gp_Pnt>> segments;  // the seam as short straight pieces, for the drawing
+    std::vector<std::string> bodies;  // names of the weld solids of a fillet seam
 };
 
 struct FrameResult {
     std::vector<FrameMember> members;
     std::vector<CutListRow> rows;
     std::vector<std::string> warnings;
+    std::vector<WeldPart> parts;      // caps, gussets and plates (stage C2b), in the order of the nodes
+    std::vector<WeldSeam> welds;      // weld seams (stage C2b)
 };
 
 // Builds the members of a frame. Segments shorter than 1e-6 or curved edges are errors with the
@@ -105,6 +147,10 @@ Result<FrameResult> buildFrame(const std::vector<FrameSegment>& segments, const 
 
 // Groups the members into rows (a copy of `members` with position and index set) and names the bodies.
 void groupCutList(std::vector<FrameMember>& members, std::vector<CutListRow>& rows);
+
+// Appends the rows of the parts (end caps, gussets, plates) after the member rows of `frame.rows`: identical parts
+// (kind and size) are one row. Any earlier part row is dropped first.
+void appendPartRows(FrameResult& frame);
 
 // CSV of a cut list: header "Position,Standard,Designation,Length mm,Angle 1 deg,Angle 2 deg,Quantity,
 // Mass each kg,Mass total kg,Bodies", decimal point, RFC 4180 quoting.

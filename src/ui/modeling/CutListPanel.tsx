@@ -5,14 +5,14 @@
  */
 
 import React from 'react';
-import type { CutListRow } from '../../wasm/bendcore_modeling_api.mjs';
-import { cutListTotals, formatAngle, formatLength, formatMass, profileLabel } from './frameForm';
+import type { CutListRow, WeldSeamView } from '../../wasm/bendcore_modeling_api.mjs';
+import { cutListTotals, formatAngle, formatLength, formatMass, profileLabel, weldMarkText, weldTotals } from './frameForm';
 import { useI18n } from '../app/i18n';
 import type { MessageKey } from '../app/i18n';
 
 export interface CutListPanelProps {
   /** Frame nodes of the part: id, label and rows, in tree order. */
-  frames: readonly { id: string; label: string; rows: readonly CutListRow[] }[];
+  frames: readonly { id: string; label: string; rows: readonly CutListRow[]; welds?: readonly WeldSeamView[] }[];
   /** The frame shown; null: the last one. */
   selected: string | null;
   onSelect(id: string): void;
@@ -25,6 +25,8 @@ const CutListPanel: React.FC<CutListPanelProps> = ({ frames, selected, onSelect,
   const { t } = useI18n();
   const frame = frames.find((f) => f.id === selected) ?? frames[frames.length - 1];
   const totals = frame ? cutListTotals(frame.rows) : null;
+  const welds = frame?.welds ?? [];
+  const weldSum = weldTotals(welds);
   return (
     <section data-testid="cutlist-panel" className="pm-analysis">
       <h2>{t('frame.cutlist.title')}</h2>
@@ -58,7 +60,7 @@ const CutListPanel: React.FC<CutListPanelProps> = ({ frames, selected, onSelect,
             {frame.rows.map((r) => (
               <tr key={r.position} data-testid={`cutlist-row-${r.position}`} title={r.bodies.join(', ')}>
                 <td>{r.position}</td>
-                <td>{profileLabel(r)}</td>
+                <td>{(r.kind ?? 'member') === 'member' ? profileLabel(r) : `${t(`frame.kind.${r.kind}` as MessageKey)} ${r.designation}`}</td>
                 <td data-testid={`cutlist-length-${r.position}`}>{formatLength(r.length)}</td>
                 <td data-testid={`cutlist-angle1-${r.position}`}>{formatAngle(r.angle1)}</td>
                 <td data-testid={`cutlist-angle2-${r.position}`}>{formatAngle(r.angle2)}</td>
@@ -68,6 +70,36 @@ const CutListPanel: React.FC<CutListPanelProps> = ({ frames, selected, onSelect,
             ))}
           </tbody>
         </table>
+      )}
+      {welds.length > 0 && (
+        <>
+          <h3>{t('frame.weld.title')}</h3>
+          <table className="pm-table" data-testid="weld-table">
+            <thead>
+              <tr>
+                {(['name', 'kind', 'mark', 'leg', 'length', 'mass'] as const).map((c) => (
+                  <th key={c}>{t(`frame.weld.col.${c}` as MessageKey)}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {welds.map((w) => (
+                <tr key={w.name} data-testid={`weld-row-${w.name}`} title={`${w.bodyA} / ${w.bodyB}`}>
+                  <td>{w.name}</td>
+                  <td>{t(`part.value.Weld.${w.kind}` as MessageKey)}</td>
+                  <td data-testid={`weld-mark-${w.name}`}>{weldMarkText(w)}</td>
+                  <td data-testid={`weld-leg-${w.name}`}>{formatLength(w.leg)}</td>
+                  <td data-testid={`weld-length-${w.name}`}>{formatLength(w.length)}</td>
+                  <td>{w.mass.toFixed(3)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="pm-hint" data-testid="weld-totals">
+            {t('frame.weld.totals', { count: String(weldSum.count), length: formatLength(weldSum.length), mass: weldSum.mass.toFixed(3) })}
+          </p>
+          <p className="pm-hint">{t('frame.weld.unverified')}</p>
+        </>
       )}
       {totals && (
         <p className="pm-hint" data-testid="cutlist-totals">

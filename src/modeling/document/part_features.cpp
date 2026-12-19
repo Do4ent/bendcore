@@ -955,6 +955,7 @@ Status registerPartFeatures(FeatureRegistry& registry) {
     features::addFrameFeatures(all);
     features::addMoldFeatures(all);
     features::addMeshFeatures(all);
+    features::addWeldmentFeatures(all);
     for (const auto& [type, factory] : all) {
         auto st = registry.add(type, factory);
         if (!st) return st;

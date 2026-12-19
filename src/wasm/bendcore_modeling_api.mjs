@@ -171,6 +171,15 @@ export class PartDocumentHandle {
     return this.#call('docCutList', id);
   }
 
+  /**
+   * Weld seams of a frame node (docs/modeling/FRAMES.md section 9; empty id: the last frame node): { name, kind
+   * 'cosmetic' | 'fillet', standard, designation, bodyA, bodyB, leg, length, dashLength, pitch, pattern, contour,
+   * field, visible, volume, mass, edgeCount, anchor, standardText, sizeText, segments, bodies }.
+   */
+  weldList(id = '') {
+    return this.#call('docWeldList', id);
+  }
+
   /** The cut list as CSV text; with the byte order mark (default) it starts with U+FEFF, as the table of configurations. */
   exportCutListCsv(id = '', options = {}) {
     const csv = this.#call('docExportCutListCsv', id);

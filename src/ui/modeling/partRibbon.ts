@@ -117,6 +117,10 @@ export const FEATURE_PLACES: Record<string, FeaturePlace> = {
   MeshBoolean: { tab: 'features', group: 'mesh', icon: 'mesh-boolean', size: 'large' },
   Frame: { tab: 'frame', group: 'frameMembers', icon: 'frame', size: 'large' },
   TrimExtendMember: { tab: 'frame', group: 'frameMembers', icon: 'frame-trim', size: 'large' },
+  EndCap: { tab: 'frame', group: 'frameWeld', icon: 'frame-cap', size: 'large' },
+  Gusset: { tab: 'frame', group: 'frameWeld', icon: 'frame-gusset', size: 'large' },
+  Plate: { tab: 'frame', group: 'frameWeld', icon: 'frame-plate', size: 'large' },
+  Weld: { tab: 'frame', group: 'frameWeld', icon: 'frame-weld', size: 'large' },
 };
 
 /** Feature types that only the commands of the ribbon add (their data come from a file, not from the form). */
@@ -131,7 +135,7 @@ export const PART_GROUPS: Record<PartTabId, string[]> = {
   features: ['body', 'surfaces', 'textRelief', 'holes', 'edges', 'modify', 'special', 'sheetMetal', 'bodies', 'directEdit', 'mold', 'mesh', 'other'],
   patterns: ['featurePatterns', 'bodyPatterns'],
   reference: ['datums', 'curves', 'referenceData'],
-  frame: ['frameMembers', 'frameCutList'],
+  frame: ['frameMembers', 'frameWeld', 'frameCutList'],
   analysis: ['measure', 'geometryAnalysis', 'configurations', 'exchange'],
 };
 

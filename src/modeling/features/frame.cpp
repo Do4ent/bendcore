@@ -478,6 +478,30 @@ void groupCutList(std::vector<FrameMember>& members, std::vector<CutListRow>& ro
     }
 }
 
+void appendPartRows(FrameResult& frame) {
+    frame.rows.erase(std::remove_if(frame.rows.begin(), frame.rows.end(), [](const CutListRow& r) { return r.kind != "member"; }), frame.rows.end());
+    std::map<std::string, std::size_t> byKey;
+    for (const auto& p : frame.parts) {
+        const std::string key = p.kind + "|" + p.size + "|" + num(std::round(p.mass * 1e6) / 1e6);
+        auto it = byKey.find(key);
+        if (it == byKey.end()) {
+            CutListRow row;
+            row.kind = p.kind;
+            row.position = static_cast<int>(frame.rows.size()) + 1;
+            row.standard = p.kind;
+            row.designation = p.size;
+            row.massEach = p.mass;
+            row.endKind[0] = row.endKind[1] = "square";
+            frame.rows.push_back(row);
+            it = byKey.emplace(key, frame.rows.size() - 1).first;
+        }
+        CutListRow& row = frame.rows[it->second];
+        ++row.quantity;
+        row.massTotal += p.mass;
+        row.bodies.push_back(p.bodyName);
+    }
+}
+
 std::string cutListCsv(const std::vector<CutListRow>& rows) {
     auto quote = [](const std::string& s) {
         if (s.find_first_of(",\"\n") == std::string::npos) return s;

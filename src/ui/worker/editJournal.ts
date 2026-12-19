@@ -80,7 +80,7 @@ export const READ_ONLY_METHODS = {
     'sections', 'measurements', 'solveSketch', 'editSketch', 'projectToSketch', 'makeReference',
     'solveSketch3D', 'sheetMetal', 'flatPattern', 'exportConfigurationsXlsx', 'measureVariables', 'rules', 'violations', 'projectVariables',
     'derivedSources', 'saveBodiesAsPart', 'saveBodiesAsPartText', 'cutList', 'exportCutListCsv', 'moldCheck',
-    'meshRegionTriangles', 'meshRegionArea', 'meshPointDistance', 'meshDistance',
+    'meshRegionTriangles', 'meshRegionArea', 'meshPointDistance', 'meshDistance', 'weldList',
   ]),
   assembly: new Set([
     'state', 'save', 'exportStep', 'exportFile', 'massProperties', 'tessellate', 'placements', 'element',

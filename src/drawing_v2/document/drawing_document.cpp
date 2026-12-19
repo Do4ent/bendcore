@@ -3,6 +3,7 @@
 // основная надпись) и вывод листов. docs/drawing/DRAWING_DOCUMENT.md.
 
 #include <bendcore/drawing_v2/drawing_document.hpp>
+#include <bendcore/drawing_v2/weld_marks.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -1349,6 +1350,9 @@ Result<UpdateReport> DrawingDocument::update(const ModelSnapshot& model, ViewCac
                 if (v.kind == ViewKind::Detail)
                     for (annotations::ThreadImage& t : cv.threads) t.clip = annotations::ThreadClip{v.detailCenter, v.detailRadius};
             }
+            if (v.welds && !model.welds.empty() &&
+                (v.kind == ViewKind::Base || v.kind == ViewKind::Projected || v.kind == ViewKind::Auxiliary))
+                cv.welds = model.welds;
             cs.views.push_back(std::move(cv));
         }
         // Стрелки дополнительных видов на родительских видах (ГОСТ 2.305, п. 5.4).
@@ -2145,6 +2149,15 @@ Result<std::vector<Drawing>> DrawingDocument::render(const TrueTypeFont* font) c
             }
             if (!cv.threads.empty()) {
                 if (auto st = annotations::renderThreads(d, cv.sheetView, cv.threads, ro); !st) return fail(st.error());
+            }
+            if (!cv.welds.empty()) {
+                // Обозначения швов ГОСТ 2.312: точка привязки шва -> плоскость вида -> лист.
+                auto marks = annotations::weldMarks(cv.welds, [&](const gp_Pnt& p) {
+                    return cv.sheetView.toSheet(cv.sheetView.view.frame.project(views::Vec3{p.X(), p.Y(), p.Z()}));
+                });
+                if (!marks) return fail(marks.error());
+                for (const annotations::SymbolGeometry& g : marks.value())
+                    if (auto st = annotations::renderSymbol(d, g); !st) return fail(st.error());
             }
             if (!cv.gears.empty()) {
                 if (auto st = annotations::renderGears(d, cv.sheetView, cv.gears, ro); !st) return fail(st.error());

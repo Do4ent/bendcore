@@ -152,6 +152,8 @@ struct ModelSnapshot {
     // масса — по исходной форме с зубьями. Сборка — венцы всех деталей в мировой СК (ось
     // венца перенесена положением вхождения), gearChild — дочерняя форма каждого венца.
     std::vector<modeling::GearInfo> gears;
+    // Деталь: сварные швы последнего узла рамы (PartDocument::weldList), в СК детали.
+    std::vector<modeling::WeldSeam> welds;
     std::vector<std::size_t> gearChild;
     // Сборка: подшипники качения (annotations::recognizeBearing — по телам качения в геометрии
     // или по наименованию «Подшипник …»), изображаются условно по ГОСТ 2.420.
@@ -324,6 +326,9 @@ struct ViewDef {
     // Условная резьба модели по ГОСТ 2.311 (annotations::threadImages): виды сбоку и вдоль оси,
     // аксонометрия (эллипс у входа), выносной элемент (отсечение окружностью элемента).
     bool threads = true;
+    // Обозначения сварных швов детали по ГОСТ 2.312 (annotations::weldMarks, ModelSnapshot::welds): выноска на
+    // каждый шов узлов Weld; виды Base, Projected, Auxiliary.
+    bool welds = true;
     // Условное изображение зубчатых венцов модели по ГОСТ 2.402 (annotations::gearImages):
     // виды сбоку и с торца, разрезы через ось (зуб не рассекается).
     bool gears = true;
@@ -526,6 +531,7 @@ struct ComputedView {
     std::string letter;
     views::CenterGeometry centers;
     std::vector<annotations::ThreadImage> threads;  // резьбы ГОСТ 2.311 на виде
+    std::vector<modeling::WeldSeam> welds;          // швы на виде: выноски строятся при выводе (проекция точки шва)
     std::vector<annotations::GearImage> gears;      // зубчатые венцы ГОСТ 2.402 на виде
     std::vector<annotations::GearMesh> gearMeshes;  // зацепления на виде (сборка)
     std::vector<annotations::BearingImage> bearings;  // подшипники ГОСТ 2.420 в разрезе

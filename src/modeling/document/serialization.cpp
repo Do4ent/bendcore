@@ -796,6 +796,8 @@ bool usesTextWrap(const NodeDefinition& n) {
 // versions refuse a file whose members they would not reproduce. A v23 reader reads every earlier version.
 // Mesh nodes (docs/modeling/MESH_TO_BREP.md, D2) make the document v26 (24 and 25 belong to other stages).
 bool usesMeshBody(const NodeDefinition& n) { return n.type == "MeshToBody" || n.type == "MeshFitSurfaces" || n.type == "MeshBoolean"; }
+// Weldments (C2b): the nodes EndCap, Gusset, Plate and Weld make the document v24.
+bool usesWeldments(const NodeDefinition& n) { return n.type == "EndCap" || n.type == "Gusset" || n.type == "Plate" || n.type == "Weld"; }
 bool usesFrame(const NodeDefinition& n) { return n.type == "Frame" || n.type == "TrimExtendMember"; }
 // Mould nodes (docs/modeling/MOLDS.md, D1): shrinkage, parting line and surface, split into the matrix and the punch
 // make the document v25; an older reader refuses it.
@@ -872,8 +874,10 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         for (const auto& n : nodes_) meshBodies = meshBodies || usesMeshBody(*n);
         bool frames = false;
         for (const auto& n : nodes_) frames = frames || usesFrame(*n);
+        bool weldments = false;
+        for (const auto& n : nodes_) weldments = weldments || usesWeldments(*n);
         json doc{{"format", kFormatName},
-                 {"version", meshBodies ? 26 : mold ? 25 : frames ? 23 : textWrap ? 22 : directEdit ? 21 : surfaces2b ? 20 : usesAnalysisLevel2(analyses_) ? 19 : surfaces2 ? 18 : sketch3d ? 17 : loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
+                 {"version", meshBodies ? 26 : mold ? 25 : weldments ? 24 : frames ? 23 : textWrap ? 22 : directEdit ? 21 : surfaces2b ? 20 : usesAnalysisLevel2(analyses_) ? 19 : surfaces2 ? 18 : sketch3d ? 17 : loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
         json vars = json::array();
         for (const auto& [name, expr] : variables_) vars.push_back(json{{"name", name}, {"expression", expr}});
         doc["variables"] = vars;
