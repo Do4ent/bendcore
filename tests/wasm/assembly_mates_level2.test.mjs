@@ -179,7 +179,7 @@ describe('limit distance (active set)', () => {
         const bore = faceWhere(doc, [block.occurrence], isCylinder(10), 'bore');
         const blockTop = faceWhere(doc, [block.occurrence], isPlaneOn(2, 1, 20), 'housing top');
         const blockSide = faceWhere(doc, [block.occurrence], isPlaneOn(0, 1), 'housing +x side');
-        const plateBottom = faceWhere(doc, [plate.occurrence], isPlaneOn(2, -1, 0), 'plate bottom');
+        const plateBottom = faceWhere(doc, [plate.occurrence], isPlaneOn(2, -1), 'plate bottom');
         const plateSide = faceWhere(doc, [plate.occurrence], isPlaneOn(0, 1), 'plate +x side');
         // One of the two holes of the plate on the bore axis, the plate on the housing top: a hinge.
         const holes = [];
@@ -313,7 +313,7 @@ describe('oriented angle', () => {
         });
         const blockTop = faceWhere(doc, [block.occurrence], isPlaneOn(2, 1, 20), 'housing top');
         const blockSide = faceWhere(doc, [block.occurrence], isPlaneOn(0, 1), 'housing +x side');
-        const plateBottom = faceWhere(doc, [plate.occurrence], isPlaneOn(2, -1, 0), 'plate bottom');
+        const plateBottom = faceWhere(doc, [plate.occurrence], isPlaneOn(2, -1), 'plate bottom');
         const plateSide = faceWhere(doc, [plate.occurrence], isPlaneOn(0, 1), 'plate +x side');
         doc.addMate({ type: 'coincident', a: plateBottom, b: blockTop });
         assert.equal(doc.state().solve.totalDof, 3, 'plate on a plane: two slides and a turn');
