@@ -146,7 +146,7 @@ test('saved measurement follows the mates; section and measurement are in the fi
   const [download] = await Promise.all([page.waitForEvent('download'), page.getByTestId('save').click()]);
   const file = (await download.path())!;
   const json = JSON.parse(fs.readFileSync(file, 'utf8'));
-  expect(json.version).toBe(5);
+  expect(json.version).toBe(7);
   expect(json.sections).toHaveLength(1);
   expect(json.sections[0]).toMatchObject({ name: 'Mid plane', plane: 'Z', offset: 12.5, visible: true });
   expect(json.measurements).toHaveLength(1);

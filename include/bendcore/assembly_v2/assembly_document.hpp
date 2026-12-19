@@ -429,11 +429,11 @@ struct PlacedOccurrence {
 
 struct ExplodeStep {
     std::vector<OccurrenceId> occurrences;  // вхождения верхнего уровня
+    Vec3 direction = Vec3::UnitZ();         // мировая СК
+    double distance = 0.0;                  // мм
     // Вложенные вхождения (полные пути длиной не меньше 2): смещаются вместе со своим составом,
     // остальные вхождения родителя остаются на месте (docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 7).
     std::vector<OccurrencePath> nested;
-    Vec3 direction = Vec3::UnitZ();         // мировая СК
-    double distance = 0.0;                  // мм
 };
 
 struct ExplodedView {

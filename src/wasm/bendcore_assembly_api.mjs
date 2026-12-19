@@ -107,11 +107,22 @@ export class AssemblyDocumentHandle {
   }
 
   /**
-   * { fixed, suppressed, name, designation, placement, color, configuration } — one history step.
+   * { fixed, suppressed, name, designation, placement, color, configuration, flexible } — one history step.
    * configuration: designation of a configuration of the component's part document ('' — as saved).
+   * flexible: true — the parts of the subassembly are variables of the top-level solver (section 16 of
+   * docs/assembly/ASSEMBLY_DOCUMENT.md), false — the subassembly is one rigid body.
    */
   setOccurrence(id, changes) {
     this.#call('asmSetOccurrence', id, changes);
+  }
+
+  /**
+   * A part of a flexible subassembly by its path [occurrence, ...part]: { placement, fixed } — one
+   * history step. The placement lives in the occurrence frame; other occurrences of the same
+   * subassembly keep their own.
+   */
+  setComponent(path, changes) {
+    this.#call('asmSetComponent', path, changes);
   }
 
   /** { designation, name, material, density (kg/m^3, null clears) } of a definition. */
@@ -119,7 +130,11 @@ export class AssemblyDocumentHandle {
     this.#call('asmSetProperties', definition, properties);
   }
 
-  /** { type, a, b, value (mm; angle in degrees), alignment, internal, name } → mate id */
+  /**
+   * { type, a, b, value (mm; angle in degrees), alignment, internal, name, definition? } → mate id.
+   * definition: a subassembly definition — the mate is written into it (paths are relative to it) and
+   * is solved with the occurrences inserted as flexible.
+   */
   addMate(spec) {
     return this.#call('asmAddMate', spec);
   }
@@ -154,6 +169,11 @@ export class AssemblyDocumentHandle {
     return this.#call('asmDragBegin', occurrence, point);
   }
 
+  /** Grabs a part of a flexible subassembly (path [occurrence, ...part]) at a world point. */
+  dragBeginComponent(path, point) {
+    return this.#call('asmDragBeginComponent', path, point);
+  }
+
   /** Re-solves with the grabbed point pulled to target: { solve, placement, grabbed, placements }. */
   dragMove(target) {
     return this.#call('asmDragMove', target);
@@ -177,7 +197,7 @@ export class AssemblyDocumentHandle {
     this.#call('asmRemovePattern', id);
   }
 
-  /** { name, steps: [{ occurrences, direction, distance }] } → view index */
+  /** { name, steps: [{ occurrences, nested?, direction, distance }] } → view index. nested: paths of nested occurrences. */
   addExplodedView(view) {
     return this.#call('asmAddExplodedView', view);
   }

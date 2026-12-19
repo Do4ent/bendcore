@@ -14,7 +14,12 @@ export interface AssemblyTreeProps {
   state: AssemblyState;
   selectedComponent: number | null;
   onSelectComponent: (id: number | null) => void;
+  /** A nested occurrence (path of two or more ids) picked for an exploded-view step. */
+  selectedNested?: number[] | null;
+  onSelectNested?: (path: number[] | null) => void;
   onSetFixed: (id: number, fixed: boolean) => void;
+  /** Rigid / flexible switch of a subassembly occurrence (docs/assembly/ASSEMBLY_DOCUMENT.md, section 16). */
+  onSetFlexible?: (id: number, flexible: boolean) => void;
   onSetSuppressed: (id: number, suppressed: boolean) => void;
   onRemoveComponent: (id: number) => void;
   onSelectMate: (mate: MateInfo) => void;
@@ -46,7 +51,10 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
   state,
   selectedComponent,
   onSelectComponent,
+  selectedNested = null,
+  onSelectNested,
   onSetFixed,
+  onSetFlexible,
   onSetSuppressed,
   onRemoveComponent,
   onSelectMate,
@@ -66,7 +74,8 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
           const cls = [
             'as-row',
             o.suppressed ? 'as-suppressed' : '',
-            top && selectedComponent === o.id ? 'as-selected' : '',
+            top && selectedComponent === o.id && !selectedNested ? 'as-selected' : '',
+            !top && selectedNested?.join('/') === path.join('/') ? 'as-selected' : '',
           ].join(' ');
           return (
             <li
@@ -74,12 +83,30 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
               className={cls}
               style={{ paddingLeft: 4 + depth * 14 }}
               data-testid={`component-${path.join('-')}`}
-              onClick={() => top && onSelectComponent(o.id)}
+              onClick={() => {
+                if (top) {
+                  onSelectComponent(o.id);
+                  onSelectNested?.(null);
+                } else {
+                  onSelectComponent(path[0]);
+                  onSelectNested?.(path);
+                }
+              }}
             >
               <span className="as-name" title={o.name}>
                 {o.kind === 'assembly' ? '▸ ' : ''}
                 {o.name}
               </span>
+              {top && o.kind === 'assembly' && (
+                <span
+                  className="as-muted"
+                  data-testid={`mode-${o.id}`}
+                  data-flexible={o.flexible ? 'true' : 'false'}
+                  title={o.flexible ? t('assembly.tree.flexibleHint') : t('assembly.tree.rigidHint')}
+                >
+                  {o.flexible ? t('assembly.tree.flexible') : t('assembly.tree.rigid')}
+                </span>
+              )}
               {top && (
                 <span
                   className={`as-dof ${o.fixed ? 'as-dof-fixed' : o.dof === 0 ? 'as-dof-zero' : ''}`}
@@ -91,6 +118,17 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
               )}
               {top && o.pattern === null && (
                 <span className="as-actions" onClick={(e) => e.stopPropagation()}>
+                  {o.kind === 'assembly' && onSetFlexible && (
+                    <button
+                      type="button"
+                      data-testid={`flex-${o.id}`}
+                      aria-pressed={o.flexible === true}
+                      title={o.flexible ? t('assembly.tree.makeRigid') : t('assembly.tree.makeFlexible')}
+                      onClick={() => onSetFlexible(o.id, !o.flexible)}
+                    >
+                      {o.flexible ? t('assembly.tree.makeRigidShort') : t('assembly.tree.makeFlexibleShort')}
+                    </button>
+                  )}
                   <button type="button" title={o.fixed ? t('menu.unfix') : t('menu.fix')} onClick={() => onSetFixed(o.id, !o.fixed)}>
                     {o.fixed ? t('menu.unfix') : t('menu.fix')}
                   </button>
