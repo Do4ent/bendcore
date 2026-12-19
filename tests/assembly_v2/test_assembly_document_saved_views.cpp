@@ -195,7 +195,7 @@ TEST(AssemblySavedViews, SectionsEditUndoAndFile) {
     auto text = history.document().toJson({false, 1});
     ASSERT_TRUE(text.ok());
     json j = json::parse(text.value());
-    EXPECT_EQ(j.at("version"), 5);
+    EXPECT_EQ(j.at("version"), AssemblyDocument::kFormatVersion);
     ASSERT_EQ(j.at("sections").size(), 1u);
     EXPECT_EQ(j.at("sections")[0].at("plane"), "Z");
     std::ofstream(s.dir / "sections.json") << text.value();
@@ -218,7 +218,7 @@ TEST(AssemblySavedViews, SectionsEditUndoAndFile) {
 
 TEST(AssemblySavedViews, FileRoundTripAndOldFile) {
     Scene s("saved_views_file");
-    // Без сохранённого — версия 5 всё равно (kFormatVersion), полей нет.
+    // Без сохранённого — текущая версия всё равно (kFormatVersion), полей нет.
     {
         json j = json::parse(s.doc.toJson({false, 1}).value());
         EXPECT_FALSE(j.contains("sections"));
@@ -235,7 +235,7 @@ TEST(AssemblySavedViews, FileRoundTripAndOldFile) {
     auto loaded = AssemblyDocument::loadFile(s.path("asm.json"), m::partRegistry());
     ASSERT_TRUE(loaded.ok()) << loaded.error().message;
     AssemblyDocument& d = loaded.value().document;
-    EXPECT_EQ(loaded.value().report.fileVersion, 5);
+    EXPECT_EQ(loaded.value().report.fileVersion, AssemblyDocument::kFormatVersion);
     auto list = d.measurements();
     ASSERT_EQ(list.size(), 2u);
     EXPECT_EQ(list[0].saved.label, "Gap");
