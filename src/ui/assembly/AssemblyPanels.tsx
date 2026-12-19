@@ -196,7 +196,7 @@ export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd,
           {t('assembly.mate.oriented')}
         </label>
       )}
-      {type && type !== 'rigid' && type !== 'perpendicular' && (type !== 'angle' || oriented) && !isLimit && type !== 'symmetric' && type !== 'width' && type !== 'limit-angle' && (
+      {type && type !== 'rigid' && type !== 'perpendicular' && (type !== 'angle' || oriented) && !isLimit && type !== 'symmetric' && type !== 'width' && (
         <label className="as-field">
           {type === 'tangent' ? t('assembly.mate.side') : t('assembly.mate.alignment')}
           <select value={alignment} onChange={(e) => setAlignment(e.target.value as Alignment)} data-testid="mate-alignment">
