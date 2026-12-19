@@ -15,7 +15,12 @@
 
 namespace bendcore::assembly_v2 {
 
-enum class ContactKind { Interference, Touching };
+// Interference — объём пересечения больше допуска; Touching — нулевой объём, расстояние не больше
+// допуска касания. Классы уровня 2 (docs/assembly/ANALYSIS.md, раздел 4) появляются только при
+// включённых опциях: FastenerThread — пересечение крепежа с резьбовым отверстием (кольцо между
+// диаметром отверстия и номинальным диаметром стержня), не ошибка; CoincidentFaces — касание,
+// при котором грани деталей совпадают на площади (общая плоскость, цилиндр, сфера).
+enum class ContactKind { Interference, Touching, FastenerThread, CoincidentFaces };
 
 const char* toString(ContactKind kind) noexcept;
 
@@ -28,6 +33,22 @@ struct InterferenceOptions {
     // Пары на потоках пула OCCT (OSD_ThreadPool::DefaultPool()), каждый поток — по своим копиям
     // деталей; отчёт тот же, что при false (последовательно, в вызывающем потоке, без копий).
     bool parallelPairs = true;
+    // ---- уровень 2 (docs/assembly/ANALYSIS.md, раздел 4)
+    // Крепёж в отверстиях: пара «стандартное изделие — деталь» с объёмом, лежащим целиком в
+    // кольце между радиусом отверстия (соосного оси стержня) и радиусом стержня и с глубиной
+    // резьбы не больше threadDepthRatio·радиус стержня, получает вид FastenerThread и не входит
+    // в totalVolume. Стандартное изделие — PlacedOccurrence::fastener или определение из
+    // fastenerDefinitions.
+    bool fastenerFilter = false;
+    double threadDepthRatio = 0.3;
+    double threadAxisTolerance = 1e-3;  // мм: допустимое смещение оси отверстия от оси стержня
+    std::vector<DefinitionId> fastenerDefinitions;
+    // Касание с совпадающими гранями — вид CoincidentFaces (площадь не меньше coincidentAreaTolerance).
+    bool separateCoincidentFaces = false;
+    double coincidentAreaTolerance = 1e-6;  // мм²
+    // Порядок пар в отчёте: по умолчанию — порядок кандидатов; иначе пересечения по убыванию
+    // объёма, затем резьбовые по убыванию объёма, совпадающие грани по убыванию площади, касания.
+    bool sortByVolume = false;
     kernel::BooleanOptions boolean = defaultBooleanOptions();
 
     static kernel::BooleanOptions defaultBooleanOptions() {
@@ -44,6 +65,7 @@ struct InterferencePair {
     ContactKind kind = ContactKind::Interference;
     double volume = 0.0;    // мм³
     double distance = 0.0;  // мм (0 при пересечении)
+    double coincidentArea = 0.0;  // мм²: площадь совпадающих граней (только CoincidentFaces)
 };
 
 struct InterferenceReport {
@@ -51,7 +73,8 @@ struct InterferenceReport {
     std::vector<InterferencePair> pairs;
     std::size_t totalPairs = 0;      // n(n−1)/2 (с учётом includeSameTopLevel)
     std::size_t candidatePairs = 0;  // прошли отбор по габаритам
-    double totalVolume = 0.0;
+    double totalVolume = 0.0;  // только пары Interference
+    double fastenerVolume = 0.0;  // объём резьбовых пересечений (FastenerThread)
 };
 
 // Ошибки: InvalidInput (параметры), ошибки развёртки документа и booleanOp.

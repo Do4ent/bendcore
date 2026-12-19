@@ -59,6 +59,24 @@ struct PartProperties {
     // Примечание (графа «Примечание» спецификации ГОСТ 2.106), из свойств документа детали;
     // примечание, заданное в спецификации (SpecificationOptions::notes), его заменяет.
     std::string note;
+    // Покупное изделие (docs/assembly/ANALYSIS.md, раздел 1): масса, кг, вместо «объём × плотность»
+    // и центр масс в собственной СК детали, мм (пусто — центр объёма). У определения-сборки не
+    // задаётся: масса сборки — сумма по составу.
+    std::optional<double> massOverride;
+    std::optional<std::array<double, 3>> centerOfMassOverride;
+};
+
+// Пороги и режимы анализа сборки уровня 2 (docs/assembly/ANALYSIS.md), хранятся в документе
+// (формат v8, поле "analysis") и подставляются панелями анализа.
+struct AnalysisSettings {
+    double clearanceThreshold = 1.0;           // мм: зазор меньше — нарушение
+    double coaxialityTolerance = 0.1;          // мм: смещение осей отверстий больше — отклонение
+    double coaxialityAngle = 0.5;              // градусы: непараллельность осей больше — отклонение
+    double diameterTolerance = 1e-3;           // мм: разность диаметров больше — разные диаметры
+    double interferenceVolumeTolerance = 1e-6;  // мм³: объём не больше — не пересечение
+    bool fastenerFilter = true;                // резьбовое пересечение крепежа в отверстии — не ошибка
+    bool separateCoincidentFaces = true;       // совпадающие грани — отдельный класс
+    bool operator==(const AnalysisSettings&) const = default;
 };
 
 
@@ -401,6 +419,9 @@ struct PlacedOccurrence {
     std::string pathName;  // имена вхождений через '/'
     Transform world;
     TopoDS_Shape shape;  // форма детали в мировой СК
+    // Стандартное изделие: хотя бы одна грань карты элементов детали названа «Fastener:<роль>»
+    // (fasteners.hpp, модель крепежа с осью Z). Нужно фильтру «крепёж в отверстиях».
+    bool fastener = false;
 };
 
 // ---- разнесённый вид
@@ -641,6 +662,11 @@ public:
     // Полное обозначение строки row таблицы (с обозначением сборки, если первая строка — суффикс).
     std::string configurationFullDesignation(std::size_t row) const;
 
+    // ---- пороги анализа (формат v8): правки сразу в силе, отмена — AssemblyHistory::apply.
+    // Ошибка InvalidInput — отрицательное или не конечное число.
+    const AnalysisSettings& analysisSettings() const { return analysis_; }
+    Status setAnalysisSettings(const AnalysisSettings& settings);
+
     // ---- массивы
     kernel::Result<PatternId> addLinearPattern(const LinearPatternSpec& spec);
     kernel::Result<PatternId> addCircularPattern(const CircularPatternSpec& spec);
@@ -708,9 +734,10 @@ public:
     Status saveFile(const std::string& path, const SaveOptions& options = {}) const;
     static kernel::Result<LoadedAssembly> loadFile(const std::string& path,
                                                    std::shared_ptr<const modeling::FeatureRegistry> registry);
-    // v5 — сохранённые «sections» и «measurements», v4 — справочные сетки «referenceMeshes», v3 — таблица исполнений «configurations»
+    // v8 — переопределённая масса покупного изделия (свойства определения "massOverride", "centerOfMass") и
+    // пороги анализа "analysis" (docs/assembly/ANALYSIS.md); v5 — сохранённые «sections» и «measurements», v4 — справочные сетки «referenceMeshes», v3 — таблица исполнений «configurations»
     // (v1–v3 читаются).
-    static constexpr int kFormatVersion = 5;
+    static constexpr int kFormatVersion = 8;
 
     // ---- обмен STEP (структура, имена, цвета, положения; сопряжения в STEP не пишутся)
     kernel::Result<kernel::AssemblyDocument> toXcaf() const;
@@ -776,6 +803,7 @@ private:
     // mutable: measurements() stores the last value found of each resolved measurement.
     mutable std::vector<SavedAssemblyMeasurement> measurements_;
     ReferenceMeshId nextMesh_ = 1;
+    AnalysisSettings analysis_;
     AssemblyConfigurationTable configurations_;
     std::vector<std::string> configurationBase_;  // по столбцу configurations_
     // Положения вхождений верхнего уровня, которые были у исполнения при уходе с него
