@@ -1060,6 +1060,14 @@ export type AnalysisResult =
   | UndercutAnalysis
   | { kind: 'zebra' };
 
+/** Result of the check before the mould split: face indices of the checked target. */
+export interface MoldCheck {
+  lowDraft: { face: number; area: number; minAngle: number; maxAngle: number }[];
+  undercuts: { face: number; area: number; blockedRatio: number; blockDistance: number }[];
+  lowDraftArea: number;
+  undercutArea: number;
+}
+
 export class PartDocumentHandle {
   readonly handle: number;
   readonly disposed: boolean;
@@ -1132,6 +1140,8 @@ export class PartDocumentHandle {
   setSurfaceVisible(name: string, visible: boolean): void;
   /** Pairs of parallel faces of thin walls for the mid surface (face indices in the target, distance in mm). */
   findMidPairs(target: ShapeTarget, threshold: number, bodyFaces?: number[]): { first: number; second: number; thickness: number }[];
+  /** Check before the mould split: low draft faces and undercuts for the pull direction [x, y, z] (docs/modeling/MOLDS.md). */
+  moldCheck(target: ShapeTarget, pull: [number, number, number], thresholdDeg: number, bothSides?: boolean): MoldCheck;
   /** Indices of the elements with these names (-1: none). */
   findElements(target: ShapeTarget, kind: ElementKind, names: string[]): number[];
   exportFile(format: ExportFormat, options?: ExportOptions, target?: ShapeTarget): Uint8Array;

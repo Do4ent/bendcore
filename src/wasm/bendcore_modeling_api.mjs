@@ -406,6 +406,15 @@ export class PartDocumentHandle {
     return this.#call('docFindMidPairs', target, threshold, bodyFaces);
   }
 
+  /**
+   * Check before the mould split (docs/modeling/MOLDS.md): faces of the target whose draft angle for the pull
+   * direction `pull` ([x, y, z]) is below `thresholdDeg` (vertical faces included) and the undercuts; face
+   * indices of the target. `bothSides` (default true): a mould of two halves.
+   */
+  moldCheck(target, pull, thresholdDeg, bothSides = true) {
+    return this.#call('docMoldCheck', target, pull, thresholdDeg, bothSides);
+  }
+
   /** Indices of the elements of `kind` with the given names in the target (-1: no such element). */
   findElements(target, kind, names) {
     return this.#call('docFindElements', target, kind, names);

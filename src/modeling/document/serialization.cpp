@@ -795,6 +795,11 @@ bool usesTextWrap(const NodeDefinition& n) {
 // Frames (docs/modeling/FRAMES.md, C2a): the nodes Frame and TrimExtendMember make the document v23, so that older
 // versions refuse a file whose members they would not reproduce. A v23 reader reads every earlier version.
 bool usesFrame(const NodeDefinition& n) { return n.type == "Frame" || n.type == "TrimExtendMember"; }
+// Mould nodes (docs/modeling/MOLDS.md, D1): shrinkage, parting line and surface, split into the matrix and the punch
+// make the document v25; an older reader refuses it.
+bool usesMold(const NodeDefinition& n) {
+    return n.type == "MoldScale" || n.type == "PartingLine" || n.type == "PartingSurface" || n.type == "MoldSplit";
+}
 // Saved geometry analyses (docs/modeling/ANALYSIS_LEVEL2.md, B6) make the document v19: an older reader
 // would drop them. Version 17 (B2b) and 18 (B4a) are written by other stages; a v19 reader reads them.
 bool usesAnalysisLevel2(const std::vector<SavedAnalysis>& analyses) { return !analyses.empty(); }
@@ -857,12 +862,14 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         for (const auto& n : nodes_) surfaces2b = surfaces2b || usesSurfacesLevel2b(*n);
         bool directEdit = false;
         for (const auto& n : nodes_) directEdit = directEdit || usesDirectEdit(*n);
+        bool mold = false;
+        for (const auto& n : nodes_) mold = mold || usesMold(*n);
         bool textWrap = false;
         for (const auto& n : nodes_) textWrap = textWrap || usesTextWrap(*n);
         bool frames = false;
         for (const auto& n : nodes_) frames = frames || usesFrame(*n);
         json doc{{"format", kFormatName},
-                 {"version", frames ? 23 : textWrap ? 22 : directEdit ? 21 : surfaces2b ? 20 : usesAnalysisLevel2(analyses_) ? 19 : surfaces2 ? 18 : sketch3d ? 17 : loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
+                 {"version", mold ? 25 : frames ? 23 : textWrap ? 22 : directEdit ? 21 : surfaces2b ? 20 : usesAnalysisLevel2(analyses_) ? 19 : surfaces2 ? 18 : sketch3d ? 17 : loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
         json vars = json::array();
         for (const auto& [name, expr] : variables_) vars.push_back(json{{"name", name}, {"expression", expr}});
         doc["variables"] = vars;

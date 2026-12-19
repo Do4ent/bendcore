@@ -523,6 +523,12 @@ x(t), y(t), z(t) (`EquationCurve`); линия разъёма грани (`Split
 `docs/modeling/TEXT_WRAP.md`. Тесты: `sketch_text`, `features_text_wrap`, `document_text_wrap`, `wasm_text_wrap`,
 `text_wrap.spec.ts`.
 
+## 11г. Пресс-формы (D1)
+
+Узлы `MoldScale`, `PartingLine`, `PartingSurface`, `MoldSplit` и проверка формы: усадка, линия и поверхность
+разъёма, разделение заготовки на матрицу и пуансон со знаками. Описание, формулы и ограничения —
+`docs/modeling/MOLDS.md`.
+
 ## 12. Многотельная деталь
 
 Файл `bodies.cpp`; тела — `TopoDS_Solid` составного результата (`solidsOf`, `makeCompound`).

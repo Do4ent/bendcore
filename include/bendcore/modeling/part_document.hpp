@@ -834,7 +834,8 @@ public:
     // surface operations on bodies (B4b).
     // Version 22 adds the text of a sketch and the nodes Wrap and Emboss (C1, docs/modeling/TEXT_WRAP.md).
     // Version 23 adds the frames (C2a: the nodes Frame and TrimExtendMember, docs/modeling/FRAMES.md).
-    static constexpr int kFormatVersion = 23;
+    // Version 25 adds the mould nodes MoldScale, PartingLine, PartingSurface and MoldSplit (D1, docs/modeling/MOLDS.md).
+    static constexpr int kFormatVersion = 25;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).

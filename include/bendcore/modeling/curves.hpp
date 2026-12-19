@@ -42,7 +42,7 @@ struct CurveResult {
     double length = 0.0;     // длина всех рёбер, мм
     bool closed = false;     // каждая связная часть замкнута
     int components = 1;      // число связных частей
-    std::optional<gp_Ax1> axis;  // ось винтовой линии (направление оси и точка начала витка)
+    std::optional<gp_Ax1> axis;  // helix axis (direction and start point); for PartingLine it carries the pull direction
     std::shared_ptr<const Sketch3DResult> sketch3d;  // узел Sketch3D: решённые точки и диагностика связей
     double deviation = 0.0;  // кривая по уравнению: наибольшее отклонение от аналитической, мм
     // Wrap node (C1, docs/modeling/TEXT_WRAP.md): the wrapped regions of the sketch (faces of the surface,

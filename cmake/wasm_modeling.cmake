@@ -157,6 +157,12 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/text_wrap.test.mjs"
             --module "${BENDCORE_WASM_MODELING_OUT}")
   set_tests_properties(wasm_text_wrap PROPERTIES TIMEOUT 600)
+  # Injection moulds (PART_LEVEL2_PLAN D1): shrinkage, parting line and surface, split into the matrix and the
+  # punch against formulas, v25, check before the split.
+  add_test(NAME wasm_molds
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/molds.test.mjs"
+            --module "${BENDCORE_WASM_MODELING_OUT}")
+  set_tests_properties(wasm_molds PROPERTIES TIMEOUT 600)
   # 3D sketch (PART_LEVEL2_PLAN B2b): box of twelve segments, tetrahedron, attachment to a cylindrical
   # face, diagnostics, sweep along a polyline with rounded corners, v17.
   add_test(NAME wasm_sketch3d

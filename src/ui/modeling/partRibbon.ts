@@ -43,6 +43,10 @@ export const FEATURE_PLACES: Record<string, FeaturePlace> = {
   RuledSurface: { tab: 'features', group: 'surfaces', icon: 'surface-ruled', size: 'small' },
   DeleteFace: { tab: 'features', group: 'surfaces', icon: 'surface-delete-face', size: 'small' },
   MidSurface: { tab: 'features', group: 'surfaces', icon: 'surface-mid', size: 'small' },
+  MoldScale: { tab: 'features', group: 'mold', icon: 'mold-shrink', size: 'large' },
+  PartingLine: { tab: 'features', group: 'mold', icon: 'mold-line', size: 'large' },
+  PartingSurface: { tab: 'features', group: 'mold', icon: 'mold-surface', size: 'large' },
+  MoldSplit: { tab: 'features', group: 'mold', icon: 'mold-split', size: 'large' },
   Wrap: { tab: 'features', group: 'textRelief', icon: 'wrap', size: 'large' },
   Emboss: { tab: 'features', group: 'textRelief', icon: 'emboss', size: 'large' },
   Hole: { tab: 'features', group: 'holes', icon: 'hole', size: 'large' },
@@ -121,7 +125,7 @@ export const OTHER_PLACE: FeaturePlace = { tab: 'features', group: 'other', icon
 /** Groups of each tab in order. */
 export const PART_GROUPS: Record<PartTabId, string[]> = {
   sketch: ['sketch'],
-  features: ['body', 'surfaces', 'textRelief', 'holes', 'edges', 'modify', 'special', 'sheetMetal', 'bodies', 'directEdit', 'other'],
+  features: ['body', 'surfaces', 'textRelief', 'holes', 'edges', 'modify', 'special', 'sheetMetal', 'bodies', 'directEdit', 'mold', 'other'],
   patterns: ['featurePatterns', 'bodyPatterns'],
   reference: ['datums', 'curves', 'referenceData'],
   frame: ['frameMembers', 'frameCutList'],
@@ -156,6 +160,8 @@ export interface PartRibbonState {
   hasFrame?: boolean;
   /** The panel of recognised elements (B5) is open. */
   recognized?: boolean;
+  /** The panel of the check before the mould split (D1) is open. */
+  moldCheck?: boolean;
   /** The part has bodies / inserted parts with a link (A6). */
   bodies?: number;
   derivedSources?: number;
@@ -192,6 +198,8 @@ export interface PartRibbonActions {
   toggleRecognized?: () => void;
   /** Frames (C2a): opens or closes the cut list panel. */
   toggleCutList?: () => void;
+  /** Opens the panel of the check before the mould split (docs/modeling/MOLDS.md); a second click closes it. */
+  toggleMoldCheck?: () => void;
 }
 
 function featureTip(t: Translate, type: string): string {
@@ -361,6 +369,17 @@ export function partRibbon(t: Translate, s: PartRibbonState, a: PartRibbonAction
     active: Boolean(s.cutList),
     disabled: !s.ready || !s.hasFrame || !a.toggleCutList,
     onClick: () => a.toggleCutList?.(),
+  });
+  push('mold', {
+    id: 'moldCheck',
+    testId: 'ribbon-mold-check',
+    icon: 'mold-check',
+    label: t('ribbon.moldCheck'),
+    tip: t('ribbon.tip.moldCheck'),
+    size: 'large',
+    active: Boolean(s.moldCheck),
+    disabled: (docOff && !s.moldCheck) || !a.toggleMoldCheck,
+    onClick: () => a.toggleMoldCheck?.(),
   });
   push('referenceData', {
     id: 'insertMesh',

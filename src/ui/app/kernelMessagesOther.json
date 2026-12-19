@@ -518,6 +518,23 @@
   "InvalidInput\tfont '{}': {}": "js-api-contract",
   "forwarded\temboss: {}": "generic-wrapper",
   "forwarded\twrap: {}": "generic-wrapper",
-  "forwarded\t{} (region {})": "generic-wrapper"
+  "forwarded\t{} (region {})": "generic-wrapper",
+  "InvalidInput\tpull must be [x, y, z]": "js-api-contract",
+  "InvalidInput\tpull must be a non-zero finite vector": "js-api-contract",
+  "OperationFailed\tthe bounding box of the part is empty": "construction-check",
+  "OperationFailed\tthe mould split built an invalid solid": "construction-check",
+  "OperationFailed\tthe part cannot be taken out of the sign": "construction-check",
+  "OperationFailed\tthe parting loop {} bounds no planar face": "construction-check",
+  "OperationFailed\tthe parting surface is invalid": "construction-check",
+  "OperationFailed\tthe ring of the parting surface cannot be built": "construction-check",
+  "OperationFailed\tthe ring of the parting surface is empty": "construction-check",
+  "OperationFailed\tthe sign cannot be cut to the blank": "construction-check",
+  "OperationFailed\tthe signs cannot be joined": "construction-check",
+  "OperationFailed\tthe signs cannot be taken out of the matrix and the punch": "construction-check",
+  "OperationFailed\ta parting loop bounds no planar face": "construction-check",
+  "OperationFailed\ta shut-off loop bounds no planar face": "construction-check",
+  "OperationFailed\tmould split: BRepAlgoAPI_Splitter failed (the parting surface does not divide the blank)": "construction-check",
+  "forwarded\tmould check: {}": "generic-wrapper",
+  "forwarded\tparting line: {}": "generic-wrapper"
  }
 }

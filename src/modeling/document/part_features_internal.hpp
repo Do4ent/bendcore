@@ -80,6 +80,8 @@ void addCurveFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factor
 // Surface nodes: PlanarSurface, FillSurface, OffsetSurface, ExtendSurface, KnitSurface, ThickenSurface
 // (surface_features.cpp, docs/modeling/SURFACES.md).
 void addSurfaceFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
+// MoldScale, PartingLine, PartingSurface, MoldSplit (mold_features.cpp, docs/modeling/MOLDS.md).
+void addMoldFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 // Wrap, Emboss (wrap_features.cpp, docs/modeling/TEXT_WRAP.md).
 void addWrapFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 // Output of an operation that returns the whole new state of the part with surface bodies.

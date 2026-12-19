@@ -23,6 +23,7 @@
 #include <bendcore/modeling/dress_up.hpp>
 #include <bendcore/modeling/hole_standards.hpp>
 #include <bendcore/modeling/thread_standards.hpp>
+#include <bendcore/modeling/mold.hpp>
 #include <bendcore/modeling/naming.hpp>
 #include <bendcore/modeling/part_document.hpp>
 #include <bendcore/modeling/part_features.hpp>
@@ -2384,6 +2385,48 @@ val docFindMidPairs(std::uint32_t handle, val target, double threshold, val body
     });
 }
 
+// Check before the mould split (docs/modeling/MOLDS.md): the faces of the target whose draft is below
+// `thresholdDeg` and the undercuts for the pull direction `pull` ([x, y, z]); face indices of the target shape.
+val docMoldCheck(std::uint32_t handle, val target, val pull, double thresholdDeg, bool bothSides) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        const m::NamedShape shape = targetShape(doc, target);
+        const std::vector<val> v = arrayItems(pull, "pull");
+        if (v.size() != 3) throw InputError("pull must be [x, y, z]");
+        const double x = v[0].as<double>(), y = v[1].as<double>(), z = v[2].as<double>();
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || std::sqrt(x * x + y * y + z * z) < 1e-9)
+            throw InputError("pull must be a non-zero finite vector");
+        m::MoldCheckParams p;
+        p.pull = gp_Dir(x, y, z);
+        p.thresholdDeg = thresholdDeg;
+        p.bothSides = bothSides;
+        auto res = m::checkMold(shape.shape(), p);
+        if (!res) throw InputError(res.error().message);
+        auto list = [&](const std::vector<m::MoldCheckFace>& faces, bool undercut) {
+            val out = val::array();
+            for (const m::MoldCheckFace& f : faces) {
+                val o = val::object();
+                o.set("face", static_cast<double>(f.index));
+                o.set("area", f.area);
+                if (undercut) {
+                    o.set("blockedRatio", f.blockedRatio);
+                    o.set("blockDistance", f.blockDistance);
+                } else {
+                    o.set("minAngle", f.minAngle);
+                    o.set("maxAngle", f.maxAngle);
+                }
+                out.call<void>("push", o);
+            }
+            return out;
+        };
+        val out = val::object();
+        out.set("lowDraft", list(res.value().lowDraft, false));
+        out.set("undercuts", list(res.value().undercuts, true));
+        out.set("lowDraftArea", res.value().lowDraftArea);
+        out.set("undercutArea", res.value().undercutArea);
+        return success(out);
+    });
+}
+
 // Indices of the elements of the final shape with the given names (the free edges that a failed knit
 // reports); a name that no element carries gives -1.
 val docFindElements(std::uint32_t handle, val target, val kind, val names) {
@@ -3154,6 +3197,7 @@ EMSCRIPTEN_BINDINGS(bendcore_modeling) {
     emscripten::function("docConvertRecognized", &docConvertRecognized);
     emscripten::function("docSetSurfaceVisible", &docSetSurfaceVisible);
     emscripten::function("docFindMidPairs", &docFindMidPairs);
+    emscripten::function("docMoldCheck", &docMoldCheck);
     emscripten::function("docFindElements", &docFindElements);
     emscripten::function("docExport", &docExport);
     emscripten::function("docMeshStats", &docMeshStats);
