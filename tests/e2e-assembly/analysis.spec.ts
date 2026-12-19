@@ -29,38 +29,51 @@ async function twoBlocks(page: Page) {
   return (await pageState(page)).state!;
 }
 
-test('mass: incomplete without density, then V*rho, then a purchased item with the given mass', async ({ page }) => {
+test('mass: V*rho of the two components, then a purchased item with the given mass', async ({ page }) => {
   const s = await twoBlocks(page);
+  const defOf = async () => {
+    const st = (await pageState(page)).state!;
+    return st.definitions.find((d) => d.id === st.occurrences[0].definition)!.properties;
+  };
+  expect((await defOf()).density).toBeNull();
   await page.getByTestId('tab-mass').click();
   await expect(page.getByTestId('mass-panel')).toBeVisible();
-  if (s.definitions[0].properties.density === null) await expect(page.getByTestId('mass-incomplete')).toBeVisible();
+  await expect(page.getByTestId('mass-incomplete')).toBeVisible();
 
-  const first = s.occurrences[0].id;
-  await page.getByTestId(`component-${first}`).locator('.as-name').click();
-  await page.getByTestId('tab-properties').click();
-  await page.getByTestId('prop-density').fill('7850');
-  await page.getByTestId('prop-apply').click();
-  await expect.poll(async () => (await pageState(page)).state!.definitions[0].properties.density).toBe(7850);
-
-  await page.getByTestId('tab-mass').click();
+  // Each insert makes its own definition. The density gives the mass (V * rho); the notice lists the
+  // parts without one until both have it.
+  for (const [k, occ] of s.occurrences.entries()) {
+    await page.getByTestId('tab-properties').click();
+    await page.getByTestId(`component-${occ.id}`).locator('.as-name').click();
+    await page.getByTestId('prop-density').fill('7850');
+    await page.getByTestId('prop-apply').click();
+    await expect
+      .poll(async () => {
+        const st = (await pageState(page)).state!;
+        return st.definitions.find((d) => d.id === occ.definition)!.properties.density;
+      })
+      .toBe(7850);
+    await page.getByTestId('tab-mass').click();
+    if (k === 0) await expect(page.getByTestId('mass-incomplete')).toBeVisible();
+  }
   await expect(page.getByTestId('mass-incomplete')).toHaveCount(0);
   const nodes = page.getByTestId('mass-nodes').locator('tbody tr');
   await expect(nodes).toHaveCount(2);
   const m = blockVolume * 1e-9 * 7850;
   for (let i = 0; i < 2; ++i) {
-    const v = Number(await nodes.nth(i).getAttribute('data-mass'));
-    expect(Math.abs(v - m) / m).toBeLessThan(1e-6);
+    await expect.poll(async () => Number(await nodes.nth(i).getAttribute('data-mass')) / m).toBeCloseTo(1, 6);
   }
 
   // Purchased item: the given mass replaces density x volume (one undo step).
+  await page.getByTestId(`component-${s.occurrences[0].id}`).locator('.as-name').click();
   await page.getByTestId('tab-properties').click();
   await page.getByTestId('prop-mass-override').fill('3.5');
   await page.getByTestId('prop-apply').click();
-  await expect.poll(async () => (await pageState(page)).state!.definitions[0].properties.massOverride).toBe(3.5);
+  await expect.poll(async () => (await defOf()).massOverride).toBe(3.5);
   await page.getByTestId('tab-mass').click();
   await expect.poll(async () => Number(await page.getByTestId('mass-node-0').getAttribute('data-mass'))).toBeCloseTo(3.5, 9);
   await page.getByTestId('undo').click();
-  await expect.poll(async () => (await pageState(page)).state!.definitions[0].properties.massOverride).toBeNull();
+  await expect.poll(async () => (await defOf()).massOverride).toBeNull();
   expect((await pageState(page)).error).toBeNull();
 });
 
