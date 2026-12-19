@@ -75,7 +75,7 @@ const MeshPanel: React.FC<MeshPanelProps> = ({
   };
 
   return (
-    <section data-testid="mesh-panel" className="pm-analysis">
+    <section data-testid="mesh-fit-panel" className="pm-analysis">
       <h2>{t('mesh.panel.title')}</h2>
       {nodes.length === 0 && (
         <p className="pm-hint" data-testid="mesh-no-nodes">
@@ -266,7 +266,7 @@ const MeshPanel: React.FC<MeshPanelProps> = ({
               {t('mesh.measure.pointDistance')}
             </button>
             {a && (
-              <p className="pm-hint" data-testid="mesh-volume">
+              <p className="pm-hint" data-testid="mesh-fit-volume">
                 {a.closed ? t('mesh.measure.volume', { value: fmt(a.volume, 3) }) : t('mesh.measure.open')}
               </p>
             )}

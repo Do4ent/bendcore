@@ -53,7 +53,7 @@ function cylinderStl(R: number, H: number, n: number): Buffer {
   const tris: V[][] = [];
   for (let i = 0; i < n; i++) {
     const a0 = (2 * Math.PI * i) / n;
-    const a1 = (2 * Math.PI * (i + 1)) / n;
+    const a1 = (2 * Math.PI * ((i + 1) % n)) / n; // the seam reuses the first meridian exactly, as a real STL does
     const p0 = [R * Math.cos(a0), R * Math.sin(a0)];
     const p1 = [R * Math.cos(a1), R * Math.sin(a1)];
     tris.push([[p0[0], p0[1], 0], [p1[0], p1[1], 0], [p1[0], p1[1], H]]);
@@ -85,7 +85,7 @@ test('cube mesh to solid (volume a^3), cylinder fit with highlight, cube clip at
 
   // The mesh panel: a closed body, no regions for the plain conversion.
   await page.getByTestId('ribbon-mesh-panel').click();
-  await expect(page.getByTestId('mesh-panel')).toBeVisible();
+  await expect(page.getByTestId('mesh-fit-panel')).toBeVisible();
   await expect(page.getByTestId('mesh-body-state')).toBeVisible();
 
   // Clip of the cube mesh at z = a/2 with a cap: a mesh of volume a^3/2.
@@ -118,7 +118,7 @@ test('cube mesh to solid (volume a^3), cylinder fit with highlight, cube clip at
   await expect(cyl).toHaveCount(1);
   await expect(page.locator('[data-testid^="mesh-region-"][data-kind="plane"]')).toHaveCount(2);
   const params = await cyl.locator('[data-testid^="mesh-region-params-"]').innerText();
-  expect(params).toMatch(/5[.,]0/); // radius within the chord tolerance, e.g. 5,00
+  expect(params).toMatch(/R 5 .*\(0; 0; 1\)/); // radius 5 and the Z axis
 
   // Highlight: the region triangles are drawn on the mesh (96 side triangles of 192).
   await expect(viewport(page)).toHaveAttribute('data-frames', /[1-9]/);

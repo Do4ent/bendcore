@@ -83,7 +83,7 @@ function cylinderTriangles(r, h, n) {
 function sphereTriangles(r, lon, lat) {
   const P = (j, i) => {
     const phi = (Math.PI * j) / lat;
-    const t = (2 * Math.PI * i) / lon;
+    const t = (2 * Math.PI * (i % lon)) / lon; // the seam reuses the first meridian exactly, as a real STL does
     return [r * Math.sin(phi) * Math.cos(t), r * Math.sin(phi) * Math.sin(t), r * Math.cos(phi)];
   };
   const out = [];
