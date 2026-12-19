@@ -67,6 +67,9 @@ description: Ведение волн разработки bendcore с учёто
    CSS, таблицы сообщений. Вручную: `kFormatVersion` (максимум), тернарник писателя в `serialization.cpp`
    (все предикаты по убыванию версии), строки `foreach` и `Promise.all`, где обе стороны дописали в одну строку.
 4. `git grep -nE "^(<<<<<<<|=======|>>>>>>>)( |$)" -- . ':!src/collaboration'` — пусто.
+   Если автоматическое решение испортило файл (блок конфликта захватил несколько строк вокруг списка), вернуть
+   конфликт `git checkout -m <файл>` и решить вручную; CMake после слияния проверять конфигурацией в
+   отдельный каталог (`cmake -S . -B <scratch>` → «Generating done»).
 5. `npx tsc --noEmit -p .` (дубли ключей → TS1117: нейтральная подпись в RU и EN), `npx jest`, коммит, push.
 6. После всех слияний волны: `python3 .claude/skills/bendcore-waves/scripts/recount_readiness.py "<примечание>"`
    пересчитывает `docs/COMMANDS_READINESS.md` по дереву; запись о приёмке в `docs/PROJECT_LOG.md`;
