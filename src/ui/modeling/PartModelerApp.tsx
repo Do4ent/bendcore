@@ -2397,7 +2397,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
             )}
             {cutListOpen && (
               <CutListPanel
-                frames={snapshot.features.filter((f) => f.frame).map((f) => ({ id: f.id, label: f.label || f.id, rows: f.frame!.rows }))}
+                frames={snapshot.features.filter((f) => f.frame).map((f) => ({ id: f.id, label: f.label || f.id, rows: f.frame!.rows, welds: f.frame!.welds }))}
                 selected={cutListFrame}
                 onSelect={setCutListFrame}
                 onExportCsv={(id) => {

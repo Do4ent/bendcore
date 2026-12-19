@@ -368,8 +368,8 @@ Result<std::string> weldJointDesignation(const std::string& text, bool fillet) {
     }
     digits = t.substr(i);
     const bool digitsOk = !digits.empty() && digits.size() <= 2 && std::all_of(digits.begin(), digits.end(), [](unsigned char c) { return std::isdigit(c) != 0; }) && std::stoi(digits) >= 1;
-    if (!kind || !digitsOk) return S::failure(ErrorCode::InvalidInput, "the joint designation '" + text + "' is not of the form \xD0\xA2" "1, \xD0\xA3" "4, \xD0\x9D" "1, \xD0\xA1" "2 (letter and number)");
-    if (fillet && kind == 'S') return S::failure(ErrorCode::InvalidInput, "a fillet weld does not fit a butt joint (С): use У, Т or Н");
+    if (!kind || !digitsOk) return S::failure(ErrorCode::InvalidInput, "the joint designation '" + text + "' must be a letter C, U, T or N (Cyrillic or Latin) and a number, like T1, U4, N1");
+    if (fillet && kind == 'S') return S::failure(ErrorCode::InvalidInput, "a fillet weld does not fit a butt joint (C): use U, T or N");
     static const char* names[] = {"\xD0\xA1", "\xD0\xA3", "\xD0\xA2", "\xD0\x9D"};
     const char* l = kind == 'S' ? names[0] : kind == 'U' ? names[1] : kind == 'T' ? names[2] : names[3];
     return std::string(l) + std::to_string(std::stoi(digits));

@@ -2,7 +2,7 @@
 // JSON text in the options "groups" and "joints"; here they are parsed and written, and the cut list rows
 // are described for the panel. Pure functions, tested by __tests__/frameForm.test.ts.
 
-import type { CutListRow, FrameProfileLibrary, FrameProfileStandard } from '../../wasm/bendcore_modeling_api.mjs';
+import type { CutListRow, FrameProfileLibrary, FrameProfileStandard, WeldSeamView } from '../../wasm/bendcore_modeling_api.mjs';
 
 export interface FrameGroupForm {
   name: string;
@@ -167,12 +167,26 @@ export function formatMass(kg: number): string {
 }
 
 /** Total of a cut list: members and mass. */
-export function cutListTotals(rows: readonly CutListRow[]): { quantity: number; mass: number; length: number } {
-  let quantity = 0, mass = 0, length = 0;
+export function cutListTotals(rows: readonly CutListRow[]): { quantity: number; mass: number; length: number; parts: number } {
+  let quantity = 0, mass = 0, length = 0, parts = 0;
   for (const r of rows) {
-    quantity += r.quantity;
     mass += r.massTotal;
-    length += r.length * r.quantity;
+    if ((r.kind ?? 'member') === 'member') {
+      quantity += r.quantity;
+      length += r.length * r.quantity;
+    } else {
+      parts += r.quantity;
+    }
   }
-  return { quantity, mass, length };
+  return { quantity, mass, length, parts };
+}
+
+/** Total of a list of weld seams: count, length, deposited mass (kg). */
+export function weldTotals(welds: readonly Pick<WeldSeamView, 'length' | 'mass'>[]): { count: number; length: number; mass: number } {
+  return { count: welds.length, length: welds.reduce((a, w) => a + w.length, 0), mass: welds.reduce((a, w) => a + w.mass, 0) };
+}
+
+/** Mark of a seam as the drawing writes it (GOST 2.312): "ГОСТ 5264-80-Т1 — 4", with the triangle sign for a fillet seam. */
+export function weldMarkText(w: Pick<WeldSeamView, 'standardText' | 'sizeText' | 'kind'>): string {
+  return `${w.standardText}-${w.kind === 'fillet' ? '\u25b3' : ''}${w.sizeText}`;
 }

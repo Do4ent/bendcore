@@ -1,4 +1,6 @@
 import {
+  weldMarkText,
+  weldTotals,
   cutListTotals,
   designationsOf,
   formatSegmentList,
@@ -86,8 +88,17 @@ describe('library and cut list helpers', () => {
   });
   it('totals quantities, mass and length', () => {
     const row = (quantity: number, length: number, massTotal: number): CutListRow => ({
-      position: 1, standard: 's', designation: 'd', length, angle1: 0, angle2: 0, endKind1: 'square', endKind2: 'square', quantity, massEach: massTotal / quantity, massTotal, segments: [], bodies: [],
+      position: 1, standard: 's', designation: 'd', length, angle1: 0, angle2: 0, endKind1: 'square', endKind2: 'square', quantity, massEach: massTotal / quantity, massTotal, segments: [], bodies: [], kind: 'member',
     });
-    expect(cutListTotals([row(2, 1000, 6), row(3, 500, 3)])).toEqual({ quantity: 5, mass: 9, length: 3500 });
+    expect(cutListTotals([row(2, 1000, 6), row(3, 500, 3)])).toEqual({ quantity: 5, mass: 9, length: 3500, parts: 0 });
+    // Parts of the weldments count apart from the members: they have no length.
+    const cap = { ...row(2, 0, 0.5), kind: 'EndCap' as const };
+    expect(cutListTotals([row(2, 1000, 6), cap])).toEqual({ quantity: 2, mass: 6.5, length: 2000, parts: 2 });
+  });
+
+  test('weld seams: totals and the mark as the drawing writes it', () => {
+    expect(weldTotals([{ length: 100, mass: 0.02 }, { length: 50.5, mass: 0.01 }])).toEqual({ count: 2, length: 150.5, mass: 0.03 });
+    expect(weldMarkText({ standardText: 'ГОСТ 5264-80-Т1', sizeText: '4-50Z100', kind: 'fillet' })).toBe('ГОСТ 5264-80-Т1-\u25b34-50Z100');
+    expect(weldMarkText({ standardText: 'ГОСТ 14771-76-У4', sizeText: '3', kind: 'cosmetic' })).toBe('ГОСТ 14771-76-У4-3');
   });
 });
