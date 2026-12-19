@@ -56,6 +56,12 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_configurations.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_configurations PROPERTIES TIMEOUT 300)
+  # Level-2 analysis: mass of two levels, purchased item, clearance, coaxiality, interference classes,
+  # format v8 (docs/assembly/ANALYSIS.md).
+  add_test(NAME wasm_assembly_analysis
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_analysis.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_analysis PROPERTIES TIMEOUT 600)
   # Assembly configurations: composition, BOM, DOF, switching, CSV, undo, nested subassembly
   # (docs/assembly/ASSEMBLY_DOCUMENT.md, section 8.2).
   add_test(NAME wasm_assembly_design_table
