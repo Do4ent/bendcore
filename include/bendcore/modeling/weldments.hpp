@@ -75,4 +75,14 @@ Result<std::string> weldJointDesignation(const std::string& text, bool fillet);
 // "GOST 5264" -> "ГОСТ 5264-80", "GOST 14771" -> "ГОСТ 14771-76" (the years are to be verified by a person).
 Result<std::string> weldStandardTitle(const std::string& standard);
 
+// What the drawing writes for a seam (GOST 2.312): the standard with the joint designation ("ГОСТ 5264-80-Т1"), the
+// leg with the intermittence ("4" or "4-50Z100", "50/100" for a staggered seam; decimal comma), and the flags.
+struct WeldMark {
+    std::string standardText;
+    std::string sizeText;
+    bool fillet = true;  // the fillet sign precedes the size
+    bool contour = false, field = false, visible = true;
+};
+WeldMark weldMark(const WeldSeam& seam);
+
 }  // namespace bendcore::modeling

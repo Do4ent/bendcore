@@ -460,6 +460,47 @@ export interface CutListRow {
   massTotal: number;
   segments: number[];
   bodies: string[];
+  /** 'member' for profiles; 'EndCap', 'Gusset', 'Plate' for the weldment parts (stage C2b; `standard` holds the kind). */
+  kind: 'member' | 'EndCap' | 'Gusset' | 'Plate';
+}
+
+/** A weldment part: end cap, gusset or plate (docs/modeling/FRAMES.md section 8). */
+export interface WeldPartView {
+  kind: 'EndCap' | 'Gusset' | 'Plate';
+  bodyName: string;
+  host: string;
+  host2: string;
+  size: string;
+  thickness: number;
+  area: number;
+  volume: number;
+  mass: number;
+}
+
+/** A weld seam (docs/modeling/FRAMES.md section 9). standardText and sizeText are the text of the mark by GOST 2.312. */
+export interface WeldSeamView {
+  name: string;
+  kind: 'cosmetic' | 'fillet';
+  standard: string;
+  designation: string;
+  bodyA: string;
+  bodyB: string;
+  leg: number;
+  length: number;
+  dashLength: number;
+  pitch: number;
+  pattern: 'chain' | 'staggered';
+  contour: boolean;
+  field: boolean;
+  visible: boolean;
+  volume: number;
+  mass: number;
+  edgeCount: number;
+  anchor: Vec3;
+  standardText: string;
+  sizeText: string;
+  segments: [Vec3, Vec3][];
+  bodies: string[];
 }
 
 export interface FrameMemberView {
@@ -486,6 +527,8 @@ export interface FrameMemberView {
 export interface FrameView {
   members: FrameMemberView[];
   rows: CutListRow[];
+  parts: WeldPartView[];
+  welds: WeldSeamView[];
   warnings: string[];
 }
 
@@ -1081,6 +1124,8 @@ export class PartDocumentHandle {
   exportConfigurationsCsv(options?: { decimal?: '.' | ','; bom?: boolean }): string;
   /** Cut list of a frame node (empty id: the last one). */
   cutList(id?: string): CutListRow[];
+  /** Weld seams of a frame node (empty id: the last one). */
+  weldList(id?: string): WeldSeamView[];
   /** The cut list as CSV; with the byte order mark by default. */
   exportCutListCsv(id?: string, options?: { bom?: boolean }): string;
   importConfigurationsCsv(text: string): void;

@@ -134,6 +134,11 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/frame.test.mjs"
             --module "${BENDCORE_WASM_MODELING_OUT}")
   set_tests_properties(wasm_frame PROPERTIES TIMEOUT 600)
+  # Weldments (PART_LEVEL2_PLAN C2b): caps, gusset, plate, welds against formulas, weld list, v24.
+  add_test(NAME wasm_weldments
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/weldments.test.mjs"
+            --module "${BENDCORE_WASM_MODELING_OUT}")
+  set_tests_properties(wasm_weldments PROPERTIES TIMEOUT 600)
   # Hole wizard, stepped hole, cosmetic thread (PART_LEVEL2_PLAN A4): volumes against formulas, v11, errors.
   add_test(NAME wasm_hole_wizard
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/hole_wizard.test.mjs"

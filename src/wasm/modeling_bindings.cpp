@@ -25,6 +25,7 @@
 #include <bendcore/modeling/thread_standards.hpp>
 #include <bendcore/modeling/naming.hpp>
 #include <bendcore/modeling/part_document.hpp>
+#include <bendcore/modeling/weldments.hpp>
 #include <bendcore/modeling/part_features.hpp>
 #include <bendcore/modeling/surfaces.hpp>
 #include <bendcore/modeling/part_sketch.hpp>
@@ -676,6 +677,7 @@ val cutRowToJs(const m::CutListRow& r) {
     o.set("angle2", r.angle[1]);
     o.set("endKind1", r.endKind[0]);
     o.set("endKind2", r.endKind[1]);
+    o.set("kind", r.kind);
     o.set("quantity", r.quantity);
     o.set("massEach", r.massEach);
     o.set("massTotal", r.massTotal);
@@ -686,6 +688,49 @@ val cutRowToJs(const m::CutListRow& r) {
     for (const auto& b : r.bodies) bodies.call<void>("push", b);
     o.set("bodies", bodies);
     return o;
+}
+
+// Weld seams (docs/modeling/FRAMES.md section 9): type, leg, length, the text of the mark by GOST 2.312, the
+// pieces for the drawing.
+val weldsToJs(const std::vector<m::WeldSeam>& welds) {
+    val a = val::array();
+    for (const auto& w : welds) {
+        val e = val::object();
+        e.set("name", w.name);
+        e.set("kind", w.kind);
+        e.set("standard", w.standard);
+        e.set("designation", w.designation);
+        e.set("bodyA", w.bodyA);
+        e.set("bodyB", w.bodyB);
+        e.set("leg", w.leg);
+        e.set("length", w.length);
+        e.set("dashLength", w.dashLength);
+        e.set("pitch", w.pitch);
+        e.set("pattern", w.pattern);
+        e.set("contour", w.contour);
+        e.set("field", w.field);
+        e.set("visible", w.visible);
+        e.set("volume", w.volume);
+        e.set("mass", w.mass);
+        e.set("edgeCount", w.edgeCount);
+        e.set("anchor", point({w.anchor.X(), w.anchor.Y(), w.anchor.Z()}));
+        const m::WeldMark mark = m::weldMark(w);
+        e.set("standardText", mark.standardText);
+        e.set("sizeText", mark.sizeText);
+        val segs = val::array();
+        for (const auto& [p0, p1] : w.segments) {
+            val s = val::array();
+            s.call<void>("push", point({p0.X(), p0.Y(), p0.Z()}));
+            s.call<void>("push", point({p1.X(), p1.Y(), p1.Z()}));
+            segs.call<void>("push", s);
+        }
+        e.set("segments", segs);
+        val bodies = val::array();
+        for (const auto& b : w.bodies) bodies.call<void>("push", b);
+        e.set("bodies", bodies);
+        a.call<void>("push", e);
+    }
+    return a;
 }
 
 val frameToJs(const m::FrameResult& f) {
@@ -717,6 +762,22 @@ val frameToJs(const m::FrameResult& f) {
     val rows = val::array();
     for (const auto& r : f.rows) rows.call<void>("push", cutRowToJs(r));
     o.set("rows", rows);
+    val parts = val::array();
+    for (const auto& p : f.parts) {
+        val e = val::object();
+        e.set("kind", p.kind);
+        e.set("bodyName", p.bodyName);
+        e.set("host", p.host);
+        e.set("host2", p.host2);
+        e.set("size", p.size);
+        e.set("thickness", p.thickness);
+        e.set("area", p.area);
+        e.set("volume", p.volume);
+        e.set("mass", p.mass);
+        parts.call<void>("push", e);
+    }
+    o.set("parts", parts);
+    o.set("welds", weldsToJs(f.welds));
     val warnings = val::array();
     for (const auto& w : f.warnings) warnings.call<void>("push", w);
     o.set("warnings", warnings);
@@ -1033,6 +1094,14 @@ val docCutList(std::uint32_t handle, val id) {
         val a = val::array();
         for (const auto& r : rows.value()) a.call<void>("push", cutRowToJs(r));
         return success(a);
+    });
+}
+
+val docWeldList(std::uint32_t handle, val id) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        auto welds = doc.weldList(present(id) ? requireString(id, "id") : std::string());
+        if (!welds) return failure(welds.error());
+        return success(weldsToJs(welds.value()));
     });
 }
 
@@ -3101,6 +3170,7 @@ EMSCRIPTEN_BINDINGS(bendcore_modeling) {
     emscripten::function("holeStandards", &holeStandards);
     emscripten::function("frameProfiles", &frameProfiles);
     emscripten::function("docCutList", &docCutList);
+    emscripten::function("docWeldList", &docWeldList);
     emscripten::function("docExportCutListCsv", &docExportCutListCsv);
     emscripten::function("sketchTemplate", &sketchTemplate);
     emscripten::function("docCreate", &docCreate);

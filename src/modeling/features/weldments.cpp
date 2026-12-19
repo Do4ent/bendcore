@@ -382,6 +382,24 @@ Result<std::string> weldStandardTitle(const std::string& standard) {
     return S::failure(ErrorCode::InvalidInput, "the standard of the weld must be 'GOST 5264' or 'GOST 14771', not '" + standard + "'");
 }
 
+WeldMark weldMark(const WeldSeam& seam) {
+    auto comma = [](double v) {
+        std::string t = fmt(v);
+        std::replace(t.begin(), t.end(), '.', ',');
+        return t;
+    };
+    WeldMark m;
+    auto title = weldStandardTitle(seam.standard);
+    m.standardText = (title ? title.value() : seam.standard) + "-" + seam.designation;
+    m.sizeText = comma(seam.leg);
+    if (seam.dashLength > 0.0) m.sizeText += "-" + comma(seam.dashLength) + (seam.pattern == "staggered" ? "/" : "Z") + comma(seam.pitch);
+    m.fillet = seam.kind != "butt";
+    m.contour = seam.contour;
+    m.field = seam.field;
+    m.visible = seam.visible;
+    return m;
+}
+
 namespace {
 
 struct Contact {

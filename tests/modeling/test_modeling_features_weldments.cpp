@@ -328,3 +328,19 @@ TEST(WeldParts, CutListRowsGroupIdenticalParts) {
     appendPartRows(f);  // idempotent
     EXPECT_EQ(f.rows.size(), 2u);
 }
+
+TEST(WeldMarkText, FollowsGost2312) {
+    WeldSeam s;
+    s.standard = "GOST 5264";
+    s.designation = "\xD0\xA2" "1";
+    s.leg = 4;
+    auto m = weldMark(s);
+    EXPECT_EQ(m.standardText, "\xD0\x93\xD0\x9E\xD0\xA1\xD0\xA2 5264-80-\xD0\xA2" "1");
+    EXPECT_EQ(m.sizeText, "4");
+    s.leg = 3.5;
+    s.dashLength = 50;
+    s.pitch = 100;
+    EXPECT_EQ(weldMark(s).sizeText, "3,5-50Z100");
+    s.pattern = "staggered";
+    EXPECT_EQ(weldMark(s).sizeText, "3,5-50/100");
+}
