@@ -221,3 +221,42 @@ TEST(FastenerPlacement, ShortBoltAndMissingFacesAreErrors) {
     ASSERT_FALSE(bad.ok());
     EXPECT_NE(bad.error().message.find("element map"), std::string::npos);
 }
+
+// Резьбовое пересечение (docs/assembly/ANALYSIS.md, раздел 4): винт M10 ISO 4762 в отверстии r = 4,2
+// (под резьбу). Стандартное изделие распознаётся по карте элементов; пересечение — кольцо между r = 4,2
+// и номинальным r = 5 по длине винта в плите (фаска конца стержня срезает не больше 5 % объёма).
+TEST(FastenerPlacement, ThreadedScrewIsAFastenerThreadNotAnInterference) {
+    AssemblyDocument doc("Резьба");
+    TopoDS_Shape shape = cut(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 40, 40, 30).Shape(), holeTool(20, 20, -1, 4.2, 32));
+    const DefinitionId p = doc.addPart("Корпус", {shape, nullptr}).value();
+    const OccurrenceId body = doc.addOccurrence(p, Transform::identity()).value();
+    ASSERT_TRUE(doc.setFixed(body, true).ok());
+    const DefinitionId screw = addFastenerPart(doc, make(FastenerStandard::Iso4762, 10, 20)).value();
+    auto sites = findHoleSites(doc, {body}, -Vec3::UnitZ(), 4.2);
+    ASSERT_TRUE(sites.ok()) << sites.error().message;
+    auto placed = insertFastenerStacks(doc, {screw, {}, {}, std::nullopt}, sites.value());
+    ASSERT_TRUE(placed.ok()) << placed.error().message;
+    ASSERT_TRUE(doc.solve().ok());
+
+    const double ring = std::numbers::pi * (25.0 - 4.2 * 4.2) * 20.0;
+    InterferenceOptions off;
+    auto plain = checkInterference(doc, off);
+    ASSERT_TRUE(plain.ok());
+    EXPECT_NEAR(plain.value().totalVolume, ring, 0.05 * ring);
+    EXPECT_GT(plain.value().totalVolume, 0.95 * ring);
+
+    InterferenceOptions on;
+    on.fastenerFilter = true;  // стандартное изделие — по карте элементов (PlacedOccurrence::fastener)
+    auto filtered = checkInterference(doc, on);
+    ASSERT_TRUE(filtered.ok());
+    EXPECT_NEAR(filtered.value().totalVolume, 0.0, 1e-9);
+    EXPECT_NEAR(filtered.value().fastenerVolume, plain.value().totalVolume, 1e-6 * ring);
+    int threads = 0;
+    for (const InterferencePair& pair : filtered.value().pairs) {
+        if (pair.kind != ContactKind::FastenerThread) continue;
+        ++threads;
+        const auto& parts = filtered.value().parts;
+        EXPECT_TRUE(parts[pair.a].fastener != parts[pair.b].fastener);
+    }
+    EXPECT_EQ(threads, 1);
+}
