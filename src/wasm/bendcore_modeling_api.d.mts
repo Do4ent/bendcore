@@ -874,7 +874,7 @@ export interface PartMeshInfo {
   id: string;
   label: string;
   fileName: string;
-  format: 'stl' | '3mf';
+  format: 'stl' | '3mf' | 'obj';
   /** size of the embedded file */
   bytes: number;
   unit: MeshUnit;

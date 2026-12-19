@@ -108,6 +108,9 @@ export const FEATURE_PLACES: Record<string, FeaturePlace> = {
   ChangeChamfer: { tab: 'features', group: 'directEdit', icon: 'direct-chamfer', size: 'small' },
   EditHole: { tab: 'features', group: 'directEdit', icon: 'direct-hole', size: 'small' },
   EditBoss: { tab: 'features', group: 'directEdit', icon: 'direct-boss', size: 'small' },
+  MeshToBody: { tab: 'features', group: 'mesh', icon: 'mesh-body', size: 'large' },
+  MeshFitSurfaces: { tab: 'features', group: 'mesh', icon: 'mesh-fit', size: 'large' },
+  MeshBoolean: { tab: 'features', group: 'mesh', icon: 'mesh-boolean', size: 'large' },
   Frame: { tab: 'frame', group: 'frameMembers', icon: 'frame', size: 'large' },
   TrimExtendMember: { tab: 'frame', group: 'frameMembers', icon: 'frame-trim', size: 'large' },
 };
@@ -121,7 +124,7 @@ export const OTHER_PLACE: FeaturePlace = { tab: 'features', group: 'other', icon
 /** Groups of each tab in order. */
 export const PART_GROUPS: Record<PartTabId, string[]> = {
   sketch: ['sketch'],
-  features: ['body', 'surfaces', 'textRelief', 'holes', 'edges', 'modify', 'special', 'sheetMetal', 'bodies', 'directEdit', 'other'],
+  features: ['body', 'surfaces', 'textRelief', 'holes', 'edges', 'modify', 'special', 'sheetMetal', 'bodies', 'directEdit', 'mesh', 'other'],
   patterns: ['featurePatterns', 'bodyPatterns'],
   reference: ['datums', 'curves', 'referenceData'],
   frame: ['frameMembers', 'frameCutList'],
@@ -154,6 +157,9 @@ export interface PartRibbonState {
   cutList?: boolean;
   /** Part has a frame node (the cut list can be shown). */
   hasFrame?: boolean;
+  /** The mesh panel (D2) is open; the part has reference meshes. */
+  meshPanel?: boolean;
+  hasMeshes?: boolean;
   /** The panel of recognised elements (B5) is open. */
   recognized?: boolean;
   /** The part has bodies / inserted parts with a link (A6). */
@@ -190,6 +196,8 @@ export interface PartRibbonActions {
   /** Direct editing (B5): a STEP / IGES / BRep file becomes the body of the part; the panel of recognised elements. */
   importBody?: (e: ChangeEvent<HTMLInputElement>) => void;
   toggleRecognized?: () => void;
+  /** Mesh to B-rep (D2): opens or closes the mesh panel. */
+  toggleMeshPanel?: () => void;
   /** Frames (C2a): opens or closes the cut list panel. */
   toggleCutList?: () => void;
 }
@@ -351,6 +359,17 @@ export function partRibbon(t: Translate, s: PartRibbonState, a: PartRibbonAction
     disabled: docOff || !a.toggleRecognized,
     onClick: () => a.toggleRecognized?.(),
   });
+  push('mesh', {
+    id: 'meshPanel',
+    testId: 'ribbon-mesh-panel',
+    icon: 'mesh-panel',
+    label: t('ribbon.meshPanel'),
+    tip: t('ribbon.tip.meshPanel'),
+    size: 'large',
+    active: Boolean(s.meshPanel),
+    disabled: !s.ready || !a.toggleMeshPanel,
+    onClick: () => a.toggleMeshPanel?.(),
+  });
   push('frameCutList', {
     id: 'frameCutList',
     testId: 'ribbon-frame-cutlist',
@@ -370,7 +389,7 @@ export function partRibbon(t: Translate, s: PartRibbonState, a: PartRibbonAction
     label: t('ribbon.insertMesh'),
     tip: t('ribbon.tip.insertMesh'),
     size: 'large',
-    accept: '.stl',
+    accept: '.stl,.3mf,.obj',
     disabled: docOff,
     onFiles: a.insertMesh,
   });

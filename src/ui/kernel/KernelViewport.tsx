@@ -275,6 +275,13 @@ function disposeModel(model: THREE.Group): void {
     const mats = withGeometry.material;
     if (Array.isArray(mats)) mats.forEach((m) => m.dispose());
     else mats?.dispose();
+    // Parts of an object (the highlight of a reference mesh region).
+    for (const part of [...child.children]) {
+      const p = part as THREE.Object3D & { geometry?: THREE.BufferGeometry; material?: THREE.Material | THREE.Material[] };
+      p.geometry?.dispose();
+      if (Array.isArray(p.material)) p.material.forEach((m) => m.dispose());
+      else p.material?.dispose();
+    }
   }
 }
 
@@ -1292,6 +1299,10 @@ const KernelViewport: React.FC<KernelViewportProps> = ({
       sphere.expandByObject(obj);
     }
     state.renderer.domElement.parentElement?.setAttribute('data-reference-meshes', String(state.meshes.children.length));
+    state.renderer.domElement.parentElement?.setAttribute(
+      'data-mesh-highlight',
+      String(state.meshes.children.reduce((n, o) => n + (Number(o.userData.highlightFacets) || 0), 0)),
+    );
     if (!state.faces && state.meshes.children.length > 0 && !sphere.isEmpty()) {
       const bs = new THREE.Sphere();
       sphere.getBoundingSphere(bs);

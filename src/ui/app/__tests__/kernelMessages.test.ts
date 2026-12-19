@@ -162,7 +162,7 @@ describe('coverage of the kernel messages', () => {
     const latin = /[A-Za-z]{3,}/g;
     const allowed = new Set(['OCCT', 'DXF', 'INSUNITS', 'ASCII', 'bendcore', 'json', 'step', 'stp', 'brep', 'sketch', 'JSON', 'WebAssembly', 'ISO',
       // Names of file formats and fonts, as the user sees them in the interface.
-      'true', 'false', 'sin', 'gost', 'truetype', 'FFFD', 'EOF', 'zlib', 'STEP', 'IGES', 'ZIP', 'BRep', 'LWPOLYLINE', 'POLYLINE', 'SECTION', 'ENDSEC', 'SEQEND', 'LAYER', 'solid', 'CRC', 'RRGGBB', 'Rmax', 'PDF', 'CSV', 'XLSX', 'xml', 'sharedStrings', 'workbook', 'rels', 'variables', 'STL', 'TrueType', 'DejaVu', 'Sans', 'Liberation', 'BENDCORE', 'DRAWING', 'FONT', 'base', 'R2000', 'curve', 'axis', 'pathCurve', 'tMax', 'tMin', 'faces', 'axisSketch', 'sourceCurve', 'sourceSketch', 'targetSketch', 'thread', 'startVertex']);
+      'true', 'false', 'sin', 'gost', 'truetype', 'FFFD', 'EOF', 'zlib', 'STEP', 'IGES', 'ZIP', 'BRep', 'LWPOLYLINE', 'POLYLINE', 'SECTION', 'ENDSEC', 'SEQEND', 'LAYER', 'solid', 'CRC', 'RRGGBB', 'Rmax', 'PDF', 'CSV', 'XLSX', 'xml', 'sharedStrings', 'workbook', 'rels', 'variables', 'STL', 'OBJ', 'TrueType', 'DejaVu', 'Sans', 'Liberation', 'BENDCORE', 'DRAWING', 'FONT', 'base', 'R2000', 'curve', 'axis', 'pathCurve', 'tMax', 'tMin', 'faces', 'axisSketch', 'sourceCurve', 'sourceSketch', 'targetSketch', 'thread', 'startVertex']);
     for (const [id, pattern] of KERNEL_TEMPLATES) {
       const key = `kernel.msg.${id}` as MessageKey;
       expect([id, key in ru, key in en]).toEqual([id, true, true]);

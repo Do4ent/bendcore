@@ -518,6 +518,11 @@
   "InvalidInput\tfont '{}': {}": "js-api-contract",
   "forwarded\temboss: {}": "generic-wrapper",
   "forwarded\twrap: {}": "generic-wrapper",
-  "forwarded\t{} (region {})": "generic-wrapper"
+  "forwarded\t{} (region {})": "generic-wrapper",
+  "InvalidInput\tcap must be a boolean": "js-api-contract",
+  "InvalidInput\tno such region": "js-api-contract",
+  "InvalidInput\tplane must be {origin, normal}": "js-api-contract",
+  "InvalidInput\tregion must be a number": "js-api-contract",
+  "InvalidInput\tthe feature is not a built mesh node": "js-api-contract"
  }
 }
