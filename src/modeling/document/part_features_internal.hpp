@@ -97,6 +97,8 @@ void addDirectEditFeatures(std::vector<std::pair<std::string, FeatureRegistry::F
 
 // Frames: Frame, TrimExtendMember (frame_features.cpp, docs/modeling/FRAMES.md).
 void addFrameFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
+// Mesh nodes: MeshToBody, MeshFitSurfaces, MeshBoolean (mesh_features.cpp, docs/modeling/MESH_TO_BREP.md).
+void addMeshFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 // Sketch3D (sketch3d_features.cpp, docs/modeling/SKETCH3D.md).
 void addSketch3DFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 

@@ -10,6 +10,7 @@
 #include <bendcore/modeling/features.hpp>
 #include <bendcore/modeling/frame.hpp>
 #include <bendcore/modeling/gear.hpp>
+#include <bendcore/modeling/mesh_body.hpp>
 #include <bendcore/modeling/naming.hpp>
 #include <bendcore/modeling/parametrics.hpp>
 #include <bendcore/modeling/saved_analysis.hpp>
@@ -112,6 +113,8 @@ struct FeatureOutput {
     std::shared_ptr<const CurveResult> curve;
     // Frame nodes (Frame, TrimExtendMember; docs/modeling/FRAMES.md): the members and the cut list.
     std::shared_ptr<const FrameResult> frame;
+    // Mesh nodes (MeshToBody, MeshFitSurfaces, MeshBoolean; docs/modeling/MESH_TO_BREP.md): sewing check, regions, warnings.
+    std::shared_ptr<const MeshNodeResult> meshResult;
     // Names of result solids that the feature gives itself (the position of a frame member): the solid and its name.
     std::vector<std::pair<TopoDS_Shape, std::string>> bodyNames;
     // Patterns (LinearPattern, CircularPattern, BodyLinearPattern, BodyCircularPattern): rigid
@@ -193,6 +196,9 @@ public:
     // Values of the document variables that the expression options of the feature use
     // (Feature::expressionOptions); the free variables of the expressions are not among them.
     const std::map<std::string, double>& variables() const noexcept { return variables_; }
+    // Placed reference mesh named by the option "mesh" of a mesh node (nullptr for other features).
+    const kernel::TriangleMesh* mesh() const noexcept { return mesh_.get(); }
+    void setMesh(std::shared_ptr<const kernel::TriangleMesh> mesh) noexcept { mesh_ = std::move(mesh); }
 
 private:
     std::string featureId_;
@@ -207,6 +213,7 @@ private:
     std::map<std::string, EvaluatedTable> tables_;
     std::shared_ptr<const NamedShape> external_;
     std::map<std::string, double> variables_;
+    std::shared_ptr<const kernel::TriangleMesh> mesh_;
 };
 
 // A feature type: stateless description plus the geometric operation. The document stores
@@ -300,6 +307,7 @@ struct FeatureInfo {
     std::shared_ptr<const DatumResult> datum;
     std::shared_ptr<const CurveResult> curve;
     std::shared_ptr<const FrameResult> frame;  // Frame and TrimExtendMember nodes
+    std::shared_ptr<const MeshNodeResult> meshResult;  // MeshToBody, MeshFitSurfaces, MeshBoolean nodes
     TopoDS_Shape tool;
     std::vector<gp_Trsf> copies;  // FeatureOutput::copies of the last build
     int orientation = 1;          // FeatureOutput::orientation of the last build
@@ -693,6 +701,15 @@ public:
     // geometry is construction lines between fixed points: reference geometry that is never a
     // profile. Points closer than `tolerance` to the line of their neighbours are dropped.
     // InvalidInput: unknown mesh or plane, the plane misses the mesh, more than 5000 segments.
+    // D2 (docs/modeling/MESH_TO_BREP.md): the part of the placed mesh on the side the normal points away from, as a
+    // new reference mesh (STL, mm; `cap`: closed by a planar face, the mesh must be closed). Returns the new id.
+    Result<std::string> clipReferenceMesh(const std::string& id, const kernel::SectionPlane& plane, bool cap, std::string newId = {});
+    // Distance of a point to the surface of a placed mesh, and the smallest distance between two placed meshes (vertex
+    // to triangle in both directions), mm.
+    Result<double> referenceMeshPointDistance(const std::string& id, const kernel::Point3& p) const;
+    Result<double> referenceMeshDistance(const std::string& a, const std::string& b) const;
+    // Area of region `region` (mm^2) of the built node MeshFitSurfaces `nodeId`.
+    Result<double> meshRegionArea(const std::string& nodeId, std::size_t region) const;
     Result<std::string> addMeshSectionSketch(const std::string& meshId, const std::string& plane, double offset,
                                              std::string sketchId = "", double tolerance = 1.0e-6);
 
@@ -834,7 +851,9 @@ public:
     // surface operations on bodies (B4b).
     // Version 22 adds the text of a sketch and the nodes Wrap and Emboss (C1, docs/modeling/TEXT_WRAP.md).
     // Version 23 adds the frames (C2a: the nodes Frame and TrimExtendMember, docs/modeling/FRAMES.md).
-    static constexpr int kFormatVersion = 23;
+    // Version 26 adds the mesh nodes (D2: MeshToBody, MeshFitSurfaces, MeshBoolean, docs/modeling/MESH_TO_BREP.md);
+    // versions 24 and 25 are written by other stages.
+    static constexpr int kFormatVersion = 26;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).

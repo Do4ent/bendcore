@@ -112,6 +112,18 @@ Result<MeshFit> fitMeshSurfaces(const TriangleMesh& mesh, const MeshSegmentParam
 // OperationFailed (nothing is left).
 Result<TriangleMesh> clipMesh(const TriangleMesh& mesh, const kernel::SectionPlane& plane, bool cap);
 
+// What a mesh node (MeshToBody, MeshFitSurfaces, MeshBoolean) tells the panels: the check of the sewn body, the
+// recognised regions (with their facets, for the highlight) and the warnings.
+struct MeshNodeResult {
+    std::string mesh;       // id of the reference mesh the node reads
+    bool fitted = false;    // regions were searched (MeshFitSurfaces)
+    MeshBodyInfo info;
+    std::vector<MeshRegion> regions;
+    double tolerance = 0.0;
+    std::size_t facets = 0;  // triangles outside the regions
+    std::vector<std::string> warnings;
+};
+
 // Tessellation of a shape into a welded mesh (the facets of planar faces are exact).
 Result<TriangleMesh> meshOfShape(const TopoDS_Shape& shape, double linearDeflection = 0.05);
 

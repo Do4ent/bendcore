@@ -276,6 +276,7 @@ CachedResult PartDocument::Node::snapshot() const {
     r.datum = datum;
     r.curve = curve;
     r.frame = frame;
+    r.meshResult = meshResult;
     r.copies = copies;
     r.orientation = orientation;
     return r;
@@ -294,6 +295,7 @@ void PartDocument::Node::apply(const CachedResult& r) {
     datum = r.datum;
     curve = r.curve;
     frame = r.frame;
+    meshResult = r.meshResult;
     copies = r.copies;
     orientation = r.orientation;
     hash = r.hash;
@@ -310,6 +312,7 @@ void PartDocument::Node::clearResults() {
     datum.reset();
     curve.reset();
     frame.reset();
+    meshResult.reset();
     copies.clear();
     orientation = 1;
     hash.reset();
@@ -961,6 +964,7 @@ Result<FeatureInfo> PartDocument::feature(const std::string& id) const {
     info.datum = n->datum;
     info.curve = n->curve;
     info.frame = n->frame;
+    info.meshResult = n->meshResult;
     info.tool = n->tool;
     info.copies = n->copies;
     info.orientation = n->orientation;
@@ -1584,6 +1588,19 @@ RebuildReport PartDocument::rebuild() {
                 for (const auto& d : derived_)
                     if (d.id == so->second) h.add(derivedKey(d));
             }
+            // A mesh node depends on the content and the placement of its reference mesh.
+            if (const auto mo = n.options.find("mesh"); mo != n.options.end() && !mo->second.empty()) {
+                if (const MeshEntry* me = meshEntry(mo->second)) {
+                    h.add(*me->data);
+                    h.add(me->unit);
+                    for (int k = 0; k < 3; ++k) {
+                        h.add(me->rotationDegrees[k]);
+                        h.add(me->translation[k]);
+                    }
+                } else {
+                    h.add("no-mesh");
+                }
+            }
             for (const auto& [slot, refs] : n.references) {
                 h.add(slot);
                 for (const auto& r : refs) {
@@ -1755,6 +1772,22 @@ RebuildReport PartDocument::rebuild() {
                 }
             }
 
+            // The reference mesh of a mesh node (option "mesh").
+            std::shared_ptr<const kernel::TriangleMesh> meshInput;
+            if (!broken) {
+                if (const auto mo = n.options.find("mesh"); mo != n.options.end()) {
+                    if (mo->second.empty()) {
+                        markError("choose a reference mesh");
+                        broken = true;
+                    } else if (auto placed = placedReferenceMesh(mo->second)) {
+                        meshInput = placed.value();
+                    } else {
+                        markError(placed.error().message);
+                        broken = true;
+                    }
+                }
+            }
+
             // Solid operations see the solids only; the surface bodies come back after the operation.
             std::shared_ptr<const NamedShape> view = current;
             bool solidView = false;
@@ -1774,6 +1807,7 @@ RebuildReport PartDocument::rebuild() {
                                    n.sketch ? &*n.sketch : nullptr, sketchValues, tables, std::move(external),
                                    exprVariables);
                 if (n.sketch3d) ctx.setSketch3D(&*n.sketch3d);
+                if (meshInput) ctx.setMesh(meshInput);
                 Result<FeatureOutput> out = Result<FeatureOutput>::failure(ErrorCode::OperationFailed, "not executed");
                 try {
                     out = n.feature->execute(ctx);
@@ -1842,6 +1876,7 @@ RebuildReport PartDocument::rebuild() {
                             n.datum = out.value().datum;
                             n.copies = out.value().copies;
                             n.frame = out.value().frame;
+                            n.meshResult = out.value().meshResult;
                             n.orientation = out.value().orientation;
                             if (!out.value().tool.IsNull()) {
                                 n.tool = out.value().tool;
