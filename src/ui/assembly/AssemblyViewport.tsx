@@ -60,7 +60,7 @@ export interface AssemblyPick {
   point: V3;
 }
 
-export type PartHighlight = 'interference' | 'touching' | 'selected';
+export type PartHighlight = 'interference' | 'touching' | 'thread' | 'clearance' | 'selected';
 
 export type DragStart = false | { planeNormal: V3 | null };
 
@@ -118,6 +118,8 @@ const EDGE_COLOR = 0x1d2733;
 const HIGHLIGHT_COLORS: Record<PartHighlight, number> = {
   interference: 0xe53935,
   touching: 0xf2c14e,
+  thread: 0x4caf7a,
+  clearance: 0xf08c3a,
   selected: 0x7fb0ec,
 };
 const BACKGROUND = 0xf3f5f8;
