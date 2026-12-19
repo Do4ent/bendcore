@@ -16,6 +16,7 @@
 // matrix. Face and edge indices of a mesh are kernel::TopologyIndex indices of the definition
 // shape, i.e. the indices of ElementRef::face / ElementRef::edge in mates.
 
+#include <bendcore/assembly_v2/analysis.hpp>
 #include <bendcore/assembly_v2/assembly_document.hpp>
 #include <bendcore/assembly_v2/bom.hpp>
 #include <bendcore/assembly_v2/fasteners.hpp>
@@ -554,6 +555,20 @@ a::PartProperties propertiesFromJs(const val& v, a::PartProperties base) {
         if (sc.typeOf().as<std::string>() != "boolean") throw InputError("properties.sectionCut must be a boolean or null");
         base.sectionCut = sc.as<bool>();
     }
+    // Purchased item (docs/assembly/ANALYSIS.md): massOverride kg, centerOfMass [x, y, z] mm in the part's CS.
+    const val mo = v["massOverride"];
+    if (mo.isNull()) {
+        base.massOverride.reset();
+        base.centerOfMassOverride.reset();
+    } else if (!mo.isUndefined()) {
+        base.massOverride = requireNumber(mo, "properties.massOverride");
+    }
+    const val cm = v["centerOfMass"];
+    if (cm.isNull()) base.centerOfMassOverride.reset();
+    else if (!cm.isUndefined()) {
+        const a::Vec3 c = vec3(cm, "properties.centerOfMass");
+        base.centerOfMassOverride = std::array<double, 3>{c.x(), c.y(), c.z()};
+    }
     return base;
 }
 
@@ -564,6 +579,8 @@ val propertiesToJs(const a::PartProperties& p) {
     out.set("material", p.material);
     out.set("density", p.density ? val(*p.density) : val::null());
     out.set("sectionCut", p.sectionCut ? val(*p.sectionCut) : val::null());
+    out.set("massOverride", p.massOverride ? val(*p.massOverride) : val::null());
+    out.set("centerOfMass", p.centerOfMassOverride ? jsVec(a::Vec3((*p.centerOfMassOverride)[0], (*p.centerOfMassOverride)[1], (*p.centerOfMassOverride)[2])) : val::null());
     return out;
 }
 
@@ -731,6 +748,18 @@ val referenceMeshToJs(const a::AssemblyDocument& doc, const a::ReferenceMeshComp
 val savedSectionToJs(const a::AssemblyDocument& doc, const bendcore::modeling::SavedSection& e);
 val savedMeasurementToJs(const a::AssemblyMeasurementInfo& i);
 
+val analysisSettingsToJs(const a::AnalysisSettings& st) {
+    val o = val::object();
+    o.set("clearanceThreshold", st.clearanceThreshold);
+    o.set("coaxialityTolerance", st.coaxialityTolerance);
+    o.set("coaxialityAngle", st.coaxialityAngle);
+    o.set("diameterTolerance", st.diameterTolerance);
+    o.set("interferenceVolumeTolerance", st.interferenceVolumeTolerance);
+    o.set("fastenerFilter", st.fastenerFilter);
+    o.set("separateCoincidentFaces", st.separateCoincidentFaces);
+    return o;
+}
+
 val stateToJs(const Session& s) {
     const a::AssemblyDocument& doc = s.active();
     const a::DocumentSolveReport report = currentReport(doc);
@@ -879,6 +908,7 @@ val stateToJs(const Session& s) {
     val measurements = val::array();
     for (const auto& i : doc.measurements()) measurements.call<void>("push", savedMeasurementToJs(i));
     out.set("measurements", measurements);
+    out.set("analysis", analysisSettingsToJs(doc.analysisSettings()));
     return out;
 }
 
@@ -1233,53 +1263,195 @@ val asmExport(std::uint32_t handle, std::string format, val options) {
     });
 }
 
-// Mass properties of the assembly (bendcore_kernel_analysis): every part occurrence with the
-// density of its definition (the material of the part document, or set in the assembly),
-// summed with the parallel axis theorem. Parts without a density are listed and left out of
-// the mass; volume and area cover all parts. components — per part occurrence: path, material,
-// density and its own mass properties in world coordinates (null without a density).
+// Mass properties of the assembly (docs/assembly/ANALYSIS.md, section 1): every part occurrence
+// with the density of its definition (or the mass of a purchased item), nested subassemblies
+// and suppression taken from the document, summed with the parallel axis theorem. Parts without
+// a mass are listed and left out of the total; volume and area cover all parts. components — per
+// part occurrence (world coordinates, null without a mass); nodes — parts and subassemblies in
+// traversal order with their own totals.
+val massNodeToJs(const a::AssemblyDocument& doc, const a::MassNode& n) {
+    val c = val::object();
+    c.set("path", idArray(n.path));
+    c.set("pathName", n.pathName);
+    c.set("definition", static_cast<double>(n.definition));
+    c.set("kind", std::string(n.kind == a::DefinitionKind::Part ? "part" : "assembly"));
+    c.set("level", n.level);
+    c.set("parts", static_cast<double>(n.parts));
+    c.set("overridden", n.overridden);
+    const a::PartProperties& pr = doc.definition(n.definition).properties;
+    c.set("material", pr.material);
+    c.set("density", pr.density ? val(*pr.density) : val::null());
+    c.set("volume", n.volume);
+    c.set("mass", n.mass ? ex::massToJs(*n.mass) : val::null());
+    val missing = val::array();
+    for (const std::string& m : n.missing) missing.call<void>("push", m);
+    c.set("missing", missing);
+    return c;
+}
+
 val asmMassProperties(std::uint32_t handle) {
     return withSession(handle, [&](Session& s) {
         const a::AssemblyDocument& doc = s.history.document();
-        const auto placed = take(doc.placedParts());
-        std::vector<k::MassProperties> withMass;
-        double volume = 0.0, area = 0.0;
+        const a::AssemblyMassReport r = take(a::computeAssemblyMass(doc));
         val missing = val::array();
+        for (const std::string& m : r.missing) missing.call<void>("push", m);
         val components = val::array();
-        for (const a::PlacedOccurrence& p : placed) {
-            if (p.shape.IsNull()) continue;
-            const a::Definition& def = doc.definition(p.definition);
-            const double rho = def.properties.density.value_or(1000.0);
-            k::MassProperties mp = take(k::computeMassProperties(k::Shape(p.shape), rho));
-            volume += mp.volume;
-            area += mp.area;
-            if (def.properties.density) withMass.push_back(mp);
-            else missing.call<void>("push", p.pathName);
-            val c = val::object();
-            val path = val::array();
-            for (a::OccurrenceId id : p.path) path.call<void>("push", id);
-            c.set("path", path);
-            c.set("pathName", p.pathName);
-            c.set("definition", p.definition);
-            c.set("material", def.properties.material);
-            c.set("density", def.properties.density ? val(*def.properties.density) : val::null());
-            c.set("volume", mp.volume);
-            c.set("mass", def.properties.density ? ex::massToJs(mp) : val::null());
-            components.call<void>("push", c);
+        val nodes = val::array();
+        for (const a::MassNode& n : r.nodes) {
+            val x = massNodeToJs(doc, n);
+            nodes.call<void>("push", x);
+            if (n.kind == a::DefinitionKind::Part) components.call<void>("push", x);
         }
         val o = val::object();
-        o.set("volume", volume);
-        o.set("area", area);
-        o.set("parts", static_cast<double>(placed.size()));
+        o.set("volume", r.volume);
+        o.set("area", r.area);
+        o.set("parts", static_cast<double>(r.parts));
         o.set("partsWithoutDensity", missing);
+        o.set("complete", r.complete);
         o.set("components", components);
-        if (withMass.empty()) {
-            o.set("mass", val::null());
-        } else {
-            const k::MassProperties total = take(k::combine(withMass));
-            o.set("mass", ex::massToJs(total));
-        }
+        o.set("nodes", nodes);
+        o.set("mass", r.total ? ex::massToJs(*r.total) : val::null());
         return success(o);
+    });
+}
+
+// ---- clearance and hole coaxiality (docs/assembly/ANALYSIS.md, sections 2 and 3)
+
+a::ClearanceGroup clearanceGroupFromJs(const val& v, const std::string& what) {
+    if (!isObject(v)) throw InputError(what + " must be an object {name, members}");
+    a::ClearanceGroup g;
+    g.name = optionalString(v, "name", "", what);
+    for (const val& m : arrayItems(v["members"], what + ".members")) g.members.push_back(pathFromJs(m, what + ".members[]"));
+    return g;
+}
+
+val asmClearance(std::uint32_t handle, val options) {
+    return withSession(handle, [&](Session& s) {
+        a::ClearanceOptions o;
+        o.threshold = s.active().analysisSettings().clearanceThreshold;
+        if (present(options)) {
+            o.threshold = optionalNumber(options, "threshold", o.threshold, "options");
+            o.includeSameTopLevel = optionalBool(options, "includeSameTopLevel", true, "options");
+            o.includeContacts = optionalBool(options, "includeContacts", false, "options");
+            o.contactTolerance = optionalNumber(options, "contactTolerance", o.contactTolerance, "options");
+            o.parallelPairs = optionalBool(options, "parallelPairs", true, "options");
+            if (present(options["groups"]))
+                for (const val& g : arrayItems(options["groups"], "options.groups")) o.groups.push_back(clearanceGroupFromJs(g, "options.groups[]"));
+        }
+        const a::ClearanceReport r = take(a::checkClearance(s.active(), o));
+        val bodies = val::array();
+        for (const a::ClearanceBody& b : r.bodies) {
+            val x = val::object();
+            x.set("name", b.name);
+            val paths = val::array();
+            for (const a::OccurrencePath& p : b.paths) paths.call<void>("push", idArray(p));
+            x.set("paths", paths);
+            bodies.call<void>("push", x);
+        }
+        val pairs = val::array();
+        for (const a::ClearancePair& p : r.pairs) {
+            val x = val::object();
+            x.set("a", static_cast<double>(p.a));
+            x.set("b", static_cast<double>(p.b));
+            x.set("kind", std::string(p.kind == a::ClearanceKind::Violation ? "violation" : "contact"));
+            x.set("distance", p.distance);
+            x.set("pointA", jsVec(p.pointA));
+            x.set("pointB", jsVec(p.pointB));
+            pairs.call<void>("push", x);
+        }
+        val out = val::object();
+        out.set("threshold", o.threshold);
+        out.set("bodies", bodies);
+        out.set("pairs", pairs);
+        out.set("totalPairs", static_cast<double>(r.totalPairs));
+        out.set("candidatePairs", static_cast<double>(r.candidatePairs));
+        out.set("violations", static_cast<double>(r.violations));
+        out.set("contacts", static_cast<double>(r.contacts));
+        out.set("minimum", r.minimum ? val(*r.minimum) : val::null());
+        return success(out);
+    });
+}
+
+val asmMinimumDistance(std::uint32_t handle, val groupA, val groupB) {
+    return withSession(handle, [&](Session& s) {
+        const a::MinimumDistance d = take(a::minimumDistance(s.active(), clearanceGroupFromJs(groupA, "a"), clearanceGroupFromJs(groupB, "b")));
+        val out = val::object();
+        out.set("distance", d.distance);
+        out.set("pointA", jsVec(d.pointA));
+        out.set("pointB", jsVec(d.pointB));
+        return success(out);
+    });
+}
+
+val asmCoaxiality(std::uint32_t handle, val options) {
+    return withSession(handle, [&](Session& s) {
+        a::CoaxialityOptions o;
+        const a::AnalysisSettings& st = s.active().analysisSettings();
+        o.tolerance = st.coaxialityTolerance;
+        o.angleTolerance = st.coaxialityAngle;
+        o.diameterTolerance = st.diameterTolerance;
+        if (present(options)) {
+            o.tolerance = optionalNumber(options, "tolerance", o.tolerance, "options");
+            o.angleTolerance = optionalNumber(options, "angleTolerance", o.angleTolerance, "options");
+            o.diameterTolerance = optionalNumber(options, "diameterTolerance", o.diameterTolerance, "options");
+            o.matchAngle = optionalNumber(options, "matchAngle", o.matchAngle, "options");
+            o.searchDistance = optionalNumber(options, "searchDistance", o.searchDistance, "options");
+            o.minCoverage = optionalNumber(options, "minCoverage", o.minCoverage, "options");
+            o.includeSameTopLevel = optionalBool(options, "includeSameTopLevel", true, "options");
+            o.reportAligned = optionalBool(options, "reportAligned", true, "options");
+        }
+        const a::CoaxialityReport r = take(a::checkCoaxiality(s.active(), o));
+        val holes = val::array();
+        for (const a::Hole& h : r.holes) {
+            val x = val::object();
+            x.set("path", idArray(h.path));
+            x.set("pathName", h.pathName);
+            x.set("faces", idArray(h.faces));
+            x.set("point", jsVec(h.point));
+            x.set("direction", jsVec(h.direction));
+            x.set("radius", h.radius);
+            x.set("length", h.length);
+            holes.call<void>("push", x);
+        }
+        val pairs = val::array();
+        for (const a::CoaxialPair& p : r.pairs) {
+            val x = val::object();
+            x.set("a", static_cast<double>(p.a));
+            x.set("b", static_cast<double>(p.b));
+            x.set("offset", p.offset);
+            x.set("angle", p.angle);
+            x.set("diameterA", p.diameterA);
+            x.set("diameterB", p.diameterB);
+            x.set("offsetExceeded", p.offsetExceeded);
+            x.set("angleExceeded", p.angleExceeded);
+            x.set("diameterDiffers", p.diameterDiffers);
+            x.set("ok", p.ok());
+            pairs.call<void>("push", x);
+        }
+        val out = val::object();
+        out.set("holes", holes);
+        out.set("pairs", pairs);
+        out.set("deviations", static_cast<double>(r.deviations));
+        return success(out);
+    });
+}
+
+// Thresholds of the analysis panels, stored in the file (format v8): one history step.
+val asmSetAnalysisSettings(std::uint32_t handle, val changes) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(changes)) throw InputError("changes must be an object");
+        edit(s, "Analysis thresholds", [&](a::AssemblyDocument& d) {
+            a::AnalysisSettings st = d.analysisSettings();
+            st.clearanceThreshold = optionalNumber(changes, "clearanceThreshold", st.clearanceThreshold, "changes");
+            st.coaxialityTolerance = optionalNumber(changes, "coaxialityTolerance", st.coaxialityTolerance, "changes");
+            st.coaxialityAngle = optionalNumber(changes, "coaxialityAngle", st.coaxialityAngle, "changes");
+            st.diameterTolerance = optionalNumber(changes, "diameterTolerance", st.diameterTolerance, "changes");
+            st.interferenceVolumeTolerance = optionalNumber(changes, "interferenceVolumeTolerance", st.interferenceVolumeTolerance, "changes");
+            st.fastenerFilter = optionalBool(changes, "fastenerFilter", st.fastenerFilter, "changes");
+            st.separateCoincidentFaces = optionalBool(changes, "separateCoincidentFaces", st.separateCoincidentFaces, "changes");
+            check(d.setAnalysisSettings(st));
+        }, false);
+        return success(val(true));
     });
 }
 
@@ -2152,6 +2324,13 @@ val asmInterference(std::uint32_t handle, val options) {
             o.volumeTolerance = optionalNumber(options, "volumeTolerance", o.volumeTolerance, "options");
             o.contactTolerance = optionalNumber(options, "contactTolerance", o.contactTolerance, "options");
             o.parallelPairs = optionalBool(options, "parallelPairs", true, "options");
+            // Level 2 (docs/assembly/ANALYSIS.md, section 4): off unless asked.
+            o.fastenerFilter = optionalBool(options, "fastenerFilter", false, "options");
+            o.threadDepthRatio = optionalNumber(options, "threadDepthRatio", o.threadDepthRatio, "options");
+            o.separateCoincidentFaces = optionalBool(options, "separateCoincidentFaces", false, "options");
+            o.coincidentAreaTolerance = optionalNumber(options, "coincidentAreaTolerance", o.coincidentAreaTolerance, "options");
+            o.sortByVolume = optionalBool(options, "sortByVolume", false, "options");
+            if (present(options["fastenerDefinitions"])) o.fastenerDefinitions = idList(options["fastenerDefinitions"], "options.fastenerDefinitions");
         }
         const a::InterferenceReport r = take(a::checkInterference(s.active(), o));
         val parts = val::array();
@@ -2160,6 +2339,7 @@ val asmInterference(std::uint32_t handle, val options) {
             x.set("path", idArray(p.path));
             x.set("pathName", p.pathName);
             x.set("definition", static_cast<double>(p.definition));
+            x.set("fastener", p.fastener);
             parts.call<void>("push", x);
         }
         val pairs = val::array();
@@ -2167,9 +2347,17 @@ val asmInterference(std::uint32_t handle, val options) {
             val x = val::object();
             x.set("a", static_cast<double>(p.a));
             x.set("b", static_cast<double>(p.b));
-            x.set("kind", std::string(p.kind == a::ContactKind::Interference ? "interference" : "touching"));
+            const char* kind = "touching";
+            switch (p.kind) {
+                case a::ContactKind::Interference: kind = "interference"; break;
+                case a::ContactKind::Touching: kind = "touching"; break;
+                case a::ContactKind::FastenerThread: kind = "fastenerThread"; break;
+                case a::ContactKind::CoincidentFaces: kind = "coincidentFaces"; break;
+            }
+            x.set("kind", std::string(kind));
             x.set("volume", p.volume);
             x.set("distance", p.distance);
+            x.set("coincidentArea", p.coincidentArea);
             pairs.call<void>("push", x);
         }
         val out = val::object();
@@ -2178,6 +2366,7 @@ val asmInterference(std::uint32_t handle, val options) {
         out.set("totalPairs", static_cast<double>(r.totalPairs));
         out.set("candidatePairs", static_cast<double>(r.candidatePairs));
         out.set("totalVolume", r.totalVolume);
+        out.set("fastenerVolume", r.fastenerVolume);
         return success(out);
     });
 }
@@ -2582,6 +2771,10 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmMeasure", &asmMeasure);
     emscripten::function("asmSection", &asmSection);
     emscripten::function("asmInterference", &asmInterference);
+    emscripten::function("asmClearance", &asmClearance);
+    emscripten::function("asmMinimumDistance", &asmMinimumDistance);
+    emscripten::function("asmCoaxiality", &asmCoaxiality);
+    emscripten::function("asmSetAnalysisSettings", &asmSetAnalysisSettings);
     emscripten::function("asmBom", &asmBom);
     emscripten::function("asmConfigurations", &asmConfigurations);
     emscripten::function("asmSetConfigurationTable", &asmSetConfigurationTable);

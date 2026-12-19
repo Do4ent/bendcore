@@ -84,7 +84,8 @@ export const READ_ONLY_METHODS = {
   ]),
   assembly: new Set([
     'state', 'save', 'exportStep', 'exportFile', 'massProperties', 'tessellate', 'placements', 'element',
-    'measure', 'section', 'meshGeometry', 'meshSection', 'interference', 'bom', 'configurationTable',
+    'measure', 'section', 'meshGeometry', 'meshSection', 'interference', 'clearance', 'minimumDistance', 'coaxiality', 'bom',
+    'configurationTable',
     'configurationsToCsv', 'configurationBom', 'findHoles',
   ]),
   drawing: new Set([
