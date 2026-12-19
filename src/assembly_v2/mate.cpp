@@ -536,7 +536,11 @@ Mate resolveLimitState(const Mate& mate, const Transform& poseA, const Transform
     Mate m = mate;
     if (!isLimitForm(m.form)) return m;
     const double x = limitMeasure(m, poseA, poseB);
-    m.limit = x < m.value ? LimitState::AtMin : (x > m.valueMax ? LimitState::AtMax : LimitState::Inactive);
+    // Touching a bound counts as active (within the activation tolerance of updateLimitStates): a body
+    // that was stopped on a bound stays reported and counted at that bound after the next solve.
+    const double tolMin = 1e-9 * (1.0 + std::abs(m.value));
+    const double tolMax = 1e-9 * (1.0 + std::abs(m.valueMax));
+    m.limit = x <= m.value + tolMin ? LimitState::AtMin : (x >= m.valueMax - tolMax ? LimitState::AtMax : LimitState::Inactive);
     return m;
 }
 
