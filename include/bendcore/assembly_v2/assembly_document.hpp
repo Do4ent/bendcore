@@ -605,6 +605,23 @@ struct ConfigurationActivation {
     std::optional<DocumentSolveReport> solve;  // если ActivationOptions::solve
 };
 
+/// Last "alerted" state of each sensor, used to report newly raised alerts. It belongs to the live
+/// document and is not part of the document content: copying yields an empty memory and assigning
+/// keeps the target's own memory, so undo and redo (snapshot restore) do not carry stale state.
+class SensorAlertMemory {
+public:
+    SensorAlertMemory() = default;
+    SensorAlertMemory(const SensorAlertMemory&) {}
+    SensorAlertMemory(SensorAlertMemory&&) noexcept {}
+    SensorAlertMemory& operator=(const SensorAlertMemory&) { return *this; }
+    SensorAlertMemory& operator=(SensorAlertMemory&&) noexcept { return *this; }
+    bool& operator[](const std::string& id) { return map_[id]; }
+    void erase(const std::string& id) { map_.erase(id); }
+
+private:
+    std::map<std::string, bool> map_;
+};
+
 class AssemblyDocument {
 public:
     explicit AssemblyDocument(std::string name = "Assembly");
@@ -901,7 +918,7 @@ private:
     AnalysisSettings analysis_;
     std::vector<AssemblySensor> sensors_;
     VisualizationSettings visualization_;
-    mutable std::map<std::string, bool> sensorAlerts_;  // последнее состояние «сработал»
+    mutable SensorAlertMemory sensorAlerts_;  // последнее состояние «сработал»
     AssemblyConfigurationTable configurations_;
     std::vector<std::string> configurationBase_;  // по столбцу configurations_
     // Положения вхождений верхнего уровня, которые были у исполнения при уходе с него

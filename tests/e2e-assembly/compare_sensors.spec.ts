@@ -60,6 +60,8 @@ test('colouring by mass: the list is in the order of the analytic masses, the sc
   await insert(page, plate, 2);
   const s = (await pageState(page)).state!;
   for (const occ of s.occurrences) await setDensity(page, occ.id, occ.definition, 7850);
+  // The last pick leaves a selection highlight; the colouring is checked without it.
+  if ((await page.getByTestId('sel-clear').count()) > 0) await page.getByTestId('sel-clear').click();
 
   await page.getByTestId('tab-visualization').click();
   await expect(page.getByTestId('viz-panel')).toBeVisible();
