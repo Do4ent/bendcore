@@ -336,8 +336,8 @@ export interface MateSpec {
   lockRotation?: boolean;
   /** symmetric: [plane of symmetry]; width: [second face of A, second face of B] (the faces of a
    *  pair belong to the occurrence of a / b); angle: [reference direction] — an oriented angle,
-   *  aligned gives +angle, anti-aligned −angle (flip). hinge: [plane of A, plane of B] — the
-   *  zero-angle reference; cam / slot / path: b is the first element of the guide chain, extra the
+   *  aligned gives +angle, anti-aligned −angle (flip). hinge: [plane of A, plane of B] — planes that
+   *  coincide along the axis; cam / slot / path: b is the first element of the guide chain, extra the
    *  rest of it (faces for cam, edges for slot / path, all of occurrence b).
    *  Mechanical mates' value: cam roller radius (mm, 0 — the entity radius), screw pitch (mm),
    *  rack-pinion pitch radius (mm), universal input fork angle (degrees), linear-coupling ratio
