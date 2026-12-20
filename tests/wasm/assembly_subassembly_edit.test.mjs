@@ -76,13 +76,13 @@ function parentOf(text, source = 'unit.json') {
   return doc;
 }
 
-const unitDefinition = (doc) => doc.state().definitions.find((d) => d.kind === 'assembly');
+const unitDefinition = (doc) => doc.state().definitions.find((d) => d.kind === 'assembly' && d.editable);
 
 describe('editing a subassembly in place', () => {
   test('in-place edit equals the edit of a separately opened subassembly', () => {
     const text = unitText();
     const standalone = withDoc(
-      () => assembly.loadDocument(text),
+      () => assembly.loadDocument(text).document,
       (doc) => {
         edit(doc);
         return doc.save();
@@ -136,7 +136,7 @@ describe('editing a subassembly in place', () => {
   test('a file changed in a second instance is found and reloaded', () => {
     const text = unitText();
     const changed = withDoc(
-      () => assembly.loadDocument(text),
+      () => assembly.loadDocument(text).document,
       (doc) => {
         const ids = doc.state().occurrences.map((o) => o.id);
         doc.setOccurrence(ids[1], { placement: { position: [5, 6, 7] } });
@@ -158,7 +158,7 @@ describe('editing a subassembly in place', () => {
         const idsAfter = doc.state().occurrences[0].children.map((c) => c.id);
         assert.deepEqual(idsAfter, idsBefore, 'occurrence ids survive the reload');
         // Positions equal those of the file to 1e-9.
-        const fileDoc = assembly.loadDocument(changed);
+        const fileDoc = assembly.loadDocument(changed).document;
         try {
           const fileShaft = fileDoc.state().occurrences[1].placement.position;
           const own = doc.state().occurrences[0].children[1].placement.position;

@@ -2164,7 +2164,9 @@ val asmEditSubassembly(std::uint32_t handle, std::uint32_t definition) {
         if (!doc.hasDefinition(definition) || doc.definition(definition).kind != a::DefinitionKind::Assembly)
             throw InputError("definition " + std::to_string(definition) + " is not a subassembly");
         a::AssemblyDocument sub = take(doc.subassemblyDocument(definition, memoryLoadOptions()));
-        SavedLevel level{std::move(s.history), definition, doc.definition(definition).name};
+        // The name is read before the parent document is moved away (doc refers into it).
+        std::string levelName = doc.definition(definition).name;
+        SavedLevel level{std::move(s.history), definition, std::move(levelName)};
         s.history = a::AssemblyHistory(std::move(sub), Session::historyOptions());
         s.levels.push_back(std::move(level));
         return success(stateToJs(s));
