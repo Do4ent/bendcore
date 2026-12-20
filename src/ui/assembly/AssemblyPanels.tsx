@@ -4,7 +4,7 @@
  * action is an AssemblyDocumentHandle call made by AssemblyApp through the callbacks.
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { LibraryMaterialSelect } from '../app/LibraryMaterialSelect';
 import type { LibraryMaterial } from '../app/LibraryMaterialSelect';
 import type { Remote } from '../worker/wasmClient';
@@ -954,7 +954,10 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ occurrence, de
   const [density, setDensity] = useState('');
   const [massOverride, setMassOverride] = useState('');
   const [centerOfMass, setCenterOfMass] = useState('');
-  useEffect(() => {
+  // A layout effect: the fields are re-seeded before the browser paints the new component. With a
+  // passive effect the panel already showed the new component (data-occurrence) while the inputs
+  // still held the previous one's values, and the reset then erased what had been typed in between.
+  useLayoutEffect(() => {
     setName(occurrence?.name ?? '');
     setDesignation(definition?.properties.designation ?? '');
     setTitle(definition?.properties.name ?? '');
