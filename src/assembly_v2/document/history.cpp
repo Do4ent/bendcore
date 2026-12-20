@@ -146,6 +146,23 @@ Result<SubassemblyCommitReport> AssemblyHistory::reloadSubassembly(DefinitionId 
     return report;
 }
 
+void AssemblyHistory::sourceSaved(const std::string& source, std::string_view text) {
+    auto mark = [&](AssemblyDocument& d) {
+        const auto it = d.pendingSources().find(source);
+        if (it != d.pendingSources().end() && *it->second != text) {
+            // A later edit of the file stays pending; only the file text known to be on disk changes.
+            const auto keep = it->second;
+            d.sourceSaved(source, text);
+            d.setPendingSource(source, keep);
+        } else {
+            d.sourceSaved(source, text);
+        }
+    };
+    mark(doc_);
+    for (Step& s : undo_) mark(s.state);
+    for (Step& s : redo_) mark(s.state);
+}
+
 Status AssemblyHistory::moveComponent(OccurrenceId id, const Transform& placement) {
     return apply("Move component", [&](AssemblyDocument& d) { return d.setPlacement(id, placement); });
 }

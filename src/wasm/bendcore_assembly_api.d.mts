@@ -378,6 +378,12 @@ export interface DefinitionInfo {
   configurations: PartConfigurationInfo[];
   external: boolean;
   readOnly: boolean;
+  /** The subassembly can be opened for editing in place (editSubassembly). */
+  editable: boolean;
+  /** The file of the external subassembly has edits made in place that are not saved. */
+  pending: boolean;
+  /** Execution of an embedded subassembly: its base definition; null otherwise. */
+  variantOf: number | null;
   loadError: string;
   color: Color | null;
   faces?: number;
@@ -492,6 +498,16 @@ export interface ExplodedView {
   steps: ExplodeStep[];
 }
 
+export type ExternalSourceState = 'Unchanged' | 'Changed' | 'LocalEdits' | 'Conflict' | 'Missing';
+
+export interface ExternalSourceChange {
+  definition: number;
+  name: string;
+  source: string;
+  state: ExternalSourceState;
+  message: string;
+}
+
 export interface AssemblyState {
   name: string;
   definitions: DefinitionInfo[];
@@ -503,6 +519,10 @@ export interface AssemblyState {
   explodedViews: ExplodedView[];
   solve: SolveReport;
   history: { canUndo: boolean; canRedo: boolean; undoLabel: string; redoLabel: string; depth: number };
+  /** Subassemblies being edited in place, outermost first (section 17 of docs/assembly/ASSEMBLY_DOCUMENT.md). */
+  edit: { levels: { definition: number; name: string }[]; depth: number; root: string };
+  /** External subassemblies whose registered file changed or that have edits not saved to their file. */
+  externalChanges: ExternalSourceChange[];
   /** Occurrence being dragged, or null. */
   dragging: number | null;
   /** Assembly configuration: active designation ('' — base values), its full designation, rows. */
@@ -901,6 +921,17 @@ export class AssemblyDocumentHandle {
     fixed?: boolean;
     beside?: boolean;
   }): number;
+  /** Opens a subassembly for editing in place: this handle edits its document until finishSubassembly. */
+  editSubassembly(definition: number): AssemblyState;
+  /** commit = true writes the subassembly into its definition (one history step), false discards the edit. */
+  finishSubassembly(commit?: boolean): AssemblyState;
+  /** Files of external subassemblies edited in place and not saved yet. */
+  pendingSources(): { source: string; text: string }[];
+  /** The file `source` is saved with `text`. */
+  sourceSaved(source: string, text: string): void;
+  externalChanges(): ExternalSourceChange[];
+  /** Reads the registered file again; the edit made in place is discarded. */
+  reloadSubassembly(definition: number): { removed: number[]; broken: { mate: number; reason: string }[] };
   insertSubassembly(spec: { source: string; name?: string; placement?: PlacementInput; fixed?: boolean; beside?: boolean }): {
     definition: number;
     occurrence: number;

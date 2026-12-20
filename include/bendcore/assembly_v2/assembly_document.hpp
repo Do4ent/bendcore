@@ -1153,6 +1153,9 @@ public:
     // Файл подсборки source (путь без «#») записан снаружи с текстом text: несохранённая правка
     // снимается, текст становится прежним для обнаружения изменений.
     void sourceSaved(const std::string& source, std::string_view text);
+    void setPendingSource(const std::string& source, std::shared_ptr<const std::string> text) {
+        pendingSources_[source] = std::move(text);
+    }
     // Сравнивает файлы внешних подсборок с прочитанными при загрузке (options.assemblies читает
     // текущий текст): изменённые, пропавшие и подсборки с несохранённой правкой. Подсборки без
     // изменений в списке не повторяются, если includeUnchanged = false.
