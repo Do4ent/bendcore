@@ -138,7 +138,7 @@ test('an instance can be dragged: the solver moves the seed', () => {
   });
 });
 
-test('mirror: a symmetric part is a rotated copy, a plate is a new part linked to the source', () => {
+test('mirror: a symmetric part is a rotated copy, a part forced to the new-part mode is a new part linked to the source', () => {
   const doc = kernel.createDocument('Mirror');
   try {
     const shaft = doc.insertPart({ name: 'Shaft', format: 'part-json', data: fixture('shaft.json'), fixed: true, placement: { position: [100, 0, 0] } });
@@ -151,10 +151,10 @@ test('mirror: a symmetric part is a rotated copy, a plate is a new part linked t
     const plate = doc.insertPart({ name: 'Plate', format: 'part-json', data: fixture('plate.json'), fixed: true, placement: { position: [0, 100, 0] } });
     const volumeBefore = doc.massProperties().volume;
     const plateVolume = 100 * 60 * 20 - 2 * PI * 5.5 * 5.5 * 20;
-    assert.throws(
-      () => doc.mirrorComponent({ occurrence: plate.occurrence, plane: { point: [0, 0, 0], normal: [1, 0, 0] }, mode: 'rotated' }),
-      (e) => e.code === 'InvalidInput',
-    );
+    // The plate is symmetric about its middle plane, so the automatic mode finds a rotated copy.
+    const auto = doc.mirrorComponent({ occurrence: plate.occurrence, plane: { point: [0, 0, 0], normal: [1, 0, 0] }, mode: 'auto' });
+    assert.equal(auto.mode, 'rotated');
+    doc.undo();
     const mirrored = doc.mirrorComponent({ occurrence: plate.occurrence, plane: { point: [0, 0, 0], normal: [1, 0, 0] }, mode: 'new', name: 'Plate-mirror' });
     assert.equal(mirrored.mode, 'new');
     assert.equal(mirrored.newDefinition, true);
@@ -174,6 +174,7 @@ test('mirror: a symmetric part is a rotated copy, a plate is a new part linked t
     }
     doc.undo();
     assert.equal(doc.state().occurrences.length, 3);
+    assert.equal(doc.state().definitions.some((d) => d.mirror?.source === plate.definition), false, 'undo removes the mirrored definition');
   } finally {
     doc.dispose();
   }

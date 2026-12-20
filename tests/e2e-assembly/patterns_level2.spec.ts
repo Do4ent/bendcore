@@ -108,7 +108,7 @@ test('chain, skip, split, table and mirror through the panels', async ({ page })
   expect(copy.placement.position[0]).toBeCloseTo(-p[0], 6);
   await expect(page.getByTestId('assembly-notice')).toContainText('повёрнутая копия');
 
-  // A plate is not symmetric about that plane: a new mirrored part linked to the source.
+  // The plate mirrored with the mode forced to "new part": a new definition linked to the source.
   await page.getByTestId('insert-part-input').setInputFiles(fixture('plate.json'));
   await expect.poll(async () => (await pageState(page)).occurrences.length).toBe(s.occurrences.length + 1);
   s = await pageState(page);
