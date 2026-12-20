@@ -70,6 +70,18 @@ std::vector<Subsystem> partitionSubsystems(const Assembly& assembly) {
             }
         }
     }
+    // Связь объединяет все свои нефиксированные компоненты.
+    const auto linkMembers = [&](const Link& l) {
+        std::vector<ComponentId> members;
+        for (ComponentId c : {l.dependent, l.seed})
+            if (!comps[c].fixed) members.push_back(c);
+        if (l.reference && !comps[*l.reference].fixed) members.push_back(*l.reference);
+        return members;
+    };
+    for (const Link& l : assembly.links()) {
+        const auto members = linkMembers(l);
+        for (std::size_t k = 1; k < members.size(); ++k) ds.unite(members[0], members[k]);
+    }
     std::map<std::size_t, Subsystem> byRoot;
     for (const Component& c : comps) {
         if (!c.fixed) byRoot[ds.find(c.id)].components.push_back(c.id);
@@ -87,10 +99,15 @@ std::vector<Subsystem> partitionSubsystems(const Assembly& assembly) {
         }
         if (!placed) fixedOnly.mateIndices.push_back(i);
     }
+    for (std::size_t i = 0; i < assembly.links().size(); ++i) {
+        const auto members = linkMembers(assembly.links()[i]);
+        if (members.empty()) fixedOnly.linkIndices.push_back(i);
+        else byRoot[ds.find(members[0])].linkIndices.push_back(i);
+    }
     std::vector<Subsystem> out;
     out.reserve(byRoot.size() + 1);
     for (auto& [root, s] : byRoot) out.push_back(std::move(s));
-    if (!fixedOnly.mateIndices.empty()) out.push_back(std::move(fixedOnly));
+    if (!fixedOnly.mateIndices.empty() || !fixedOnly.linkIndices.empty()) out.push_back(std::move(fixedOnly));
     return out;
 }
 
@@ -107,6 +124,9 @@ struct Problem {
     std::vector<Mate> mates;         // с разрешённой ориентацией
     std::vector<MateId> mateIds;
     std::vector<int> rowOffset;
+    std::vector<Link> links;
+    std::vector<double> linkArm;  // характерное плечо связи (мм), для масштаба поворотов
+    std::vector<int> linkOffset;
     int hardRows = 0;
     const DragGoal* goal = nullptr;  // мягкая цель (только этап 1 перетаскивания)
 
@@ -129,6 +149,14 @@ Problem buildProblem(const Assembly& assembly, const Subsystem& sub, const std::
         p.rowOffset.push_back(p.hardRows);
         p.hardRows += equationCount(m.form);
     }
+    for (std::size_t idx : sub.linkIndices) {
+        const Link& l = assembly.links()[idx];
+        p.links.push_back(l);
+        p.linkOffset.push_back(p.hardRows);
+        p.hardRows += kLinkEquations;
+        const Vec3 ref = l.reference ? poses[*l.reference].position : Vec3::Zero();
+        p.linkArm.push_back(l.relative.position.norm() + (poses[l.seed].position - ref).norm());
+    }
     return p;
 }
 
@@ -148,6 +176,18 @@ void evaluate(const Problem& p, const std::vector<Transform>& poses, Eigen::Vect
         if (m.c && usesThirdFeature(m.form)) {
             if (const int ic = p.block[m.c->component]; ic >= 0) J.block(off, 6 * ic, n, 6) += ev.jacobianC;
         }
+    }
+    for (std::size_t k = 0; k < p.links.size(); ++k) {
+        const Link& l = p.links[k];
+        const Transform& ref = l.reference ? poses[*l.reference] : poses[l.seed];
+        const LinkEvaluation ev = evaluateLink(l, poses[l.dependent], poses[l.seed], ref);
+        const int off = p.linkOffset[k];
+        r.segment<kLinkEquations>(off) = ev.residual;
+        if (const int id = p.block[l.dependent]; id >= 0) J.block<kLinkEquations, 6>(off, 6 * id) += ev.jacobianDependent;
+        if (const int is = p.block[l.seed]; is >= 0) J.block<kLinkEquations, 6>(off, 6 * is) += ev.jacobianSeed;
+        if (l.reference)
+            if (const int ir = p.block[*l.reference]; ir >= 0)
+                J.block<kLinkEquations, 6>(off, 6 * ir) += ev.jacobianReference;
     }
     if (p.goal) {
         const Transform& pose = poses[p.goal->component];
@@ -312,6 +352,11 @@ std::vector<double> characteristicLengths(const Problem& p) {
             if (m.b2) note(m.b2->component, m.b2->entity.point.norm());
         }
     }
+    for (std::size_t k = 0; k < p.links.size(); ++k) {
+        note(p.links[k].dependent, p.linkArm[k]);
+        note(p.links[k].seed, p.linkArm[k]);
+        if (p.links[k].reference) note(*p.links[k].reference, p.linkArm[k]);
+    }
     if (p.goal) note(p.goal->component, p.goal->localPoint.norm());
     // В невязки входят и расстояния между сущностями разных тел (например, nb·(pa − pb)), поэтому
     // берётся общая для подсистемы длина: на эталонных механизмах это сходится быстрее поблочной.
@@ -354,6 +399,28 @@ void diagnose(const Problem& p, const std::vector<Transform>& poses, const Solve
     // Вклад каждого сопряжения: последовательная ортогонализация строк (CGS2) в порядке добавления.
     Eigen::MatrixXd basis(n, n);
     int basisSize = 0;
+    // Строки связей зависимых компонентов — структура системы: идут в базис первыми, поэтому
+    // вклад сопряжения считается сверх них.
+    const auto addRows = [&](const Eigen::MatrixXd& rows, int* independent) {
+        for (Eigen::Index i = 0; i < rows.rows() && basisSize < n; ++i) {
+            Eigen::VectorXd v = rows.row(i).transpose();
+            if (v.norm() < 0.5) continue;  // нулевая строка (нормированные строки имеют норму 1)
+            for (int pass = 0; pass < 2; ++pass) {
+                if (basisSize > 0) {
+                    const auto Q = basis.leftCols(basisSize);
+                    v -= Q * (Q.transpose() * v);
+                }
+            }
+            const double vn = v.norm();
+            if (vn > opt.rankTolerance) {
+                basis.col(basisSize++) = v / vn;
+                if (independent) ++*independent;
+            }
+        }
+    };
+    if (n > 0)
+        for (std::size_t k = 0; k < hard.links.size(); ++k)
+            addRows(Js.middleRows(hard.linkOffset[k], kLinkEquations), nullptr);
     std::vector<double> mateRes(hard.mates.size());
     for (std::size_t k = 0; k < hard.mates.size(); ++k) {
         const int off = hard.rowOffset[k];
@@ -368,21 +435,7 @@ void diagnose(const Problem& p, const std::vector<Transform>& poses, const Solve
             Eigen::ColPivHouseholderQR<Eigen::MatrixXd> qrOwn(own);
             qrOwn.setThreshold(opt.rankTolerance);
             d.rank = static_cast<int>(qrOwn.rank());
-            for (int i = 0; i < rowsK && basisSize < n; ++i) {
-                Eigen::VectorXd v = own.row(i).transpose();
-                if (v.norm() < 0.5) continue;  // нулевая строка (нормированные строки имеют норму 1)
-                for (int pass = 0; pass < 2; ++pass) {
-                    if (basisSize > 0) {
-                        const auto Q = basis.leftCols(basisSize);
-                        v -= Q * (Q.transpose() * v);
-                    }
-                }
-                const double vn = v.norm();
-                if (vn > opt.rankTolerance) {
-                    basis.col(basisSize++) = v / vn;
-                    ++d.independent;
-                }
-            }
+            addRows(own, &d.independent);
         }
         rep.mateDiagnostics.push_back(d);
     }
@@ -465,6 +518,7 @@ SubsystemReport solveSubsystem(const Assembly& assembly, const Subsystem& sub, s
     SubsystemReport rep;
     rep.components = sub.components;
     for (std::size_t idx : sub.mateIndices) rep.mates.push_back(assembly.mates()[idx].id);
+    for (std::size_t idx : sub.linkIndices) rep.links.push_back(assembly.links()[idx].id);
 
     if (goal) {
         // Этап 1: мягкая цель вместе с жёсткими сопряжениями.

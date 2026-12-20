@@ -3,6 +3,7 @@
 // Модель сборки для решателя: компоненты с жёстким преобразованием и сопряжения между ними.
 
 #include <bendcore/assembly_v2/geometry.hpp>
+#include <bendcore/assembly_v2/link.hpp>
 #include <bendcore/assembly_v2/mate.hpp>
 #include <bendcore/kernel/result.hpp>
 
@@ -32,6 +33,14 @@ public:
     // false, если сопряжения с таким ID нет.
     bool removeMate(MateId id);
 
+    // Явная связь зависимого компонента (экземпляра массива) с исходным и опорным: поза
+    // зависимого — функция поз исходного и опорного (link.hpp). Зависимый компонент — переменная
+    // решателя; связь — жёсткие уравнения. Ошибка InvalidInput: неизвестный компонент, зависимый
+    // совпадает с исходным или опорным, зависимый уже зависит от другой связи, зависимый
+    // фиксирован, преобразование не конечное. ID назначается здесь.
+    kernel::Result<LinkId> addLink(Link link);
+    const std::vector<Link>& links() const { return links_; }
+
     // false, если компонента с таким ID нет.
     bool setPose(ComponentId id, const Transform& pose);
     bool setFixed(ComponentId id, bool fixed);
@@ -49,6 +58,8 @@ public:
 private:
     std::vector<Component> components_;
     std::vector<Mate> mates_;
+    std::vector<Link> links_;
+    LinkId nextLinkId_ = 1;
     std::unordered_map<MateId, std::size_t> mateIndex_;
     MateId nextMateId_ = 1;
 };

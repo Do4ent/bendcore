@@ -172,13 +172,33 @@ export class AssemblyDocumentHandle {
     this.#call('asmDragCancel');
   }
 
-  /** { kind: 'linear' | 'circular' | 'feature', seed, ... } → pattern id */
+  /** { kind: 'linear' | 'circular' | 'feature' | 'curve' | 'chain' | 'points' | 'table', seed, skip?, ... } → pattern id */
   addPattern(spec) {
     return this.#call('asmAddPattern', spec);
   }
 
   removePattern(id) {
     this.#call('asmRemovePattern', id);
+  }
+
+  /** Replaces the parameters of a pattern (same spec shape as addPattern). */
+  editPattern(id, spec) {
+    this.#call('asmEditPattern', id, spec);
+  }
+
+  /** Sets the keys of skipped instances of a pattern. */
+  setPatternSkip(id, keys) {
+    this.#call('asmSetPatternSkip', id, keys);
+  }
+
+  /** Splits a pattern into independent occurrences that keep their world poses. */
+  explodePattern(id) {
+    this.#call('asmExplodePattern', id);
+  }
+
+  /** { occurrence, plane: { point, normal }, mode: 'auto' | 'rotated' | 'new', localPlane?, name? } → report */
+  mirrorComponent(spec) {
+    return this.#call('asmMirrorComponent', spec);
   }
 
   /** { name, steps: [{ occurrences, direction, distance }] } → view index */

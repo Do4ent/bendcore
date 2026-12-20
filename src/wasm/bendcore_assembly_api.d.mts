@@ -367,6 +367,9 @@ export interface DefinitionInfo {
   partPatterns: { feature: string; label: string; type: string; copies: number }[];
   /** Registered part document of the definition (registerPartSource), or null. */
   partSource: string | null;
+  /** Mirrored part (GOST 2.113 execution) and the derived part linking it to the source definition. */
+  mirror?: { source: number; plane: string; derived: boolean };
+  hasPartDocument?: boolean;
   /** Registered subassembly document of an assembly definition (registerSource), if any. */
   assemblySource?: string;
   /** Configurations of that part or subassembly document (empty without one). */
@@ -440,9 +443,29 @@ export interface SolveReport {
 
 export interface PatternInfo {
   id: number;
-  kind: 'Linear' | 'Circular' | 'Feature';
+  kind: 'Linear' | 'Circular' | 'Feature' | 'Curve' | 'Chain' | 'Points' | 'Table';
   seed: number;
   instances: number[];
+  /** Keys of all members, skipped ones included. */
+  memberKeys: string[];
+  /** Keys of skipped members. */
+  skip: string[];
+  reference: number | null;
+  /** The parameters in the shape addPattern accepts. */
+  spec: Record<string, unknown>;
+}
+
+export interface MirrorReport {
+  occurrence: number;
+  definition: number;
+  mode: 'rotated' | 'new';
+  autoSelected: boolean;
+  fastener: boolean;
+  newDefinition: boolean;
+  derived: boolean;
+  /** Determinant of the linear part of the mirroring. */
+  orientation: number;
+  symmetry: string;
 }
 
 export interface ExplodeStep {
@@ -894,8 +917,23 @@ export class AssemblyDocumentHandle {
   dragMove(target: Vec3): { solve: SolveReport; placement: Placement; grabbed: Vec3; placements: PlacedPart[] };
   dragEnd(): void;
   dragCancel(): void;
-  addPattern(spec: Record<string, unknown> & { kind: 'linear' | 'circular' | 'feature'; seed: number }): number;
+  addPattern(
+    spec: Record<string, unknown> & {
+      kind: 'linear' | 'circular' | 'feature' | 'curve' | 'chain' | 'points' | 'table';
+      seed: number;
+    },
+  ): number;
   removePattern(id: number): void;
+  editPattern(id: number, spec: Record<string, unknown>): void;
+  setPatternSkip(id: number, keys: string[]): void;
+  explodePattern(id: number): void;
+  mirrorComponent(spec: {
+    occurrence: number;
+    plane: { point: Vec3; normal: Vec3 };
+    mode?: 'auto' | 'rotated' | 'new';
+    localPlane?: 'YZ' | 'XZ' | 'XY';
+    name?: string;
+  }): MirrorReport;
   addExplodedView(view: ExplodedView): number;
   removeExplodedView(index: number): void;
   tessellate(options?: TessellateOptions): AssemblyTessellation;

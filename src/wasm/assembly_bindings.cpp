@@ -825,6 +825,8 @@ val analysisSettingsToJs(const a::AnalysisSettings& st) {
     return o;
 }
 
+val patternSpecToJs(const a::PatternSpec& spec);
+
 val stateToJs(const Session& s) {
     const a::AssemblyDocument& doc = s.active();
     const a::DocumentSolveReport report = currentReport(doc);
@@ -838,6 +840,14 @@ val stateToJs(const Session& s) {
         x.set("name", d.name);
         x.set("properties", propertiesToJs(d.properties));
         x.set("source", d.source);
+        if (d.mirror) {
+            val mr = val::object();
+            mr.set("source", static_cast<double>(d.mirror->source));
+            mr.set("plane", d.mirror->plane);
+            mr.set("derived", !d.mirror->document.empty());
+            x.set("mirror", mr);
+        }
+        x.set("hasPartDocument", d.partDocument != nullptr);
         // Pattern features of the part document (component patterns "by a part pattern").
         val partPatterns = val::array();
         for (const a::PartFeaturePattern& pp : d.partPatterns) {
@@ -947,6 +957,14 @@ val stateToJs(const Session& s) {
         for (const std::string& k : p.keys) keys.call<void>("push", k);
         x.set("keys", keys);
         if (const auto* f = std::get_if<a::FeaturePatternSpec>(&p.spec)) x.set("partPattern", f->partPattern);
+        val memberKeys = val::array();
+        for (const std::string& k : p.memberKeys) memberKeys.call<void>("push", k);
+        x.set("memberKeys", memberKeys);
+        val skip = val::array();
+        for (const std::string& k : a::patternSkipKeys(p.spec)) skip.call<void>("push", k);
+        x.set("skip", skip);
+        x.set("reference", p.reference ? val(static_cast<double>(*p.reference)) : val::null());
+        x.set("spec", patternSpecToJs(p.spec));
         patterns.call<void>("push", x);
     }
     out.set("patterns", patterns);
@@ -1038,8 +1056,9 @@ a::PartResolver memoryPartResolver() {
         }
         auto doc = m::PartDocument::fromJson(it->second.text, registry());
         if (!doc) return doc.error();
-        if (configuration.empty()) return a::partDataFromDocument(doc.value());
-        return a::partDataFromDocument(doc.value(), configuration);
+        auto data = configuration.empty() ? a::partDataFromDocument(doc.value()) : a::partDataFromDocument(doc.value(), configuration);
+        if (data) data.value().document = std::make_shared<const std::string>(it->second.text);
+        return data;
     };
 }
 
@@ -1870,7 +1889,9 @@ a::PartData partFromJs(const val& v) {
     const std::string data = bytes ? std::string() : requireString(raw, "part.data");
     if (format == "part-json") {
         m::PartDocument part = take(m::PartDocument::fromJson(data, registry()));
-        return take(a::partDataFromDocument(part));
+        a::PartData out = take(a::partDataFromDocument(part));
+        out.document = std::make_shared<const std::string>(data);  // the mirror component builds a derived part from it
+        return out;
     }
     if (format == "step") {
         k::Shape shape = take(bytes ? k::readStep(bendcore::wasm::JsByteSource(raw)) : k::readStep(data));
@@ -2110,7 +2131,6 @@ val asmDragBegin(std::uint32_t handle, std::uint32_t occurrence, val point) {
         if (!o || doc.parentOf(occurrence) != doc.root())
             throw InputError("occurrence " + std::to_string(occurrence) + " is not a top-level component");
         if (o->fixed) throw InputError("component '" + o->name + "' is fixed");
-        if (o->pattern) throw InputError("component '" + o->name + "' is a pattern instance: its pattern places it");
         const a::Vec3 world = vec3(point, "point");
         s.drag = doc;
         s.dragOccurrence = occurrence;
@@ -2158,45 +2178,320 @@ val asmDragCancel(std::uint32_t handle) {
 
 // ---- patterns
 
+std::vector<std::string> stringList(const val& v, const std::string& what) {
+    std::vector<std::string> out;
+    if (!present(v)) return out;
+    for (const val& item : arrayItems(v, what)) out.push_back(requireString(item, what + "[]"));
+    return out;
+}
+
+val stringArray(const std::vector<std::string>& items) {
+    val out = val::array();
+    for (const std::string& k : items) out.call<void>("push", k);
+    return out;
+}
+
+// Curve of a pattern {segments: [{kind: 'line', p0, p1} | {kind: 'arc', center, axis, start, sweep (deg)}],
+// edge: reference, normal}.
+a::PatternCurve curveFromJs(const val& v, const std::string& what) {
+    if (!isObject(v)) throw InputError(what + " must be an object");
+    a::PatternCurve c;
+    if (present(v["segments"])) {
+        std::size_t i = 0;
+        for (const val& sg : arrayItems(v["segments"], what + ".segments")) {
+            const std::string w = what + ".segments[" + std::to_string(i++) + "]";
+            const std::string kind = requireString(sg["kind"], w + ".kind");
+            if (kind == "line") {
+                c.segments.push_back(a::CurveSegment::line(vec3(sg["p0"], w + ".p0"), vec3(sg["p1"], w + ".p1")));
+            } else if (kind == "arc") {
+                c.segments.push_back(a::CurveSegment::arc(vec3(sg["center"], w + ".center"), vec3(sg["axis"], w + ".axis"),
+                                                          vec3(sg["start"], w + ".start"),
+                                                          requireNumber(sg["sweep"], w + ".sweep") * kPi / 180.0));
+            } else {
+                throw InputError(w + ".kind must be line or arc");
+            }
+        }
+    }
+    if (present(v["edge"])) c.edge = refFromJs(v["edge"], what + ".edge");
+    if (present(v["normal"])) c.normal = vec3(v["normal"], what + ".normal");
+    return c;
+}
+
+val curveToJs(const a::PatternCurve& c) {
+    val out = val::object();
+    val segs = val::array();
+    for (const a::CurveSegment& sg : c.segments) {
+        val x = val::object();
+        if (sg.kind == a::CurveSegment::Kind::Line) {
+            x.set("kind", std::string("line"));
+            x.set("p0", jsVec(sg.p0));
+            x.set("p1", jsVec(sg.p1));
+        } else {
+            x.set("kind", std::string("arc"));
+            x.set("center", jsVec(sg.center));
+            x.set("axis", jsVec(sg.axis));
+            x.set("start", jsVec(sg.p0));
+            x.set("sweep", sg.sweep * 180.0 / kPi);
+        }
+        segs.call<void>("push", x);
+    }
+    out.set("segments", segs);
+    if (c.edge) out.set("edge", refToJs(*c.edge));
+    if (c.normal) out.set("normal", jsVec(*c.normal));
+    return out;
+}
+
+// Pattern description {kind, seed, reference, ...} (the same fields asmAddPattern takes).
+a::PatternSpec patternFromJs(const val& spec) {
+    if (!isObject(spec)) throw InputError("pattern must be an object");
+    const std::string kind = requireString(spec["kind"], "pattern.kind");
+    const a::OccurrenceId seed = requireId(spec["seed"], "pattern.seed");
+    std::optional<a::OccurrenceId> reference;
+    if (present(spec["reference"])) reference = requireId(spec["reference"], "pattern.reference");
+    const std::vector<std::string> skip = stringList(spec["skip"], "pattern.skip");
+    if (kind == "linear") {
+        a::LinearPatternSpec p;
+        p.seed = seed;
+        p.reference = reference;
+        p.direction = optionalVec3(spec, "direction", a::Vec3::UnitX(), "pattern");
+        p.spacing = optionalNumber(spec, "spacing", 0.0, "pattern");
+        p.count = present(spec["count"]) ? requireInt(spec["count"], "pattern.count") : 2;
+        p.direction2 = optionalVec3(spec, "direction2", a::Vec3::UnitY(), "pattern");
+        p.spacing2 = optionalNumber(spec, "spacing2", 0.0, "pattern");
+        p.count2 = present(spec["count2"]) ? requireInt(spec["count2"], "pattern.count2") : 1;
+        p.skip = skip;
+        return p;
+    }
+    if (kind == "circular") {
+        a::CircularPatternSpec p;
+        p.seed = seed;
+        p.reference = reference;
+        p.axisPoint = optionalVec3(spec, "axisPoint", a::Vec3::Zero(), "pattern");
+        p.axisDirection = optionalVec3(spec, "axisDirection", a::Vec3::UnitZ(), "pattern");
+        p.angleStep = optionalNumber(spec, "angleStep", 0.0, "pattern") * kPi / 180.0;
+        p.count = present(spec["count"]) ? requireInt(spec["count"], "pattern.count") : 2;
+        p.skip = skip;
+        return p;
+    }
+    if (kind == "feature") {
+        a::FeaturePatternSpec p;
+        p.seed = seed;
+        p.seedHole = refFromJs(spec["seedHole"], "pattern.seedHole");
+        if (present(spec["radius"])) p.radius = requireNumber(spec["radius"], "pattern.radius");
+        p.partPattern = optionalString(spec, "partPattern", "", "pattern");
+        p.skip = skip;
+        return p;
+    }
+    if (kind == "curve") {
+        a::CurvePatternSpec p;
+        p.seed = seed;
+        p.reference = reference;
+        p.curve = curveFromJs(spec["curve"], "pattern.curve");
+        p.count = present(spec["count"]) ? requireInt(spec["count"], "pattern.count") : 2;
+        p.step = optionalNumber(spec, "step", 0.0, "pattern");
+        p.offset = optionalNumber(spec, "offset", 0.0, "pattern");
+        p.orient = optionalBool(spec, "orient", true, "pattern");
+        p.skip = skip;
+        return p;
+    }
+    if (kind == "chain") {
+        a::ChainPatternSpec p;
+        p.seed = seed;
+        p.reference = reference;
+        p.curve = curveFromJs(spec["curve"], "pattern.curve");
+        p.pitch = optionalNumber(spec, "pitch", 0.0, "pattern");
+        p.count = present(spec["count"]) ? requireInt(spec["count"], "pattern.count") : 0;
+        p.offset = optionalNumber(spec, "offset", 0.0, "pattern");
+        p.alternateAngle = optionalNumber(spec, "alternateAngle", 0.0, "pattern") * kPi / 180.0;
+        p.skip = skip;
+        return p;
+    }
+    if (kind == "points") {
+        a::PointsPatternSpec p;
+        p.seed = seed;
+        p.reference = reference;
+        std::size_t i = 0;
+        for (const val& q : arrayItems(spec["points"], "pattern.points")) {
+            const std::string w = "pattern.points[" + std::to_string(i++) + "]";
+            a::PatternPoint pt;
+            if (present(q["position"])) pt.position = vec3(q["position"], w + ".position");
+            if (present(q["vertex"])) pt.vertex = refFromJs(q["vertex"], w + ".vertex");
+            else if (!present(q["position"])) throw InputError(w + " needs a position or a vertex");
+            p.points.push_back(std::move(pt));
+        }
+        if (present(spec["anchor"])) p.anchor = vec3(spec["anchor"], "pattern.anchor");
+        p.skip = skip;
+        return p;
+    }
+    if (kind == "table") {
+        a::TablePatternSpec p;
+        p.seed = seed;
+        p.reference = reference;
+        std::size_t i = 0;
+        for (const val& r : arrayItems(spec["rows"], "pattern.rows")) {
+            const std::string w = "pattern.rows[" + std::to_string(i++) + "]";
+            a::TableRow row;
+            row.key = optionalString(r, "key", "", w);
+            row.position = vec3(r["position"], w + ".position");
+            row.rotationDegrees = optionalVec3(r, "rotation", a::Vec3::Zero(), w);
+            p.rows.push_back(std::move(row));
+        }
+        if (present(spec["anchor"])) p.anchor = vec3(spec["anchor"], "pattern.anchor");
+        p.skip = skip;
+        return p;
+    }
+    throw InputError("pattern.kind must be linear, circular, feature, curve, chain, points or table");
+}
+
+val patternSpecToJs(const a::PatternSpec& spec) {
+    val out = val::object();
+    std::visit(
+        [&](const auto& sp) {
+            using T = std::decay_t<decltype(sp)>;
+            if constexpr (std::is_same_v<T, a::LinearPatternSpec>) {
+                out.set("kind", std::string("linear"));
+                out.set("direction", jsVec(sp.direction));
+                out.set("spacing", sp.spacing);
+                out.set("count", sp.count);
+                out.set("direction2", jsVec(sp.direction2));
+                out.set("spacing2", sp.spacing2);
+                out.set("count2", sp.count2);
+            } else if constexpr (std::is_same_v<T, a::CircularPatternSpec>) {
+                out.set("kind", std::string("circular"));
+                out.set("axisPoint", jsVec(sp.axisPoint));
+                out.set("axisDirection", jsVec(sp.axisDirection));
+                out.set("angleStep", sp.angleStep * 180.0 / kPi);
+                out.set("count", sp.count);
+            } else if constexpr (std::is_same_v<T, a::FeaturePatternSpec>) {
+                out.set("kind", std::string("feature"));
+                out.set("seedHole", refToJs(sp.seedHole));
+                if (sp.radius) out.set("radius", *sp.radius);
+                out.set("partPattern", sp.partPattern);
+            } else if constexpr (std::is_same_v<T, a::CurvePatternSpec>) {
+                out.set("kind", std::string("curve"));
+                out.set("curve", curveToJs(sp.curve));
+                out.set("count", sp.count);
+                out.set("step", sp.step);
+                out.set("offset", sp.offset);
+                out.set("orient", sp.orient);
+            } else if constexpr (std::is_same_v<T, a::ChainPatternSpec>) {
+                out.set("kind", std::string("chain"));
+                out.set("curve", curveToJs(sp.curve));
+                out.set("pitch", sp.pitch);
+                out.set("count", sp.count);
+                out.set("offset", sp.offset);
+                out.set("alternateAngle", sp.alternateAngle * 180.0 / kPi);
+            } else if constexpr (std::is_same_v<T, a::PointsPatternSpec>) {
+                out.set("kind", std::string("points"));
+                val pts = val::array();
+                for (const a::PatternPoint& q : sp.points) {
+                    val x = val::object();
+                    x.set("position", jsVec(q.position));
+                    if (q.vertex) x.set("vertex", refToJs(*q.vertex));
+                    pts.call<void>("push", x);
+                }
+                out.set("points", pts);
+                if (sp.anchor) out.set("anchor", jsVec(*sp.anchor));
+            } else {
+                out.set("kind", std::string("table"));
+                val rows = val::array();
+                for (const a::TableRow& r : sp.rows) {
+                    val x = val::object();
+                    x.set("key", r.key);
+                    x.set("position", jsVec(r.position));
+                    x.set("rotation", jsVec(r.rotationDegrees));
+                    rows.call<void>("push", x);
+                }
+                out.set("rows", rows);
+                if (sp.anchor) out.set("anchor", jsVec(*sp.anchor));
+            }
+        },
+        spec);
+    return out;
+}
+
 val asmAddPattern(std::uint32_t handle, val spec) {
     return withSession(handle, [&](Session& s) {
-        if (!isObject(spec)) throw InputError("pattern must be an object");
-        const std::string kind = requireString(spec["kind"], "pattern.kind");
-        const a::OccurrenceId seed = requireId(spec["seed"], "pattern.seed");
-        std::optional<a::OccurrenceId> reference;
-        if (present(spec["reference"])) reference = requireId(spec["reference"], "pattern.reference");
+        const a::PatternSpec parsed = patternFromJs(spec);
         a::PatternId id = 0;
-        if (kind == "linear") {
-            a::LinearPatternSpec p;
-            p.seed = seed;
-            p.reference = reference;
-            p.direction = optionalVec3(spec, "direction", a::Vec3::UnitX(), "pattern");
-            p.spacing = optionalNumber(spec, "spacing", 0.0, "pattern");
-            p.count = present(spec["count"]) ? requireInt(spec["count"], "pattern.count") : 2;
-            p.direction2 = optionalVec3(spec, "direction2", a::Vec3::UnitY(), "pattern");
-            p.spacing2 = optionalNumber(spec, "spacing2", 0.0, "pattern");
-            p.count2 = present(spec["count2"]) ? requireInt(spec["count2"], "pattern.count2") : 1;
-            edit(s, "Linear pattern", [&](a::AssemblyDocument& d) { id = take(d.addLinearPattern(p)); });
-        } else if (kind == "circular") {
-            a::CircularPatternSpec p;
-            p.seed = seed;
-            p.reference = reference;
-            p.axisPoint = optionalVec3(spec, "axisPoint", a::Vec3::Zero(), "pattern");
-            p.axisDirection = optionalVec3(spec, "axisDirection", a::Vec3::UnitZ(), "pattern");
-            p.angleStep = optionalNumber(spec, "angleStep", 0.0, "pattern") * kPi / 180.0;
-            p.count = present(spec["count"]) ? requireInt(spec["count"], "pattern.count") : 2;
-            edit(s, "Circular pattern", [&](a::AssemblyDocument& d) { id = take(d.addCircularPattern(p)); });
-        } else if (kind == "feature") {
-            a::FeaturePatternSpec p;
-            p.seed = seed;
-            p.seedHole = refFromJs(spec["seedHole"], "pattern.seedHole");
-            if (present(spec["radius"])) p.radius = requireNumber(spec["radius"], "pattern.radius");
-            p.partPattern = optionalString(spec, "partPattern", "", "pattern");
-            edit(s, "Feature pattern", [&](a::AssemblyDocument& d) { id = take(d.addFeaturePattern(p)); });
-        } else {
-            throw InputError("pattern.kind must be linear, circular or feature");
-        }
+        static const char* labels[] = {"Linear pattern", "Circular pattern", "Feature pattern", "Curve pattern",
+                                       "Chain pattern", "Sketch points pattern", "Table pattern"};
+        edit(s, labels[parsed.index()], [&](a::AssemblyDocument& d) {
+            std::visit(
+                [&](const auto& sp) {
+                    using T = std::decay_t<decltype(sp)>;
+                    if constexpr (std::is_same_v<T, a::LinearPatternSpec>) id = take(d.addLinearPattern(sp));
+                    else if constexpr (std::is_same_v<T, a::CircularPatternSpec>) id = take(d.addCircularPattern(sp));
+                    else if constexpr (std::is_same_v<T, a::FeaturePatternSpec>) id = take(d.addFeaturePattern(sp));
+                    else if constexpr (std::is_same_v<T, a::CurvePatternSpec>) id = take(d.addCurvePattern(sp));
+                    else if constexpr (std::is_same_v<T, a::ChainPatternSpec>) id = take(d.addChainPattern(sp));
+                    else if constexpr (std::is_same_v<T, a::PointsPatternSpec>) id = take(d.addPointsPattern(sp));
+                    else id = take(d.addTablePattern(sp));
+                },
+                parsed);
+        });
         return success(val(static_cast<double>(id)));
+    });
+}
+
+// New description of an existing pattern of the same kind: same fields as asmAddPattern.
+val asmEditPattern(std::uint32_t handle, std::uint32_t id, val spec) {
+    return withSession(handle, [&](Session& s) {
+        a::PatternSpec parsed = patternFromJs(spec);
+        edit(s, "Edit pattern", [&](a::AssemblyDocument& d) { check(d.editPattern(id, std::move(parsed))); });
+        return success(val(true));
+    });
+}
+
+// Skipped instances of a pattern by key (the other members are restored).
+val asmSetPatternSkip(std::uint32_t handle, std::uint32_t id, val keys) {
+    return withSession(handle, [&](Session& s) {
+        const std::vector<std::string> skip = stringList(keys, "keys");
+        edit(s, "Skip pattern instances", [&](a::AssemblyDocument& d) { check(d.setPatternSkip(id, skip)); });
+        return success(val(true));
+    });
+}
+
+// Splits a pattern into independent components: returns their occurrence ids.
+val asmExplodePattern(std::uint32_t handle, std::uint32_t id) {
+    return withSession(handle, [&](Session& s) {
+        std::vector<a::OccurrenceId> ids;
+        edit(s, "Split pattern", [&](a::AssemblyDocument& d) { ids = take(d.explodePattern(id)); });
+        return success(idArray(ids));
+    });
+}
+
+// {occurrence, plane: {point, normal}, mode: 'auto'|'rotated'|'new', localPlane, name}
+// -> {occurrence, definition, mode, autoSelected, fastener, newDefinition, derived, orientation, symmetry}
+val asmMirrorComponent(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("mirror must be an object");
+        a::MirrorComponentSpec m;
+        m.occurrence = requireId(spec["occurrence"], "mirror.occurrence");
+        if (!isObject(spec["plane"])) throw InputError("mirror.plane must be {point, normal}");
+        m.planePoint = optionalVec3(spec["plane"], "point", a::Vec3::Zero(), "mirror.plane");
+        m.planeNormal = vec3(spec["plane"]["normal"], "mirror.plane.normal");
+        const std::string mode = optionalString(spec, "mode", "auto", "mirror");
+        if (mode == "auto") m.mode = a::MirrorMode::Auto;
+        else if (mode == "rotated") m.mode = a::MirrorMode::RotatedCopy;
+        else if (mode == "new") m.mode = a::MirrorMode::NewPart;
+        else throw InputError("mirror.mode must be auto, rotated or new");
+        m.localPlane = optionalString(spec, "localPlane", "YZ", "mirror");
+        m.name = optionalString(spec, "name", "", "mirror");
+        m.registry = registry();
+        a::MirrorReport rep;
+        edit(s, "Mirror component", [&](a::AssemblyDocument& d) { rep = take(d.mirrorComponent(m)); });
+        val out = val::object();
+        out.set("occurrence", static_cast<double>(rep.occurrence));
+        out.set("definition", static_cast<double>(rep.definition));
+        out.set("mode", std::string(rep.mode == a::MirrorMode::NewPart ? "new" : "rotated"));
+        out.set("autoSelected", rep.autoSelected);
+        out.set("fastener", rep.fastener);
+        out.set("newDefinition", rep.newDefinition);
+        out.set("derived", rep.derived);
+        out.set("orientation", rep.orientation);
+        out.set("symmetry", rep.symmetry);
+        return success(out);
     });
 }
 
@@ -3079,6 +3374,10 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmDragCancel", &asmDragCancel);
     emscripten::function("asmAddPattern", &asmAddPattern);
     emscripten::function("asmRemovePattern", &asmRemovePattern);
+    emscripten::function("asmEditPattern", &asmEditPattern);
+    emscripten::function("asmSetPatternSkip", &asmSetPatternSkip);
+    emscripten::function("asmExplodePattern", &asmExplodePattern);
+    emscripten::function("asmMirrorComponent", &asmMirrorComponent);
     emscripten::function("asmAddExplodedView", &asmAddExplodedView);
     emscripten::function("asmRemoveExplodedView", &asmRemoveExplodedView);
     emscripten::function("asmTessellate", &asmTessellate);
