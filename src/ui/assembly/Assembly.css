@@ -83,3 +83,12 @@
 .as-tree .as-row:hover .as-actions,
 .as-tree .as-row:focus-within .as-actions,
 .as-tree .as-row.as-selected .as-actions { display: inline-flex; }
+
+/* Level-2 analysis: sensors and the comparison legend (docs/ui/ASSEMBLY_UI.md). */
+.as-sensor-alert { background: #fdecea; color: #8c1d18; }
+.as-sensor-alert .as-status { font-weight: 600; }
+.as-sensor-dangling .as-status, .as-sensor-error .as-status { color: #8a5a00; }
+.as-sensor-disabled { opacity: 0.6; }
+.as-sensor .as-actions { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.as-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; }
+.as-legend-item { display: inline-flex; align-items: center; gap: 4px; }

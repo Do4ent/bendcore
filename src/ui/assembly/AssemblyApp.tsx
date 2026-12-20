@@ -26,16 +26,21 @@ import type {
   ClearanceReport,
   CoaxialityReport,
   AnalysisSettings,
+  AssemblyComparison,
   KernelMesh,
   LibraryMaterial,
   MateInfo,
   MateSpec,
   OccurrenceInfo,
   PlacedPart,
+  SensorReport,
   SolveReport,
+  VisualizationReport,
 } from '../../wasm/bendcore_assembly_api.mjs';
 import { BomPanel, ExplodePanel, FastenerPanel, InterferencePanel, MatePanel, PatternPanel, PropertiesPanel } from './AssemblyPanels';
 import { ClearancePanel, CoaxialityPanel, MassPanel } from './AnalysisPanels';
+import { ComparePanel, SensorsPanel, VisualizationPanel } from './LevelTwoPanels';
+import { comparisonCsv, comparisonMarks, visualizationColors } from './levelTwo';
 import AssemblyTree, { refLabel } from './AssemblyTree';
 import AssemblyConfigurationPanel from './AssemblyConfigurationPanel';
 import { assemblyTableInput } from './configurationTable';
@@ -110,7 +115,10 @@ type PanelId =
   | 'explode'
   | 'pattern'
   | 'properties'
-  | 'configurations';
+  | 'configurations'
+  | 'compare'
+  | 'visualization'
+  | 'sensors';
 
 /** Icons of the pick modes in the ribbon's selection group. */
 const PICK_MODE_ICONS = { face: 'pick-face', edge: 'pick-edge', component: 'pick-component', drag: 'drag' } as const;
@@ -144,6 +152,12 @@ export interface AssemblyPageState {
   clearance: ClearanceReport | null;
   coaxiality: CoaxialityReport | null;
   explode: { view: number | null; progress: number };
+  /** Level-2 analysis (docs/assembly/ANALYSIS.md, sections 8-10): refreshed with every state. */
+  sensors: SensorReport | null;
+  visualization: VisualizationReport | null;
+  comparison: AssemblyComparison | null;
+  /** Names of the sensors whose alert is new since the last rebuild (the warning banner). */
+  sensorAlerts: string[];
   /** Solve report of the last drag step while dragging. */
   dragSolve: SolveReport | null;
   parts: PlacedPart[];
@@ -258,6 +272,18 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   const openInputRef = useRef<HTMLInputElement | null>(null);
   const dragRunner = useRef(new LatestRunner()).current;
   const [notice, setNotice] = useState<string | null>(null);
+  const [sensorReport, setSensorReport] = useState<SensorReport | null>(null);
+  const [sensorAlerts, setSensorAlerts] = useState<string[]>([]);
+  const [vizReport, setVizReport] = useState<VisualizationReport | null>(null);
+  const [vizSelection, setVizSelection] = useState<number[] | null>(null);
+  const [comparison, setComparison] = useState<AssemblyComparison | null>(null);
+  const [compareBase, setCompareBase] = useState<string | null>(null);
+  const [compareTol, setCompareTol] = useState({ position: 1e-6, angle: 1e-6 });
+  const [selectedChange, setSelectedChange] = useState<number | null>(null);
+  /** Text of the base assembly of the comparison; refresh compares the current document with it. */
+  const compareTextRef = useRef<string | null>(null);
+  const compareTolRef = useRef(compareTol);
+  compareTolRef.current = compareTol;
   const [libraryChoice, setLibraryChoice] = useState('');
   const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [error, setError] = useState<{ code: string; message: string } | null>(null);
@@ -436,6 +462,27 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       setParts(tess.occurrences);
       if ((opts.panel ?? panel) === 'bom') setBom(await doc.bom(opts.bomMode ?? bomMode));
       if ((opts.panel ?? panel) === 'configurations') setConfigTable(await doc.configurationTable());
+      // Level-2 analysis follows every rebuild: sensors (a new alert is a warning), colouring, comparison.
+      if (st.sensors.length > 0) {
+        const rep = await doc.sensors();
+        if (docRef.current !== doc) return;
+        setSensorReport(rep);
+        const fresh = rep.sensors.filter((x) => x.newlyAlerted).map((x) => x.name);
+        if (fresh.length > 0) setSensorAlerts(fresh);
+        else if (rep.alerts === 0) setSensorAlerts([]);
+      } else {
+        setSensorReport(null);
+        setSensorAlerts([]);
+      }
+      setVizReport(st.visualization.mode === 'none' ? null : await doc.visualization());
+      if (compareTextRef.current !== null) {
+        setComparison(
+          await doc.compare(compareTextRef.current, {
+            positionTolerance: compareTolRef.current.position,
+            angleTolerance: compareTolRef.current.angle,
+          }),
+        );
+      }
     },
     [explode, panel, bomMode],
   );
@@ -838,6 +885,39 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     setExporting(true);
   }, [exportRequest]);
 
+  /** Top-level components of the current selection: the groups of a new sensor. */
+  const sensorSelection = useMemo(
+    () => [...new Set([...(selectedComponent !== null ? [selectedComponent] : []), ...selComponents])],
+    [selectedComponent, selComponents],
+  );
+
+  const recompare = async () => {
+    await queueRef.current;
+    const doc = docRef.current;
+    const text = compareTextRef.current;
+    if (!doc || text === null) return;
+    try {
+      setComparison(
+        await doc.compare(text, { positionTolerance: compareTolRef.current.position, angleTolerance: compareTolRef.current.angle }),
+      );
+      setSelectedChange(null);
+      setError(null);
+    } catch (e) {
+      if (!isCancelled(e)) fail(e);
+    }
+  };
+  const loadCompareBase = async (file: File) => {
+    compareTextRef.current = await file.text();
+    setCompareBase(baseName(file.name));
+    await recompare();
+  };
+  const clearCompare = () => {
+    compareTextRef.current = null;
+    setCompareBase(null);
+    setComparison(null);
+    setSelectedChange(null);
+  };
+
   const loadMassReport = async () => {
     await queueRef.current;
     const doc = docRef.current;
@@ -1068,6 +1148,16 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
 
   const highlights = useMemo(() => {
     const h: Record<string, PartHighlight> = {};
+    // Differences from the base assembly (the lowest priority: every check and the selection override them).
+    const marks = comparisonMarks(comparison, parts);
+    for (const [k, mark] of Object.entries(marks)) h[k] = mark;
+    if (comparison && selectedChange !== null) {
+      const c = comparison.changes[selectedChange];
+      if (c && c.kind !== 'removed') for (const p of parts) if (c.pathB.every((id, k) => p.path[k] === id)) h[pathKey(p.path)] = 'selected';
+    }
+    if (panel === 'visualization' && vizSelection) {
+      for (const p of parts) if (vizSelection.every((id, k) => p.path[k] === id)) h[pathKey(p.path)] = 'selected';
+    }
     if (selectedComponent !== null) {
       for (const p of parts) if (p.path[0] === selectedComponent) h[pathKey(p.path)] = 'selected';
     }
@@ -1106,7 +1196,9 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       });
     }
     return h;
-  }, [selectedComponent, selComponents, parts, interference, selectedPair, showTouching, showThreads, panel, massSelection, clearance, selectedClearance, showContacts, coaxiality, selectedCoaxial, onlyDeviations]);
+  }, [selectedComponent, selComponents, parts, interference, selectedPair, showTouching, showThreads, panel, massSelection, clearance, selectedClearance, showContacts, coaxiality, selectedCoaxial, onlyDeviations, comparison, selectedChange, vizSelection]);
+
+  const partColors = useMemo(() => visualizationColors(vizReport), [vizReport]);
 
   // ---------------------------------------------------------------- reference meshes
 
@@ -1195,6 +1287,10 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     clearance,
     coaxiality,
     explode,
+    sensors: sensorReport,
+    visualization: vizReport,
+    comparison,
+    sensorAlerts,
     dragSolve,
     parts,
   };
@@ -1346,6 +1442,14 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
           onClose={() => setExporting(false)}
         />
       )}
+      {sensorAlerts.length > 0 && (
+        <div className="app-notice" role="alert" data-testid="sensor-warning">
+          {t('assembly.sensors.warning', { list: sensorAlerts.join(', ') })}
+          <button type="button" onClick={() => setSensorAlerts([])} aria-label={t('notify.dismiss')}>
+            ×
+          </button>
+        </div>
+      )}
       {notice && (
         <div className="app-notice" role="status" data-testid="assembly-notice">
           {notice}
@@ -1380,6 +1484,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               onSuppressMate={(id, s) => void run((d) => d.setMateSuppressed(id, s))}
               onRemoveMate={(id) => void run((d) => d.removeMate(id))}
               onRemovePattern={(id) => void run((d) => d.removePattern(id))}
+              sensors={sensorReport}
+              onSelectSensors={() => setPanel('sensors')}
             />
           )}
           {!tools.capturing && (
@@ -1446,6 +1552,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
           selected={selectedRefs}
           measure={tools.viewport.measure}
           highlights={highlights}
+          partColors={partColors}
           onPick={(pick) => void onPick(pick)}
           filter={selFilter}
           onPickComponent={onPickComponent}
@@ -1592,6 +1699,43 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               total={<MassSection load={loadMass} version={state} />}
               selectedPath={massSelection}
               onSelect={setMassSelection}
+            />
+          )}
+          {panel === 'compare' && (
+            <ComparePanel
+              report={comparison}
+              baseName={compareBase}
+              positionTolerance={compareTol.position}
+              angleTolerance={compareTol.angle}
+              selected={selectedChange}
+              onLoadBase={(file) => void loadCompareBase(file)}
+              onClear={clearCompare}
+              onTolerances={(position, angle) => {
+                compareTolRef.current = { position, angle };
+                setCompareTol({ position, angle });
+                void recompare();
+              }}
+              onSelect={setSelectedChange}
+              onDownload={() => comparison && download(`${compareBase ?? 'comparison'}.compare.csv`, comparisonCsv(comparison), 'text/csv')}
+            />
+          )}
+          {panel === 'visualization' && state && (
+            <VisualizationPanel
+              settings={state.visualization}
+              report={vizReport}
+              selectedPath={vizSelection}
+              onSettings={(changes) => void run((d) => d.setVisualization(changes))}
+              onSelect={setVizSelection}
+            />
+          )}
+          {panel === 'sensors' && state && (
+            <SensorsPanel
+              state={state}
+              report={sensorReport}
+              selection={sensorSelection}
+              onAdd={(spec) => void run((d) => d.addSensor(spec))}
+              onEdit={(id, changes) => void run((d) => d.editSensor(id, changes))}
+              onRemove={(id) => void run((d) => d.removeSensor(id))}
             />
           )}
           {panel === 'bom' && (

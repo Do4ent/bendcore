@@ -62,6 +62,149 @@ export interface AnalysisSettings {
   separateCoincidentFaces: boolean;
 }
 
+/** Sensor of the assembly (docs/assembly/ANALYSIS.md, section 9); format v10. */
+export type SensorKind = 'mass' | 'clearance' | 'distance';
+/** less: value < threshold; greater: value > threshold; outside: value outside [threshold, thresholdMax]. */
+export type SensorCondition = 'less' | 'greater' | 'outside';
+export type SensorStatus = 'ok' | 'alert' | 'disabled' | 'dangling' | 'error';
+
+export interface AssemblySensor {
+  id: string;
+  name: string;
+  kind: SensorKind;
+  condition: SensorCondition;
+  threshold: number;
+  thresholdMax: number;
+  /** Occurrence paths: mass — the components (empty — the whole assembly); clearance — group A. */
+  a: number[][];
+  /** Clearance: group B. */
+  b: number[][];
+  /** Distance: ID of a saved distance measurement. */
+  measurement: string;
+  enabled: boolean;
+}
+
+export interface SensorSpec {
+  name?: string;
+  kind?: SensorKind;
+  condition?: SensorCondition;
+  threshold?: number;
+  thresholdMax?: number;
+  a?: number[][];
+  b?: number[][];
+  measurement?: string;
+  enabled?: boolean;
+}
+
+export interface SensorState {
+  id: string;
+  name: string;
+  kind: SensorKind;
+  condition: SensorCondition;
+  status: SensorStatus;
+  /** kg for a mass, mm for a clearance and a distance; valid for 'ok' and 'alert'. */
+  value: number;
+  unit: string;
+  threshold: number;
+  thresholdMax: number;
+  /** An alert that was not there at the previous evaluation. */
+  newlyAlerted: boolean;
+  /** 'dangling' and 'error': the cause. */
+  reason: string;
+  pointA: Vec3;
+  pointB: Vec3;
+}
+
+export interface SensorReport {
+  sensors: SensorState[];
+  alerts: number;
+  newAlerts: number;
+}
+
+export type VisualizationMode = 'none' | 'mass' | 'material' | 'count' | 'property';
+
+/** Colouring and sorting of the components (section 10); format v10. */
+export interface VisualizationSettings {
+  mode: VisualizationMode;
+  /** designation | name | material | note | sectionCut | density | volume | mass | count */
+  property: string;
+  descending: boolean;
+}
+
+export interface VisualizedComponent {
+  path: number[];
+  pathName: string;
+  definition: number;
+  /** Text value of a text mode; '' — none. */
+  label: string;
+  hasValue: boolean;
+  /** Number of a numeric mode; null — unknown. */
+  value: number | null;
+  /** Text modes: index into legend.categories. */
+  category: number;
+  /** 0..1 */
+  color: [number, number, number];
+  /** Position in the sorted list. */
+  rank: number;
+}
+
+export interface VisualizationLegend {
+  numeric: boolean;
+  unit: string;
+  minimum: number;
+  maximum: number;
+  missingColor: [number, number, number];
+  stops: { t: number; color: [number, number, number] }[];
+  categories: { label: string; color: [number, number, number]; count: number }[];
+}
+
+export interface VisualizationReport {
+  settings: VisualizationSettings;
+  components: VisualizedComponent[];
+  /** Indices into components, sorted by value. */
+  order: number[];
+  /** null for the mode 'none'. */
+  legend: VisualizationLegend | null;
+}
+
+export interface ComponentChange {
+  kind: 'added' | 'removed' | 'changed';
+  pathName: string;
+  pathA: number[];
+  pathB: number[];
+  definitionKind: 'part' | 'assembly';
+  definitionA: string;
+  definitionB: string;
+  configurationA: string;
+  configurationB: string;
+  replaced: boolean;
+  configurationChanged: boolean;
+  suppressionChanged: boolean;
+  suppressedA: boolean;
+  suppressedB: boolean;
+  geometryChanged: boolean;
+  moved: boolean;
+  /** Placement shift B - A (mm) and its length; relative to the parent assembly. */
+  shift: Vec3;
+  shiftDistance: number;
+  /** Rotation qB * qA^-1: axis and angle (degrees, 0..180). */
+  axis: Vec3;
+  angle: number;
+  /** Added and removed: parts in the occurrence. */
+  parts: number;
+}
+
+export interface AssemblyComparison {
+  changes: ComponentChange[];
+  added: number;
+  removed: number;
+  changed: number;
+  unchanged: number;
+  configurationA: string;
+  configurationB: string;
+  identical: boolean;
+}
+
 export interface ClearanceGroup {
   name?: string;
   /** Occurrence paths; a subassembly means all its parts. */
@@ -334,6 +477,9 @@ export interface AssemblyState {
   measurements: SavedAssemblyMeasurement[];
   /** Thresholds of the analysis panels (format v8). */
   analysis: AnalysisSettings;
+  /** Sensors and visualization settings (format v10). */
+  sensors: AssemblySensor[];
+  visualization: VisualizationSettings;
 }
 
 export interface SavedAssemblySection {
@@ -792,6 +938,23 @@ export class AssemblyDocumentHandle {
   coaxiality(options?: CoaxialityOptions): CoaxialityReport;
   /** One history step. */
   setAnalysisSettings(changes: Partial<AnalysisSettings>): void;
+  /**
+   * Comparison with a base assembly: an open document or the text of a saved one (this document is the
+   * current one). Tolerances: positionTolerance (mm), angleTolerance (degrees), geometryTolerance.
+   */
+  compare(
+    base: AssemblyDocumentHandle | string,
+    options?: { positionTolerance?: number; angleTolerance?: number; geometryTolerance?: number },
+  ): AssemblyComparison;
+  /** options override the saved settings without changing the document. */
+  visualization(options?: Partial<VisualizationSettings>): VisualizationReport;
+  /** One history step. */
+  setVisualization(changes: Partial<VisualizationSettings>): void;
+  sensors(): SensorReport;
+  /** One history step; returns the ID of the sensor. */
+  addSensor(spec: SensorSpec): string;
+  editSensor(id: string, changes: SensorSpec): void;
+  removeSensor(id: string): void;
   bom(mode?: 'flat' | 'structured'): Bom;
   /** Assembly configuration table with current values (docs/assembly/ASSEMBLY_DOCUMENT.md, 8.2). */
   configurationTable(): AssemblyConfigurationTableInfo;

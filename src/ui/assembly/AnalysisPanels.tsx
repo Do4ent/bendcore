@@ -23,7 +23,7 @@ const num = (s: string, fallback: number) => {
 const fixed = (v: number, digits = 3) => (Number.isFinite(v) ? Number(v.toFixed(digits)).toString() : String(v));
 
 /** A number field that commits on blur and Enter; the text follows `value` when it changes. */
-const NumberField: React.FC<{
+export const NumberField: React.FC<{
   label: string;
   value: number;
   min?: number;

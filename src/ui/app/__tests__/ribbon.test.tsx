@@ -541,11 +541,11 @@ describe('assembly ribbon', () => {
     expect(layout(r)).toEqual([
       ['Компоненты', ['Вставка', 'Компоненты', 'Обмен', 'Выбор']],
       ['Сопряжения', ['Сопряжение', 'Типы сопряжений', 'Решение']],
-      ['Анализ', ['Проверка', 'Представление', 'Измерения']],
+      ['Анализ', ['Проверка', 'Представление', 'Датчики', 'Измерения']],
       ['Исполнения', ['Исполнения']],
     ]);
     const all = allCommands(r).map((c) => c.testId);
-    for (const p of ['mate', 'fasteners', 'interference', 'bom', 'explode', 'pattern', 'properties', 'configurations']) expect(all).toContain(`tab-${p}`);
+    for (const p of ['mate', 'fasteners', 'interference', 'bom', 'explode', 'pattern', 'properties', 'configurations', 'compare', 'visualization', 'sensors']) expect(all).toContain(`tab-${p}`);
     expect(all).toEqual(expect.arrayContaining(['open-input', 'save', 'undo', 'redo', 'solve', 'insert-part-input', 'insert-subassembly-input', 'import-step-input', 'export-open', 'open-component-part']));
     expect(allCommands(r).find((c) => c.testId === 'tab-mate')).toMatchObject({ active: true, className: 'as-tab-active' });
     expect(allCommands(r).find((c) => c.testId === 'open-component-part')!.disabled).toBe(true);
