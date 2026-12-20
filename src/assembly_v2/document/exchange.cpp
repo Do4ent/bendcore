@@ -227,6 +227,17 @@ Result<PartData> partDataFromDocument(const modeling::PartDocument& document) {
     data.shape = named.shape();
     data.elementMap = std::make_shared<const modeling::NamedShape>(std::move(named));
     data.properties = documentProperties(document);
+    for (const modeling::MateReferenceInfo& r : document.mateReferences()) {
+        if (r.dangling) continue;
+        PartMateReference ref;
+        ref.name = r.saved.name;
+        ref.kind = r.saved.element.kind;
+        ref.index = static_cast<std::uint32_t>(r.index);
+        ref.use = r.saved.use == modeling::MateReferenceUse::Axis    ? EntityUse::Axis
+                  : r.saved.use == modeling::MateReferenceUse::Point ? EntityUse::Point
+                                                                     : EntityUse::Auto;
+        data.mateReferences.push_back(std::move(ref));
+    }
     // Массивы операций: построенные узлы с копиями (FeatureInfo::copies) — для массивов
     // компонентов «по массиву детали» (docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 5).
     for (const std::string& id : document.featureIds()) {

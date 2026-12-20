@@ -203,6 +203,7 @@ Result<DefinitionId> AssemblyDocument::addPart(std::string name, PartData data, 
     d.shape = data.shape;
     d.elementMap = std::move(data.elementMap);
     d.partPatterns = std::move(data.patterns);
+    d.mateReferences = std::move(data.mateReferences);
     d.partDocument = std::move(data.document);
     d.topology = topo.value();
     definitions_.push_back(std::move(d));
@@ -579,6 +580,9 @@ std::vector<const std::vector<DocumentMate>*> AssemblyDocument::mateLists() cons
 
 void AssemblyDocument::eraseMatesIf(const std::function<bool(const DocumentMate&)>& pred) {
     for (auto* list : mateLists()) list->erase(std::remove_if(list->begin(), list->end(), pred), list->end());
+    // Folders hold only the mates that still exist.
+    for (MateFolder& f : mateFolders_)
+        f.mates.erase(std::remove_if(f.mates.begin(), f.mates.end(), [&](MateId id) { return !findMate(id); }), f.mates.end());
 }
 
 Status AssemblyDocument::checkMateContainer(DefinitionId container) const {
@@ -1407,6 +1411,7 @@ Result<ReplaceReport> AssemblyDocument::replacePartGeometry(DefinitionId id, Par
     d.shape = data.shape;
     d.elementMap = std::move(data.elementMap);
     d.partPatterns = std::move(data.patterns);
+    d.mateReferences = std::move(data.mateReferences);
     d.topology = topo.value();
     d.faceColors.clear();
     ++d.revision;

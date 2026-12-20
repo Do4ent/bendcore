@@ -134,6 +134,17 @@ struct PartFeaturePattern {
     std::vector<Transform> transforms;
 };
 
+// Ссылка сопряжения детали (docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 17): имя на элементе формы
+// детали («ось», «посадка»). Вставка детали сопрягает её с компонентами, у которых есть ссылка
+// с тем же именем. index — индекс элемента в TopologyIndex формы детали.
+struct PartMateReference {
+    std::string name;
+    ElementKind kind = ElementKind::Face;
+    std::uint32_t index = 0;
+    EntityUse use = EntityUse::Auto;
+    bool operator==(const PartMateReference&) const = default;
+};
+
 // Геометрия детали: форма в собственной СК и, если есть, карта имён элементов документа
 // детали (индексы карты совпадают с kernel::TopologyIndex той же формы).
 struct PartData {
@@ -146,6 +157,8 @@ struct PartData {
     std::optional<PartProperties> properties;
     // Массивы операций детали (partDataFromDocument: построенные узлы с копиями).
     std::vector<PartFeaturePattern> patterns;
+    // Ссылки сопряжений документа детали (без повисших).
+    std::vector<PartMateReference> mateReferences;
     // Текст документа детали (toJson), если он известен вызывающему: нужен «зеркальному компоненту»
     // для новой зеркальной детали через производную деталь (MirrorMode::NewPart). Не пишется в файл
     // сборки (в файле остаётся форма и, у зеркальной детали, текст производной детали).
@@ -341,6 +354,52 @@ struct MateSpec {
     static MateSpec lockedConcentric(GeometryRef a, GeometryRef b, Alignment al = Alignment::Closest);
 };
 
+// ---- автоматические сопряжения, ссылки сопряжений, папки (A1b, docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 17)
+
+// Вид элемента для распознавания пары под курсором.
+enum class ElementClass { Plane, Cylinder, Cone, Sphere, CircleEdge, LineEdge, Vertex, Other };
+const char* toString(ElementClass c) noexcept;
+
+// Предложение сопряжений для пары элементов: a — на перемещаемом компоненте, b — на целевом.
+//  "concentric"            цилиндр / круговая кромка — цилиндр / круговая кромка (оси);
+//  "concentric+coincident" круговая кромка — круговая кромка: оси и центры (кромка отверстия на кромку);
+//  "coincident"            плоскость — плоскость, вершина с плоскостью / вершиной / осью,
+//                          центр круговой кромки на плоскости;
+//  "tangent"               плоскость — цилиндр / сфера.
+struct MateSuggestion {
+    std::string kind;
+    std::vector<MateSpec> mates;  // без имён и значений; Alignment::Closest
+    ElementClass classA = ElementClass::Other;
+    ElementClass classB = ElementClass::Other;
+    double radiusA = 0.0;  // радиус цилиндра, сферы или круговой кромки (мм), иначе 0
+    double radiusB = 0.0;
+};
+
+// Результат пробного решения набора сопряжений на копии документа (документ не меняется).
+struct MatePreview {
+    // Новое положение перемещаемого вхождения (остальные вхождения верхнего уровня неподвижны).
+    Transform placement;
+    bool success = false;  // решатель сошёлся
+    double residualNorm = 0.0;
+    int totalDof = 0;      // степени свободы всей сборки после добавления
+};
+
+// Сопряжения по ссылкам вставленного компонента.
+struct ReferenceMateReport {
+    std::vector<MateId> mates;
+    std::vector<std::pair<std::string, std::string>> skipped;  // имя ссылки, причина
+    int totalDof = 0;
+};
+
+// Папка сопряжений верхнего уровня: имя и состав (порядок — как в списке).
+using MateFolderId = std::uint32_t;
+struct MateFolder {
+    MateFolderId id = 0;
+    std::string name;
+    std::vector<MateId> mates;
+    bool operator==(const MateFolder&) const = default;
+};
+
 // Разрешённая сторона сопряжения: индекс элемента, его сигнатура (в СК детали) и
 // определение/ревизия, к которым привязана ссылка.
 struct BoundElement {
@@ -403,6 +462,7 @@ struct Definition {
     std::string source;     // путь/ID документа детали; пусто — форма задана напрямую
     std::uint32_t revision = 0;  // растёт при каждой замене геометрии
     std::vector<PartFeaturePattern> partPatterns;  // part feature patterns (PartData::patterns)
+    std::vector<PartMateReference> mateReferences;  // mate references of the part (format v13)
     std::optional<MirrorLink> mirror;  // new mirrored part (format v9)
     std::shared_ptr<const std::string> partDocument;  // PartData::document (not written to file)
     std::optional<kernel::AssemblyColor> color;
@@ -868,6 +928,43 @@ public:
     // Определение, в котором лежит сопряжение (корень — верхний уровень).
     std::optional<DefinitionId> mateContainer(MateId id) const;
 
+    // ---- автоматические сопряжения и ссылки сопряжений (раздел 17)
+    // Вид элемента ссылки; ошибка — ссылка не разрешается.
+    kernel::Result<ElementClass> classifyElement(const GeometryRef& ref) const;
+    // Предложение сопряжений для пары элементов. Ошибка Unsupported — для пары нет сопряжения.
+    kernel::Result<MateSuggestion> suggestMates(const GeometryRef& moving, const GeometryRef& target) const;
+    // Пробное решение: вхождение `moving` (верхний уровень, не закреплено) переходит в положение, в
+    // котором выполняются specs; остальные вхождения закреплены. Документ не меняется.
+    kernel::Result<MatePreview> previewMates(OccurrenceId moving, const std::vector<MateSpec>& specs) const;
+    // Переносит `moving` в положение пробного решения и добавляет specs; при ошибке документ не
+    // меняется. Возвращает ID сопряжений.
+    kernel::Result<std::vector<MateId>> applyMates(OccurrenceId moving, std::vector<MateSpec> specs);
+    // Ссылка сопряжения детали по имени (без учёта регистра ASCII) у вхождения path.back().
+    kernel::Result<GeometryRef> referenceGeometry(const OccurrencePath& path, const std::string& name) const;
+    // Сопрягает вхождение верхнего уровня по ссылкам: каждая ссылка — с одноимённой свободной ссылкой
+    // ближайшего компонента (соосность, совпадение или касание по видам сущностей); после этого
+    // решает сборку. Ссылка без пары попадает в skipped.
+    kernel::Result<ReferenceMateReport> mateByReferences(OccurrenceId occurrence);
+    // Новая ссылка стороны сопряжения (0 — a, 1 — b, 2.. — extra); ссылки разрешаются заново, при
+    // ошибке сопряжение не меняется.
+    Status retargetMate(MateId id, std::size_t side, GeometryRef ref);
+    // Сопряжения (верхнего уровня и определений), в которых участвует вхождение: в пути любой
+    // стороны есть его ID.
+    std::vector<MateId> matesOfOccurrence(OccurrenceId occurrence) const;
+
+    // ---- папки сопряжений верхнего уровня
+    // Ошибки InvalidInput: пустое имя, неизвестное сопряжение или сопряжение определения подсборки.
+    // Сопряжение входит не более чем в одну папку: добавление в новую папку переносит его.
+    kernel::Result<MateFolderId> addMateFolder(std::string name, std::vector<MateId> mates = {});
+    Status renameMateFolder(MateFolderId id, std::string name);
+    Status removeMateFolder(MateFolderId id);  // сопряжения остаются, вне папки
+    // folder пусто — вынуть сопряжение из папки.
+    Status moveMateToFolder(MateId mate, std::optional<MateFolderId> folder);
+    // Подавляет или возвращает все сопряжения папки.
+    Status setMateFolderSuppressed(MateFolderId id, bool suppressed);
+    const std::vector<MateFolder>& mateFolders() const { return mateFolders_; }
+    std::optional<MateFolderId> folderOfMate(MateId mate) const;
+
     // Сущность ссылки в СК вхождения верхнего уровня path[0] и в мировой СК.
     kernel::Result<Entity> resolveEntity(const GeometryRef& ref) const;
     kernel::Result<Entity> worldEntity(const GeometryRef& ref) const;
@@ -1075,7 +1172,7 @@ public:
     // v6 — сопряжения уровня 2 (valueMax, extra, lockRotation, lockPhase); v5 — сохранённые «sections» и «measurements»,
     // v4 — справочные сетки «referenceMeshes», v3 — таблица исполнений «configurations»
     // (v1–v3 читаются).
-    static constexpr int kFormatVersion = 10;
+    static constexpr int kFormatVersion = 13;
 
     // ---- обмен STEP (структура, имена, цвета, положения; сопряжения в STEP не пишутся)
     kernel::Result<kernel::AssemblyDocument> toXcaf() const;
@@ -1154,6 +1251,8 @@ private:
 
     std::vector<Definition> definitions_;
     std::vector<DocumentMate> mates_;
+    std::vector<MateFolder> mateFolders_;
+    MateFolderId nextMateFolder_ = 1;
     std::vector<ComponentPattern> patterns_;
     std::vector<ExplodedView> views_;
     OccurrenceId nextOccurrence_ = 1;

@@ -432,6 +432,37 @@ struct MeasurementInfo {
     std::size_t indexA = 0, indexB = 0;  // their indices in the final shape
 };
 
+// Mate reference of the part (A1b, docs/modeling/PART_DOCUMENT.md, "Ссылки сопряжений"): a named
+// element of the final shape ("axis", "seat", "hole edge") that the assembly mates to a reference of
+// the same name on another component. `use` chooses the entity taken from the element: Auto (plane
+// of a flat face, axis of a cylindrical or conical face or of a circular edge, a point of a vertex),
+// Axis, or Point (centre of a sphere or a circular edge). The element is a topological reference, so
+// it follows rebuilds; an element that no longer resolves makes the reference dangling.
+enum class MateReferenceUse { Auto, Axis, Point };
+
+const char* toString(MateReferenceUse use) noexcept;
+std::optional<MateReferenceUse> mateReferenceUseFromString(std::string_view text) noexcept;
+
+// Key that decides whether two mate reference names are the same: trimmed, letters of the Latin,
+// Greek and Cyrillic alphabets (and Latin-1 accents) folded to lower case. The assembly matches
+// references of different parts by this key.
+std::string mateReferenceKey(const std::string& name);
+
+struct SavedMateReference {
+    std::string id;    // "MateRef001"
+    std::string name;  // the name the assembly matches by: non-empty, unique in the part (case-insensitive)
+    TopoReference element;
+    MateReferenceUse use = MateReferenceUse::Auto;
+};
+
+struct MateReferenceInfo {
+    SavedMateReference saved;
+    bool dangling = false;
+    std::string reason;
+    std::string elementName;  // current element name (after history / signature resolution)
+    std::size_t index = 0;    // its index in the final shape
+};
+
 struct SectionInfo {
     SavedSection saved;
     bool dangling = false;  // the datum plane is gone or is not a plane
@@ -732,6 +763,18 @@ public:
     Status setMeasurementLabel(const std::string& id, const std::string& label);
     std::vector<MeasurementInfo> measurements() const;
 
+    // ---- mate references (A1b), format version 27. Not part of the tree: no rebuild; recorded for undo.
+    // The name is trimmed; InvalidInput: empty or longer than 64 characters, already used by another
+    // reference, the element is not a face, edge or vertex of the final shape or cannot give the
+    // entity that `use` asks for. Several references may point to one element.
+    Result<std::string> addMateReference(std::string name, TopoReference element,
+                                         MateReferenceUse use = MateReferenceUse::Auto);
+    // Renames and / or changes `use` (the element stays); empty name keeps the old one.
+    Status editMateReference(const std::string& id, std::string name, std::optional<MateReferenceUse> use = {});
+    Status removeMateReference(const std::string& id);
+    // The references with their elements found again in the final shape.
+    std::vector<MateReferenceInfo> mateReferences() const;
+
     // ---- saved geometry analyses (B6; docs/modeling/ANALYSIS_LEVEL2.md), format version 19. Not part
     // of the tree: they change nothing, no rebuild; recorded for undo. Empty id: Analysis001...; empty
     // name: the id. InvalidInput: unknown parameter or kind, a value that is not finite, duplicate id.
@@ -856,7 +899,8 @@ public:
     // Version 24 adds the weldments (C2b: the nodes EndCap, Gusset, Plate and Weld).
     // Version 25 adds the mould nodes MoldScale, PartingLine, PartingSurface and MoldSplit (D1, docs/modeling/MOLDS.md).
     // Version 26 adds the mesh nodes (D2: MeshToBody, MeshFitSurfaces, MeshBoolean, docs/modeling/MESH_TO_BREP.md).
-    static constexpr int kFormatVersion = 26;
+    // Version 27 adds the mate references (A1b: "mateReferences").
+    static constexpr int kFormatVersion = 27;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).
@@ -915,6 +959,7 @@ private:
     std::map<std::string, std::shared_ptr<const DerivedEval>> derivedEval_;  // by source id, keyed by its content
     std::vector<SavedSection> sections_;
     std::vector<SavedMeasurement> measurements_;
+    std::vector<SavedMateReference> mateReferences_;
     std::vector<std::string> hiddenSurfaces_;  // names of the hidden surface bodies
     std::vector<SavedAnalysis> analyses_;
     std::vector<MeasureVariable> measureVariables_;

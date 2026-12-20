@@ -43,6 +43,7 @@ add_library(bendcore_modeling_document STATIC
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/direct_edit_features.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/direct_edit_document.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/saved_views.cpp
+  ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/mate_references.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/analyses.cpp)
 target_compile_features(bendcore_modeling_document PUBLIC cxx_std_20)
 target_include_directories(bendcore_modeling_document PUBLIC "${BENDCORE_MODELING_DOC_ROOT}/include")

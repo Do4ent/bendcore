@@ -28,6 +28,7 @@ PartDocument::State PartDocument::captureState() const {
     s.derived = derived_;
     s.sections = sections_;
     s.measurements = measurements_;
+    s.mateReferences = mateReferences_;
     s.hiddenSurfaces = hiddenSurfaces_;
     s.analyses = analyses_;
     s.measureVariables = measureVariables_;
@@ -64,6 +65,7 @@ void PartDocument::restoreState(State state) {
     derived_ = std::move(state.derived);
     sections_ = std::move(state.sections);
     measurements_ = std::move(state.measurements);
+    mateReferences_ = std::move(state.mateReferences);
     hiddenSurfaces_ = std::move(state.hiddenSurfaces);
     analyses_ = std::move(state.analyses);
     measureVariables_ = std::move(state.measureVariables);
