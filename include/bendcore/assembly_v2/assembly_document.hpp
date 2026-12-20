@@ -1,0 +1,1214 @@
+#pragma once
+
+// Документ сборки на геометрии OCCT (фаза 3, docs/assembly/ASSEMBLY_DOCUMENT.md):
+// определения деталей и подсборок, вхождения с положениями, фиксация, сопряжения по ссылкам
+// на грани/рёбра/вершины компонентов, решение сопряжений через bendcore_assembly_v2, замена
+// компонента с переносом сопряжений, массивы компонентов (линейный, круговой, по отверстиям
+// детали), импорт и экспорт STEP через bendcore_kernel_xcaf.
+
+#include <bendcore/assembly_v2/assembly_configurations.hpp>
+#include <bendcore/assembly_v2/occt_entities.hpp>
+#include <bendcore/assembly_v2/solver.hpp>
+#include <bendcore/kernel/reference_mesh.hpp>
+#include <bendcore/kernel/result.hpp>
+#include <bendcore/kernel/shape.hpp>
+#include <bendcore/kernel/xcaf_io.hpp>
+#include <bendcore/modeling/naming.hpp>
+#include <bendcore/modeling/saved_views.hpp>
+
+#include <TopLoc_Location.hxx>
+#include <TopoDS_Shape.hxx>
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+namespace bendcore::modeling {
+class PartDocument;
+class FeatureRegistry;
+}  // namespace bendcore::modeling
+
+namespace bendcore::assembly_v2 {
+
+using DefinitionId = std::uint32_t;
+using OccurrenceId = std::uint32_t;
+using PatternId = std::uint32_t;
+// Путь вхождения: path[0] — вхождение верхнего уровня, path[k+1] — вхождение внутри
+// определения path[k]. Последнее вхождение пути ссылается на деталь.
+using OccurrencePath = std::vector<OccurrenceId>;
+using Status = kernel::Result<std::monostate>;
+
+// ---- геометрия детали и источники
+
+struct PartProperties {
+    std::string designation;        // обозначение
+    std::string name;               // наименование; пусто — имя определения
+    std::string material;
+    std::optional<double> density;  // кг/м³; без плотности масса не считается
+    // Рассекать ли деталь в разрезах сборочного чертежа (ГОСТ 2.305, разд. 9; ГОСТ 2.109):
+    // true — рассекается всегда, false — при продольном разрезе показывается нерассечённой;
+    // пусто — правило по умолчанию (docs/drawing/VIEWS.md, «Условности разрезов сборок»).
+    std::optional<bool> sectionCut;
+    // Примечание (графа «Примечание» спецификации ГОСТ 2.106), из свойств документа детали;
+    // примечание, заданное в спецификации (SpecificationOptions::notes), его заменяет.
+    std::string note;
+    // Покупное изделие (docs/assembly/ANALYSIS.md, раздел 1): масса, кг, вместо «объём × плотность»
+    // и центр масс в собственной СК детали, мм (пусто — центр объёма). У определения-сборки не
+    // задаётся: масса сборки — сумма по составу.
+    std::optional<double> massOverride;
+    std::optional<std::array<double, 3>> centerOfMassOverride;
+};
+
+// Пороги и режимы анализа сборки уровня 2 (docs/assembly/ANALYSIS.md), хранятся в документе
+// (формат v8, поле "analysis") и подставляются панелями анализа.
+struct AnalysisSettings {
+    double clearanceThreshold = 1.0;           // мм: зазор меньше — нарушение
+    double coaxialityTolerance = 0.1;          // мм: смещение осей отверстий больше — отклонение
+    double coaxialityAngle = 0.5;              // градусы: непараллельность осей больше — отклонение
+    double diameterTolerance = 1e-3;           // мм: разность диаметров больше — разные диаметры
+    double interferenceVolumeTolerance = 1e-6;  // мм³: объём не больше — не пересечение
+    bool fastenerFilter = true;                // резьбовое пересечение крепежа в отверстии — не ошибка
+    bool separateCoincidentFaces = true;       // совпадающие грани — отдельный класс
+    bool operator==(const AnalysisSettings&) const = default;
+};
+
+
+// ---- датчики и настройки визуализации (формат v10, docs/assembly/ANALYSIS.md, разделы 9–10)
+
+enum class SensorKind { Mass, Clearance, Distance };
+// Условие срабатывания: Less — значение < threshold; Greater — значение > threshold; OutsideRange —
+// значение вне допустимого диапазона [threshold, thresholdMax].
+enum class SensorCondition { Less, Greater, OutsideRange };
+const char* toString(SensorKind kind) noexcept;
+const char* toString(SensorCondition condition) noexcept;
+std::optional<SensorKind> sensorKindFromString(const std::string& text);
+std::optional<SensorCondition> sensorConditionFromString(const std::string& text);
+
+// Датчик: величина документа и порог. Mass — масса компонентов `a` (пусто — вся сборка), кг;
+// Clearance — наименьшее расстояние между группами компонентов `a` и `b`, мм; Distance — значение
+// сохранённого измерения-расстояния `measurement`, мм.
+struct AssemblySensor {
+    std::string id;    // "Sensor001"; пусто при добавлении — назначается
+    std::string name;  // пусто — ID
+    SensorKind kind = SensorKind::Mass;
+    SensorCondition condition = SensorCondition::Less;
+    double threshold = 0.0;
+    double thresholdMax = 0.0;  // OutsideRange: верхняя граница
+    std::vector<OccurrencePath> a;
+    std::vector<OccurrencePath> b;
+    std::string measurement;  // Distance: ID сохранённого измерения
+    bool enabled = true;
+    bool operator==(const AssemblySensor&) const = default;
+};
+
+enum class VisualizationMode { None, Mass, Material, Count, Property };
+const char* toString(VisualizationMode mode) noexcept;
+std::optional<VisualizationMode> visualizationModeFromString(const std::string& text);
+
+// Окраска и сортировка компонентов по свойству. property — ключ свойства для режима Property
+// (visualization.hpp, visualizationProperties()).
+struct VisualizationSettings {
+    VisualizationMode mode = VisualizationMode::None;
+    std::string property = "designation";
+    bool descending = true;  // порядок списка: по убыванию значения
+    bool operator==(const VisualizationSettings&) const = default;
+};
+
+// Массив операции детали (LinearPattern, CircularPattern, BodyLinearPattern,
+// BodyCircularPattern документа детали): преобразования копий в СК детали без исходного
+// экземпляра и устойчивые ключи копий — «i,j» у линейного (i — по первому направлению),
+// «k» у кругового. По нему строится массив компонентов «по массиву детали» (раздел 5).
+struct PartFeaturePattern {
+    std::string feature;  // id операции в документе детали
+    std::string label;
+    std::string type;     // тип операции
+    std::vector<std::string> keys;
+    std::vector<Transform> transforms;
+};
+
+// Геометрия детали: форма в собственной СК и, если есть, карта имён элементов документа
+// детали (индексы карты совпадают с kernel::TopologyIndex той же формы).
+struct PartData {
+    TopoDS_Shape shape;
+    std::shared_ptr<const modeling::NamedShape> elementMap;
+    // Свойства исполнения детали (таблица параметров документа детали): обозначение
+    // исполнения, наименование, материал и плотность по библиотеке. Пусто — источник свойств
+    // не задаёт. Непустые поля дополняют свойства определения (addPartFromSource,
+    // setOccurrenceConfiguration).
+    std::optional<PartProperties> properties;
+    // Массивы операций детали (partDataFromDocument: построенные узлы с копиями).
+    std::vector<PartFeaturePattern> patterns;
+    // Текст документа детали (toJson), если он известен вызывающему: нужен «зеркальному компоненту»
+    // для новой зеркальной детали через производную деталь (MirrorMode::NewPart). Не пишется в файл
+    // сборки (в файле остаётся форма и, у зеркальной детали, текст производной детали).
+    std::shared_ptr<const std::string> document;
+};
+
+// Загрузка детали по пути или ID документа детали.
+using PartResolver = std::function<kernel::Result<PartData>(const std::string& source)>;
+
+// Форма детали из STEP/IGES в том виде, в каком её хранит файл сборки (встроенный BRep,
+// docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 10, «Встроенный BRep»): запись BinTools с
+// каноническими флагами и чтение обратно. Вставка и импорт берут эту форму, поэтому вставка в
+// памяти, повтор вставки в новом модуле и загрузка сохранённого текста дают побайтно один текст
+// (у детали из IGES с отдельными гранями координата направления прямой после записи и чтения
+// BRep меняла знак нуля, 0.0 → −0.0, и сохранение загруженного документа отличалось от исходного).
+// Ошибки — ошибки записи и чтения BRep.
+kernel::Result<TopoDS_Shape> canonicalPartShape(const TopoDS_Shape& shape);
+
+// Итоговая форма документа детали с картой элементов. Ошибка InvalidInput — пустая форма.
+// Свойства (PartData::properties) — свойства документа детали (обозначение, наименование,
+// материал — наименование материала библиотеки, плотность, примечание), с активным
+// исполнением — его полное обозначение, наименование и материал
+// (PartDocument::effectiveProperties); пусто, если документ их не задаёт.
+kernel::Result<PartData> partDataFromDocument(const modeling::PartDocument& document);
+// Исполнение `configuration` документа детали (пусто — базовые значения): делает его активным,
+// перестраивает, возвращает форму и свойства исполнения: полное обозначение, наименование,
+// материал (наименование материала библиотеки) и плотность. Ошибки InvalidInput: нет такого
+// исполнения; исполнение не перестраивается (с причинами checkConfigurations).
+kernel::Result<PartData> partDataFromDocument(modeling::PartDocument& document, const std::string& configuration);
+
+// Документ детали как документ XCAF из одного прототипа-детали для writeStepAssembly
+// (docs/kernel/XCAF_IO.md): форма — finalShape(), PRODUCT id — обозначение
+// (effectiveProperties: с активным исполнением — его полное обозначение), name и description —
+// наименование (пустое — обозначение, затем fallbackName). Пустая форма — shape пуст
+// (writeStepAssembly отвечает InvalidInput).
+kernel::AssemblyDocument partStepDocument(const modeling::PartDocument& document, const std::string& fallbackName = {});
+
+// Источник детали-исполнения: «<путь>#<обозначение исполнения>» (docs/assembly/ASSEMBLY_DOCUMENT.md,
+// раздел «Исполнения»). splitConfigurationSource — {путь, исполнение} (исполнения нет — пусто).
+std::string configurationSource(const std::string& path, const std::string& configuration);
+std::pair<std::string, std::string> splitConfigurationSource(const std::string& source);
+
+// Источник — путь к файлу (относительный — от baseDirectory), для документа детали — с
+// исполнением «#<обозначение>»:
+//  .json — документ детали (PartDocument::fromJson с registry, перестроение, карта имён;
+//          исполнение — partDataFromDocument(document, configuration));
+//  .step/.stp — kernel::readStep; .brep — BRep текстовый или бинарный (по первому байту).
+// Ошибки: IoError (файл не читается), Unsupported (расширение), ошибки чтения формата.
+PartResolver filePartResolver(std::shared_ptr<const modeling::FeatureRegistry> registry,
+                              std::string baseDirectory = {});
+
+// ---- структура документа
+
+enum class DefinitionKind { Part, Assembly };
+
+
+// Положение и фиксация компонента гибкой подсборки (Occurrence::flexComponents).
+struct FlexiblePose {
+    Transform placement;  // деталь в СК вхождения подсборки
+    bool fixed = false;   // компонент неподвижен относительно мира
+};
+
+struct Occurrence {
+    OccurrenceId id = 0;
+    std::string name;
+    DefinitionId definition = 0;
+    Transform placement;  // относительно родительской сборки
+    bool fixed = false;   // только верхний уровень
+    std::optional<kernel::AssemblyColor> color;
+    std::optional<PatternId> pattern;  // экземпляр массива: положение задаёт массив
+    // Подавлено: не решается, не попадает в развёртку, BOM, пересечения и STEP.
+    bool suppressed = false;
+    std::string designation;  // позиционное обозначение (STEP: NAUO reference_designator)
+    // Вхождение из файла внешней подсборки: его ID в том файле (ссылки сопряжений
+    // сохраняются через этот ID, docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 10).
+    std::optional<OccurrenceId> sourceId;
+    // Подсборка, вставленная гибкой (только верхний уровень, docs/assembly/ASSEMBLY_DOCUMENT.md,
+    // раздел 16): её компоненты — переменные решателя верхнего уровня, а сопряжения определения
+    // подсборки входят в общую систему. Положения компонентов хранит вхождение (flexComponents),
+    // поэтому два вхождения одной подсборки стоят в разных положениях.
+    bool flexible = false;
+    // Компонент гибкой подсборки: ключ — путь компонента внутри вхождения (path[1..] полного
+    // пути, без самого вхождения), значение — положение детали в СК вхождения. Недостающие
+    // записи берутся из определения; записи исчезнувших компонентов отбрасываются при решении.
+    std::map<OccurrencePath, FlexiblePose> flexComponents;
+};
+
+// Новая зеркальная деталь (исполнение по ГОСТ 2.113): связь с исходной деталью-определением и
+// производной деталью, из которой построена форма (docs/modeling/BODIES_LEVEL2.md, раздел 5).
+struct MirrorLink {
+    DefinitionId source = 0;
+    std::string plane;     // зеркалируемая плоскость СК исходной детали: YZ, XZ или XY
+    std::string document;  // документ производной детали (DerivedPart, зеркало plane); пусто — форма зеркальна геометрически
+    bool operator==(const MirrorLink&) const = default;
+};
+
+// ---- справочная сетка (docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 14)
+
+using ReferenceMeshId = std::uint32_t;
+
+// Справочный компонент-сетка: файл STL/3MF, встроенный в документ. Не деталь: не входит в BOM,
+// массы, пересечения, STEP и решатель; положение задаётся только перемещением (фиксировано
+// относительно сборки), сопряжения к сетке не поддерживаются.
+struct ReferenceMeshComponent {
+    ReferenceMeshId id = 0;
+    std::string name;
+    std::string fileName;
+    kernel::MeshFileFormat format = kernel::MeshFileFormat::Stl;
+    std::shared_ptr<const std::string> data;                  // байты файла
+    std::shared_ptr<const kernel::ReferenceMeshData> parsed;  // сетка в единицах файла
+    std::string unit = "mm";                                  // mm | cm | m | in
+    Transform placement;                                      // мировое положение
+    bool visible = true;
+    double opacity = 0.5;  // [0.05, 1]
+};
+
+// ---- ссылки на геометрию и сопряжения
+
+struct ElementRef {
+    ElementKind kind = ElementKind::Face;
+    std::optional<std::uint32_t> index;  // индекс TopologyIndex формы детали
+    std::string name;                    // имя из карты элементов (если index не задан)
+
+    static ElementRef face(std::uint32_t i) { return {ElementKind::Face, i, {}}; }
+    static ElementRef edge(std::uint32_t i) { return {ElementKind::Edge, i, {}}; }
+    static ElementRef vertex(std::uint32_t i) { return {ElementKind::Vertex, i, {}}; }
+    static ElementRef named(ElementKind kind, std::string name) { return {kind, std::nullopt, std::move(name)}; }
+};
+
+// Экземпляр массива компонентов по устойчивому ключу (ComponentPattern::keys): ссылка на него
+// переживает изменение числа экземпляров; экземпляр, которого больше нет, — висячая ссылка.
+struct PatternInstanceRef {
+    PatternId pattern = 0;
+    std::string key;
+    bool operator==(const PatternInstanceRef&) const = default;
+};
+
+struct GeometryRef {
+    OccurrencePath path;
+    ElementRef element;
+    EntityUse use = EntityUse::Auto;
+    // Ссылка через экземпляр массива: path[0] — его вхождение, обновляется по ключу при
+    // пересчёте массива. addMate заполняет поле сам, если path[0] — экземпляр; заданное поле
+    // с пустым path даёт path = {вхождение экземпляра}.
+    std::optional<PatternInstanceRef> instance;
+};
+
+struct MateSpec {
+    MateType type = MateType::Coincident;
+    GeometryRef a;  // Rigid: используется только a.path[0]
+    GeometryRef b;  // Rigid: используется только b.path[0]
+    double value = 0.0;
+    Alignment alignment = Alignment::Closest;
+    bool internalTangency = false;
+    std::string name;
+    // Предельные сопряжения (LimitDistance / LimitAngle): value — нижняя граница, valueMax — верхняя
+    // (расстояние мм, угол рад).
+    double valueMax = 0.0;
+    // Concentric: блокировка поворота вокруг общей оси (фаза запоминается при добавлении).
+    bool lockRotation = false;
+    // Дополнительные ссылки: Symmetric — [плоскость симметрии]; Width — [вторая грань a, вторая
+    // грань b] (грани пары — на том же вхождении верхнего уровня, что a и b; value — доля, 0.5 —
+    // центр); Angle — [опорное направление] (необязательно: с ним Aligned / AntiAligned задаёт
+    // ориентированный угол +θ / −θ). Для остальных типов пусто.
+    std::vector<GeometryRef> extra;
+
+    // Стороны сопряжения по порядку: a, b, extra[0], ...
+    std::size_t sideCount() const { return 2 + extra.size(); }
+    GeometryRef& side(std::size_t k) { return k == 0 ? a : (k == 1 ? b : extra[k - 2]); }
+    const GeometryRef& side(std::size_t k) const { return k == 0 ? a : (k == 1 ? b : extra[k - 2]); }
+
+    static MateSpec coincident(GeometryRef a, GeometryRef b, Alignment al = Alignment::Closest);
+    static MateSpec concentric(GeometryRef a, GeometryRef b, Alignment al = Alignment::Closest);
+    static MateSpec distance(GeometryRef a, GeometryRef b, double value, Alignment al = Alignment::Closest);
+    static MateSpec angle(GeometryRef a, GeometryRef b, double radians);
+    static MateSpec parallel(GeometryRef a, GeometryRef b, Alignment al = Alignment::Closest);
+    static MateSpec perpendicular(GeometryRef a, GeometryRef b);
+    static MateSpec tangent(GeometryRef a, GeometryRef b, Alignment side = Alignment::Closest, bool internal = false);
+    static MateSpec rigid(OccurrenceId a, OccurrenceId b);
+    // Передача (зацепление) между осями a и b (оси, делительные цилиндры): ratio = zb/za,
+    // внешнее зацепление — противоположные направления вращения (docs/assembly/SOLVER.md).
+    static MateSpec gear(GeometryRef a, GeometryRef b, double ratio, bool internal = false);
+    // Предельное расстояние min ≤ x ≤ max (docs/assembly/SOLVER.md, раздел 5).
+    static MateSpec limitDistance(GeometryRef a, GeometryRef b, double min, double max,
+                                  Alignment al = Alignment::Closest);
+    static MateSpec limitAngle(GeometryRef a, GeometryRef b, double minRadians, double maxRadians);
+    static MateSpec symmetric(GeometryRef a, GeometryRef b, GeometryRef plane, Alignment al = Alignment::Closest);
+    // a, a2 — грани паза, b, b2 — грани шипа; fraction 0.5 — центр.
+    static MateSpec width(GeometryRef a, GeometryRef a2, GeometryRef b, GeometryRef b2, double fraction = 0.5,
+                          Alignment al = Alignment::Closest);
+    static MateSpec orientedAngle(GeometryRef a, GeometryRef b, GeometryRef reference, double radians,
+                                  Alignment al = Alignment::Aligned);
+    static MateSpec lockedConcentric(GeometryRef a, GeometryRef b, Alignment al = Alignment::Closest);
+};
+
+// Разрешённая сторона сопряжения: индекс элемента, его сигнатура (в СК детали) и
+// определение/ревизия, к которым привязана ссылка.
+struct BoundElement {
+    std::uint32_t index = 0;
+    modeling::GeometricSignature signature;
+    DefinitionId definition = 0;
+    std::uint32_t revision = 0;
+};
+
+// ---- сохранённые измерения (docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 15)
+
+// Измерение между элементами деталей в мировых координатах: вид и ссылки на элементы
+// (путь вхождений и имя элемента из карты имён детали, а без карты — индекс). Значение
+// пересчитывается при каждом чтении; исчезнувший компонент или элемент делает измерение
+// висячим с причиной, последнее найденное значение сохраняется.
+struct SavedAssemblyMeasurement {
+    std::string id;     // "Measure001"
+    std::string label;  // пусто — ID
+    modeling::MeasurementType type = modeling::MeasurementType::Distance;
+    GeometryRef a;
+    std::optional<GeometryRef> b;  // расстояние и угол
+    double value = 0.0;            // последнее найденное значение
+    std::string unit;
+};
+
+struct AssemblyMeasurementInfo {
+    SavedAssemblyMeasurement saved;
+    bool dangling = false;
+    std::string reason;
+    double value = 0.0;
+    std::string unit;
+    std::vector<kernel::Point3> points;  // мировые координаты
+    double diameter = 0.0;
+};
+
+struct DocumentMate {
+    MateId id = 0;
+    MateSpec spec;
+    std::array<BoundElement, 2> bound;
+    std::vector<BoundElement> extraBound;  // по одному на spec.extra
+    BoundElement& boundAt(std::size_t k) { return k < 2 ? bound[k] : extraBound[k - 2]; }
+    const BoundElement& boundAt(std::size_t k) const { return k < 2 ? bound[k] : extraBound[k - 2]; }
+    std::optional<double> lockPhase;  // Concentric с lockRotation: относительный угол осей при добавлении
+    std::optional<Transform> rigidRelative;  // Rigid: положение b в СК a
+    std::optional<Eigen::Vector2d> gearPhase;  // Gear: углы осей a и b при добавлении (gearAngles)
+    std::string brokenReason;                // не пусто: ссылка не разрешилась, сопряжение не решается
+    bool suppressed = false;                 // подавлено пользователем: не решается
+    bool broken() const { return !brokenReason.empty(); }
+};
+
+struct Definition {
+    DefinitionId id = 0;
+    DefinitionKind kind = DefinitionKind::Part;
+    std::string name;
+    PartProperties properties;
+    // Деталь:
+    TopoDS_Shape shape;
+    std::shared_ptr<const modeling::NamedShape> elementMap;  // может отсутствовать
+    std::shared_ptr<const kernel::TopologyIndex> topology;
+    std::string source;     // путь/ID документа детали; пусто — форма задана напрямую
+    std::uint32_t revision = 0;  // растёт при каждой замене геометрии
+    std::vector<PartFeaturePattern> partPatterns;  // part feature patterns (PartData::patterns)
+    std::optional<MirrorLink> mirror;  // new mirrored part (format v9)
+    std::shared_ptr<const std::string> partDocument;  // PartData::document (not written to file)
+    std::optional<kernel::AssemblyColor> color;
+    std::vector<kernel::FaceColor> faceColors;
+    // Сборка:
+    std::vector<Occurrence> occurrences;
+    // Сопряжения определения сборки (пути ссылок — от вхождений этого определения: path[0] —
+    // вхождение в нём). Решаются, только когда подсборка вставлена гибкой (Occurrence::flexible);
+    // у жёсткой вставки они не используются. У внешней подсборки — сопряжения её файла (только
+    // для чтения, не сохраняются: файл подсборки читается заново).
+    std::vector<DocumentMate> mates;
+    // Сборка с непустым source — внешняя подсборка (документ сборки в отдельном файле):
+    // её состав только для чтения. external — определение создано при загрузке внешней
+    // подсборки (принадлежит её файлу).
+    bool external = false;
+    // Деталь: источник не загрузился и встроенной геометрии нет (shape пуст) — причина.
+    std::string loadError;
+};
+
+// ---- решение
+
+// Состояние предельного сопряжения в решении (метод активного набора).
+struct DocumentMateLimit {
+    MateId mate = 0;
+    LimitState state = LimitState::Inactive;
+    double measure = 0.0;  // расстояние (мм) или угол (рад)
+};
+
+struct DocumentSubsystem {
+    std::vector<OccurrenceId> occurrences;  // вхождения верхнего уровня (у гибкой подсборки — она сама, один раз)
+    // Компоненты подсистемы: [вхождение] у жёсткого, полный путь детали у компонента гибкой подсборки.
+    std::vector<OccurrencePath> components;
+    std::vector<MateId> mates;
+    std::vector<DocumentMateLimit> limits;
+    SubsystemStatus status = SubsystemStatus::Solved;
+    int dof = 0;
+    int rank = 0;
+    std::vector<MateId> redundantMates;
+    std::vector<MateId> conflictingMates;
+};
+
+struct DocumentSolveReport {
+    SolveResult solver;  // ID компонентов и сопряжений — внутренние ID решателя
+    std::vector<DocumentSubsystem> subsystems;
+    std::vector<MateId> brokenMates;  // пропущены
+    std::vector<MateId> suppressedMates;  // подавлены сами или через подавленное вхождение
+    int totalDof = 0;
+    double residualNorm = 0.0;
+    bool success = false;
+    // Сопряжения с экземплярами массивов: экземпляр — неподвижный компонент на позе массива,
+    // решение повторяется, пока позы экземпляров не перестанут меняться (раздел 5).
+    int passes = 1;
+    bool patternsConverged = true;
+};
+
+// ---- замена компонента
+
+struct ReplaceReport {
+    std::vector<MateId> kept;      // ссылки не затронуты
+    std::vector<MateId> remapped;  // элемент найден заново (имя, история, индекс, сигнатура)
+    std::vector<std::pair<MateId, std::string>> broken;  // сопряжение помечено сломанным
+    std::vector<PatternId> patternsUpdated;
+};
+
+// ---- массивы компонентов
+
+enum class PatternKind { Linear, Circular, Feature, Curve, Chain, Points, Table };
+
+const char* toString(PatternKind kind) noexcept;
+
+// Направления и оси массива задаются в СК опорного вхождения (reference) или в мировой СК.
+struct LinearPatternSpec {
+    OccurrenceId seed = 0;
+    std::optional<OccurrenceId> reference;
+    Vec3 direction = Vec3::UnitX();
+    double spacing = 0.0;
+    int count = 2;  // вместе с исходным
+    // Второе направление (count2 > 1 — двумерный массив count × count2).
+    Vec3 direction2 = Vec3::UnitY();
+    double spacing2 = 0.0;
+    int count2 = 1;
+    // Ключи пропущенных экземпляров (раздел 5): их вхождений нет, ссылки на них висячие.
+    std::vector<std::string> skip;
+};
+
+struct CircularPatternSpec {
+    OccurrenceId seed = 0;
+    std::optional<OccurrenceId> reference;
+    Vec3 axisPoint = Vec3::Zero();
+    Vec3 axisDirection = Vec3::UnitZ();
+    double angleStep = 0.0;  // рад
+    int count = 2;           // вместе с исходным
+    std::vector<std::string> skip;
+};
+
+// Массив по массиву детали. Без partPattern — по отверстиям: seedHole — цилиндрическая грань
+// отверстия, к которому сопряжён исходный компонент; экземпляры встают в другие отверстия той
+// же детали с осью, параллельной оси seedHole, и тем же радиусом (radius, если задан).
+// С partPattern — по массиву операции детали (PartFeaturePattern::feature детали на пути
+// seedHole; seedHole — любая грань этой детали, обычно грань исходного элемента массива):
+// экземпляры повторяют копии массива операции (L = T·C·T⁻¹, T — положение детали в СК
+// вхождения верхнего уровня, C — преобразование копии в СК детали).
+struct FeaturePatternSpec {
+    OccurrenceId seed = 0;
+    GeometryRef seedHole;
+    std::optional<double> radius;
+    double tolerance = 1e-6;  // мм и рад
+    std::string partPattern;
+    std::vector<std::string> skip;
+};
+
+// Участок кривой массива, СК опорного вхождения (мировая без опорного): отрезок p0 → p1 или
+// дуга окружности (центр, ось, начало p0, угол sweep от начала: положительный — против часовой
+// стрелки вокруг оси, радиус — расстояние p0 до оси).
+struct CurveSegment {
+    enum class Kind { Line, Arc };
+    Kind kind = Kind::Line;
+    Vec3 p0 = Vec3::Zero();
+    Vec3 p1 = Vec3::Zero();  // Line: конец
+    Vec3 center = Vec3::Zero();                 // Arc
+    Vec3 axis = Vec3::UnitZ();                  // Arc
+    double sweep = 0.0;                         // Arc, рад
+    static CurveSegment line(const Vec3& a, const Vec3& b);
+    static CurveSegment arc(const Vec3& center, const Vec3& axis, const Vec3& start, double sweep);
+    bool operator==(const CurveSegment&) const = default;
+};
+
+// Кривая массива: либо цепочка участков (связных), либо ребро детали (ссылка на ребро, длина
+// и положение пересчитываются при каждом пересчёте массива).
+struct PatternCurve {
+    std::vector<CurveSegment> segments;
+    std::optional<GeometryRef> edge;
+    // Подсказка бинормали (нормаль плоскости кривой), СК опорного вхождения; пусто — по кривой.
+    std::optional<Vec3> normal;
+};
+
+// Массив по кривой: экземпляр k стоит на расстоянии offset + k·step вдоль кривой от её начала
+// (исходное вхождение — в точке offset, вместе со своей кривой СК: положение и поворот сдвигаются
+// вместе с подвижным репером кривой). step = 0 — равномерно: у разомкнутой кривой от offset до
+// конца включительно, у замкнутой — по окружности кривой. orient = false — только перенос.
+struct CurvePatternSpec {
+    OccurrenceId seed = 0;
+    std::optional<OccurrenceId> reference;
+    PatternCurve curve;
+    int count = 2;  // вместе с исходным
+    double step = 0.0;
+    double offset = 0.0;
+    bool orient = true;
+    std::vector<std::string> skip;
+};
+
+// Цепной массив: звенья вдоль замкнутой кривой с шагом pitch (по длине кривой) или count звеньев
+// с шагом L/count; звенья ориентируются по касательной, каждое второе дополнительно поворачивается
+// вокруг касательной на alternateAngle (внутренние и внешние звенья цепи).
+struct ChainPatternSpec {
+    OccurrenceId seed = 0;
+    std::optional<OccurrenceId> reference;
+    PatternCurve curve;
+    double pitch = 0.0;
+    int count = 0;
+    double offset = 0.0;
+    double alternateAngle = 0.0;
+    std::vector<std::string> skip;
+};
+
+// Точка массива по точкам эскиза: координаты в СК опорного вхождения, либо вершина детали (ссылка,
+// координаты берутся из геометрии при каждом пересчёте).
+struct PatternPoint {
+    Vec3 position = Vec3::Zero();
+    std::optional<GeometryRef> vertex;
+};
+
+// Массив по точкам: экземпляр i — исходное вхождение, его опорная точка anchor которого перенесена в
+// точку i (анкер по умолчанию — начало исходного вхождения в СК опорного); точка, совпавшая с
+// анкером, экземпляра не даёт. Ключ — «p<i>» (номер точки с 0).
+struct PointsPatternSpec {
+    OccurrenceId seed = 0;
+    std::optional<OccurrenceId> reference;
+    std::vector<PatternPoint> points;
+    std::optional<Vec3> anchor;
+    std::vector<std::string> skip;
+};
+
+// Строка таблицы массива: положение анкера и поворот вокруг него (углы Эйлера XYZ, градусы:
+// R = Rz·Ry·Rx в СК опорного вхождения). key — ключ экземпляра (уникальный, непустой); пусто —
+// «r<i>».
+struct TableRow {
+    std::string key;
+    Vec3 position = Vec3::Zero();
+    Vec3 rotationDegrees = Vec3::Zero();
+};
+
+struct TablePatternSpec {
+    OccurrenceId seed = 0;
+    std::optional<OccurrenceId> reference;
+    std::vector<TableRow> rows;
+    std::optional<Vec3> anchor;
+    std::vector<std::string> skip;
+};
+
+using PatternSpec = std::variant<LinearPatternSpec, CircularPatternSpec, FeaturePatternSpec, CurvePatternSpec,
+                                 ChainPatternSpec, PointsPatternSpec, TablePatternSpec>;
+
+struct ComponentPattern {
+    PatternId id = 0;
+    PatternKind kind = PatternKind::Linear;
+    OccurrenceId seed = 0;
+    std::optional<OccurrenceId> reference;
+    PatternSpec spec;
+    std::vector<OccurrenceId> instances;
+    // Устойчивые ключи экземпляров (по одному на instances): линейный «i,j», круговой «k»,
+    // по отверстиям — имя грани отверстия (если оно единственно) или «@dx,dy,dz» смещения
+    // оси, по массиву детали — ключ копии. Экземпляр с тем же ключом сохраняет своё вхождение.
+    std::vector<std::string> keys;
+    // Ключи всех членов массива, включая пропущенные (skip): для списка пропуска в интерфейсе.
+    std::vector<std::string> memberKeys;
+    // Преобразования экземпляров L_i в СК опорного вхождения:
+    // поза экземпляра = P_ref · L_i · P_ref⁻¹ · P_seed.
+    std::vector<Transform> transforms;
+    // Массив по отверстиям: разрешённая грань исходного отверстия.
+    std::optional<BoundElement> holeBound;
+};
+
+// ---- зеркальный компонент (раздел 5.5)
+
+enum class MirrorMode {
+    Auto,         // крепёж и симметричные детали — повёрнутая копия, иначе новая зеркальная деталь
+    RotatedCopy,  // то же определение детали, повёрнутое: зеркальный образ совпадает с самой деталью
+    NewPart,      // новое определение: зеркальная деталь (ГОСТ 2.113) через производную деталь
+};
+
+const char* toString(MirrorMode mode) noexcept;
+
+struct MirrorComponentSpec {
+    OccurrenceId occurrence = 0;           // вхождение верхнего уровня (не экземпляр массива)
+    Vec3 planePoint = Vec3::Zero();        // плоскость зеркала, мировая СК
+    Vec3 planeNormal = Vec3::UnitX();
+    MirrorMode mode = MirrorMode::Auto;
+    // NewPart: плоскость СК исходной детали, относительно которой отражается форма (YZ, XZ, XY).
+    std::string localPlane = "YZ";
+    std::string name;  // имя нового вхождения; пусто — «<имя>_M»
+    // Реестр операций детали: нужен, чтобы построить производную деталь из PartData::document.
+    std::shared_ptr<const modeling::FeatureRegistry> registry;
+    double symmetryTolerance = 1e-6;  // относительная разность объёма при проверке симметрии
+};
+
+struct MirrorReport {
+    OccurrenceId occurrence = 0;
+    DefinitionId definition = 0;
+    MirrorMode mode = MirrorMode::RotatedCopy;  // применённый режим
+    bool autoSelected = false;
+    bool fastener = false;           // стандартное изделие: режим выбран автоматически — повёрнутая копия
+    bool newDefinition = false;      // создано новое определение (иначе то же или ранее созданное)
+    bool derived = false;            // форма построена через производную деталь (есть связь с документом)
+    int orientation = 1;             // знак ориентации детали (−1 у новой зеркальной детали)
+    std::string symmetry;            // найденная симметрия повёрнутой копии: «plane-X», «plane-Y», «plane-Z», «inversion», «axis»
+};
+
+// Ключи пропущенных экземпляров массива (поле skip его описания).
+const std::vector<std::string>& patternSkipKeys(const PatternSpec& spec);
+
+// ---- развёртка
+
+struct PlacedOccurrence {
+    OccurrencePath path;
+    DefinitionId definition = 0;
+    std::string pathName;  // имена вхождений через '/'
+    Transform world;
+    TopoDS_Shape shape;  // форма детали в мировой СК
+    // Стандартное изделие: хотя бы одна грань карты элементов детали названа «Fastener:<роль>»
+    // (fasteners.hpp, модель крепежа с осью Z). Нужно фильтру «крепёж в отверстиях».
+    bool fastener = false;
+};
+
+// ---- разнесённый вид
+
+struct ExplodeStep {
+    std::vector<OccurrenceId> occurrences;  // вхождения верхнего уровня
+    Vec3 direction = Vec3::UnitZ();         // мировая СК
+    double distance = 0.0;                  // мм
+    // Вложенные вхождения (полные пути длиной не меньше 2): смещаются вместе со своим составом,
+    // остальные вхождения родителя остаются на месте (docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 7).
+    std::vector<OccurrencePath> nested;
+};
+
+struct ExplodedView {
+    std::string name;
+    std::vector<ExplodeStep> steps;
+};
+
+// ---- собственный формат (JSON, docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 10)
+
+struct SaveOptions {
+    // Встроить BRep деталей (и карту имён) — документ открывается и без файлов деталей.
+    bool embedGeometry = true;
+    int indent = 1;  // < 0 — в одну строку
+    // embedGeometry = true, embedSourcedGeometry = false: детали с источником (source) пишутся только
+    // ссылкой на источник, встраиваются лишь детали без источника (крепёж библиотеки, импорт).
+    // Файл меньше; детали с источником перестраиваются из своих документов при загрузке.
+    bool embedSourcedGeometry = true;
+};
+
+// Текст документа внешней подсборки по её пути (относительно документа).
+using AssemblySourceReader = std::function<kernel::Result<std::string>(const std::string& source)>;
+
+struct LoadOptions {
+    PartResolver parts;               // детали с source; пусто — источники не загружаются
+    AssemblySourceReader assemblies;  // внешние подсборки
+};
+
+// Загрузка из файлов: детали — filePartResolver(registry, baseDirectory), подсборки — чтение
+// файла относительно baseDirectory.
+LoadOptions fileLoadOptions(std::shared_ptr<const modeling::FeatureRegistry> registry, std::string baseDirectory);
+
+enum class SourceStatus {
+    Embedded,          // деталь без источника: встроенная геометрия
+    Loaded,            // источник загружен, геометрия совпала с сохранённой
+    Changed,           // источник загружен, геометрия изменилась: сопряжения перепроверены
+    MissingEmbedded,   // источник не загрузился: взята встроенная геометрия
+    Missing,           // источник не загрузился, встроенной геометрии нет: деталь пуста
+    AssemblyLoaded,    // внешняя подсборка загружена
+    AssemblyMissing,   // внешняя подсборка не загрузилась: состав пуст
+};
+
+const char* toString(SourceStatus status) noexcept;
+
+struct SourceDiagnostic {
+    DefinitionId definition = 0;
+    std::string name;
+    std::string source;
+    SourceStatus status = SourceStatus::Embedded;
+    std::string message;
+};
+
+enum class MateOutcome { Kept, Remapped, Broken };
+
+const char* toString(MateOutcome outcome) noexcept;
+
+// Сопряжение, затронутое изменённым/отсутствующим источником или не разрешившееся при загрузке.
+struct MateLoadDiagnostic {
+    MateId mate = 0;
+    std::string name;
+    MateOutcome outcome = MateOutcome::Kept;
+    std::vector<DefinitionId> definitions;  // затронутые определения
+    std::string message;
+};
+
+struct LoadReport {
+    int fileVersion = 0;
+    bool migrated = false;  // файл старой версии, при сохранении будет текущая
+    std::vector<SourceDiagnostic> sources;
+    std::vector<MateLoadDiagnostic> mates;
+    std::vector<std::string> warnings;
+};
+
+class AssemblyDocument;
+struct LoadedAssembly;
+
+// ---- исполнения сборки (раздел 8.2)
+
+struct ActivationOptions {
+    bool solve = true;  // решить сопряжения после смены состава
+    SolverOptions solver;
+};
+
+// Итог смены исполнения (activateConfiguration).
+struct ConfigurationActivation {
+    std::string designation;      // как в таблице; пусто — базовые значения
+    std::string fullDesignation;  // с обозначением первой строки
+    // Вхождения, исключённые в этом исполнении (подавлены), в порядке столбцов.
+    std::vector<OccurrenceId> excluded;
+    // Сопряжения, отключённые из-за исключённых компонентов (сами не подавлены): не решаются,
+    // не ошибка; вместе с вхождением, из-за которого отключены.
+    std::vector<std::pair<MateId, OccurrenceId>> disabledMates;
+    // Вхождения, сменившие исполнение детали или подсборки, с отчётом о ссылках сопряжений.
+    std::vector<std::pair<OccurrenceId, ReplaceReport>> replaced;
+    std::optional<DocumentSolveReport> solve;  // если ActivationOptions::solve
+};
+
+/// Last "alerted" state of each sensor, used to report newly raised alerts. It belongs to the live
+/// document and is not part of the document content: copying yields an empty memory and assigning
+/// keeps the target's own memory, so undo and redo (snapshot restore) do not carry stale state.
+class SensorAlertMemory {
+public:
+    SensorAlertMemory() = default;
+    SensorAlertMemory(const SensorAlertMemory&) {}
+    SensorAlertMemory(SensorAlertMemory&&) noexcept {}
+    SensorAlertMemory& operator=(const SensorAlertMemory&) { return *this; }
+    SensorAlertMemory& operator=(SensorAlertMemory&&) noexcept { return *this; }
+    bool& operator[](const std::string& id) { return map_[id]; }
+    void erase(const std::string& id) { map_.erase(id); }
+
+private:
+    std::map<std::string, bool> map_;
+};
+
+class AssemblyDocument {
+public:
+    explicit AssemblyDocument(std::string name = "Assembly");
+
+    DefinitionId root() const noexcept { return 0; }
+    const std::string& name() const { return definitions_[0].name; }
+
+    // ---- определения
+    // Ошибки InvalidInput: пустая форма; карта элементов не от этой формы.
+    kernel::Result<DefinitionId> addPart(std::string name, PartData data, PartProperties properties = {});
+    kernel::Result<DefinitionId> addPartFromSource(std::string name, std::string source,
+                                                   const PartResolver& resolver, PartProperties properties = {});
+    kernel::Result<DefinitionId> addSubassembly(std::string name, PartProperties properties = {});
+    Status setProperties(DefinitionId id, PartProperties properties);
+    Status setDefinitionColor(DefinitionId id, std::optional<kernel::AssemblyColor> color);
+
+    const Definition& definition(DefinitionId id) const { return definitions_.at(id); }
+    const std::vector<Definition>& definitions() const { return definitions_; }
+    bool hasDefinition(DefinitionId id) const { return id < definitions_.size(); }
+
+    // ---- вхождения
+    // parent — сборка (по умолчанию верхний уровень). Ошибки InvalidInput: неизвестное
+    // определение, родитель не сборка, вставка корня, цикл подсборок.
+    kernel::Result<OccurrenceId> addOccurrence(DefinitionId definition, const Transform& placement,
+                                               std::string name = {}, std::optional<DefinitionId> parent = {});
+    // Удаляет вхождение, сопряжения со ссылками через него и массивы, где оно исходное или опорное.
+    Status removeOccurrence(OccurrenceId id);
+    Status setPlacement(OccurrenceId id, const Transform& placement);
+    Status setFixed(OccurrenceId id, bool fixed);  // только верхний уровень
+    Status setOccurrenceColor(OccurrenceId id, std::optional<kernel::AssemblyColor> color);
+    Status setOccurrenceSuppressed(OccurrenceId id, bool suppressed);
+    Status setOccurrenceName(OccurrenceId id, std::string name);
+    Status setOccurrenceDesignation(OccurrenceId id, std::string designation);
+    // Состав сборки только для чтения: внешняя подсборка или её часть.
+    bool isReadOnlyAssembly(DefinitionId id) const;
+
+    const Occurrence* findOccurrence(OccurrenceId id) const;
+    // Новое описание массива того же вида с тем же исходным вхождением (число, шаг, ось…):
+    // экземпляры с прежними ключами сохраняют вхождения, ссылки сопряжений через исчезнувшие
+    // экземпляры становятся висячими. Ошибки — как у add*Pattern; при ошибке массив не меняется.
+    Status editPattern(PatternId id, PatternSpec spec);
+    // Вхождение экземпляра массива по ключу; ключ экземпляра по вхождению.
+    std::optional<OccurrenceId> patternInstance(PatternId pattern, const std::string& key) const;
+    std::optional<PatternInstanceRef> instanceRefOf(OccurrenceId occurrence) const;
+    // Сборка, в которой лежит вхождение.
+    std::optional<DefinitionId> parentOf(OccurrenceId id) const;
+    const std::vector<Occurrence>& topLevel() const { return definitions_[0].occurrences; }
+
+    // Мировое положение конца пути и положение конца пути в СК path[0].
+    kernel::Result<Transform> worldPlacement(const OccurrencePath& path) const;
+    kernel::Result<Transform> placementInTopLevel(const OccurrencePath& path) const;
+
+    // ---- сопряжения
+    // Ошибки: InvalidInput (путь, элемент, имя не найдено, экземпляр массива), Unsupported
+    // (геометрия элемента), ошибки prepareMate решателя.
+    // container — определение сборки, в которое пишется сопряжение (пути ссылок от его
+    // вхождений: path[0] — вхождение в нём); пусто — верхний уровень. Сопряжения определения
+    // решаются у вхождений, вставленных гибкими (раздел 16). Внешняя подсборка только для чтения.
+    kernel::Result<MateId> addMate(MateSpec spec, std::optional<DefinitionId> container = {});
+    Status removeMate(MateId id);
+    // Новое описание сопряжения с тем же ID (ссылки разрешаются заново). При ошибке не меняется.
+    Status editMate(MateId id, MateSpec spec);
+    Status setMateSuppressed(MateId id, bool suppressed);
+    const std::vector<DocumentMate>& mates() const { return mates_; }
+    // Сопряжение верхнего уровня или определения подсборки.
+    const DocumentMate* findMate(MateId id) const;
+    // Определение, в котором лежит сопряжение (корень — верхний уровень).
+    std::optional<DefinitionId> mateContainer(MateId id) const;
+
+    // Сущность ссылки в СК вхождения верхнего уровня path[0] и в мировой СК.
+    kernel::Result<Entity> resolveEntity(const GeometryRef& ref) const;
+    kernel::Result<Entity> worldEntity(const GeometryRef& ref) const;
+
+    // ---- гибкие подсборки (раздел 16)
+    // Гибкая подсборка: её детали — компоненты решателя верхнего уровня, сопряжения определения
+    // входят в общую систему, положения хранит вхождение. Вставка жёсткой подсборки — тело с
+    // положениями определения. Включение сохраняет текущие положения деталей (по определению),
+    // выключение отбрасывает положения вхождения. Ошибки InvalidInput: не верхний уровень, не
+    // сборка, экземпляр или исходное вхождение массива, ссылка жёсткого сопряжения (rigid).
+    Status setOccurrenceFlexible(OccurrenceId id, bool flexible);
+    // Деталь гибкой подсборки: положение в СК вхождения верхнего уровня path[0] / фиксация.
+    // Ошибки InvalidInput: путь не ведёт к детали гибкого вхождения.
+    Status setComponentPlacement(const OccurrencePath& path, const Transform& placement);
+    Status setComponentFixed(const OccurrencePath& path, bool fixed);
+    // Пути деталей вхождения в порядке обхода (без подавленных), положение и фиксация каждой.
+    kernel::Result<std::vector<std::pair<OccurrencePath, FlexiblePose>>> flexibleComponents(OccurrenceId id) const;
+
+    // Решает сопряжения, записывает положения вхождений верхнего уровня и пересчитывает массивы.
+    kernel::Result<DocumentSolveReport> solve(const SolverOptions& options = {});
+    // Перетаскивание точки localPoint (СК вхождения) к target (мировая СК) с учётом сопряжений.
+    kernel::Result<DocumentSolveReport> drag(OccurrenceId occurrence, const Vec3& localPoint, const Vec3& target,
+                                             const SolverOptions& options = {});
+    // То же для компонента по пути: [вхождение] или деталь гибкой подсборки (localPoint — в СК детали).
+    kernel::Result<DocumentSolveReport> dragComponent(const OccurrencePath& component, const Vec3& localPoint,
+                                                      const Vec3& target, const SolverOptions& options = {});
+    // Модель решателя без решения: компонент i — вхождение верхнего уровня occurrenceOf[i]
+    // (жёсткое тело) или деталь componentPath[i] гибкой подсборки.
+    struct SolverModel {
+        Assembly assembly;
+        std::vector<OccurrenceId> occurrenceOf;      // вхождение верхнего уровня компонента i
+        std::vector<OccurrencePath> componentPath;   // путь компонента i: [вхождение] или путь детали гибкой подсборки
+        std::map<MateId, MateId> documentMateOf;  // ID решателя → ID документа
+        std::vector<MateId> brokenMates;  // помечены сломанными и пропущены
+        std::vector<MateId> suppressedMates;  // подавлены (или вхождение подавлено)
+        // Отвергнуты решателем при построении (геометрия перестала подходить сопряжению).
+        std::vector<std::pair<MateId, std::string>> rejected;
+    };
+    kernel::Result<SolverModel> buildSolverModel() const;
+
+    // ---- замена компонента
+    // Вхождение начинает ссылаться на другое определение того же вида. Ссылки сопряжений на
+    // его элементы ищутся заново: по имени (карта элементов, история, сигнатура), по тому же
+    // индексу с той же геометрией, по ближайшей сигнатуре. Неразрешимые — помечаются сломанными.
+    kernel::Result<ReplaceReport> replaceOccurrenceDefinition(OccurrenceId id, DefinitionId definition);
+    // Новая геометрия определения детали (все вхождения).
+    kernel::Result<ReplaceReport> replacePartGeometry(DefinitionId id, PartData data);
+    // Повторная загрузка детали из её источника.
+    kernel::Result<ReplaceReport> reloadPart(DefinitionId id, const PartResolver& resolver);
+    // Исполнение детали у вхождения (таблица параметров документа детали): вхождение переходит
+    // на определение с источником «<путь>#<исполнение>» (существующее или новое — свойства
+    // исполнения поверх свойств прежнего определения), сопряжения ищутся заново, как при замене.
+    // configuration пусто — деталь как сохранена в файле (без «#»). Ошибки InvalidInput: не
+    // деталь, нет источника, нет исполнения, исполнение не строится (с причиной).
+    kernel::Result<ReplaceReport> setOccurrenceConfiguration(OccurrenceId id, const std::string& configuration,
+                                                             const PartResolver& resolver);
+    // То же для детали (options.parts) и для внешней подсборки: вхождение переходит на
+    // определение-сборку с источником «<путь>#<исполнение>» (документ сборки загружается через
+    // options.assemblies, в нём активируется исполнение, сопряжения решаются, состав вставляется
+    // как при addSubassemblyFromSource). Ссылки сопряжений внутрь подсборки переносятся по ID
+    // вхождений в её файле (sourceId); пропавшее вхождение — сопряжение сломано с причиной.
+    // Ошибки InvalidInput: не деталь и не внешняя подсборка, нет исполнения, ошибки загрузки.
+    kernel::Result<ReplaceReport> setOccurrenceConfiguration(OccurrenceId id, const std::string& configuration,
+                                                             const LoadOptions& options);
+
+    // ---- исполнения сборки (таблица исполнений, раздел 8.2)
+    // Таблица с текущими значениями: ячейки активного исполнения и базовые значения
+    // синхронизированы с документом (правка вхождения или сопряжения при активном исполнении
+    // пишет непустую ячейку этого исполнения, иначе — базовое значение).
+    AssemblyConfigurationTable configurationTable() const;
+    // Базовые значения столбцов (состояние без исполнения), по одному на столбец.
+    std::vector<std::string> configurationBase() const;
+    // Новая таблица: проверка (ошибки InvalidInput: неизвестное или не редактируемое вхождение,
+    // сопряжение без значения, повтор столбца, пустое или повторённое обозначение, число ячеек,
+    // недопустимое значение ячейки, нет активного исполнения), возврат к базовым значениям,
+    // затем активация table.active. При ошибке документ не меняется.
+    Status setConfigurationTable(AssemblyConfigurationTable table, const LoadOptions& options = {},
+                                 const ActivationOptions& activation = {});
+    // Делает исполнение активным (пусто — базовые значения): подавление, исполнения
+    // компонентов, значения сопряжений; положения, которые были у этого исполнения в прошлый
+    // раз, восстанавливаются; затем решение сопряжений. При ошибке документ не меняется.
+    kernel::Result<ConfigurationActivation> activateConfiguration(const std::string& designation,
+                                                                  const LoadOptions& options = {},
+                                                                  const ActivationOptions& activation = {});
+    const std::string& activeConfiguration() const { return configurations_.active; }
+    std::size_t configurationCount() const { return configurations_.rows.size(); }
+    // Свойства корня с обозначением и наименованием активного исполнения (спецификация, BOM
+    // подсборки-исполнения).
+    PartProperties configurationProperties() const;
+    // Полное обозначение строки row таблицы (с обозначением сборки, если первая строка — суффикс).
+    std::string configurationFullDesignation(std::size_t row) const;
+
+    // ---- пороги анализа (формат v8): правки сразу в силе, отмена — AssemblyHistory::apply.
+    // Ошибка InvalidInput — отрицательное или не конечное число.
+    const AnalysisSettings& analysisSettings() const { return analysis_; }
+    Status setAnalysisSettings(const AnalysisSettings& settings);
+
+    // ---- датчики (формат v10): правки сразу в силе, отмена — AssemblyHistory::apply.
+    // Ошибки InvalidInput: пороги не конечны, для диапазона нижняя граница больше верхней, нет
+    // компонента или измерения, группы зазора пусты или пересекаются, повтор ID.
+    kernel::Result<std::string> addSensor(AssemblySensor sensor);
+    Status editSensor(const std::string& id, AssemblySensor sensor);
+    Status removeSensor(const std::string& id);
+    const std::vector<AssemblySensor>& sensors() const { return sensors_; }
+    // Запоминает состояние «сработал» датчика и возвращает прежнее (для предупреждения о новом срабатывании).
+    bool exchangeSensorAlert(const std::string& id, bool alerted) const;
+
+    // ---- настройки визуализации (формат v10): правка — один шаг истории.
+    const VisualizationSettings& visualization() const { return visualization_; }
+    Status setVisualization(const VisualizationSettings& settings);
+
+    // ---- массивы
+    kernel::Result<PatternId> addLinearPattern(const LinearPatternSpec& spec);
+    kernel::Result<PatternId> addCircularPattern(const CircularPatternSpec& spec);
+    kernel::Result<PatternId> addFeaturePattern(const FeaturePatternSpec& spec);
+    // Массивы уровня 2 (раздел 5): по кривой, цепной, по точкам эскиза, по таблице.
+    kernel::Result<PatternId> addCurvePattern(const CurvePatternSpec& spec);
+    kernel::Result<PatternId> addChainPattern(const ChainPatternSpec& spec);
+    kernel::Result<PatternId> addPointsPattern(const PointsPatternSpec& spec);
+    kernel::Result<PatternId> addTablePattern(const TablePatternSpec& spec);
+    // Пропуск экземпляров: ключи (ComponentPattern::memberKeys) пропущенных; остальные восстанавливаются.
+    Status setPatternSkip(PatternId id, const std::vector<std::string>& skipKeys);
+    // Разбиение массива в независимые компоненты: экземпляры становятся обычными вхождениями на
+    // своих мировых положениях (сопряжения через них сохраняются), массив удаляется. Возвращает
+    // вхождения бывших экземпляров.
+    kernel::Result<std::vector<OccurrenceId>> explodePattern(PatternId id);
+    Status removePattern(PatternId id);  // вместе с экземплярами
+    const std::vector<ComponentPattern>& patterns() const { return patterns_; }
+    // Пересчитывает преобразования и положения экземпляров всех массивов (вызывается solve).
+    Status updatePatterns();
+
+    // ---- зеркальный компонент (раздел 5.5)
+    // Зеркальный образ вхождения относительно плоскости: режим RotatedCopy — новое вхождение того же
+    // определения (деталь симметрична или это крепёж), NewPart — вхождение нового определения
+    // зеркальной детали. Ошибки InvalidInput: не вхождение верхнего уровня, экземпляр массива,
+    // подавлено, нулевая нормаль; Unsupported: подсборка, крепёж как новая деталь; InvalidInput:
+    // RotatedCopy для несимметричной детали.
+    kernel::Result<MirrorReport> mirrorComponent(const MirrorComponentSpec& spec);
+
+    // ---- справочные сетки (раздел 14): правки сразу в силе, отмена — AssemblyHistory::apply.
+    // Файл читается и проверяется при вставке (kernel::readReferenceMesh): ошибки читателя
+    // с префиксом «mesh '<файл>': »; InvalidInput — неизвестная единица, прозрачность вне [0.05, 1].
+    kernel::Result<ReferenceMeshId> addReferenceMesh(std::string name, std::string fileName, kernel::MeshFileFormat format,
+                                                     std::string data, std::string unit = "mm",
+                                                     const Transform& placement = Transform::identity(),
+                                                     const kernel::MeshReadLimits& limits = {});
+    Status removeReferenceMesh(ReferenceMeshId id);
+    Status setReferenceMeshPlacement(ReferenceMeshId id, const Transform& placement);
+    Status setReferenceMeshUnit(ReferenceMeshId id, const std::string& unit);
+    Status setReferenceMeshDisplay(ReferenceMeshId id, bool visible, double opacity);
+    Status setReferenceMeshName(ReferenceMeshId id, std::string name);
+    const std::vector<ReferenceMeshComponent>& referenceMeshes() const { return meshes_; }
+    const ReferenceMeshComponent* findReferenceMesh(ReferenceMeshId id) const;
+    // Сетка в мировой СК (масштаб единиц, затем положение), мм.
+    kernel::Result<kernel::TriangleMesh> worldReferenceMesh(ReferenceMeshId id) const;
+
+    // ---- сохранённые сечения и измерения (раздел 15): правки сразу в силе, отмена —
+    // AssemblyHistory::apply. Сечение — плоскость X, Y или Z мировой СК со смещением в мм
+    // (Datum не поддерживается: во сборке нет вспомогательных плоскостей).
+    kernel::Result<std::string> addSection(modeling::SavedSection section);
+    Status editSection(const std::string& id, modeling::SavedSection section);
+    Status removeSection(const std::string& id);
+    const std::vector<modeling::SavedSection>& sections() const { return sections_; }
+    // Плоскость сечения в мировой СК (flip применён).
+    kernel::Result<modeling::SectionPlane> sectionPlane(const std::string& id) const;
+    // Элементы a, b задаются индексом или именем; индекс заменяется именем из карты элементов
+    // детали (если она есть), чтобы ссылка переживала замену геометрии. Значение измеряется
+    // сразу: недопустимый запрос (угол между цилиндрами, исчезнувший компонент) отклоняется.
+    kernel::Result<std::string> addMeasurement(modeling::MeasurementType type, GeometryRef a,
+                                               std::optional<GeometryRef> b = {}, std::string label = {});
+    Status removeMeasurement(const std::string& id);
+    Status setMeasurementLabel(const std::string& id, const std::string& label);
+    std::vector<AssemblyMeasurementInfo> measurements() const;
+
+    // ---- развёртка
+    // overrides — мировые положения вхождений верхнего уровня вместо текущих (разнесённый вид).
+    // nestedOffsets — смещения (мировая СК) вложенных вхождений вместе с их составом
+    // (explodedNestedOffsets), складываются по префиксам пути.
+    kernel::Result<std::vector<PlacedOccurrence>> placedParts(
+        const std::map<OccurrenceId, Transform>* overrides = nullptr,
+        const std::map<OccurrencePath, Vec3>* nestedOffsets = nullptr) const;
+
+    // ---- разнесённые виды
+    std::size_t addExplodedView(ExplodedView view);
+    Status removeExplodedView(std::size_t index);
+    const std::vector<ExplodedView>& explodedViews() const { return views_; }
+
+    // ---- внешние подсборки и собственный формат
+    // Определение-сборка, состав которой загружается из документа сборки source (его
+    // сопряжения не решаются: подсборка — жёсткое тело с сохранёнными положениями).
+    // Ошибки: IoError/ParseError чтения, цикл внешних подсборок (InvalidInput).
+    kernel::Result<DefinitionId> addSubassemblyFromSource(std::string name, std::string source,
+                                                          const LoadOptions& options, PartProperties properties = {});
+    kernel::Result<std::string> toJson(const SaveOptions& options = {}) const;
+    // Ошибки: ParseError (не JSON, чужой формат, нет полей), Unsupported (версия новее).
+    // Неразрешимые источники и ссылки — не ошибка, а диагностика LoadReport.
+    static kernel::Result<LoadedAssembly> fromJson(std::string_view json, const LoadOptions& options);
+    Status saveFile(const std::string& path, const SaveOptions& options = {}) const;
+    static kernel::Result<LoadedAssembly> loadFile(const std::string& path,
+                                                   std::shared_ptr<const modeling::FeatureRegistry> registry);
+    // v10 — датчики "sensors" и настройки визуализации "visualization" (docs/assembly/ANALYSIS.md); v9 — массивы уровня 2,
+    // пропуск «skip», зеркальная деталь «mirror» (раздел 5); v8 — переопределённая масса покупного изделия (свойства
+    // определения "massOverride", "centerOfMass") и пороги анализа "analysis"; v7 — гибкие подсборки (флаг и положения
+    // компонентов у вхождения, сопряжения определений, вложенные вхождения в шагах разнесённого вида);
+    // v6 — сопряжения уровня 2 (valueMax, extra, lockRotation, lockPhase); v5 — сохранённые «sections» и «measurements»,
+    // v4 — справочные сетки «referenceMeshes», v3 — таблица исполнений «configurations»
+    // (v1–v3 читаются).
+    static constexpr int kFormatVersion = 10;
+
+    // ---- обмен STEP (структура, имена, цвета, положения; сопряжения в STEP не пишутся)
+    kernel::Result<kernel::AssemblyDocument> toXcaf() const;
+    static kernel::Result<AssemblyDocument> fromXcaf(const kernel::AssemblyDocument& xcaf);
+    kernel::Result<std::string> exportStep(const kernel::AssemblyWriteOptions& options = {}) const;
+    static kernel::Result<AssemblyDocument> importStep(std::string_view step);
+
+private:
+    friend class JsonLoader;
+    Occurrence* findOccurrenceMutable(OccurrenceId id);
+    Status checkEditable(OccurrenceId id) const;
+    Status mergeExternal(DefinitionId target, const AssemblyDocument& sub, const std::string& subSource);
+    bool containsDefinition(DefinitionId container, DefinitionId target) const;
+    kernel::Result<DefinitionId> terminalDefinition(const OccurrencePath& path) const;
+    // Гибкая подсборка (path[0] — вхождение верхнего уровня, путь ведёт к детали) и ключ положения.
+    const Occurrence* flexibleTop(const OccurrencePath& path) const;
+    Transform flexiblePlacementOf(const Occurrence& top, const OccurrencePath& relative) const;
+    // Положение компонента-тела в мире: вхождение верхнего уровня или деталь гибкой подсборки.
+    kernel::Result<Transform> componentPose(const OccurrencePath& path) const;
+    // Сущность ссылки в СК самой детали (компонент гибкой подсборки).
+    kernel::Result<Entity> localEntityForBound(const GeometryRef& ref, const BoundElement& bound) const;
+    bool sameComponent(const GeometryRef& a, const GeometryRef& b) const;
+    // Все списки сопряжений: верхнего уровня и определений.
+    std::vector<std::vector<DocumentMate>*> mateLists();
+    std::vector<const std::vector<DocumentMate>*> mateLists() const;
+    void eraseMatesIf(const std::function<bool(const DocumentMate&)>& pred);
+    // Приводит flexComponents гибкого вхождения к составу определения (недостающие — из определения).
+    void syncFlexible(Occurrence& top);
+    std::vector<std::pair<OccurrencePath, FlexiblePose>> flexiblePoseList(const Occurrence& top, bool skipSuppressed) const;
+    void revalidateList(std::vector<DocumentMate>& list, ReplaceReport& report);
+    Status checkMateContainer(DefinitionId container) const;
+    Status bindSide(const GeometryRef& ref, BoundElement& bound, bool requireElement) const;
+    // Перепроверяет все сопряжения после изменения определений.
+    void revalidateMates(ReplaceReport& report);
+    struct PatternMember {
+        std::string key;
+        Transform transform;
+    };
+    kernel::Result<std::vector<PatternMember>> computePatternTransforms(const ComponentPattern& pattern) const;
+    // Members of the level-2 kinds (curve, chain, points, table): patterns_level2.cpp.
+    kernel::Result<std::vector<PatternMember>> computeLevel2Members(const ComponentPattern& pattern) const;
+    Status syncPatternInstances(ComponentPattern& pattern, std::vector<PatternMember> members);
+    // Ссылки сопряжений через экземпляры массивов: path[0] по ключу; исчезнувший экземпляр —
+    // сопряжение висячее (brokenReason), вернувшийся — привязывается заново.
+    void refreshInstanceRefs();
+    // Привязка ссылки через экземпляр (path[0] по instance); ошибка — экземпляра нет.
+    Status resolveInstanceRef(GeometryRef& ref) const;
+    kernel::Result<DocumentSolveReport> solvePass(const SolverOptions& options);
+    void applyPoses(const SolverModel& model, const std::vector<Transform>& poses);
+    kernel::Result<SolverModel> buildSolverModelWith(const std::set<OccurrenceId>& extraInstances) const;
+    kernel::Result<PatternId> addPattern(PatternKind kind, OccurrenceId seed, std::optional<OccurrenceId> reference,
+                                         PatternSpec spec);
+    void collectPlaced(DefinitionId def, const Transform& world, OccurrencePath& path, const std::string& prefix,
+                       const std::map<OccurrenceId, Transform>* overrides,
+                       const std::map<OccurrencePath, Vec3>* nested, const Vec3& carry, const Occurrence* flexible,
+                       const Transform& flexibleWorld, std::vector<PlacedOccurrence>& out) const;
+    kernel::Result<std::uint32_t> resolveIndex(const GeometryRef& ref) const;
+    // Элемент детали в мировых координатах и его индекс; ошибка — причина висячей ссылки.
+    kernel::Result<TopoDS_Shape> worldElementOf(const GeometryRef& ref) const;
+    kernel::Result<Entity> entityForBound(const GeometryRef& ref, const BoundElement& bound) const;
+    kernel::Result<BoundElement> remapSide(const GeometryRef& ref, const BoundElement& old,
+                                           DefinitionId newDefinition) const;
+    // a, b, c — компоненты решателя сторон a, b и extra[0] (если есть).
+    kernel::Result<Mate> solverMate(const DocumentMate& mate, ComponentId a, ComponentId b, ComponentId c = 0) const;
+    // Исполнения сборки (configurations.cpp).
+    Status checkConfigurationTable(const AssemblyConfigurationTable& table) const;
+    kernel::Result<std::string> columnValue(const AssemblyConfigurationColumn& column) const;
+    Status writeColumnValue(const AssemblyConfigurationColumn& column, const std::string& value,
+                            const LoadOptions& options, ConfigurationActivation& report);
+    void captureConfiguration();
+    void captureInto(AssemblyConfigurationTable& table, std::vector<std::string>& base) const;
+    void pruneConfigurationColumns();  // столбцы удалённых вхождений и сопряжений
+    kernel::Result<ConfigurationActivation> applyConfiguration(const std::string& designation, const LoadOptions& options,
+                                                               const ActivationOptions& activation);
+    std::optional<OccurrencePath> remapPathInto(const OccurrencePath& path, DefinitionId newDefinition) const;
+
+    std::vector<Definition> definitions_;
+    std::vector<DocumentMate> mates_;
+    std::vector<ComponentPattern> patterns_;
+    std::vector<ExplodedView> views_;
+    OccurrenceId nextOccurrence_ = 1;
+    MateId nextMate_ = 1;
+    // Идентификаторы сопряжений внешних подсборок (не сохраняются: файл подсборки читается
+    // заново): отдельное пространство, чтобы не сдвигать nextMate_.
+    MateId nextExternalMate_ = 0x80000000u;
+    PatternId nextPattern_ = 1;
+    std::vector<ReferenceMeshComponent> meshes_;
+    std::vector<modeling::SavedSection> sections_;
+    // mutable: measurements() stores the last value found of each resolved measurement.
+    mutable std::vector<SavedAssemblyMeasurement> measurements_;
+    ReferenceMeshId nextMesh_ = 1;
+    AnalysisSettings analysis_;
+    std::vector<AssemblySensor> sensors_;
+    VisualizationSettings visualization_;
+    mutable SensorAlertMemory sensorAlerts_;  // последнее состояние «сработал»
+    AssemblyConfigurationTable configurations_;
+    std::vector<std::string> configurationBase_;  // по столбцу configurations_
+    // Положения вхождений верхнего уровня, которые были у исполнения при уходе с него
+    // (ключ — обозначение, «» — базовые значения).
+    std::map<std::string, std::map<OccurrenceId, Transform>> configurationPlacements_;
+};
+
+// Положение ↔ TopLoc_Location. Ошибка Unsupported — масштаб или отражение.
+struct LoadedAssembly {
+    AssemblyDocument document;
+    LoadReport report;
+};
+
+TopLoc_Location toLocation(const Transform& t);
+kernel::Result<Transform> fromLocation(const TopLoc_Location& location);
+
+// Мировые положения вхождений верхнего уровня в разнесённом виде: шаг s (с 0) выполнен на
+// clamp(progress − s, 0, 1); смещения шагов суммируются. Документ не меняется.
+kernel::Result<std::map<OccurrenceId, Transform>> explodedPlacements(const AssemblyDocument& document,
+                                                                     const ExplodedView& view, double progress);
+// Смещения вложенных вхождений (шаги ExplodeStep::nested) при том же progress: ключ — полный
+// путь, значение — смещение в мировой СК (смещения одного пути из разных шагов суммируются).
+// Ошибка InvalidInput — путь не существует или короче 2.
+kernel::Result<std::map<OccurrencePath, Vec3>> explodedNestedOffsets(const AssemblyDocument& document,
+                                                                     const ExplodedView& view, double progress);
+
+// CSV таблицы исполнений сборки — тем же кодом, что у деталей (modeling::configurationTableToCsv,
+// configurationTableFromCsv: «;», RFC 4180, CRLF, BOM, десятичная запятая). Заголовок:
+// «designation;name;<столбцы>», столбцы — «suppress:<вхождение>», «configuration:<вхождение>»,
+// «mate:<сопряжение>» (при чтении также «подавить:», «исполнение:», «сопряжение:»); вхождение и
+// сопряжение — по имени, если оно однозначно, иначе «#<ID>». Активное исполнение в CSV не пишется.
+// Заголовок столбца, как в CSV: «suppress:A1», «configuration:Вал», «mate:#7».
+std::string configurationColumnTitle(const AssemblyDocument& document, const AssemblyConfigurationColumn& column);
+std::string configurationTableToCsv(const AssemblyDocument& document, const AssemblyConfigurationTable& table,
+                                    char decimal = '.', bool byteOrderMark = true);
+// Ошибки ParseError: формат CSV (с номером строки), неизвестный вид столбца (material),
+// неизвестное или неоднозначное имя вхождения/сопряжения. Значения проверяет setConfigurationTable.
+kernel::Result<AssemblyConfigurationTable> configurationTableFromCsv(const AssemblyDocument& document,
+                                                                     std::string_view csv);
+
+}  // namespace bendcore::assembly_v2

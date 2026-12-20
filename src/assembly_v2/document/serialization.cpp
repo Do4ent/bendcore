@@ -1,0 +1,1979 @@
+// Собственный формат документа сборки (JSON, docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 10):
+// сохранение, загрузка с миграцией v1 → v2, внешние подсборки, диагностика перемещённых и
+// изменённых источников по каждому затронутому сопряжению.
+
+#include "patterns_internal.hpp"
+
+#include <bendcore/assembly_v2/assembly_document.hpp>
+
+#include <bendcore/kernel/brep_io.hpp>
+
+#include <Standard_Failure.hxx>
+#include <TopExp.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
+#include <TopoDS_TShape.hxx>
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+namespace bendcore::assembly_v2 {
+
+using kernel::Error;
+using kernel::ErrorCode;
+using kernel::Result;
+using json = nlohmann::json;
+
+namespace {
+
+constexpr const char* kFormatName = "bendcore-assembly";
+// Допуск совпадения сигнатуры элемента при загрузке (signatureDistance, безразмерный).
+constexpr double kSignatureTolerance = 1e-6;
+// Относительный допуск отпечатка геометрии детали.
+constexpr double kFingerprintTolerance = 1e-6;
+
+// Ошибка разбора внутри загрузчика; на границе превращается в ParseError, а аппаратный сбой
+// читателя ядра (ErrorCode::Fault, docs/kernel/KERNEL_CORE.md) — в Fault: код не теряется.
+struct FormatError : std::runtime_error {
+    explicit FormatError(const std::string& message, ErrorCode errorCode = ErrorCode::ParseError)
+        : std::runtime_error(message), code(errorCode) {}
+    ErrorCode code;
+};
+
+[[noreturn]] void bad(const std::string& message) { throw FormatError(message); }
+[[noreturn]] void bad(ErrorCode code, const std::string& message) {
+    throw FormatError(message, code == ErrorCode::Fault ? ErrorCode::Fault : ErrorCode::ParseError);
+}
+
+// ---------------------------------------------------------------- base64
+
+constexpr char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+std::string base64Encode(const std::vector<std::uint8_t>& data) {
+    std::string out;
+    out.reserve((data.size() + 2) / 3 * 4);
+    std::size_t i = 0;
+    for (; i + 2 < data.size(); i += 3) {
+        const std::uint32_t v = (data[i] << 16) | (data[i + 1] << 8) | data[i + 2];
+        out += kB64[(v >> 18) & 63];
+        out += kB64[(v >> 12) & 63];
+        out += kB64[(v >> 6) & 63];
+        out += kB64[v & 63];
+    }
+    if (i + 1 == data.size()) {
+        const std::uint32_t v = data[i] << 16;
+        out += kB64[(v >> 18) & 63];
+        out += kB64[(v >> 12) & 63];
+        out += "==";
+    } else if (i + 2 == data.size()) {
+        const std::uint32_t v = (data[i] << 16) | (data[i + 1] << 8);
+        out += kB64[(v >> 18) & 63];
+        out += kB64[(v >> 12) & 63];
+        out += kB64[(v >> 6) & 63];
+        out += '=';
+    }
+    return out;
+}
+
+std::vector<std::uint8_t> base64Decode(const std::string& text) {
+    int table[256];
+    std::fill(std::begin(table), std::end(table), -1);
+    for (int k = 0; k < 64; ++k) table[static_cast<unsigned char>(kB64[k])] = k;
+    std::vector<std::uint8_t> out;
+    out.reserve(text.size() / 4 * 3);
+    std::uint32_t acc = 0;
+    int bits = 0;
+    std::size_t pad = 0;
+    for (char ch : text) {
+        if (ch == '=') {
+            ++pad;
+            continue;
+        }
+        if (pad > 0) bad("base64: data after padding");
+        const int v = table[static_cast<unsigned char>(ch)];
+        if (v < 0) bad("base64: invalid character");
+        acc = (acc << 6) | static_cast<std::uint32_t>(v);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(static_cast<std::uint8_t>((acc >> bits) & 0xFF));
+        }
+    }
+    if (pad > 2 || (text.size() % 4) != 0) bad("base64: invalid length");
+    return out;
+}
+
+// ---------------------------------------------------------------- значения
+
+const json& field(const json& j, const char* key) {
+    if (!j.is_object() || !j.contains(key)) bad(std::string("missing field '") + key + "'");
+    return j.at(key);
+}
+
+double number(const json& j, const char* key) {
+    const json& v = field(j, key);
+    if (!v.is_number()) bad(std::string("field '") + key + "' must be a number");
+    return v.get<double>();
+}
+
+std::uint32_t uid(const json& v, const char* what) {
+    if (!v.is_number_unsigned() && !(v.is_number_integer() && v.get<long long>() >= 0))
+        bad(std::string(what) + " must be a non-negative integer");
+    const auto x = v.get<unsigned long long>();
+    if (x > std::numeric_limits<std::uint32_t>::max()) bad(std::string(what) + " is out of range");
+    return static_cast<std::uint32_t>(x);
+}
+
+std::string text(const json& j, const char* key, const std::string& fallback = {}) {
+    if (!j.contains(key) || j.at(key).is_null()) return fallback;
+    if (!j.at(key).is_string()) bad(std::string("field '") + key + "' must be a string");
+    return j.at(key).get<std::string>();
+}
+
+bool flag(const json& j, const char* key) {
+    if (!j.contains(key)) return false;
+    if (!j.at(key).is_boolean()) bad(std::string("field '") + key + "' must be true or false");
+    return j.at(key).get<bool>();
+}
+
+json vec(const Vec3& v) { return json::array({v.x(), v.y(), v.z()}); }
+
+Vec3 vecFrom(const json& j) {
+    if (!j.is_array() || j.size() != 3) bad("vector must have 3 numbers");
+    for (const json& x : j)
+        if (!x.is_number()) bad("vector must have 3 numbers");
+    return {j[0].get<double>(), j[1].get<double>(), j[2].get<double>()};
+}
+
+json point(const kernel::Point3& p) { return json::array({p[0], p[1], p[2]}); }
+
+kernel::Point3 pointFrom(const json& j) {
+    const Vec3 v = vecFrom(j);
+    return {v.x(), v.y(), v.z()};
+}
+
+json placementJson(const Transform& t) {
+    return {{"position", vec(t.position)},
+            {"rotation", json::array({t.rotation.w(), t.rotation.x(), t.rotation.y(), t.rotation.z()})}};
+}
+
+// v2: {"position": [x, y, z], "rotation": [w, x, y, z]};
+// v1: {"matrix": [r00, r01, r02, tx, r10, r11, r12, ty, r20, r21, r22, tz]}.
+Transform placementFrom(const json& j, int version) {
+    Transform t;
+    if (version == 1) {
+        const json& m = field(j, "matrix");
+        if (!m.is_array() || m.size() != 12) bad("v1 placement matrix must have 12 numbers");
+        Mat3 r;
+        for (int row = 0; row < 3; ++row) {
+            for (int col = 0; col < 3; ++col) r(row, col) = m[row * 4 + col].get<double>();
+            t.position[row] = m[row * 4 + 3].get<double>();
+        }
+        if ((r.transpose() * r - Mat3::Identity()).norm() > 1e-9 || r.determinant() < 0.0)
+            bad("v1 placement matrix is not a rotation");
+        t.rotation = Quat(r).normalized();
+        return t;
+    }
+    t.position = vecFrom(field(j, "position"));
+    const json& q = field(j, "rotation");
+    if (!q.is_array() || q.size() != 4) bad("rotation must be a quaternion [w, x, y, z]");
+    t.rotation = Quat(q[0].get<double>(), q[1].get<double>(), q[2].get<double>(), q[3].get<double>());
+    if (!(t.rotation.norm() > 0.0)) bad("rotation quaternion is zero");
+    // Сохранённый кватернион уже нормирован; повторная нормировка не меняет его более чем на ulp.
+    t.rotation.normalize();
+    return t;
+}
+
+json colorJson(const std::optional<kernel::AssemblyColor>& c) {
+    if (!c) return nullptr;
+    return json::array({c->r, c->g, c->b, c->alpha});
+}
+
+std::optional<kernel::AssemblyColor> colorFrom(const json& j) {
+    if (j.is_null()) return std::nullopt;
+    if (!j.is_array() || j.size() != 4) bad("colour must be [r, g, b, alpha]");
+    kernel::AssemblyColor c{j[0].get<double>(), j[1].get<double>(), j[2].get<double>(), j[3].get<double>()};
+    for (double v : {c.r, c.g, c.b, c.alpha})
+        if (!(v >= 0.0 && v <= 1.0)) bad("colour component outside [0, 1]");
+    return c;
+}
+
+json propertiesJson(const PartProperties& p) {
+    json j = {{"designation", p.designation}, {"name", p.name}, {"material", p.material}};
+    j["density"] = p.density ? json(*p.density) : json(nullptr);
+    if (p.sectionCut) j["sectionCut"] = *p.sectionCut;  // необязательное поле (чертёж, ГОСТ 2.305)
+    if (!p.note.empty()) j["note"] = p.note;             // необязательное поле (спецификация, «Примечание»)
+    if (p.massOverride) j["massOverride"] = *p.massOverride;  // v8: покупное изделие, кг
+    if (p.centerOfMassOverride) j["centerOfMass"] = json::array({(*p.centerOfMassOverride)[0], (*p.centerOfMassOverride)[1], (*p.centerOfMassOverride)[2]});
+    return j;
+}
+
+PartProperties propertiesFrom(const json& j) {
+    PartProperties p;
+    if (j.is_null()) return p;
+    p.designation = text(j, "designation");
+    p.name = text(j, "name");
+    p.material = text(j, "material");
+    if (j.contains("density") && !j.at("density").is_null()) {
+        p.density = number(j, "density");
+        if (!(*p.density >= 0.0)) bad("density must be >= 0");
+    }
+    if (j.contains("sectionCut") && !j.at("sectionCut").is_null()) {
+        if (!j.at("sectionCut").is_boolean()) bad("sectionCut must be a boolean");
+        p.sectionCut = j.at("sectionCut").get<bool>();
+    }
+    if (j.contains("note") && !j.at("note").is_null()) p.note = text(j, "note");
+    if (j.contains("massOverride") && !j.at("massOverride").is_null()) {
+        p.massOverride = number(j, "massOverride");
+        if (!(*p.massOverride > 0.0) || !std::isfinite(*p.massOverride)) bad("massOverride must be > 0");
+    }
+    if (j.contains("centerOfMass") && !j.at("centerOfMass").is_null()) {
+        const json& c = j.at("centerOfMass");
+        if (!c.is_array() || c.size() != 3) bad("centerOfMass must be [x, y, z]");
+        std::array<double, 3> v{};
+        for (int i = 0; i < 3; ++i) {
+            if (!c[i].is_number()) bad("centerOfMass must be numbers");
+            v[i] = c[i].get<double>();
+            if (!std::isfinite(v[i])) bad("centerOfMass must be finite");
+        }
+        if (!p.massOverride) bad("centerOfMass is set without massOverride");
+        p.centerOfMassOverride = v;
+    }
+    return p;
+}
+
+ElementKind kindFrom(const std::string& s) {
+    auto k = modeling::elementKindFromString(s);
+    if (!k) bad("unknown element kind '" + s + "'");
+    return *k;
+}
+
+json signatureJson(const modeling::GeometricSignature& s) {
+    return {{"valid", s.valid},           {"kind", modeling::toString(s.kind)},
+            {"geometry", s.geometry},     {"center", point(s.center)},
+            {"hasDirection", s.hasDirection}, {"direction", point(s.direction)},
+            {"radius", s.radius},         {"size", s.size}};
+}
+
+modeling::GeometricSignature signatureFrom(const json& j) {
+    modeling::GeometricSignature s;
+    s.valid = flag(j, "valid");
+    s.kind = kindFrom(text(j, "kind", "face"));
+    s.geometry = text(j, "geometry");
+    s.center = pointFrom(field(j, "center"));
+    s.hasDirection = flag(j, "hasDirection");
+    s.direction = pointFrom(field(j, "direction"));
+    s.radius = number(j, "radius");
+    s.size = number(j, "size");
+    return s;
+}
+
+template <typename E, std::size_t N>
+E enumFrom(const std::string& s, const E (&values)[N], const char* what) {
+    for (E v : values)
+        if (s == toString(v)) return v;
+    bad(std::string("unknown ") + what + " '" + s + "'");
+}
+
+constexpr MateType kMateTypes[] = {MateType::Coincident, MateType::Concentric, MateType::Distance,
+                                   MateType::Angle,      MateType::Parallel,   MateType::Perpendicular,
+                                   MateType::Tangent,    MateType::Rigid,      MateType::Gear,
+                                   MateType::LimitDistance, MateType::LimitAngle, MateType::Symmetric,
+                                   MateType::Width};
+constexpr EntityUse kUses[] = {EntityUse::Auto, EntityUse::Axis, EntityUse::Point};
+constexpr PatternKind kPatternKinds[] = {PatternKind::Linear, PatternKind::Circular, PatternKind::Feature,
+                                         PatternKind::Curve,  PatternKind::Chain,    PatternKind::Points,
+                                         PatternKind::Table};
+
+const char* alignmentName(Alignment a) {
+    switch (a) {
+        case Alignment::Aligned: return "Aligned";
+        case Alignment::AntiAligned: return "AntiAligned";
+        case Alignment::Closest: return "Closest";
+    }
+    return "Closest";
+}
+
+Alignment alignmentFrom(const std::string& s) {
+    for (Alignment a : {Alignment::Aligned, Alignment::AntiAligned, Alignment::Closest})
+        if (s == alignmentName(a)) return a;
+    bad("unknown alignment '" + s + "'");
+}
+
+// ---------------------------------------------------------------- карта имён
+
+json elementMapJson(const modeling::NamedShape& map) {
+    json j;
+    for (ElementKind kind : {ElementKind::Face, ElementKind::Edge, ElementKind::Vertex}) {
+        json list = json::array();
+        for (const modeling::ElementRecord& r : map.records(kind)) {
+            json e{{"name", r.name},
+                   {"origin", modeling::toString(r.origin)},
+                   {"feature", r.feature},
+                   {"aliases", r.aliases},
+                   {"signature", signatureJson(r.signature)}};
+            // Атрибуты элемента (резьба, зубчатый венец, подшипник, шпонка: «thread.*», «gear.*»,
+            // «bearing.*», «key.*») — по ним чертёж строит условные изображения встроенных деталей.
+            if (!r.attributes.empty()) {
+                json attrs = json::array();
+                for (const auto& [k, v] : r.attributes) attrs.push_back(json::array({k, v}));
+                e["attributes"] = std::move(attrs);
+            }
+            list.push_back(std::move(e));
+        }
+        j[modeling::toString(kind)] = std::move(list);
+    }
+    json del = json::object();
+    for (const auto& [name, d] : map.deletions()) del[name] = {{"feature", d.feature}, {"successors", d.successors}};
+    j["deletions"] = std::move(del);
+    j["bodies"] = map.bodyNames();
+    return j;
+}
+
+Result<modeling::NamedShape> elementMapFrom(const json& j, const TopoDS_Shape& shape) {
+    std::array<std::vector<modeling::ElementRecord>, 3> records;
+    for (ElementKind kind : {ElementKind::Face, ElementKind::Edge, ElementKind::Vertex}) {
+        for (const json& r : field(j, modeling::toString(kind))) {
+            modeling::ElementRecord rec;
+            rec.name = text(r, "name");
+            auto origin = modeling::nameOriginFromString(text(r, "origin"));
+            if (!origin) bad("unknown name origin '" + text(r, "origin") + "'");
+            rec.origin = *origin;
+            rec.feature = text(r, "feature");
+            if (r.contains("aliases")) rec.aliases = r.at("aliases").get<std::vector<std::string>>();
+            rec.signature = signatureFrom(field(r, "signature"));
+            if (r.contains("attributes"))
+                for (const json& kv : r.at("attributes")) {
+                    if (!kv.is_array() || kv.size() != 2 || !kv.at(0).is_string() || !kv.at(1).is_string())
+                        bad("element attribute must be a pair of strings");
+                    rec.attributes.emplace_back(kv.at(0).get<std::string>(), kv.at(1).get<std::string>());
+                }
+            records[static_cast<std::size_t>(kind)].push_back(std::move(rec));
+        }
+    }
+    std::map<std::string, modeling::DeletionRecord> deletions;
+    if (j.contains("deletions"))
+        for (const auto& [name, d] : j.at("deletions").items())
+            deletions[name] = {text(d, "feature"), field(d, "successors").get<std::vector<std::string>>()};
+    std::vector<std::string> bodies;
+    if (j.contains("bodies")) bodies = j.at("bodies").get<std::vector<std::string>>();
+    return modeling::NamedShape::fromRecords(shape, std::move(records), std::move(deletions), std::move(bodies));
+}
+
+// ---------------------------------------------------------------- отпечаток геометрии
+
+// Встроенный BRep детали в каноническом виде (ASSEMBLY_DOCUMENT.md, раздел 10, «Встроенный
+// BRep»): BinTools пишет флаги TShape, и из них Checked и Modified — служебные пометки OCCT, а не
+// геометрия. Checked — «UV-точки грани обновлены» (BRepTools::Update ставит, BRepMesh и любой
+// BRep_Builder::Update* снимают), Modified ставит любой Update*. Тесселяция, которую редактор
+// запрашивает между правками (вызов «только чтение», в журнал правок не входит), снимает Checked у
+// граней детали из STEP/IGES, и текст документа зависел от того, рисовалась ли сборка: повтор
+// журнала после сбоя воркера давал другой текст (docs/ui/APP_SHELL.md, «Восстановление»).
+// Пишутся Checked = false и Modified = true — состояние после любой правки, при чтении оно лишь
+// заставляет BRepTools::Update пересчитать UV-точки; флаги фигуры после записи возвращаются как
+// были (сохранение документ не меняет).
+Result<std::vector<std::uint8_t>> canonicalBrep(const TopoDS_Shape& shape) {
+    TopTools_IndexedMapOfShape all;
+    TopExp::MapShapes(shape, all);
+    std::vector<std::pair<Handle(TopoDS_TShape), std::pair<bool, bool>>> saved;
+    saved.reserve(static_cast<std::size_t>(all.Extent()));
+    struct Restore {
+        decltype(saved)& flags;
+        ~Restore() {
+            // В обратном порядке: TShape, встреченная с разными положениями, записана не раз.
+            for (auto it = flags.rbegin(); it != flags.rend(); ++it) {
+                const auto& [t, f] = *it;
+                t->Modified(f.second);
+                t->Checked(f.first);  // после Modified: Modified(true) сбрасывает Checked
+            }
+        }
+    } restore{saved};
+    for (int i = 1; i <= all.Extent(); ++i) {
+        const Handle(TopoDS_TShape)& t = all(i).TShape();
+        saved.push_back({t, {t->Checked(), t->Modified()}});
+        t->Modified(true);
+        t->Checked(false);
+    }
+    return kernel::writeBrepBinary(kernel::Shape(shape));
+}
+
+json fingerprintJson(const Definition& d) {
+    json j;
+    j["faces"] = d.topology->faces().size();
+    j["edges"] = d.topology->edges().size();
+    j["vertices"] = d.topology->vertices().size();
+    const kernel::Shape s(d.shape);
+    if (auto a = s.surfaceProperties()) j["area"] = a.value().area;
+    if (auto v = s.volumeProperties()) j["volume"] = v.value().volume;
+    if (auto b = s.boundingBox())
+        j["box"] = {b.value().min[0], b.value().min[1], b.value().min[2],
+                    b.value().max[0], b.value().max[1], b.value().max[2]};
+    return j;
+}
+
+// Пусто — геометрия совпадает с сохранённой; иначе — описание первого различия.
+std::string fingerprintDifference(const json& saved, const json& current) {
+    for (const char* k : {"faces", "edges", "vertices"})
+        if (saved.value(k, -1LL) != current.value(k, -1LL))
+            return std::string(k) + " " + std::to_string(saved.value(k, -1LL)) + " -> " +
+                   std::to_string(current.value(k, -1LL));
+    double scale = 1.0;
+    if (saved.contains("box")) {
+        const auto& b = saved.at("box");
+        scale = std::max(1.0, std::hypot(b[3].get<double>() - b[0].get<double>(), b[4].get<double>() - b[1].get<double>(),
+                                         b[5].get<double>() - b[2].get<double>()));
+    }
+    for (const char* k : {"area", "volume"}) {
+        if (saved.contains(k) != current.contains(k)) return std::string(k) + " appeared or disappeared";
+        if (!saved.contains(k)) continue;
+        const double a = saved.at(k).get<double>(), b = current.at(k).get<double>();
+        if (std::abs(a - b) > kFingerprintTolerance * std::max(1.0, std::abs(a))) {
+            std::ostringstream s;
+            s << k << " " << a << " -> " << b;
+            return s.str();
+        }
+    }
+    if (saved.contains("box") && current.contains("box"))
+        for (int i = 0; i < 6; ++i)
+            if (std::abs(saved.at("box")[i].get<double>() - current.at("box")[i].get<double>()) >
+                kFingerprintTolerance * scale)
+                return "bounding box changed";
+    return {};
+}
+
+double modelScale(const TopoDS_Shape& shape) {
+    auto b = kernel::Shape(shape).boundingBox();
+    if (!b) return 1.0;
+    const auto& x = b.value();
+    const double d = std::hypot(x.max[0] - x.min[0], x.max[1] - x.min[1], x.max[2] - x.min[2]);
+    return d > 0.0 ? d : 1.0;
+}
+
+std::shared_ptr<const kernel::TopologyIndex> topologyOf(const TopoDS_Shape& shape) {
+    auto index = kernel::TopologyIndex::build(kernel::Shape(shape));
+    if (!index) bad("cannot index part shape: " + index.error().message);
+    return std::make_shared<const kernel::TopologyIndex>(std::move(index).value());
+}
+
+// ---------------------------------------------------------------- пути источников
+
+std::string joinSource(const std::string& dir, const std::string& source) {
+    if (dir.empty() || source.empty()) return source;
+    const std::filesystem::path p(source);
+    if (p.is_absolute()) return source;
+    return (std::filesystem::path(dir) / p).lexically_normal().generic_string();
+}
+
+std::string directoryOf(const std::string& source) {
+    return std::filesystem::path(source).parent_path().generic_string();
+}
+
+// Цепочка загружаемых внешних подсборок (пути относительно документа верхнего уровня).
+thread_local std::vector<std::string> g_loadStack;
+thread_local std::string g_loadPrefix;
+
+LoadOptions nestedOptions(const LoadOptions& outer, const std::string& dir) {
+    LoadOptions o;
+    if (outer.parts) o.parts = [p = outer.parts, dir](const std::string& s) { return p(joinSource(dir, s)); };
+    if (outer.assemblies)
+        o.assemblies = [a = outer.assemblies, dir](const std::string& s) { return a(joinSource(dir, s)); };
+    return o;
+}
+
+// Документ внешней подсборки по источнику «<путь>[#<исполнение>]»: с исполнением — оно
+// активируется в загруженном документе (подстановка и решение его сопряжений).
+Result<LoadedAssembly> loadExternal(const std::string& sourceWithConfiguration, const LoadOptions& options) {
+    if (!options.assemblies) return Error{ErrorCode::InvalidInput, "no reader for subassembly documents"};
+    const auto [source, configuration] = splitConfigurationSource(sourceWithConfiguration);
+    const std::string key = joinSource(g_loadPrefix, source);
+    if (std::find(g_loadStack.begin(), g_loadStack.end(), key) != g_loadStack.end()) {
+        std::string chain;
+        for (const std::string& s : g_loadStack) chain += s + " -> ";
+        return Error{ErrorCode::InvalidInput, "cycle of external subassemblies: " + chain + key};
+    }
+    auto text = options.assemblies(source);
+    if (!text) return Error{text.error().code, "cannot read subassembly '" + source + "': " + text.error().message};
+    const std::string savedPrefix = g_loadPrefix;
+    g_loadStack.push_back(key);
+    g_loadPrefix = directoryOf(key);
+    auto loaded = AssemblyDocument::fromJson(text.value(), nestedOptions(options, directoryOf(source)));
+    if (!loaded) {
+        g_loadStack.pop_back();
+        g_loadPrefix = savedPrefix;
+        return Error{loaded.error().code, "subassembly '" + source + "': " + loaded.error().message};
+    }
+    if (!configuration.empty()) {
+        auto a = loaded.value().document.activateConfiguration(configuration, nestedOptions(options, directoryOf(source)));
+        if (!a) {
+            g_loadStack.pop_back();
+            g_loadPrefix = savedPrefix;
+            return Error{a.error().code, "subassembly '" + source + "', configuration '" + configuration +
+                                             "': " + a.error().message};
+        }
+    }
+    g_loadStack.pop_back();
+    g_loadPrefix = savedPrefix;
+    return loaded;
+}
+
+}  // namespace
+
+Result<TopoDS_Shape> canonicalPartShape(const TopoDS_Shape& shape) {
+    auto bytes = canonicalBrep(shape);
+    if (!bytes) return bytes.error();
+    auto read = kernel::readBrepBinary(bytes.value());
+    if (!read) return read.error();
+    return read.value().occt();
+}
+
+const char* toString(SourceStatus status) noexcept {
+    switch (status) {
+        case SourceStatus::Embedded: return "Embedded";
+        case SourceStatus::Loaded: return "Loaded";
+        case SourceStatus::Changed: return "Changed";
+        case SourceStatus::MissingEmbedded: return "MissingEmbedded";
+        case SourceStatus::Missing: return "Missing";
+        case SourceStatus::AssemblyLoaded: return "AssemblyLoaded";
+        case SourceStatus::AssemblyMissing: return "AssemblyMissing";
+    }
+    return "Unknown";
+}
+
+const char* toString(MateOutcome outcome) noexcept {
+    switch (outcome) {
+        case MateOutcome::Kept: return "Kept";
+        case MateOutcome::Remapped: return "Remapped";
+        case MateOutcome::Broken: return "Broken";
+    }
+    return "Unknown";
+}
+
+// ---------------------------------------------------------------- внешние подсборки
+
+Status AssemblyDocument::mergeExternal(DefinitionId target, const AssemblyDocument& sub, const std::string& subSource) {
+    const std::string dir = directoryOf(subSource);
+    std::vector<DefinitionId> map(sub.definitions_.size(), 0);
+    map[0] = target;
+    for (std::size_t i = 1; i < sub.definitions_.size(); ++i) {
+        const Definition& sd = sub.definitions_[i];
+        const std::string source = joinSource(dir, sd.source);
+        if (sd.kind == DefinitionKind::Part && !source.empty()) {
+            // Деталь из того же файла уже есть в документе — одно определение (BOM, замена).
+            auto same = std::find_if(definitions_.begin(), definitions_.end(), [&](const Definition& d) {
+                return d.kind == DefinitionKind::Part && d.source == source;
+            });
+            if (same != definitions_.end()) {
+                map[i] = same->id;
+                continue;
+            }
+        }
+        Definition d = sd;
+        d.id = static_cast<DefinitionId>(definitions_.size());
+        d.source = source;
+        d.external = true;
+        d.occurrences.clear();
+        d.mates.clear();  // сопряжения переносятся ниже с новыми номерами вхождений
+        map[i] = d.id;
+        definitions_.push_back(std::move(d));
+    }
+    std::map<OccurrenceId, OccurrenceId> idMap;  // вхождение файла подсборки → вхождение документа
+    for (std::size_t i = 0; i < sub.definitions_.size(); ++i) {
+        if (sub.definitions_[i].kind != DefinitionKind::Assembly) continue;
+        for (const Occurrence& so : sub.definitions_[i].occurrences) {
+            Occurrence o;
+            o.id = nextOccurrence_++;
+            idMap[so.id] = o.id;
+            o.name = so.name;
+            o.definition = map[so.definition];
+            o.placement = so.placement;
+            o.color = so.color;
+            o.suppressed = so.suppressed;
+            o.designation = so.designation;
+            o.sourceId = so.sourceId.value_or(so.id);
+            definitions_[map[i]].occurrences.push_back(std::move(o));
+        }
+    }
+    // Сопряжения подсборки (её файла и вложенных определений) — сопряжения определения: решаются,
+    // когда вхождение подсборки гибкое. Только для чтения, в файл документа не пишутся.
+    auto importMates = [&](const std::vector<DocumentMate>& from, DefinitionId into) {
+        for (const DocumentMate& sm : from) {
+            DocumentMate m = sm;
+            bool known = true;
+            for (std::size_t side = 0; side < m.spec.sideCount(); ++side) {
+                GeometryRef* r = &m.spec.side(side);
+                r->instance.reset();
+                for (OccurrenceId& id : r->path) {
+                    auto it = idMap.find(id);
+                    if (it == idMap.end()) known = false;
+                    else id = it->second;
+                }
+            }
+            if (!known) continue;
+            for (BoundElement& b : m.bound)
+                if (b.definition < map.size()) b.definition = map[b.definition];
+            for (BoundElement& b : m.extraBound)
+                if (b.definition < map.size()) b.definition = map[b.definition];
+            m.id = nextExternalMate_++;
+            definitions_[into].mates.push_back(std::move(m));
+        }
+    };
+    importMates(sub.mates_, target);
+    for (std::size_t i = 1; i < sub.definitions_.size(); ++i)
+        if (sub.definitions_[i].kind == DefinitionKind::Assembly && !sub.definitions_[i].mates.empty() &&
+            map[i] != target && definitions_[map[i]].external)
+            importMates(sub.definitions_[i].mates, map[i]);
+    ReplaceReport ignored;
+    revalidateList(definitions_[target].mates, ignored);
+    for (std::size_t i = 1; i < sub.definitions_.size(); ++i)
+        if (sub.definitions_[i].kind == DefinitionKind::Assembly && map[i] != target && definitions_[map[i]].external)
+            revalidateList(definitions_[map[i]].mates, ignored);
+    return std::monostate{};
+}
+
+Result<DefinitionId> AssemblyDocument::addSubassemblyFromSource(std::string name, std::string source,
+                                                                const LoadOptions& options, PartProperties properties) {
+    if (source.empty()) return Error{ErrorCode::InvalidInput, "subassembly source is empty"};
+    auto loaded = loadExternal(source, options);
+    if (!loaded) return loaded.error();
+    const AssemblyDocument& sub = loaded.value().document;
+    if (properties.designation.empty() && properties.name.empty() && properties.material.empty() &&
+        !properties.density)
+        properties = sub.configurationProperties();
+    auto id = addSubassembly(name.empty() ? sub.name() : std::move(name), std::move(properties));
+    if (!id) return id;
+    definitions_[id.value()].source = source;
+    definitions_[id.value()].color = sub.definitions_[0].color;
+    if (auto m = mergeExternal(id.value(), sub, source); !m) return m.error();
+    return id;
+}
+
+Result<ReplaceReport> AssemblyDocument::setOccurrenceConfiguration(OccurrenceId id, const std::string& configuration,
+                                                                 const LoadOptions& options) {
+    if (auto e = checkEditable(id); !e) return e.error();
+    const Occurrence* o = findOccurrence(id);
+    if (definitions_[o->definition].kind == DefinitionKind::Part)
+        return setOccurrenceConfiguration(id, configuration, options.parts);
+    if (o->pattern) return Error{ErrorCode::InvalidInput, "occurrence " + std::to_string(id) + " is a pattern instance; set the configuration of the seed"};
+    const Definition& old = definitions_[o->definition];
+    if (old.source.empty() || old.external)
+        return Error{ErrorCode::InvalidInput, "occurrence " + std::to_string(id) +
+                                                  " is a subassembly without a source document: configurations need one"};
+    const std::string path = splitConfigurationSource(old.source).first;
+    const std::string source = configurationSource(path, configuration);
+    if (source == old.source) return ReplaceReport{};
+    std::optional<DefinitionId> target;
+    for (const Definition& d : definitions_)
+        if (d.kind == DefinitionKind::Assembly && d.source == source && !d.external) target = d.id;
+    if (!target) {
+        auto loaded = loadExternal(source, options);
+        if (!loaded) return loaded.error();
+        const AssemblyDocument& sub = loaded.value().document;
+        // Свойства исполнения подсборки (обозначение и наименование строки её таблицы) поверх
+        // свойств прежнего определения; материал и плотность сборки — прежние.
+        PartProperties props = old.properties;
+        const PartProperties from = configuration.empty() ? sub.definitions_[0].properties : sub.configurationProperties();
+        if (!from.designation.empty()) props.designation = from.designation;
+        if (!from.name.empty()) props.name = from.name;
+        std::string name = splitConfigurationSource(old.name).first;
+        if (!configuration.empty()) name += "#" + configuration;
+        const std::optional<kernel::AssemblyColor> color = old.color;
+        auto added = addSubassembly(std::move(name), std::move(props));
+        if (!added) return added.error();
+        definitions_[added.value()].source = source;
+        definitions_[added.value()].color = color;
+        if (auto m = mergeExternal(added.value(), sub, source); !m) return m.error();
+        target = added.value();
+    }
+    // Ссылки сопряжений внутрь подсборки — на вхождения нового состава (по ID в файле).
+    for (DocumentMate& m : mates_)
+        for (std::size_t k = 0; k < m.spec.sideCount(); ++k) {
+            GeometryRef* r = &m.spec.side(k);
+            if (r->path.size() > 1 && r->path[0] == id)
+                if (auto p = remapPathInto(r->path, *target)) r->path = std::move(*p);
+        }
+    for (ComponentPattern& p : patterns_)
+        if (auto* f = std::get_if<FeaturePatternSpec>(&p.spec))
+            if (f->seedHole.path.size() > 1 && f->seedHole.path[0] == id)
+                if (auto np = remapPathInto(f->seedHole.path, *target)) f->seedHole.path = std::move(*np);
+    return replaceOccurrenceDefinition(id, *target);
+}
+
+// ---------------------------------------------------------------- сохранение
+
+Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
+    try {
+        // Определения, достижимые без захода внутрь внешних подсборок.
+        std::set<DefinitionId> reachable;
+        std::function<void(DefinitionId)> visit = [&](DefinitionId id) {
+            if (!reachable.insert(id).second) return;
+            if (isReadOnlyAssembly(id)) return;
+            for (const Occurrence& o : definitions_[id].occurrences) visit(o.definition);
+        };
+        visit(root());
+
+        // Локальный ID вхождения в пути: в составе внешней подсборки — ID из её файла.
+        auto localId = [&](OccurrenceId id) -> OccurrenceId {
+            const Occurrence* o = findOccurrence(id);
+            return o && o->sourceId ? *o->sourceId : id;
+        };
+        auto refJson = [&](const GeometryRef& r) {
+            json path = json::array();
+            for (std::size_t k = 0; k < r.path.size(); ++k) path.push_back(k == 0 ? r.path[0] : localId(r.path[k]));
+            json j = {{"path", path}, {"kind", modeling::toString(r.element.kind)}, {"use", toString(r.use)}};
+            if (r.element.index) j["index"] = *r.element.index;
+            if (!r.element.name.empty()) j["name"] = r.element.name;
+            // Ссылка через экземпляр массива — по ключу (path[0] — его вхождение при сохранении).
+            if (r.instance) j["instance"] = {{"pattern", r.instance->pattern}, {"key", r.instance->key}};
+            return j;
+        };
+        auto boundJson = [](const BoundElement& b) {
+            return json{{"index", b.index}, {"signature", signatureJson(b.signature)}};
+        };
+        auto occurrenceJson = [&](const Occurrence& o) {
+            json j = {{"id", o.id},           {"name", o.name},       {"definition", o.definition},
+                      {"placement", placementJson(o.placement)},     {"fixed", o.fixed},
+                      {"color", colorJson(o.color)}, {"suppressed", o.suppressed}, {"designation", o.designation}};
+            if (o.pattern) j["pattern"] = *o.pattern;
+            if (o.flexible) {
+                // Гибкая подсборка (v7): положения и фиксация деталей этого вхождения, полный состав.
+                j["flexible"] = true;
+                json flex = json::array();
+                for (const auto& [path, pose] : flexiblePoseList(o, false)) {
+                    json p = json::array();
+                    for (std::size_t k = 0; k < path.size(); ++k) p.push_back(k == 0 ? path[0] : localId(path[k]));
+                    flex.push_back({{"path", std::move(p)}, {"placement", placementJson(pose.placement)}, {"fixed", pose.fixed}});
+                }
+                j["flex"] = std::move(flex);
+            }
+            return j;
+        };
+        auto mateJson = [&](const DocumentMate& m) {
+            json j = {{"id", m.id},
+                      {"type", toString(m.spec.type)},
+                      {"name", m.spec.name},
+                      {"a", refJson(m.spec.a)},
+                      {"b", refJson(m.spec.b)},
+                      {"value", m.spec.value},
+                      {"alignment", alignmentName(m.spec.alignment)},
+                      {"internalTangency", m.spec.internalTangency},
+                      {"suppressed", m.suppressed},
+                      {"bound", json::array({boundJson(m.bound[0]), boundJson(m.bound[1])})}};
+            // v6: сопряжения уровня 2. Поля пишутся только когда задействованы.
+            if (m.spec.type == MateType::LimitDistance || m.spec.type == MateType::LimitAngle)
+                j["valueMax"] = m.spec.valueMax;
+            if (m.spec.lockRotation) j["lockRotation"] = true;
+            if (m.lockPhase) j["lockPhase"] = *m.lockPhase;
+            if (!m.spec.extra.empty()) {
+                json extra = json::array(), extraBound = json::array();
+                for (std::size_t k = 0; k < m.spec.extra.size(); ++k) {
+                    extra.push_back(refJson(m.spec.extra[k]));
+                    extraBound.push_back(boundJson(m.extraBound[k]));
+                }
+                j["extra"] = std::move(extra);
+                j["extraBound"] = std::move(extraBound);
+            }
+            if (m.rigidRelative) j["rigidRelative"] = placementJson(*m.rigidRelative);
+            if (m.gearPhase) j["gearPhase"] = json::array({(*m.gearPhase)(0), (*m.gearPhase)(1)});
+            if (m.broken()) j["broken"] = m.brokenReason;
+            return j;
+        };
+
+        json doc;
+        doc["format"] = kFormatName;
+        doc["version"] = kFormatVersion;
+        doc["name"] = name();
+        doc["properties"] = propertiesJson(definitions_[0].properties);
+        doc["color"] = colorJson(definitions_[0].color);
+        doc["next"] = {{"occurrence", nextOccurrence_}, {"mate", nextMate_}, {"pattern", nextPattern_}, {"referenceMesh", nextMesh_}};
+
+        json defs = json::array();
+        for (std::size_t i = 1; i < definitions_.size(); ++i) {
+            const Definition& d = definitions_[i];
+            if (d.external && !reachable.count(d.id)) continue;  // принадлежит файлу внешней подсборки
+            json j = {{"id", d.id},
+                      {"kind", d.kind == DefinitionKind::Part ? "part" : "assembly"},
+                      {"name", d.name},
+                      {"properties", propertiesJson(d.properties)},
+                      {"color", colorJson(d.color)}};
+            if (!d.source.empty()) j["source"] = d.source;
+            if (d.kind == DefinitionKind::Part) {
+                j["revision"] = d.revision;
+                if (d.mirror) {
+                    j["mirror"] = {{"source", d.mirror->source}, {"plane", d.mirror->plane}};
+                    if (!d.mirror->document.empty()) j["mirror"]["document"] = d.mirror->document;
+                }
+                if (!d.partPatterns.empty()) {
+                    json pp = json::array();
+                    for (const PartFeaturePattern& p : d.partPatterns) {
+                        json tr = json::array();
+                        for (const Transform& t : p.transforms) tr.push_back(placementJson(t));
+                        pp.push_back({{"feature", p.feature}, {"label", p.label}, {"type", p.type}, {"keys", p.keys},
+                                      {"transforms", tr}});
+                    }
+                    j["partPatterns"] = std::move(pp);
+                }
+                json fc = json::array();
+                for (const kernel::FaceColor& f : d.faceColors) fc.push_back({{"face", f.faceIndex}, {"color", colorJson(f.color)}});
+                j["faceColors"] = std::move(fc);
+                if (!d.shape.IsNull()) {
+                    j["fingerprint"] = fingerprintJson(d);
+                    if (options.embedGeometry && (options.embedSourcedGeometry || d.source.empty())) {
+                        auto bytes = canonicalBrep(d.shape);
+                        if (!bytes) return Error{bytes.error().code, "part '" + d.name + "': " + bytes.error().message};
+                        j["brep"] = base64Encode(bytes.value());
+                        if (d.elementMap) j["elementMap"] = elementMapJson(*d.elementMap);
+                    }
+                }
+            } else if (!isReadOnlyAssembly(d.id) || d.source.empty()) {
+                json occ = json::array();
+                for (const Occurrence& o : d.occurrences) occ.push_back(occurrenceJson(o));
+                j["occurrences"] = std::move(occ);
+                if (!d.mates.empty()) {
+                    json dm = json::array();
+                    for (const DocumentMate& m : d.mates) dm.push_back(mateJson(m));
+                    j["mates"] = std::move(dm);
+                }
+            }
+            defs.push_back(std::move(j));
+        }
+        doc["definitions"] = std::move(defs);
+        json top = json::array();
+        for (const Occurrence& o : topLevel()) top.push_back(occurrenceJson(o));
+        doc["occurrences"] = std::move(top);
+
+        json mates = json::array();
+        for (const DocumentMate& m : mates_) mates.push_back(mateJson(m));
+        doc["mates"] = std::move(mates);
+
+        json patterns = json::array();
+        for (const ComponentPattern& p : patterns_) {
+            json j = {{"id", p.id}, {"kind", toString(p.kind)}, {"seed", p.seed}, {"instances", p.instances},
+                      {"keys", p.keys}};
+            j["reference"] = p.reference ? json(*p.reference) : json(nullptr);
+            const auto curveJson = [&](const PatternCurve& c) {
+                json cj = json::object();
+                json segs = json::array();
+                for (const CurveSegment& sg : c.segments) {
+                    if (sg.kind == CurveSegment::Kind::Line)
+                        segs.push_back({{"kind", "line"}, {"p0", vec(sg.p0)}, {"p1", vec(sg.p1)}});
+                    else
+                        segs.push_back({{"kind", "arc"}, {"center", vec(sg.center)}, {"axis", vec(sg.axis)},
+                                        {"start", vec(sg.p0)}, {"sweep", sg.sweep}});
+                }
+                cj["segments"] = std::move(segs);
+                if (c.edge) cj["edge"] = refJson(*c.edge);
+                if (c.normal) cj["normal"] = vec(*c.normal);
+                return cj;
+            };
+            if (const auto* l = std::get_if<LinearPatternSpec>(&p.spec)) {
+                j["spec"] = {{"direction", vec(l->direction)}, {"spacing", l->spacing},     {"count", l->count},
+                             {"direction2", vec(l->direction2)}, {"spacing2", l->spacing2}, {"count2", l->count2}};
+            } else if (const auto* c = std::get_if<CircularPatternSpec>(&p.spec)) {
+                j["spec"] = {{"axisPoint", vec(c->axisPoint)}, {"axisDirection", vec(c->axisDirection)},
+                             {"angleStep", c->angleStep},      {"count", c->count}};
+            } else if (const auto* cv = std::get_if<CurvePatternSpec>(&p.spec)) {
+                j["spec"] = {{"curve", curveJson(cv->curve)}, {"count", cv->count}, {"step", cv->step},
+                             {"offset", cv->offset},          {"orient", cv->orient}};
+            } else if (const auto* ch = std::get_if<ChainPatternSpec>(&p.spec)) {
+                j["spec"] = {{"curve", curveJson(ch->curve)}, {"pitch", ch->pitch}, {"count", ch->count},
+                             {"offset", ch->offset},          {"alternateAngle", ch->alternateAngle}};
+            } else if (const auto* pt = std::get_if<PointsPatternSpec>(&p.spec)) {
+                json pts = json::array();
+                for (const PatternPoint& q : pt->points) {
+                    json qj = {{"position", vec(q.position)}};
+                    if (q.vertex) qj["vertex"] = refJson(*q.vertex);
+                    pts.push_back(std::move(qj));
+                }
+                j["spec"] = {{"points", std::move(pts)}};
+                if (pt->anchor) j["spec"]["anchor"] = vec(*pt->anchor);
+            } else if (const auto* tb = std::get_if<TablePatternSpec>(&p.spec)) {
+                json rows = json::array();
+                for (const TableRow& r : tb->rows)
+                    rows.push_back({{"key", r.key}, {"position", vec(r.position)}, {"rotation", vec(r.rotationDegrees)}});
+                j["spec"] = {{"rows", std::move(rows)}};
+                if (tb->anchor) j["spec"]["anchor"] = vec(*tb->anchor);
+            } else {
+                const auto& f = std::get<FeaturePatternSpec>(p.spec);
+                j["spec"] = {{"seedHole", refJson(f.seedHole)}, {"tolerance", f.tolerance}};
+                j["spec"]["radius"] = f.radius ? json(*f.radius) : json(nullptr);
+                if (!f.partPattern.empty()) j["spec"]["partPattern"] = f.partPattern;
+                if (p.holeBound) j["holeBound"] = boundJson(*p.holeBound);
+            }
+            if (!skipOf(p.spec).empty()) j["skip"] = skipOf(p.spec);
+            patterns.push_back(std::move(j));
+        }
+        doc["patterns"] = std::move(patterns);
+
+        json views = json::array();
+        for (const ExplodedView& v : views_) {
+            json steps = json::array();
+            for (const ExplodeStep& s : v.steps) {
+                json step = {{"occurrences", s.occurrences}, {"direction", vec(s.direction)}, {"distance", s.distance}};
+                if (!s.nested.empty()) {
+                    json nested = json::array();
+                    for (const OccurrencePath& path : s.nested) {
+                        json p = json::array();
+                        for (std::size_t k = 0; k < path.size(); ++k) p.push_back(k == 0 ? path[0] : localId(path[k]));
+                        nested.push_back(std::move(p));
+                    }
+                    step["nested"] = std::move(nested);
+                }
+                steps.push_back(std::move(step));
+            }
+            views.push_back({{"name", v.name}, {"steps", std::move(steps)}});
+        }
+        doc["explodedViews"] = std::move(views);
+
+        if (!meshes_.empty()) {
+            json meshes = json::array();
+            for (const ReferenceMeshComponent& m : meshes_) {
+                meshes.push_back({{"id", m.id},
+                                  {"name", m.name},
+                                  {"fileName", m.fileName},
+                                  {"format", kernel::toString(m.format)},
+                                  {"unit", m.unit},
+                                  {"placement", placementJson(m.placement)},
+                                  {"visible", m.visible},
+                                  {"opacity", m.opacity},
+                                  {"data", base64Encode(std::vector<std::uint8_t>(m.data->begin(), m.data->end()))}});
+            }
+            doc["referenceMeshes"] = std::move(meshes);
+        }
+
+        if (!(analysis_ == AnalysisSettings{})) {
+            doc["analysis"] = {{"clearanceThreshold", analysis_.clearanceThreshold},
+                               {"coaxialityTolerance", analysis_.coaxialityTolerance},
+                               {"coaxialityAngle", analysis_.coaxialityAngle},
+                               {"diameterTolerance", analysis_.diameterTolerance},
+                               {"interferenceVolumeTolerance", analysis_.interferenceVolumeTolerance},
+                               {"fastenerFilter", analysis_.fastenerFilter},
+                               {"separateCoincidentFaces", analysis_.separateCoincidentFaces}};
+        }
+        if (!sensors_.empty()) {
+            auto pathJson = [&](const OccurrencePath& p) {
+                json path = json::array();
+                for (std::size_t k = 0; k < p.size(); ++k) path.push_back(k == 0 ? p[0] : localId(p[k]));
+                return path;
+            };
+            json arr = json::array();
+            for (const AssemblySensor& e : sensors_) {
+                json o = {{"id", e.id},   {"name", e.name},           {"kind", toString(e.kind)},
+                          {"condition", toString(e.condition)},       {"threshold", e.threshold},
+                          {"enabled", e.enabled}};
+                if (e.condition == SensorCondition::OutsideRange) o["thresholdMax"] = e.thresholdMax;
+                if (e.kind != SensorKind::Distance) {
+                    json a = json::array();
+                    for (const OccurrencePath& p : e.a) a.push_back(pathJson(p));
+                    o["a"] = std::move(a);
+                }
+                if (e.kind == SensorKind::Clearance) {
+                    json b = json::array();
+                    for (const OccurrencePath& p : e.b) b.push_back(pathJson(p));
+                    o["b"] = std::move(b);
+                }
+                if (e.kind == SensorKind::Distance) o["measurement"] = e.measurement;
+                arr.push_back(std::move(o));
+            }
+            doc["sensors"] = std::move(arr);
+        }
+        if (!(visualization_ == VisualizationSettings{})) {
+            doc["visualization"] = {{"mode", toString(visualization_.mode)},
+                                    {"property", visualization_.property},
+                                    {"descending", visualization_.descending}};
+        }
+        if (!sections_.empty()) {
+            json arr = json::array();
+            for (const modeling::SavedSection& e : sections_) {
+                arr.push_back({{"id", e.id}, {"name", e.name}, {"plane", modeling::toString(e.axis)},
+                               {"offset", e.offset}, {"flip", e.flip}, {"visible", e.visible}});
+            }
+            doc["sections"] = std::move(arr);
+        }
+        if (!measurements_.empty()) {
+            json arr = json::array();
+            // Значение висячего измерения — последнее найденное.
+            for (const AssemblyMeasurementInfo& i : measurements()) {
+                const SavedAssemblyMeasurement& e = i.saved;
+                json o = {{"id", e.id}, {"label", e.label}, {"type", modeling::toString(e.type)},
+                          {"a", refJson(e.a)}, {"value", i.value}, {"unit", i.unit}};
+                if (e.b) o["b"] = refJson(*e.b);
+                arr.push_back(std::move(o));
+            }
+            doc["measurements"] = std::move(arr);
+        }
+
+        if (!configurations_.empty()) {
+            const AssemblyConfigurationTable table = configurationTable();
+            json cols = json::array();
+            for (const AssemblyConfigurationColumn& c : table.columns)
+                cols.push_back({{"kind", toString(c.kind)}, {"target", c.target}});
+            json rows = json::array();
+            for (const AssemblyConfiguration& r : table.rows)
+                rows.push_back({{"designation", r.designation}, {"name", r.name}, {"cells", r.cells}});
+            json placements = json::array();
+            for (const auto& [designation, poses] : configurationPlacements_) {
+                if (designation == table.active) continue;  // положения активного — в вхождениях
+                json list = json::array();
+                for (const auto& [id, t] : poses) list.push_back({{"occurrence", id}, {"placement", placementJson(t)}});
+                placements.push_back({{"configuration", designation}, {"occurrences", std::move(list)}});
+            }
+            doc["configurations"] = {{"columns", std::move(cols)}, {"rows", std::move(rows)}, {"active", table.active},
+                                     {"base", configurationBase()}, {"placements", std::move(placements)}};
+        }
+        return doc.dump(options.indent);
+    } catch (const Standard_Failure& e) {
+        return Error{ErrorCode::OperationFailed, std::string("OCCT exception while saving: ") + e.what()};
+    } catch (const json::exception& e) {
+        return Error{ErrorCode::OperationFailed, std::string("JSON error while saving: ") + e.what()};
+    }
+}
+
+// ---------------------------------------------------------------- загрузка
+
+class JsonLoader {
+public:
+    explicit JsonLoader(const LoadOptions& options) : options_(options) {}
+
+    Result<LoadedAssembly> load(std::string_view textIn) {
+        json j;
+        try {
+            j = json::parse(textIn);
+        } catch (const json::exception& e) {  // parse_error и out_of_range (переполнение числа: 1e999)
+            return Error{ErrorCode::ParseError, std::string("assembly document is not JSON: ") + e.what()};
+        }
+        try {
+            if (!j.is_object() || text(j, "format") != kFormatName)
+                return Error{ErrorCode::ParseError, "not a bendcore assembly document (format != 'bendcore-assembly')"};
+            const json& v = field(j, "version");
+            if (!v.is_number_integer()) bad("version must be an integer");
+            version_ = v.get<int>();
+            if (version_ > AssemblyDocument::kFormatVersion)
+                return Error{ErrorCode::Unsupported, "assembly document version " + std::to_string(version_) +
+                                                         " is newer than supported " +
+                                                         std::to_string(AssemblyDocument::kFormatVersion)};
+            if (version_ < 1) bad("invalid version " + std::to_string(version_));
+            LoadedAssembly out{AssemblyDocument(text(j, "name", "Assembly")), {}};
+            doc_ = &out.document;
+            report_ = &out.report;
+            report_->fileVersion = version_;
+            report_->migrated = version_ < AssemblyDocument::kFormatVersion;
+            if (j.contains("properties")) doc_->definitions_[0].properties = propertiesFrom(j.at("properties"));
+            if (j.contains("color")) doc_->definitions_[0].color = colorFrom(j.at("color"));
+            readDefinitions(j);
+            readExternals();
+            readFlexible();
+            readMates(j);
+            readPatterns(j);
+            readViews(j);
+            readMeshes(j);
+            readSavedViews(j);
+            readAnalysis(j);
+            readSensors(j);
+            readConfigurations(j);
+            finish();
+            return out;
+        } catch (const FormatError& e) {
+            return Error{e.code, std::string("assembly document: ") + e.what()};
+        } catch (const json::exception& e) {
+            return Error{ErrorCode::ParseError, std::string("assembly document: ") + e.what()};
+        } catch (const Standard_Failure& e) {
+            return Error{ErrorCode::OperationFailed, std::string("OCCT exception while loading: ") + e.what()};
+        }
+    }
+
+private:
+    DefinitionId mapDefinition(const json& v) {
+        const std::uint32_t saved = uid(v, "definition id");
+        auto it = defMap_.find(saved);
+        if (it == defMap_.end()) bad("unknown definition id " + std::to_string(saved));
+        return it->second;
+    }
+
+    void loadPart(const json& d, Definition& def) {
+        const std::uint32_t savedRevision = d.contains("revision") ? uid(d.at("revision"), "revision") : 0;
+        // Массивы операций детали (для массивов компонентов «по массиву детали»); источник,
+        // который загрузится, заменяет их своими.
+        if (d.contains("partPatterns")) {
+            for (const json& pj : d.at("partPatterns")) {
+                PartFeaturePattern p;
+                p.feature = text(pj, "feature");
+                p.label = text(pj, "label");
+                p.type = text(pj, "type");
+                for (const json& k : field(pj, "keys")) p.keys.push_back(k.get<std::string>());
+                for (const json& t : field(pj, "transforms")) p.transforms.push_back(placementFrom(t, version_));
+                if (p.keys.size() != p.transforms.size())
+                    bad("part '" + def.name + "': pattern '" + p.feature + "' has " + std::to_string(p.keys.size()) +
+                        " keys for " + std::to_string(p.transforms.size()) + " transforms");
+                def.partPatterns.push_back(std::move(p));
+            }
+        }
+        if (d.contains("mirror") && !d.at("mirror").is_null()) {
+            const json& m = d.at("mirror");
+            MirrorLink link;
+            link.source = uid(field(m, "source"), "mirror source");
+            link.plane = text(m, "plane");
+            link.document = text(m, "document");
+            if (link.plane != "YZ" && link.plane != "XZ" && link.plane != "XY")
+                bad("part '" + def.name + "': mirror plane must be YZ, XZ or XY");
+            def.mirror = std::move(link);
+        }
+        TopoDS_Shape embedded;
+        std::shared_ptr<const modeling::NamedShape> embeddedMap;
+        if (d.contains("brep")) {
+            const auto bytes = base64Decode(text(d, "brep"));
+            auto shape = kernel::readBrepBinary(bytes);
+            if (!shape) bad(shape.error().code, "part '" + def.name + "': embedded BRep: " + shape.error().message);
+            embedded = shape.value().occt();
+            if (d.contains("elementMap")) {
+                auto map = elementMapFrom(d.at("elementMap"), embedded);
+                if (map) embeddedMap = std::make_shared<const modeling::NamedShape>(std::move(map).value());
+                else report_->warnings.push_back("part '" + def.name + "': element map ignored: " + map.error().message);
+            }
+        }
+        SourceDiagnostic diag;
+        diag.definition = def.id;
+        diag.name = def.name;
+        diag.source = def.source;
+        bool changed = false;
+        std::string sourceError;
+        if (!def.source.empty()) {
+            Result<PartData> data = options_.parts ? options_.parts(def.source)
+                                                   : Result<PartData>(Error{ErrorCode::InvalidInput, "no part resolver"});
+            if (data && checkShape(data.value())) {
+                def.shape = data.value().shape;
+                def.elementMap = data.value().elementMap;
+                def.partPatterns = data.value().patterns;
+                def.partDocument = data.value().document;
+                def.topology = topologyOf(def.shape);
+                const json now = fingerprintJson(def);
+                const std::string diff = d.contains("fingerprint") ? fingerprintDifference(d.at("fingerprint"), now) : "";
+                changed = !diff.empty();
+                diag.status = changed ? SourceStatus::Changed : SourceStatus::Loaded;
+                diag.message = changed ? "geometry of '" + def.source + "' changed since the document was saved: " + diff
+                                       : "loaded";
+            } else {
+                // A hardware fault while reading the source leaves the process state suspect:
+                // the whole load fails with Fault instead of falling back to embedded geometry.
+                if (!data && data.error().code == ErrorCode::Fault) {
+                    bad(ErrorCode::Fault, "part '" + def.name + "': source '" + def.source + "': " + data.error().message);
+                }
+                sourceError = data ? "the source has no shape" : data.error().message;
+            }
+        }
+        if (def.shape.IsNull()) {
+            if (!embedded.IsNull()) {
+                def.shape = embedded;
+                def.elementMap = embeddedMap;
+                def.topology = topologyOf(embedded);
+                if (def.source.empty()) {
+                    diag.status = SourceStatus::Embedded;
+                    diag.message = "embedded geometry";
+                } else {
+                    diag.status = SourceStatus::MissingEmbedded;
+                    diag.message = "cannot load '" + def.source + "' (" + sourceError + "); embedded geometry used";
+                }
+            } else if (!def.source.empty()) {
+                diag.status = SourceStatus::Missing;
+                def.loadError = "cannot load '" + def.source + "': " + sourceError;
+                diag.message = def.loadError + "; no embedded geometry";
+                changed = true;
+            } else {
+                bad("part '" + def.name + "' has neither a source nor embedded geometry");
+            }
+        }
+        def.revision = savedRevision + (changed ? 1u : 0u);
+        savedRevision_[def.id] = savedRevision;
+        if (diag.status != SourceStatus::Embedded && diag.status != SourceStatus::Loaded) affected_.insert(def.id);
+        if (d.contains("faceColors") && !changed) {
+            for (const json& f : d.at("faceColors")) {
+                const std::uint32_t face = uid(field(f, "face"), "face index");
+                auto c = colorFrom(field(f, "color"));
+                if (!c || face >= def.topology->faces().size()) bad("part '" + def.name + "': invalid face colour");
+                def.faceColors.push_back({face, *c});
+            }
+        }
+        report_->sources.push_back(std::move(diag));
+    }
+
+    static bool checkShape(const PartData& data) { return !data.shape.IsNull(); }
+
+    void readOccurrences(const json& list, DefinitionId parent) {
+        if (!list.is_array()) bad("occurrences must be an array");
+        for (const json& o : list) {
+            Occurrence occ;
+            occ.id = uid(field(o, "id"), "occurrence id");
+            if (occ.id == 0 || !occurrenceIds_.insert(occ.id).second) bad("duplicate occurrence id " + std::to_string(occ.id));
+            occ.name = text(o, "name");
+            occ.definition = mapDefinition(field(o, "definition"));
+            if (occ.definition == 0) bad("occurrence " + std::to_string(occ.id) + " inserts the root assembly");
+            occ.placement = placementFrom(field(o, "placement"), version_);
+            occ.fixed = parent == 0 && flag(o, "fixed");
+            if (o.contains("color")) occ.color = colorFrom(o.at("color"));
+            if (o.contains("pattern") && !o.at("pattern").is_null()) occ.pattern = uid(o.at("pattern"), "pattern id");
+            occ.suppressed = flag(o, "suppressed");
+            occ.designation = text(o, "designation");
+            // Гибкая подсборка (v7): положения компонентов читаются после внешних подсборок.
+            occ.flexible = version_ >= 7 && parent == 0 && flag(o, "flexible");
+            if (occ.flexible && o.contains("flex")) pendingFlex_[occ.id] = &o.at("flex");
+            doc_->definitions_[parent].occurrences.push_back(std::move(occ));
+        }
+    }
+
+    void readDefinitions(const json& j) {
+        defMap_[0] = 0;
+        std::vector<std::pair<DefinitionId, const json*>> assemblies;
+        for (const json& d : field(j, "definitions")) {
+            const std::uint32_t saved = uid(field(d, "id"), "definition id");
+            if (saved == 0 || defMap_.count(saved)) bad("duplicate or root definition id " + std::to_string(saved));
+            Definition def;
+            def.id = static_cast<DefinitionId>(doc_->definitions_.size());
+            const std::string kind = text(d, "kind");
+            if (kind != "part" && kind != "assembly") bad("unknown definition kind '" + kind + "'");
+            def.kind = kind == "part" ? DefinitionKind::Part : DefinitionKind::Assembly;
+            def.name = text(d, "name");
+            if (d.contains("properties")) def.properties = propertiesFrom(d.at("properties"));
+            if (d.contains("color")) def.color = colorFrom(d.at("color"));
+            def.source = text(d, "source");
+            if (def.kind == DefinitionKind::Part) loadPart(d, def);
+            else assemblies.emplace_back(def.id, &d);
+            defMap_[saved] = def.id;
+            doc_->definitions_.push_back(std::move(def));
+        }
+        readOccurrences(field(j, "occurrences"), 0);
+        for (const auto& [id, d] : assemblies)
+            if (doc_->definitions_[id].source.empty()) readOccurrences(d->contains("occurrences") ? d->at("occurrences") : json::array(), id);
+        // Циклы подсборок (повреждённый файл).
+        for (const Definition& d : doc_->definitions_)
+            for (const Occurrence& o : d.occurrences)
+                if (doc_->definitions_[o.definition].kind == DefinitionKind::Assembly &&
+                    doc_->containsDefinition(o.definition, d.id))
+                    bad("subassembly cycle through '" + doc_->definitions_[o.definition].name + "'");
+        OccurrenceId maxId = 0;
+        for (OccurrenceId id : occurrenceIds_) maxId = std::max(maxId, id);
+        const json next = j.contains("next") ? j.at("next") : json::object();
+        doc_->nextOccurrence_ = std::max<OccurrenceId>(maxId + 1, next.contains("occurrence") ? uid(next.at("occurrence"), "next") : 1);
+        nextMate_ = next.contains("mate") ? uid(next.at("mate"), "next") : 1;
+        nextPattern_ = next.contains("pattern") ? uid(next.at("pattern"), "next") : 1;
+    }
+
+    void readExternals() {
+        const std::size_t own = doc_->definitions_.size();
+        for (std::size_t i = 1; i < own; ++i) {
+            Definition& d = doc_->definitions_[i];
+            if (d.kind != DefinitionKind::Assembly || d.source.empty()) continue;
+            SourceDiagnostic diag;
+            diag.definition = d.id;
+            diag.name = d.name;
+            diag.source = d.source;
+            auto loaded = loadExternal(d.source, options_);
+            if (!loaded) {
+                diag.status = SourceStatus::AssemblyMissing;
+                diag.message = loaded.error().message + "; the subassembly is empty";
+                affected_.insert(d.id);
+                report_->sources.push_back(std::move(diag));
+                continue;
+            }
+            const std::string source = d.source;
+            doc_->mergeExternal(static_cast<DefinitionId>(i), loaded.value().document, source);
+            diag.status = SourceStatus::AssemblyLoaded;
+            diag.message = "loaded";
+            report_->sources.push_back(std::move(diag));
+            // Диагностика источников внутри подсборки — с указанием файла подсборки.
+            for (SourceDiagnostic s : loaded.value().report.sources) {
+                if (s.status == SourceStatus::Loaded || s.status == SourceStatus::Embedded ||
+                    s.status == SourceStatus::AssemblyLoaded)
+                    continue;
+                s.definition = static_cast<DefinitionId>(i);
+                s.message = "in '" + source + "': " + s.message;
+                report_->sources.push_back(std::move(s));
+                affected_.insert(static_cast<DefinitionId>(i));
+            }
+            for (const std::string& w : loaded.value().report.warnings) report_->warnings.push_back("in '" + source + "': " + w);
+        }
+    }
+
+    // Положения компонентов гибких вхождений; состав приводится к определению (новые детали — из
+    // определения, исчезнувшие отбрасываются).
+    void readFlexible() {
+        for (const auto& [id, flex] : pendingFlex_) {
+            Occurrence* top = doc_->findOccurrenceMutable(id);
+            if (!top) continue;
+            if (!flex->is_array()) bad("flex of occurrence " + std::to_string(id) + " must be an array");
+            for (const json& c : *flex) {
+                std::string error;
+                OccurrencePath path = decodePath(field(c, "path"), error);
+                if (!error.empty() || path.size() < 2 || path[0] != id) continue;  // компонента больше нет
+                FlexiblePose pose;
+                pose.placement = placementFrom(field(c, "placement"), version_);
+                pose.fixed = flag(c, "fixed");
+                top->flexComponents[OccurrencePath(path.begin() + 1, path.end())] = pose;
+            }
+            doc_->syncFlexible(*top);
+        }
+    }
+
+    // Путь: path[0] — ID вхождения верхнего уровня (container = 0) или вхождения в определении
+    // container, далее — локальные ID в составе родителя.
+    OccurrencePath decodePath(const json& raw, std::string& error, DefinitionId container = 0) {
+        OccurrencePath path;
+        if (!raw.is_array() || raw.empty()) bad("reference path must be a non-empty array");
+        DefinitionId current = container;
+        bool lost = false;
+        for (const json& v : raw) {
+            const OccurrenceId local = uid(v, "path element");
+            if (lost) {
+                path.push_back(local);
+                continue;
+            }
+            const auto& occs = doc_->definitions_[current].occurrences;
+            auto it = std::find_if(occs.begin(), occs.end(), [&](const Occurrence& o) {
+                return o.sourceId.value_or(o.id) == local;
+            });
+            if (it == occs.end()) {
+                if (current == container)
+                    bad("reference to unknown " + std::string(container == 0 ? "top-level occurrence " : "occurrence ") +
+                        std::to_string(local));
+                error = "occurrence " + std::to_string(local) + " no longer exists in '" +
+                        doc_->definitions_[current].name + "'";
+                lost = true;
+                path.push_back(local);
+                continue;
+            }
+            path.push_back(it->id);
+            current = it->definition;
+        }
+        return path;
+    }
+
+    GeometryRef readRef(const json& r, std::string& error, DefinitionId container = 0) {
+        GeometryRef ref;
+        ref.path = decodePath(field(r, "path"), error, container);
+        ref.element.kind = kindFrom(text(r, "kind", "face"));
+        if (r.contains("index") && !r.at("index").is_null()) ref.element.index = uid(r.at("index"), "element index");
+        ref.element.name = text(r, "name");
+        ref.use = enumFrom(text(r, "use", "Auto"), kUses, "entity use");
+        if (r.contains("instance") && !r.at("instance").is_null()) {
+            const json& i = r.at("instance");
+            ref.instance = PatternInstanceRef{uid(field(i, "pattern"), "instance pattern"), text(i, "key")};
+        }
+        return ref;
+    }
+
+    // Привязка из файла; при несовпадении сигнатуры ревизия сбрасывается, и revalidateMates
+    // ищет элемент заново.
+    BoundElement readBound(const json& b, const GeometryRef& ref, std::set<DefinitionId>& touched) {
+        BoundElement bound;
+        bound.index = uid(field(b, "index"), "bound index");
+        bound.signature = signatureFrom(field(b, "signature"));
+        auto def = doc_->terminalDefinition(ref.path);
+        if (!def) return bound;
+        const Definition& d = doc_->definitions_[def.value()];
+        bound.definition = d.id;
+        auto saved = savedRevision_.find(d.id);
+        bound.revision = saved != savedRevision_.end() ? saved->second : d.revision;
+        if (affected_.count(d.id)) touched.insert(d.id);
+        if (d.kind != DefinitionKind::Part || !d.topology) return bound;
+        bool same = bound.index < elementCount(*d.topology, ref.element.kind);
+        if (same && bound.signature.valid) {
+            auto sig = modeling::computeSignature(elementAt(*d.topology, ref.element.kind, bound.index));
+            same = sig && modeling::signatureDistance(bound.signature, sig.value(), modelScale(d.shape)) <=
+                              kSignatureTolerance;
+        }
+        if (!same) {
+            bound.revision = std::numeric_limits<std::uint32_t>::max();
+            touched.insert(d.id);
+        }
+        return bound;
+    }
+
+    void readMates(const json& j) {
+        if (j.contains("mates")) readMateList(j.at("mates"), 0, doc_->mates_);
+        // Сопряжения определений подсборок (v7).
+        if (j.contains("definitions"))
+            for (const json& d : j.at("definitions")) {
+                if (!d.contains("mates")) continue;
+                const DefinitionId container = mapDefinition(field(d, "id"));
+                if (doc_->definitions_[container].kind != DefinitionKind::Assembly || !doc_->definitions_[container].source.empty())
+                    bad("mates are written only for embedded subassemblies");
+                readMateList(d.at("mates"), container, doc_->definitions_[container].mates);
+            }
+        MateId maxId = 0;
+        for (MateId id : mateIds_) maxId = std::max(maxId, id);
+        doc_->nextMate_ = std::max(nextMate_, maxId + 1);
+    }
+
+    void readMateList(const json& list, DefinitionId container, std::vector<DocumentMate>& out) {
+        std::set<MateId>& ids = mateIds_;
+        for (const json& m : list) {
+            DocumentMate dm;
+            dm.id = uid(field(m, "id"), "mate id");
+            if (dm.id == 0 || dm.id >= 0x80000000u || !ids.insert(dm.id).second)
+                bad("duplicate or invalid mate id " + std::to_string(dm.id));
+            std::string pathError;
+            dm.spec.type = enumFrom(text(m, "type"), kMateTypes, "mate type");
+            dm.spec.name = text(m, "name");
+            dm.spec.a = readRef(field(m, "a"), pathError, container);
+            dm.spec.b = readRef(field(m, "b"), pathError, container);
+            dm.spec.value = m.contains("value") ? number(m, "value") : 0.0;
+            dm.spec.alignment = alignmentFrom(text(m, "alignment", "Closest"));
+            dm.spec.internalTangency = flag(m, "internalTangency");
+            // v6: сопряжения уровня 2 (в v1–v5 полей нет — значения по умолчанию).
+            dm.spec.valueMax = m.contains("valueMax") ? number(m, "valueMax") : 0.0;
+            dm.spec.lockRotation = flag(m, "lockRotation");
+            if (m.contains("lockPhase")) dm.lockPhase = number(m, "lockPhase");
+            if (dm.spec.lockRotation && !dm.lockPhase)
+                bad("mate " + std::to_string(dm.id) + " locks rotation but has no lockPhase");
+            if (m.contains("extra")) {
+                const json& extra = m.at("extra");
+                if (!extra.is_array()) bad("mate extra must be an array");
+                for (const json& e : extra) dm.spec.extra.push_back(readRef(e, pathError, container));
+            }
+            const bool needsExtra = dm.spec.type == MateType::Symmetric || dm.spec.type == MateType::Width;
+            if (needsExtra && dm.spec.extra.size() != (dm.spec.type == MateType::Width ? 2u : 1u))
+                bad("mate " + std::to_string(dm.id) + " has a wrong number of extra references");
+            if (!needsExtra && dm.spec.type != MateType::Angle && !dm.spec.extra.empty())
+                bad("mate " + std::to_string(dm.id) + " must not have extra references");
+            dm.extraBound.resize(dm.spec.extra.size());
+            dm.suppressed = flag(m, "suppressed");
+            dm.brokenReason = text(m, "broken");
+            if (m.contains("rigidRelative")) dm.rigidRelative = placementFrom(m.at("rigidRelative"), version_);
+            if (m.contains("gearPhase")) {
+                const json& g = m.at("gearPhase");
+                if (!g.is_array() || g.size() != 2 || !g[0].is_number() || !g[1].is_number())
+                    bad("mate gearPhase must be two numbers");
+                dm.gearPhase = Eigen::Vector2d(g[0].get<double>(), g[1].get<double>());
+            } else if (dm.spec.type == MateType::Gear) {
+                bad("gear mate " + std::to_string(dm.id) + " has no gearPhase");
+            }
+            std::set<DefinitionId> touched;
+            const bool rigid = dm.spec.type == MateType::Rigid;
+            if (!pathError.empty()) {
+                dm.brokenReason = pathError;
+                touched.insert(0);
+            } else if (version_ >= 2 && m.contains("bound") && !rigid) {
+                const json& b = m.at("bound");
+                if (!b.is_array() || b.size() != 2) bad("mate bound must have two sides");
+                dm.bound[0] = readBound(b[0], dm.spec.a, touched);
+                dm.bound[1] = readBound(b[1], dm.spec.b, touched);
+                if (!dm.spec.extra.empty()) {
+                    const json eb = m.contains("extraBound") ? m.at("extraBound") : json::array();
+                    if (!eb.is_array() || eb.size() != dm.spec.extra.size()) bad("mate extraBound must match extra");
+                    for (std::size_t k = 0; k < dm.spec.extra.size(); ++k)
+                        dm.extraBound[k] = readBound(eb[k], dm.spec.extra[k], touched);
+                }
+            } else {
+                // v1 (без сигнатур) и жёсткие сопряжения: привязка по текущей геометрии.
+                for (std::size_t k = 0; k < dm.spec.sideCount(); ++k) {
+                    const GeometryRef& ref = dm.spec.side(k);
+                    if (auto s = doc_->bindSide(ref, dm.boundAt(k), !rigid); !s && dm.brokenReason.empty())
+                        dm.brokenReason = s.error().message;
+                    if (auto def = doc_->terminalDefinition(ref.path); def && affected_.count(def.value()))
+                        touched.insert(def.value());
+                }
+                if (rigid && !dm.rigidRelative) {
+                    const Occurrence* oa = doc_->findOccurrence(dm.spec.a.path[0]);
+                    const Occurrence* ob = doc_->findOccurrence(dm.spec.b.path[0]);
+                    dm.rigidRelative = oa->placement.inverse() * ob->placement;
+                }
+            }
+            if (!touched.empty()) touched_[dm.id] = std::move(touched);
+            out.push_back(std::move(dm));
+        }
+    }
+
+    PatternCurve readCurve(const json& c, PatternId pattern) {
+        PatternCurve out;
+        for (const json& sg : field(c, "segments")) {
+            const std::string kind = text(sg, "kind");
+            if (kind == "line") {
+                out.segments.push_back(CurveSegment::line(vecFrom(field(sg, "p0")), vecFrom(field(sg, "p1"))));
+            } else if (kind == "arc") {
+                out.segments.push_back(CurveSegment::arc(vecFrom(field(sg, "center")), vecFrom(field(sg, "axis")),
+                                                         vecFrom(field(sg, "start")), number(sg, "sweep")));
+            } else {
+                bad("pattern " + std::to_string(pattern) + ": unknown curve segment kind '" + kind + "'");
+            }
+        }
+        if (c.contains("edge") && !c.at("edge").is_null()) {
+            std::string err;
+            out.edge = readRef(c.at("edge"), err);
+            if (!err.empty()) report_->warnings.push_back("pattern " + std::to_string(pattern) + ": " + err);
+        }
+        if (c.contains("normal") && !c.at("normal").is_null()) out.normal = vecFrom(c.at("normal"));
+        return out;
+    }
+
+    void readPatterns(const json& j) {
+        PatternId maxId = 0;
+        if (j.contains("patterns")) {
+            for (const json& p : j.at("patterns")) {
+                ComponentPattern cp;
+                cp.id = uid(field(p, "id"), "pattern id");
+                maxId = std::max(maxId, cp.id);
+                cp.kind = enumFrom(text(p, "kind"), kPatternKinds, "pattern kind");
+                cp.seed = uid(field(p, "seed"), "pattern seed");
+                if (p.contains("reference") && !p.at("reference").is_null()) cp.reference = uid(p.at("reference"), "pattern reference");
+                for (const json& i : field(p, "instances")) cp.instances.push_back(uid(i, "pattern instance"));
+                // Ключи экземпляров (с версии 4 без смены номера: необязательное поле); без них —
+                // по порядку экземпляров при первом пересчёте массива.
+                if (p.contains("keys")) {
+                    for (const json& k : p.at("keys")) {
+                        if (!k.is_string()) bad("pattern " + std::to_string(cp.id) + ": keys must be strings");
+                        cp.keys.push_back(k.get<std::string>());
+                    }
+                    if (cp.keys.size() != cp.instances.size())
+                        bad("pattern " + std::to_string(cp.id) + ": " + std::to_string(cp.keys.size()) + " keys for " +
+                            std::to_string(cp.instances.size()) + " instances");
+                }
+                for (OccurrenceId id : cp.instances) {
+                    const Occurrence* o = doc_->findOccurrence(id);
+                    if (!o || o->pattern != std::optional<PatternId>(cp.id))
+                        bad("pattern " + std::to_string(cp.id) + ": instance " + std::to_string(id) + " is not its occurrence");
+                }
+                if (!doc_->findOccurrence(cp.seed)) bad("pattern " + std::to_string(cp.id) + ": unknown seed");
+                const json& s = field(p, "spec");
+                if (cp.kind == PatternKind::Linear) {
+                    LinearPatternSpec l;
+                    l.seed = cp.seed;
+                    l.reference = cp.reference;
+                    l.direction = vecFrom(field(s, "direction"));
+                    l.spacing = number(s, "spacing");
+                    l.count = static_cast<int>(number(s, "count"));
+                    l.direction2 = vecFrom(field(s, "direction2"));
+                    l.spacing2 = number(s, "spacing2");
+                    l.count2 = static_cast<int>(number(s, "count2"));
+                    cp.spec = l;
+                } else if (cp.kind == PatternKind::Circular) {
+                    CircularPatternSpec c;
+                    c.seed = cp.seed;
+                    c.reference = cp.reference;
+                    c.axisPoint = vecFrom(field(s, "axisPoint"));
+                    c.axisDirection = vecFrom(field(s, "axisDirection"));
+                    c.angleStep = number(s, "angleStep");
+                    c.count = static_cast<int>(number(s, "count"));
+                    cp.spec = c;
+                } else if (cp.kind == PatternKind::Curve) {
+                    CurvePatternSpec c;
+                    c.seed = cp.seed;
+                    c.reference = cp.reference;
+                    c.curve = readCurve(field(s, "curve"), cp.id);
+                    c.count = static_cast<int>(number(s, "count"));
+                    c.step = number(s, "step");
+                    c.offset = number(s, "offset");
+                    c.orient = flag(s, "orient");
+                    cp.spec = c;
+                } else if (cp.kind == PatternKind::Chain) {
+                    ChainPatternSpec c;
+                    c.seed = cp.seed;
+                    c.reference = cp.reference;
+                    c.curve = readCurve(field(s, "curve"), cp.id);
+                    c.pitch = number(s, "pitch");
+                    c.count = static_cast<int>(number(s, "count"));
+                    c.offset = number(s, "offset");
+                    c.alternateAngle = number(s, "alternateAngle");
+                    cp.spec = c;
+                } else if (cp.kind == PatternKind::Points) {
+                    PointsPatternSpec pp;
+                    pp.seed = cp.seed;
+                    pp.reference = cp.reference;
+                    for (const json& q : field(s, "points")) {
+                        PatternPoint pt;
+                        pt.position = vecFrom(field(q, "position"));
+                        if (q.contains("vertex") && !q.at("vertex").is_null()) {
+                            std::string err;
+                            pt.vertex = readRef(q.at("vertex"), err);
+                            if (!err.empty()) report_->warnings.push_back("pattern " + std::to_string(cp.id) + ": " + err);
+                        }
+                        pp.points.push_back(std::move(pt));
+                    }
+                    if (s.contains("anchor") && !s.at("anchor").is_null()) pp.anchor = vecFrom(s.at("anchor"));
+                    cp.spec = pp;
+                } else if (cp.kind == PatternKind::Table) {
+                    TablePatternSpec tp;
+                    tp.seed = cp.seed;
+                    tp.reference = cp.reference;
+                    for (const json& r : field(s, "rows")) {
+                        TableRow row;
+                        row.key = text(r, "key");
+                        row.position = vecFrom(field(r, "position"));
+                        row.rotationDegrees = vecFrom(field(r, "rotation"));
+                        tp.rows.push_back(std::move(row));
+                    }
+                    if (s.contains("anchor") && !s.at("anchor").is_null()) tp.anchor = vecFrom(s.at("anchor"));
+                    cp.spec = tp;
+                } else {
+                    FeaturePatternSpec f;
+                    f.seed = cp.seed;
+                    std::string pathError;
+                    f.seedHole = readRef(field(s, "seedHole"), pathError);
+                    f.tolerance = number(s, "tolerance");
+                    if (s.contains("radius") && !s.at("radius").is_null()) f.radius = number(s, "radius");
+                    f.partPattern = text(s, "partPattern");
+                    if (!pathError.empty()) report_->warnings.push_back("pattern " + std::to_string(cp.id) + ": " + pathError);
+                    std::set<DefinitionId> touched;
+                    if (p.contains("holeBound")) cp.holeBound = readBound(p.at("holeBound"), f.seedHole, touched);
+                    cp.spec = f;
+                }
+                if (p.contains("skip")) {
+                    std::vector<std::string> skip;
+                    for (const json& k : p.at("skip")) {
+                        if (!k.is_string()) bad("pattern " + std::to_string(cp.id) + ": skip keys must be strings");
+                        skip.push_back(k.get<std::string>());
+                    }
+                    std::visit([&](auto& sp) { sp.skip = skip; }, cp.spec);
+                }
+                std::vector<Transform> transforms(cp.instances.size());
+                cp.transforms = std::move(transforms);
+                doc_->patterns_.push_back(std::move(cp));
+            }
+        }
+        doc_->nextPattern_ = std::max(nextPattern_, maxId + 1);
+        for (const Definition& d : doc_->definitions_)
+            for (const Occurrence& o : d.occurrences)
+                if (o.pattern && std::none_of(doc_->patterns_.begin(), doc_->patterns_.end(),
+                                              [&](const ComponentPattern& p) { return p.id == *o.pattern; }))
+                    bad("occurrence " + std::to_string(o.id) + " refers to unknown pattern " + std::to_string(*o.pattern));
+    }
+
+    void readViews(const json& j) {
+        if (!j.contains("explodedViews")) return;
+        for (const json& v : j.at("explodedViews")) {
+            ExplodedView view;
+            view.name = text(v, "name");
+            for (const json& s : field(v, "steps")) {
+                ExplodeStep step;
+                for (const json& o : field(s, "occurrences")) step.occurrences.push_back(uid(o, "explode occurrence"));
+                if (s.contains("nested")) {
+                    for (const json& p : s.at("nested")) {
+                        std::string error;
+                        OccurrencePath path = decodePath(p, error);
+                        if (!error.empty()) {
+                            report_->warnings.push_back("exploded view '" + view.name + "': " + error);
+                            continue;
+                        }
+                        step.nested.push_back(std::move(path));
+                    }
+                }
+                step.direction = vecFrom(field(s, "direction"));
+                step.distance = number(s, "distance");
+                view.steps.push_back(std::move(step));
+            }
+            doc_->views_.push_back(std::move(view));
+        }
+    }
+
+    // Справочные сетки (v4): файл встроен, читается и проверяется заново.
+    void readMeshes(const json& j) {
+        const json next = j.contains("next") ? j.at("next") : json::object();
+        ReferenceMeshId maxId = 0;
+        if (j.contains("referenceMeshes")) {
+            for (const json& m : j.at("referenceMeshes")) {
+                const ReferenceMeshId id = uid(field(m, "id"), "reference mesh id");
+                if (doc_->findReferenceMesh(id)) bad("duplicate reference mesh id " + std::to_string(id));
+                const std::string format = text(m, "format", "stl");
+                const auto f = kernel::meshFileFormatFromString(format);
+                if (!f) bad("reference mesh " + std::to_string(id) + ": unknown format '" + format + "'");
+                const auto bytes = base64Decode(text(m, "data"));
+                doc_->nextMesh_ = id;
+                auto added = doc_->addReferenceMesh(text(m, "name"), text(m, "fileName"), *f,
+                                                    std::string(bytes.begin(), bytes.end()), text(m, "unit", "mm"),
+                                                    placementFrom(field(m, "placement"), version_));
+                if (!added) throw FormatError("reference mesh " + std::to_string(id) + ": " + added.error().message,
+                                              added.error().code);
+                const double opacity = m.contains("opacity") ? number(m, "opacity") : 0.5;
+                if (auto d = doc_->setReferenceMeshDisplay(id, m.contains("visible") ? flag(m, "visible") : true, opacity); !d)
+                    bad("reference mesh " + std::to_string(id) + ": " + d.error().message);
+                maxId = std::max(maxId, id);
+            }
+        }
+        doc_->nextMesh_ = std::max<ReferenceMeshId>(maxId + 1, next.contains("referenceMesh") ? uid(next.at("referenceMesh"), "next") : 1);
+    }
+
+    // Сохранённые сечения и измерения (v5). Ссылка на исчезнувшее вхождение — не ошибка файла:
+    // измерение читается висячим.
+    // Пороги анализа (v8); у файла старее v8 поля нет — значения по умолчанию.
+    void readAnalysis(const json& j) {
+        if (!j.contains("analysis") || j.at("analysis").is_null()) return;
+        const json& a = j.at("analysis");
+        if (!a.is_object()) bad("analysis must be an object");
+        AnalysisSettings s;
+        auto num = [&](const char* key, double& v) {
+            if (!a.contains(key)) return;
+            v = number(a, key);
+            if (!(v >= 0.0) || !std::isfinite(v)) bad(std::string("analysis.") + key + " must be finite and >= 0");
+        };
+        num("clearanceThreshold", s.clearanceThreshold);
+        num("coaxialityTolerance", s.coaxialityTolerance);
+        num("coaxialityAngle", s.coaxialityAngle);
+        num("diameterTolerance", s.diameterTolerance);
+        num("interferenceVolumeTolerance", s.interferenceVolumeTolerance);
+        if (a.contains("fastenerFilter")) s.fastenerFilter = flag(a, "fastenerFilter");
+        if (a.contains("separateCoincidentFaces")) s.separateCoincidentFaces = flag(a, "separateCoincidentFaces");
+        doc_->analysis_ = s;
+    }
+
+    // Датчики и настройки визуализации (v10); у файла старее v10 полей нет. Путь компонента, которого
+    // больше нет, сохраняется как есть: датчик читается висячим.
+    void readSensors(const json& j) {
+        if (j.contains("sensors") && !j.at("sensors").is_null()) {
+            if (!j.at("sensors").is_array()) bad("sensors must be an array");
+            auto readPath = [&](const json& raw) {
+                std::string ignored;
+                try {
+                    return decodePath(raw, ignored);
+                } catch (const FormatError&) {
+                    OccurrencePath p;
+                    if (!raw.is_array()) bad("sensor path must be an array");
+                    for (const json& v : raw) p.push_back(uid(v, "path element"));
+                    return p;
+                }
+            };
+            for (const json& e : j.at("sensors")) {
+                AssemblySensor s;
+                s.id = text(e, "id");
+                if (s.id.empty()) bad("sensor without an id");
+                s.name = text(e, "name", s.id);
+                const std::string kind = text(e, "kind");
+                const auto k = sensorKindFromString(kind);
+                if (!k) bad("sensor '" + s.id + "': unknown kind '" + kind + "'");
+                s.kind = *k;
+                const std::string cond = text(e, "condition", "less");
+                const auto c = sensorConditionFromString(cond);
+                if (!c) bad("sensor '" + s.id + "': unknown condition '" + cond + "'");
+                s.condition = *c;
+                s.threshold = number(e, "threshold");
+                s.thresholdMax = e.contains("thresholdMax") ? number(e, "thresholdMax") : 0.0;
+                if (!std::isfinite(s.threshold) || !std::isfinite(s.thresholdMax)) bad("sensor '" + s.id + "': thresholds must be finite");
+                s.enabled = e.contains("enabled") ? flag(e, "enabled") : true;
+                if (e.contains("a"))
+                    for (const json& p : e.at("a")) s.a.push_back(readPath(p));
+                if (e.contains("b"))
+                    for (const json& p : e.at("b")) s.b.push_back(readPath(p));
+                s.measurement = text(e, "measurement");
+                doc_->sensors_.push_back(std::move(s));
+            }
+        }
+        if (j.contains("visualization") && !j.at("visualization").is_null()) {
+            const json& v = j.at("visualization");
+            if (!v.is_object()) bad("visualization must be an object");
+            VisualizationSettings s;
+            const std::string mode = text(v, "mode", "none");
+            const auto m = visualizationModeFromString(mode);
+            if (!m) bad("visualization: unknown mode '" + mode + "'");
+            s.mode = *m;
+            s.property = text(v, "property", s.property);
+            s.descending = v.contains("descending") ? flag(v, "descending") : true;
+            doc_->visualization_ = s;
+        }
+    }
+
+    void readSavedViews(const json& j) {
+        if (j.contains("sections")) {
+            for (const json& e : j.at("sections")) {
+                modeling::SavedSection s;
+                s.id = text(e, "id");
+                s.name = text(e, "name", s.id);
+                const std::string plane = text(e, "plane", "X");
+                const auto axis = modeling::sectionAxisFromString(plane);
+                if (!axis || *axis == modeling::SectionAxis::Datum) bad("section '" + s.id + "': unknown plane '" + plane + "'");
+                s.axis = *axis;
+                s.offset = e.contains("offset") ? number(e, "offset") : 0.0;
+                if (!std::isfinite(s.offset)) bad("section '" + s.id + "': offset is not finite");
+                s.flip = e.contains("flip") ? flag(e, "flip") : false;
+                s.visible = e.contains("visible") ? flag(e, "visible") : true;
+                doc_->sections_.push_back(std::move(s));
+            }
+        }
+        if (j.contains("measurements")) {
+            for (const json& e : j.at("measurements")) {
+                SavedAssemblyMeasurement m;
+                m.id = text(e, "id");
+                m.label = text(e, "label", m.id);
+                const std::string type = text(e, "type");
+                const auto t = modeling::measurementTypeFromString(type);
+                if (!t) bad("measurement '" + m.id + "': unknown type '" + type + "'");
+                m.type = *t;
+                auto readOne = [&](const json& r) {
+                    std::string ignored;
+                    try {
+                        return readRef(r, ignored);
+                    } catch (const FormatError&) {
+                        // Вхождения верхнего уровня больше нет: путь сохраняется как есть.
+                        GeometryRef ref;
+                        for (const json& v : field(r, "path")) ref.path.push_back(uid(v, "path element"));
+                        ref.element.kind = kindFrom(text(r, "kind", "face"));
+                        if (r.contains("index") && !r.at("index").is_null()) ref.element.index = uid(r.at("index"), "element index");
+                        ref.element.name = text(r, "name");
+                        return ref;
+                    }
+                };
+                m.a = readOne(field(e, "a"));
+                if (e.contains("b")) m.b = readOne(e.at("b"));
+                if (modeling::measurementOperands(m.type) == 2 && !m.b)
+                    bad("measurement '" + m.id + "': the second element is missing");
+                m.value = e.contains("value") ? number(e, "value") : 0.0;
+                m.unit = text(e, "unit", modeling::measurementUnit(m.type));
+                doc_->measurements_.push_back(std::move(m));
+            }
+        }
+    }
+
+    // Таблица исполнений (v3). Состояние вхождений и сопряжений в файле — активного
+    // исполнения; base — значения без исполнения, placements — положения других исполнений.
+    void readConfigurations(const json& j) {
+        if (!j.contains("configurations")) return;
+        const json& c = j.at("configurations");
+        if (!c.is_object()) bad("configurations must be an object");
+        AssemblyConfigurationTable table;
+        for (const json& col : field(c, "columns")) {
+            AssemblyConfigurationColumn column;
+            const std::string kind = text(col, "kind");
+            const auto k = assemblyColumnKindFromString(kind);
+            if (!k) bad("configurations: unknown column kind '" + kind + "'");
+            column.kind = *k;
+            column.target = uid(field(col, "target"), "configuration column target");
+            table.columns.push_back(column);
+        }
+        for (const json& r : field(c, "rows")) {
+            AssemblyConfiguration row;
+            row.designation = text(r, "designation");
+            row.name = text(r, "name");
+            for (const json& cell : field(r, "cells")) {
+                if (!cell.is_string()) bad("configurations: cells must be strings");
+                row.cells.push_back(cell.get<std::string>());
+            }
+            table.rows.push_back(std::move(row));
+        }
+        table.active = text(c, "active");
+        if (auto s = doc_->checkConfigurationTable(table); !s) bad("configurations: " + s.error().message);
+        std::vector<std::string> base;
+        if (c.contains("base")) {
+            for (const json& cell : c.at("base")) {
+                if (!cell.is_string()) bad("configurations: base values must be strings");
+                base.push_back(cell.get<std::string>());
+            }
+            if (base.size() != table.columns.size()) bad("configurations: base has " + std::to_string(base.size()) +
+                                                         " values, the table has " + std::to_string(table.columns.size()) +
+                                                         " columns");
+        }
+        if (c.contains("placements")) {
+            for (const json& p : c.at("placements")) {
+                auto& poses = doc_->configurationPlacements_[text(p, "configuration")];
+                for (const json& o : field(p, "occurrences"))
+                    poses[uid(field(o, "occurrence"), "occurrence id")] = placementFrom(field(o, "placement"), version_);
+            }
+        }
+        doc_->configurations_ = std::move(table);
+        doc_->configurationBase_ = std::move(base);
+        // Без base (файл записан не этой программой): базовые значения — состояние в файле.
+        doc_->captureConfiguration();
+    }
+
+    // Перепроверка сопряжений, затронутых изменёнными/отсутствующими источниками, и отчёт.
+    void finish() {
+        ReplaceReport rr;
+        doc_->revalidateMates(rr);
+        std::map<MateId, std::string> broken(rr.broken.begin(), rr.broken.end());
+        std::set<MateId> remapped(rr.remapped.begin(), rr.remapped.end());
+        std::vector<const DocumentMate*> all;
+        for (const auto* list : doc_->mateLists())
+            for (const DocumentMate& m : *list)
+                if (m.id < 0x80000000u) all.push_back(&m);  // сопряжения внешних подсборок — не из этого файла
+        for (const DocumentMate* mp : all) {
+            const DocumentMate& m = *mp;
+            const auto t = touched_.find(m.id);
+            const bool isBroken = broken.count(m.id) > 0;
+            if (t == touched_.end() && !isBroken && !remapped.count(m.id)) continue;
+            MateLoadDiagnostic diag;
+            diag.mate = m.id;
+            diag.name = m.spec.name;
+            if (t != touched_.end())
+                for (DefinitionId d : t->second)
+                    if (d != 0) diag.definitions.push_back(d);
+            std::string sources;
+            for (DefinitionId d : diag.definitions) {
+                if (!sources.empty()) sources += ", ";
+                const Definition& def = doc_->definitions_[d];
+                sources += "'" + def.name + "'" + (def.source.empty() ? std::string() : " (" + def.source + ")");
+            }
+            if (isBroken) {
+                diag.outcome = MateOutcome::Broken;
+                diag.message = "broken: " + broken.at(m.id);
+            } else if (remapped.count(m.id)) {
+                diag.outcome = MateOutcome::Remapped;
+                diag.message = "references found again on the changed geometry of " + sources;
+            } else {
+                diag.outcome = MateOutcome::Kept;
+                diag.message = "references unchanged; geometry of " + sources + " is the saved one";
+            }
+            report_->mates.push_back(std::move(diag));
+        }
+        if (auto u = doc_->updatePatterns(); !u) report_->warnings.push_back(u.error().message);
+    }
+
+    const LoadOptions& options_;
+    AssemblyDocument* doc_ = nullptr;
+    LoadReport* report_ = nullptr;
+    int version_ = 0;
+    std::map<std::uint32_t, DefinitionId> defMap_;
+    std::map<DefinitionId, std::uint32_t> savedRevision_;
+    std::set<DefinitionId> affected_;  // источник изменён или не загрузился
+    std::map<MateId, std::set<DefinitionId>> touched_;
+    std::set<OccurrenceId> occurrenceIds_;
+    std::set<MateId> mateIds_;
+    std::map<OccurrenceId, const json*> pendingFlex_;
+    MateId nextMate_ = 1;
+    PatternId nextPattern_ = 1;
+};
+
+Result<LoadedAssembly> AssemblyDocument::fromJson(std::string_view json, const LoadOptions& options) {
+    JsonLoader loader(options);
+    return loader.load(json);
+}
+
+Status AssemblyDocument::saveFile(const std::string& path, const SaveOptions& options) const {
+    auto text = toJson(options);
+    if (!text) return text.error();
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) return Status::failure(ErrorCode::IoError, "cannot open '" + path + "' for writing");
+    out << text.value();
+    out.close();
+    if (!out) return Status::failure(ErrorCode::IoError, "cannot write '" + path + "'");
+    return std::monostate{};
+}
+
+LoadOptions fileLoadOptions(std::shared_ptr<const modeling::FeatureRegistry> registry, std::string baseDirectory) {
+    LoadOptions o;
+    o.parts = filePartResolver(std::move(registry), baseDirectory);
+    o.assemblies = [base = std::move(baseDirectory)](const std::string& source) -> Result<std::string> {
+        std::filesystem::path p(source);
+        if (p.is_relative() && !base.empty()) p = std::filesystem::path(base) / p;
+        std::ifstream in(p, std::ios::binary);
+        if (!in) return Error{ErrorCode::IoError, "cannot open '" + p.string() + "'"};
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (in.bad()) return Error{ErrorCode::IoError, "cannot read '" + p.string() + "'"};
+        return text;
+    };
+    return o;
+}
+
+Result<LoadedAssembly> AssemblyDocument::loadFile(const std::string& path,
+                                                  std::shared_ptr<const modeling::FeatureRegistry> registry) {
+    const LoadOptions options =
+        fileLoadOptions(std::move(registry), std::filesystem::path(path).parent_path().string());
+    auto text = options.assemblies(std::filesystem::path(path).filename().string());
+    if (!text) return text.error();
+    return fromJson(text.value(), options);
+}
+
+}  // namespace bendcore::assembly_v2

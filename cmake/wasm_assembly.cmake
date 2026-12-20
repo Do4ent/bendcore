@@ -1,0 +1,109 @@
+# bendcore_assembly_wasm: the assembly document (bendcore_assembly_document with undo/redo,
+# mates, solver, interference, BOM, exploded views, STEP) and the fastener library
+# (bendcore_fasteners) as an ES6 WebAssembly module for the assembly UI (docs/ui/ASSEMBLY_UI.md).
+# Included from cmake/wasm_kernel.cmake (Emscripten only).
+#
+# Output directory ${CMAKE_BINARY_DIR}/wasm_assembly:
+#   bendcore_assembly.mjs / bendcore_assembly.wasm   Emscripten glue (MODULARIZE, EXPORT_ES6) and binary
+#   bendcore_assembly_api.mjs / .d.mts              JS API: documents by handle, KernelError
+#   bendcore_kernel_api.mjs / .d.mts                shared helpers (KernelError, faceOfTriangle)
+
+if(NOT EMSCRIPTEN)
+  return()
+endif()
+if(NOT TARGET bendcore_fasteners)
+  message(WARNING "cmake/wasm_assembly.cmake: bendcore_fasteners is not defined - bendcore_assembly_wasm skipped")
+  return()
+endif()
+
+set(BENDCORE_WASM_ASSEMBLY_ROOT "${CMAKE_CURRENT_LIST_DIR}/..")
+set(BENDCORE_WASM_ASSEMBLY_OUT "${CMAKE_BINARY_DIR}/wasm_assembly")
+set(BENDCORE_WASM_ASSEMBLY_OPT "Oz" CACHE STRING "Optimisation level of bendcore_assembly_wasm (O2, O3, Os, Oz)")
+
+add_executable(bendcore_assembly_wasm ${BENDCORE_WASM_ASSEMBLY_ROOT}/src/wasm/assembly_bindings.cpp)
+target_link_libraries(bendcore_assembly_wasm PRIVATE bendcore_fasteners bendcore_kernel_analysis)  # IGES/3MF, mass, docs/ui/DATA_EXCHANGE.md
+target_compile_options(bendcore_assembly_wasm PRIVATE -${BENDCORE_WASM_ASSEMBLY_OPT})
+set_target_properties(bendcore_assembly_wasm PROPERTIES
+  OUTPUT_NAME bendcore_assembly
+  SUFFIX ".mjs"
+  RUNTIME_OUTPUT_DIRECTORY "${BENDCORE_WASM_ASSEMBLY_OUT}")
+# Booleans of the interference check and of part documents recurse deeply: 8 MB stack.
+bendcore_wasm_module_threads(bendcore_assembly_wasm)
+target_link_options(bendcore_assembly_wasm PRIVATE
+  -lembind --no-entry -${BENDCORE_WASM_ASSEMBLY_OPT}
+  -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createBendcoreAssembly
+  -sENVIRONMENT=web,node -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB
+  -sSTACK_SIZE=8MB -sNO_EXIT_RUNTIME=1)
+
+add_custom_command(TARGET bendcore_assembly_wasm POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          "${BENDCORE_WASM_ASSEMBLY_ROOT}/src/wasm/bendcore_assembly_api.mjs"
+          "${BENDCORE_WASM_ASSEMBLY_ROOT}/src/wasm/bendcore_assembly_api.d.mts"
+          "${BENDCORE_WASM_ASSEMBLY_ROOT}/src/wasm/bendcore_kernel_api.mjs"
+          "${BENDCORE_WASM_ASSEMBLY_ROOT}/src/wasm/bendcore_kernel_api.d.mts"
+          "${BENDCORE_WASM_ASSEMBLY_OUT}/"
+  VERBATIM)
+
+# Assembly API under node: shaft in a bushing and a plate with bolts against formulas.
+if(BENDCORE_NODE)
+  add_test(NAME wasm_assembly_document
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_document.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_document PROPERTIES TIMEOUT 600)
+  # Flexible subassemblies: the law of motion against the flat assembly and formulas, two
+  # occurrences in different positions, the Rigid/Flexible switch, nested exploded steps
+  # (docs/assembly/ASSEMBLY_DOCUMENT.md, section 16).
+  add_test(NAME wasm_assembly_flexible
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_flexible.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_flexible PROPERTIES TIMEOUT 300)
+  # Component configurations: two components of different configurations of one part document,
+  # BOM and mass by configuration (docs/assembly/ASSEMBLY_DOCUMENT.md, "Исполнения деталей").
+  add_test(NAME wasm_assembly_configurations
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_configurations.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_configurations PROPERTIES TIMEOUT 300)
+  # Level-2 analysis: mass of two levels, purchased item, clearance, coaxiality, interference classes,
+  # format v8 (docs/assembly/ANALYSIS.md).
+  add_test(NAME wasm_assembly_analysis
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_analysis.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_analysis PROPERTIES TIMEOUT 600)
+  # Level-2 analysis, part 2: comparison of assemblies, colouring, sensors, format v10
+  # (docs/assembly/ANALYSIS.md, sections 8-10).
+  add_test(NAME wasm_assembly_compare_sensors
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_compare_sensors.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_compare_sensors PROPERTIES TIMEOUT 600)
+  # Assembly configurations: composition, BOM, DOF, switching, CSV, undo, nested subassembly
+  # (docs/assembly/ASSEMBLY_DOCUMENT.md, section 8.2).
+  add_test(NAME wasm_assembly_design_table
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_design_table.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_design_table PROPERTIES TIMEOUT 300)
+  # Level-2 patterns (curve, chain, points, table, skip, split) and the mirror component
+  # (docs/assembly/ASSEMBLY_DOCUMENT.md, sections 5.1-5.5).
+  add_test(NAME wasm_assembly_patterns2
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_patterns2.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_patterns2 PROPERTIES TIMEOUT 600)
+  # STEP/IGES insertion and import give the same document text byte for byte (replay of the edit
+  # journal after a worker crash, docs/assembly/ASSEMBLY_DOCUMENT.md, section 10, «Встроенный
+  # BRep»); in a build with BENDCORE_WASM_THREADS=ON the same test runs the -mt module.
+  add_test(NAME wasm_assembly_insert_determinism
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_insert_determinism.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_insert_determinism PROPERTIES TIMEOUT 600)
+  # Level-2 mates (plan A1a): limit distance / angle with the active set, symmetry, width,
+  # oriented angle, rotation lock, format version 6.
+  add_test(NAME wasm_assembly_mates_level2
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_mates_level2.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_mates_level2 PROPERTIES TIMEOUT 300)
+endif()
+
+# The JS API files are copied by the POST_BUILD step above, which runs only when the module
+# relinks: make a change of any of them relink the module, so an edited API never stays stale
+# in the build directory.
+file(GLOB bendcore_assembly_wasm_api_files "${BENDCORE_WASM_ASSEMBLY_ROOT}/src/wasm/*_api.mjs" "${BENDCORE_WASM_ASSEMBLY_ROOT}/src/wasm/*_api.d.mts")
+set_property(TARGET bendcore_assembly_wasm APPEND PROPERTY LINK_DEPENDS ${bendcore_assembly_wasm_api_files})

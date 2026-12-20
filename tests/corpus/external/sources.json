@@ -1,0 +1,219 @@
+{
+ "licenses": {
+  "NIST-FREE": {
+   "name": "NIST: «The test cases, CAD models, and STEP files can be used without any restrictions»",
+   "url": "https://www.nist.gov/ctl/smart-connected-systems-division/smart-connected-manufacturing-systems-group/mbe-pmi-0",
+   "note": "заявление NIST Disclaimer на странице MBE PMI Validation and Conformance Testing; работы NIST (17 U.S.C. 105)",
+   "redistribute": true
+  },
+  "NIST-D2MI": {
+   "name": "NIST GCR 15-1009 (D2MI), лицензия на распространение не подтверждена",
+   "url": "https://www.nist.gov/document/nist-d2mi-modelszip",
+   "note": "отчёт подрядчика NIST (GCR); явного разрешения на распространение нет",
+   "redistribute": false
+  },
+  "CAXIF-UNSPECIFIED": {
+   "name": "CAx-IF (ASD-SSG / PDES Inc.) STEP-библиотека, лицензия не указана",
+   "url": "https://www.cax-if.org/cax/cax_stepLib.php",
+   "note": "публичная библиотека тестовых файлов участников CAx-IF; явной лицензии нет",
+   "redistribute": false
+  },
+  "BSD-2-Clause": {
+   "name": "BSD 2-Clause (Fougue SAS, mayo)",
+   "url": "https://raw.githubusercontent.com/fougue/mayo/6bc23c0baeacb4578ecb413264268b9a726cd94c/LICENSE.txt",
+   "note": "тестовые файлы репозитория mayo",
+   "redistribute": true
+  },
+  "Apache-2.0": {
+   "name": "Apache License 2.0 (CadQuery)",
+   "url": "https://raw.githubusercontent.com/CadQuery/cadquery/c3486d1a5a7b29ecc5eae074b8fbf4ac019abdd1/LICENSE",
+   "note": "тестовые данные репозитория CadQuery",
+   "redistribute": true
+  },
+  "LGPL-2.1": {
+   "name": "GNU LGPL 2.1",
+   "url": "https://raw.githubusercontent.com/kovacsv/occt-import-js/41e470890ae0f9dc69ac50ffd5fc73e03576f4eb/LICENSE.md",
+   "note": "репозитории occt-import-js и OCCT; хранение копий в репозитории bendcore не планируется — загрузка скриптом",
+   "redistribute": false
+  }
+ },
+ "groups": [
+  {
+   "id": "nist-pmi",
+   "license": "NIST-FREE",
+   "kind": "zip",
+   "system": "NIST (CATIA/NX/Inventor/Creo/SolidWorks; соответствие файл-система NIST удалил)",
+   "url": "https://www.nist.gov/document/nist-pmi-step-files",
+   "zip_sha256": "8fa78429e6d8d9b0d7681d223b6aa9ec98c3772185c55b1a0e3679b21c181911",
+   "strip_prefix": "NIST-PMI-STEP-Files/",
+   "commit_max_bytes": 1300000,
+   "members": [
+    "AP203 geometry only/nist_ctc_01_asme1_rd.stp",
+    "AP203 geometry only/nist_ctc_02_asme1_rc.stp",
+    "AP203 geometry only/nist_ctc_03_asme1_rc.stp",
+    "AP203 geometry only/nist_ctc_04_asme1_rd.stp",
+    "AP203 geometry only/nist_ctc_05_asme1_rd.stp",
+    "AP203 geometry only/nist_ftc_06_asme1_rd.stp",
+    "AP203 geometry only/nist_ftc_07_asme1_rd.stp",
+    "AP203 geometry only/nist_ftc_08_asme1_rc.stp",
+    "AP203 geometry only/nist_ftc_09_asme1_rd.stp",
+    "AP203 geometry only/nist_ftc_10_asme1_rb.stp",
+    "AP203 geometry only/nist_ftc_11_asme1_rb.stp",
+    "AP203 with PMI/nist_ctc_01_asme1_ap203.stp",
+    "AP203 with PMI/nist_ctc_02_asme1_ap203.stp",
+    "AP203 with PMI/nist_ctc_03_asme1_ap203.stp",
+    "AP203 with PMI/nist_ctc_04_asme1_ap203.stp",
+    "AP203 with PMI/nist_ctc_05_asme1_ap203.stp",
+    "nist_ctc_01_asme1_ap242-e1.stp",
+    "nist_ctc_02_asme1_ap242-e2.stp",
+    "nist_ctc_03_asme1_ap242-e2.stp",
+    "nist_ctc_04_asme1_ap242-e1.stp",
+    "nist_ctc_05_asme1_ap242-e1.stp",
+    "nist_ftc_06_asme1_ap242-e2.stp",
+    "nist_ftc_07_asme1_ap242-e2.stp",
+    "nist_ftc_08_asme1_ap242-e1-tg.stp",
+    "nist_ftc_08_asme1_ap242-e2.stp",
+    "nist_ftc_09_asme1_ap242-e1.stp",
+    "nist_ftc_10_asme1_ap242-e2.stp",
+    "nist_ftc_11_asme1_ap242-e2.stp",
+    "nist_stc_06_asme1_ap242-e3.stp",
+    "nist_stc_07_asme1_ap242-e3.stp",
+    "nist_stc_08_asme1_ap242-e3.stp",
+    "nist_stc_09_asme1_ap242-e3.stp",
+    "nist_stc_10_asme1_ap242-e2.stp"
+   ]
+  },
+  {
+   "id": "nist-d2mi",
+   "license": "NIST-D2MI",
+   "kind": "zip",
+   "system": "Siemens NX (исходные .prt рядом в архиве NIST)",
+   "url": "https://www.nist.gov/system/files/documents/el/msid/infotest/NIST-D2MI-Models.zip",
+   "zip_sha256": "f20e36fb68633129dfedadf209ba4836bb0e42e18f12e7a2c28140ecdfb26cf3",
+   "strip_prefix": "NIST-D2MI-Models/",
+   "commit_max_bytes": 0,
+   "members": [
+    "827-9999-904 rev c.stp",
+    "827-9999-905.stp",
+    "827-9999-906.stp",
+    "827-9999-907.stp",
+    "827-9999-908.stp"
+   ]
+  },
+  {
+   "id": "caxif",
+   "license": "CAXIF-UNSPECIFIED",
+   "kind": "git",
+   "repo": "kovacsv/occt-import-js",
+   "commit": "41e470890ae0f9dc69ac50ffd5fc73e03576f4eb",
+   "base": "test/testfiles/cax-if/",
+   "commit_max_bytes": 0,
+   "members": [
+    "as1-oc-214.stp",
+    "as1-tu-203.stp",
+    "as1_pe_203.stp",
+    "dm1-id-214.stp",
+    "dm1-oc-214.stp",
+    "dm1-pe-214.stp",
+    "io1-cm-214.stp",
+    "io1-tu-203.stp",
+    "s1-c5-214/FOOT.stp",
+    "s1-c5-214/FOOT_BACK_000.stp",
+    "s1-c5-214/FOOT_FRONT_000.stp",
+    "s1-c5-214/HEAD.stp",
+    "s1-c5-214/HEAD_BACK.stp",
+    "s1-c5-214/HEAD_FRONT.stp",
+    "s1-c5-214/MAINBODY.stp",
+    "s1-c5-214/MAINBODY_BACK.stp",
+    "s1-c5-214/MAINBODY_FRONT.stp",
+    "s1-c5-214/TAIL.stp",
+    "s1-c5-214/TAIL_MIDDLE_PART.stp",
+    "s1-c5-214/TAIL_TURBINE.stp",
+    "s1-c5-214/s1-c5-214.stp",
+    "s1-tu-203/footback.stp",
+    "s1-tu-203/footfront.stp",
+    "s1-tu-203/headback.stp",
+    "s1-tu-203/headfront.stp",
+    "s1-tu-203/mainbodyback.stp",
+    "s1-tu-203/mainbodyfront.stp",
+    "s1-tu-203/s1-tu-203.stp",
+    "s1-tu-203/tailmiddlepart.stp",
+    "s1-tu-203/tailturbine.stp",
+    "s1_pe_214/foot_asm.stp",
+    "s1_pe_214/foot_back_prt.stp",
+    "s1_pe_214/foot_front_prt.stp",
+    "s1_pe_214/head_asm.stp",
+    "s1_pe_214/head_back_prt.stp",
+    "s1_pe_214/head_front_prt.stp",
+    "s1_pe_214/main_body_back_prt.stp",
+    "s1_pe_214/main_body_front_prt.stp",
+    "s1_pe_214/mainbody_asm.stp",
+    "s1_pe_214/s1_pe_214.stp",
+    "s1_pe_214/tail_asm.stp",
+    "s1_pe_214/tail_middle_part_prt.stp",
+    "s1_pe_214/tail_turbine_prt.stp",
+    "sg1-c5-214.stp"
+   ]
+  },
+  {
+   "id": "occt-import-js-tests",
+   "license": "LGPL-2.1",
+   "kind": "git",
+   "repo": "kovacsv/occt-import-js",
+   "commit": "41e470890ae0f9dc69ac50ffd5fc73e03576f4eb",
+   "base": "test/testfiles/",
+   "commit_max_bytes": 0,
+   "members": [
+    "conical-surface/conical-surface.step",
+    "cube-10x10mm/Cube 10x10.stp",
+    "cube-fcstd/cube.step",
+    "cube-fcstd/cube2.step",
+    "cube-fcstd/cube3.step",
+    "cube-units/cube-in.step",
+    "cube-units/cube-m.step",
+    "cube-units/cube-mm.step",
+    "rounded-cube/rounded-cube.step",
+    "simple-basic-cube/cube.stp"
+   ]
+  },
+  {
+   "id": "occt-data",
+   "license": "LGPL-2.1",
+   "kind": "git",
+   "repo": "Open-Cascade-SAS/OCCT",
+   "commit": "4dbfdcc448c0b3e565488afcd626c84483172db9",
+   "base": "data/step/",
+   "commit_max_bytes": 0,
+   "members": [
+    "linkrods.step",
+    "screw.step"
+   ]
+  },
+  {
+   "id": "mayo-inputs",
+   "license": "BSD-2-Clause",
+   "kind": "git",
+   "repo": "fougue/mayo",
+   "commit": "6bc23c0baeacb4578ecb413264268b9a726cd94c",
+   "base": "tests/inputs/",
+   "commit_max_bytes": 1300000,
+   "members": [
+    "#332_file.stp",
+    "cube.step"
+   ]
+  },
+  {
+   "id": "cadquery-testdata",
+   "license": "Apache-2.0",
+   "kind": "git",
+   "repo": "CadQuery/cadquery",
+   "commit": "c3486d1a5a7b29ecc5eae074b8fbf4ac019abdd1",
+   "base": "tests/testdata/",
+   "commit_max_bytes": 1300000,
+   "members": [
+    "red_cube_blue_cylinder.step"
+   ],
+   "system": "CadQuery (OCCT), по происхождению файла в репозитории CadQuery"
+  }
+ ]
+}

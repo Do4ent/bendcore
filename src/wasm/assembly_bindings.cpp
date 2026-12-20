@@ -1,0 +1,3514 @@
+// WebAssembly module of the assembly document (bendcore_assembly_wasm, docs/ui/ASSEMBLY_UI.md).
+//
+// Assembly documents (bendcore::assembly_v2::AssemblyDocument wrapped in AssemblyHistory for
+// undo/redo) live in a registry inside the module and are addressed from JS by an integer
+// handle; JS releases them with asmDispose(handle). Every entry point returns a plain JS object:
+// {ok: true, value} or {ok: false, code, message} with the kernel ErrorCode, so no C++
+// exception crosses into JS. The ES wrapper (bendcore_assembly_api.mjs) turns failures into
+// KernelError exceptions.
+//
+// Every edit is one history transaction that ends with solving the mates (AssemblyHistory::apply
+// with solve = true). Dragging works on a working copy of the document: asmDragMove solves the
+// copy with the drag goal, asmDragEnd commits the copy as one history step, asmDragCancel drops it.
+//
+// Geometry: each part definition is tessellated once in its own coordinate system (cache keyed by
+// the OCCT shape); every placed occurrence carries the key of its definition mesh and its world
+// matrix. Face and edge indices of a mesh are kernel::TopologyIndex indices of the definition
+// shape, i.e. the indices of ElementRef::face / ElementRef::edge in mates.
+
+#include <bendcore/assembly_v2/analysis.hpp>
+#include <bendcore/assembly_v2/compare.hpp>
+#include <bendcore/assembly_v2/sensors.hpp>
+#include <bendcore/assembly_v2/visualization.hpp>
+#include <bendcore/assembly_v2/assembly_document.hpp>
+#include <bendcore/assembly_v2/bom.hpp>
+#include <bendcore/assembly_v2/fasteners.hpp>
+#include <bendcore/assembly_v2/history.hpp>
+#include <bendcore/assembly_v2/interference.hpp>
+#include <bendcore/kernel/result.hpp>
+#include <bendcore/kernel/shape.hpp>
+#include <bendcore/kernel/step_io.hpp>
+#include <bendcore/kernel/tessellation.hpp>
+#include <bendcore/modeling/part_document.hpp>
+#include <bendcore/modeling/part_features.hpp>
+
+#include "analysis_common.hpp"
+#include "exchange_common.hpp"
+
+#include <emscripten/bind.h>
+#include <emscripten/val.h>
+
+#include <Standard_Failure.hxx>
+#include <Standard_Version.hxx>
+#include <BRep_Builder.hxx>
+#include <TopoDS_Compound.hxx>
+#include <TopoDS_TShape.hxx>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <exception>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "wasm_threads.hpp"
+
+using emscripten::val;
+namespace k = bendcore::kernel;
+namespace a = bendcore::assembly_v2;
+namespace f = bendcore::assembly_v2::fasteners;
+namespace m = bendcore::modeling;
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+// Malformed argument from JS (wrong type, missing field); reported as InvalidInput.
+struct InputError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+// Kernel error raised inside a body; reported with its own code.
+struct KernelFailure : std::runtime_error {
+    k::Error error;
+    explicit KernelFailure(k::Error e) : std::runtime_error(e.message), error(std::move(e)) {}
+};
+
+template <typename T>
+T take(k::Result<T> r) {
+    if (!r) throw KernelFailure(r.error());
+    return std::move(r).value();
+}
+
+void check(const a::Status& s) {
+    if (!s) throw KernelFailure(s.error());
+}
+
+struct MeshEntry {
+    TopoDS_Shape keep;  // keeps the TShape alive so that its address stays a unique key
+    std::string key;
+};
+
+struct Session {
+    a::AssemblyHistory history;
+    std::optional<a::AssemblyDocument> drag;  // working copy while dragging
+    a::OccurrenceId dragOccurrence = 0;
+    a::OccurrencePath dragPath;  // [occurrence] or the part of a flexible subassembly
+    a::Vec3 dragLocal = a::Vec3::Zero();
+
+    explicit Session(a::AssemblyDocument doc) : history(std::move(doc), historyOptions()) {}
+
+    static a::HistoryOptions historyOptions() {
+        a::HistoryOptions o;
+        o.solveAfterEdit = true;
+        return o;
+    }
+    const a::AssemblyDocument& active() const { return drag ? *drag : history.document(); }
+};
+
+std::map<std::uint32_t, std::unique_ptr<Session>>& sessions() {
+    static std::map<std::uint32_t, std::unique_ptr<Session>> s;
+    return s;
+}
+
+std::uint32_t& nextHandle() {
+    static std::uint32_t next = 1;
+    return next;
+}
+
+// Texts of external subassembly documents by source name (asmRegisterSource).
+std::map<std::string, std::string>& sources() {
+    static std::map<std::string, std::string> s;
+    return s;
+}
+
+// Configurations of registered subassembly documents {designation, full designation, name}
+// (read on first use; registering the source again clears the entry).
+struct ConfigurationEntry {
+    std::string designation, fullDesignation, name;
+};
+std::map<std::string, std::vector<ConfigurationEntry>>& assemblyConfigurations() {
+    static std::map<std::string, std::vector<ConfigurationEntry>> s;
+    return s;
+}
+
+// Part documents with a configuration table by source name (asmRegisterPartSource, insertPart of
+// such a document): configurations of components are built from them (setOccurrence
+// {configuration}).
+struct PartSource {
+    std::string text;
+    std::vector<std::pair<std::string, std::string>> configurations;  // {designation, full designation}
+    std::vector<std::string> names;
+};
+
+std::map<std::string, PartSource>& partSources() {
+    static std::map<std::string, PartSource> s;
+    return s;
+}
+
+std::map<const TopoDS_TShape*, MeshEntry>& meshKeys() {
+    static std::map<const TopoDS_TShape*, MeshEntry> keys;
+    return keys;
+}
+
+std::uint32_t& nextMeshKey() {
+    static std::uint32_t next = 1;
+    return next;
+}
+
+const std::shared_ptr<const m::FeatureRegistry>& registry() {
+    static const std::shared_ptr<const m::FeatureRegistry> r = m::partRegistry();
+    return r;
+}
+
+val success(val value) {
+    val out = val::object();
+    out.set("ok", true);
+    out.set("value", std::move(value));
+    return out;
+}
+
+val failure(const std::string& code, const std::string& message) {
+    val out = val::object();
+    out.set("ok", false);
+    out.set("code", code);
+    out.set("message", message);
+    return out;
+}
+
+val failure(const k::Error& error) { return failure(k::toString(error.code), error.message); }
+
+template <typename Body>
+val guarded(Body&& body) {
+    try {
+        return body();
+    } catch (const InputError& e) {
+        return failure("InvalidInput", e.what());
+    } catch (const KernelFailure& e) {
+        return failure(e.error);
+    } catch (const Standard_Failure& e) {
+        return failure("OperationFailed", std::string("OCCT: ") + e.what());
+    } catch (const std::exception& e) {
+        return failure("OperationFailed", e.what());
+    }
+}
+
+template <typename Body>
+val withSession(std::uint32_t handle, Body&& body) {
+    auto it = sessions().find(handle);
+    if (it == sessions().end()) {
+        return failure("InvalidInput", "unknown assembly handle " + std::to_string(handle) +
+                                           " (never created or already disposed)");
+    }
+    Session& s = *it->second;
+    return guarded([&] { return body(s); });
+}
+
+// Edits are refused while a drag is open: the drag copy would silently discard them.
+void requireNoDrag(const Session& s) {
+    if (s.drag) throw InputError("a drag is in progress: call dragEnd() or dragCancel() first");
+}
+
+// One history step; the edit runs on the document and the mates are solved afterwards.
+void edit(Session& s, const std::string& label, const std::function<void(a::AssemblyDocument&)>& body,
+          bool solve = true) {
+    requireNoDrag(s);
+    check(s.history.apply(
+        label,
+        [&](a::AssemblyDocument& d) -> a::Status {
+            try {
+                body(d);
+            } catch (const KernelFailure& e) {
+                return e.error;
+            } catch (const InputError& e) {
+                return k::Error{k::ErrorCode::InvalidInput, e.what()};
+            }
+            return std::monostate{};
+        },
+        solve));
+}
+
+// ------------------------------------------------------------------ JS value helpers
+
+bool present(const val& v) { return !v.isUndefined() && !v.isNull(); }
+
+bool isObject(const val& v) { return present(v) && v.typeOf().as<std::string>() == "object"; }
+
+bool isArray(const val& v) { return present(v) && val::global("Array").call<bool>("isArray", v); }
+
+std::string requireString(const val& v, const std::string& what) {
+    if (!v.isString()) throw InputError(what + " must be a string");
+    return v.as<std::string>();
+}
+
+std::string optionalString(const val& obj, const char* field, const std::string& fallback, const std::string& what) {
+    const val v = obj[field];
+    return present(v) ? requireString(v, what + "." + field) : fallback;
+}
+
+double requireNumber(const val& v, const std::string& what) {
+    if (!v.isNumber()) throw InputError(what + " must be a number");
+    const double d = v.as<double>();
+    if (!std::isfinite(d)) throw InputError(what + " must be finite");
+    return d;
+}
+
+double optionalNumber(const val& obj, const char* field, double fallback, const std::string& what) {
+    const val v = obj[field];
+    return present(v) ? requireNumber(v, what + "." + field) : fallback;
+}
+
+int requireInt(const val& v, const std::string& what) {
+    const double d = requireNumber(v, what);
+    if (d != std::floor(d) || std::abs(d) > 1e9) throw InputError(what + " must be an integer");
+    return static_cast<int>(d);
+}
+
+std::uint32_t requireId(const val& v, const std::string& what) {
+    const int i = requireInt(v, what);
+    if (i < 0) throw InputError(what + " must be a non-negative integer");
+    return static_cast<std::uint32_t>(i);
+}
+
+bool optionalBool(const val& obj, const char* field, bool fallback, const std::string& what) {
+    const val v = obj[field];
+    if (!present(v)) return fallback;
+    if (v.isTrue()) return true;
+    if (v.isFalse()) return false;
+    throw InputError(what + "." + field + " must be a boolean");
+}
+
+std::vector<val> arrayItems(const val& v, const std::string& what) {
+    if (!isArray(v)) throw InputError(what + " must be an array");
+    const auto n = v["length"].as<std::size_t>();
+    std::vector<val> out;
+    out.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) out.push_back(v[i]);
+    return out;
+}
+
+a::Vec3 vec3(const val& v, const std::string& what) {
+    const auto items = arrayItems(v, what);
+    if (items.size() != 3) throw InputError(what + " must be [x, y, z]");
+    return {requireNumber(items[0], what + "[0]"), requireNumber(items[1], what + "[1]"),
+            requireNumber(items[2], what + "[2]")};
+}
+
+a::Vec3 optionalVec3(const val& obj, const char* field, const a::Vec3& fallback, const std::string& what) {
+    const val v = obj[field];
+    return present(v) ? vec3(v, what + "." + field) : fallback;
+}
+
+val jsVec(const a::Vec3& p) {
+    val out = val::array();
+    out.call<void>("push", p.x());
+    out.call<void>("push", p.y());
+    out.call<void>("push", p.z());
+    return out;
+}
+
+template <typename T>
+val idArray(const std::vector<T>& ids) {
+    val out = val::array();
+    for (const T& id : ids) out.call<void>("push", static_cast<double>(id));
+    return out;
+}
+
+std::vector<std::uint32_t> idList(const val& v, const std::string& what) {
+    std::vector<std::uint32_t> out;
+    for (const val& x : arrayItems(v, what)) out.push_back(requireId(x, what + "[]"));
+    return out;
+}
+
+template <typename T>
+val typedArray(const char* constructor, const std::vector<T>& data) {
+    return val::global(constructor).new_(emscripten::typed_memory_view(data.size(), data.data()));
+}
+
+// Placement {position: [x, y, z], rotation: [x, y, z, w]} (unit quaternion) or
+// {position, axis: [x, y, z], angle: degrees}. Missing fields: identity.
+a::Transform transformFromJs(const val& v, const std::string& what) {
+    a::Transform t;
+    if (!present(v)) return t;
+    if (!isObject(v)) throw InputError(what + " must be an object");
+    t.position = optionalVec3(v, "position", a::Vec3::Zero(), what);
+    if (present(v["rotation"])) {
+        const auto q = arrayItems(v["rotation"], what + ".rotation");
+        if (q.size() != 4) throw InputError(what + ".rotation must be a quaternion [x, y, z, w]");
+        a::Quat quat(requireNumber(q[3], what + ".rotation[3]"), requireNumber(q[0], what + ".rotation[0]"),
+                     requireNumber(q[1], what + ".rotation[1]"), requireNumber(q[2], what + ".rotation[2]"));
+        if (!(quat.norm() > 1e-12)) throw InputError(what + ".rotation must not be zero");
+        t.rotation = quat.normalized();
+    } else if (present(v["axis"])) {
+        const a::Vec3 axis = vec3(v["axis"], what + ".axis");
+        if (!(axis.norm() > 1e-12)) throw InputError(what + ".axis must not be zero");
+        t.rotation = a::Transform::fromAxisAngle(axis, optionalNumber(v, "angle", 0.0, what) * kPi / 180.0).rotation;
+    }
+    return t;
+}
+
+val transformToJs(const a::Transform& t) {
+    val out = val::object();
+    out.set("position", jsVec(t.position));
+    val q = val::array();
+    q.call<void>("push", t.rotation.x());
+    q.call<void>("push", t.rotation.y());
+    q.call<void>("push", t.rotation.z());
+    q.call<void>("push", t.rotation.w());
+    out.set("rotation", q);
+    // Column-major 4×4 (three.js Matrix4.fromArray).
+    const a::Mat3 r = t.rotationMatrix();
+    val mtx = val::array();
+    for (int c = 0; c < 4; ++c) {
+        for (int row = 0; row < 4; ++row) {
+            double x;
+            if (c < 3) x = row < 3 ? r(row, c) : 0.0;
+            else x = row < 3 ? t.position[row] : 1.0;
+            mtx.call<void>("push", x);
+        }
+    }
+    out.set("matrix", mtx);
+    return out;
+}
+
+a::OccurrencePath pathFromJs(const val& v, const std::string& what) {
+    a::OccurrencePath p = idList(v, what);
+    if (p.empty()) throw InputError(what + " must not be empty");
+    return p;
+}
+
+m::ElementKind kindFromString(const std::string& s, const std::string& what) {
+    if (s == "face") return m::ElementKind::Face;
+    if (s == "edge") return m::ElementKind::Edge;
+    if (s == "vertex") return m::ElementKind::Vertex;
+    throw InputError(what + ": unknown element kind '" + s + "' (face, edge, vertex)");
+}
+
+const char* kindName(m::ElementKind k) {
+    switch (k) {
+        case m::ElementKind::Face: return "face";
+        case m::ElementKind::Edge: return "edge";
+        case m::ElementKind::Vertex: return "vertex";
+    }
+    return "face";
+}
+
+a::EntityUse useFromString(const std::string& s, const std::string& what) {
+    if (s == "auto") return a::EntityUse::Auto;
+    if (s == "axis") return a::EntityUse::Axis;
+    if (s == "point") return a::EntityUse::Point;
+    throw InputError(what + ": unknown use '" + s + "' (auto, axis, point)");
+}
+
+const char* useName(a::EntityUse u) {
+    switch (u) {
+        case a::EntityUse::Auto: return "auto";
+        case a::EntityUse::Axis: return "axis";
+        case a::EntityUse::Point: return "point";
+    }
+    return "auto";
+}
+
+// Reference {path: [occurrence ids], kind, index | name, use}.
+a::GeometryRef refFromJs(const val& v, const std::string& what, bool requireElement = true) {
+    if (!isObject(v)) throw InputError(what + " must be an object");
+    a::GeometryRef r;
+    // A side through a pattern instance by its key (docs/assembly/ASSEMBLY_DOCUMENT.md, section 5);
+    // the path may then be empty.
+    if (present(v["instance"])) {
+        const val i = v["instance"];
+        if (!isObject(i)) throw InputError(what + ".instance must be {pattern, key}");
+        r.instance = a::PatternInstanceRef{requireId(i["pattern"], what + ".instance.pattern"),
+                                           requireString(i["key"], what + ".instance.key")};
+        if (present(v["path"])) r.path = pathFromJs(v["path"], what + ".path");
+    } else {
+        r.path = pathFromJs(v["path"], what + ".path");
+    }
+    if (!requireElement && !present(v["kind"])) return r;
+    r.element.kind = kindFromString(optionalString(v, "kind", "face", what), what + ".kind");
+    if (present(v["index"])) r.element.index = requireId(v["index"], what + ".index");
+    else if (present(v["name"])) r.element.name = requireString(v["name"], what + ".name");
+    else if (requireElement) throw InputError(what + " needs index or name");
+    r.use = useFromString(optionalString(v, "use", "auto", what), what + ".use");
+    return r;
+}
+
+val refToJs(const a::GeometryRef& r) {
+    val out = val::object();
+    out.set("path", idArray(r.path));
+    out.set("kind", std::string(kindName(r.element.kind)));
+    if (r.element.index) out.set("index", static_cast<double>(*r.element.index));
+    if (!r.element.name.empty()) out.set("name", r.element.name);
+    out.set("use", std::string(useName(r.use)));
+    if (r.instance) {
+        val i = val::object();
+        i.set("pattern", static_cast<double>(r.instance->pattern));
+        i.set("key", r.instance->key);
+        out.set("instance", i);
+    }
+    return out;
+}
+
+a::MateType mateTypeFromString(const std::string& s, const std::string& what) {
+    static const std::map<std::string, a::MateType> types = {
+        {"coincident", a::MateType::Coincident}, {"concentric", a::MateType::Concentric},
+        {"distance", a::MateType::Distance},     {"angle", a::MateType::Angle},
+        {"parallel", a::MateType::Parallel},     {"perpendicular", a::MateType::Perpendicular},
+        {"tangent", a::MateType::Tangent},       {"rigid", a::MateType::Rigid},
+        {"limit-distance", a::MateType::LimitDistance}, {"limit-angle", a::MateType::LimitAngle},
+        {"symmetric", a::MateType::Symmetric},   {"width", a::MateType::Width},
+    };
+    auto it = types.find(s);
+    if (it == types.end()) {
+        throw InputError(what + ": unknown mate type '" + s +
+                         "' (coincident, concentric, distance, angle, parallel, perpendicular, tangent, rigid, "
+                         "limit-distance, limit-angle, symmetric, width)");
+    }
+    return it->second;
+}
+
+std::string mateTypeName(a::MateType t) {
+    if (t == a::MateType::LimitDistance) return "limit-distance";
+    if (t == a::MateType::LimitAngle) return "limit-angle";
+    std::string s = a::toString(t);
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+a::Alignment alignmentFromString(const std::string& s, const std::string& what) {
+    if (s == "closest") return a::Alignment::Closest;
+    if (s == "aligned") return a::Alignment::Aligned;
+    if (s == "anti-aligned") return a::Alignment::AntiAligned;
+    throw InputError(what + ": unknown alignment '" + s + "' (closest, aligned, anti-aligned)");
+}
+
+const char* alignmentName(a::Alignment al) {
+    switch (al) {
+        case a::Alignment::Closest: return "closest";
+        case a::Alignment::Aligned: return "aligned";
+        case a::Alignment::AntiAligned: return "anti-aligned";
+    }
+    return "closest";
+}
+
+// Angular values (degrees in JS, radians in the kernel): angle and limit-angle mates.
+bool angularMate(a::MateType t) { return t == a::MateType::Angle || t == a::MateType::LimitAngle; }
+
+// Mate {type, a, b, value (mm; angle: degrees; width: fraction), max (limit mates), alignment,
+// internal, lockRotation, extra: [GeometryRef] (symmetric: plane; width: second faces; angle:
+// reference direction), name}.
+a::MateSpec mateFromJs(const val& v) {
+    if (!isObject(v)) throw InputError("mate must be an object");
+    a::MateSpec spec;
+    spec.type = mateTypeFromString(requireString(v["type"], "mate.type"), "mate.type");
+    const bool rigid = spec.type == a::MateType::Rigid;
+    spec.a = refFromJs(v["a"], "mate.a", !rigid);
+    spec.b = refFromJs(v["b"], "mate.b", !rigid);
+    const double value = optionalNumber(v, "value", 0.0, "mate");
+    spec.value = angularMate(spec.type) ? value * kPi / 180.0 : value;
+    const double max = optionalNumber(v, "max", 0.0, "mate");
+    spec.valueMax = angularMate(spec.type) ? max * kPi / 180.0 : max;
+    spec.alignment = alignmentFromString(optionalString(v, "alignment", "closest", "mate"), "mate.alignment");
+    spec.internalTangency = optionalBool(v, "internal", false, "mate");
+    spec.lockRotation = optionalBool(v, "lockRotation", false, "mate");
+    if (present(v["extra"])) {
+        int k = 0;
+        for (const val& e : arrayItems(v["extra"], "mate.extra")) spec.extra.push_back(refFromJs(e, "mate.extra[" + std::to_string(k++) + "]"));
+    }
+    spec.name = optionalString(v, "name", "", "mate");
+    return spec;
+}
+
+const char* limitStateName(a::LimitState s) {
+    switch (s) {
+        case a::LimitState::Inactive: return "inactive";
+        case a::LimitState::AtMin: return "min";
+        case a::LimitState::AtMax: return "max";
+    }
+    return "inactive";
+}
+
+val entityToJs(const a::Entity& e) {
+    val out = val::object();
+    std::string t = a::toString(e.type);
+    for (char& c : t) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    out.set("type", t);
+    out.set("point", jsVec(e.point));
+    if (e.type != a::EntityType::Point && e.type != a::EntityType::Sphere) out.set("direction", jsVec(e.direction));
+    if (e.type == a::EntityType::Cylinder || e.type == a::EntityType::Sphere) out.set("radius", e.radius);
+    return out;
+}
+
+k::AssemblyColor colorFromJs(const val& v, const std::string& what) {
+    const auto c = arrayItems(v, what);
+    if (c.size() != 3 && c.size() != 4) throw InputError(what + " must be [r, g, b] or [r, g, b, alpha] in 0..1");
+    k::AssemblyColor out;
+    out.r = requireNumber(c[0], what);
+    out.g = requireNumber(c[1], what);
+    out.b = requireNumber(c[2], what);
+    if (c.size() == 4) out.alpha = requireNumber(c[3], what);
+    return out;
+}
+
+val colorToJs(const std::optional<k::AssemblyColor>& c) {
+    if (!c) return val::null();
+    val out = val::array();
+    out.call<void>("push", c->r);
+    out.call<void>("push", c->g);
+    out.call<void>("push", c->b);
+    out.call<void>("push", c->alpha);
+    return out;
+}
+
+a::PartProperties propertiesFromJs(const val& v, a::PartProperties base) {
+    if (!present(v)) return base;
+    if (!isObject(v)) throw InputError("properties must be an object");
+    base.designation = optionalString(v, "designation", base.designation, "properties");
+    base.name = optionalString(v, "name", base.name, "properties");
+    base.material = optionalString(v, "material", base.material, "properties");
+    const val d = v["density"];
+    if (d.isNull()) base.density.reset();
+    else if (!d.isUndefined()) {
+        const double rho = requireNumber(d, "properties.density");
+        if (!(rho > 0)) throw InputError("properties.density must be positive (kg/m^3)");
+        base.density = rho;
+    }
+    const val sc = v["sectionCut"];
+    if (sc.isNull()) base.sectionCut.reset();
+    else if (!sc.isUndefined()) {
+        if (sc.typeOf().as<std::string>() != "boolean") throw InputError("properties.sectionCut must be a boolean or null");
+        base.sectionCut = sc.as<bool>();
+    }
+    // Purchased item (docs/assembly/ANALYSIS.md): massOverride kg, centerOfMass [x, y, z] mm in the part's CS.
+    const val mo = v["massOverride"];
+    if (mo.isNull()) {
+        base.massOverride.reset();
+        base.centerOfMassOverride.reset();
+    } else if (!mo.isUndefined()) {
+        base.massOverride = requireNumber(mo, "properties.massOverride");
+    }
+    const val cm = v["centerOfMass"];
+    if (cm.isNull()) base.centerOfMassOverride.reset();
+    else if (!cm.isUndefined()) {
+        const a::Vec3 c = vec3(cm, "properties.centerOfMass");
+        base.centerOfMassOverride = std::array<double, 3>{c.x(), c.y(), c.z()};
+    }
+    return base;
+}
+
+val propertiesToJs(const a::PartProperties& p) {
+    val out = val::object();
+    out.set("designation", p.designation);
+    out.set("name", p.name);
+    out.set("material", p.material);
+    out.set("density", p.density ? val(*p.density) : val::null());
+    out.set("sectionCut", p.sectionCut ? val(*p.sectionCut) : val::null());
+    out.set("massOverride", p.massOverride ? val(*p.massOverride) : val::null());
+    out.set("centerOfMass", p.centerOfMassOverride ? jsVec(a::Vec3((*p.centerOfMassOverride)[0], (*p.centerOfMassOverride)[1], (*p.centerOfMassOverride)[2])) : val::null());
+    return out;
+}
+
+// ------------------------------------------------------------------ fastener standards
+
+struct StandardName {
+    f::FastenerStandard standard;
+    const char* id;
+};
+
+const std::vector<StandardName>& standardNames() {
+    static const std::vector<StandardName> names = {
+        {f::FastenerStandard::Gost7798, "gost-7798"},   {f::FastenerStandard::Iso4014, "iso-4014"},
+        {f::FastenerStandard::Iso4017, "iso-4017"},     {f::FastenerStandard::Gost11738, "gost-11738"},
+        {f::FastenerStandard::Iso4762, "iso-4762"},     {f::FastenerStandard::Gost5915, "gost-5915"},
+        {f::FastenerStandard::Iso4032, "iso-4032"},     {f::FastenerStandard::Gost11371, "gost-11371"},
+        {f::FastenerStandard::Iso7089, "iso-7089"},     {f::FastenerStandard::Gost6402, "gost-6402"},
+        {f::FastenerStandard::Gost3128, "gost-3128"},   {f::FastenerStandard::Iso2338, "iso-2338"},
+    };
+    return names;
+}
+
+const char* standardId(f::FastenerStandard s) {
+    for (const auto& n : standardNames())
+        if (n.standard == s) return n.id;
+    return "";
+}
+
+f::FastenerStandard standardFromJs(const val& v, const std::string& what) {
+    const std::string s = requireString(v, what);
+    for (const auto& n : standardNames())
+        if (s == n.id) return n.standard;
+    throw InputError(what + ": unknown fastener standard '" + s + "'");
+}
+
+std::string kindId(f::FastenerKind k) {
+    switch (k) {
+        case f::FastenerKind::HexBolt: return "hex-bolt";
+        case f::FastenerKind::SocketHeadScrew: return "socket-head-screw";
+        case f::FastenerKind::HexNut: return "hex-nut";
+        case f::FastenerKind::PlainWasher: return "plain-washer";
+        case f::FastenerKind::SpringWasher: return "spring-washer";
+        case f::FastenerKind::ParallelPin: return "parallel-pin";
+    }
+    return "";
+}
+
+// {standard, size, length}
+f::FastenerSpec fastenerSpecFromJs(const val& v, const std::string& what) {
+    if (!isObject(v)) throw InputError(what + " must be an object {standard, size, length}");
+    f::FastenerSpec spec;
+    spec.standard = standardFromJs(v["standard"], what + ".standard");
+    spec.size = requireInt(v["size"], what + ".size");
+    spec.length = optionalNumber(v, "length", 0.0, what);
+    spec.pitch = optionalNumber(v, "pitch", 0.0, what);  // 0 — coarse (FASTENERS.md, «Мелкий шаг»)
+    spec.strengthClass = optionalString(v, "strengthClass", "", what);
+    return spec;
+}
+
+// Definition of the fastener in the document: an existing part with the same designation and
+// the same volume is reused so that the BOM counts one position.
+a::DefinitionId fastenerDefinition(a::AssemblyDocument& doc, const f::FastenerSpec& spec) {
+    f::Fastener fastener = take(f::makeFastener(spec));
+    for (const a::Definition& d : doc.definitions()) {
+        if (d.kind == a::DefinitionKind::Part && d.properties.name == fastener.properties.designation &&
+            d.name == fastener.properties.designation) {
+            return d.id;
+        }
+    }
+    return take(f::addFastenerPart(doc, fastener));
+}
+
+// ------------------------------------------------------------------ state → JS
+
+int occurrenceDof(const a::DocumentSolveReport& report, const a::Occurrence& o, bool* shared) {
+    *shared = false;
+    if (o.fixed) return 0;
+    for (const auto& s : report.subsystems) {
+        if (std::find(s.occurrences.begin(), s.occurrences.end(), o.id) != s.occurrences.end()) {
+            *shared = s.components.size() > 1;
+            return s.dof;
+        }
+    }
+    return 6;
+}
+
+val solveReportToJs(const a::DocumentSolveReport& r) {
+    val out = val::object();
+    out.set("success", r.success);
+    out.set("totalDof", r.totalDof);
+    out.set("residualNorm", r.residualNorm);
+    val subs = val::array();
+    for (const auto& s : r.subsystems) {
+        val o = val::object();
+        o.set("occurrences", idArray(s.occurrences));
+        val comps = val::array();
+        for (const auto& c : s.components) comps.call<void>("push", idArray(c));
+        o.set("components", comps);
+        o.set("mates", idArray(s.mates));
+        o.set("status", std::string(a::toString(s.status)));
+        o.set("dof", s.dof);
+        o.set("rank", s.rank);
+        o.set("redundantMates", idArray(s.redundantMates));
+        o.set("conflictingMates", idArray(s.conflictingMates));
+        val limits = val::array();
+        for (const a::DocumentMateLimit& l : s.limits) {
+            val x = val::object();
+            x.set("mate", static_cast<double>(l.mate));
+            x.set("state", std::string(limitStateName(l.state)));
+            x.set("measure", l.measure);  // mm or rad
+            limits.call<void>("push", x);
+        }
+        o.set("limits", limits);
+        subs.call<void>("push", o);
+    }
+    out.set("subsystems", subs);
+    out.set("brokenMates", idArray(r.brokenMates));
+    out.set("suppressedMates", idArray(r.suppressedMates));
+    return out;
+}
+
+const std::vector<ConfigurationEntry>* subassemblyConfigurations(const std::string& source);
+a::LoadOptions memoryLoadOptions();
+
+// Diagnostics of the current positions without changing the document (solved copy).
+a::DocumentSolveReport currentReport(const a::AssemblyDocument& doc) {
+    a::AssemblyDocument copy = doc;
+    return take(copy.solve());
+}
+
+val mateToJs(const a::DocumentMate& mt, const a::DocumentSolveReport& report, a::DefinitionId container) {
+    val x = val::object();
+    x.set("id", static_cast<double>(mt.id));
+    x.set("definition", static_cast<double>(container));
+    x.set("type", mateTypeName(mt.spec.type));
+    x.set("name", mt.spec.name);
+    x.set("a", refToJs(mt.spec.a));
+    x.set("b", refToJs(mt.spec.b));
+    const bool angular = angularMate(mt.spec.type);
+    x.set("value", angular ? mt.spec.value * 180.0 / kPi : mt.spec.value);
+    x.set("max", angular ? mt.spec.valueMax * 180.0 / kPi : mt.spec.valueMax);
+    x.set("alignment", std::string(alignmentName(mt.spec.alignment)));
+    x.set("internal", mt.spec.internalTangency);
+    x.set("lockRotation", mt.spec.lockRotation);
+    val extra = val::array();
+    for (const a::GeometryRef& e : mt.spec.extra) extra.call<void>("push", refToJs(e));
+    x.set("extra", extra);
+    // Limit mates: state in the current solution (active set) and the measured value.
+    val limit = val::null();
+    for (const auto& sub : report.subsystems)
+        for (const a::DocumentMateLimit& l : sub.limits)
+            if (l.mate == mt.id) {
+                limit = val::object();
+                limit.set("state", std::string(limitStateName(l.state)));
+                limit.set("measure", angular ? l.measure * 180.0 / kPi : l.measure);
+            }
+    x.set("limit", limit);
+    x.set("suppressed", mt.suppressed);
+    x.set("broken", mt.brokenReason);
+    std::string status = "solved";
+    if (mt.broken()) status = "broken";
+    else if (mt.suppressed || std::count(report.suppressedMates.begin(), report.suppressedMates.end(), mt.id))
+        status = "suppressed";
+    for (const auto& sub : report.subsystems) {
+        if (std::count(sub.conflictingMates.begin(), sub.conflictingMates.end(), mt.id)) status = "conflicting";
+        else if (std::count(sub.redundantMates.begin(), sub.redundantMates.end(), mt.id)) status = "redundant";
+        else if (std::count(sub.mates.begin(), sub.mates.end(), mt.id) && sub.status != a::SubsystemStatus::Solved &&
+                 status == "solved")
+            status = "unsolved";
+    }
+    x.set("status", status);
+    return x;
+}
+
+val occurrencesToJs(const a::AssemblyDocument& doc, const a::Definition& def, const a::DocumentSolveReport* report) {
+    val list = val::array();
+    for (const a::Occurrence& o : def.occurrences) {
+        val x = val::object();
+        x.set("id", static_cast<double>(o.id));
+        x.set("name", o.name);
+        x.set("definition", static_cast<double>(o.definition));
+        x.set("placement", transformToJs(o.placement));
+        x.set("fixed", o.fixed);
+        x.set("suppressed", o.suppressed);
+        x.set("designation", o.designation);
+        x.set("color", colorToJs(o.color));
+        x.set("pattern", o.pattern ? val(static_cast<double>(*o.pattern)) : val::null());
+        x.set("flexible", o.flexible);
+        if (o.flexible) {
+            // Parts of a flexible subassembly: path, placement in the occurrence frame, fixed.
+            val comps = val::array();
+            if (auto list = doc.flexibleComponents(o.id)) {
+                for (const auto& [path, pose] : list.value()) {
+                    val c = val::object();
+                    c.set("path", idArray(path));
+                    c.set("placement", transformToJs(pose.placement));
+                    c.set("fixed", pose.fixed);
+                    comps.call<void>("push", c);
+                }
+            }
+            x.set("components", comps);
+        }
+        if (report) {
+            bool shared = false;
+            x.set("dof", occurrenceDof(*report, o, &shared));
+            x.set("dofShared", shared);
+        }
+        const a::Definition& child = doc.definition(o.definition);
+        x.set("kind", std::string(child.kind == a::DefinitionKind::Part ? "part" : "assembly"));
+        if (child.kind == a::DefinitionKind::Assembly) x.set("children", occurrencesToJs(doc, child, nullptr));
+        list.call<void>("push", x);
+    }
+    return list;
+}
+
+// Reference mesh component (docs/assembly/ASSEMBLY_DOCUMENT.md, section 14): {id, name, fileName,
+// format, bytes, unit, placement, visible, opacity, report, properties (world mesh)}.
+val referenceMeshToJs(const a::AssemblyDocument& doc, const a::ReferenceMeshComponent& m) {
+    namespace wa = bendcore::wasm_analysis;
+    val x = val::object();
+    x.set("id", static_cast<double>(m.id));
+    x.set("name", m.name);
+    x.set("fileName", m.fileName);
+    x.set("format", std::string(k::toString(m.format)));
+    x.set("bytes", static_cast<double>(m.data->size()));
+    x.set("unit", m.unit);
+    x.set("placement", transformToJs(m.placement));
+    x.set("visible", m.visible);
+    x.set("opacity", m.opacity);
+    x.set("report", wa::meshReportToJs(m.parsed->report));
+    auto world = doc.worldReferenceMesh(m.id);
+    x.set("properties", world ? wa::meshPropertiesToJs(k::meshProperties(world.value())) : val::null());
+    return x;
+}
+
+val savedSectionToJs(const a::AssemblyDocument& doc, const bendcore::modeling::SavedSection& e);
+val savedMeasurementToJs(const a::AssemblyMeasurementInfo& i);
+
+val sensorToJs(const a::AssemblySensor& e) {
+    val o = val::object();
+    o.set("id", e.id);
+    o.set("name", e.name);
+    o.set("kind", std::string(a::toString(e.kind)));
+    o.set("condition", std::string(a::toString(e.condition)));
+    o.set("threshold", e.threshold);
+    o.set("thresholdMax", e.thresholdMax);
+    val pa = val::array();
+    for (const a::OccurrencePath& p : e.a) pa.call<void>("push", idArray(p));
+    val pb = val::array();
+    for (const a::OccurrencePath& p : e.b) pb.call<void>("push", idArray(p));
+    o.set("a", pa);
+    o.set("b", pb);
+    o.set("measurement", e.measurement);
+    o.set("enabled", e.enabled);
+    return o;
+}
+
+val visualizationSettingsToJs(const a::VisualizationSettings& v) {
+    val o = val::object();
+    o.set("mode", std::string(a::toString(v.mode)));
+    o.set("property", v.property);
+    o.set("descending", v.descending);
+    return o;
+}
+
+val analysisSettingsToJs(const a::AnalysisSettings& st) {
+    val o = val::object();
+    o.set("clearanceThreshold", st.clearanceThreshold);
+    o.set("coaxialityTolerance", st.coaxialityTolerance);
+    o.set("coaxialityAngle", st.coaxialityAngle);
+    o.set("diameterTolerance", st.diameterTolerance);
+    o.set("interferenceVolumeTolerance", st.interferenceVolumeTolerance);
+    o.set("fastenerFilter", st.fastenerFilter);
+    o.set("separateCoincidentFaces", st.separateCoincidentFaces);
+    return o;
+}
+
+val patternSpecToJs(const a::PatternSpec& spec);
+
+val stateToJs(const Session& s) {
+    const a::AssemblyDocument& doc = s.active();
+    const a::DocumentSolveReport report = currentReport(doc);
+    val out = val::object();
+    out.set("name", doc.name());
+    val defs = val::array();
+    for (const a::Definition& d : doc.definitions()) {
+        val x = val::object();
+        x.set("id", static_cast<double>(d.id));
+        x.set("kind", std::string(d.kind == a::DefinitionKind::Part ? "part" : "assembly"));
+        x.set("name", d.name);
+        x.set("properties", propertiesToJs(d.properties));
+        x.set("source", d.source);
+        if (d.mirror) {
+            val mr = val::object();
+            mr.set("source", static_cast<double>(d.mirror->source));
+            mr.set("plane", d.mirror->plane);
+            mr.set("derived", !d.mirror->document.empty());
+            x.set("mirror", mr);
+        }
+        x.set("hasPartDocument", d.partDocument != nullptr);
+        // Pattern features of the part document (component patterns "by a part pattern").
+        val partPatterns = val::array();
+        for (const a::PartFeaturePattern& pp : d.partPatterns) {
+            val y = val::object();
+            y.set("feature", pp.feature);
+            y.set("label", pp.label);
+            y.set("type", pp.type);
+            y.set("copies", static_cast<double>(pp.transforms.size()));
+            partPatterns.call<void>("push", y);
+        }
+        x.set("partPatterns", partPatterns);
+        {
+            const auto [path, configuration] = a::splitConfigurationSource(d.source);
+            x.set("configuration", configuration);
+            val cfgs = val::array();
+            auto it = d.kind == a::DefinitionKind::Part ? partSources().find(path) : partSources().end();
+            const std::vector<ConfigurationEntry>* sub =
+                d.kind == a::DefinitionKind::Assembly && !d.external && !path.empty() ? subassemblyConfigurations(path) : nullptr;
+            if (sub) {
+                x.set("partSource", val::null());
+                x.set("assemblySource", path);
+                for (const ConfigurationEntry& e : *sub) {
+                    val c = val::object();
+                    c.set("designation", e.designation);
+                    c.set("fullDesignation", e.fullDesignation);
+                    c.set("name", e.name);
+                    cfgs.call<void>("push", c);
+                }
+            } else if (it != partSources().end()) {
+                x.set("partSource", path);
+                for (std::size_t i = 0; i < it->second.configurations.size(); ++i) {
+                    val c = val::object();
+                    c.set("designation", it->second.configurations[i].first);
+                    c.set("fullDesignation", it->second.configurations[i].second);
+                    c.set("name", it->second.names[i]);
+                    cfgs.call<void>("push", c);
+                }
+            } else {
+                x.set("partSource", val::null());
+            }
+            x.set("configurations", cfgs);
+        }
+        x.set("external", d.external);
+        x.set("readOnly", d.kind == a::DefinitionKind::Assembly && doc.isReadOnlyAssembly(d.id));
+        x.set("loadError", d.loadError);
+        x.set("color", colorToJs(d.color));
+        if (d.kind == a::DefinitionKind::Part && d.topology) {
+            x.set("faces", static_cast<double>(d.topology->faces().size()));
+            x.set("edges", static_cast<double>(d.topology->edges().size()));
+        }
+        defs.call<void>("push", x);
+    }
+    out.set("definitions", defs);
+    out.set("occurrences", occurrencesToJs(doc, doc.definition(doc.root()), &report));
+    val mates = val::array();
+    for (const a::DocumentMate& mt : doc.mates()) mates.call<void>("push", mateToJs(mt, report, doc.root()));
+    out.set("mates", mates);
+    // Mates of subassembly definitions (solved when the occurrence is flexible); external ones are read-only.
+    val definitionMates = val::array();
+    for (const a::Definition& d : doc.definitions())
+        for (const a::DocumentMate& mt : d.mates) definitionMates.call<void>("push", mateToJs(mt, report, d.id));
+    out.set("definitionMates", definitionMates);
+    val patterns = val::array();
+    for (const a::ComponentPattern& p : doc.patterns()) {
+        val x = val::object();
+        x.set("id", static_cast<double>(p.id));
+        x.set("kind", std::string(a::toString(p.kind)));
+        x.set("seed", static_cast<double>(p.seed));
+        x.set("instances", idArray(p.instances));
+        val keys = val::array();
+        for (const std::string& k : p.keys) keys.call<void>("push", k);
+        x.set("keys", keys);
+        if (const auto* f = std::get_if<a::FeaturePatternSpec>(&p.spec)) x.set("partPattern", f->partPattern);
+        val memberKeys = val::array();
+        for (const std::string& k : p.memberKeys) memberKeys.call<void>("push", k);
+        x.set("memberKeys", memberKeys);
+        val skip = val::array();
+        for (const std::string& k : a::patternSkipKeys(p.spec)) skip.call<void>("push", k);
+        x.set("skip", skip);
+        x.set("reference", p.reference ? val(static_cast<double>(*p.reference)) : val::null());
+        x.set("spec", patternSpecToJs(p.spec));
+        patterns.call<void>("push", x);
+    }
+    out.set("patterns", patterns);
+    val views = val::array();
+    for (const a::ExplodedView& v : doc.explodedViews()) {
+        val x = val::object();
+        x.set("name", v.name);
+        val steps = val::array();
+        for (const a::ExplodeStep& st : v.steps) {
+            val y = val::object();
+            y.set("occurrences", idArray(st.occurrences));
+            val nested = val::array();
+            for (const a::OccurrencePath& path : st.nested) nested.call<void>("push", idArray(path));
+            y.set("nested", nested);
+            y.set("direction", jsVec(st.direction));
+            y.set("distance", st.distance);
+            steps.call<void>("push", y);
+        }
+        x.set("steps", steps);
+        views.call<void>("push", x);
+    }
+    out.set("explodedViews", views);
+    out.set("solve", solveReportToJs(report));
+    val hist = val::object();
+    hist.set("canUndo", s.history.canUndo());
+    hist.set("canRedo", s.history.canRedo());
+    hist.set("undoLabel", s.history.undoLabel());
+    hist.set("redoLabel", s.history.redoLabel());
+    hist.set("depth", static_cast<double>(s.history.undoDepth()));
+    out.set("history", hist);
+    out.set("dragging", s.drag ? val(static_cast<double>(s.dragOccurrence)) : val::null());
+    val cfg = val::object();
+    cfg.set("active", doc.activeConfiguration());
+    cfg.set("designation", doc.configurationProperties().designation);
+    cfg.set("count", static_cast<double>(doc.configurationCount()));
+    out.set("configuration", cfg);
+    val meshes = val::array();
+    for (const a::ReferenceMeshComponent& m : doc.referenceMeshes()) meshes.call<void>("push", referenceMeshToJs(doc, m));
+    out.set("referenceMeshes", meshes);
+    val sections = val::array();
+    for (const auto& e : doc.sections()) sections.call<void>("push", savedSectionToJs(doc, e));
+    out.set("sections", sections);
+    val measurements = val::array();
+    for (const auto& i : doc.measurements()) measurements.call<void>("push", savedMeasurementToJs(i));
+    out.set("measurements", measurements);
+    out.set("analysis", analysisSettingsToJs(doc.analysisSettings()));
+    val sensors = val::array();
+    for (const a::AssemblySensor& e : doc.sensors()) sensors.call<void>("push", sensorToJs(e));
+    out.set("sensors", sensors);
+    out.set("visualization", visualizationSettingsToJs(doc.visualization()));
+    return out;
+}
+
+val loadReportToJs(const a::LoadReport& r) {
+    val out = val::object();
+    out.set("fileVersion", r.fileVersion);
+    out.set("migrated", r.migrated);
+    val srcs = val::array();
+    for (const auto& s : r.sources) {
+        val x = val::object();
+        x.set("definition", static_cast<double>(s.definition));
+        x.set("name", s.name);
+        x.set("source", s.source);
+        x.set("status", std::string(a::toString(s.status)));
+        x.set("message", s.message);
+        srcs.call<void>("push", x);
+    }
+    out.set("sources", srcs);
+    val mates = val::array();
+    for (const auto& mt : r.mates) {
+        val x = val::object();
+        x.set("mate", static_cast<double>(mt.mate));
+        x.set("name", mt.name);
+        x.set("outcome", std::string(a::toString(mt.outcome)));
+        x.set("message", mt.message);
+        mates.call<void>("push", x);
+    }
+    out.set("mates", mates);
+    val warnings = val::array();
+    for (const auto& w : r.warnings) warnings.call<void>("push", w);
+    out.set("warnings", warnings);
+    return out;
+}
+
+// Resolver of registered part documents: "<name>" — as saved, "<name>#<configuration>".
+a::PartResolver memoryPartResolver() {
+    return [](const std::string& source) -> k::Result<a::PartData> {
+        const auto [path, configuration] = a::splitConfigurationSource(source);
+        auto it = partSources().find(path);
+        if (it == partSources().end()) {
+            return k::Error{k::ErrorCode::IoError, "part source '" + path + "' is not registered (registerPartSource)"};
+        }
+        auto doc = m::PartDocument::fromJson(it->second.text, registry());
+        if (!doc) return doc.error();
+        auto data = configuration.empty() ? a::partDataFromDocument(doc.value()) : a::partDataFromDocument(doc.value(), configuration);
+        if (data) data.value().document = std::make_shared<const std::string>(it->second.text);
+        return data;
+    };
+}
+
+// Registers a part document; returns its configurations.
+const PartSource& registerPartSource(const std::string& name, const std::string& text) {
+    auto doc = m::PartDocument::fromJson(text, registry());
+    if (!doc) throw KernelFailure(doc.error());
+    PartSource src;
+    src.text = text;
+    const m::ConfigurationTable& t = doc.value().configurationTable();
+    for (std::size_t r = 0; r < t.rows.size(); ++r) {
+        src.configurations.emplace_back(t.rows[r].designation, doc.value().configurationDesignation(r));
+        src.names.push_back(t.rows[r].name);
+    }
+    return partSources()[name] = std::move(src);
+}
+
+a::LoadOptions memoryLoadOptions() {
+    a::LoadOptions o;
+    o.parts = memoryPartResolver();
+    o.assemblies = [](const std::string& source) -> k::Result<std::string> {
+        auto it = sources().find(source);
+        if (it == sources().end()) {
+            return k::Error{k::ErrorCode::IoError, "subassembly source '" + source +
+                                                       "' is not registered (registerSource)"};
+        }
+        return it->second;
+    };
+    return o;
+}
+
+// Configurations of a registered subassembly document; nullptr — not registered or not readable.
+const std::vector<ConfigurationEntry>* subassemblyConfigurations(const std::string& source) {
+    auto cached = assemblyConfigurations().find(source);
+    if (cached != assemblyConfigurations().end()) return &cached->second;
+    auto text = sources().find(source);
+    if (text == sources().end()) return nullptr;
+    auto loaded = a::AssemblyDocument::fromJson(text->second, memoryLoadOptions());
+    if (!loaded) return nullptr;
+    const a::AssemblyDocument& sub = loaded.value().document;
+    const a::AssemblyConfigurationTable t = sub.configurationTable();
+    std::vector<ConfigurationEntry> list;
+    for (std::size_t r = 0; r < t.rows.size(); ++r)
+        list.push_back({t.rows[r].designation, sub.configurationFullDesignation(r), t.rows[r].name});
+    return &(assemblyConfigurations()[source] = std::move(list));
+}
+
+std::uint32_t addSession(a::AssemblyDocument doc) {
+    const std::uint32_t h = nextHandle()++;
+    sessions()[h] = std::make_unique<Session>(std::move(doc));
+    return h;
+}
+
+// Exploded-view overrides {view: index, progress}: positions of the top-level occurrences and
+// offsets of nested occurrences (docs/assembly/ASSEMBLY_DOCUMENT.md, section 7); empty without a view.
+struct ExplodeOverrides {
+    std::optional<std::map<a::OccurrenceId, a::Transform>> top;
+    std::optional<std::map<a::OccurrencePath, a::Vec3>> nested;
+};
+
+ExplodeOverrides overridesFromJs(const a::AssemblyDocument& doc, const val& v) {
+    ExplodeOverrides out;
+    if (!present(v) || !present(v["view"])) return out;
+    const std::uint32_t index = requireId(v["view"], "options.view");
+    if (index >= doc.explodedViews().size()) throw InputError("options.view: no exploded view " + std::to_string(index));
+    const double progress = optionalNumber(v, "progress", 0.0, "options");
+    out.top = take(a::explodedPlacements(doc, doc.explodedViews()[index], progress));
+    out.nested = take(a::explodedNestedOffsets(doc, doc.explodedViews()[index], progress));
+    return out;
+}
+
+k::Result<std::vector<a::PlacedOccurrence>> placedWith(const a::AssemblyDocument& doc, const ExplodeOverrides& o) {
+    return doc.placedParts(o.top ? &*o.top : nullptr, o.nested ? &*o.nested : nullptr);
+}
+
+std::string meshKeyOf(const TopoDS_Shape& shape) {
+    auto& keys = meshKeys();
+    auto it = keys.find(shape.TShape().get());
+    if (it != keys.end()) return it->second.key;
+    MeshEntry e{shape, "m" + std::to_string(nextMeshKey()++)};
+    const std::string key = e.key;
+    keys.emplace(shape.TShape().get(), std::move(e));
+    return key;
+}
+
+val placedToJs(const a::AssemblyDocument& doc, const std::vector<a::PlacedOccurrence>& placed) {
+    val list = val::array();
+    for (const a::PlacedOccurrence& p : placed) {
+        const a::Definition& def = doc.definition(p.definition);
+        val x = val::object();
+        x.set("path", idArray(p.path));
+        x.set("pathName", p.pathName);
+        x.set("definition", static_cast<double>(p.definition));
+        x.set("mesh", def.shape.IsNull() ? val::null() : val(meshKeyOf(def.shape)));
+        x.set("world", transformToJs(p.world));
+        std::optional<k::AssemblyColor> color = def.color;
+        for (const a::OccurrenceId id : p.path) {
+            const a::Occurrence* o = doc.findOccurrence(id);
+            if (o && o->color) color = o->color;
+        }
+        x.set("color", colorToJs(color));
+        list.call<void>("push", x);
+    }
+    return list;
+}
+
+val meshToJs(const k::Mesh& msh) {
+    std::vector<std::uint32_t> spans;
+    spans.reserve(msh.faceSpans.size() * 3);
+    for (const k::FaceSpan& s : msh.faceSpans) {
+        spans.push_back(s.faceIndex);
+        spans.push_back(s.firstIndex);
+        spans.push_back(s.indexCount);
+    }
+    val edges = val::array();
+    for (const k::EdgePolyline& poly : msh.edgePolylines) {
+        val e = val::object();
+        e.set("edgeIndex", poly.edgeIndex);
+        e.set("points", typedArray("Float32Array", poly.points));
+        edges.call<void>("push", e);
+    }
+    val out = val::object();
+    out.set("positions", typedArray("Float32Array", msh.positions));
+    out.set("normals", typedArray("Float32Array", msh.normals));
+    out.set("indices", typedArray("Uint32Array", msh.indices));
+    out.set("faceSpans", typedArray("Uint32Array", spans));
+    out.set("edges", edges);
+    out.set("missingFaces", typedArray("Uint32Array", msh.missingFaces));
+    out.set("missingEdges", typedArray("Uint32Array", msh.missingEdges));
+    return out;
+}
+
+val bomRowToJs(const a::BomRow& r) {
+    val x = val::object();
+    x.set("position", r.position);
+    x.set("positionPath", r.positionPath);
+    x.set("level", r.level);
+    x.set("definition", static_cast<double>(r.definition));
+    x.set("kind", std::string(r.kind == a::DefinitionKind::Part ? "part" : "assembly"));
+    x.set("designation", r.designation);
+    x.set("name", r.name);
+    x.set("material", r.material);
+    x.set("quantity", r.quantity);
+    x.set("unitVolume", r.unitVolume);
+    x.set("unitMass", r.unitMass ? val(*r.unitMass) : val::null());
+    x.set("totalMass", r.totalMass ? val(*r.totalMass) : val::null());
+    val children = val::array();
+    for (const a::BomRow& c : r.children) children.call<void>("push", bomRowToJs(c));
+    x.set("children", children);
+    return x;
+}
+
+// ------------------------------------------------------------------ module
+
+val assemblyInfo() {
+    val out = val::object();
+    out.set("occtVersion", std::string(OCC_VERSION_COMPLETE));
+    out.set("liveDocuments", static_cast<double>(sessions().size()));
+    out.set("cachedMeshes", static_cast<double>(meshKeys().size()));
+    out.set("threads", static_cast<double>(bendcore::wasm::threadCount()));
+    val names = val::array();
+    for (const auto& [name, text] : sources()) names.call<void>("push", name);
+    out.set("sources", names);
+    out.set("formatVersion", a::AssemblyDocument::kFormatVersion);
+    return out;
+}
+
+val fastenerCatalog() {
+    return guarded([&] {
+        val list = val::array();
+        for (f::FastenerStandard s : f::allStandards()) {
+            const f::TableInfo info = f::tableInfo(s);
+            val x = val::object();
+            x.set("id", std::string(standardId(s)));
+            x.set("designation", std::string(f::toString(s)));
+            x.set("kind", kindId(f::kindOf(s)));
+            x.set("gost", f::isGost(s));
+            const auto cp = f::counterpart(s);
+            x.set("counterpart", cp ? val(std::string(standardId(*cp))) : val::null());
+            val sizes = val::array();
+            for (int d : info.sizes) sizes.call<void>("push", d);
+            x.set("sizes", sizes);
+            // Fine pitches by size and strength classes (empty for washers and pins).
+            val fine = val::object();
+            val classes = val::object();
+            for (int d : info.sizes) {
+                val pitches = val::array();
+                if (f::finePitchStandard(s))
+                    for (double p : f::finePitches(d)) pitches.call<void>("push", p);
+                fine.set(std::to_string(d), pitches);
+                val cl = val::array();
+                for (const std::string& c : f::strengthClasses(s, d)) cl.call<void>("push", c);
+                classes.set(std::to_string(d), cl);
+            }
+            x.set("finePitches", fine);
+            x.set("strengthClasses", classes);
+            x.set("verified", info.verified);
+            x.set("source", info.source);
+            x.set("verification", info.verification);
+            list.call<void>("push", x);
+        }
+        return success(list);
+    });
+}
+
+// Model of one fastener without a document: designation, volume, mass, thread, dimensions.
+val fastenerDescribe(val spec) {
+    return guarded([&] {
+        const f::Fastener fs = take(f::makeFastener(fastenerSpecFromJs(spec, "spec")));
+        val out = val::object();
+        out.set("kind", kindId(fs.kind));
+        out.set("name", fs.properties.name);
+        out.set("designation", fs.properties.designation);
+        out.set("equivalentDesignation", fs.properties.equivalentDesignation);
+        out.set("material", fs.properties.material);
+        out.set("strengthClass", fs.properties.strengthClass);
+        out.set("density", fs.properties.density);
+        out.set("volume", fs.properties.volume);
+        out.set("mass", fs.properties.mass);
+        val thread = val::object();
+        thread.set("present", fs.thread.present);
+        thread.set("designation", fs.thread.designation);
+        thread.set("pitch", fs.thread.pitch);
+        thread.set("fine", fs.thread.fine);
+        thread.set("length", fs.thread.length);
+        out.set("thread", thread);
+        val dims = val::object();
+        for (const auto& [key, value] : fs.dimensions) dims.set(key, value);
+        out.set("dimensions", dims);
+        return success(out);
+    });
+}
+
+val asmRegisterSource(std::string name, std::string text) {
+    if (name.empty() || name.find('#') != std::string::npos)
+        return failure("InvalidInput", "source name must be non-empty, without '#'");
+    sources()[name] = std::move(text);
+    assemblyConfigurations().erase(name);
+    return success(val(true));
+}
+
+// A part document whose configurations components may use: {configurations: [{designation,
+// fullDesignation, name}]}.
+val asmRegisterPartSource(std::string name, std::string text) {
+    return guarded([&] {
+        if (name.empty() || name.find('#') != std::string::npos) throw InputError("part source name must be non-empty, without '#'");
+        const PartSource& src = registerPartSource(name, text);
+        val list = val::array();
+        for (std::size_t i = 0; i < src.configurations.size(); ++i) {
+            val c = val::object();
+            c.set("designation", src.configurations[i].first);
+            c.set("fullDesignation", src.configurations[i].second);
+            c.set("name", src.names[i]);
+            list.call<void>("push", c);
+        }
+        val out = val::object();
+        out.set("configurations", list);
+        return success(out);
+    });
+}
+
+val asmCreate(std::string name) {
+    return guarded([&] { return success(val(addSession(a::AssemblyDocument(name.empty() ? "Assembly" : name)))); });
+}
+
+val asmLoad(std::string json) {
+    return guarded([&] {
+        a::LoadedAssembly loaded = take(a::AssemblyDocument::fromJson(json, memoryLoadOptions()));
+        val out = val::object();
+        out.set("report", loadReportToJs(loaded.report));
+        out.set("handle", addSession(std::move(loaded.document)));
+        return success(out);
+    });
+}
+
+namespace ex = bendcore::wasm_exchange;
+
+// STEP text or bytes -> session. A Uint8Array is read in pieces straight from the JS buffer (no
+// copy of the file in linear memory, docs/kernel/XCAF_IO.md, «Чтение без копии файла»); the
+// XCAF document is the one AssemblyDocument::importStep builds from a string.
+val asmImportStep(val step) {
+    return guarded([&] {
+        if (ex::isUint8Array(step)) {
+            const k::AssemblyDocument xcaf = take(k::readStepAssembly(bendcore::wasm::JsByteSource(step)));
+            return success(val(addSession(take(a::AssemblyDocument::fromXcaf(xcaf)))));
+        }
+        return success(val(addSession(take(a::AssemblyDocument::importStep(requireString(step, "STEP input"))))));
+    });
+}
+
+// Option errors of the exchange helpers are argument errors of the caller.
+template <typename Body>
+auto withOptions(Body&& body) {
+    try {
+        return body();
+    } catch (const ex::OptionError& e) {
+        throw InputError(e.what());
+    }
+}
+
+// IGES through XCAF (docs/ui/DATA_EXCHANGE.md): a root of several solids becomes an assembly
+// of one part per solid; names and colours as in the file.
+// Text or bytes; a Uint8Array without a copy of the file in linear memory (ex::readIgesFromJs).
+val asmImportIges(val iges) {
+    return guarded([&] {
+        const k::AssemblyDocument xcaf = take(ex::isUint8Array(iges) ? ex::readIgesFromJs(iges)
+                                                                    : k::readIgesAssembly(requireString(iges, "IGES input")));
+        return success(val(addSession(take(a::AssemblyDocument::fromXcaf(xcaf)))));
+    });
+}
+
+// {format: step|iges|stl|3mf, options} -> Uint8Array. Structure, names and colours as for
+// exportStep; STL merges the parts, 3MF writes one object per part occurrence.
+val asmExport(std::uint32_t handle, std::string format, val options) {
+    return withSession(handle, [&](Session& s) {
+        const k::AssemblyDocument xcaf = take(s.history.document().toXcaf());
+        const std::string bytes = take(withOptions([&] { return ex::exportDocument(xcaf, format, options); }));
+        return success(ex::bytesToJs(bytes));
+    });
+}
+
+// Mass properties of the assembly (docs/assembly/ANALYSIS.md, section 1): every part occurrence
+// with the density of its definition (or the mass of a purchased item), nested subassemblies
+// and suppression taken from the document, summed with the parallel axis theorem. Parts without
+// a mass are listed and left out of the total; volume and area cover all parts. components — per
+// part occurrence (world coordinates, null without a mass); nodes — parts and subassemblies in
+// traversal order with their own totals.
+val massNodeToJs(const a::AssemblyDocument& doc, const a::MassNode& n) {
+    val c = val::object();
+    c.set("path", idArray(n.path));
+    c.set("pathName", n.pathName);
+    c.set("definition", static_cast<double>(n.definition));
+    c.set("kind", std::string(n.kind == a::DefinitionKind::Part ? "part" : "assembly"));
+    c.set("level", n.level);
+    c.set("parts", static_cast<double>(n.parts));
+    c.set("overridden", n.overridden);
+    const a::PartProperties& pr = doc.definition(n.definition).properties;
+    c.set("material", pr.material);
+    c.set("density", pr.density ? val(*pr.density) : val::null());
+    c.set("volume", n.volume);
+    c.set("mass", n.mass ? ex::massToJs(*n.mass) : val::null());
+    val missing = val::array();
+    for (const std::string& m : n.missing) missing.call<void>("push", m);
+    c.set("missing", missing);
+    return c;
+}
+
+val asmMassProperties(std::uint32_t handle) {
+    return withSession(handle, [&](Session& s) {
+        const a::AssemblyDocument& doc = s.history.document();
+        const a::AssemblyMassReport r = take(a::computeAssemblyMass(doc));
+        val missing = val::array();
+        for (const std::string& m : r.missing) missing.call<void>("push", m);
+        val components = val::array();
+        val nodes = val::array();
+        for (const a::MassNode& n : r.nodes) {
+            val x = massNodeToJs(doc, n);
+            nodes.call<void>("push", x);
+            if (n.kind == a::DefinitionKind::Part) components.call<void>("push", x);
+        }
+        val o = val::object();
+        o.set("volume", r.volume);
+        o.set("area", r.area);
+        o.set("parts", static_cast<double>(r.parts));
+        o.set("partsWithoutDensity", missing);
+        o.set("complete", r.complete);
+        o.set("components", components);
+        o.set("nodes", nodes);
+        o.set("mass", r.total ? ex::massToJs(*r.total) : val::null());
+        return success(o);
+    });
+}
+
+// ---- clearance and hole coaxiality (docs/assembly/ANALYSIS.md, sections 2 and 3)
+
+a::ClearanceGroup clearanceGroupFromJs(const val& v, const std::string& what) {
+    if (!isObject(v)) throw InputError(what + " must be an object {name, members}");
+    a::ClearanceGroup g;
+    g.name = optionalString(v, "name", "", what);
+    for (const val& m : arrayItems(v["members"], what + ".members")) g.members.push_back(pathFromJs(m, what + ".members[]"));
+    return g;
+}
+
+val asmClearance(std::uint32_t handle, val options) {
+    return withSession(handle, [&](Session& s) {
+        a::ClearanceOptions o;
+        o.threshold = s.active().analysisSettings().clearanceThreshold;
+        if (present(options)) {
+            o.threshold = optionalNumber(options, "threshold", o.threshold, "options");
+            o.includeSameTopLevel = optionalBool(options, "includeSameTopLevel", true, "options");
+            o.includeContacts = optionalBool(options, "includeContacts", false, "options");
+            o.contactTolerance = optionalNumber(options, "contactTolerance", o.contactTolerance, "options");
+            o.parallelPairs = optionalBool(options, "parallelPairs", true, "options");
+            if (present(options["groups"]))
+                for (const val& g : arrayItems(options["groups"], "options.groups")) o.groups.push_back(clearanceGroupFromJs(g, "options.groups[]"));
+        }
+        const a::ClearanceReport r = take(a::checkClearance(s.active(), o));
+        val bodies = val::array();
+        for (const a::ClearanceBody& b : r.bodies) {
+            val x = val::object();
+            x.set("name", b.name);
+            val paths = val::array();
+            for (const a::OccurrencePath& p : b.paths) paths.call<void>("push", idArray(p));
+            x.set("paths", paths);
+            bodies.call<void>("push", x);
+        }
+        val pairs = val::array();
+        for (const a::ClearancePair& p : r.pairs) {
+            val x = val::object();
+            x.set("a", static_cast<double>(p.a));
+            x.set("b", static_cast<double>(p.b));
+            x.set("kind", std::string(p.kind == a::ClearanceKind::Violation ? "violation" : "contact"));
+            x.set("distance", p.distance);
+            x.set("pointA", jsVec(p.pointA));
+            x.set("pointB", jsVec(p.pointB));
+            pairs.call<void>("push", x);
+        }
+        val out = val::object();
+        out.set("threshold", o.threshold);
+        out.set("bodies", bodies);
+        out.set("pairs", pairs);
+        out.set("totalPairs", static_cast<double>(r.totalPairs));
+        out.set("candidatePairs", static_cast<double>(r.candidatePairs));
+        out.set("violations", static_cast<double>(r.violations));
+        out.set("contacts", static_cast<double>(r.contacts));
+        out.set("minimum", r.minimum ? val(*r.minimum) : val::null());
+        return success(out);
+    });
+}
+
+val asmMinimumDistance(std::uint32_t handle, val groupA, val groupB) {
+    return withSession(handle, [&](Session& s) {
+        const a::MinimumDistance d = take(a::minimumDistance(s.active(), clearanceGroupFromJs(groupA, "a"), clearanceGroupFromJs(groupB, "b")));
+        val out = val::object();
+        out.set("distance", d.distance);
+        out.set("pointA", jsVec(d.pointA));
+        out.set("pointB", jsVec(d.pointB));
+        return success(out);
+    });
+}
+
+val asmCoaxiality(std::uint32_t handle, val options) {
+    return withSession(handle, [&](Session& s) {
+        a::CoaxialityOptions o;
+        const a::AnalysisSettings& st = s.active().analysisSettings();
+        o.tolerance = st.coaxialityTolerance;
+        o.angleTolerance = st.coaxialityAngle;
+        o.diameterTolerance = st.diameterTolerance;
+        if (present(options)) {
+            o.tolerance = optionalNumber(options, "tolerance", o.tolerance, "options");
+            o.angleTolerance = optionalNumber(options, "angleTolerance", o.angleTolerance, "options");
+            o.diameterTolerance = optionalNumber(options, "diameterTolerance", o.diameterTolerance, "options");
+            o.matchAngle = optionalNumber(options, "matchAngle", o.matchAngle, "options");
+            o.searchDistance = optionalNumber(options, "searchDistance", o.searchDistance, "options");
+            o.minCoverage = optionalNumber(options, "minCoverage", o.minCoverage, "options");
+            o.includeSameTopLevel = optionalBool(options, "includeSameTopLevel", true, "options");
+            o.reportAligned = optionalBool(options, "reportAligned", true, "options");
+        }
+        const a::CoaxialityReport r = take(a::checkCoaxiality(s.active(), o));
+        val holes = val::array();
+        for (const a::Hole& h : r.holes) {
+            val x = val::object();
+            x.set("path", idArray(h.path));
+            x.set("pathName", h.pathName);
+            x.set("faces", idArray(h.faces));
+            x.set("point", jsVec(h.point));
+            x.set("direction", jsVec(h.direction));
+            x.set("radius", h.radius);
+            x.set("length", h.length);
+            holes.call<void>("push", x);
+        }
+        val pairs = val::array();
+        for (const a::CoaxialPair& p : r.pairs) {
+            val x = val::object();
+            x.set("a", static_cast<double>(p.a));
+            x.set("b", static_cast<double>(p.b));
+            x.set("offset", p.offset);
+            x.set("angle", p.angle);
+            x.set("diameterA", p.diameterA);
+            x.set("diameterB", p.diameterB);
+            x.set("offsetExceeded", p.offsetExceeded);
+            x.set("angleExceeded", p.angleExceeded);
+            x.set("diameterDiffers", p.diameterDiffers);
+            x.set("ok", p.ok());
+            pairs.call<void>("push", x);
+        }
+        val out = val::object();
+        out.set("holes", holes);
+        out.set("pairs", pairs);
+        out.set("deviations", static_cast<double>(r.deviations));
+        return success(out);
+    });
+}
+
+// Thresholds of the analysis panels, stored in the file (format v8): one history step.
+val asmSetAnalysisSettings(std::uint32_t handle, val changes) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(changes)) throw InputError("changes must be an object");
+        edit(s, "Analysis thresholds", [&](a::AssemblyDocument& d) {
+            a::AnalysisSettings st = d.analysisSettings();
+            st.clearanceThreshold = optionalNumber(changes, "clearanceThreshold", st.clearanceThreshold, "changes");
+            st.coaxialityTolerance = optionalNumber(changes, "coaxialityTolerance", st.coaxialityTolerance, "changes");
+            st.coaxialityAngle = optionalNumber(changes, "coaxialityAngle", st.coaxialityAngle, "changes");
+            st.diameterTolerance = optionalNumber(changes, "diameterTolerance", st.diameterTolerance, "changes");
+            st.interferenceVolumeTolerance = optionalNumber(changes, "interferenceVolumeTolerance", st.interferenceVolumeTolerance, "changes");
+            st.fastenerFilter = optionalBool(changes, "fastenerFilter", st.fastenerFilter, "changes");
+            st.separateCoincidentFaces = optionalBool(changes, "separateCoincidentFaces", st.separateCoincidentFaces, "changes");
+            check(d.setAnalysisSettings(st));
+        }, false);
+        return success(val(true));
+    });
+}
+
+// ---- comparison, visualization, sensors (docs/assembly/ANALYSIS.md, sections 8-10)
+
+val rgbToJs(const a::Rgb& c) {
+    val v = val::array();
+    for (double x : c) v.call<void>("push", x);
+    return v;
+}
+
+val changeToJs(const a::ComponentChange& c) {
+    val o = val::object();
+    o.set("kind", std::string(a::toString(c.kind)));
+    o.set("pathName", c.pathName);
+    o.set("pathA", idArray(c.pathA));
+    o.set("pathB", idArray(c.pathB));
+    o.set("definitionKind", std::string(c.definitionKind == a::DefinitionKind::Part ? "part" : "assembly"));
+    o.set("definitionA", c.definitionA);
+    o.set("definitionB", c.definitionB);
+    o.set("configurationA", c.configurationA);
+    o.set("configurationB", c.configurationB);
+    o.set("replaced", c.replaced);
+    o.set("configurationChanged", c.configurationChanged);
+    o.set("suppressionChanged", c.suppressionChanged);
+    o.set("suppressedA", c.suppressedA);
+    o.set("suppressedB", c.suppressedB);
+    o.set("geometryChanged", c.geometryChanged);
+    o.set("moved", c.moved);
+    o.set("shift", jsVec(c.shift));
+    o.set("shiftDistance", c.shiftDistance);
+    o.set("axis", jsVec(c.axis));
+    o.set("angle", c.angle);
+    o.set("parts", static_cast<double>(c.parts));
+    return o;
+}
+
+// `other` is the base (A) of the comparison: the handle of an open document or the text of a saved one;
+// the current document is B. options {positionTolerance?, angleTolerance?, geometryTolerance?} (mm, degrees).
+val asmCompare(std::uint32_t handle, val other, val options) {
+    return withSession(handle, [&](Session& s) {
+        a::CompareOptions o;
+        if (present(options)) {
+            o.positionTolerance = optionalNumber(options, "positionTolerance", o.positionTolerance, "options");
+            o.angleTolerance = optionalNumber(options, "angleTolerance", o.angleTolerance, "options");
+            o.geometryTolerance = optionalNumber(options, "geometryTolerance", o.geometryTolerance, "options");
+        }
+        std::optional<a::LoadedAssembly> loaded;
+        const a::AssemblyDocument* base = nullptr;
+        if (other.isNumber()) {
+            auto it = sessions().find(other.as<std::uint32_t>());
+            if (it == sessions().end()) throw InputError("unknown assembly handle " + std::to_string(other.as<std::uint32_t>()));
+            base = &it->second->history.document();
+        } else {
+            loaded = take(a::AssemblyDocument::fromJson(requireString(other, "other"), memoryLoadOptions()));
+            base = &loaded->document;
+        }
+        const a::AssemblyComparison r = take(a::compareAssemblies(*base, s.history.document(), o));
+        val changes = val::array();
+        for (const a::ComponentChange& c : r.changes) changes.call<void>("push", changeToJs(c));
+        val out = val::object();
+        out.set("changes", changes);
+        out.set("added", static_cast<double>(r.added));
+        out.set("removed", static_cast<double>(r.removed));
+        out.set("changed", static_cast<double>(r.changed));
+        out.set("unchanged", static_cast<double>(r.unchanged));
+        out.set("configurationA", r.configurationA);
+        out.set("configurationB", r.configurationB);
+        out.set("identical", r.identical());
+        return success(out);
+    });
+}
+
+a::VisualizationSettings visualizationFromJs(const val& v, a::VisualizationSettings base) {
+    if (!isObject(v)) throw InputError("changes must be an object");
+    if (present(v["mode"])) {
+        const std::string text = requireString(v["mode"], "changes.mode");
+        const auto m = a::visualizationModeFromString(text);
+        if (!m) throw InputError("changes.mode must be none, mass, material, count or property");
+        base.mode = *m;
+    }
+    base.property = optionalString(v, "property", base.property, "changes");
+    base.descending = optionalBool(v, "descending", base.descending, "changes");
+    return base;
+}
+
+// Colouring and the sorted list of the components; `options` overrides the settings of the document
+// ({mode, property, descending}) without changing it.
+val asmVisualization(std::uint32_t handle, val options) {
+    return withSession(handle, [&](Session& s) {
+        a::VisualizationSettings st = s.active().visualization();
+        if (present(options)) st = visualizationFromJs(options, st);
+        if (st.mode == a::VisualizationMode::None) {
+            val out = val::object();
+            out.set("settings", visualizationSettingsToJs(st));
+            out.set("components", val::array());
+            out.set("order", val::array());
+            out.set("legend", val::null());
+            return success(out);
+        }
+        const a::VisualizationReport r = take(a::visualizeAssembly(s.active(), st));
+        val comps = val::array();
+        for (const a::VisualizedComponent& c : r.components) {
+            val x = val::object();
+            x.set("path", idArray(c.path));
+            x.set("pathName", c.pathName);
+            x.set("definition", static_cast<double>(c.definition));
+            x.set("label", c.label);
+            x.set("hasValue", c.hasValue);
+            x.set("value", c.value ? val(*c.value) : val::null());
+            x.set("category", static_cast<double>(c.category));
+            x.set("color", rgbToJs(c.color));
+            x.set("rank", static_cast<double>(c.rank));
+            comps.call<void>("push", x);
+        }
+        val order = val::array();
+        for (std::size_t i : r.order) order.call<void>("push", static_cast<double>(i));
+        val legend = val::object();
+        legend.set("numeric", r.legend.numeric);
+        legend.set("unit", r.legend.unit);
+        legend.set("minimum", r.legend.minimum);
+        legend.set("maximum", r.legend.maximum);
+        legend.set("missingColor", rgbToJs(r.legend.missingColor));
+        val stops = val::array();
+        for (const a::LegendStop& g : r.legend.stops) {
+            val x = val::object();
+            x.set("t", g.t);
+            x.set("color", rgbToJs(g.color));
+            stops.call<void>("push", x);
+        }
+        legend.set("stops", stops);
+        val cats = val::array();
+        for (const a::LegendCategory& c : r.legend.categories) {
+            val x = val::object();
+            x.set("label", c.label);
+            x.set("color", rgbToJs(c.color));
+            x.set("count", static_cast<double>(c.count));
+            cats.call<void>("push", x);
+        }
+        legend.set("categories", cats);
+        val out = val::object();
+        out.set("settings", visualizationSettingsToJs(r.settings));
+        out.set("components", comps);
+        out.set("order", order);
+        out.set("legend", legend);
+        return success(out);
+    });
+}
+
+val asmSetVisualization(std::uint32_t handle, val changes) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, "Visualization", [&](a::AssemblyDocument& d) { check(d.setVisualization(visualizationFromJs(changes, d.visualization()))); }, false);
+        return success(val(true));
+    });
+}
+
+std::vector<a::OccurrencePath> pathsFromJs(const val& v, const std::string& what) {
+    std::vector<a::OccurrencePath> out;
+    if (!present(v)) return out;
+    for (const val& p : arrayItems(v, what)) out.push_back(pathFromJs(p, what + "[]"));
+    return out;
+}
+
+// spec {name?, kind: mass | clearance | distance, condition: less | greater | outside, threshold,
+// thresholdMax? (outside), a?: [path], b?: [path], measurement?, enabled?}; changes override `base`.
+a::AssemblySensor sensorFromJs(const val& spec, a::AssemblySensor base) {
+    if (!isObject(spec)) throw InputError("spec must be an object");
+    base.name = optionalString(spec, "name", base.name, "spec");
+    if (present(spec["kind"])) {
+        const auto k = a::sensorKindFromString(requireString(spec["kind"], "spec.kind"));
+        if (!k) throw InputError("spec.kind must be mass, clearance or distance");
+        base.kind = *k;
+    }
+    if (present(spec["condition"])) {
+        const auto c = a::sensorConditionFromString(requireString(spec["condition"], "spec.condition"));
+        if (!c) throw InputError("spec.condition must be less, greater or outside");
+        base.condition = *c;
+    }
+    base.threshold = optionalNumber(spec, "threshold", base.threshold, "spec");
+    base.thresholdMax = optionalNumber(spec, "thresholdMax", base.thresholdMax, "spec");
+    if (present(spec["a"])) base.a = pathsFromJs(spec["a"], "spec.a");
+    if (present(spec["b"])) base.b = pathsFromJs(spec["b"], "spec.b");
+    base.measurement = optionalString(spec, "measurement", base.measurement, "spec");
+    base.enabled = optionalBool(spec, "enabled", base.enabled, "spec");
+    return base;
+}
+
+val asmAddSensor(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        std::string id;
+        edit(s, "Add sensor", [&](a::AssemblyDocument& d) { id = take(d.addSensor(sensorFromJs(spec, {}))); }, false);
+        return success(val(id));
+    });
+}
+
+val asmEditSensor(std::uint32_t handle, val idValue, val changes) {
+    return withSession(handle, [&](Session& s) {
+        const std::string id = requireString(idValue, "id");
+        edit(s, "Edit sensor", [&](a::AssemblyDocument& d) {
+            for (const a::AssemblySensor& e : d.sensors())
+                if (e.id == id) return check(d.editSensor(id, sensorFromJs(changes, e)));
+            throw InputError("no sensor '" + id + "'");
+        }, false);
+        return success(val(true));
+    });
+}
+
+val asmRemoveSensor(std::uint32_t handle, val idValue) {
+    return withSession(handle, [&](Session& s) {
+        const std::string id = requireString(idValue, "id");
+        edit(s, "Remove sensor", [&](a::AssemblyDocument& d) { check(d.removeSensor(id)); }, false);
+        return success(val(true));
+    });
+}
+
+// Values and states of the sensors; newlyAlerted marks an alert that was not there at the previous call.
+val asmSensors(std::uint32_t handle) {
+    return withSession(handle, [&](Session& s) {
+        const a::SensorReport r = take(a::evaluateSensors(s.active()));
+        val list = val::array();
+        for (const a::SensorState& st : r.sensors) {
+            val x = val::object();
+            x.set("id", st.id);
+            x.set("name", st.name);
+            x.set("kind", std::string(a::toString(st.kind)));
+            x.set("condition", std::string(a::toString(st.condition)));
+            x.set("status", std::string(a::toString(st.status)));
+            x.set("value", st.value);
+            x.set("unit", st.unit);
+            x.set("threshold", st.threshold);
+            x.set("thresholdMax", st.thresholdMax);
+            x.set("newlyAlerted", st.newlyAlerted);
+            x.set("reason", st.reason);
+            x.set("pointA", jsVec(st.pointA));
+            x.set("pointB", jsVec(st.pointB));
+            list.call<void>("push", x);
+        }
+        val out = val::object();
+        out.set("sensors", list);
+        out.set("alerts", static_cast<double>(r.alerts));
+        out.set("newAlerts", static_cast<double>(r.newAlerts));
+        return success(out);
+    });
+}
+
+// Built-in material library of the kernel (the same list as materialLibrary of the modeling
+// module): the component properties panel picks the material and its density from it.
+val asmMaterialLibrary() { return success(bendcore::wasm_analysis::materialsToJs()); }
+
+val asmDispose(std::uint32_t handle) {
+    if (!sessions().erase(handle)) return failure("InvalidInput", "unknown assembly handle " + std::to_string(handle));
+    // Meshes no longer referenced by any document keep only their cache entry: drop them.
+    std::set<const TopoDS_TShape*> used;
+    for (const auto& [h, s] : sessions())
+        for (const a::Definition& d : s->history.document().definitions())
+            if (!d.shape.IsNull()) used.insert(d.shape.TShape().get());
+    for (auto it = meshKeys().begin(); it != meshKeys().end();) {
+        if (!used.count(it->first)) it = meshKeys().erase(it);
+        else ++it;
+    }
+    return success(val(true));
+}
+
+val asmState(std::uint32_t handle) {
+    return withSession(handle, [&](Session& s) { return success(stateToJs(s)); });
+}
+
+val asmSave(std::uint32_t handle, val options) {
+    return withSession(handle, [&](Session& s) {
+        a::SaveOptions o;
+        if (present(options)) {
+            o.embedGeometry = optionalBool(options, "embedGeometry", true, "options");
+            o.indent = present(options["indent"]) ? requireInt(options["indent"], "options.indent") : 1;
+        }
+        return success(val(take(s.history.document().toJson(o))));
+    });
+}
+
+val asmExportStep(std::uint32_t handle, val options) {
+    return withSession(handle, [&](Session& s) {
+        k::AssemblyWriteOptions o;
+        if (present(options)) {
+            const std::string schema = optionalString(options, "schema", "AP214", "options");
+            if (schema == "AP242") o.schema = k::StepSchema::AP242;
+            else if (schema != "AP214") throw InputError("options.schema must be AP214 or AP242");
+        }
+        return success(val(take(s.history.document().exportStep(o))));
+    });
+}
+
+// Moves the new top-level occurrence `occ` (inserted at the origin) next to the rest of the
+// assembly along +X with a 20 mm gap, bottoms level and Y centres aligned (world bounding boxes).
+void placeBeside(a::AssemblyDocument& d, a::OccurrenceId occ) {
+    const auto placed = take(d.placedParts());
+    bool haveScene = false, havePart = false;
+    k::BoundingBox scene{}, part{};
+    auto grow = [](k::BoundingBox& box, bool& have, const k::BoundingBox& b) {
+        if (!have) {
+            box = b;
+            have = true;
+            return;
+        }
+        for (int c = 0; c < 3; ++c) {
+            box.min[c] = std::min(box.min[c], b.min[c]);
+            box.max[c] = std::max(box.max[c], b.max[c]);
+        }
+    };
+    for (const a::PlacedOccurrence& p : placed) {
+        if (p.shape.IsNull()) continue;
+        auto b = k::Shape(p.shape).boundingBox();
+        if (!b) continue;
+        if (p.path.front() == occ) grow(part, havePart, b.value());
+        else grow(scene, haveScene, b.value());
+    }
+    if (!haveScene || !havePart) return;
+    const a::Occurrence* o = d.findOccurrence(occ);
+    a::Transform t = o->placement;
+    t.position += a::Vec3(scene.max[0] + 20.0 - part.min[0], (scene.min[1] + scene.max[1]) / 2 - (part.min[1] + part.max[1]) / 2,
+                          scene.min[2] - part.min[2]);
+    check(d.setPlacement(occ, t));
+}
+
+// Part data from {format: 'part-json' | 'step' | 'iges', data}: text, or for STEP and IGES also
+// a Uint8Array, read without a copy of the file in linear memory (as asmImportStep/asmImportIges).
+// A STEP/IGES shape goes through a::canonicalPartShape (docs/assembly/ASSEMBLY_DOCUMENT.md,
+// section 10, «Встроенный BRep»).
+a::PartData partFromJs(const val& v) {
+    const std::string format = optionalString(v, "format", "part-json", "part");
+    const val raw = v["data"];
+    const bool bytes = format != "part-json" && ex::isUint8Array(raw);
+    const std::string data = bytes ? std::string() : requireString(raw, "part.data");
+    if (format == "part-json") {
+        m::PartDocument part = take(m::PartDocument::fromJson(data, registry()));
+        a::PartData out = take(a::partDataFromDocument(part));
+        out.document = std::make_shared<const std::string>(data);  // the mirror component builds a derived part from it
+        return out;
+    }
+    if (format == "step") {
+        k::Shape shape = take(bytes ? k::readStep(bendcore::wasm::JsByteSource(raw)) : k::readStep(data));
+        return a::PartData{take(a::canonicalPartShape(shape.occt())), nullptr};
+    }
+    if (format == "iges") {
+        // All placed parts of the file as one part (as readStep does for STEP).
+        const auto placed =
+            take(k::flattenAssembly(take(bytes ? ex::readIgesFromJs(raw) : k::readIgesAssembly(data))));
+        BRep_Builder builder;
+        TopoDS_Compound all;
+        builder.MakeCompound(all);
+        for (const k::PlacedPart& p : placed) builder.Add(all, p.shape.occt());
+        // The shape as the assembly file stores it (canonicalPartShape): the insertion, its replay
+        // after a worker crash and the loaded file give one document text.
+        return a::PartData{take(a::canonicalPartShape(placed.size() == 1 ? placed.front().shape.occt() : all)), nullptr};
+    }
+    throw InputError("part.format must be 'part-json', 'step' or 'iges'");
+}
+
+// {name, format, data, placement, properties, fixed, parent} -> {definition, occurrence}
+val asmInsertPart(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("part must be an object");
+        std::string name = optionalString(spec, "name", "Part", "part");
+        // A part document with a configuration table becomes a registered source (spec.source,
+        // default "<name>.part.json"), so that components can switch configurations.
+        std::string source;
+        std::string configuration = optionalString(spec, "configuration", "", "part");
+        if (optionalString(spec, "format", "part-json", "part") == "part-json") {
+            const std::string text = requireString(spec["data"], "part.data");
+            auto probe = m::PartDocument::fromJson(text, registry());
+            if (!probe) throw KernelFailure(probe.error());
+            // The component is named after the part document (its name, else its designation;
+            // docs/modeling/PART_DOCUMENT.md, "Свойства документа"), else after the file.
+            const m::ConfigurationProperties own = probe.value().effectiveProperties();
+            if (!own.name.empty()) name = own.name;
+            else if (!own.designation.empty()) name = own.designation;
+            if (!probe.value().configurationTable().rows.empty() || present(spec["source"])) {
+                source = optionalString(spec, "source", name + ".part.json", "part");
+                if (source.find('#') != std::string::npos) throw InputError("part.source must not contain '#'");
+                registerPartSource(source, text);
+            }
+        }
+        if (!configuration.empty() && source.empty()) {
+            throw InputError("part.configuration needs a part document with a configuration table");
+        }
+        a::PartData data = source.empty() ? partFromJs(spec) : a::PartData{};
+        const a::Transform placement = transformFromJs(spec["placement"], "part.placement");
+        const bool fixed = optionalBool(spec, "fixed", false, "part");
+        const bool beside = optionalBool(spec, "beside", false, "part");
+        std::optional<a::DefinitionId> parent;
+        if (present(spec["parent"])) parent = requireId(spec["parent"], "part.parent");
+        if (beside && parent) throw InputError("part.beside applies to top-level components only");
+        a::DefinitionId def = 0;
+        a::OccurrenceId occ = 0;
+        edit(s, "Insert " + name, [&](a::AssemblyDocument& d) {
+            if (source.empty()) {
+                def = take(d.addPart(name, data, propertiesFromJs(spec["properties"], {})));
+            } else {
+                const std::string full = a::configurationSource(source, configuration);
+                std::optional<a::DefinitionId> existing;
+                for (const a::Definition& x : d.definitions())
+                    if (x.kind == a::DefinitionKind::Part && x.source == full && !x.external) existing = x.id;
+                def = existing ? *existing
+                               : take(d.addPartFromSource(name, full, memoryPartResolver(),
+                                                          propertiesFromJs(spec["properties"], {})));
+            }
+            occ = take(d.addOccurrence(def, placement, name, parent));
+            if (beside) placeBeside(d, occ);
+            if (fixed) check(d.setFixed(occ, true));
+        });
+        val out = val::object();
+        out.set("definition", static_cast<double>(def));
+        out.set("occurrence", static_cast<double>(occ));
+        return success(out);
+    });
+}
+
+// Another occurrence of an existing definition: {definition, placement, name, parent, fixed}.
+val asmInsertOccurrence(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("occurrence must be an object");
+        const a::DefinitionId def = requireId(spec["definition"], "occurrence.definition");
+        const a::Transform placement = transformFromJs(spec["placement"], "occurrence.placement");
+        const std::string name = optionalString(spec, "name", "", "occurrence");
+        std::optional<a::DefinitionId> parent;
+        if (present(spec["parent"])) parent = requireId(spec["parent"], "occurrence.parent");
+        const bool fixed = optionalBool(spec, "fixed", false, "occurrence");
+        const bool beside = optionalBool(spec, "beside", false, "occurrence");
+        if (beside && parent) throw InputError("occurrence.beside applies to top-level components only");
+        a::OccurrenceId occ = 0;
+        edit(s, "Insert component", [&](a::AssemblyDocument& d) {
+            occ = take(d.addOccurrence(def, placement, name, parent));
+            if (beside) placeBeside(d, occ);
+            if (fixed) check(d.setFixed(occ, true));
+        });
+        return success(val(static_cast<double>(occ)));
+    });
+}
+
+// External subassembly from a registered source: {source, name, placement, fixed}.
+val asmInsertSubassembly(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("subassembly must be an object");
+        const std::string source = requireString(spec["source"], "subassembly.source");
+        const std::string name = optionalString(spec, "name", "", "subassembly");
+        const a::Transform placement = transformFromJs(spec["placement"], "subassembly.placement");
+        const bool fixed = optionalBool(spec, "fixed", false, "subassembly");
+        const bool beside = optionalBool(spec, "beside", false, "subassembly");
+        a::DefinitionId def = 0;
+        a::OccurrenceId occ = 0;
+        edit(s, "Insert subassembly " + source, [&](a::AssemblyDocument& d) {
+            def = take(d.addSubassemblyFromSource(name, source, memoryLoadOptions()));
+            occ = take(d.addOccurrence(def, placement, name.empty() ? d.definition(def).name : name));
+            if (beside) placeBeside(d, occ);
+            if (fixed) check(d.setFixed(occ, true));
+        });
+        val out = val::object();
+        out.set("definition", static_cast<double>(def));
+        out.set("occurrence", static_cast<double>(occ));
+        return success(out);
+    });
+}
+
+val asmRemoveOccurrence(std::uint32_t handle, std::uint32_t id) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, "Remove component", [&](a::AssemblyDocument& d) { check(d.removeOccurrence(id)); });
+        return success(val(true));
+    });
+}
+
+// {fixed?, suppressed?, name?, designation?, placement?, color? (null clears), flexible?, configuration?}
+val asmSetOccurrence(std::uint32_t handle, std::uint32_t id, val changes) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(changes)) throw InputError("changes must be an object");
+        std::string label = "Edit component";
+        if (present(changes["fixed"])) label = optionalBool(changes, "fixed", false, "changes") ? "Fix component" : "Float component";
+        if (present(changes["suppressed"]))
+            label = optionalBool(changes, "suppressed", false, "changes") ? "Suppress component" : "Unsuppress component";
+        if (present(changes["placement"])) label = "Move component";
+        if (present(changes["configuration"])) label = "Component configuration";
+        if (present(changes["flexible"]))
+            label = optionalBool(changes, "flexible", false, "changes") ? "Flexible subassembly" : "Rigid subassembly";
+        edit(s, label, [&](a::AssemblyDocument& d) {
+            if (present(changes["flexible"]))
+                check(d.setOccurrenceFlexible(id, optionalBool(changes, "flexible", false, "changes")));
+            if (present(changes["fixed"])) check(d.setFixed(id, optionalBool(changes, "fixed", false, "changes")));
+            if (present(changes["suppressed"]))
+                check(d.setOccurrenceSuppressed(id, optionalBool(changes, "suppressed", false, "changes")));
+            if (present(changes["name"])) check(d.setOccurrenceName(id, requireString(changes["name"], "changes.name")));
+            if (present(changes["designation"]))
+                check(d.setOccurrenceDesignation(id, requireString(changes["designation"], "changes.designation")));
+            if (present(changes["placement"]))
+                check(d.setPlacement(id, transformFromJs(changes["placement"], "changes.placement")));
+            if (present(changes["configuration"])) {
+                take(d.setOccurrenceConfiguration(id, requireString(changes["configuration"], "changes.configuration"),
+                                                  memoryLoadOptions()));
+            }
+            if (changes["color"].isNull()) check(d.setOccurrenceColor(id, std::nullopt));
+            else if (present(changes["color"])) check(d.setOccurrenceColor(id, colorFromJs(changes["color"], "changes.color")));
+        });
+        return success(val(true));
+    });
+}
+
+// A part of a flexible subassembly (path [occurrence, ...part]) or a top-level occurrence:
+// {placement?, fixed?}. The placement of a flexible part is kept in the occurrence, not in the definition.
+val asmSetComponent(std::uint32_t handle, val path, val changes) {
+    return withSession(handle, [&](Session& s) {
+        const a::OccurrencePath p = pathFromJs(path, "path");
+        if (!isObject(changes)) throw InputError("changes must be an object");
+        std::string label = "Edit component";
+        if (present(changes["fixed"])) label = optionalBool(changes, "fixed", false, "changes") ? "Fix component" : "Float component";
+        if (present(changes["placement"])) label = "Move component";
+        edit(s, label, [&](a::AssemblyDocument& d) {
+            if (present(changes["fixed"])) check(d.setComponentFixed(p, optionalBool(changes, "fixed", false, "changes")));
+            if (present(changes["placement"])) check(d.setComponentPlacement(p, transformFromJs(changes["placement"], "changes.placement")));
+        });
+        return success(val(true));
+    });
+}
+
+val asmSetProperties(std::uint32_t handle, std::uint32_t definition, val properties) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, "Properties", [&](a::AssemblyDocument& d) {
+            if (!d.hasDefinition(definition)) throw InputError("unknown definition " + std::to_string(definition));
+            check(d.setProperties(definition, propertiesFromJs(properties, d.definition(definition).properties)));
+        }, false);
+        return success(val(true));
+    });
+}
+
+val asmAddMate(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        a::MateSpec m = mateFromJs(spec);
+        a::MateId id = 0;
+        // definition: the subassembly the mate is written into (paths are relative to it).
+        std::optional<a::DefinitionId> container;
+        if (present(spec["definition"])) container = requireId(spec["definition"], "mate.definition");
+        edit(s, "Add " + mateTypeName(m.type) + " mate", [&](a::AssemblyDocument& d) { id = take(d.addMate(m, container)); });
+        return success(val(static_cast<double>(id)));
+    });
+}
+
+val asmEditMate(std::uint32_t handle, std::uint32_t id, val spec) {
+    return withSession(handle, [&](Session& s) {
+        a::MateSpec m = mateFromJs(spec);
+        edit(s, "Edit mate", [&](a::AssemblyDocument& d) { check(d.editMate(id, m)); });
+        return success(val(true));
+    });
+}
+
+val asmRemoveMate(std::uint32_t handle, std::uint32_t id) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, "Remove mate", [&](a::AssemblyDocument& d) { check(d.removeMate(id)); });
+        return success(val(true));
+    });
+}
+
+val asmSetMateSuppressed(std::uint32_t handle, std::uint32_t id, bool suppressed) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, suppressed ? "Suppress mate" : "Unsuppress mate",
+             [&](a::AssemblyDocument& d) { check(d.setMateSuppressed(id, suppressed)); });
+        return success(val(true));
+    });
+}
+
+val asmSolve(std::uint32_t handle) {
+    return withSession(handle, [&](Session& s) {
+        a::DocumentSolveReport report;
+        edit(s, "Solve", [&](a::AssemblyDocument& d) { report = take(d.solve()); }, false);
+        return success(solveReportToJs(report));
+    });
+}
+
+val asmUndo(std::uint32_t handle) {
+    return withSession(handle, [&](Session& s) {
+        requireNoDrag(s);
+        check(s.history.undo());
+        return success(val(true));
+    });
+}
+
+val asmRedo(std::uint32_t handle) {
+    return withSession(handle, [&](Session& s) {
+        requireNoDrag(s);
+        check(s.history.redo());
+        return success(val(true));
+    });
+}
+
+// ---- drag
+
+// Starts dragging the component `path` at the world point `point` (the grabbed point): a
+// top-level occurrence ([id]) or a part of a flexible subassembly ([occurrence, ...part]).
+val dragBegin(std::uint32_t handle, const a::OccurrencePath& path, const val& point) {
+    return withSession(handle, [&](Session& s) {
+        requireNoDrag(s);
+        const a::AssemblyDocument& doc = s.history.document();
+        const a::Occurrence* o = doc.findOccurrence(path[0]);
+        if (!o || doc.parentOf(path[0]) != doc.root())
+            throw InputError("occurrence " + std::to_string(path[0]) + " is not a top-level component");
+        if (path.size() == 1 && o->flexible)
+            throw InputError("component '" + o->name + "' is a flexible subassembly: drag one of its parts");
+        if (path.size() > 1 && !o->flexible)
+            throw InputError("component '" + o->name + "' is a rigid subassembly: drag it as a whole or make it flexible");
+        if (o->fixed) throw InputError("component '" + o->name + "' is fixed");
+        if (path.size() > 1) {
+            for (const auto& [full, pose] : take(doc.flexibleComponents(path[0])))
+                if (full == path && pose.fixed) throw InputError("the part of '" + o->name + "' is fixed");
+        }
+        const a::Vec3 world = vec3(point, "point");
+        s.drag = doc;
+        s.dragOccurrence = path[0];
+        s.dragPath = path;
+        s.dragLocal = take(doc.worldPlacement(path)).inverse().applyToPoint(world);
+        val out = val::object();
+        out.set("localPoint", jsVec(s.dragLocal));
+        return success(out);
+    });
+}
+
+val asmDragBegin(std::uint32_t handle, std::uint32_t occurrence, val point) {
+    return dragBegin(handle, a::OccurrencePath{occurrence}, point);
+}
+
+val asmDragBeginComponent(std::uint32_t handle, val path, val point) {
+    return dragBegin(handle, pathFromJs(path, "path"), point);
+}
+
+// Moves the grabbed point towards `target` (world) with the mates kept: {report, placements}.
+val asmDragMove(std::uint32_t handle, val target) {
+    return withSession(handle, [&](Session& s) {
+        if (!s.drag) throw InputError("no drag in progress (dragBegin)");
+        a::DocumentSolveReport report = take(s.drag->dragComponent(s.dragPath, s.dragLocal, vec3(target, "target")));
+        const a::Transform world = take(s.drag->worldPlacement(s.dragPath));
+        val out = val::object();
+        out.set("solve", solveReportToJs(report));
+        out.set("placement", transformToJs(world));
+        out.set("grabbed", jsVec(world.applyToPoint(s.dragLocal)));
+        out.set("placements", placedToJs(*s.drag, take(s.drag->placedParts())));
+        return success(out);
+    });
+}
+
+val asmDragEnd(std::uint32_t handle) {
+    return withSession(handle, [&](Session& s) {
+        if (!s.drag) throw InputError("no drag in progress (dragBegin)");
+        a::AssemblyDocument dragged = std::move(*s.drag);
+        s.drag.reset();
+        check(s.history.apply("Drag component", [&](a::AssemblyDocument& d) -> a::Status {
+            d = std::move(dragged);
+            return std::monostate{};
+        }));
+        return success(val(true));
+    });
+}
+
+val asmDragCancel(std::uint32_t handle) {
+    return withSession(handle, [&](Session& s) {
+        s.drag.reset();
+        return success(val(true));
+    });
+}
+
+// ---- patterns
+
+std::vector<std::string> stringList(const val& v, const std::string& what) {
+    std::vector<std::string> out;
+    if (!present(v)) return out;
+    for (const val& item : arrayItems(v, what)) out.push_back(requireString(item, what + "[]"));
+    return out;
+}
+
+val stringArray(const std::vector<std::string>& items) {
+    val out = val::array();
+    for (const std::string& k : items) out.call<void>("push", k);
+    return out;
+}
+
+// Curve of a pattern {segments: [{kind: 'line', p0, p1} | {kind: 'arc', center, axis, start, sweep (deg)}],
+// edge: reference, normal}.
+a::PatternCurve curveFromJs(const val& v, const std::string& what) {
+    if (!isObject(v)) throw InputError(what + " must be an object");
+    a::PatternCurve c;
+    if (present(v["segments"])) {
+        std::size_t i = 0;
+        for (const val& sg : arrayItems(v["segments"], what + ".segments")) {
+            const std::string w = what + ".segments[" + std::to_string(i++) + "]";
+            const std::string kind = requireString(sg["kind"], w + ".kind");
+            if (kind == "line") {
+                c.segments.push_back(a::CurveSegment::line(vec3(sg["p0"], w + ".p0"), vec3(sg["p1"], w + ".p1")));
+            } else if (kind == "arc") {
+                c.segments.push_back(a::CurveSegment::arc(vec3(sg["center"], w + ".center"), vec3(sg["axis"], w + ".axis"),
+                                                          vec3(sg["start"], w + ".start"),
+                                                          requireNumber(sg["sweep"], w + ".sweep") * kPi / 180.0));
+            } else {
+                throw InputError(w + ".kind must be line or arc");
+            }
+        }
+    }
+    if (present(v["edge"])) c.edge = refFromJs(v["edge"], what + ".edge");
+    if (present(v["normal"])) c.normal = vec3(v["normal"], what + ".normal");
+    return c;
+}
+
+val curveToJs(const a::PatternCurve& c) {
+    val out = val::object();
+    val segs = val::array();
+    for (const a::CurveSegment& sg : c.segments) {
+        val x = val::object();
+        if (sg.kind == a::CurveSegment::Kind::Line) {
+            x.set("kind", std::string("line"));
+            x.set("p0", jsVec(sg.p0));
+            x.set("p1", jsVec(sg.p1));
+        } else {
+            x.set("kind", std::string("arc"));
+            x.set("center", jsVec(sg.center));
+            x.set("axis", jsVec(sg.axis));
+            x.set("start", jsVec(sg.p0));
+            x.set("sweep", sg.sweep * 180.0 / kPi);
+        }
+        segs.call<void>("push", x);
+    }
+    out.set("segments", segs);
+    if (c.edge) out.set("edge", refToJs(*c.edge));
+    if (c.normal) out.set("normal", jsVec(*c.normal));
+    return out;
+}
+
+// Pattern description {kind, seed, reference, ...} (the same fields asmAddPattern takes).
+a::PatternSpec patternFromJs(const val& spec) {
+    if (!isObject(spec)) throw InputError("pattern must be an object");
+    const std::string kind = requireString(spec["kind"], "pattern.kind");
+    const a::OccurrenceId seed = requireId(spec["seed"], "pattern.seed");
+    std::optional<a::OccurrenceId> reference;
+    if (present(spec["reference"])) reference = requireId(spec["reference"], "pattern.reference");
+    const std::vector<std::string> skip = stringList(spec["skip"], "pattern.skip");
+    if (kind == "linear") {
+        a::LinearPatternSpec p;
+        p.seed = seed;
+        p.reference = reference;
+        p.direction = optionalVec3(spec, "direction", a::Vec3::UnitX(), "pattern");
+        p.spacing = optionalNumber(spec, "spacing", 0.0, "pattern");
+        p.count = present(spec["count"]) ? requireInt(spec["count"], "pattern.count") : 2;
+        p.direction2 = optionalVec3(spec, "direction2", a::Vec3::UnitY(), "pattern");
+        p.spacing2 = optionalNumber(spec, "spacing2", 0.0, "pattern");
+        p.count2 = present(spec["count2"]) ? requireInt(spec["count2"], "pattern.count2") : 1;
+        p.skip = skip;
+        return p;
+    }
+    if (kind == "circular") {
+        a::CircularPatternSpec p;
+        p.seed = seed;
+        p.reference = reference;
+        p.axisPoint = optionalVec3(spec, "axisPoint", a::Vec3::Zero(), "pattern");
+        p.axisDirection = optionalVec3(spec, "axisDirection", a::Vec3::UnitZ(), "pattern");
+        p.angleStep = optionalNumber(spec, "angleStep", 0.0, "pattern") * kPi / 180.0;
+        p.count = present(spec["count"]) ? requireInt(spec["count"], "pattern.count") : 2;
+        p.skip = skip;
+        return p;
+    }
+    if (kind == "feature") {
+        a::FeaturePatternSpec p;
+        p.seed = seed;
+        p.seedHole = refFromJs(spec["seedHole"], "pattern.seedHole");
+        if (present(spec["radius"])) p.radius = requireNumber(spec["radius"], "pattern.radius");
+        p.partPattern = optionalString(spec, "partPattern", "", "pattern");
+        p.skip = skip;
+        return p;
+    }
+    if (kind == "curve") {
+        a::CurvePatternSpec p;
+        p.seed = seed;
+        p.reference = reference;
+        p.curve = curveFromJs(spec["curve"], "pattern.curve");
+        p.count = present(spec["count"]) ? requireInt(spec["count"], "pattern.count") : 2;
+        p.step = optionalNumber(spec, "step", 0.0, "pattern");
+        p.offset = optionalNumber(spec, "offset", 0.0, "pattern");
+        p.orient = optionalBool(spec, "orient", true, "pattern");
+        p.skip = skip;
+        return p;
+    }
+    if (kind == "chain") {
+        a::ChainPatternSpec p;
+        p.seed = seed;
+        p.reference = reference;
+        p.curve = curveFromJs(spec["curve"], "pattern.curve");
+        p.pitch = optionalNumber(spec, "pitch", 0.0, "pattern");
+        p.count = present(spec["count"]) ? requireInt(spec["count"], "pattern.count") : 0;
+        p.offset = optionalNumber(spec, "offset", 0.0, "pattern");
+        p.alternateAngle = optionalNumber(spec, "alternateAngle", 0.0, "pattern") * kPi / 180.0;
+        p.skip = skip;
+        return p;
+    }
+    if (kind == "points") {
+        a::PointsPatternSpec p;
+        p.seed = seed;
+        p.reference = reference;
+        std::size_t i = 0;
+        for (const val& q : arrayItems(spec["points"], "pattern.points")) {
+            const std::string w = "pattern.points[" + std::to_string(i++) + "]";
+            a::PatternPoint pt;
+            if (present(q["position"])) pt.position = vec3(q["position"], w + ".position");
+            if (present(q["vertex"])) pt.vertex = refFromJs(q["vertex"], w + ".vertex");
+            else if (!present(q["position"])) throw InputError(w + " needs a position or a vertex");
+            p.points.push_back(std::move(pt));
+        }
+        if (present(spec["anchor"])) p.anchor = vec3(spec["anchor"], "pattern.anchor");
+        p.skip = skip;
+        return p;
+    }
+    if (kind == "table") {
+        a::TablePatternSpec p;
+        p.seed = seed;
+        p.reference = reference;
+        std::size_t i = 0;
+        for (const val& r : arrayItems(spec["rows"], "pattern.rows")) {
+            const std::string w = "pattern.rows[" + std::to_string(i++) + "]";
+            a::TableRow row;
+            row.key = optionalString(r, "key", "", w);
+            row.position = vec3(r["position"], w + ".position");
+            row.rotationDegrees = optionalVec3(r, "rotation", a::Vec3::Zero(), w);
+            p.rows.push_back(std::move(row));
+        }
+        if (present(spec["anchor"])) p.anchor = vec3(spec["anchor"], "pattern.anchor");
+        p.skip = skip;
+        return p;
+    }
+    throw InputError("pattern.kind must be linear, circular, feature, curve, chain, points or table");
+}
+
+val patternSpecToJs(const a::PatternSpec& spec) {
+    val out = val::object();
+    std::visit(
+        [&](const auto& sp) {
+            using T = std::decay_t<decltype(sp)>;
+            if constexpr (std::is_same_v<T, a::LinearPatternSpec>) {
+                out.set("kind", std::string("linear"));
+                out.set("direction", jsVec(sp.direction));
+                out.set("spacing", sp.spacing);
+                out.set("count", sp.count);
+                out.set("direction2", jsVec(sp.direction2));
+                out.set("spacing2", sp.spacing2);
+                out.set("count2", sp.count2);
+            } else if constexpr (std::is_same_v<T, a::CircularPatternSpec>) {
+                out.set("kind", std::string("circular"));
+                out.set("axisPoint", jsVec(sp.axisPoint));
+                out.set("axisDirection", jsVec(sp.axisDirection));
+                out.set("angleStep", sp.angleStep * 180.0 / kPi);
+                out.set("count", sp.count);
+            } else if constexpr (std::is_same_v<T, a::FeaturePatternSpec>) {
+                out.set("kind", std::string("feature"));
+                out.set("seedHole", refToJs(sp.seedHole));
+                if (sp.radius) out.set("radius", *sp.radius);
+                out.set("partPattern", sp.partPattern);
+            } else if constexpr (std::is_same_v<T, a::CurvePatternSpec>) {
+                out.set("kind", std::string("curve"));
+                out.set("curve", curveToJs(sp.curve));
+                out.set("count", sp.count);
+                out.set("step", sp.step);
+                out.set("offset", sp.offset);
+                out.set("orient", sp.orient);
+            } else if constexpr (std::is_same_v<T, a::ChainPatternSpec>) {
+                out.set("kind", std::string("chain"));
+                out.set("curve", curveToJs(sp.curve));
+                out.set("pitch", sp.pitch);
+                out.set("count", sp.count);
+                out.set("offset", sp.offset);
+                out.set("alternateAngle", sp.alternateAngle * 180.0 / kPi);
+            } else if constexpr (std::is_same_v<T, a::PointsPatternSpec>) {
+                out.set("kind", std::string("points"));
+                val pts = val::array();
+                for (const a::PatternPoint& q : sp.points) {
+                    val x = val::object();
+                    x.set("position", jsVec(q.position));
+                    if (q.vertex) x.set("vertex", refToJs(*q.vertex));
+                    pts.call<void>("push", x);
+                }
+                out.set("points", pts);
+                if (sp.anchor) out.set("anchor", jsVec(*sp.anchor));
+            } else {
+                out.set("kind", std::string("table"));
+                val rows = val::array();
+                for (const a::TableRow& r : sp.rows) {
+                    val x = val::object();
+                    x.set("key", r.key);
+                    x.set("position", jsVec(r.position));
+                    x.set("rotation", jsVec(r.rotationDegrees));
+                    rows.call<void>("push", x);
+                }
+                out.set("rows", rows);
+                if (sp.anchor) out.set("anchor", jsVec(*sp.anchor));
+            }
+        },
+        spec);
+    return out;
+}
+
+val asmAddPattern(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        const a::PatternSpec parsed = patternFromJs(spec);
+        a::PatternId id = 0;
+        static const char* labels[] = {"Linear pattern", "Circular pattern", "Feature pattern", "Curve pattern",
+                                       "Chain pattern", "Sketch points pattern", "Table pattern"};
+        edit(s, labels[parsed.index()], [&](a::AssemblyDocument& d) {
+            std::visit(
+                [&](const auto& sp) {
+                    using T = std::decay_t<decltype(sp)>;
+                    if constexpr (std::is_same_v<T, a::LinearPatternSpec>) id = take(d.addLinearPattern(sp));
+                    else if constexpr (std::is_same_v<T, a::CircularPatternSpec>) id = take(d.addCircularPattern(sp));
+                    else if constexpr (std::is_same_v<T, a::FeaturePatternSpec>) id = take(d.addFeaturePattern(sp));
+                    else if constexpr (std::is_same_v<T, a::CurvePatternSpec>) id = take(d.addCurvePattern(sp));
+                    else if constexpr (std::is_same_v<T, a::ChainPatternSpec>) id = take(d.addChainPattern(sp));
+                    else if constexpr (std::is_same_v<T, a::PointsPatternSpec>) id = take(d.addPointsPattern(sp));
+                    else id = take(d.addTablePattern(sp));
+                },
+                parsed);
+        });
+        return success(val(static_cast<double>(id)));
+    });
+}
+
+// New description of an existing pattern of the same kind: same fields as asmAddPattern.
+val asmEditPattern(std::uint32_t handle, std::uint32_t id, val spec) {
+    return withSession(handle, [&](Session& s) {
+        a::PatternSpec parsed = patternFromJs(spec);
+        edit(s, "Edit pattern", [&](a::AssemblyDocument& d) { check(d.editPattern(id, std::move(parsed))); });
+        return success(val(true));
+    });
+}
+
+// Skipped instances of a pattern by key (the other members are restored).
+val asmSetPatternSkip(std::uint32_t handle, std::uint32_t id, val keys) {
+    return withSession(handle, [&](Session& s) {
+        const std::vector<std::string> skip = stringList(keys, "keys");
+        edit(s, "Skip pattern instances", [&](a::AssemblyDocument& d) { check(d.setPatternSkip(id, skip)); });
+        return success(val(true));
+    });
+}
+
+// Splits a pattern into independent components: returns their occurrence ids.
+val asmExplodePattern(std::uint32_t handle, std::uint32_t id) {
+    return withSession(handle, [&](Session& s) {
+        std::vector<a::OccurrenceId> ids;
+        edit(s, "Split pattern", [&](a::AssemblyDocument& d) { ids = take(d.explodePattern(id)); });
+        return success(idArray(ids));
+    });
+}
+
+// {occurrence, plane: {point, normal}, mode: 'auto'|'rotated'|'new', localPlane, name}
+// -> {occurrence, definition, mode, autoSelected, fastener, newDefinition, derived, orientation, symmetry}
+val asmMirrorComponent(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("mirror must be an object");
+        a::MirrorComponentSpec m;
+        m.occurrence = requireId(spec["occurrence"], "mirror.occurrence");
+        if (!isObject(spec["plane"])) throw InputError("mirror.plane must be {point, normal}");
+        m.planePoint = optionalVec3(spec["plane"], "point", a::Vec3::Zero(), "mirror.plane");
+        m.planeNormal = vec3(spec["plane"]["normal"], "mirror.plane.normal");
+        const std::string mode = optionalString(spec, "mode", "auto", "mirror");
+        if (mode == "auto") m.mode = a::MirrorMode::Auto;
+        else if (mode == "rotated") m.mode = a::MirrorMode::RotatedCopy;
+        else if (mode == "new") m.mode = a::MirrorMode::NewPart;
+        else throw InputError("mirror.mode must be auto, rotated or new");
+        m.localPlane = optionalString(spec, "localPlane", "YZ", "mirror");
+        m.name = optionalString(spec, "name", "", "mirror");
+        m.registry = registry();
+        a::MirrorReport rep;
+        edit(s, "Mirror component", [&](a::AssemblyDocument& d) { rep = take(d.mirrorComponent(m)); });
+        val out = val::object();
+        out.set("occurrence", static_cast<double>(rep.occurrence));
+        out.set("definition", static_cast<double>(rep.definition));
+        out.set("mode", std::string(rep.mode == a::MirrorMode::NewPart ? "new" : "rotated"));
+        out.set("autoSelected", rep.autoSelected);
+        out.set("fastener", rep.fastener);
+        out.set("newDefinition", rep.newDefinition);
+        out.set("derived", rep.derived);
+        out.set("orientation", rep.orientation);
+        out.set("symmetry", rep.symmetry);
+        return success(out);
+    });
+}
+
+val asmRemovePattern(std::uint32_t handle, std::uint32_t id) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, "Remove pattern", [&](a::AssemblyDocument& d) { check(d.removePattern(id)); });
+        return success(val(true));
+    });
+}
+
+// ---- exploded views
+
+val asmAddExplodedView(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("view must be an object");
+        a::ExplodedView view;
+        view.name = optionalString(spec, "name", "Exploded", "view");
+        std::size_t i = 0;
+        for (const val& st : arrayItems(spec["steps"], "view.steps")) {
+            const std::string what = "view.steps[" + std::to_string(i++) + "]";
+            a::ExplodeStep step;
+            if (present(st["occurrences"])) step.occurrences = idList(st["occurrences"], what + ".occurrences");
+            // nested: paths [top-level occurrence, ..., nested occurrence] moved with their parts.
+            if (present(st["nested"])) {
+                std::size_t n = 0;
+                for (const val& np : arrayItems(st["nested"], what + ".nested"))
+                    step.nested.push_back(pathFromJs(np, what + ".nested[" + std::to_string(n++) + "]"));
+            }
+            step.direction = vec3(st["direction"], what + ".direction");
+            step.distance = requireNumber(st["distance"], what + ".distance");
+            if (step.occurrences.empty() && step.nested.empty())
+                throw InputError(what + ".occurrences or .nested must not be empty");
+            for (const a::OccurrencePath& np : step.nested)
+                if (np.size() < 2) throw InputError(what + ".nested paths need at least two occurrences");
+            if (!(step.direction.norm() > 1e-12)) throw InputError(what + ".direction must not be zero");
+            step.direction.normalize();
+            for (a::OccurrenceId id : step.occurrences) {
+                if (s.history.document().parentOf(id) != s.history.document().root())
+                    throw InputError(what + ": occurrence " + std::to_string(id) + " is not a top-level component");
+            }
+            view.steps.push_back(std::move(step));
+        }
+        take(a::explodedNestedOffsets(s.history.document(), view, 1.0));  // nested paths exist
+        std::size_t index = 0;
+        edit(s, "Add exploded view", [&](a::AssemblyDocument& d) { index = d.addExplodedView(view); }, false);
+        return success(val(static_cast<double>(index)));
+    });
+}
+
+val asmRemoveExplodedView(std::uint32_t handle, std::uint32_t index) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, "Remove exploded view", [&](a::AssemblyDocument& d) { check(d.removeExplodedView(index)); }, false);
+        return success(val(true));
+    });
+}
+
+// ---- geometry
+
+// {params: {linearDeflection, angularDeflection}, skip: [mesh keys the caller has], view, progress}
+// -> {meshes: {key: mesh}, occurrences: [{path, pathName, definition, mesh, world, color}]}
+val asmTessellate(std::uint32_t handle, val options) {
+    return withSession(handle, [&](Session& s) {
+        const a::AssemblyDocument& doc = s.active();
+        k::TessellationParams p;
+        p.linearDeflection = 0.05;
+        p.angularDeflection = 0.25;
+        std::set<std::string> skip;
+        if (present(options)) {
+            const val params = options["params"];
+            if (present(params)) {
+                p.linearDeflection = optionalNumber(params, "linearDeflection", p.linearDeflection, "params");
+                p.angularDeflection = optionalNumber(params, "angularDeflection", p.angularDeflection, "params");
+                p.relative = optionalBool(params, "relative", p.relative, "params");
+            }
+            if (present(options["skip"]))
+                for (const val& key : arrayItems(options["skip"], "options.skip")) skip.insert(requireString(key, "options.skip[]"));
+        }
+        p.inParallel = bendcore::wasm::threaded();  // BRepMesh on OSD_ThreadPool with pthreads
+        p.requireAllFaces = false;
+        const auto placed = take(placedWith(doc, overridesFromJs(doc, options)));
+        val meshes = val::object();
+        std::set<a::DefinitionId> done;
+        for (const a::PlacedOccurrence& pl : placed) {
+            if (!done.insert(pl.definition).second) continue;
+            const a::Definition& def = doc.definition(pl.definition);
+            if (def.shape.IsNull()) continue;
+            const std::string key = meshKeyOf(def.shape);
+            if (skip.count(key)) continue;
+            val meshJs = meshToJs(take(k::tessellate(k::Shape(def.shape), p)));
+            // Geometry types of the faces and edges (selection filters).
+            if (def.topology) {
+                val faceTypes = val::array();
+                for (const k::FaceInfo& f : def.topology->faces()) faceTypes.call<void>("push", std::string(k::toString(f.surface)));
+                val edgeTypes = val::array();
+                for (const k::EdgeInfo& e : def.topology->edges()) edgeTypes.call<void>("push", std::string(k::toString(e.curve)));
+                meshJs.set("faceTypes", faceTypes);
+                meshJs.set("edgeTypes", edgeTypes);
+            }
+            meshes.set(key, meshJs);
+        }
+        val out = val::object();
+        out.set("meshes", meshes);
+        out.set("occurrences", placedToJs(doc, placed));
+        return success(out);
+    });
+}
+
+// World placements only (drag, exploded view slider): {view, progress}.
+val asmPlacements(std::uint32_t handle, val options) {
+    return withSession(handle, [&](Session& s) {
+        const a::AssemblyDocument& doc = s.active();
+        return success(placedToJs(doc, take(placedWith(doc, overridesFromJs(doc, options)))));
+    });
+}
+
+// Element of a placed part: {kind, index, geometry type, name, entity (world)}.
+val asmElement(std::uint32_t handle, val ref) {
+    return withSession(handle, [&](Session& s) {
+        const a::AssemblyDocument& doc = s.active();
+        const a::GeometryRef r = refFromJs(ref, "ref");
+        const a::Occurrence* leaf = doc.findOccurrence(r.path.back());
+        if (!leaf) throw InputError("unknown occurrence " + std::to_string(r.path.back()));
+        const a::Definition& def = doc.definition(leaf->definition);
+        if (def.kind != a::DefinitionKind::Part || !def.topology) throw InputError("the path does not end at a part");
+        val out = val::object();
+        out.set("path", idArray(r.path));
+        out.set("kind", std::string(kindName(r.element.kind)));
+        std::uint32_t index = 0;
+        if (r.element.index) index = *r.element.index;
+        else if (def.elementMap) {
+            auto i = def.elementMap->find(r.element.kind, r.element.name);
+            if (!i) throw InputError("no element named '" + r.element.name + "'");
+            index = static_cast<std::uint32_t>(*i);
+        } else {
+            throw InputError("the part has no element map: use an index");
+        }
+        if (index >= a::elementCount(*def.topology, r.element.kind)) throw InputError("element index out of range");
+        out.set("index", index);
+        if (r.element.kind == m::ElementKind::Face)
+            out.set("geometry", std::string(k::toString(def.topology->faces()[index].surface)));
+        else if (r.element.kind == m::ElementKind::Edge)
+            out.set("geometry", std::string(k::toString(def.topology->edges()[index].curve)));
+        else
+            out.set("geometry", std::string("Point"));
+        if (def.elementMap && index < def.elementMap->count(r.element.kind))
+            out.set("name", def.elementMap->record(r.element.kind, index).name);
+        else
+            out.set("name", val::null());
+        a::GeometryRef withIndex = r;
+        withIndex.element.index = index;
+        auto entity = doc.worldEntity(withIndex);
+        if (entity) out.set("entity", entityToJs(entity.value()));
+        else {
+            out.set("entity", val::null());
+            out.set("entityError", entity.error().message);
+        }
+        return success(out);
+    });
+}
+
+// B-rep element of a placed part in world coordinates (the part's shape moved by the occurrence's
+// placement), for measurements. ref {path, kind, index}.
+TopoDS_Shape worldElement(const a::AssemblyDocument& doc, const val& ref, const std::string& what) {
+    const a::GeometryRef r = refFromJs(ref, what);
+    if (!r.element.index) throw InputError(what + " needs an index");
+    const a::Occurrence* leaf = doc.findOccurrence(r.path.back());
+    if (!leaf) throw InputError("unknown occurrence " + std::to_string(r.path.back()));
+    const a::Definition& def = doc.definition(leaf->definition);
+    if (def.kind != a::DefinitionKind::Part || !def.topology) throw InputError(what + ": the path does not end at a part");
+    const std::uint32_t index = *r.element.index;
+    if (index >= a::elementCount(*def.topology, r.element.kind)) throw InputError(what + ": element index out of range");
+    TopoDS_Shape shape;
+    if (r.element.kind == m::ElementKind::Face) shape = def.topology->faces()[index].face;
+    else if (r.element.kind == m::ElementKind::Edge) shape = def.topology->edges()[index].edge;
+    else shape = def.topology->vertices()[index].vertex;
+    auto world = doc.worldPlacement(r.path);
+    if (!world) throw InputError(what + ": " + world.error().message);
+    return shape.Moved(a::toLocation(world.value()));
+}
+
+// ------------------------------------------------------------------ saved sections and measurements
+
+val savedSectionToJs(const a::AssemblyDocument& doc, const bendcore::modeling::SavedSection& e) {
+    val o = val::object();
+    o.set("id", e.id);
+    o.set("name", e.name);
+    o.set("plane", std::string(bendcore::modeling::toString(e.axis)));
+    o.set("offset", e.offset);
+    o.set("flip", e.flip);
+    o.set("visible", e.visible);
+    auto plane = doc.sectionPlane(e.id);
+    if (plane) {
+        val origin = val::array(), normal = val::array();
+        for (int k = 0; k < 3; ++k) {
+            origin.call<void>("push", plane.value().origin[k]);
+            normal.call<void>("push", plane.value().normal[k]);
+        }
+        o.set("origin", origin);
+        o.set("normal", normal);
+    }
+    return o;
+}
+
+val savedMeasurementToJs(const a::AssemblyMeasurementInfo& i) {
+    val o = val::object();
+    o.set("id", i.saved.id);
+    o.set("label", i.saved.label);
+    o.set("type", std::string(bendcore::modeling::toString(i.saved.type)));
+    o.set("unit", i.unit);
+    o.set("value", i.value);
+    o.set("diameter", i.diameter);
+    o.set("dangling", i.dangling);
+    o.set("reason", i.reason);
+    val pts = val::array();
+    for (const k::Point3& p : i.points) {
+        val v = val::array();
+        for (int c = 0; c < 3; ++c) v.call<void>("push", p[c]);
+        pts.call<void>("push", v);
+    }
+    o.set("points", pts);
+    o.set("a", refToJs(i.saved.a));
+    o.set("b", i.saved.b ? refToJs(*i.saved.b) : val::null());
+    return o;
+}
+
+bendcore::modeling::SavedSection sectionFromJs(const val& spec, const bendcore::modeling::SavedSection& base) {
+    namespace bm = bendcore::modeling;
+    if (!isObject(spec)) throw InputError("section spec must be an object");
+    bm::SavedSection s = base;
+    if (present(spec["name"])) s.name = requireString(spec["name"], "spec.name");
+    if (present(spec["plane"])) {
+        const auto axis = bm::sectionAxisFromString(requireString(spec["plane"], "spec.plane"));
+        if (!axis) throw InputError("spec.plane must be 'X', 'Y' or 'Z'");
+        s.axis = *axis;
+    }
+    if (present(spec["offset"])) {
+        if (!spec["offset"].isNumber()) throw InputError("spec.offset must be a number");
+        s.offset = spec["offset"].as<double>();
+    }
+    s.flip = optionalBool(spec, "flip", s.flip, "spec");
+    s.visible = optionalBool(spec, "visible", s.visible, "spec");
+    return s;
+}
+
+// spec {name?, plane: 'X'|'Y'|'Z', offset (mm, world), flip?, visible?} -> id; one undo step.
+val asmAddSection(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        std::string id;
+        edit(s, "Add section", [&](a::AssemblyDocument& d) { id = take(d.addSection(sectionFromJs(spec, {}))); }, false);
+        return success(val(id));
+    });
+}
+
+val asmEditSection(std::uint32_t handle, val idValue, val edits) {
+    return withSession(handle, [&](Session& s) {
+        const std::string id = requireString(idValue, "id");
+        edit(s, "Edit section", [&](a::AssemblyDocument& d) {
+            for (const auto& e : d.sections())
+                if (e.id == id) return check(d.editSection(id, sectionFromJs(edits, e)));
+            throw InputError("no section '" + id + "'");
+        }, false);
+        return success(val(true));
+    });
+}
+
+val asmRemoveSection(std::uint32_t handle, val id) {
+    return withSession(handle, [&](Session& s) {
+        const std::string name = requireString(id, "id");
+        edit(s, "Remove section", [&](a::AssemblyDocument& d) { check(d.removeSection(name)); }, false);
+        return success(val(true));
+    });
+}
+
+// spec {type, a: {path, kind, index}, b?, label?} (world elements, as asmMeasure) -> id.
+val asmAddMeasurement(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const auto type = bendcore::modeling::measurementTypeFromString(requireString(spec["type"], "spec.type"));
+        if (!type) throw InputError("spec.type must be distance, angle, radius, area or length");
+        const a::GeometryRef first = refFromJs(spec["a"], "spec.a");
+        std::optional<a::GeometryRef> second;
+        if (bendcore::modeling::measurementOperands(*type) == 2) second = refFromJs(spec["b"], "spec.b");
+        const std::string label = present(spec["label"]) ? requireString(spec["label"], "spec.label") : std::string();
+        std::string id;
+        edit(s, "Add measurement", [&](a::AssemblyDocument& d) { id = take(d.addMeasurement(*type, first, second, label)); }, false);
+        return success(val(id));
+    });
+}
+
+val asmRemoveMeasurement(std::uint32_t handle, val id) {
+    return withSession(handle, [&](Session& s) {
+        const std::string name = requireString(id, "id");
+        edit(s, "Remove measurement", [&](a::AssemblyDocument& d) { check(d.removeMeasurement(name)); }, false);
+        return success(val(true));
+    });
+}
+
+val asmSetMeasurementLabel(std::uint32_t handle, val id, val label) {
+    return withSession(handle, [&](Session& s) {
+        const std::string name = requireString(id, "id");
+        const std::string text = requireString(label, "label");
+        edit(s, "Rename measurement", [&](a::AssemblyDocument& d) { check(d.setMeasurementLabel(name, text)); }, false);
+        return success(val(true));
+    });
+}
+
+// Measurement between elements of placed parts, world coordinates (analysis_common.hpp): spec
+// {type: distance | angle | length | area | radius, a: {path, kind, index}, b: {path, kind, index}};
+// a distance element may be a point on a reference mesh {kind: 'mesh', mesh: id, triangle, point}.
+val asmMeasure(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        namespace wa = bendcore::wasm_analysis;
+        const a::AssemblyDocument& doc = s.active();
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const std::string type = requireString(spec["type"], "spec.type");
+        auto plain = [&]() -> k::Result<val> {
+            const TopoDS_Shape first = worldElement(doc, spec["a"], "spec.a");
+            if (type == "length" || type == "area" || type == "radius") return wa::measureShapes(type, first, nullptr);
+            const TopoDS_Shape second = worldElement(doc, spec["b"], "spec.b");
+            return wa::measureShapes(type, first, &second);
+        };
+        auto lookup = [&doc](const val& key) -> k::Result<std::shared_ptr<const k::TriangleMesh>> {
+            if (!key.isNumber()) return k::Error{k::ErrorCode::InvalidInput, "mesh must be a reference mesh id"};
+            auto m = doc.worldReferenceMesh(static_cast<a::ReferenceMeshId>(key.as<double>()));
+            if (!m) return m.error();
+            return std::make_shared<const k::TriangleMesh>(std::move(m).value());
+        };
+        auto element = [&](const val& ref, const std::string& what) -> k::Result<TopoDS_Shape> {
+            return worldElement(doc, ref, what);
+        };
+        auto r = wa::measureWithMeshes(spec, lookup, element, plain);
+        if (!r) return failure(r.error());
+        return success(r.value());
+    });
+}
+
+// Section of the whole assembly by the plane {origin, normal}: every placed part (its shape in the
+// world frame) is cut by the kernel (sectionByPlane); {area, polylines, parts}. `area` is the sum of
+// the part sections (overlapping parts are counted twice), `parts` the number of cut parts.
+val asmSection(std::uint32_t handle, val plane, double deflection, val options) {
+    return withSession(handle, [&](Session& s) {
+        namespace wa = bendcore::wasm_analysis;
+        const a::AssemblyDocument& doc = s.active();
+        const auto placed = take(placedWith(doc, overridesFromJs(doc, options)));
+        double area = 0.0;
+        std::uint32_t cut = 0;
+        val lines = val::array();
+        for (const a::PlacedOccurrence& pl : placed) {
+            if (pl.shape.IsNull()) continue;
+            auto r = wa::sectionShape(k::Shape(pl.shape), plane, deflection);
+            if (!r) return failure(r.error());
+            const double a1 = r.value()["area"].as<double>();
+            const val polylines = r.value()["polylines"];
+            const unsigned n = polylines["length"].as<unsigned>();
+            if (n > 0) ++cut;
+            area += a1;
+            for (unsigned i = 0; i < n; ++i) lines.call<void>("push", polylines[i]);
+        }
+        val out = val::object();
+        out.set("area", area);
+        out.set("polylines", lines);
+        out.set("parts", cut);
+        return success(out);
+    });
+}
+
+// ------------------------------------------------------------------ reference meshes
+
+// spec {fileName, data: Uint8Array, format?, name?, unit?, placement?} -> mesh id. Not a part:
+// no BOM, mass, interference or mates; one history step without solving.
+val asmInsertMesh(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const std::string fileName = optionalString(spec, "fileName", "", "spec");
+        k::MeshFileFormat format = k::MeshFileFormat::Stl;
+        if (present(spec["format"])) {
+            const auto f = k::meshFileFormatFromString(requireString(spec["format"], "spec.format"));
+            if (!f) throw InputError("spec.format must be 'stl' or '3mf'");
+            format = *f;
+        } else {
+            const auto f = k::meshFileFormatOfName(fileName);
+            if (!f) throw InputError("mesh file '" + fileName + "' is neither .stl, .3mf nor .obj");
+            format = *f;
+        }
+        std::string data;
+        try {
+            data = bendcore::wasm_exchange::bytesFromJs(spec["data"], "spec.data");
+        } catch (const bendcore::wasm_exchange::OptionError& e) {
+            throw InputError(e.what());
+        }
+        const std::string name = optionalString(spec, "name", "", "spec");
+        const std::string unit = optionalString(spec, "unit", "mm", "spec");
+        const a::Transform placement = transformFromJs(spec["placement"], "spec.placement");
+        a::ReferenceMeshId id = 0;
+        edit(s, "Insert mesh", [&](a::AssemblyDocument& d) {
+            auto r = d.addReferenceMesh(name, fileName, format, std::move(data), unit, placement);
+            if (!r) throw KernelFailure{r.error()};
+            id = r.value();
+        }, false);
+        return success(val(static_cast<double>(id)));
+    });
+}
+
+// changes {name?, unit?, placement?, visible?, opacity?}: one history step.
+val asmSetMesh(std::uint32_t handle, std::uint32_t id, val changes) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(changes)) throw InputError("changes must be an object");
+        const std::string label = present(changes["placement"]) ? "Move mesh" : "Edit mesh";
+        edit(s, label, [&](a::AssemblyDocument& d) {
+            const a::ReferenceMeshComponent* m = d.findReferenceMesh(id);
+            if (!m) throw InputError("no reference mesh " + std::to_string(id));
+            if (present(changes["name"])) check(d.setReferenceMeshName(id, requireString(changes["name"], "changes.name")));
+            if (present(changes["unit"])) check(d.setReferenceMeshUnit(id, requireString(changes["unit"], "changes.unit")));
+            if (present(changes["placement"]))
+                check(d.setReferenceMeshPlacement(id, transformFromJs(changes["placement"], "changes.placement")));
+            if (present(changes["visible"]) || present(changes["opacity"])) {
+                m = d.findReferenceMesh(id);
+                check(d.setReferenceMeshDisplay(id, optionalBool(changes, "visible", m->visible, "changes"),
+                                                optionalNumber(changes, "opacity", m->opacity, "changes")));
+            }
+        }, false);
+        return success(val(true));
+    });
+}
+
+val asmRemoveMesh(std::uint32_t handle, std::uint32_t id) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, "Remove mesh", [&](a::AssemblyDocument& d) { check(d.removeReferenceMesh(id)); }, false);
+        return success(val(true));
+    });
+}
+
+// World mesh for display: {positions, indices}.
+val asmMeshGeometry(std::uint32_t handle, std::uint32_t id) {
+    return withSession(handle, [&](Session& s) {
+        auto m = s.active().worldReferenceMesh(id);
+        if (!m) return failure(m.error());
+        return success(bendcore::wasm_analysis::meshToJs(m.value()));
+    });
+}
+
+// Section of the world mesh by {origin, normal}: {area, length, polylines, closed}.
+val asmMeshSection(std::uint32_t handle, std::uint32_t id, val plane) {
+    return withSession(handle, [&](Session& s) {
+        auto m = s.active().worldReferenceMesh(id);
+        if (!m) return failure(m.error());
+        auto r = bendcore::wasm_analysis::sectionMeshJs(m.value(), plane);
+        if (!r) return failure(r.error());
+        return success(r.value());
+    });
+}
+
+val asmInterference(std::uint32_t handle, val options) {
+    return withSession(handle, [&](Session& s) {
+        a::InterferenceOptions o;
+        if (present(options)) {
+            o.reportTouching = optionalBool(options, "reportTouching", true, "options");
+            o.includeSameTopLevel = optionalBool(options, "includeSameTopLevel", true, "options");
+            o.volumeTolerance = optionalNumber(options, "volumeTolerance", o.volumeTolerance, "options");
+            o.contactTolerance = optionalNumber(options, "contactTolerance", o.contactTolerance, "options");
+            o.parallelPairs = optionalBool(options, "parallelPairs", true, "options");
+            // Level 2 (docs/assembly/ANALYSIS.md, section 4): off unless asked.
+            o.fastenerFilter = optionalBool(options, "fastenerFilter", false, "options");
+            o.threadDepthRatio = optionalNumber(options, "threadDepthRatio", o.threadDepthRatio, "options");
+            o.separateCoincidentFaces = optionalBool(options, "separateCoincidentFaces", false, "options");
+            o.coincidentAreaTolerance = optionalNumber(options, "coincidentAreaTolerance", o.coincidentAreaTolerance, "options");
+            o.sortByVolume = optionalBool(options, "sortByVolume", false, "options");
+            if (present(options["fastenerDefinitions"])) o.fastenerDefinitions = idList(options["fastenerDefinitions"], "options.fastenerDefinitions");
+        }
+        const a::InterferenceReport r = take(a::checkInterference(s.active(), o));
+        val parts = val::array();
+        for (const a::PlacedOccurrence& p : r.parts) {
+            val x = val::object();
+            x.set("path", idArray(p.path));
+            x.set("pathName", p.pathName);
+            x.set("definition", static_cast<double>(p.definition));
+            x.set("fastener", p.fastener);
+            parts.call<void>("push", x);
+        }
+        val pairs = val::array();
+        for (const a::InterferencePair& p : r.pairs) {
+            val x = val::object();
+            x.set("a", static_cast<double>(p.a));
+            x.set("b", static_cast<double>(p.b));
+            const char* kind = "touching";
+            switch (p.kind) {
+                case a::ContactKind::Interference: kind = "interference"; break;
+                case a::ContactKind::Touching: kind = "touching"; break;
+                case a::ContactKind::FastenerThread: kind = "fastenerThread"; break;
+                case a::ContactKind::CoincidentFaces: kind = "coincidentFaces"; break;
+            }
+            x.set("kind", std::string(kind));
+            x.set("volume", p.volume);
+            x.set("distance", p.distance);
+            x.set("coincidentArea", p.coincidentArea);
+            pairs.call<void>("push", x);
+        }
+        val out = val::object();
+        out.set("parts", parts);
+        out.set("pairs", pairs);
+        out.set("totalPairs", static_cast<double>(r.totalPairs));
+        out.set("candidatePairs", static_cast<double>(r.candidatePairs));
+        out.set("totalVolume", r.totalVolume);
+        out.set("fastenerVolume", r.fastenerVolume);
+        return success(out);
+    });
+}
+
+val asmBom(std::uint32_t handle, std::string mode) {
+    return withSession(handle, [&](Session& s) {
+        a::Bom bom;
+        if (mode == "flat") bom = take(a::flatBom(s.active()));
+        else if (mode == "structured") bom = take(a::structuredBom(s.active()));
+        else throw InputError("BOM mode must be 'flat' or 'structured'");
+        val rows = val::array();
+        for (const a::BomRow& r : bom.rows) rows.call<void>("push", bomRowToJs(r));
+        val out = val::object();
+        out.set("rows", rows);
+        out.set("totalMass", bom.totalMass ? val(*bom.totalMass) : val::null());
+        out.set("totalVolume", bom.totalVolume);
+        out.set("totalParts", bom.totalParts);
+        return success(out);
+    });
+}
+
+// ---- assembly configurations (docs/assembly/ASSEMBLY_DOCUMENT.md, section 8.2)
+
+a::AssemblyColumnKind columnKindFromJs(const val& v, const std::string& what) {
+    const std::string text = requireString(v, what);
+    const auto k = a::assemblyColumnKindFromString(text);
+    if (!k) throw InputError(what + ": unknown column kind '" + text + "' (suppression, configuration, mateValue)");
+    return *k;
+}
+
+val configurationListToJs(const std::vector<ConfigurationEntry>& list) {
+    val out = val::array();
+    for (const ConfigurationEntry& c : list) {
+        val e = val::object();
+        e.set("designation", c.designation);
+        e.set("fullDesignation", c.fullDesignation);
+        e.set("name", c.name);
+        out.call<void>("push", e);
+    }
+    return out;
+}
+
+// {columns: [{kind, target, label, title, unit?, options}], rows: [{designation, fullDesignation,
+// name, cells}], active, base: [...], designation}
+val configurationTableToJs(const a::AssemblyDocument& doc, const a::AssemblyConfigurationTable& t,
+                           const std::vector<std::string>& base) {
+    val out = val::object();
+    val cols = val::array();
+    for (const a::AssemblyConfigurationColumn& c : t.columns) {
+        val x = val::object();
+        x.set("kind", std::string(a::toString(c.kind)));
+        x.set("target", static_cast<double>(c.target));
+        x.set("title", a::configurationColumnTitle(doc, c));
+        val options = val::array();
+        if (c.kind == a::AssemblyColumnKind::MateValue) {
+            const a::DocumentMate* mt = doc.findMate(c.target);
+            x.set("label", !mt ? std::string()
+                               : mt->spec.name.empty() ? mateTypeName(mt->spec.type) + " " + std::to_string(mt->id)
+                                                       : mt->spec.name);
+            x.set("unit", std::string(!mt                                   ? ""
+                                      : mt->spec.type == a::MateType::Angle ? "deg"
+                                      : mt->spec.type == a::MateType::Gear  ? "ratio"
+                                                                            : "mm"));
+        } else {
+            const a::Occurrence* o = doc.findOccurrence(c.target);
+            x.set("label", o ? o->name : std::string());
+            x.set("unit", std::string());
+            if (c.kind == a::AssemblyColumnKind::Configuration && o) {
+                const a::Definition& d = doc.definition(o->definition);
+                const std::string path = a::splitConfigurationSource(d.source).first;
+                if (d.kind == a::DefinitionKind::Part) {
+                    auto it = partSources().find(path);
+                    if (it != partSources().end()) {
+                        std::vector<ConfigurationEntry> list;
+                        for (std::size_t i = 0; i < it->second.configurations.size(); ++i)
+                            list.push_back({it->second.configurations[i].first, it->second.configurations[i].second,
+                                            it->second.names[i]});
+                        options = configurationListToJs(list);
+                    }
+                } else if (const auto* list = subassemblyConfigurations(path)) {
+                    options = configurationListToJs(*list);
+                }
+            }
+        }
+        x.set("options", options);
+        cols.call<void>("push", x);
+    }
+    out.set("columns", cols);
+    val rows = val::array();
+    for (std::size_t r = 0; r < t.rows.size(); ++r) {
+        val x = val::object();
+        x.set("designation", t.rows[r].designation);
+        x.set("fullDesignation", a::fullDesignation(t, r, doc.definition(doc.root()).properties.designation));
+        x.set("name", t.rows[r].name);
+        val cells = val::array();
+        for (const std::string& c : t.rows[r].cells) cells.call<void>("push", c);
+        x.set("cells", cells);
+        rows.call<void>("push", x);
+    }
+    out.set("rows", rows);
+    out.set("active", t.active);
+    val b = val::array();
+    for (const std::string& c : base) b.call<void>("push", c);
+    out.set("base", b);
+    out.set("designation", doc.configurationProperties().designation);
+    return out;
+}
+
+a::AssemblyConfigurationTable configurationTableFromJs(const val& v) {
+    if (!isObject(v)) throw InputError("table must be an object");
+    a::AssemblyConfigurationTable t;
+    if (present(v["columns"])) {
+        for (const val& c : arrayItems(v["columns"], "table.columns")) {
+            if (!isObject(c)) throw InputError("table.columns[] must be objects");
+            t.columns.push_back(
+                {columnKindFromJs(c["kind"], "table.columns[].kind"), requireId(c["target"], "table.columns[].target")});
+        }
+    }
+    if (present(v["rows"])) {
+        for (const val& r : arrayItems(v["rows"], "table.rows")) {
+            if (!isObject(r)) throw InputError("table.rows[] must be objects");
+            a::AssemblyConfiguration row;
+            row.designation = requireString(r["designation"], "table.rows[].designation");
+            row.name = optionalString(r, "name", "", "table.rows[]");
+            for (const val& cell : arrayItems(r["cells"], "table.rows[].cells"))
+                row.cells.push_back(requireString(cell, "table.rows[].cells[]"));
+            t.rows.push_back(std::move(row));
+        }
+    }
+    t.active = optionalString(v, "active", "", "table");
+    return t;
+}
+
+val activationToJs(const a::ConfigurationActivation& r) {
+    val out = val::object();
+    out.set("designation", r.designation);
+    out.set("fullDesignation", r.fullDesignation);
+    out.set("excluded", idArray(r.excluded));
+    val disabled = val::array();
+    for (const auto& [mate, occ] : r.disabledMates) {
+        val x = val::object();
+        x.set("mate", static_cast<double>(mate));
+        x.set("occurrence", static_cast<double>(occ));
+        disabled.call<void>("push", x);
+    }
+    out.set("disabledMates", disabled);
+    val broken = val::array();
+    for (const auto& [occ, rep] : r.replaced)
+        for (const auto& [mate, why] : rep.broken) {
+            val x = val::object();
+            x.set("mate", static_cast<double>(mate));
+            x.set("occurrence", static_cast<double>(occ));
+            x.set("reason", why);
+            broken.call<void>("push", x);
+        }
+    out.set("brokenMates", broken);
+    out.set("solve", r.solve ? solveReportToJs(*r.solve) : val::null());
+    return out;
+}
+
+val asmConfigurations(std::uint32_t handle) {
+    return withSession(handle, [&](Session& s) {
+        const a::AssemblyDocument& d = s.active();
+        return success(configurationTableToJs(d, d.configurationTable(), d.configurationBase()));
+    });
+}
+
+// Whole table in one history step: the document returns to the base values, then table.active
+// is applied and solved.
+val asmSetConfigurationTable(std::uint32_t handle, val table) {
+    return withSession(handle, [&](Session& s) {
+        requireNoDrag(s);
+        check(s.history.setConfigurationTable(configurationTableFromJs(table), memoryLoadOptions()));
+        return success(val(true));
+    });
+}
+
+// Makes a configuration active ("" — base values); one history step.
+val asmActivateConfiguration(std::uint32_t handle, std::string designation) {
+    return withSession(handle, [&](Session& s) {
+        requireNoDrag(s);
+        return success(activationToJs(take(s.history.activateConfiguration(designation, memoryLoadOptions()))));
+    });
+}
+
+// {decimal?: '.' | ',', bom?: boolean} → CSV text of the current table.
+val asmConfigurationsToCsv(std::uint32_t handle, val options) {
+    return withSession(handle, [&](Session& s) {
+        const std::string decimal = isObject(options) ? optionalString(options, "decimal", ".", "options") : ".";
+        if (decimal != "." && decimal != ",") throw InputError("options.decimal must be '.' or ','");
+        const bool bom = isObject(options) ? optionalBool(options, "bom", true, "options") : true;
+        const a::AssemblyDocument& d = s.active();
+        return success(val(a::configurationTableToCsv(d, d.configurationTable(), decimal[0], bom)));
+    });
+}
+
+// Parses CSV against the document (names of components and mates); the table is not applied:
+// the result goes to setConfigurationTable. Active — the current one if the CSV still has it.
+val asmConfigurationsFromCsv(std::uint32_t handle, std::string csv) {
+    return withSession(handle, [&](Session& s) {
+        const a::AssemblyDocument& d = s.active();
+        a::AssemblyConfigurationTable t = take(a::configurationTableFromCsv(d, csv));
+        t.active = d.activeConfiguration();
+        if (!t.rowOf(t.active)) t.active.clear();
+        const auto current = d.configurationTable();
+        const auto currentBase = d.configurationBase();
+        std::vector<std::string> base;
+        for (const auto& c : t.columns) {
+            const auto k = current.columnOf(c);
+            base.push_back(k ? currentBase[*k] : std::string());
+        }
+        return success(configurationTableToJs(d, t, base));
+    });
+}
+
+val configurationBomRowToJs(const a::ConfigurationBomRow& r) {
+    val x = val::object();
+    x.set("definition", static_cast<double>(r.definition));
+    x.set("kind", std::string(r.kind == a::DefinitionKind::Part ? "part" : "assembly"));
+    x.set("designation", r.designation);
+    x.set("name", r.name);
+    x.set("material", r.material);
+    val q = val::array();
+    for (int n : r.quantities) q.call<void>("push", n);
+    x.set("quantities", q);
+    x.set("unitVolume", r.unitVolume);
+    x.set("unitMass", r.unitMass ? val(*r.unitMass) : val::null());
+    return x;
+}
+
+// Composition of every configuration: {configurations: [{designation, fullDesignation, name,
+// totalMass, totalVolume, totalParts}], rows (first level), parts (all parts)}.
+val asmConfigurationBom(std::uint32_t handle) {
+    return withSession(handle, [&](Session& s) {
+        const a::ConfigurationBom b = take(a::configurationBom(s.active(), memoryLoadOptions()));
+        val cols = val::array();
+        for (const auto& c : b.configurations) {
+            val x = val::object();
+            x.set("designation", c.designation);
+            x.set("fullDesignation", c.fullDesignation);
+            x.set("name", c.name);
+            x.set("totalMass", c.totalMass ? val(*c.totalMass) : val::null());
+            x.set("totalVolume", c.totalVolume);
+            x.set("totalParts", c.totalParts);
+            cols.call<void>("push", x);
+        }
+        val rows = val::array();
+        for (const auto& r : b.rows) rows.call<void>("push", configurationBomRowToJs(r));
+        val parts = val::array();
+        for (const auto& r : b.parts) parts.call<void>("push", configurationBomRowToJs(r));
+        val out = val::object();
+        out.set("configurations", cols);
+        out.set("rows", rows);
+        out.set("parts", parts);
+        return success(out);
+    });
+}
+
+// ---- fasteners in holes
+
+val holeSiteToJs(const f::HoleSite& site) {
+    val x = val::object();
+    x.set("hole", refToJs(site.hole));
+    x.set("entryFace", refToJs(site.entryFace));
+    x.set("exitFace", site.exitFace ? refToJs(*site.exitFace) : val::null());
+    x.set("radius", site.radius);
+    x.set("depth", site.depth);
+    return x;
+}
+
+// {part: path, insertion: [x, y, z] (world, head → tip), radius, tolerance}
+val asmFindHoles(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const auto sites = take(f::findHoleSites(s.active(), pathFromJs(spec["part"], "spec.part"),
+                                                 vec3(spec["insertion"], "spec.insertion"),
+                                                 requireNumber(spec["radius"], "spec.radius"),
+                                                 optionalNumber(spec, "tolerance", 1e-6, "spec")));
+        val out = val::array();
+        for (const f::HoleSite& site : sites) out.call<void>("push", holeSiteToJs(site));
+        return success(out);
+    });
+}
+
+// {part, insertion, radius, holes?: [hole face indices], screw: {standard, size, length},
+//  headWashers: [{standard, size}], nutWashers: [...], nut: {standard, size} | null}
+val asmInsertFasteners(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const a::OccurrencePath part = pathFromJs(spec["part"], "spec.part");
+        const a::Vec3 insertion = vec3(spec["insertion"], "spec.insertion");
+        const double radius = requireNumber(spec["radius"], "spec.radius");
+        const double tolerance = optionalNumber(spec, "tolerance", 1e-6, "spec");
+        std::optional<std::set<std::uint32_t>> only;
+        if (present(spec["holes"])) {
+            const auto list = idList(spec["holes"], "spec.holes");
+            only = std::set<std::uint32_t>(list.begin(), list.end());
+        }
+        const f::FastenerSpec screw = fastenerSpecFromJs(spec["screw"], "spec.screw");
+        std::vector<f::FastenerSpec> headWashers, nutWashers;
+        if (present(spec["headWashers"]))
+            for (const val& w : arrayItems(spec["headWashers"], "spec.headWashers"))
+                headWashers.push_back(fastenerSpecFromJs(w, "spec.headWashers[]"));
+        if (present(spec["nutWashers"]))
+            for (const val& w : arrayItems(spec["nutWashers"], "spec.nutWashers"))
+                nutWashers.push_back(fastenerSpecFromJs(w, "spec.nutWashers[]"));
+        std::optional<f::FastenerSpec> nut;
+        if (present(spec["nut"])) nut = fastenerSpecFromJs(spec["nut"], "spec.nut");
+
+        std::vector<f::StackPlacement> placed;
+        std::vector<f::HoleSite> used;
+        edit(s, "Insert fasteners", [&](a::AssemblyDocument& d) {
+            std::vector<f::HoleSite> sites = take(f::findHoleSites(d, part, insertion, radius, tolerance));
+            if (only) {
+                std::vector<f::HoleSite> kept;
+                for (const f::HoleSite& site : sites)
+                    if (site.hole.element.index && only->count(*site.hole.element.index)) kept.push_back(site);
+                if (kept.empty()) throw InputError("none of the selected faces is a hole of radius " + std::to_string(radius) +
+                                                   " along the insertion direction");
+                sites = std::move(kept);
+            }
+            f::FastenerStack stack;
+            stack.screw = fastenerDefinition(d, screw);
+            for (const auto& w : headWashers) stack.headWashers.push_back(fastenerDefinition(d, w));
+            for (const auto& w : nutWashers) stack.nutWashers.push_back(fastenerDefinition(d, w));
+            if (nut) stack.nut = fastenerDefinition(d, *nut);
+            placed = take(f::insertFastenerStacks(d, stack, sites));
+            used = sites;
+        });
+        val out = val::array();
+        for (std::size_t i = 0; i < placed.size(); ++i) {
+            const f::StackPlacement& p = placed[i];
+            val x = val::object();
+            x.set("site", holeSiteToJs(used[i]));
+            x.set("screw", static_cast<double>(p.screw));
+            x.set("headWashers", idArray(p.headWashers));
+            x.set("nutWashers", idArray(p.nutWashers));
+            x.set("nut", p.nut ? val(static_cast<double>(*p.nut)) : val::null());
+            x.set("mates", idArray(p.mates));
+            x.set("grip", p.grip);
+            x.set("protrusion", p.protrusion);
+            out.call<void>("push", x);
+        }
+        return success(out);
+    });
+}
+
+}  // namespace
+
+EMSCRIPTEN_BINDINGS(bendcore_assembly) {
+    emscripten::function("assemblyInfo", &assemblyInfo);
+    emscripten::function("fastenerCatalog", &fastenerCatalog);
+    emscripten::function("asmMaterialLibrary", &asmMaterialLibrary);
+    emscripten::function("fastenerDescribe", &fastenerDescribe);
+    emscripten::function("asmRegisterSource", &asmRegisterSource);
+    emscripten::function("asmCreate", &asmCreate);
+    emscripten::function("asmRegisterPartSource", &asmRegisterPartSource);
+    emscripten::function("asmLoad", &asmLoad);
+    emscripten::function("asmImportStep", &asmImportStep);
+    emscripten::function("asmImportIges", &asmImportIges);
+    emscripten::function("asmExport", &asmExport);
+    emscripten::function("asmMassProperties", &asmMassProperties);
+    emscripten::function("asmDispose", &asmDispose);
+    emscripten::function("asmState", &asmState);
+    emscripten::function("asmSave", &asmSave);
+    emscripten::function("asmExportStep", &asmExportStep);
+    emscripten::function("asmInsertPart", &asmInsertPart);
+    emscripten::function("asmInsertOccurrence", &asmInsertOccurrence);
+    emscripten::function("asmInsertSubassembly", &asmInsertSubassembly);
+    emscripten::function("asmRemoveOccurrence", &asmRemoveOccurrence);
+    emscripten::function("asmSetOccurrence", &asmSetOccurrence);
+    emscripten::function("asmSetProperties", &asmSetProperties);
+    emscripten::function("asmAddMate", &asmAddMate);
+    emscripten::function("asmEditMate", &asmEditMate);
+    emscripten::function("asmRemoveMate", &asmRemoveMate);
+    emscripten::function("asmSetMateSuppressed", &asmSetMateSuppressed);
+    emscripten::function("asmSolve", &asmSolve);
+    emscripten::function("asmUndo", &asmUndo);
+    emscripten::function("asmRedo", &asmRedo);
+    emscripten::function("asmDragBegin", &asmDragBegin);
+    emscripten::function("asmDragBeginComponent", &asmDragBeginComponent);
+    emscripten::function("asmSetComponent", &asmSetComponent);
+    emscripten::function("asmDragMove", &asmDragMove);
+    emscripten::function("asmDragEnd", &asmDragEnd);
+    emscripten::function("asmDragCancel", &asmDragCancel);
+    emscripten::function("asmAddPattern", &asmAddPattern);
+    emscripten::function("asmRemovePattern", &asmRemovePattern);
+    emscripten::function("asmEditPattern", &asmEditPattern);
+    emscripten::function("asmSetPatternSkip", &asmSetPatternSkip);
+    emscripten::function("asmExplodePattern", &asmExplodePattern);
+    emscripten::function("asmMirrorComponent", &asmMirrorComponent);
+    emscripten::function("asmAddExplodedView", &asmAddExplodedView);
+    emscripten::function("asmRemoveExplodedView", &asmRemoveExplodedView);
+    emscripten::function("asmTessellate", &asmTessellate);
+    emscripten::function("asmPlacements", &asmPlacements);
+    emscripten::function("asmElement", &asmElement);
+    emscripten::function("asmInsertMesh", &asmInsertMesh);
+    emscripten::function("asmSetMesh", &asmSetMesh);
+    emscripten::function("asmRemoveMesh", &asmRemoveMesh);
+    emscripten::function("asmMeshGeometry", &asmMeshGeometry);
+    emscripten::function("asmMeshSection", &asmMeshSection);
+    emscripten::function("asmAddSection", &asmAddSection);
+    emscripten::function("asmEditSection", &asmEditSection);
+    emscripten::function("asmRemoveSection", &asmRemoveSection);
+    emscripten::function("asmAddMeasurement", &asmAddMeasurement);
+    emscripten::function("asmRemoveMeasurement", &asmRemoveMeasurement);
+    emscripten::function("asmSetMeasurementLabel", &asmSetMeasurementLabel);
+    emscripten::function("asmMeasure", &asmMeasure);
+    emscripten::function("asmSection", &asmSection);
+    emscripten::function("asmInterference", &asmInterference);
+    emscripten::function("asmClearance", &asmClearance);
+    emscripten::function("asmMinimumDistance", &asmMinimumDistance);
+    emscripten::function("asmCoaxiality", &asmCoaxiality);
+    emscripten::function("asmSetAnalysisSettings", &asmSetAnalysisSettings);
+    emscripten::function("asmCompare", &asmCompare);
+    emscripten::function("asmVisualization", &asmVisualization);
+    emscripten::function("asmSetVisualization", &asmSetVisualization);
+    emscripten::function("asmAddSensor", &asmAddSensor);
+    emscripten::function("asmEditSensor", &asmEditSensor);
+    emscripten::function("asmRemoveSensor", &asmRemoveSensor);
+    emscripten::function("asmSensors", &asmSensors);
+    emscripten::function("asmBom", &asmBom);
+    emscripten::function("asmConfigurations", &asmConfigurations);
+    emscripten::function("asmSetConfigurationTable", &asmSetConfigurationTable);
+    emscripten::function("asmActivateConfiguration", &asmActivateConfiguration);
+    emscripten::function("asmConfigurationsToCsv", &asmConfigurationsToCsv);
+    emscripten::function("asmConfigurationsFromCsv", &asmConfigurationsFromCsv);
+    emscripten::function("asmConfigurationBom", &asmConfigurationBom);
+    emscripten::function("asmFindHoles", &asmFindHoles);
+    emscripten::function("asmInsertFasteners", &asmInsertFasteners);
+}
