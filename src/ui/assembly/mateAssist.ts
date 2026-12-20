@@ -49,7 +49,7 @@ export function groupMates(state: AssemblyState, visible: MateInfo[], filtered: 
   const byId = new Map(visible.map((m) => [m.id, m]));
   const inFolder = new Set<number>();
   const folders: MateGroups['folders'] = [];
-  for (const f of state.mateFolders) {
+  for (const f of state.mateFolders ?? []) {
     const mates = f.mates.map((id) => byId.get(id)).filter((m): m is MateInfo => m !== undefined);
     for (const id of f.mates) inFolder.add(id);
     if (mates.length > 0 || !filtered) folders.push({ folder: f, mates });

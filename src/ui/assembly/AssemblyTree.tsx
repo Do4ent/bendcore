@@ -112,15 +112,15 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
         </span>
       )}
       <span className="as-actions" onClick={(e) => e.stopPropagation()}>
-        {onMoveMate && state.mateFolders.length > 0 && (
+        {onMoveMate && (state.mateFolders ?? []).length > 0 && (
           <select
             aria-label={t('assembly.tree.moveToFolder')}
             data-testid={`mate-folder-select-${m.id}`}
-            value={state.mateFolders.find((f) => f.mates.includes(m.id))?.id ?? ''}
+            value={(state.mateFolders ?? []).find((f) => f.mates.includes(m.id))?.id ?? ''}
             onChange={(e) => onMoveMate(m.id, e.target.value === '' ? null : Number(e.target.value))}
           >
             <option value="">{t('assembly.tree.noFolder')}</option>
-            {state.mateFolders.map((f) => (
+            {(state.mateFolders ?? []).map((f) => (
               <option key={f.id} value={f.id}>
                 {f.name}
               </option>
@@ -222,8 +222,8 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
         })}
       </ul>
       <h2>{t('assembly.tree.mates')}</h2>
-      {state.mates.length === 0 && state.mateFolders.length === 0 && <p className="pm-hint">{t('assembly.tree.matesEmpty')}</p>}
-      {(state.mates.length > 0 || state.mateFolders.length > 0) && (
+      {state.mates.length === 0 && (state.mateFolders ?? []).length === 0 && <p className="pm-hint">{t('assembly.tree.matesEmpty')}</p>}
+      {(state.mates.length > 0 || (state.mateFolders ?? []).length > 0) && (
         <div className="as-mate-tools">
           <input
             type="search"
@@ -254,7 +254,7 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
         <button
           type="button"
           data-testid="mate-folder-add"
-          onClick={() => onAddFolder(t('assembly.tree.folderDefault', { n: state.mateFolders.length + 1 }))}
+          onClick={() => onAddFolder(t('assembly.tree.folderDefault', { n: (state.mateFolders ?? []).length + 1 }))}
         >
           {t('assembly.tree.addFolder')}
         </button>
