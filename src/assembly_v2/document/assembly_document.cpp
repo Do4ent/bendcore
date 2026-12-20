@@ -187,7 +187,25 @@ Result<DefinitionId> AssemblyDocument::addSubassembly(std::string name, PartProp
 Status AssemblyDocument::setProperties(DefinitionId id, PartProperties properties) {
     if (!hasDefinition(id)) return fail(ErrorCode::InvalidInput, "unknown definition " + std::to_string(id));
     if (properties.density && !(*properties.density >= 0.0)) return fail(ErrorCode::InvalidInput, "density must be >= 0");
+    if (properties.massOverride && !(*properties.massOverride > 0.0 && std::isfinite(*properties.massOverride)))
+        return fail(ErrorCode::InvalidInput, "mass must be > 0");
+    if (properties.centerOfMassOverride) {
+        if (!properties.massOverride)
+            return fail(ErrorCode::InvalidInput, "centre of mass can be set only together with the mass");
+        for (double c : *properties.centerOfMassOverride)
+            if (!std::isfinite(c)) return fail(ErrorCode::InvalidInput, "centre of mass must be finite");
+    }
+    if (properties.massOverride && definitions_[id].kind == DefinitionKind::Assembly)
+        return fail(ErrorCode::InvalidInput, "the mass of a subassembly is the sum over its components and cannot be overridden");
     definitions_[id].properties = std::move(properties);
+    return ok();
+}
+
+Status AssemblyDocument::setAnalysisSettings(const AnalysisSettings& s) {
+    for (double v : {s.clearanceThreshold, s.coaxialityTolerance, s.coaxialityAngle, s.diameterTolerance,
+                     s.interferenceVolumeTolerance})
+        if (!(v >= 0.0) || !std::isfinite(v)) return fail(ErrorCode::InvalidInput, "analysis thresholds must be finite and >= 0");
+    analysis_ = s;
     return ok();
 }
 
@@ -982,6 +1000,13 @@ void AssemblyDocument::collectPlaced(DefinitionId def, const Transform& world, O
             p.pathName = name;
             p.world = w;
             p.shape = d.shape.Moved(toLocation(w));
+            if (d.elementMap) {
+                for (const modeling::ElementRecord& r : d.elementMap->records(ElementKind::Face))
+                    if (r.name.rfind("Fastener:", 0) == 0) {
+                        p.fastener = true;
+                        break;
+                    }
+            }
             out.push_back(std::move(p));
         } else {
             collectPlaced(d.id, w, path, name, overrides, out);

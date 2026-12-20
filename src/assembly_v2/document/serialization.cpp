@@ -211,6 +211,8 @@ json propertiesJson(const PartProperties& p) {
     j["density"] = p.density ? json(*p.density) : json(nullptr);
     if (p.sectionCut) j["sectionCut"] = *p.sectionCut;  // необязательное поле (чертёж, ГОСТ 2.305)
     if (!p.note.empty()) j["note"] = p.note;             // необязательное поле (спецификация, «Примечание»)
+    if (p.massOverride) j["massOverride"] = *p.massOverride;  // v8: покупное изделие, кг
+    if (p.centerOfMassOverride) j["centerOfMass"] = json::array({(*p.centerOfMassOverride)[0], (*p.centerOfMassOverride)[1], (*p.centerOfMassOverride)[2]});
     return j;
 }
 
@@ -229,6 +231,22 @@ PartProperties propertiesFrom(const json& j) {
         p.sectionCut = j.at("sectionCut").get<bool>();
     }
     if (j.contains("note") && !j.at("note").is_null()) p.note = text(j, "note");
+    if (j.contains("massOverride") && !j.at("massOverride").is_null()) {
+        p.massOverride = number(j, "massOverride");
+        if (!(*p.massOverride > 0.0) || !std::isfinite(*p.massOverride)) bad("massOverride must be > 0");
+    }
+    if (j.contains("centerOfMass") && !j.at("centerOfMass").is_null()) {
+        const json& c = j.at("centerOfMass");
+        if (!c.is_array() || c.size() != 3) bad("centerOfMass must be [x, y, z]");
+        std::array<double, 3> v{};
+        for (int i = 0; i < 3; ++i) {
+            if (!c[i].is_number()) bad("centerOfMass must be numbers");
+            v[i] = c[i].get<double>();
+            if (!std::isfinite(v[i])) bad("centerOfMass must be finite");
+        }
+        if (!p.massOverride) bad("centerOfMass is set without massOverride");
+        p.centerOfMassOverride = v;
+    }
     return p;
 }
 
@@ -804,6 +822,15 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
             doc["referenceMeshes"] = std::move(meshes);
         }
 
+        if (!(analysis_ == AnalysisSettings{})) {
+            doc["analysis"] = {{"clearanceThreshold", analysis_.clearanceThreshold},
+                               {"coaxialityTolerance", analysis_.coaxialityTolerance},
+                               {"coaxialityAngle", analysis_.coaxialityAngle},
+                               {"diameterTolerance", analysis_.diameterTolerance},
+                               {"interferenceVolumeTolerance", analysis_.interferenceVolumeTolerance},
+                               {"fastenerFilter", analysis_.fastenerFilter},
+                               {"separateCoincidentFaces", analysis_.separateCoincidentFaces}};
+        }
         if (!sections_.empty()) {
             json arr = json::array();
             for (const modeling::SavedSection& e : sections_) {
@@ -889,6 +916,7 @@ public:
             readViews(j);
             readMeshes(j);
             readSavedViews(j);
+            readAnalysis(j);
             readConfigurations(j);
             finish();
             return out;
@@ -1348,6 +1376,27 @@ private:
 
     // Сохранённые сечения и измерения (v5). Ссылка на исчезнувшее вхождение — не ошибка файла:
     // измерение читается висячим.
+    // Пороги анализа (v8); у файла старее v8 поля нет — значения по умолчанию.
+    void readAnalysis(const json& j) {
+        if (!j.contains("analysis") || j.at("analysis").is_null()) return;
+        const json& a = j.at("analysis");
+        if (!a.is_object()) bad("analysis must be an object");
+        AnalysisSettings s;
+        auto num = [&](const char* key, double& v) {
+            if (!a.contains(key)) return;
+            v = number(a, key);
+            if (!(v >= 0.0) || !std::isfinite(v)) bad(std::string("analysis.") + key + " must be finite and >= 0");
+        };
+        num("clearanceThreshold", s.clearanceThreshold);
+        num("coaxialityTolerance", s.coaxialityTolerance);
+        num("coaxialityAngle", s.coaxialityAngle);
+        num("diameterTolerance", s.diameterTolerance);
+        num("interferenceVolumeTolerance", s.interferenceVolumeTolerance);
+        if (a.contains("fastenerFilter")) s.fastenerFilter = flag(a, "fastenerFilter");
+        if (a.contains("separateCoincidentFaces")) s.separateCoincidentFaces = flag(a, "separateCoincidentFaces");
+        doc_->analysis_ = s;
+    }
+
     void readSavedViews(const json& j) {
         if (j.contains("sections")) {
             for (const json& e : j.at("sections")) {

@@ -77,7 +77,11 @@ export class AssemblyDocumentHandle {
     return this.#call('asmExport', format, options);
   }
 
-  /** { volume, area, parts, partsWithoutDensity, mass: MassProperties | null }. */
+  /**
+   * Mass, centre of mass and inertia of the assembly with nested subassemblies, suppression and the
+   * active configuration (docs/assembly/ANALYSIS.md, section 1): { volume, area, parts, complete,
+   * partsWithoutDensity, mass: MassProperties | null, components, nodes }.
+   */
   massProperties() {
     return this.#call('asmMassProperties');
   }
@@ -280,9 +284,37 @@ export class AssemblyDocumentHandle {
     return this.#call('asmMeshSection', id, plane);
   }
 
-  /** { parts, pairs: [{ a, b, kind, volume, distance }], totalPairs, candidatePairs, totalVolume } */
+  /**
+   * { parts, pairs: [{ a, b, kind, volume, distance, coincidentArea }], totalPairs, candidatePairs,
+   * totalVolume, fastenerVolume }. Level 2 options (docs/assembly/ANALYSIS.md, section 4):
+   * fastenerFilter, separateCoincidentFaces, sortByVolume.
+   */
   interference(options = {}) {
     return this.#call('asmInterference', options);
+  }
+
+  /**
+   * Clearance between parts or groups (docs/assembly/ANALYSIS.md, section 2): { threshold, bodies,
+   * pairs: [{ a, b, kind: 'violation' | 'contact', distance, pointA, pointB }], totalPairs,
+   * candidatePairs, violations, contacts, minimum }.
+   */
+  clearance(options = {}) {
+    return this.#call('asmClearance', options);
+  }
+
+  /** Smallest distance between two groups { name, members: [path] } → { distance, pointA, pointB }. */
+  minimumDistance(a, b) {
+    return this.#call('asmMinimumDistance', a, b);
+  }
+
+  /** Holes of different parts on one axis (section 3): { holes, pairs, deviations }. */
+  coaxiality(options = {}) {
+    return this.#call('asmCoaxiality', options);
+  }
+
+  /** Thresholds of the analysis panels, saved in the file (format v8); one history step. */
+  setAnalysisSettings(changes) {
+    return this.#call('asmSetAnalysisSettings', changes);
   }
 
   /** 'flat' | 'structured' → { rows, totalMass, totalVolume, totalParts } */

@@ -310,24 +310,47 @@ export const FastenerPanel: React.FC<FastenerPanelProps> = ({ kernel, hole, onCl
 
 export interface InterferencePanelProps {
   report: InterferenceReport | null;
+  /** Touching and coincident-face contacts are listed. */
   showTouching: boolean;
+  /** Overlaps of fasteners in threaded holes are listed. */
+  showThreads: boolean;
+  /** Level 2 options of the document (docs/assembly/ANALYSIS.md, section 4). */
+  fastenerFilter: boolean;
+  separateCoincidentFaces: boolean;
   selectedPair: number | null;
   onCheck: () => void;
   onShowTouching: (show: boolean) => void;
+  onShowThreads: (show: boolean) => void;
+  onFastenerFilter: (on: boolean) => void;
+  onSeparateCoincidentFaces: (on: boolean) => void;
   onSelectPair: (index: number | null) => void;
 }
+
+/** Interference kinds of a report row: the ones that are errors and the ones that are not. */
+const isContactKind = (kind: string) => kind === 'touching' || kind === 'coincidentFaces';
 
 export const InterferencePanel: React.FC<InterferencePanelProps> = ({
   report,
   showTouching,
+  showThreads,
+  fastenerFilter,
+  separateCoincidentFaces,
   selectedPair,
   onCheck,
   onShowTouching,
+  onShowThreads,
+  onFastenerFilter,
+  onSeparateCoincidentFaces,
   onSelectPair,
 }) => {
   const { t } = useI18n();
-  const pairs = report ? report.pairs.map((p, i) => ({ ...p, i })).filter((p) => showTouching || p.kind === 'interference') : [];
-  const interfering = report ? report.pairs.filter((p) => p.kind === 'interference').length : 0;
+  const pairs = report
+    ? report.pairs
+        .map((p, i) => ({ ...p, i }))
+        .filter((p) => p.kind === 'interference' || (isContactKind(p.kind) ? showTouching : showThreads))
+    : [];
+  const count = (pred: (kind: string) => boolean) => (report ? report.pairs.filter((p) => pred(p.kind)).length : 0);
+  const rowClass = (kind: string) => (kind === 'interference' ? 'as-interference' : kind === 'fastenerThread' ? 'as-thread' : 'as-touching');
   return (
     <div className="as-panel" data-testid="interference-panel">
       <h2>{t('assembly.interference.title')}</h2>
@@ -335,14 +358,28 @@ export const InterferencePanel: React.FC<InterferencePanelProps> = ({
         {t('assembly.interference.check')}
       </button>
       <label className="as-field">
-        <input type="checkbox" checked={showTouching} onChange={(e) => onShowTouching(e.target.checked)} />
+        <input type="checkbox" checked={fastenerFilter} onChange={(e) => onFastenerFilter(e.target.checked)} data-testid="interference-fastener-filter" />
+        {t('assembly.interference.fastenerFilter')}
+      </label>
+      <label className="as-field">
+        <input type="checkbox" checked={separateCoincidentFaces} onChange={(e) => onSeparateCoincidentFaces(e.target.checked)} data-testid="interference-coincident" />
+        {t('assembly.interference.coincidentFaces')}
+      </label>
+      <label className="as-field">
+        <input type="checkbox" checked={showTouching} onChange={(e) => onShowTouching(e.target.checked)} data-testid="interference-show-touching" />
         {t('assembly.interference.touching')}
+      </label>
+      <label className="as-field">
+        <input type="checkbox" checked={showThreads} onChange={(e) => onShowThreads(e.target.checked)} data-testid="interference-show-threads" />
+        {t('assembly.interference.threads')}
       </label>
       {report && (
         <p data-testid="interference-summary">
           {t('assembly.interference.summary', {
-            interfering,
-            touching: report.pairs.length - interfering,
+            interfering: count((k) => k === 'interference'),
+            threads: count((k) => k === 'fastenerThread'),
+            coincident: count((k) => k === 'coincidentFaces'),
+            touching: count((k) => k === 'touching'),
             pairs: report.totalPairs,
             candidates: report.candidatePairs,
             volume: report.totalVolume.toFixed(3),
@@ -353,14 +390,24 @@ export const InterferencePanel: React.FC<InterferencePanelProps> = ({
         {pairs.map((p) => (
           <li
             key={p.i}
-            className={`as-row ${p.kind === 'interference' ? 'as-interference' : 'as-touching'} ${selectedPair === p.i ? 'as-selected' : ''}`}
+            className={`as-row ${rowClass(p.kind)} ${selectedPair === p.i ? 'as-selected' : ''}`}
             onClick={() => onSelectPair(selectedPair === p.i ? null : p.i)}
             data-testid={`interference-pair-${p.i}`}
+            data-kind={p.kind}
+            data-volume={p.volume}
           >
             <span className="as-name">
               {report!.parts[p.a].pathName} ↔ {report!.parts[p.b].pathName}
             </span>
-            <span className="as-status">{p.kind === 'interference' ? t('assembly.interference.volume', { volume: p.volume.toFixed(3) }) : t('assembly.interference.touch')}</span>
+            <span className="as-status">
+              {p.kind === 'interference'
+                ? t('assembly.interference.volume', { volume: p.volume.toFixed(3) })
+                : p.kind === 'fastenerThread'
+                  ? t('assembly.interference.thread', { volume: p.volume.toFixed(3) })
+                  : p.kind === 'coincidentFaces'
+                    ? t('assembly.interference.coincident', { area: p.coincidentArea.toFixed(3) })
+                    : t('assembly.interference.touch')}
+            </span>
           </li>
         ))}
       </ul>
@@ -657,12 +704,16 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ occurrence, de
   const [title, setTitle] = useState('');
   const [material, setMaterial] = useState('');
   const [density, setDensity] = useState('');
+  const [massOverride, setMassOverride] = useState('');
+  const [centerOfMass, setCenterOfMass] = useState('');
   useEffect(() => {
     setName(occurrence?.name ?? '');
     setDesignation(definition?.properties.designation ?? '');
     setTitle(definition?.properties.name ?? '');
     setMaterial(definition?.properties.material ?? '');
     setDensity(definition?.properties.density !== null && definition?.properties.density !== undefined ? String(definition.properties.density) : '');
+    setMassOverride(definition?.properties.massOverride != null ? String(definition.properties.massOverride) : '');
+    setCenterOfMass(definition?.properties.centerOfMass ? definition.properties.centerOfMass.join('; ') : '');
   }, [occurrence, definition]);
   if (!occurrence || !definition) {
     return (
@@ -731,17 +782,45 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ occurrence, de
         {t('assembly.props.density')}
         <input value={density} onChange={(e) => setDensity(e.target.value)} data-testid="prop-density" />
       </label>
+      {definition.kind === 'part' && (
+        <fieldset className="as-field" data-testid="prop-purchased">
+          <legend>{t('assembly.props.purchased')}</legend>
+          <label className="as-field">
+            {t('assembly.props.massOverride')}
+            <input value={massOverride} onChange={(e) => setMassOverride(e.target.value)} data-testid="prop-mass-override" />
+          </label>
+          <label className="as-field">
+            {t('assembly.props.centerOfMass')}
+            <input
+              value={centerOfMass}
+              disabled={massOverride.trim() === ''}
+              placeholder="x; y; z"
+              onChange={(e) => setCenterOfMass(e.target.value)}
+              data-testid="prop-center-of-mass"
+            />
+          </label>
+        </fieldset>
+      )}
       <button
         type="button"
         className="as-primary"
-        onClick={() =>
-          onProperties({
+        onClick={() => {
+          const props: Partial<PartProperties> = {
             designation,
             name: title,
             material,
             density: density.trim() === '' ? null : num(density),
-          })
-        }
+          };
+          if (definition.kind === 'part') {
+            props.massOverride = massOverride.trim() === '' ? null : num(massOverride);
+            const c = centerOfMass
+              .split(/[;\s]+/)
+              .filter((x) => x !== '')
+              .map((x) => num(x, NaN));
+            props.centerOfMass = massOverride.trim() === '' || c.length !== 3 || c.some(Number.isNaN) ? null : [c[0], c[1], c[2]];
+          }
+          onProperties(props);
+        }}
         data-testid="prop-apply"
       >
         {t('assembly.props.apply')}

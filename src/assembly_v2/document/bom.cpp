@@ -39,7 +39,9 @@ public:
             auto v = kernel::Shape(d.shape).volumeProperties();
             if (!v) return Error{v.error().code, "part '" + d.name + "': " + v.error().message};
             u.volume = std::abs(v.value().volume);
-            if (d.properties.density) {
+            if (d.properties.massOverride) {
+                u.mass = *d.properties.massOverride;  // покупное изделие: масса задана (docs/assembly/ANALYSIS.md)
+            } else if (d.properties.density) {
                 if (*d.properties.density < 0.0) return Error{ErrorCode::InvalidInput, "negative density of '" + d.name + "'"};
                 u.mass = u.volume * kMm3ToM3 * *d.properties.density;
             }
