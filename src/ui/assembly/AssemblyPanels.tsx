@@ -93,7 +93,6 @@ export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd,
   }, [a, b, allowed]);
   useEffect(() => {
     if (requestedType && (!(a && b) || allowed.includes(requestedType.type))) setType(requestedType.type);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestedType]);
   const unit = type ? mateValueUnit(type) : null;
   const isLimit = type === 'limit-distance' || type === 'limit-angle';
@@ -271,7 +270,6 @@ export const FastenerPanel: React.FC<FastenerPanelProps> = ({ kernel, hole, onCl
     setNutWasher((id) => (id ? swap(id) : id));
     setNut((id) => (id ? swap(id) : id));
     // screws is derived from system.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [system, catalog]);
   const sizes = screw?.sizes ?? [];
   const withSize = (kinds: string[]) => inSystem.filter((c) => kinds.includes(c.kind) && c.sizes.includes(size));
@@ -964,7 +962,9 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ occurrence, de
     setDensity(definition?.properties.density !== null && definition?.properties.density !== undefined ? String(definition.properties.density) : '');
     setMassOverride(definition?.properties.massOverride != null ? String(definition.properties.massOverride) : '');
     setCenterOfMass(definition?.properties.centerOfMass ? definition.properties.centerOfMass.join('; ') : '');
-  }, [occurrence, definition]);
+    // Keyed by the values, not the object identity: every state refresh brings new objects, and
+    // resetting on identity erased what the user had typed before pressing Apply.
+  }, [occurrence?.id, occurrence?.name, definition?.id, JSON.stringify(definition?.properties ?? null)]);
   if (!occurrence || !definition) {
     return (
       <div className="as-panel" data-testid="properties-panel">
@@ -974,7 +974,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ occurrence, de
     );
   }
   return (
-    <div className="as-panel" data-testid="properties-panel">
+    <div className="as-panel" data-testid="properties-panel" data-occurrence={occurrence.id}>
       <h2>{t('assembly.props.component')}</h2>
       <label className="as-field">
         {t('assembly.props.occurrenceName')}

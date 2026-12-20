@@ -47,6 +47,7 @@ async function partColors(page: Page): Promise<Record<string, string>> {
 async function setDensity(page: Page, occurrence: number, definition: number, density: number) {
   await page.getByTestId('tab-properties').click();
   await page.getByTestId(`component-${occurrence}`).locator('.as-name').click();
+  await expect(page.getByTestId('properties-panel')).toHaveAttribute('data-occurrence', String(occurrence));
   await page.getByTestId('prop-density').fill(String(density));
   await page.getByTestId('prop-apply').click();
   await expect

@@ -45,6 +45,7 @@ test('mass: V*rho of the two components, then a purchased item with the given ma
   for (const [k, occ] of s.occurrences.entries()) {
     await page.getByTestId('tab-properties').click();
     await page.getByTestId(`component-${occ.id}`).locator('.as-name').click();
+    await expect(page.getByTestId('properties-panel')).toHaveAttribute('data-occurrence', String(occ.id));
     await page.getByTestId('prop-density').fill('7850');
     await page.getByTestId('prop-apply').click();
     await expect
