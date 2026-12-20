@@ -9,6 +9,7 @@ import { LibraryMaterialSelect } from '../app/LibraryMaterialSelect';
 import type { LibraryMaterial } from '../app/LibraryMaterialSelect';
 import type { Remote } from '../worker/wasmClient';
 import type {
+  MateInfo,
   Alignment,
   AssemblyKernel,
   AssemblyState,
@@ -70,9 +71,13 @@ export interface MatePanelProps {
   onAdd: (spec: MateSpec) => void;
   /** Type chosen on the ribbon (taken when the picked pair allows it). */
   requestedType?: { type: MateType; serial: number } | null;
+  /** The existing mate opened from the tree: the slots hold its references and can be re-picked. */
+  editing?: MateInfo | null;
+  /** New references of the editing mate: the same mate with the picked A and B (one undo step). */
+  onUpdateRefs?: (id: number, spec: MateSpec) => void;
 }
 
-export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd, onNeed, requestedType = null }) => {
+export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd, onNeed, requestedType = null, editing = null, onUpdateRefs }) => {
   const { t } = useI18n();
   const [a, b] = slots;
   const allowed = useMemo(() => allowedMateTypes(a, b), [a, b]);
@@ -214,6 +219,32 @@ export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd,
       <button type="button" className="as-primary" disabled={!complete} onClick={add} data-testid="mate-add">
         {t('assembly.mate.add')}
       </button>
+      {editing && onUpdateRefs && (
+        <button
+          type="button"
+          data-testid="mate-update-refs"
+          disabled={!a || !b}
+          title={t('assembly.mate.updateRefsHint', { name: editing.name || caption(t, 'assembly.mateType.', editing.type) })}
+          onClick={() => {
+            if (!a || !b) return;
+            const spec: MateSpec = {
+              type: editing.type,
+              name: editing.name,
+              a: a.ref,
+              b: b.ref,
+              value: editing.value,
+              max: editing.max,
+              alignment: editing.alignment,
+              internal: editing.internal,
+              lockRotation: editing.lockRotation,
+              extra: editing.extra,
+            };
+            onUpdateRefs(editing.id, spec);
+          }}
+        >
+          {t('assembly.mate.updateRefs')}
+        </button>
+      )}
     </div>
   );
 };

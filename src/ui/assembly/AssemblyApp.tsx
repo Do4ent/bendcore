@@ -297,6 +297,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   const [panel, setPanel] = useState<PanelId>('mate');
   const [pickMode, setPickMode] = useState<AssemblyPickMode>('face');
   const [mateSlots, setMateSlots] = useState<(PickedElement | null)[]>(emptySlots);
+  const [editingMate, setEditingMate] = useState<MateInfo | null>(null);
   const [mateNeed, setMateNeed] = useState(2);
   /** Mate type chosen on the ribbon, passed to the mate panel (serial: the same type chosen again). */
   const [mateRequest, setMateRequest] = useState<{ type: MateType; serial: number } | null>(null);
@@ -1491,11 +1492,17 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
                     ? pickedElement({ path: r.path, kind: r.kind, index: r.index, point: [0, 0, 0] })
                     : Promise.resolve(null);
                 setPanel('mate');
+                setEditingMate(m);
                 const slots = await Promise.all([el(m.a), el(m.b), ...(m.extra ?? []).map(el)]);
                 setMateSlots([...slots, ...emptySlots()].slice(0, emptySlots().length));
               }}
               onSuppressMate={(id, s) => void run((d) => d.setMateSuppressed(id, s))}
               onRemoveMate={(id) => void run((d) => d.removeMate(id))}
+              onAddFolder={(name) => void run(async (d) => { await d.addMateFolder({ name }); })}
+              onRenameFolder={(id, name) => void run((d) => d.renameMateFolder(id, name))}
+              onRemoveFolder={(id) => void run((d) => d.removeMateFolder(id))}
+              onSuppressFolder={(id, sup) => void run((d) => d.setMateFolderSuppressed(id, sup))}
+              onMoveMate={(mate, folder) => void run((d) => d.moveMateToFolder(mate, folder))}
               onRemovePattern={(id) => void run((d) => d.removePattern(id))}
               onSkipPattern={(id, keys) => void run((d) => d.setPatternSkip(id, keys))}
               onExplodePattern={(id) => void run((d) => d.explodePattern(id))}
@@ -1588,6 +1595,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
             <MatePanel
               slots={mateSlots}
               requestedType={mateRequest}
+              editing={(editingMate && state?.mates.find((x) => x.id === editingMate.id)) || null}
+              onUpdateRefs={(id, spec) => void run((d) => d.editMate(id, spec)).then((ok) => ok && (setEditingMate(null), setMateSlots(emptySlots())))}
               onNeed={setMateNeed}
               onClearSlot={(i) => setMateSlots((s) => s.map((x, k) => (k === i ? null : x)))}
               onAdd={(spec: MateSpec) => {

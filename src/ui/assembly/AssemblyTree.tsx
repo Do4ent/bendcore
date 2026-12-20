@@ -7,6 +7,7 @@
 import React from 'react';
 import type { AssemblyState, MateInfo, OccurrenceInfo, SensorReport } from '../../wasm/bendcore_assembly_api.mjs';
 import { flattenOccurrences } from './assemblyMath';
+import { filterMates, groupMates } from './mateAssist';
 import { caption, translate, useI18n } from '../app/i18n';
 import type { Translate } from '../app/i18n';
 
@@ -25,6 +26,13 @@ export interface AssemblyTreeProps {
   onSelectMate: (mate: MateInfo) => void;
   onSuppressMate: (id: number, suppressed: boolean) => void;
   onRemoveMate: (id: number) => void;
+  /** Mate folders (docs/assembly/ASSEMBLY_DOCUMENT.md, section 17). */
+  onAddFolder?: (name: string) => void;
+  onRenameFolder?: (id: number, name: string) => void;
+  onRemoveFolder?: (id: number) => void;
+  onSuppressFolder?: (id: number, suppressed: boolean) => void;
+  /** folder null — take the mate out of its folder. */
+  onMoveMate?: (mate: number, folder: number | null) => void;
   onRemovePattern: (id: number) => void;
   onSkipPattern: (id: number, keys: string[]) => void;
   onExplodePattern: (id: number) => void;
@@ -65,6 +73,11 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
   onSelectMate,
   onSuppressMate,
   onRemoveMate,
+  onAddFolder,
+  onRenameFolder,
+  onRemoveFolder,
+  onSuppressFolder,
+  onMoveMate,
   onRemovePattern,
   onSkipPattern,
   onExplodePattern,
@@ -73,6 +86,56 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
 }) => {
   const { t } = useI18n();
   const rows = flattenOccurrences(state.occurrences);
+  const [query, setQuery] = React.useState('');
+  const [ofComponent, setOfComponent] = React.useState(false);
+  const [collapsed, setCollapsed] = React.useState<Record<number, boolean>>({});
+  const filtered = query.trim() !== '' || ofComponent;
+  const visibleMates = filterMates(state, query, ofComponent ? selectedComponent : null, (type) => caption(t, 'assembly.mateType.', type));
+  const groups = groupMates(state, visibleMates, filtered);
+  const renderMate = (m: MateInfo) => (
+    <li
+      key={m.id}
+      className={`as-row as-mate as-mate-${m.status}`}
+      data-testid={`mate-${m.id}`}
+      title={`${refLabel(state, m.a, t)} — ${refLabel(state, m.b, t)}${m.broken ? `\n${m.broken}` : ''}`}
+      onClick={() => onSelectMate(m)}
+    >
+      <span className="as-name">
+        {m.name || caption(t, 'assembly.mateType.', m.type)}
+        {m.type === 'distance' && ` ${t('assembly.mm', { value: m.value })}`}
+        {m.type === 'angle' && ` ${m.value}°`}
+      </span>
+      <span className="as-status">{caption(t, 'assembly.mateStatus.', m.status)}</span>
+      {m.limit && m.limit.state !== 'inactive' && (
+        <span className="as-status" data-testid={`mate-limit-${m.id}`}>
+          {t(m.limit.state === 'min' ? 'assembly.mate.limit.min' : 'assembly.mate.limit.max')}
+        </span>
+      )}
+      <span className="as-actions" onClick={(e) => e.stopPropagation()}>
+        {onMoveMate && state.mateFolders.length > 0 && (
+          <select
+            aria-label={t('assembly.tree.moveToFolder')}
+            data-testid={`mate-folder-select-${m.id}`}
+            value={state.mateFolders.find((f) => f.mates.includes(m.id))?.id ?? ''}
+            onChange={(e) => onMoveMate(m.id, e.target.value === '' ? null : Number(e.target.value))}
+          >
+            <option value="">{t('assembly.tree.noFolder')}</option>
+            {state.mateFolders.map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.name}
+              </option>
+            ))}
+          </select>
+        )}
+        <button type="button" onClick={() => onSuppressMate(m.id, !m.suppressed)}>
+          {m.suppressed ? t('assembly.tree.unsuppressShort') : t('assembly.tree.suppress')}
+        </button>
+        <button type="button" title={t('assembly.tree.removeMate')} onClick={() => onRemoveMate(m.id)}>
+          ✕
+        </button>
+      </span>
+    </li>
+  );
   return (
     <div className="as-tree" data-testid="assembly-tree">
       <h2>{t('assembly.tree.components')}</h2>
@@ -159,37 +222,98 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
         })}
       </ul>
       <h2>{t('assembly.tree.mates')}</h2>
-      {state.mates.length === 0 && <p className="pm-hint">{t('assembly.tree.matesEmpty')}</p>}
+      {state.mates.length === 0 && state.mateFolders.length === 0 && <p className="pm-hint">{t('assembly.tree.matesEmpty')}</p>}
+      {(state.mates.length > 0 || state.mateFolders.length > 0) && (
+        <div className="as-mate-tools">
+          <input
+            type="search"
+            data-testid="mate-search"
+            placeholder={t('assembly.tree.mateSearch')}
+            aria-label={t('assembly.tree.mateSearch')}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          <label title={t('assembly.tree.matesOfComponentHint')}>
+            <input
+              type="checkbox"
+              data-testid="mates-of-component"
+              checked={ofComponent}
+              disabled={selectedComponent === null}
+              onChange={(e) => setOfComponent(e.target.checked)}
+            />{' '}
+            {t('assembly.tree.matesOfComponent')}
+          </label>
+          {filtered && (
+            <span className="as-muted" data-testid="mate-search-count">
+              {t('assembly.tree.mateCount', { shown: visibleMates.length, total: state.mates.length })}
+            </span>
+          )}
+        </div>
+      )}
+      {onAddFolder && (
+        <button
+          type="button"
+          data-testid="mate-folder-add"
+          onClick={() => onAddFolder(t('assembly.tree.folderDefault', { n: state.mateFolders.length + 1 }))}
+        >
+          {t('assembly.tree.addFolder')}
+        </button>
+      )}
       <ul>
-        {state.mates.map((m) => (
-          <li
-            key={m.id}
-            className={`as-row as-mate as-mate-${m.status}`}
-            data-testid={`mate-${m.id}`}
-            title={`${refLabel(state, m.a, t)} — ${refLabel(state, m.b, t)}${m.broken ? `\n${m.broken}` : ''}`}
-            onClick={() => onSelectMate(m)}
-          >
-            <span className="as-name">
-              {m.name || caption(t, 'assembly.mateType.', m.type)}
-              {m.type === 'distance' && ` ${t('assembly.mm', { value: m.value })}`}
-              {m.type === 'angle' && ` ${m.value}°`}
-            </span>
-            <span className="as-status">{caption(t, 'assembly.mateStatus.', m.status)}</span>
-            {m.limit && m.limit.state !== 'inactive' && (
-              <span className="as-status" data-testid={`mate-limit-${m.id}`}>
-                {t(m.limit.state === 'min' ? 'assembly.mate.limit.min' : 'assembly.mate.limit.max')}
-              </span>
-            )}
-            <span className="as-actions" onClick={(e) => e.stopPropagation()}>
-              <button type="button" onClick={() => onSuppressMate(m.id, !m.suppressed)}>
-                {m.suppressed ? t('assembly.tree.unsuppressShort') : t('assembly.tree.suppress')}
-              </button>
-              <button type="button" title={t('assembly.tree.removeMate')} onClick={() => onRemoveMate(m.id)}>
-                ✕
-              </button>
-            </span>
-          </li>
-        ))}
+        {groups.folders.map(({ folder, mates }) => {
+          const open = !collapsed[folder.id];
+          const allSuppressed = folder.mates.length > 0 && folder.mates.every((id) => state.mates.find((m) => m.id === id)?.suppressed);
+          return (
+            <li key={`f${folder.id}`} className="as-folder" data-testid={`mate-folder-${folder.id}`}>
+              <div className="as-row">
+                <button
+                  type="button"
+                  aria-expanded={open}
+                  data-testid={`mate-folder-toggle-${folder.id}`}
+                  onClick={() => setCollapsed({ ...collapsed, [folder.id]: open })}
+                >
+                  {open ? '▾' : '▸'}
+                </button>
+                <input
+                  className="as-folder-name"
+                  data-testid={`mate-folder-name-${folder.id}`}
+                  defaultValue={folder.name}
+                  key={folder.name}
+                  aria-label={t('assembly.tree.folderName')}
+                  onBlur={(e) => {
+                    const v = e.target.value.trim();
+                    if (v !== '' && v !== folder.name) onRenameFolder?.(folder.id, v);
+                    else e.target.value = folder.name;
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                  }}
+                />
+                <span className="as-muted">{folder.mates.length}</span>
+                <span className="as-actions">
+                  <button
+                    type="button"
+                    data-testid={`mate-folder-suppress-${folder.id}`}
+                    disabled={folder.mates.length === 0}
+                    onClick={() => onSuppressFolder?.(folder.id, !allSuppressed)}
+                  >
+                    {allSuppressed ? t('assembly.tree.unsuppressShort') : t('assembly.tree.suppress')}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={`mate-folder-remove-${folder.id}`}
+                    title={t('assembly.tree.removeFolder')}
+                    onClick={() => onRemoveFolder?.(folder.id)}
+                  >
+                    ✕
+                  </button>
+                </span>
+              </div>
+              {open && <ul>{mates.map(renderMate)}</ul>}
+            </li>
+          );
+        })}
+        {groups.loose.map(renderMate)}
       </ul>
       <h2>{t('assembly.tree.sensors')}</h2>
       {state.sensors.length === 0 && <p className="pm-hint">{t('assembly.tree.sensorsEmpty')}</p>}
