@@ -31,7 +31,7 @@ function stateWith(flexible: boolean): AssemblyState {
   const body = occurrence({ id: 2, name: 'Цилиндр', definition: 2 });
   const sub = occurrence({ id: 4, name: 'Привод', definition: 4, kind: 'assembly', flexible, children: [body, rod], dof: 2 });
   const lever = occurrence({ id: 5, name: 'Рычаг', definition: 5, dof: 1 });
-  return { occurrences: [sub, lever], mates: [], patterns: [] } as unknown as AssemblyState;
+  return { occurrences: [sub, lever], mates: [], patterns: [], sensors: [] } as unknown as AssemblyState;
 }
 
 function renderTree(lang: Lang, flexible: boolean, extra: Partial<React.ComponentProps<typeof AssemblyTree>> = {}) {
