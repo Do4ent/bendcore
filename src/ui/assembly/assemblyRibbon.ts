@@ -8,7 +8,7 @@ import type { ChangeEvent, ReactNode, Ref } from 'react';
 import { caption } from '../app/i18n';
 import type { Translate } from '../app/i18n';
 import type { RibbonCommand, RibbonTab } from '../app/ribbonModel';
-import { MATE_TYPES } from './mateRules';
+import { MATE_TYPES, MECHANICAL_MATES } from './mateRules';
 import type { MateType } from '../../wasm/bendcore_assembly_api.mjs';
 
 export type AssemblyPanel =
@@ -59,6 +59,14 @@ export const MATE_ICONS: Record<MateType, string> = {
   symmetric: 'mate-symmetric',
   width: 'mate-width',
   rigid: 'mate-rigid',
+  cam: 'mate-cam',
+  slot: 'mate-slot',
+  path: 'mate-path',
+  screw: 'mate-screw',
+  'rack-pinion': 'mate-rack-pinion',
+  hinge: 'mate-hinge',
+  universal: 'mate-universal',
+  'linear-coupling': 'mate-linear-coupling',
 };
 
 export interface AssemblyRibbonState {
@@ -234,7 +242,23 @@ export function assemblyRibbon(
         {
           id: 'mateTypes',
           label: t('ribbon.group.mateTypes'),
-          items: MATE_TYPES.map((m) => {
+          items: MATE_TYPES.filter((m) => !MECHANICAL_MATES.includes(m)).map((m) => {
+            const name = caption(t, 'assembly.mateType.', m);
+            return {
+              id: `mate:${m}`,
+              testId: `ribbon-mate-${m}`,
+              icon: MATE_ICONS[m],
+              label: name,
+              tip: t('ribbon.tip.mateType', { name }),
+              disabled: off || (s.allowedMates !== null && !s.allowedMates.includes(m)),
+              onClick: () => a.mateType(m),
+            };
+          }),
+        },
+        {
+          id: 'mechanicalMates',
+          label: t('ribbon.group.mechanicalMates'),
+          items: MATE_TYPES.filter((m) => MECHANICAL_MATES.includes(m)).map((m) => {
             const name = caption(t, 'assembly.mateType.', m);
             return {
               id: `mate:${m}`,

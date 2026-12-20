@@ -3,9 +3,14 @@
 
 #include <bendcore/assembly_v2/assembly_document.hpp>
 
+#include <bendcore/assembly_v2/guides.hpp>
 #include <bendcore/kernel/shape.hpp>
 
 #include <Standard_Failure.hxx>
+#include <TopLoc_Location.hxx>
+#include <gp_Quaternion.hxx>
+#include <gp_Trsf.hxx>
+#include <gp_Vec.hxx>
 
 #include <algorithm>
 #include <cmath>
@@ -146,6 +151,73 @@ MateSpec MateSpec::lockedConcentric(GeometryRef a, GeometryRef b, Alignment al) 
     MateSpec m = coincident(std::move(a), std::move(b), al);
     m.type = MateType::Concentric;
     m.lockRotation = true;
+    return m;
+}
+MateSpec MateSpec::cam(GeometryRef follower, std::vector<GeometryRef> camFaces, double followerRadius, Alignment side) {
+    MateSpec m;
+    m.type = MateType::Cam;
+    m.a = std::move(follower);
+    if (!camFaces.empty()) {
+        m.b = std::move(camFaces.front());
+        m.extra.assign(std::make_move_iterator(camFaces.begin() + 1), std::make_move_iterator(camFaces.end()));
+    }
+    m.value = followerRadius;
+    m.alignment = side;
+    return m;
+}
+MateSpec MateSpec::slot(GeometryRef follower, std::vector<GeometryRef> centerEdges) {
+    MateSpec m = cam(std::move(follower), std::move(centerEdges));
+    m.type = MateType::Slot;
+    m.alignment = Alignment::Aligned;
+    return m;
+}
+MateSpec MateSpec::path(GeometryRef follower, std::vector<GeometryRef> curveEdges, bool followTangent, double yaw,
+                        double pitch, Alignment al) {
+    MateSpec m = cam(std::move(follower), std::move(curveEdges));
+    m.type = MateType::Path;
+    m.followTangent = followTangent;
+    m.value = yaw;
+    m.valueMax = pitch;
+    m.alignment = al;
+    return m;
+}
+MateSpec MateSpec::screw(GeometryRef a, GeometryRef b, double pitch, bool leftHanded, Alignment al) {
+    MateSpec m = coincident(std::move(a), std::move(b), al);
+    m.type = MateType::Screw;
+    m.value = pitch;
+    m.leftHanded = leftHanded;
+    return m;
+}
+MateSpec MateSpec::rackPinion(GeometryRef pinion, GeometryRef rack, double pitchRadius, Alignment al) {
+    MateSpec m = coincident(std::move(pinion), std::move(rack), al);
+    m.type = MateType::RackPinion;
+    m.value = pitchRadius;
+    return m;
+}
+MateSpec MateSpec::hinge(GeometryRef axisA, GeometryRef planeA, GeometryRef axisB, GeometryRef planeB, Alignment al) {
+    MateSpec m = coincident(std::move(axisA), std::move(axisB), al);
+    m.type = MateType::Hinge;
+    m.extra.push_back(std::move(planeA));
+    m.extra.push_back(std::move(planeB));
+    return m;
+}
+MateSpec MateSpec::hingeLimited(GeometryRef axisA, GeometryRef planeA, GeometryRef axisB, GeometryRef planeB,
+                                double minRadians, double maxRadians, Alignment al) {
+    MateSpec m = hinge(std::move(axisA), std::move(planeA), std::move(axisB), std::move(planeB), al);
+    m.value = minRadians;
+    m.valueMax = maxRadians;
+    return m;
+}
+MateSpec MateSpec::universal(GeometryRef shaftA, GeometryRef shaftB, double inputAngle, Alignment al) {
+    MateSpec m = coincident(std::move(shaftA), std::move(shaftB), al);
+    m.type = MateType::Universal;
+    m.value = inputAngle;
+    return m;
+}
+MateSpec MateSpec::linearCoupling(GeometryRef a, GeometryRef b, double ratio) {
+    MateSpec m = coincident(std::move(a), std::move(b), Alignment::Aligned);
+    m.type = MateType::LinearCoupling;
+    m.value = ratio;
     return m;
 }
 MateSpec MateSpec::rigid(OccurrenceId a, OccurrenceId b) {
@@ -546,6 +618,26 @@ Result<Entity> AssemblyDocument::localEntityForBound(const GeometryRef& ref, con
     return entityFromIndex(*d.topology, ref.element.kind, bound.index, ref.use);
 }
 
+Result<TopoDS_Shape> AssemblyDocument::guideShape(const GeometryRef& ref, const BoundElement& bound) const {
+    auto def = terminalDefinition(ref.path);
+    if (!def) return def.error();
+    const Definition& d = definitions_[def.value()];
+    if (d.kind != DefinitionKind::Part)
+        return Error{ErrorCode::InvalidInput, "path ends at assembly '" + d.name + "', not at a part"};
+    if (!d.topology)
+        return Error{ErrorCode::InvalidInput, "part '" + d.name + "' has no geometry: " + d.loadError};
+    TopoDS_Shape shape = elementAt(*d.topology, ref.element.kind, bound.index);
+    if (shape.IsNull()) return Error{ErrorCode::InvalidInput, "guide element index is out of range in '" + d.name + "'"};
+    if (flexibleTop(ref.path) && ref.path.size() > 1) return shape;
+    auto t = placementInTopLevel(ref.path);
+    if (!t) return t.error();
+    gp_Trsf trsf;
+    const Quat q = t.value().rotation.normalized();
+    trsf.SetTransformation(gp_Quaternion(q.x(), q.y(), q.z(), q.w()),
+                           gp_Vec(t.value().position.x(), t.value().position.y(), t.value().position.z()));
+    return shape.Moved(TopLoc_Location(trsf));
+}
+
 Result<Entity> AssemblyDocument::resolveEntity(const GeometryRef& ref) const {
     auto idx = resolveIndex(ref);
     if (!idx) return idx.error();
@@ -664,9 +756,12 @@ Result<Mate> AssemblyDocument::solverMate(const DocumentMate& mate, ComponentId 
     // Сторона — деталь гибкой подсборки: сущность в СК самой детали (она — тело решателя).
     const bool localA = flexibleTop(s.a.path) && s.a.path.size() > 1;
     const bool localB = flexibleTop(s.b.path) && s.b.path.size() > 1;
+    const bool guideType = s.type == MateType::Cam || s.type == MateType::Slot || s.type == MateType::Path;
     auto ea = localA ? localEntityForBound(s.a, mate.bound[0]) : entityForBound(s.a, mate.bound[0]);
     if (!ea) return ea.error();
-    auto eb = localB ? localEntityForBound(s.b, mate.bound[1]) : entityForBound(s.b, mate.bound[1]);
+    // Кулачок, паз и путь: сторона b — цепочка граней/рёбер, сущности у неё нет (метка в начале координат).
+    Result<Entity> eb = guideType ? Result<Entity>(Entity::makePoint(Vec3::Zero()))
+                                  : (localB ? localEntityForBound(s.b, mate.bound[1]) : entityForBound(s.b, mate.bound[1]));
     if (!eb) return eb.error();
     Mate m;
     m.type = s.type;
@@ -679,7 +774,28 @@ Result<Mate> AssemblyDocument::solverMate(const DocumentMate& mate, ComponentId 
     m.lockRotation = s.lockRotation;
     m.lockPhase = mate.lockPhase;
     if (s.type == MateType::Gear) m.gearPhase = mate.gearPhase;
+    m.leftHanded = s.leftHanded;
+    m.followTangent = s.followTangent;
+    m.phase = mate.mechPhase;
     if (s.extra.size() != mate.extraBound.size()) return Error{ErrorCode::InvalidInput, "mate extra references are not bound"};
+    if (guideType) {
+        std::vector<TopoDS_Shape> shapes;
+        for (std::size_t k = 1; k < s.sideCount(); ++k) {
+            auto shape = guideShape(s.side(k), mate.boundAt(k));
+            if (!shape) return shape.error();
+            shapes.push_back(shape.value());
+        }
+        if (s.type == MateType::Cam) {
+            auto guide = makeSurfaceGuide(shapes);
+            if (!guide) return guide.error();
+            m.surfaceGuide = guide.value();
+        } else {
+            auto guide = makeCurveGuide(shapes);
+            if (!guide) return guide.error();
+            m.curveGuide = guide.value();
+        }
+        return m;
+    }
     std::vector<Entity> extra;
     for (std::size_t k = 0; k < s.extra.size(); ++k) {
         const bool localE = flexibleTop(s.extra[k].path) && s.extra[k].path.size() > 1;
@@ -687,8 +803,11 @@ Result<Mate> AssemblyDocument::solverMate(const DocumentMate& mate, ComponentId 
         if (!e) return e.error();
         extra.push_back(e.value());
     }
-    if (s.type == MateType::Width) {
-        if (extra.size() != 2) return Error{ErrorCode::InvalidInput, "width mate needs two more faces"};
+    if (s.type == MateType::Width || s.type == MateType::Hinge) {
+        if (extra.size() != 2) {
+            if (s.type == MateType::Width) return Error{ErrorCode::InvalidInput, "width mate needs two more faces"};
+            return Error{ErrorCode::InvalidInput, "hinge mate needs a plane on each component"};
+        }
         m.a2 = Feature{a, extra[0]};
         m.b2 = Feature{b, extra[1]};
     } else if (!extra.empty()) {
@@ -704,6 +823,10 @@ std::pair<std::size_t, std::size_t> extraSideRange(MateType type) {
     switch (type) {
         case MateType::Symmetric: return {1, 1};
         case MateType::Width: return {2, 2};
+        case MateType::Hinge: return {2, 2};
+        case MateType::Cam:
+        case MateType::Slot:
+        case MateType::Path: return {0, 255};
         case MateType::Angle: return {0, 1};
         default: return {0, 0};
     }
@@ -749,9 +872,22 @@ Result<MateId> AssemblyDocument::addMate(MateSpec spec, std::optional<Definition
             return Error{ErrorCode::InvalidInput, "a rigid mate cannot reference flexible " + occName(r->path[0]) +
                                                       ": it has no single body"};
     }
-    if (spec.type == MateType::Width &&
+    if ((spec.type == MateType::Width || spec.type == MateType::Hinge) &&
         (spec.extra[0].path[0] != spec.a.path[0] || spec.extra[1].path[0] != spec.b.path[0]))
-        return Error{ErrorCode::InvalidInput, "the faces of a width pair must belong to one occurrence"};
+        return Error{ErrorCode::InvalidInput, std::string("the faces of a ") + (spec.type == MateType::Width ? "width" : "hinge") +
+                                                  " pair must belong to one occurrence"};
+    if (spec.type == MateType::Cam || spec.type == MateType::Slot || spec.type == MateType::Path) {
+        // Цепочка граней (кулачок) или рёбер (паз, путь) лежит на одном вхождении.
+        const ElementKind kind = spec.type == MateType::Cam ? ElementKind::Face : ElementKind::Edge;
+        for (std::size_t k = 1; k < spec.sideCount(); ++k) {
+            if (spec.side(k).element.kind != kind)
+                return Error{ErrorCode::InvalidInput, kind == ElementKind::Face
+                                                          ? "the guide chain of a cam must consist of faces"
+                                                          : "the guide chain of a slot or path must consist of edges"};
+            if (spec.side(k).path[0] != spec.b.path[0])
+                return Error{ErrorCode::InvalidInput, "the guide chain must belong to one occurrence"};
+        }
+    }
     if (rigid && spec.a.instance && spec.b.instance && spec.a.path[0] == spec.b.path[0])
         return Error{ErrorCode::InvalidInput, "a rigid mate needs two different occurrences"};
     if (rigid) {
@@ -779,6 +915,17 @@ Result<MateId> AssemblyDocument::addMate(MateSpec spec, std::optional<Definition
     if (!sm) return sm.error();
     auto prepared = prepareMate(sm.value());
     if (!prepared) return prepared.error();
+    if (const MateType t = m.spec.type; t == MateType::Screw || t == MateType::RackPinion || t == MateType::Hinge ||
+                                        t == MateType::Universal || t == MateType::LinearCoupling) {
+        // Состояние отсчёта механического сопряжения — по положениям при добавлении.
+        auto pa = componentPose(m.spec.a.path);
+        if (!pa) return pa.error();
+        auto pb = componentPose(m.spec.b.path);
+        if (!pb) return pb.error();
+        auto phase = initialMechPhase(prepared.value(), pa.value(), pb.value());
+        if (!phase) return phase.error();
+        m.mechPhase = std::move(phase).value();
+    }
     if (m.spec.type == MateType::Gear) {
         // Фаза передачи — углы осей при добавлении (положения тел: вхождение или деталь гибкой подсборки).
         auto pa = componentPose(m.spec.a.path);

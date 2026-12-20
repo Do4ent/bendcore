@@ -482,12 +482,17 @@ a::MateType mateTypeFromString(const std::string& s, const std::string& what) {
         {"tangent", a::MateType::Tangent},       {"rigid", a::MateType::Rigid},
         {"limit-distance", a::MateType::LimitDistance}, {"limit-angle", a::MateType::LimitAngle},
         {"symmetric", a::MateType::Symmetric},   {"width", a::MateType::Width},
+        {"cam", a::MateType::Cam},               {"slot", a::MateType::Slot},
+        {"path", a::MateType::Path},             {"screw", a::MateType::Screw},
+        {"rack-pinion", a::MateType::RackPinion}, {"hinge", a::MateType::Hinge},
+        {"universal", a::MateType::Universal},   {"linear-coupling", a::MateType::LinearCoupling},
     };
     auto it = types.find(s);
     if (it == types.end()) {
         throw InputError(what + ": unknown mate type '" + s +
                          "' (coincident, concentric, distance, angle, parallel, perpendicular, tangent, rigid, "
-                         "limit-distance, limit-angle, symmetric, width)");
+                         "limit-distance, limit-angle, symmetric, width, cam, slot, path, screw, rack-pinion, hinge, "
+                         "universal, linear-coupling)");
     }
     return it->second;
 }
@@ -495,6 +500,8 @@ a::MateType mateTypeFromString(const std::string& s, const std::string& what) {
 std::string mateTypeName(a::MateType t) {
     if (t == a::MateType::LimitDistance) return "limit-distance";
     if (t == a::MateType::LimitAngle) return "limit-angle";
+    if (t == a::MateType::RackPinion) return "rack-pinion";
+    if (t == a::MateType::LinearCoupling) return "linear-coupling";
     std::string s = a::toString(t);
     for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return s;
@@ -517,7 +524,11 @@ const char* alignmentName(a::Alignment al) {
 }
 
 // Angular values (degrees in JS, radians in the kernel): angle and limit-angle mates.
-bool angularMate(a::MateType t) { return t == a::MateType::Angle || t == a::MateType::LimitAngle; }
+// A2: hinge (limits), path (yaw, pitch) and universal (input fork angle) are angular as well.
+bool angularMate(a::MateType t) {
+    return t == a::MateType::Angle || t == a::MateType::LimitAngle || t == a::MateType::Hinge ||
+           t == a::MateType::Path || t == a::MateType::Universal;
+}
 
 // Mate {type, a, b, value (mm; angle: degrees; width: fraction), max (limit mates), alignment,
 // internal, lockRotation, extra: [GeometryRef] (symmetric: plane; width: second faces; angle:
@@ -536,6 +547,8 @@ a::MateSpec mateFromJs(const val& v, const a::AssemblyDocument* doc = nullptr) {
     spec.alignment = alignmentFromString(optionalString(v, "alignment", "closest", "mate"), "mate.alignment");
     spec.internalTangency = optionalBool(v, "internal", false, "mate");
     spec.lockRotation = optionalBool(v, "lockRotation", false, "mate");
+    spec.leftHanded = optionalBool(v, "leftHanded", false, "mate");
+    spec.followTangent = optionalBool(v, "followTangent", false, "mate");
     if (present(v["extra"])) {
         int k = 0;
         for (const val& e : arrayItems(v["extra"], "mate.extra")) spec.extra.push_back(refFromJs(e, "mate.extra[" + std::to_string(k++) + "]", true, doc));
@@ -775,6 +788,8 @@ val mateToJs(const a::DocumentMate& mt, const a::DocumentSolveReport& report, a:
     x.set("alignment", std::string(alignmentName(mt.spec.alignment)));
     x.set("internal", mt.spec.internalTangency);
     x.set("lockRotation", mt.spec.lockRotation);
+    x.set("leftHanded", mt.spec.leftHanded);
+    x.set("followTangent", mt.spec.followTangent);
     val extra = val::array();
     for (const a::GeometryRef& e : mt.spec.extra) extra.call<void>("push", refToJs(e));
     x.set("extra", extra);

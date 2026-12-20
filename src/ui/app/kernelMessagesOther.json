@@ -378,7 +378,7 @@
   "InvalidInput\t{}: unknown derived mode '{}' (silhouette, section, offset)": "js-api-contract",
   "InvalidInput\t{}: unknown element kind '{}' (face, edge, vertex)": "js-api-contract",
   "InvalidInput\t{}: unknown fastener standard '{}'": "js-api-contract",
-  "InvalidInput\t{}: unknown mate type '{}' (coincident, concentric, distance, angle, parallel, perpendicular, tangent, rigid, limit-distance, limit-angle, symmetric, width)": "js-api-contract",
+  "InvalidInput\t{}: unknown mate type '{}' (coincident, concentric, distance, angle, parallel, perpendicular, tangent, rigid, limit-distance, limit-angle, symmetric, width, cam, slot, path, screw, rack-pinion, hinge, universal, linear-coupling)": "js-api-contract",
   "InvalidInput\t{}: unknown use '{}' (auto, axis, point)": "js-api-contract",
   "InvalidInput\t{}: {}": "generic-wrapper",
   "InvalidInput\t{}[{}].type: unknown curve type '{}' (line, circle, arc, ellipse, elliptical-arc, bspline, interpolated-spline, conic, parabola, block-instance, derived, text)": "js-api-contract",

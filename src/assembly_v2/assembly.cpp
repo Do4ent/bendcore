@@ -41,6 +41,11 @@ kernel::Result<MateId> Assembly::addMate(Mate mate) {
         if (!phase) return phase.error();
         m.lockPhase = phase.value();
     }
+    if (m.phase.empty()) {
+        auto phase = initialMechPhase(m, components_[m.a.component].pose, components_[m.b.component].pose);
+        if (!phase) return phase.error();
+        m.phase = std::move(phase).value();
+    }
     m.id = nextMateId_++;
     mateIndex_[m.id] = mates_.size();
     mates_.push_back(std::move(m));

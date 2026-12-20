@@ -18,7 +18,7 @@ if(NOT GTest_FOUND)
   return()
 endif()
 
-foreach(_t jacobian solver link performance mates_level2)
+foreach(_t jacobian solver link performance mates_level2 mates_mechanical)
   add_executable(test_assembly_v2_${_t} tests/assembly_v2/test_${_t}.cpp)
   target_link_libraries(test_assembly_v2_${_t} PRIVATE bendcore_assembly_v2 GTest::gtest GTest::gtest_main)
   bendcore_add_test(assembly_v2_${_t} test_assembly_v2_${_t})

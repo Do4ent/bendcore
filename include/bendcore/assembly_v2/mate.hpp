@@ -8,6 +8,7 @@
 
 #include <Eigen/Core>
 
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -27,6 +28,15 @@ enum class MateType {
     LimitAngle,     // предельный угол между направлениями: min ≤ θ ≤ max
     Symmetric,      // симметрия a и b относительно плоскости c (точки, оси, плоскости)
     Width,          // середина пары плоскостей b в заданной доле пары плоскостей a (центр — 0.5)
+    // Механические сопряжения (A2, docs/assembly/SOLVER.md, раздел 2.2).
+    Cam,             // кулачок: точка или цилиндр a касается цепочки граней кулачка b
+    Slot,            // паз: точка или ось a движется по средней кривой паза b
+    Path,            // путь: точка a на кривой b, опционально ориентация по касательной
+    Screw,           // винт: соосность и связь Δz − h·p·Δφ/2π
+    RackPinion,      // рейка-шестерня: Δs − σ·r·Δθ
+    Hinge,           // шарнир: соосность и совпадение плоскостей, пределы угла
+    Universal,       // карданный шарнир: tan θ2 = tan θ1 / cos β
+    LinearCoupling,  // линейная связь: Δs_b − k·Δs_a
 };
 
 const char* toString(MateType type) noexcept;
@@ -45,6 +55,35 @@ enum class Alignment { Aligned, AntiAligned, Closest };
 enum class LimitState { Inactive, AtMin, AtMax };
 
 const char* toString(LimitState state) noexcept;
+
+// Направляющая поверхность компонента в его локальной СК (кулачок): цепочка граней.
+// Реализация на OCCT — document/guides.hpp; решатель знает только интерфейс.
+class SurfaceGuide {
+public:
+    virtual ~SurfaceGuide() = default;
+    struct Foot {
+        Vec3 point = Vec3::Zero();   // ближайшая точка поверхности
+        Vec3 normal = Vec3::UnitZ(); // единичная внешняя нормаль в ней
+    };
+    // Ближайшая к p точка поверхности. false — проекция не найдена.
+    virtual bool nearest(const Vec3& p, Foot& out) const = 0;
+};
+
+// Направляющая кривая компонента в его локальной СК (паз, путь): цепочка рёбер.
+class CurveGuide {
+public:
+    virtual ~CurveGuide() = default;
+    struct Foot {
+        Vec3 point = Vec3::Zero();  // ближайшая точка кривой c(u)
+        Vec3 d1 = Vec3::UnitX();    // c'(u) в ней
+        Vec3 d2 = Vec3::Zero();     // c''(u)
+        bool clamped = false;       // ближайшая точка — конец незамкнутой кривой (не ортогональная проекция)
+    };
+    virtual bool nearest(const Vec3& p, Foot& out) const = 0;
+    // Опорное направление для кадра «касательная, нормаль, бинормаль»: нормаль плоскости
+    // плоской кривой, иначе ось Z компонента.
+    virtual Vec3 up() const = 0;
+};
 
 // Конкретная форма уравнений, определяется по типу сопряжения и типам сущностей.
 enum class MateForm {
@@ -73,6 +112,15 @@ enum class MateForm {
     Width,                    // 4: na1 − s·nb1; na1·(mb − (1 − f)·pa1 − f·pa2)
     AngleOriented,            // 1: wrap(atan2(k·(da × db), da·db) − σθ)
     LineLineLocked,           // 6: как LineLine и ua·(cos φ0·vb − sin φ0·ub)
+    Cam,                      // 1: n(q)·(p − q) − σ·ρ, q — ближайшая точка цепочки граней
+    CurveFollow,              // 3: M·(p − q(u*)), M = I (точка) или I − d dᵀ (ось); паз и путь без ориентации
+    CurveFollowOriented,      // 6: как CurveFollow и da − σ·d*(u*), d* — направление в кадре кривой (рыскание, тангаж)
+    Screw,                    // 6: как LineLine и wrapP(Δz − h·p·Δφ/2π, p)
+    RackPinion,               // 1: wrapP(Δs − σ·r·Δθ, 2π·r)
+    Hinge,                    // 6: как LineLine и nb2·(pa2 − pb2)
+    HingeLimited,             // 7: как Hinge и неравенство угла φ − φ0 в [min, max]
+    Universal,                // 1: wrap(θ2 − atan2(sin θ1, cos β·cos θ1))
+    LinearCoupling,           // 1: (s_b − s_b0) − k·(s_a − s_a0), s = D·p
 };
 
 const char* toString(MateForm form) noexcept;
@@ -117,6 +165,27 @@ struct Mate {
     // Предельные сопряжения: состояние в текущем решении (задаёт решатель / resolveLimitState).
     LimitState limit = LimitState::Inactive;
 
+    // ---- механические сопряжения (A2)
+    // Cam: value — радиус толкателя (цилиндр/сфера a: если ≤ 0, берётся радиус сущности, у точки 0);
+    //   сторона — Alignment (Aligned: толкатель со стороны внешней нормали). surfaceGuide — грани b.
+    // Slot / Path: curveGuide — кривая b. Path: followTangent — ось a вдоль касательной кривой с
+    //   рысканием value и тангажем valueMax (рад).
+    // Screw: value — шаг p > 0 (мм/оборот), leftHanded — левая резьба.
+    // RackPinion: value — делительный радиус r (≤ 0 у цилиндра a — его радиус); b — прямая рейки.
+    //   Aligned: Δs = +r·Δθ, AntiAligned: −r·Δθ, Closest: по стороне рейки от оси шестерни.
+    // Hinge: a, b — оси, a2, b2 — плоскости (совпадают). value, valueMax — пределы угла (рад) от
+    //   положения при добавлении; предел задан, если valueMax > value.
+    // Universal: value — угол входной вилки от плоскости валов при добавлении (рад).
+    // LinearCoupling: value — коэффициент k ≠ 0 (a и b — сущности с направлением).
+    bool leftHanded = false;
+    bool followTangent = false;
+    std::shared_ptr<const SurfaceGuide> surfaceGuide;
+    std::shared_ptr<const CurveGuide> curveGuide;
+    // Состояние отсчёта, снятое при добавлении (раскладка по типу, см. initialMechPhase):
+    //   Screw (z0, φ0); RackPinion (s0, θ0); Hinge (φ0); Universal (δ1, δ2);
+    //   LinearCoupling (Da[3], s_a0, Db[3], s_b0). Если пусто, Assembly::addMate снимает текущее.
+    std::vector<double> phase;
+
     // Заполняется prepareMate.
     MateForm form = MateForm::Unprepared;
 
@@ -150,7 +219,33 @@ struct Mate {
                               Alignment al = Alignment::Aligned);
     // Соосность с блокировкой поворота вокруг оси.
     static Mate lockedConcentric(const Feature& a, const Feature& b, Alignment al = Alignment::Closest);
+
+    // ---- механические сопряжения (A2)
+    // Кулачок: a — толкатель (точка, сфера или цилиндр), b — компонент кулачка с поверхностью guide.
+    static Mate cam(const Feature& follower, ComponentId camComponent, std::shared_ptr<const SurfaceGuide> guide,
+                    double followerRadius = 0.0, Alignment side = Alignment::Closest);
+    // Паз: a — точка или ось, b — компонент с средней кривой паза.
+    static Mate slot(const Feature& follower, ComponentId slotComponent, std::shared_ptr<const CurveGuide> guide);
+    // Путь: как паз, плюс ориентация оси a по касательной (followTangent) с рысканием и тангажем.
+    static Mate path(const Feature& follower, ComponentId pathComponent, std::shared_ptr<const CurveGuide> guide,
+                     bool followTangent = false, double yaw = 0.0, double pitch = 0.0,
+                     Alignment al = Alignment::Closest);
+    static Mate screw(const Feature& a, const Feature& b, double pitch, bool leftHanded = false,
+                      Alignment al = Alignment::Closest);
+    static Mate rackPinion(const Feature& pinion, const Feature& rack, double pitchRadius = 0.0,
+                           Alignment al = Alignment::Closest);
+    static Mate hinge(const Feature& axisA, const Feature& planeA, const Feature& axisB, const Feature& planeB,
+                      Alignment al = Alignment::Closest);
+    static Mate hingeLimited(const Feature& axisA, const Feature& planeA, const Feature& axisB, const Feature& planeB,
+                             double minRadians, double maxRadians, Alignment al = Alignment::Closest);
+    static Mate universal(const Feature& shaftA, const Feature& shaftB, double inputAngle = 0.0,
+                          Alignment al = Alignment::Closest);
+    static Mate linearCoupling(const Feature& a, const Feature& b, double ratio);
 };
+
+// Состояние отсчёта механического сопряжения по текущим положениям (раскладка — Mate::phase).
+// Для остальных типов — пустой вектор. Ошибка — вырожденная геометрия (например, оси кардана параллельны).
+kernel::Result<std::vector<double>> initialMechPhase(const Mate& mate, const Transform& poseA, const Transform& poseB);
 
 // Компоненты, на которые ссылается сопряжение (a, b, затем c; a2/b2 лежат на тех же компонентах).
 std::vector<ComponentId> mateComponents(const Mate& mate);

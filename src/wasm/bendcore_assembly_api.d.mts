@@ -279,7 +279,15 @@ export type MateType =
   | 'limit-distance'
   | 'limit-angle'
   | 'symmetric'
-  | 'width';
+  | 'width'
+  | 'cam'
+  | 'slot'
+  | 'path'
+  | 'screw'
+  | 'rack-pinion'
+  | 'hinge'
+  | 'universal'
+  | 'linear-coupling';
 /** Limit mate in the current solution: inactive (inside the range), at the minimum or the maximum. */
 export type LimitState = 'inactive' | 'min' | 'max';
 export type Alignment = 'closest' | 'aligned' | 'anti-aligned';
@@ -361,7 +369,8 @@ export interface MateSpec {
   /** Distance in mm; angle in degrees. limit-*: the lower bound (mm / degrees). width: the share
    *  of the slot in (0, 1), 0.5 is the centre. */
   value?: number;
-  /** limit-distance (mm) and limit-angle (degrees): the upper bound. */
+  /** limit-distance (mm) and limit-angle (degrees): the upper bound. hinge: the upper angle limit
+   *  (degrees), a limit is active when max > value; path: the pitch angle (degrees), value is the yaw. */
   max?: number;
   alignment?: Alignment;
   internal?: boolean;
@@ -369,8 +378,17 @@ export interface MateSpec {
   lockRotation?: boolean;
   /** symmetric: [plane of symmetry]; width: [second face of A, second face of B] (the faces of a
    *  pair belong to the occurrence of a / b); angle: [reference direction] — an oriented angle,
-   *  aligned gives +angle, anti-aligned −angle (flip). */
+   *  aligned gives +angle, anti-aligned −angle (flip). hinge: [plane of A, plane of B] — planes that
+   *  coincide along the axis; cam / slot / path: b is the first element of the guide chain, extra the
+   *  rest of it (faces for cam, edges for slot / path, all of occurrence b).
+   *  Mechanical mates' value: cam roller radius (mm, 0 — the entity radius), screw pitch (mm),
+   *  rack-pinion pitch radius (mm), universal input fork angle (degrees), linear-coupling ratio
+   *  Δs_b / Δs_a, hinge lower angle limit (degrees). */
   extra?: GeometryRef[];
+  /** screw: left-handed thread (right-handed by default). */
+  leftHanded?: boolean;
+  /** path: orient the follower along the curve tangent (yaw/pitch from value/max). */
+  followTangent?: boolean;
   name?: string;
   /** Subassembly definition the mate is written into (paths relative to it). */
   definition?: number;

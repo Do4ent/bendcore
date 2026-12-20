@@ -10,6 +10,12 @@ namespace bendcore::assembly_v2 {
 
 using kernel::ErrorCode;
 
+namespace {
+// Определены в разделе «Механические сопряжения» ниже.
+double hingeAngle(const Mate& m, const Transform& poseA, const Transform& poseB);
+Alignment mechanicalSide(const Mate& m, const Transform& poseA, const Transform& poseB);
+}  // namespace
+
 const char* toString(MateType type) noexcept {
     switch (type) {
         case MateType::Coincident: return "Coincident";
@@ -25,6 +31,14 @@ const char* toString(MateType type) noexcept {
         case MateType::LimitAngle: return "LimitAngle";
         case MateType::Symmetric: return "Symmetric";
         case MateType::Width: return "Width";
+        case MateType::Cam: return "Cam";
+        case MateType::Slot: return "Slot";
+        case MateType::Path: return "Path";
+        case MateType::Screw: return "Screw";
+        case MateType::RackPinion: return "RackPinion";
+        case MateType::Hinge: return "Hinge";
+        case MateType::Universal: return "Universal";
+        case MateType::LinearCoupling: return "LinearCoupling";
     }
     return "Unknown";
 }
@@ -65,6 +79,15 @@ const char* toString(MateForm form) noexcept {
         case MateForm::Width: return "Width";
         case MateForm::AngleOriented: return "AngleOriented";
         case MateForm::LineLineLocked: return "LineLineLocked";
+        case MateForm::Cam: return "Cam";
+        case MateForm::CurveFollow: return "CurveFollow";
+        case MateForm::CurveFollowOriented: return "CurveFollowOriented";
+        case MateForm::Screw: return "Screw";
+        case MateForm::RackPinion: return "RackPinion";
+        case MateForm::Hinge: return "Hinge";
+        case MateForm::HingeLimited: return "HingeLimited";
+        case MateForm::Universal: return "Universal";
+        case MateForm::LinearCoupling: return "LinearCoupling";
     }
     return "Unknown";
 }
@@ -96,6 +119,15 @@ int equationCount(MateForm form) noexcept {
         case MateForm::Width: return 4;
         case MateForm::AngleOriented: return 1;
         case MateForm::LineLineLocked: return 6;
+        case MateForm::Cam: return 1;
+        case MateForm::CurveFollow: return 3;
+        case MateForm::CurveFollowOriented: return 6;
+        case MateForm::Screw: return 6;
+        case MateForm::RackPinion: return 1;
+        case MateForm::Hinge: return 6;
+        case MateForm::HingeLimited: return 7;
+        case MateForm::Universal: return 1;
+        case MateForm::LinearCoupling: return 1;
     }
     return 0;
 }
@@ -107,7 +139,7 @@ bool usesThirdFeature(MateForm form) noexcept {
 
 bool isLimitForm(MateForm form) noexcept {
     return form == MateForm::LimitPointPoint || form == MateForm::LimitPointPlane ||
-           form == MateForm::LimitPlanePlane || form == MateForm::LimitAngle;
+           form == MateForm::LimitPlanePlane || form == MateForm::LimitAngle || form == MateForm::HingeLimited;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -197,6 +229,55 @@ Mate Mate::lockedConcentric(const Feature& a, const Feature& b, Alignment al) {
     return m;
 }
 
+Mate Mate::cam(const Feature& follower, ComponentId camComponent, std::shared_ptr<const SurfaceGuide> guide,
+               double followerRadius, Alignment side) {
+    Mate m = makeMate(MateType::Cam, follower, Feature{camComponent, Entity::makePoint(Vec3::Zero())}, followerRadius, side);
+    m.surfaceGuide = std::move(guide);
+    return m;
+}
+Mate Mate::slot(const Feature& follower, ComponentId slotComponent, std::shared_ptr<const CurveGuide> guide) {
+    Mate m = makeMate(MateType::Slot, follower, Feature{slotComponent, Entity::makePoint(Vec3::Zero())}, 0.0,
+                      Alignment::Aligned);
+    m.curveGuide = std::move(guide);
+    return m;
+}
+Mate Mate::path(const Feature& follower, ComponentId pathComponent, std::shared_ptr<const CurveGuide> guide,
+                bool followTangent, double yaw, double pitch, Alignment al) {
+    Mate m = makeMate(MateType::Path, follower, Feature{pathComponent, Entity::makePoint(Vec3::Zero())}, yaw, al);
+    m.valueMax = pitch;
+    m.followTangent = followTangent;
+    m.curveGuide = std::move(guide);
+    return m;
+}
+Mate Mate::screw(const Feature& a, const Feature& b, double pitch, bool leftHanded, Alignment al) {
+    Mate m = makeMate(MateType::Screw, a, b, pitch, al);
+    m.leftHanded = leftHanded;
+    return m;
+}
+Mate Mate::rackPinion(const Feature& pinion, const Feature& rack, double pitchRadius, Alignment al) {
+    return makeMate(MateType::RackPinion, pinion, rack, pitchRadius, al);
+}
+Mate Mate::hinge(const Feature& axisA, const Feature& planeA, const Feature& axisB, const Feature& planeB,
+                 Alignment al) {
+    Mate m = makeMate(MateType::Hinge, axisA, axisB, 0.0, al);
+    m.a2 = planeA;
+    m.b2 = planeB;
+    return m;
+}
+Mate Mate::hingeLimited(const Feature& axisA, const Feature& planeA, const Feature& axisB, const Feature& planeB,
+                        double minRadians, double maxRadians, Alignment al) {
+    Mate m = hinge(axisA, planeA, axisB, planeB, al);
+    m.value = minRadians;
+    m.valueMax = maxRadians;
+    return m;
+}
+Mate Mate::universal(const Feature& shaftA, const Feature& shaftB, double inputAngle, Alignment al) {
+    return makeMate(MateType::Universal, shaftA, shaftB, inputAngle, al);
+}
+Mate Mate::linearCoupling(const Feature& a, const Feature& b, double ratio) {
+    return makeMate(MateType::LinearCoupling, a, b, ratio, Alignment::Aligned);
+}
+
 std::vector<ComponentId> mateComponents(const Mate& m) {
     std::vector<ComponentId> out{m.a.component, m.b.component};
     if (m.c) out.push_back(m.c->component);
@@ -262,8 +343,8 @@ kernel::Result<Mate> prepareMate(Mate m) {
     if (m.c && m.type != MateType::Symmetric && m.type != MateType::Angle) {
         return fail(ErrorCode::InvalidInput, m, "a third entity is used by Symmetric and Angle only");
     }
-    if ((m.a2 || m.b2) && m.type != MateType::Width) {
-        return fail(ErrorCode::InvalidInput, m, "second plane entities are used by Width only");
+    if ((m.a2 || m.b2) && m.type != MateType::Width && m.type != MateType::Hinge) {
+        return fail(ErrorCode::InvalidInput, m, "second plane entities are used by Width and Hinge only");
     }
     if (m.lockRotation && m.type != MateType::Concentric) {
         return fail(ErrorCode::InvalidInput, m, "rotation lock applies to Concentric only");
@@ -462,6 +543,86 @@ kernel::Result<Mate> prepareMate(Mate m) {
             m.form = MateForm::Width;
             return m;
         }
+        case MateType::Cam: {
+            if (!(ea.isPointLike() || is(ea, EntityType::Cylinder)))
+                return fail(ErrorCode::Unsupported, m, "the follower must be a point, sphere or cylinder, got " +
+                                                           std::string(toString(ea.type)));
+            if (!m.surfaceGuide) return fail(ErrorCode::InvalidInput, m, "needs the cam faces");
+            if (m.a.component == m.b.component) return fail(ErrorCode::InvalidInput, m, "components must differ");
+            if (m.value < 0.0) return fail(ErrorCode::InvalidInput, m, "the follower radius must not be negative");
+            if (m.value == 0.0 && (is(ea, EntityType::Cylinder) || is(ea, EntityType::Sphere))) m.value = ea.radius;
+            m.form = MateForm::Cam;
+            return m;
+        }
+        case MateType::Slot:
+        case MateType::Path: {
+            const bool orient = m.type == MateType::Path && m.followTangent;
+            if (m.type == MateType::Slot && m.followTangent)
+                return fail(ErrorCode::InvalidInput, m, "a slot has no tangent orientation (use Path)");
+            if (!(ea.isPointLike() || ea.isLineLike()))
+                return fail(ErrorCode::Unsupported, m, "the follower must be a point, axis or cylinder, got " +
+                                                           std::string(toString(ea.type)));
+            if (orient && !ea.isLineLike())
+                return fail(ErrorCode::Unsupported, m, "tangent orientation needs an axis or cylinder follower");
+            if (!m.curveGuide) return fail(ErrorCode::InvalidInput, m, "needs the guide curve");
+            if (m.a.component == m.b.component) return fail(ErrorCode::InvalidInput, m, "components must differ");
+            m.form = orient ? MateForm::CurveFollowOriented : MateForm::CurveFollow;
+            if (!orient) {
+                m.value = 0.0;
+                m.valueMax = 0.0;
+            }
+            return m;
+        }
+        case MateType::Screw:
+            if (!ea.isLineLike() || !eb.isLineLike())
+                return fail(ErrorCode::Unsupported, m, "needs two axes or cylinders, got " + pairName(m));
+            if (m.a.component == m.b.component) return fail(ErrorCode::InvalidInput, m, "components must differ");
+            if (!(m.value > 0.0)) return fail(ErrorCode::InvalidInput, m, "the thread pitch must be positive");
+            if (!m.phase.empty() && m.phase.size() != 2) return fail(ErrorCode::InvalidInput, m, "screw phase needs two numbers");
+            m.form = MateForm::Screw;
+            return m;
+        case MateType::RackPinion:
+            if (!ea.isLineLike() || !eb.isLineLike())
+                return fail(ErrorCode::Unsupported, m, "needs the pinion axis and the rack line, got " + pairName(m));
+            if (m.a.component == m.b.component) return fail(ErrorCode::InvalidInput, m, "components must differ");
+            if (m.value <= 0.0 && is(ea, EntityType::Cylinder)) m.value = ea.radius;
+            if (!(m.value > 0.0))
+                return fail(ErrorCode::InvalidInput, m, "needs the pitch radius (a cylinder pinion or a positive value)");
+            if (!m.phase.empty() && m.phase.size() != 2) return fail(ErrorCode::InvalidInput, m, "rack phase needs two numbers");
+            m.form = MateForm::RackPinion;
+            return m;
+        case MateType::Hinge: {
+            if (!ea.isLineLike() || !eb.isLineLike())
+                return fail(ErrorCode::Unsupported, m, "needs two axes or cylinders, got " + pairName(m));
+            if (!m.a2 || !m.b2) return fail(ErrorCode::InvalidInput, m, "needs a plane on each component");
+            if (m.a2->component != m.a.component || m.b2->component != m.b.component)
+                return fail(ErrorCode::InvalidInput, m, "each plane must belong to the component of its axis");
+            if (m.a.component == m.b.component) return fail(ErrorCode::InvalidInput, m, "components must differ");
+            for (const Entity* e : std::initializer_list<const Entity*>{&m.a2->entity, &m.b2->entity})
+                if (!is(*e, EntityType::Plane))
+                    return fail(ErrorCode::Unsupported, m, "needs two planes, got " + std::string(toString(e->type)));
+            const bool limited = m.valueMax > m.value;
+            if (limited && !(m.value >= -std::numbers::pi - 1e-12 && m.valueMax <= std::numbers::pi + 1e-12))
+                return fail(ErrorCode::InvalidInput, m, "angle limits must lie in [-pi, pi]");
+            if (!m.phase.empty() && m.phase.size() != 1) return fail(ErrorCode::InvalidInput, m, "hinge phase needs one number");
+            m.form = limited ? MateForm::HingeLimited : MateForm::Hinge;
+            return m;
+        }
+        case MateType::Universal:
+            if (!ea.isLineLike() || !eb.isLineLike())
+                return fail(ErrorCode::Unsupported, m, "needs two shaft axes, got " + pairName(m));
+            if (m.a.component == m.b.component) return fail(ErrorCode::InvalidInput, m, "components must differ");
+            if (!m.phase.empty() && m.phase.size() != 2) return fail(ErrorCode::InvalidInput, m, "universal phase needs two numbers");
+            m.form = MateForm::Universal;
+            return m;
+        case MateType::LinearCoupling:
+            if (!ea.hasDirection() || !eb.hasDirection())
+                return fail(ErrorCode::InvalidInput, m, "both entities need a direction, got " + pairName(m));
+            if (m.a.component == m.b.component) return fail(ErrorCode::InvalidInput, m, "components must differ");
+            if (!(std::abs(m.value) > 1e-12)) return fail(ErrorCode::InvalidInput, m, "the coupling ratio must not be zero");
+            if (!m.phase.empty() && m.phase.size() != 8) return fail(ErrorCode::InvalidInput, m, "coupling phase needs eight numbers");
+            m.form = MateForm::LinearCoupling;
+            return m;
         case MateType::Rigid:
             break;
     }
@@ -510,6 +671,17 @@ Mate resolveAlignment(const Mate& mate, const Transform& poseA, const Transform&
         case MateForm::TangentPlaneSphere:
             m.alignment = bySign(da.dot(pb - pa));
             break;
+        case MateForm::Screw:
+        case MateForm::Hinge:
+        case MateForm::HingeLimited:
+        case MateForm::Universal:
+            m.alignment = bySign(da.dot(db));
+            break;
+        case MateForm::Cam:
+        case MateForm::RackPinion:
+        case MateForm::CurveFollowOriented:
+            m.alignment = mechanicalSide(m, poseA, poseB);
+            break;
         default:
             m.alignment = Alignment::Aligned;  // форма не зависит от ориентации
             break;
@@ -528,6 +700,7 @@ double limitMeasure(const Mate& m, const Transform& poseA, const Transform& pose
             const double c = poseA.applyToDirection(m.a.entity.direction).dot(poseB.applyToDirection(m.b.entity.direction));
             return std::acos(std::clamp(c, -1.0, 1.0));
         }
+        case MateForm::HingeLimited: return hingeAngle(m, poseA, poseB);
         default: return 0.0;
     }
 }
@@ -709,6 +882,404 @@ double wrapAngle(double a) {
 
 }  // namespace
 
+// ---------------------------------------------------------------------------------------------
+// Механические сопряжения (A2): кулачок, паз, путь, винт, рейка-шестерня, шарнир, кардан,
+// линейная связь. Формулы — docs/assembly/SOLVER.md, раздел 2.2.
+
+namespace {
+
+using Mat312m = Eigen::Matrix<double, 3, 12>;
+using Row12 = Eigen::Matrix<double, 1, 12>;
+constexpr double kTwoPiM = 6.283185307179586;
+
+// Периодическая невязка: x приведён в [−P/2, P/2] (решения образуют решётку с шагом P).
+double wrapPeriod(double x, double period) { return x - period * std::round(x / period); }
+
+// Угол от u (компонент a) к v (компонент b) вокруг оси d компонента a и его градиент по
+// (dt, ω) компонентов a (gA) и b (gB).
+struct RelAngle {
+    double phi = 0.0;
+    Row6 gA = Row6::Zero();
+    Row6 gB = Row6::Zero();
+};
+
+RelAngle relativeAngle(const WorldEntity& A, const WorldEntity& B) {
+    RelAngle r;
+    const Vec3 cr = A.u.cross(B.u);
+    const double S = A.d.dot(cr);
+    const double C = A.u.dot(B.u);
+    const double q = S * S + C * C;
+    r.phi = std::atan2(S, C);
+    if (q < 1e-18) return r;
+    // dS = (u × v)·dd + (v × d)·du + (d × u)·dv; dC = v·du + u·dv.
+    const Row6 dSA = cr.transpose() * A.D + B.u.cross(A.d).transpose() * A.U;
+    const Row6 dSB = A.d.cross(A.u).transpose() * B.U;
+    const Row6 dCA = B.u.transpose() * A.U;
+    const Row6 dCB = A.u.transpose() * B.U;
+    r.gA = (C * dSA - S * dCA) / q;
+    r.gB = (C * dSB - S * dCB) / q;
+    return r;
+}
+
+struct CurveFootWorld {
+    bool ok = false;
+    bool clamped = false;
+    Vec3 q, q1, q2, up;
+};
+
+CurveFootWorld curveFoot(const CurveGuide& g, const Vec3& pWorld, const Transform& poseB) {
+    CurveFootWorld r;
+    CurveGuide::Foot f;
+    if (!g.nearest(poseB.inverse().applyToPoint(pWorld), f)) return r;
+    r.ok = true;
+    r.clamped = f.clamped;
+    r.q = poseB.applyToPoint(f.point);
+    r.q1 = poseB.applyToDirection(f.d1);
+    r.q2 = poseB.applyToDirection(f.d2);
+    r.up = poseB.applyToDirection(g.up());
+    return r;
+}
+
+// Производная мирового вектора v, жёстко связанного с компонентом b, по 12 переменным (a, b).
+Mat312m rotB(const Vec3& v) {
+    Mat312m x = Mat312m::Zero();
+    x.block<3, 3>(0, 9) = -skew(v);
+    return x;
+}
+
+void evalCam(const Mate& m, const Transform& poseA, const Transform& poseB, MateEvaluation& out) {
+    out.residual.setZero();
+    out.jacobianA.setZero();
+    out.jacobianB.setZero();
+    const WorldEntity A = toWorld(m.a.entity, poseA, false);
+    SurfaceGuide::Foot f;
+    if (!m.surfaceGuide->nearest(poseB.inverse().applyToPoint(A.p), f)) return;
+    const Vec3 q = poseB.applyToPoint(f.point);
+    const Vec3 n = poseB.applyToDirection(f.normal);
+    const double s = signOf(m.alignment);
+    out.residual(0) = n.dot(A.p - q) - s * m.value;
+    out.jacobianA.row(0) = n.transpose() * A.P;
+    out.jacobianB.row(0) = -n.transpose() * pointJac(q - poseB.position);
+}
+
+void evalCurve(const Mate& m, const Transform& poseA, const Transform& poseB, MateEvaluation& out) {
+    out.residual.setZero();
+    out.jacobianA.setZero();
+    out.jacobianB.setZero();
+    const WorldEntity A = toWorld(m.a.entity, poseA, false);
+    const CurveFootWorld cw = curveFoot(*m.curveGuide, A.p, poseB);
+    if (!cw.ok) return;
+    const double qn2 = cw.q1.squaredNorm();
+    if (qn2 < 1e-24) return;
+    const Vec3 w = A.p - cw.q;
+    const bool lineLike = m.a.entity.isLineLike();
+    // du = [q'·(dp − dq_B) + w·(ω_b × q')] / (|q'|² − w·q''); у конца кривой (clamped) du = 0.
+    const double den = std::max(qn2 - w.dot(cw.q2), 1e-9 * qn2);
+    const double inv = cw.clamped ? 0.0 : 1.0 / den;
+    const Mat36 Pq = pointJac(cw.q - poseB.position);
+    const Row6 gA = inv * (cw.q1.transpose() * A.P);
+    Row6 gB = -cw.q1.transpose() * Pq;
+    gB.tail<3>() += cw.q1.cross(w).transpose();
+    gB *= inv;
+    const Mat36 dwA = A.P - cw.q1 * gA;
+    const Mat36 dwB = -Pq - cw.q1 * gB;
+    Mat3 M = Mat3::Identity();
+    if (lineLike) M -= A.d * A.d.transpose();
+    out.residual.head<3>() = M * w;
+    Mat36 JA = M * dwA;
+    if (lineLike) JA -= A.d.dot(w) * A.D + A.d * (w.transpose() * A.D);
+    out.jacobianA.topRows<3>() = JA;
+    out.jacobianB.topRows<3>() = M * dwB;
+    if (m.form != MateForm::CurveFollowOriented) return;
+
+    // Ориентация: da − σ·d*, d* = cosχ·cosψ·T + cosχ·sinψ·N + sinχ·B (ψ — рыскание, χ — тангаж).
+    Row12 du;
+    du << gA, gB;
+    const double qn = std::sqrt(qn2);
+    const Vec3 T = cw.q1 / qn;
+    const Mat312m dq1 = rotB(cw.q1) + cw.q2 * du;
+    const Mat312m dT = (Mat3::Identity() - T * T.transpose()) * dq1 / qn;
+    const Vec3 k = cw.up;
+    const Vec3 N0 = k.cross(T);
+    const double n0 = N0.norm();
+    if (n0 < 1e-9) return;  // кривая вдоль опорного направления: кадр не определён
+    const Mat312m dk = rotB(k);
+    const Mat312m dN0 = -skew(T) * dk + skew(k) * dT;
+    const Vec3 N = N0 / n0;
+    const Mat312m dN = (Mat3::Identity() - N * N.transpose()) * dN0 / n0;
+    const Vec3 Bn = T.cross(N);
+    const Mat312m dB = -skew(N) * dT + skew(T) * dN;
+    const double cy = std::cos(m.value), sy = std::sin(m.value);
+    const double cp = std::cos(m.valueMax), sp = std::sin(m.valueMax);
+    const Vec3 dstar = cp * cy * T + cp * sy * N + sp * Bn;
+    const Mat312m ddstar = cp * cy * dT + cp * sy * dN + sp * dB;
+    const double s = signOf(m.alignment);
+    out.residual.segment<3>(3) = A.d - s * dstar;
+    out.jacobianA.middleRows<3>(3) = A.D - s * ddstar.leftCols<6>();
+    out.jacobianB.middleRows<3>(3) = -s * ddstar.rightCols<6>();
+}
+
+// Смещение вдоль оси a от a до b: z = da·(pb − pa).
+struct AxialShift {
+    double z = 0.0;
+    Row6 gA = Row6::Zero();
+    Row6 gB = Row6::Zero();
+};
+
+AxialShift axialShift(const WorldEntity& A, const WorldEntity& B) {
+    AxialShift r;
+    const Vec3 delta = B.p - A.p;
+    r.z = A.d.dot(delta);
+    r.gA = delta.transpose() * A.D - A.d.transpose() * A.P;
+    r.gB = A.d.transpose() * B.P;
+    return r;
+}
+
+void evalScrew(const Mate& m, const Transform& poseA, const Transform& poseB, MateEvaluation& out) {
+    const WorldEntity A = toWorld(m.a.entity, poseA, true);
+    const WorldEntity B = toWorld(m.b.entity, poseB, true);
+    directionRows(A, B, signOf(m.alignment), 0, out);
+    lineOffsetRows(A, B, 3, out);
+    const AxialShift z = axialShift(A, B);
+    const RelAngle phi = relativeAngle(A, B);
+    const double z0 = m.phase.size() == 2 ? m.phase[0] : 0.0;
+    const double phi0 = m.phase.size() == 2 ? m.phase[1] : 0.0;
+    const double lead = (m.leftHanded ? -1.0 : 1.0) * m.value / kTwoPiM;
+    out.residual(5) = wrapPeriod((z.z - z0) - lead * (phi.phi - phi0), m.value);
+    out.jacobianA.row(5) = z.gA - lead * phi.gA;
+    out.jacobianB.row(5) = z.gB - lead * phi.gB;
+}
+
+void evalRack(const Mate& m, const Transform& poseA, const Transform& poseB, MateEvaluation& out) {
+    const WorldEntity A = toWorld(m.a.entity, poseA, true);
+    const WorldEntity B = toWorld(m.b.entity, poseB, false);
+    // s — продвижение центра шестерни вдоль рейки, θ — поворот шестерни относительно рейки.
+    const Vec3 delta = A.p - B.p;
+    const double sp = B.d.dot(delta);
+    const Row6 dsA = B.d.transpose() * A.P;
+    const Row6 dsB = delta.transpose() * B.D - B.d.transpose() * B.P;
+    const double x = B.d.dot(A.u);
+    const double y = A.d.dot(B.d.cross(A.u));
+    const double q = x * x + y * y;
+    Row6 dthA = Row6::Zero(), dthB = Row6::Zero();
+    if (q > 1e-18) {
+        const Row6 dxA = B.d.transpose() * A.U;
+        const Row6 dxB = A.u.transpose() * B.D;
+        const Row6 dyA = B.d.cross(A.u).transpose() * A.D + A.d.cross(B.d).transpose() * A.U;
+        const Row6 dyB = A.u.cross(A.d).transpose() * B.D;
+        dthA = (x * dyA - y * dxA) / q;
+        dthB = (x * dyB - y * dxB) / q;
+    }
+    const double theta = std::atan2(y, x);
+    const double s0 = m.phase.size() == 2 ? m.phase[0] : 0.0;
+    const double th0 = m.phase.size() == 2 ? m.phase[1] : 0.0;
+    const double lead = signOf(m.alignment) * m.value;
+    out.residual(0) = wrapPeriod((sp - s0) - lead * (theta - th0), kTwoPiM * m.value);
+    out.jacobianA.row(0) = dsA - lead * dthA;
+    out.jacobianB.row(0) = dsB - lead * dthB;
+}
+
+void evalHinge(const Mate& m, const Transform& poseA, const Transform& poseB, MateEvaluation& out) {
+    const WorldEntity A = toWorld(m.a.entity, poseA, true);
+    const WorldEntity B = toWorld(m.b.entity, poseB, true);
+    const WorldEntity A2 = toWorld(m.a2->entity, poseA, false);
+    const WorldEntity B2 = toWorld(m.b2->entity, poseB, false);
+    directionRows(A, B, signOf(m.alignment), 0, out);
+    lineOffsetRows(A, B, 3, out);
+    planeOffsetRow(A2, B2, 0.0, 5, out);
+    if (m.form != MateForm::HingeLimited) return;
+    out.residual(6) = 0.0;
+    out.jacobianA.row(6).setZero();
+    out.jacobianB.row(6).setZero();
+    if (m.limit == LimitState::Inactive) return;  // неактивное неравенство исключено из системы
+    const double bound = m.limit == LimitState::AtMax ? m.valueMax : m.value;
+    const RelAngle phi = relativeAngle(A, B);
+    const double phi0 = m.phase.empty() ? 0.0 : m.phase[0];
+    out.residual(6) = wrapAngle(phi.phi - phi0 - bound);
+    out.jacobianA.row(6) = phi.gA;
+    out.jacobianB.row(6) = phi.gB;
+}
+
+// Производная угла вала вокруг оси d (u — опорный вектор вала, e — вектор в плоскости валов)
+// по одному возмущению (dd, du, de).
+double shaftAngleDerivative(const Vec3& d, const Vec3& u, const Vec3& e, const Vec3& dd, const Vec3& du,
+                            const Vec3& de) {
+    const Vec3 eu = e.cross(u);
+    const double S = d.dot(eu);
+    const double C = e.dot(u);
+    const double dS = dd.dot(eu) + d.dot(de.cross(u) + e.cross(du));
+    const double dC = de.dot(u) + e.dot(du);
+    const double q = S * S + C * C;
+    return q < 1e-18 ? 0.0 : (C * dS - S * dC) / q;
+}
+
+struct UniversalState {
+    bool ok = false;
+    double th1 = 0.0, th2 = 0.0, cb = 1.0;
+    double psi1 = 0.0, psi2 = 0.0;
+};
+
+UniversalState universalState(const WorldEntity& A, const WorldEntity& B, double sg, const std::vector<double>& phase) {
+    UniversalState st;
+    const Vec3 db = sg * B.d;
+    const Vec3 n = A.d.cross(db);
+    const double nn = n.norm();
+    if (nn < 1e-9) return st;
+    const Vec3 mv = n / nn;
+    const Vec3 e1 = mv.cross(A.d), e2 = mv.cross(db);
+    st.psi1 = std::atan2(A.d.dot(e1.cross(A.u)), e1.dot(A.u));
+    st.psi2 = std::atan2(db.dot(e2.cross(B.u)), e2.dot(B.u));
+    st.th1 = st.psi1 - (phase.size() == 2 ? phase[0] : 0.0);
+    st.th2 = st.psi2 - (phase.size() == 2 ? phase[1] : 0.0);
+    st.cb = A.d.dot(db);
+    st.ok = true;
+    return st;
+}
+
+void evalUniversal(const Mate& m, const Transform& poseA, const Transform& poseB, MateEvaluation& out) {
+    out.residual.setZero();
+    out.jacobianA.setZero();
+    out.jacobianB.setZero();
+    const WorldEntity A = toWorld(m.a.entity, poseA, true);
+    const WorldEntity B = toWorld(m.b.entity, poseB, true);
+    const double sg = signOf(m.alignment);
+    const UniversalState st = universalState(A, B, sg, m.phase);
+    if (!st.ok) return;  // оси параллельны: плоскость валов не определена
+    const double X = st.cb * std::cos(st.th1), Y = std::sin(st.th1);
+    out.residual(0) = wrapAngle(st.th2 - std::atan2(Y, X));
+    const Vec3 db = sg * B.d;
+    const Vec3 n = A.d.cross(db);
+    const double nn = n.norm();
+    const Vec3 mv = n / nn;
+    const Vec3 e1 = mv.cross(A.d), e2 = mv.cross(db);
+    for (int side = 0; side < 2; ++side) {
+        for (int k = 0; k < 3; ++k) {
+            const Vec3 om = Vec3::Unit(k);
+            const Vec3 dAd = side == 0 ? Vec3(om.cross(A.d)) : Vec3(Vec3::Zero());
+            const Vec3 dAu = side == 0 ? Vec3(om.cross(A.u)) : Vec3(Vec3::Zero());
+            const Vec3 ddb = side == 1 ? Vec3(om.cross(db)) : Vec3(Vec3::Zero());
+            const Vec3 dBu = side == 1 ? Vec3(om.cross(B.u)) : Vec3(Vec3::Zero());
+            const Vec3 dn = dAd.cross(db) + A.d.cross(ddb);
+            const Vec3 dm = (dn - mv * mv.dot(dn)) / nn;
+            const Vec3 de1 = dm.cross(A.d) + mv.cross(dAd);
+            const Vec3 de2 = dm.cross(db) + mv.cross(ddb);
+            const double dth1 = shaftAngleDerivative(A.d, A.u, e1, dAd, dAu, de1);
+            const double dth2 = shaftAngleDerivative(db, B.u, e2, ddb, dBu, de2);
+            const double dcb = dAd.dot(db) + A.d.dot(ddb);
+            const double dX = dcb * std::cos(st.th1) - st.cb * std::sin(st.th1) * dth1;
+            const double dY = std::cos(st.th1) * dth1;
+            const double q = X * X + Y * Y;
+            const double dtgt = q < 1e-18 ? 0.0 : (X * dY - Y * dX) / q;
+            (side == 0 ? out.jacobianA : out.jacobianB)(0, 3 + k) = dth2 - dtgt;
+        }
+    }
+}
+
+void evalLinear(const Mate& m, const Transform& poseA, const Transform& poseB, MateEvaluation& out) {
+    out.residual.setZero();
+    out.jacobianA.setZero();
+    out.jacobianB.setZero();
+    if (m.phase.size() != 8) return;  // без состояния отсчёта связь не определена
+    const WorldEntity A = toWorld(m.a.entity, poseA, false);
+    const WorldEntity B = toWorld(m.b.entity, poseB, false);
+    const Vec3 Da(m.phase[0], m.phase[1], m.phase[2]);
+    const Vec3 Db(m.phase[4], m.phase[5], m.phase[6]);
+    const double sa = Da.dot(A.p) - m.phase[3];
+    const double sb = Db.dot(B.p) - m.phase[7];
+    out.residual(0) = sb - m.value * sa;
+    out.jacobianA.row(0) = -m.value * Da.transpose() * A.P;
+    out.jacobianB.row(0) = Db.transpose() * B.P;
+}
+
+bool evaluateMechanical(const Mate& m, const Transform& poseA, const Transform& poseB, MateEvaluation& out) {
+    switch (m.form) {
+        case MateForm::Cam: evalCam(m, poseA, poseB, out); return true;
+        case MateForm::CurveFollow:
+        case MateForm::CurveFollowOriented: evalCurve(m, poseA, poseB, out); return true;
+        case MateForm::Screw: evalScrew(m, poseA, poseB, out); return true;
+        case MateForm::RackPinion: evalRack(m, poseA, poseB, out); return true;
+        case MateForm::Hinge:
+        case MateForm::HingeLimited: evalHinge(m, poseA, poseB, out); return true;
+        case MateForm::Universal: evalUniversal(m, poseA, poseB, out); return true;
+        case MateForm::LinearCoupling: evalLinear(m, poseA, poseB, out); return true;
+        default: return false;
+    }
+}
+
+double hingeAngle(const Mate& m, const Transform& poseA, const Transform& poseB) {
+    const WorldEntity A = toWorld(m.a.entity, poseA, true);
+    const WorldEntity B = toWorld(m.b.entity, poseB, true);
+    const double phi0 = m.phase.empty() ? 0.0 : m.phase[0];
+    return wrapAngle(relativeAngle(A, B).phi - phi0);
+}
+
+// Сторона (Alignment) для Closest по текущим положениям.
+Alignment mechanicalSide(const Mate& m, const Transform& poseA, const Transform& poseB) {
+    const auto bySgn = [](double x) { return x >= 0.0 ? Alignment::Aligned : Alignment::AntiAligned; };
+    const WorldEntity A = toWorld(m.a.entity, poseA, false);
+    if (m.form == MateForm::Cam) {
+        SurfaceGuide::Foot f;
+        if (!m.surfaceGuide->nearest(poseB.inverse().applyToPoint(A.p), f)) return Alignment::Aligned;
+        return bySgn(poseB.applyToDirection(f.normal).dot(A.p - poseB.applyToPoint(f.point)));
+    }
+    if (m.form == MateForm::RackPinion) {
+        const WorldEntity B = toWorld(m.b.entity, poseB, false);
+        return bySgn((B.p - A.p).dot(A.d.cross(B.d)));
+    }
+    // CurveFollowOriented: ось a направлена по кадру кривой или против него.
+    const CurveFootWorld cw = curveFoot(*m.curveGuide, A.p, poseB);
+    if (!cw.ok || cw.q1.squaredNorm() < 1e-24) return Alignment::Aligned;
+    const Vec3 T = cw.q1.normalized();
+    const Vec3 N0 = cw.up.cross(T);
+    if (N0.norm() < 1e-9) return bySgn(A.d.dot(T));
+    const Vec3 N = N0.normalized();
+    const Vec3 Bn = T.cross(N);
+    const double cy = std::cos(m.value), sy = std::sin(m.value), cp = std::cos(m.valueMax), sp = std::sin(m.valueMax);
+    return bySgn(A.d.dot(cp * cy * T + cp * sy * N + sp * Bn));
+}
+
+}  // namespace
+
+kernel::Result<std::vector<double>> initialMechPhase(const Mate& mate, const Transform& poseA, const Transform& poseB) {
+    using R = kernel::Result<std::vector<double>>;
+    const Mate m = resolveAlignment(mate, poseA, poseB);
+    switch (m.form) {
+        case MateForm::Screw: {
+            const WorldEntity A = toWorld(m.a.entity, poseA, true);
+            const WorldEntity B = toWorld(m.b.entity, poseB, true);
+            return std::vector<double>{axialShift(A, B).z, relativeAngle(A, B).phi};
+        }
+        case MateForm::RackPinion: {
+            const WorldEntity A = toWorld(m.a.entity, poseA, true);
+            const WorldEntity B = toWorld(m.b.entity, poseB, false);
+            const double x = B.d.dot(A.u), y = A.d.dot(B.d.cross(A.u));
+            if (x * x + y * y < 1e-18) return R::failure(ErrorCode::InvalidInput, "RackPinion: the rack runs along the pinion axis");
+            return std::vector<double>{B.d.dot(A.p - B.p), std::atan2(y, x)};
+        }
+        case MateForm::Hinge:
+        case MateForm::HingeLimited: {
+            const WorldEntity A = toWorld(m.a.entity, poseA, true);
+            const WorldEntity B = toWorld(m.b.entity, poseB, true);
+            return std::vector<double>{relativeAngle(A, B).phi};
+        }
+        case MateForm::Universal: {
+            const WorldEntity A = toWorld(m.a.entity, poseA, true);
+            const WorldEntity B = toWorld(m.b.entity, poseB, true);
+            const UniversalState st = universalState(A, B, signOf(m.alignment), {});
+            if (!st.ok) return R::failure(ErrorCode::InvalidInput, "Universal: the shaft axes are parallel");
+            const double th10 = m.value;
+            const double th20 = std::atan2(std::sin(th10), st.cb * std::cos(th10));
+            return std::vector<double>{st.psi1 - th10, st.psi2 - th20};
+        }
+        case MateForm::LinearCoupling: {
+            const WorldEntity A = toWorld(m.a.entity, poseA, false);
+            const WorldEntity B = toWorld(m.b.entity, poseB, false);
+            return std::vector<double>{A.d.x(), A.d.y(), A.d.z(), A.d.dot(A.p), B.d.x(), B.d.y(), B.d.z(), B.d.dot(B.p)};
+        }
+        default: return std::vector<double>{};
+    }
+}
+
 kernel::Result<Eigen::Vector2d> gearAngles(const Mate& m, const Transform& poseA, const Transform& poseB) {
     using R = kernel::Result<Eigen::Vector2d>;
     if (m.type != MateType::Gear) return R::failure(ErrorCode::InvalidInput, "gearAngles: not a gear mate");
@@ -732,6 +1303,8 @@ void evaluateResolved(const Mate& m, const Transform& poseA, const Transform& po
     out.jacobianC.resize(usesThirdFeature(m.form) ? n : 0, 6);
     if (out.jacobianC.rows() > 0) out.jacobianC.setZero();
     const double s = signOf(m.alignment);
+
+    if (evaluateMechanical(m, poseA, poseB, out)) return;
 
     if (m.form == MateForm::Rigid) {
         const Transform rel = m.relative.value_or(Transform::identity());
