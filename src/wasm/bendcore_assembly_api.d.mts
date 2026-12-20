@@ -310,6 +310,48 @@ export interface GeometryRef {
   use?: EntityUse;
   /** A side through a pattern instance by its stable key; the path follows the instance. */
   instance?: { pattern: number; key: string };
+  /** In a mate to add or edit: the mate reference of the part by name (instead of kind and index). */
+  reference?: string;
+}
+
+/** Mate reference of a part (a named element, docs/assembly/ASSEMBLY_DOCUMENT.md, section 17). */
+export interface PartMateReferenceInfo {
+  name: string;
+  kind: ElementKind;
+  index: number;
+  use: EntityUse;
+}
+
+export interface MateFolderInfo {
+  id: number;
+  name: string;
+  mates: number[];
+}
+
+export type ElementClassName = 'plane' | 'cylinder' | 'cone' | 'sphere' | 'circle-edge' | 'line-edge' | 'vertex' | 'other';
+
+export interface MateSuggestion {
+  /** 'concentric' | 'concentric+coincident' | 'coincident' | 'tangent'. */
+  kind: string;
+  classA: ElementClassName;
+  classB: ElementClassName;
+  /** Radius of a cylinder, sphere or circular edge, mm (0 otherwise). */
+  radiusA: number;
+  radiusB: number;
+  mates: MateSpec[];
+}
+
+export interface MatePreview {
+  placement: Placement;
+  success: boolean;
+  residual: number;
+  dof: number;
+}
+
+export interface ReferenceMateReport {
+  mates: number[];
+  skipped: { name: string; reason: string }[];
+  totalDof: number;
 }
 
 export interface MateSpec {
@@ -361,6 +403,8 @@ export interface DefinitionInfo {
   id: number;
   kind: 'part' | 'assembly';
   name: string;
+  /** Mate references of the part document (not dangling ones). */
+  mateReferences: PartMateReferenceInfo[];
   properties: PartProperties;
   source: string;
   /** Configuration of the part document ("<source>#<configuration>"); '' — as saved. */
@@ -497,6 +541,8 @@ export interface AssemblyState {
   definitions: DefinitionInfo[];
   occurrences: OccurrenceInfo[];
   mates: MateInfo[];
+  /** Folders of the top-level mates. */
+  mateFolders: MateFolderInfo[];
   /** Mates of subassembly definitions (solved at flexible occurrences); external ones are read-only. */
   definitionMates: MateInfo[];
   patterns: PatternInfo[];
@@ -881,6 +927,8 @@ export interface InsertPartSpec {
   source?: string;
   /** Configuration of the part document to insert ('' — as saved). */
   configuration?: string;
+  /** Mate the new component to the same-named mate references of the assembly (result.referenceMates). */
+  matchReferences?: boolean;
 }
 
 export class AssemblyDocumentHandle {
@@ -892,7 +940,7 @@ export class AssemblyDocumentHandle {
   exportStep(options?: { schema?: 'AP214' | 'AP242' }): string;
   exportFile(format: ExportFormat, options?: ExportOptions): Uint8Array;
   massProperties(): AssemblyMassProperties;
-  insertPart(spec: InsertPartSpec): { definition: number; occurrence: number };
+  insertPart(spec: InsertPartSpec): { definition: number; occurrence: number; referenceMates?: ReferenceMateReport };
   insertOccurrence(spec: {
     definition: number;
     placement?: PlacementInput;
@@ -900,7 +948,9 @@ export class AssemblyDocumentHandle {
     parent?: number;
     fixed?: boolean;
     beside?: boolean;
-  }): number;
+    /** Mate to the same-named mate references; the result is then { occurrence, referenceMates }. */
+    matchReferences?: boolean;
+  }): number | { occurrence: number; referenceMates: ReferenceMateReport };
   insertSubassembly(spec: { source: string; name?: string; placement?: PlacementInput; fixed?: boolean; beside?: boolean }): {
     definition: number;
     occurrence: number;
@@ -928,6 +978,17 @@ export class AssemblyDocumentHandle {
   editMate(id: number, spec: MateSpec): void;
   removeMate(id: number): void;
   setMateSuppressed(id: number, suppressed: boolean): void;
+  suggestMates(spec: { a: GeometryRef; b: GeometryRef }): MateSuggestion;
+  previewMates(spec: { occurrence: number; mates: MateSpec[] }): MatePreview;
+  applyMates(spec: { occurrence: number; mates: MateSpec[]; label?: string }): number[];
+  mateByReferences(occurrence: number): ReferenceMateReport;
+  retargetMate(id: number, side: number, ref: GeometryRef): void;
+  matesOf(occurrence: number): number[];
+  addMateFolder(spec: { name: string; mates?: number[] }): number;
+  renameMateFolder(id: number, name: string): void;
+  removeMateFolder(id: number): void;
+  moveMateToFolder(mate: number, folder: number | null): void;
+  setMateFolderSuppressed(id: number, suppressed: boolean): void;
   solve(): SolveReport;
   undo(): void;
   redo(): void;

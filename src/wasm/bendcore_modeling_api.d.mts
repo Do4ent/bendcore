@@ -988,6 +988,26 @@ export interface SavedMeasurementElement {
   /** index in the final shape; null when dangling */
   index: number | null;
 }
+/** Mate reference of the part (A1b): a name on an element of the final shape. */
+export interface MateReferenceInfo {
+  id: string;
+  name: string;
+  use: 'auto' | 'axis' | 'point';
+  kind: 'face' | 'edge' | 'vertex';
+  dangling: boolean;
+  reason: string;
+  elementName: string;
+  /** Index in the final shape; null when dangling. */
+  index: number | null;
+}
+
+export interface MateReferenceSpec {
+  name: string;
+  kind: 'face' | 'edge' | 'vertex';
+  index: number;
+  use?: 'auto' | 'axis' | 'point';
+}
+
 export interface SavedMeasurementInfo {
   id: string;
   label: string;
@@ -1262,6 +1282,10 @@ export class PartDocumentHandle {
   removeSection(id: string): void;
   measurements(): SavedMeasurementInfo[];
   addMeasurement(spec: SavedMeasurementSpec): string;
+  mateReferences(): MateReferenceInfo[];
+  addMateReference(spec: MateReferenceSpec): string;
+  editMateReference(id: string, edits: { name?: string; use?: 'auto' | 'axis' | 'point' }): void;
+  removeMateReference(id: string): void;
   analyses(): SavedAnalysisInfo[];
   addAnalysis(spec: AnalysisSpec): string;
   editAnalysis(id: string, edits: Partial<AnalysisSpec>): void;

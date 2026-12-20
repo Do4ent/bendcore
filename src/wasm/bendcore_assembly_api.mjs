@@ -151,6 +151,64 @@ export class AssemblyDocumentHandle {
     this.#call('asmRemoveMate', id);
   }
 
+  // ---- automatic mates, mate references and folders (docs/assembly/ASSEMBLY_DOCUMENT.md, section 17)
+
+  /**
+   * { a, b } — the element of the moving component and the element under the cursor →
+   * { kind, classA, classB, radiusA, radiusB, mates: [MateSpec] }. Nothing changes.
+   */
+  suggestMates(spec) {
+    return this.#call('asmSuggestMates', spec);
+  }
+
+  /** { occurrence, mates } → { placement, success, residual, dof }: trial solution, nothing changes. */
+  previewMates(spec) {
+    return this.#call('asmPreviewMates', spec);
+  }
+
+  /** { occurrence, mates, label? } → mate ids: moves the component and adds the mates (one undo step). */
+  applyMates(spec) {
+    return this.#call('asmApplyMates', spec);
+  }
+
+  /** Mates the component by its mate references → { mates, skipped: [{ name, reason }], totalDof }. */
+  mateByReferences(occurrence) {
+    return this.#call('asmMateByReferences', occurrence);
+  }
+
+  /** Puts another element on a side of the mate: side 0 — a, 1 — b, 2.. — extra. */
+  retargetMate(id, side, ref) {
+    this.#call('asmRetargetMate', id, side, ref);
+  }
+
+  /** Ids of the mates in which the occurrence takes part. */
+  matesOf(occurrence) {
+    return this.#call('asmMatesOf', occurrence);
+  }
+
+  /** { name, mates? } → folder id (top-level mates; a mate is in at most one folder). */
+  addMateFolder(spec) {
+    return this.#call('asmAddMateFolder', spec);
+  }
+
+  renameMateFolder(id, name) {
+    this.#call('asmRenameMateFolder', id, name);
+  }
+
+  /** The mates stay, outside any folder. */
+  removeMateFolder(id) {
+    this.#call('asmRemoveMateFolder', id);
+  }
+
+  /** folder: id, or null to take the mate out of its folder. */
+  moveMateToFolder(mate, folder) {
+    this.#call('asmMoveMateToFolder', mate, folder ?? null);
+  }
+
+  setMateFolderSuppressed(id, suppressed) {
+    this.#call('asmSetMateFolderSuppressed', id, Boolean(suppressed));
+  }
+
   setMateSuppressed(id, suppressed) {
     this.#call('asmSetMateSuppressed', id, Boolean(suppressed));
   }

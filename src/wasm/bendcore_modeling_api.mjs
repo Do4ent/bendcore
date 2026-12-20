@@ -609,6 +609,28 @@ export class PartDocumentHandle {
     return this.#call('docMeasurements');
   }
 
+  /**
+   * Mate references of the part (A1b): names on elements of the final shape that the assembly mates
+   * by. [{ id, name, use, kind, dangling, reason, elementName, index }]; index is null when dangling.
+   */
+  mateReferences() {
+    return this.#call('docMateReferences');
+  }
+
+  /** { name, kind: 'face'|'edge'|'vertex', index, use?: 'auto'|'axis'|'point' } → id; one undo step. */
+  addMateReference(spec) {
+    return this.#call('docAddMateReference', spec);
+  }
+
+  /** { name?, use? }: the fields given replace the saved ones; one undo step. */
+  editMateReference(id, edits) {
+    return this.#call('docEditMateReference', id, edits);
+  }
+
+  removeMateReference(id) {
+    return this.#call('docRemoveMateReference', id);
+  }
+
   /** { type, a: { kind, index }, b?, label? } with element indices of the final shape -> id. */
   addMeasurement(spec) {
     return this.#call('docAddMeasurement', spec);
