@@ -66,7 +66,9 @@ import type { AssemblyBoxResult, AssemblyPick, AssemblyPickMode, AssemblyViewpor
 import { clampProgress, eulerToQuaternion, insertionDirection, quaternionToEuler } from './assemblyMath';
 import type { V3 } from './assemblyMath';
 import { defaultAssemblyBaseUrl, loadAssemblyFrom } from './assemblyLoader';
-import type { DragStart } from './AssemblyViewport';
+import type { MateSuggestion, MatePreview } from '../../wasm/bendcore_assembly_api.mjs';
+import type { DragAssist, DragStart } from './AssemblyViewport';
+import { movedWorld } from './mateAssist';
 import type { Remote, WasmClient } from '../worker/wasmClient';
 import { isCancelled, isModuleFault } from '../worker/wasmClient';
 import { EditJournal, READ_ONLY_METHODS, packJournal, unpackJournal } from '../worker/editJournal';
@@ -80,7 +82,7 @@ import { waitIdle } from '../worker/idle';
 import { LatestRunner } from '../worker/latestRunner';
 import BusyIndicator from '../app/BusyIndicator';
 import { useHotkeys } from '../app/hotkeys';
-import { useI18n } from '../app/i18n';
+import { caption, useI18n } from '../app/i18n';
 import type { DocumentFile, EditorHostProps, PartSource } from '../app/editorHost';
 import { defaultComponentProperties } from '../app/templates';
 import { downloadText } from '../app/editorHost';
@@ -298,6 +300,10 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   const [pickMode, setPickMode] = useState<AssemblyPickMode>('face');
   const [mateSlots, setMateSlots] = useState<(PickedElement | null)[]>(emptySlots);
   const [editingMate, setEditingMate] = useState<MateInfo | null>(null);
+  const [assistNote, setAssistNote] = useState<string | null>(null);
+  const [suggestion, setSuggestion] = useState<MateSuggestion | null>(null);
+  const [suggestionError, setSuggestionError] = useState<string | null>(null);
+  const [previewing, setPreviewing] = useState<MatePreview | null>(null);
   const [mateNeed, setMateNeed] = useState(2);
   /** Mate type chosen on the ribbon, passed to the mate panel (serial: the same type chosen again). */
   const [mateRequest, setMateRequest] = useState<{ type: MateType; serial: number } | null>(null);
@@ -751,8 +757,10 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       const properties = defaultComponentProperties(text, defaultMaterialRef.current ?? null);
       // STEP/IGES: the file bytes, moved to the worker and read by the module without a copy.
       const data = typeof source === 'string' ? source : handOver(source);
-      const r = await doc.insertPart({ name, format: exchange ?? 'part-json', data, fixed: first, beside: !first, ...(properties ? { properties } : {}) });
+      const r = await doc.insertPart({ name, format: exchange ?? 'part-json', data, fixed: first, beside: !first, matchReferences: !first, ...(properties ? { properties } : {}) });
       if (!exchange) partsRef.current = [...partsRef.current.filter((p) => p.definition !== r.definition), { definition: r.definition, name: fileName, text }];
+      const matched = r.referenceMates?.mates.length ?? 0;
+      if (matched > 0) setAssistNote(t('assembly.auto.referenceMates', { count: matched }));
     });
 
   /** "Open component part": the part JSON the selected component was inserted from. */
@@ -1068,6 +1076,60 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     setSelEdges([]);
   }, [toolsModelKey]);
 
+  // Auto mates: the picked pair A (moving) and B (target) is recognised in the kernel.
+  const slotA = mateSlots[0]?.ref;
+  const slotB = mateSlots[1]?.ref;
+  const slotKey = slotA && slotB ? JSON.stringify([slotA, slotB]) : '';
+  useEffect(() => {
+    setSuggestion(null);
+    setSuggestionError(null);
+    setPreviewing(null);
+    const doc = docRef.current;
+    if (!doc || !slotA || !slotB || slotA.path[0] === slotB.path[0]) return;
+    let cancelled = false;
+    void queueRef.current.then(async () => {
+      try {
+        const r = await doc.suggestMates({ a: slotA, b: slotB });
+        if (!cancelled) setSuggestion(r);
+      } catch (e) {
+        if (!cancelled && !isCancelled(e)) setSuggestionError(e instanceof Error ? e.message : String(e));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slotKey]);
+  // The preview only moves the drawn parts: the document is not touched, run() would refresh them back.
+  const previewSuggestion = async () => {
+    const doc = docRef.current;
+    if (!doc || !suggestion || !slotA) return;
+    const occurrence = slotA.path[0];
+    try {
+      await queueRef.current;
+      const result = await doc.previewMates({ occurrence, mates: suggestion.mates });
+      const from = state?.occurrences.find((o) => o.id === occurrence)?.placement;
+      if (!from) return;
+      setError(null);
+      setPreviewing(result);
+      setParts((list) =>
+        list.map((p) => (p.path[0] === occurrence ? { ...p, world: { ...p.world, matrix: movedWorld(p.world.matrix, from, result.placement) } } : p)),
+      );
+    } catch (e) {
+      if (!isCancelled(e)) fail(e);
+    }
+  };
+  const applySuggestion = () =>
+    run(async (doc) => {
+      if (!suggestion || !slotA) return;
+      await doc.applyMates({ occurrence: slotA.path[0], mates: suggestion.mates });
+      setMateSlots(emptySlots());
+    });
+  const cancelPreview = () => {
+    setPreviewing(null);
+    void run(() => undefined);
+  };
+
   const onDragStart = async (path: number[], face: number, point: V3): Promise<DragStart> => {
     const doc = docRef.current;
     if (!doc) return false;
@@ -1099,12 +1161,22 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       }
     });
   };
-  const onDragEnd = () => {
-    void dragRunner.settled().then(() => {
+  const onDragEnd = (assist?: DragAssist) => {
+    void dragRunner.settled().then(async () => {
       setDragSolve(null);
-      return run((doc) => doc.dragEnd());
+      await run((doc) => doc.dragEnd());
+      if (assist) await autoMate(assist);
     });
   };
+  /** Alt-drag: the grabbed face and the face under the cursor are recognised and mated (one undo step). */
+  const autoMate = (assist: DragAssist) =>
+    run(async (doc) => {
+      const a = { path: assist.moving.path, kind: 'face' as const, index: assist.moving.index };
+      const b = { path: assist.target.path, kind: 'face' as const, index: assist.target.index };
+      const suggestion = await doc.suggestMates({ a, b });
+      await doc.applyMates({ occurrence: assist.moving.path[0], mates: suggestion.mates });
+      setAssistNote(t('assembly.auto.done', { kind: caption(t, 'assembly.auto.kind.', suggestion.kind.replace('+', '-')) }));
+    });
 
   // ---------------------------------------------------------------- keyboard
 
@@ -1440,6 +1512,11 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
           </>
         }
       />
+      {assistNote && (
+        <div className="as-note" role="status" data-testid="assist-note" onClick={() => setAssistNote(null)}>
+          {assistNote}
+        </div>
+      )}
       {error && (
         <div className="kv-error" role="alert" data-testid="error">
           <KernelMessageText code={error.code} message={error.message} />
@@ -1596,6 +1673,12 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               slots={mateSlots}
               requestedType={mateRequest}
               editing={(editingMate && state?.mates.find((x) => x.id === editingMate.id)) || null}
+              suggestion={suggestion}
+              suggestionError={suggestionError}
+              previewing={previewing}
+              onPreview={() => void previewSuggestion()}
+              onApplySuggestion={() => void applySuggestion()}
+              onCancelPreview={cancelPreview}
               onUpdateRefs={(id, spec) => void run((d) => d.editMate(id, spec)).then((ok) => ok && (setEditingMate(null), setMateSlots(emptySlots())))}
               onNeed={setMateNeed}
               onClearSlot={(i) => setMateSlots((s) => s.map((x, k) => (k === i ? null : x)))}

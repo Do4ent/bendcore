@@ -10,6 +10,8 @@ import type { LibraryMaterial } from '../app/LibraryMaterialSelect';
 import type { Remote } from '../worker/wasmClient';
 import type {
   MateInfo,
+  MatePreview,
+  MateSuggestion,
   Alignment,
   AssemblyKernel,
   AssemblyState,
@@ -75,9 +77,16 @@ export interface MatePanelProps {
   editing?: MateInfo | null;
   /** New references of the editing mate: the same mate with the picked A and B (one undo step). */
   onUpdateRefs?: (id: number, spec: MateSpec) => void;
+  /** Recognised mate of the picked pair (docs/assembly/ASSEMBLY_DOCUMENT.md, section 17). */
+  suggestion?: MateSuggestion | null;
+  suggestionError?: string | null;
+  previewing?: MatePreview | null;
+  onPreview?: () => void;
+  onApplySuggestion?: () => void;
+  onCancelPreview?: () => void;
 }
 
-export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd, onNeed, requestedType = null, editing = null, onUpdateRefs }) => {
+export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd, onNeed, requestedType = null, editing = null, onUpdateRefs, suggestion = null, suggestionError = null, previewing = null, onPreview, onApplySuggestion, onCancelPreview }) => {
   const { t } = useI18n();
   const [a, b] = slots;
   const allowed = useMemo(() => allowedMateTypes(a, b), [a, b]);
@@ -136,6 +145,31 @@ export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd,
           testId={`mate-slot-${i + 3}`}
         />
       ))}
+      {suggestion && (
+        <div className="as-suggest" data-testid="mate-suggestion" data-kind={suggestion.kind}>
+          <strong>{t('assembly.auto.suggested', { kind: caption(t, 'assembly.auto.kind.', suggestion.kind.replace('+', '-')) })}</strong>
+          {suggestion.radiusA > 0 && <span className="as-muted"> {t('assembly.auto.radius', { value: Number(suggestion.radiusA.toFixed(3)) })}</span>}
+          {previewing && (
+            <p className={previewing.success ? 'as-muted' : 'as-warn'} data-testid="mate-preview-state">
+              {previewing.success ? t('assembly.auto.previewOk', { dof: previewing.dof }) : t('assembly.auto.previewFail')}
+            </p>
+          )}
+          <div className="as-actions">
+            <button type="button" data-testid="mate-preview" onClick={onPreview}>
+              {t('assembly.auto.preview')}
+            </button>
+            <button type="button" className="as-primary" data-testid="mate-apply-suggestion" onClick={onApplySuggestion}>
+              {t('assembly.auto.apply')}
+            </button>
+            {previewing && (
+              <button type="button" data-testid="mate-preview-cancel" onClick={onCancelPreview}>
+                {t('assembly.auto.cancel')}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {suggestionError && <p className="as-warn" data-testid="mate-suggestion-error">{suggestionError}</p>}
       {a && b && allowed.length === 0 && <p className="as-warn">{t('assembly.mate.sameComponent')}</p>}
       <div className="as-types" role="radiogroup">
         {MATE_TYPES.map((m) => (
