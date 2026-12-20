@@ -13,23 +13,113 @@ export interface AssemblyMassProperties {
   volume: number;
   area: number;
   parts: number;
-  /** Paths of occurrences whose part has no density (left out of the mass). */
+  /** Paths of occurrences whose part has neither a density nor a given mass (left out of the mass). */
   partsWithoutDensity: string[];
-  /** Over the parts with a density; null when none has one. */
+  /** The mass of every part is known. */
+  complete: boolean;
+  /** Over the parts with a mass; null when none has one. */
   mass: MassProperties | null;
   /** Every part occurrence: material and density of its definition, own mass properties (world
-   * coordinates) or null without a density. */
+   * coordinates) or null without a mass. */
   components: ComponentMass[];
+  /** Parts and subassemblies in traversal order (a subassembly before its components). */
+  nodes: ComponentMass[];
 }
 
 export interface ComponentMass {
   path: number[];
   pathName: string;
   definition: number;
+  kind: 'part' | 'assembly';
+  /** 0 — top level occurrence. */
+  level: number;
+  /** Parts in the node (1 for a part). */
+  parts: number;
+  /** The mass of the part is given (purchased item). */
+  overridden: boolean;
   material: string;
   density: number | null;
   volume: number;
+  /** Null when some part of the node has no mass. */
   mass: MassProperties | null;
+  /** Paths of the node's parts without a mass. */
+  missing: string[];
+}
+
+/** Thresholds of the analysis panels (docs/assembly/ANALYSIS.md), saved in the file (format v8). */
+export interface AnalysisSettings {
+  /** mm: a gap below it is a violation */
+  clearanceThreshold: number;
+  /** mm */
+  coaxialityTolerance: number;
+  /** degrees */
+  coaxialityAngle: number;
+  /** mm */
+  diameterTolerance: number;
+  /** mm³ */
+  interferenceVolumeTolerance: number;
+  fastenerFilter: boolean;
+  separateCoincidentFaces: boolean;
+}
+
+export interface ClearanceGroup {
+  name?: string;
+  /** Occurrence paths; a subassembly means all its parts. */
+  members: number[][];
+}
+
+export interface ClearanceOptions {
+  /** mm; default — the document's clearanceThreshold. */
+  threshold?: number;
+  /** Empty: every part is a body. */
+  groups?: ClearanceGroup[];
+  includeSameTopLevel?: boolean;
+  /** List touching and overlapping pairs too (kind 'contact'). */
+  includeContacts?: boolean;
+  contactTolerance?: number;
+  parallelPairs?: boolean;
+}
+
+export interface ClearanceReport {
+  threshold: number;
+  bodies: { name: string; paths: number[][] }[];
+  /** Ascending distance. */
+  pairs: { a: number; b: number; kind: 'violation' | 'contact'; distance: number; pointA: Vec3; pointB: Vec3 }[];
+  totalPairs: number;
+  candidatePairs: number;
+  violations: number;
+  contacts: number;
+  /** Smallest distance among the checked pairs; null when nothing was checked. */
+  minimum: number | null;
+}
+
+export interface CoaxialityOptions {
+  tolerance?: number;
+  angleTolerance?: number;
+  diameterTolerance?: number;
+  matchAngle?: number;
+  searchDistance?: number;
+  minCoverage?: number;
+  includeSameTopLevel?: boolean;
+  reportAligned?: boolean;
+}
+
+export interface CoaxialityReport {
+  holes: { path: number[]; pathName: string; faces: number[]; point: Vec3; direction: Vec3; radius: number; length: number }[];
+  /** Pairs with a deviation first, by offset descending. */
+  pairs: {
+    a: number;
+    b: number;
+    offset: number;
+    angle: number;
+    diameterA: number;
+    diameterB: number;
+    offsetExceeded: boolean;
+    angleExceeded: boolean;
+    diameterDiffers: boolean;
+    ok: boolean;
+  }[];
+  deviations: number;
 }
 
 export type ElementKind = 'face' | 'edge' | 'vertex';
@@ -42,7 +132,13 @@ export type MateType =
   | 'parallel'
   | 'perpendicular'
   | 'tangent'
-  | 'rigid';
+  | 'rigid'
+  | 'limit-distance'
+  | 'limit-angle'
+  | 'symmetric'
+  | 'width';
+/** Limit mate in the current solution: inactive (inside the range), at the minimum or the maximum. */
+export type LimitState = 'inactive' | 'min' | 'max';
 export type Alignment = 'closest' | 'aligned' | 'anti-aligned';
 export type MateStatus = 'solved' | 'redundant' | 'conflicting' | 'unsolved' | 'broken' | 'suppressed';
 
@@ -77,10 +173,19 @@ export interface MateSpec {
   type: MateType;
   a: GeometryRef;
   b: GeometryRef;
-  /** Distance in mm; angle in degrees. */
+  /** Distance in mm; angle in degrees. limit-*: the lower bound (mm / degrees). width: the share
+   *  of the slot in (0, 1), 0.5 is the centre. */
   value?: number;
+  /** limit-distance (mm) and limit-angle (degrees): the upper bound. */
+  max?: number;
   alignment?: Alignment;
   internal?: boolean;
+  /** concentric: lock the rotation about the common axis (the angle at the time of adding). */
+  lockRotation?: boolean;
+  /** symmetric: [plane of symmetry]; width: [second face of A, second face of B] (the faces of a
+   *  pair belong to the occurrence of a / b); angle: [reference direction] — an oriented angle,
+   *  aligned gives +angle, anti-aligned −angle (flip). */
+  extra?: GeometryRef[];
   name?: string;
   /** Subassembly definition the mate is written into (paths relative to it). */
   definition?: number;
@@ -92,6 +197,10 @@ export interface PartProperties {
   material: string;
   /** kg/m^3; null — no mass in the BOM. */
   density: number | null;
+  /** Purchased item: mass in kg instead of density × volume; null — by density. */
+  massOverride?: number | null;
+  /** Centre of mass of a purchased item in the part's own coordinates, mm; null — centre of the volume. */
+  centerOfMass?: [number, number, number] | null;
   /** Drawing sections (GOST 2.305 §9): true — always cut, false — kept whole in a longitudinal
    *  section, null — default rule (fasteners, shafts, axles, balls are not cut). */
   sectionCut?: boolean | null;
@@ -158,8 +267,14 @@ export interface MateInfo {
   a: GeometryRef;
   b: GeometryRef;
   value: number;
+  /** limit mates: the upper bound. */
+  max: number;
   alignment: Alignment;
   internal: boolean;
+  lockRotation: boolean;
+  extra: GeometryRef[];
+  /** limit mates: state in the current solution and the measured value (mm / degrees); else null. */
+  limit: { state: LimitState; measure: number } | null;
   suppressed: boolean;
   broken: string;
   status: MateStatus;
@@ -177,6 +292,8 @@ export interface SubsystemInfo {
   rank: number;
   redundantMates: number[];
   conflictingMates: number[];
+  /** Limit mates of the subsystem (active set); measure in mm or radians. */
+  limits: { mate: number; state: LimitState; measure: number }[];
 }
 
 export interface SolveReport {
@@ -229,6 +346,8 @@ export interface AssemblyState {
   /** Saved sections and measurements (docs/ui/ASSEMBLY_UI.md): in the file, recomputed per state. */
   sections: SavedAssemblySection[];
   measurements: SavedAssemblyMeasurement[];
+  /** Thresholds of the analysis panels (format v8). */
+  analysis: AnalysisSettings;
 }
 
 export interface SavedAssemblySection {
@@ -452,11 +571,22 @@ export interface ElementInfo {
 }
 
 export interface InterferenceReport {
-  parts: { path: number[]; pathName: string; definition: number }[];
-  pairs: { a: number; b: number; kind: 'interference' | 'touching'; volume: number; distance: number }[];
+  parts: { path: number[]; pathName: string; definition: number; fastener: boolean }[];
+  pairs: {
+    a: number;
+    b: number;
+    kind: 'interference' | 'touching' | 'fastenerThread' | 'coincidentFaces';
+    volume: number;
+    distance: number;
+    /** mm², coincident faces only */
+    coincidentArea: number;
+  }[];
   totalPairs: number;
   candidatePairs: number;
+  /** Of the interferences only. */
   totalVolume: number;
+  /** Of the threaded fastener overlaps. */
+  fastenerVolume: number;
 }
 
 export interface BomRow {
@@ -666,7 +796,21 @@ export class AssemblyDocumentHandle {
     contactTolerance?: number;
     /** Pairs on the module's threads (default true; the report is the same with false). */
     parallelPairs?: boolean;
+    /** Level 2 (docs/assembly/ANALYSIS.md, section 4): a fastener in a threaded hole is 'fastenerThread'. */
+    fastenerFilter?: boolean;
+    threadDepthRatio?: number;
+    fastenerDefinitions?: number[];
+    /** Contact over coincident faces is 'coincidentFaces' with its area. */
+    separateCoincidentFaces?: boolean;
+    coincidentAreaTolerance?: number;
+    /** Interferences by volume descending, then the other classes. */
+    sortByVolume?: boolean;
   }): InterferenceReport;
+  clearance(options?: ClearanceOptions): ClearanceReport;
+  minimumDistance(a: ClearanceGroup, b: ClearanceGroup): { distance: number; pointA: Vec3; pointB: Vec3 };
+  coaxiality(options?: CoaxialityOptions): CoaxialityReport;
+  /** One history step. */
+  setAnalysisSettings(changes: Partial<AnalysisSettings>): void;
   bom(mode?: 'flat' | 'structured'): Bom;
   /** Assembly configuration table with current values (docs/assembly/ASSEMBLY_DOCUMENT.md, 8.2). */
   configurationTable(): AssemblyConfigurationTableInfo;

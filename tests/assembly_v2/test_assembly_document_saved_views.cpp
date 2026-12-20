@@ -218,7 +218,7 @@ TEST(AssemblySavedViews, SectionsEditUndoAndFile) {
 
 TEST(AssemblySavedViews, FileRoundTripAndOldFile) {
     Scene s("saved_views_file");
-    // Без сохранённого — версия 5 всё равно (kFormatVersion), полей нет.
+    // Без сохранённого — текущая версия всё равно (kFormatVersion), полей нет.
     {
         json j = json::parse(s.doc.toJson({false, 1}).value());
         EXPECT_FALSE(j.contains("sections"));

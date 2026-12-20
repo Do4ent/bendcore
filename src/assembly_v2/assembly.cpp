@@ -20,7 +20,8 @@ ComponentId Assembly::addComponent(std::string name, const Transform& pose, bool
 }
 
 kernel::Result<MateId> Assembly::addMate(Mate mate) {
-    if (!hasComponent(mate.a.component) || !hasComponent(mate.b.component)) {
+    const bool thirdKnown = !mate.c || hasComponent(mate.c->component);
+    if (!hasComponent(mate.a.component) || !hasComponent(mate.b.component) || !thirdKnown) {
         return kernel::Result<MateId>::failure(ErrorCode::InvalidInput,
                                                std::string(toString(mate.type)) + ": unknown component id");
     }
@@ -34,6 +35,11 @@ kernel::Result<MateId> Assembly::addMate(Mate mate) {
         auto phase = gearAngles(m, components_[m.a.component].pose, components_[m.b.component].pose);
         if (!phase) return phase.error();
         m.gearPhase = phase.value();
+    }
+    if (m.form == MateForm::LineLineLocked && !m.lockPhase) {
+        auto phase = lockAngle(m, components_[m.a.component].pose, components_[m.b.component].pose);
+        if (!phase) return phase.error();
+        m.lockPhase = phase.value();
     }
     m.id = nextMateId_++;
     mateIndex_[m.id] = mates_.size();

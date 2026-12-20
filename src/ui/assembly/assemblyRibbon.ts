@@ -11,12 +11,26 @@ import type { RibbonCommand, RibbonTab } from '../app/ribbonModel';
 import { MATE_TYPES } from './mateRules';
 import type { MateType } from '../../wasm/bendcore_assembly_api.mjs';
 
-export type AssemblyPanel = 'mate' | 'fasteners' | 'interference' | 'bom' | 'explode' | 'pattern' | 'properties' | 'configurations';
+export type AssemblyPanel =
+  | 'mate'
+  | 'fasteners'
+  | 'interference'
+  | 'clearance'
+  | 'coaxiality'
+  | 'mass'
+  | 'bom'
+  | 'explode'
+  | 'pattern'
+  | 'properties'
+  | 'configurations';
 
 export const PANEL_ICONS: Record<AssemblyPanel, string> = {
   mate: 'mate',
   fasteners: 'fastener',
   interference: 'interference',
+  clearance: 'measure',
+  coaxiality: 'hole',
+  mass: 'component-properties',
   bom: 'bom',
   explode: 'explode',
   pattern: 'pattern-component',
@@ -32,6 +46,10 @@ export const MATE_ICONS: Record<MateType, string> = {
   parallel: 'mate-parallel',
   perpendicular: 'mate-perpendicular',
   tangent: 'mate-tangent',
+  'limit-distance': 'mate-limit-distance',
+  'limit-angle': 'mate-limit-angle',
+  symmetric: 'mate-symmetric',
+  width: 'mate-width',
   rigid: 'mate-rigid',
 };
 
@@ -232,7 +250,7 @@ export function assemblyRibbon(
       id: 'analysis',
       label: t('ribbon.tab.analysis'),
       groups: [
-        { id: 'check', label: t('ribbon.group.check'), items: [panel('interference'), panel('bom')] },
+        { id: 'check', label: t('ribbon.group.check'), items: [panel('interference'), panel('clearance'), panel('coaxiality'), panel('mass'), panel('bom')] },
         { id: 'presentation', label: t('ribbon.group.presentation'), items: [panel('explode')] },
         {
           id: 'measure',

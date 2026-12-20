@@ -45,6 +45,15 @@ export function mateAccepts(type: MateType, a: EntityType, b: EntityType): boole
       return either(
         (x, y) => (x === 'plane' && (y === 'cylinder' || y === 'sphere')) || (x === 'cylinder' && y === 'cylinder'),
       );
+    case 'limit-distance':
+      return mateAccepts('distance', a, b);
+    case 'limit-angle':
+      return hasDirection(a) && hasDirection(b);
+    case 'symmetric':
+      // Two points (spheres), two directions (axes, cylinders) or two planes about a plane.
+      return (pointLike(a) && pointLike(b)) || (lineLike(a) && lineLike(b)) || (a === 'plane' && b === 'plane');
+    case 'width':
+      return a === 'plane' && b === 'plane';
     case 'rigid':
       return true;
   }
@@ -59,13 +68,30 @@ export const MATE_TYPES: MateType[] = [
   'parallel',
   'perpendicular',
   'tangent',
+  'limit-distance',
+  'limit-angle',
+  'symmetric',
+  'width',
   'rigid',
 ];
 
+/** Number of picked elements a mate needs: A and B plus the extra ones (symmetry plane, width faces). */
+export function mateSlotCount(type: MateType | null, oriented = false): number {
+  if (type === 'symmetric') return 3;
+  if (type === 'width') return 4;
+  if (type === 'angle' && oriented) return 3;
+  return 2;
+}
+
+/** Number of slots the panel keeps (A, B and up to two extra elements). */
+export const MATE_SLOT_TOTAL = 4;
+
+export const emptySlots = (): (PickedElement | null)[] => Array.from({ length: MATE_SLOT_TOTAL }, () => null);
+
 /** Types that need a value field, and its unit. */
 export function mateValueUnit(type: MateType): 'mm' | 'deg' | null {
-  if (type === 'distance') return 'mm';
-  if (type === 'angle') return 'deg';
+  if (type === 'distance' || type === 'limit-distance') return 'mm';
+  if (type === 'angle' || type === 'limit-angle') return 'deg';
   return null;
 }
 
@@ -104,16 +130,22 @@ export function sameRef(x: GeometryRef, y: GeometryRef): boolean {
 }
 
 /**
- * Next selection of the two mate slots after a pick: a pick equal to a slot clears it; otherwise
- * it fills the first empty slot, or replaces B when both are full.
+ * Next selection of the mate slots after a pick. A pick equal to a slot clears it (the rest shift
+ * left); otherwise it fills the first empty slot among the first `need`, or replaces the last
+ * needed slot when all of them are full.
  */
 export function nextMateSlots(
-  slots: [PickedElement | null, PickedElement | null],
+  slots: (PickedElement | null)[],
   pick: PickedElement,
-): [PickedElement | null, PickedElement | null] {
-  const [a, b] = slots;
-  if (a && sameRef(a.ref, pick.ref)) return [b, null];
-  if (b && sameRef(b.ref, pick.ref)) return [a, null];
-  if (!a) return [pick, b];
-  return [a, pick];
+  need = 2,
+): (PickedElement | null)[] {
+  const at = slots.findIndex((s) => s && sameRef(s.ref, pick.ref));
+  if (at >= 0) {
+    const rest = slots.filter((_, i) => i !== at);
+    return [...rest, null];
+  }
+  const out = slots.slice();
+  const free = out.findIndex((s, i) => i < need && !s);
+  out[free >= 0 ? free : need - 1] = pick;
+  return out;
 }

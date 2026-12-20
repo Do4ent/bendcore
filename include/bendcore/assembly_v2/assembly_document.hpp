@@ -59,6 +59,24 @@ struct PartProperties {
     // Примечание (графа «Примечание» спецификации ГОСТ 2.106), из свойств документа детали;
     // примечание, заданное в спецификации (SpecificationOptions::notes), его заменяет.
     std::string note;
+    // Покупное изделие (docs/assembly/ANALYSIS.md, раздел 1): масса, кг, вместо «объём × плотность»
+    // и центр масс в собственной СК детали, мм (пусто — центр объёма). У определения-сборки не
+    // задаётся: масса сборки — сумма по составу.
+    std::optional<double> massOverride;
+    std::optional<std::array<double, 3>> centerOfMassOverride;
+};
+
+// Пороги и режимы анализа сборки уровня 2 (docs/assembly/ANALYSIS.md), хранятся в документе
+// (формат v8, поле "analysis") и подставляются панелями анализа.
+struct AnalysisSettings {
+    double clearanceThreshold = 1.0;           // мм: зазор меньше — нарушение
+    double coaxialityTolerance = 0.1;          // мм: смещение осей отверстий больше — отклонение
+    double coaxialityAngle = 0.5;              // градусы: непараллельность осей больше — отклонение
+    double diameterTolerance = 1e-3;           // мм: разность диаметров больше — разные диаметры
+    double interferenceVolumeTolerance = 1e-6;  // мм³: объём не больше — не пересечение
+    bool fastenerFilter = true;                // резьбовое пересечение крепежа в отверстии — не ошибка
+    bool separateCoincidentFaces = true;       // совпадающие грани — отдельный класс
+    bool operator==(const AnalysisSettings&) const = default;
 };
 
 
@@ -228,6 +246,21 @@ struct MateSpec {
     Alignment alignment = Alignment::Closest;
     bool internalTangency = false;
     std::string name;
+    // Предельные сопряжения (LimitDistance / LimitAngle): value — нижняя граница, valueMax — верхняя
+    // (расстояние мм, угол рад).
+    double valueMax = 0.0;
+    // Concentric: блокировка поворота вокруг общей оси (фаза запоминается при добавлении).
+    bool lockRotation = false;
+    // Дополнительные ссылки: Symmetric — [плоскость симметрии]; Width — [вторая грань a, вторая
+    // грань b] (грани пары — на том же вхождении верхнего уровня, что a и b; value — доля, 0.5 —
+    // центр); Angle — [опорное направление] (необязательно: с ним Aligned / AntiAligned задаёт
+    // ориентированный угол +θ / −θ). Для остальных типов пусто.
+    std::vector<GeometryRef> extra;
+
+    // Стороны сопряжения по порядку: a, b, extra[0], ...
+    std::size_t sideCount() const { return 2 + extra.size(); }
+    GeometryRef& side(std::size_t k) { return k == 0 ? a : (k == 1 ? b : extra[k - 2]); }
+    const GeometryRef& side(std::size_t k) const { return k == 0 ? a : (k == 1 ? b : extra[k - 2]); }
 
     static MateSpec coincident(GeometryRef a, GeometryRef b, Alignment al = Alignment::Closest);
     static MateSpec concentric(GeometryRef a, GeometryRef b, Alignment al = Alignment::Closest);
@@ -240,6 +273,17 @@ struct MateSpec {
     // Передача (зацепление) между осями a и b (оси, делительные цилиндры): ratio = zb/za,
     // внешнее зацепление — противоположные направления вращения (docs/assembly/SOLVER.md).
     static MateSpec gear(GeometryRef a, GeometryRef b, double ratio, bool internal = false);
+    // Предельное расстояние min ≤ x ≤ max (docs/assembly/SOLVER.md, раздел 5).
+    static MateSpec limitDistance(GeometryRef a, GeometryRef b, double min, double max,
+                                  Alignment al = Alignment::Closest);
+    static MateSpec limitAngle(GeometryRef a, GeometryRef b, double minRadians, double maxRadians);
+    static MateSpec symmetric(GeometryRef a, GeometryRef b, GeometryRef plane, Alignment al = Alignment::Closest);
+    // a, a2 — грани паза, b, b2 — грани шипа; fraction 0.5 — центр.
+    static MateSpec width(GeometryRef a, GeometryRef a2, GeometryRef b, GeometryRef b2, double fraction = 0.5,
+                          Alignment al = Alignment::Closest);
+    static MateSpec orientedAngle(GeometryRef a, GeometryRef b, GeometryRef reference, double radians,
+                                  Alignment al = Alignment::Aligned);
+    static MateSpec lockedConcentric(GeometryRef a, GeometryRef b, Alignment al = Alignment::Closest);
 };
 
 // Разрешённая сторона сопряжения: индекс элемента, его сигнатура (в СК детали) и
@@ -281,6 +325,10 @@ struct DocumentMate {
     MateId id = 0;
     MateSpec spec;
     std::array<BoundElement, 2> bound;
+    std::vector<BoundElement> extraBound;  // по одному на spec.extra
+    BoundElement& boundAt(std::size_t k) { return k < 2 ? bound[k] : extraBound[k - 2]; }
+    const BoundElement& boundAt(std::size_t k) const { return k < 2 ? bound[k] : extraBound[k - 2]; }
+    std::optional<double> lockPhase;  // Concentric с lockRotation: относительный угол осей при добавлении
     std::optional<Transform> rigidRelative;  // Rigid: положение b в СК a
     std::optional<Eigen::Vector2d> gearPhase;  // Gear: углы осей a и b при добавлении (gearAngles)
     std::string brokenReason;                // не пусто: ссылка не разрешилась, сопряжение не решается
@@ -319,11 +367,19 @@ struct Definition {
 
 // ---- решение
 
+// Состояние предельного сопряжения в решении (метод активного набора).
+struct DocumentMateLimit {
+    MateId mate = 0;
+    LimitState state = LimitState::Inactive;
+    double measure = 0.0;  // расстояние (мм) или угол (рад)
+};
+
 struct DocumentSubsystem {
     std::vector<OccurrenceId> occurrences;  // вхождения верхнего уровня (у гибкой подсборки — она сама, один раз)
     // Компоненты подсистемы: [вхождение] у жёсткого, полный путь детали у компонента гибкой подсборки.
     std::vector<OccurrencePath> components;
     std::vector<MateId> mates;
+    std::vector<DocumentMateLimit> limits;
     SubsystemStatus status = SubsystemStatus::Solved;
     int dof = 0;
     int rank = 0;
@@ -423,6 +479,9 @@ struct PlacedOccurrence {
     std::string pathName;  // имена вхождений через '/'
     Transform world;
     TopoDS_Shape shape;  // форма детали в мировой СК
+    // Стандартное изделие: хотя бы одна грань карты элементов детали названа «Fastener:<роль>»
+    // (fasteners.hpp, модель крепежа с осью Z). Нужно фильтру «крепёж в отверстиях».
+    bool fastener = false;
 };
 
 // ---- разнесённый вид
@@ -691,6 +750,11 @@ public:
     // Полное обозначение строки row таблицы (с обозначением сборки, если первая строка — суффикс).
     std::string configurationFullDesignation(std::size_t row) const;
 
+    // ---- пороги анализа (формат v8): правки сразу в силе, отмена — AssemblyHistory::apply.
+    // Ошибка InvalidInput — отрицательное или не конечное число.
+    const AnalysisSettings& analysisSettings() const { return analysis_; }
+    Status setAnalysisSettings(const AnalysisSettings& settings);
+
     // ---- массивы
     kernel::Result<PatternId> addLinearPattern(const LinearPatternSpec& spec);
     kernel::Result<PatternId> addCircularPattern(const CircularPatternSpec& spec);
@@ -761,10 +825,13 @@ public:
     Status saveFile(const std::string& path, const SaveOptions& options = {}) const;
     static kernel::Result<LoadedAssembly> loadFile(const std::string& path,
                                                    std::shared_ptr<const modeling::FeatureRegistry> registry);
-    // v7 — гибкие подсборки (флаг и положения компонентов у вхождения, сопряжения определений,
-    // вложенные вхождения в шагах разнесённого вида), v5 — сохранённые «sections» и «measurements», v4 — справочные сетки «referenceMeshes», v3 — таблица исполнений «configurations»
+    // v8 — переопределённая масса покупного изделия (свойства определения "massOverride", "centerOfMass") и
+    // пороги анализа "analysis" (docs/assembly/ANALYSIS.md); v7 — гибкие подсборки (флаг и положения
+    // компонентов у вхождения, сопряжения определений, вложенные вхождения в шагах разнесённого вида);
+    // v6 — сопряжения уровня 2 (valueMax, extra, lockRotation, lockPhase); v5 — сохранённые «sections» и
+    // «measurements», v4 — справочные сетки «referenceMeshes», v3 — таблица исполнений «configurations»
     // (v1–v3 читаются).
-    static constexpr int kFormatVersion = 7;
+    static constexpr int kFormatVersion = 8;
 
     // ---- обмен STEP (структура, имена, цвета, положения; сопряжения в STEP не пишутся)
     kernel::Result<kernel::AssemblyDocument> toXcaf() const;
@@ -824,7 +891,8 @@ private:
     kernel::Result<Entity> entityForBound(const GeometryRef& ref, const BoundElement& bound) const;
     kernel::Result<BoundElement> remapSide(const GeometryRef& ref, const BoundElement& old,
                                            DefinitionId newDefinition) const;
-    kernel::Result<Mate> solverMate(const DocumentMate& mate, ComponentId a, ComponentId b) const;
+    // a, b, c — компоненты решателя сторон a, b и extra[0] (если есть).
+    kernel::Result<Mate> solverMate(const DocumentMate& mate, ComponentId a, ComponentId b, ComponentId c = 0) const;
     // Исполнения сборки (configurations.cpp).
     Status checkConfigurationTable(const AssemblyConfigurationTable& table) const;
     kernel::Result<std::string> columnValue(const AssemblyConfigurationColumn& column) const;
@@ -852,6 +920,7 @@ private:
     // mutable: measurements() stores the last value found of each resolved measurement.
     mutable std::vector<SavedAssemblyMeasurement> measurements_;
     ReferenceMeshId nextMesh_ = 1;
+    AnalysisSettings analysis_;
     AssemblyConfigurationTable configurations_;
     std::vector<std::string> configurationBase_;  // по столбцу configurations_
     // Положения вхождений верхнего уровня, которые были у исполнения при уходе с него

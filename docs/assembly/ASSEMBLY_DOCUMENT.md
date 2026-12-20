@@ -111,6 +111,16 @@ auto report = doc.solve();   // report.value().totalDof == 1; положения
 `Unsupported` с названием геометрии. Нормаль грани наружу позволяет задавать совпадение
 торцов как `AntiAligned` («лицом к лицу»).
 
+**Сопряжения уровня 2** (`MateSpec::limitDistance / limitAngle / symmetric / width / orientedAngle /
+lockedConcentric`): кроме `a`, `b` спецификация несёт `extra` — дополнительные ссылки (плоскость
+симметрии; две вторые грани ширины, которые должны лежать на тех же вхождениях, что `a` и `b`;
+опорное направление). Число `extra` проверяет `addMate`, каждая ссылка получает привязку
+(`extraBound`) и пересчитывается при замене компонента и обновлении массивов так же, как `a`/`b`;
+удаление вхождения любой из сторон ломает сопряжение. `valueMax` — верхняя граница предельных
+сопряжений (нижняя — `value`; верхняя не может быть ниже нижней). `lockRotation` у `Concentric`
+запоминает `lockPhase` из текущих положений. Отчёт подсистемы (`DocumentSubsystem::limits`)
+называет активный предел и текущую меру каждого предельного сопряжения.
+
 Разрешение ссылки `ElementRef`: `index` (индекс `TopologyIndex`) или `name` — имя из карты
 элементов документа детали (`NamedShape::find`, затем `resolveReference` — псевдонимы и
 история). При добавлении сопряжения запоминается `BoundElement`: индекс, геометрическая
@@ -258,6 +268,16 @@ OCCT; цена — копия каждой детали один раз на п�
 
 Отчёт: `parts`, `pairs{a, b, kind, volume, distance}`, `totalPairs`, `candidatePairs`,
 `totalVolume`. `includeSameTopLevel = false` исключает пары деталей одной подсборки.
+
+**Уровень 2** (`docs/assembly/ANALYSIS.md`, раздел 4; параметры по умолчанию выключены, отчёт
+уровня 1 не меняется): `fastenerFilter` — крепёж в резьбовом отверстии даёт вид
+`FastenerThread`, а не `Interference`; `separateCoincidentFaces` — контакт по совпавшим граням
+даёт вид `CoincidentFaces` с площадью `coincidentArea`; `sortByVolume` — пересечения по убыванию
+объёма, затем резьба, совпавшие грани и касания.
+
+**Анализ** (`analysis.hpp`): масса, центр масс и тензор инерции сборки с подсборками
+(`computeAssemblyMass`), зазоры (`checkClearance`, `minimumDistance`), соосность отверстий
+(`checkCoaxiality`) — `docs/assembly/ANALYSIS.md`.
 
 ## 7. Разнесённый вид
 
@@ -520,8 +540,10 @@ unknown column kind 'x'». Без `base` базовыми считаются з�
 относительно каталога документа (детали — `filePartResolver`).
 
 ```json
-{"format": "bendcore-assembly", "version": 3, "name": "Вал во втулке",
- "properties": {"designation": "СБ-100", "name": "...", "material": "", "density": null}, "color": null,
+{"format": "bendcore-assembly", "version": 8, "name": "Вал во втулке",
+ "properties": {"designation": "СБ-100", "name": "...", "material": "", "density": null,
+                "massOverride": 0.35, "centerOfMass": [x, y, z]}, "color": null,
+ "analysis": {"clearanceThreshold": 2.0, "coaxialityTolerance": 0.05},
  "next": {"occurrence": 3, "mate": 3, "pattern": 1},
  "definitions": [
    {"id": 1, "kind": "part", "name": "Втулка", "properties": {...}, "color": [r, g, b, a],
@@ -544,6 +566,13 @@ unknown column kind 'x'». Без `base` базовыми считаются з�
    "spec": {...}, "holeBound": {...}}],
  "explodedViews": [{"name": "...", "steps": [{"occurrences": [2], "direction": [0, 0, 1], "distance": 40}]}]}
 ```
+
+Сопряжения уровня 2 (v6): `"type": "LimitDistance" | "LimitAngle"` — `value` нижняя и `valueMax`
+верхняя граница; `"Symmetric"` — `extra: [плоскость симметрии]`; `"Width"` — `value` доля
+(0,5 — центр), `extra: [вторая грань пары a, вторая грань пары b]`; `"Angle"` с `extra: [опорное
+направление]` — ориентированный угол (`alignment` задаёт знак); `"Concentric"` с `lockRotation`
+и `lockPhase` — соосность с блокировкой поворота. Решение и якобианы — `SOLVER.md`, 2.1 и 3.5.
+Состояние активного предела в файл не пишется: оно вычисляется при решении.
 
 Передача (`"type": "Gear"`, `MateSpec::gear(a, b, ratio, internal)`): `value` — передаточное
 отношение zb/za, `internalTangency` — внутреннее зацепление, `gearPhase` — углы осей a и b от
@@ -644,14 +673,30 @@ load 'parts/shaft.json' …»). Сломанное сопряжение сохр
 
 ### 10.5 Версии и миграция
 
-`AssemblyDocument::kFormatVersion = 7`. Версия новее — `Unsupported`; старее — миграция при
+`AssemblyDocument::kFormatVersion = 8`. Версия новее — `Unsupported`; старее — миграция при
 загрузке (`LoadReport::migrated`), сохранение всегда в текущей версии.
 
+- **v8**: покупное изделие — в `properties` определения детали необязательные `"massOverride"`
+  (кг, > 0) и `"centerOfMass"` (локальная СК детали, мм; только вместе с массой), и объект
+  `"analysis"` с порогами анализа (раздел 6, `docs/assembly/ANALYSIS.md`, раздел 7). Ключи пишутся
+  только при отличии от значений по умолчанию, поэтому файл без них отличается от v5 только
+  номером версии; v6 — сопряжения уровня 2, v7 — гибкие подсборки. Масса подсборки не переопределяется (`InvalidInput`); мусор в этих полях —
+  `ParseError`. Файлы v1–v5 читаются, `LoadReport::migrated = true`, значения по умолчанию.
 - **v7**: гибкие подсборки (раздел 16): у вхождения `"flexible": true` и список положений
   деталей `"flex"`, у определения-сборки `"mates"`, у шагов разнесённого вида `"nested"`. Файл
   без гибких подсборок отличается от v6 только номером версии. Файл v6 и старше читается:
-  все вхождения жёсткие, у определений нет собственных сопряжений. Номер v6 занят соседним
-  этапом (его поля описаны в его разделе), v7 включает их.
+  все вхождения жёсткие, у определений нет собственных сопряжений.
+- **v6**: сопряжения уровня 2 (конец раздела 3): типы `LimitDistance`, `LimitAngle`, `Symmetric`,
+  `Width` и поля сопряжения `valueMax` (верхняя граница предельных, радианы/мм), `lockRotation`
+  и `lockPhase` (блокировка поворота у `Concentric`), `extra` (дополнительные ссылки: плоскость
+  симметрии, вторые грани ширины, опорное направление угла) и `extraBound` (их привязки, как
+  `bound`). Поля пишутся только когда используются. **Миграция v5 → v6**: ничего не меняется
+  в данных — у сопряжений v5 новых полей нет, они читаются со значениями по умолчанию
+  (`valueMax = 0`, без блокировки, `extra` пуст); `LoadReport::migrated = true`, при сохранении
+  файл получает текущую версию (программы, знающие версию ниже 6, его отклоняют: `Unsupported`).
+  Согласованность проверяется при чтении: число `extra` по типу (Symmetric 1, Width 2, Angle 0…1,
+  остальные 0), `lockRotation` требует `lockPhase`, `extraBound` — по размеру `extra`; иначе
+  `ParseError` с идентификатором сопряжения.
 - **v5**: сохранённые сечения и измерения `"sections"` и `"measurements"` (раздел 15); файл без
   них отличается от v4 только номером версии (формат всегда пишется текущей версией, прежние
   версии программы такой файл отклоняют).
@@ -735,7 +780,8 @@ cmake --build build-occt --target test_assembly_document_mates test_assembly_doc
   test_assembly_document_io test_assembly_document_history test_assembly_document_configurations \
   test_assembly_document_flexible \
   test_assembly_document_assembly_configurations test_assembly_document_reference_mesh \
-  test_assembly_document_part_properties test_assembly_document_pattern_mates
+  test_assembly_document_part_properties test_assembly_document_pattern_mates \
+  test_assembly_document_analysis
 ctest --test-dir build-occt -R assembly_document --output-on-failure
 ```
 
@@ -753,6 +799,8 @@ ctest --test-dir build-occt -R assembly_document --output-on-failure
 | `assembly_document_part_properties` | плита документа детали (АБВГ.715311.001, «Плита опорная», 6061-T6, примечание): `PartData::properties`, имя определения и вхождений «Плита опорная:1/2», свои свойства не заменяются, BOM — обозначение, наименование, 2 шт., масса `60·40·20·10⁻⁹·2700`; примечание в файле; источник `plate.json#-01` — «АБВГ.715311.001-01», наименование строки; STEP детали и сборки — PRODUCT `id`/`description` после записи и чтения | формулы, ГОСТ 2.113 |
 | `assembly_document_pattern_mates` | колпачок на стойке-экземпляре «2,0» линейного массива: позиция (100, 25, 30), 1 степень свободы; число 3 → 5 — то же вхождение; 3 → 2 — висячая ссылка с причиной, 2 сопряжения пропущены; 2 → 3 — привязка заново; плита поднята — 2 прохода, колпачок z = 37; файл (ключи, ссылка); массив по отверстиям — ключ «@60,0,0» переживает добавление отверстия, удаление отверстия — висячая ссылка; массив по `LinearPattern` детали 3 × 2 (повёрнутая плита): положения `R·(15 + 30i, 15 + 25j, 10) + t`, 3 → 4 копий с сохранением ключей, файл; копии `CircularPattern` 4 × 90° — `(30cos kφ, 30sin kφ)` | формулы положения |
 | `assembly_document_reference_mesh` | две детали 10×10×10 и сетка-куб 30 мм, накрывающая обе: BOM — 1 строка, 2 детали, объём 2000, масса `2000·10⁻⁹·7850`; развёртка — 2 детали; пересечений нет; STEP без сетки; мировая сетка [−5, 25]³, объём 27000; поворот 90° вокруг Z + перенос + дюймы через `AssemblyHistory::apply` и отмена; удаление и отмена; файл v4: имя, единицы, видимость, прозрачность, байты, положение, `migrated = false`, новый ID больше сохранённого; повреждённые данные — ошибка с именем файла; обрезанный STL и неизвестные единицы отклоняются | формулы объёма и массы, геометрия по построению |
+| `assembly_document_analysis` | двухуровневая сборка: масса — сумма `V·ρ`, центр масс — взвешенное среднее, тензор по теореме Штейнера; два цилиндра; покупное изделие (масса и центр), деталь без плотности; зазор двух сфер `d − r₁ − r₂`, группы, касания; соосность отверстий (смещение, перекос оси, разные диаметры); объём пересечения двух коробок — произведение длин перекрытия, сортировка; совпавшие грани (площадь 300) и касание по ребру; резьба крепежа (с `fastenerDefinitions`); файл v8 и миграция v5; отмена и повтор | формулы тела вращения и коробки, теорема Штейнера |
+| `assembly_document_analysis_performance` | сборки из 100 и 1000 вхождений (рама, плитки, крышки, штифты): время массы, зазоров, соосности и пересечений (`docs/qa/PERFORMANCE.md`, раздел 9) | число пар по построению |
 
 ## 14. Справочная сетка
 
@@ -822,7 +870,7 @@ for (const AssemblyMeasurementInfo& i : doc.measurements()) i.value, i.unit, i.p
 - **Файл.** `"sections": [{"id", "name", "plane": "X"|"Y"|"Z", "offset", "flip", "visible"}]`,
   `"measurements": [{"id", "label", "type", "a", "b"?, "value", "unit"}]`, ссылка — как у
   сопряжений (`path`, `kind`, `name` | `index`; путь внутри внешней подсборки — локальными ID её
-  файла). Версия записи — `kFormatVersion = 5`. При загрузке ссылка на вхождение, которого нет в
+  файла). Версия записи — `kFormatVersion = 8`. При загрузке ссылка на вхождение, которого нет в
   файле, — не ошибка: измерение читается висячим (путь сохраняется как есть); неизвестный вид,
   плоскость, не конечное смещение, нет второго элемента — `ParseError` с идентификатором записи.
 

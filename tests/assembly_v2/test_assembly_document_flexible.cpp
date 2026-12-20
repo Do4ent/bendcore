@@ -416,6 +416,33 @@ TEST(AssemblyDocumentFlexible, ModeRestrictions) {
     for (const auto& [key, pose] : m.doc.findOccurrence(m.sub)->flexComponents) EXPECT_NE(key.back(), m.rod);
 }
 
+// Сопряжения определения подсборки несут поля уровня 2 (блокировка поворота): запись, чтение, решение.
+TEST(AssemblyDocumentFlexible, DefinitionMateKeepsLevel2Fields) {
+    Mechanism m;
+    m.build(Mode::Embedded, 100.0 * kPi / 180.0);
+    ASSERT_TRUE(m.doc.setOccurrenceFlexible(m.sub, true).ok());
+    const auto& mates = m.doc.definition(m.subDef).mates;
+    auto it = std::find_if(mates.begin(), mates.end(), [](const DocumentMate& x) { return x.spec.type == MateType::Concentric; });
+    ASSERT_NE(it, mates.end());
+    const MateId id = it->id;
+    MateSpec spec = it->spec;
+    spec.lockRotation = true;
+    ASSERT_TRUE(m.doc.editMate(id, spec).ok());
+    const auto& edited = m.doc.definition(m.subDef).mates;
+    auto e = std::find_if(edited.begin(), edited.end(), [&](const DocumentMate& x) { return x.id == id; });
+    ASSERT_NE(e, edited.end());
+    EXPECT_TRUE(e->spec.lockRotation);
+    EXPECT_TRUE(e->lockPhase.has_value());
+    const std::string text = m.doc.toJson().value();
+    EXPECT_NE(text.find("\"lockRotation\": true"), std::string::npos);
+    auto loaded = AssemblyDocument::fromJson(text, {});
+    ASSERT_TRUE(loaded.ok()) << loaded.error().message;
+    EXPECT_EQ(loaded.value().document.toJson().value(), text);
+    auto r = loaded.value().document.solve();
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_TRUE(r.value().success);
+}
+
 // Разнесённый вид смещает вложенные вхождения: шток — на шаг вдоль оси, цилиндр остаётся.
 TEST(AssemblyDocumentFlexible, ExplodedViewMovesNestedOccurrences) {
     const double phi0 = 100.0 * kPi / 180.0;

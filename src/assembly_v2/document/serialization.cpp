@@ -211,6 +211,8 @@ json propertiesJson(const PartProperties& p) {
     j["density"] = p.density ? json(*p.density) : json(nullptr);
     if (p.sectionCut) j["sectionCut"] = *p.sectionCut;  // необязательное поле (чертёж, ГОСТ 2.305)
     if (!p.note.empty()) j["note"] = p.note;             // необязательное поле (спецификация, «Примечание»)
+    if (p.massOverride) j["massOverride"] = *p.massOverride;  // v8: покупное изделие, кг
+    if (p.centerOfMassOverride) j["centerOfMass"] = json::array({(*p.centerOfMassOverride)[0], (*p.centerOfMassOverride)[1], (*p.centerOfMassOverride)[2]});
     return j;
 }
 
@@ -229,6 +231,22 @@ PartProperties propertiesFrom(const json& j) {
         p.sectionCut = j.at("sectionCut").get<bool>();
     }
     if (j.contains("note") && !j.at("note").is_null()) p.note = text(j, "note");
+    if (j.contains("massOverride") && !j.at("massOverride").is_null()) {
+        p.massOverride = number(j, "massOverride");
+        if (!(*p.massOverride > 0.0) || !std::isfinite(*p.massOverride)) bad("massOverride must be > 0");
+    }
+    if (j.contains("centerOfMass") && !j.at("centerOfMass").is_null()) {
+        const json& c = j.at("centerOfMass");
+        if (!c.is_array() || c.size() != 3) bad("centerOfMass must be [x, y, z]");
+        std::array<double, 3> v{};
+        for (int i = 0; i < 3; ++i) {
+            if (!c[i].is_number()) bad("centerOfMass must be numbers");
+            v[i] = c[i].get<double>();
+            if (!std::isfinite(v[i])) bad("centerOfMass must be finite");
+        }
+        if (!p.massOverride) bad("centerOfMass is set without massOverride");
+        p.centerOfMassOverride = v;
+    }
     return p;
 }
 
@@ -267,7 +285,9 @@ E enumFrom(const std::string& s, const E (&values)[N], const char* what) {
 
 constexpr MateType kMateTypes[] = {MateType::Coincident, MateType::Concentric, MateType::Distance,
                                    MateType::Angle,      MateType::Parallel,   MateType::Perpendicular,
-                                   MateType::Tangent,    MateType::Rigid,      MateType::Gear};
+                                   MateType::Tangent,    MateType::Rigid,      MateType::Gear,
+                                   MateType::LimitDistance, MateType::LimitAngle, MateType::Symmetric,
+                                   MateType::Width};
 constexpr EntityUse kUses[] = {EntityUse::Auto, EntityUse::Axis, EntityUse::Point};
 constexpr PatternKind kPatternKinds[] = {PatternKind::Linear, PatternKind::Circular, PatternKind::Feature};
 
@@ -585,7 +605,8 @@ Status AssemblyDocument::mergeExternal(DefinitionId target, const AssemblyDocume
         for (const DocumentMate& sm : from) {
             DocumentMate m = sm;
             bool known = true;
-            for (GeometryRef* r : {&m.spec.a, &m.spec.b}) {
+            for (std::size_t side = 0; side < m.spec.sideCount(); ++side) {
+                GeometryRef* r = &m.spec.side(side);
                 r->instance.reset();
                 for (OccurrenceId& id : r->path) {
                     auto it = idMap.find(id);
@@ -595,6 +616,8 @@ Status AssemblyDocument::mergeExternal(DefinitionId target, const AssemblyDocume
             }
             if (!known) continue;
             for (BoundElement& b : m.bound)
+                if (b.definition < map.size()) b.definition = map[b.definition];
+            for (BoundElement& b : m.extraBound)
                 if (b.definition < map.size()) b.definition = map[b.definition];
             m.id = nextExternalMate_++;
             definitions_[into].mates.push_back(std::move(m));
@@ -669,9 +692,11 @@ Result<ReplaceReport> AssemblyDocument::setOccurrenceConfiguration(OccurrenceId 
     }
     // Ссылки сопряжений внутрь подсборки — на вхождения нового состава (по ID в файле).
     for (DocumentMate& m : mates_)
-        for (GeometryRef* r : {&m.spec.a, &m.spec.b})
+        for (std::size_t k = 0; k < m.spec.sideCount(); ++k) {
+            GeometryRef* r = &m.spec.side(k);
             if (r->path.size() > 1 && r->path[0] == id)
                 if (auto p = remapPathInto(r->path, *target)) r->path = std::move(*p);
+        }
     for (ComponentPattern& p : patterns_)
         if (auto* f = std::get_if<FeaturePatternSpec>(&p.spec))
             if (f->seedHole.path.size() > 1 && f->seedHole.path[0] == id)
@@ -739,6 +764,20 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                       {"internalTangency", m.spec.internalTangency},
                       {"suppressed", m.suppressed},
                       {"bound", json::array({boundJson(m.bound[0]), boundJson(m.bound[1])})}};
+            // v6: сопряжения уровня 2. Поля пишутся только когда задействованы.
+            if (m.spec.type == MateType::LimitDistance || m.spec.type == MateType::LimitAngle)
+                j["valueMax"] = m.spec.valueMax;
+            if (m.spec.lockRotation) j["lockRotation"] = true;
+            if (m.lockPhase) j["lockPhase"] = *m.lockPhase;
+            if (!m.spec.extra.empty()) {
+                json extra = json::array(), extraBound = json::array();
+                for (std::size_t k = 0; k < m.spec.extra.size(); ++k) {
+                    extra.push_back(refJson(m.spec.extra[k]));
+                    extraBound.push_back(boundJson(m.extraBound[k]));
+                }
+                j["extra"] = std::move(extra);
+                j["extraBound"] = std::move(extraBound);
+            }
             if (m.rigidRelative) j["rigidRelative"] = placementJson(*m.rigidRelative);
             if (m.gearPhase) j["gearPhase"] = json::array({(*m.gearPhase)(0), (*m.gearPhase)(1)});
             if (m.broken()) j["broken"] = m.brokenReason;
@@ -866,6 +905,15 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
             doc["referenceMeshes"] = std::move(meshes);
         }
 
+        if (!(analysis_ == AnalysisSettings{})) {
+            doc["analysis"] = {{"clearanceThreshold", analysis_.clearanceThreshold},
+                               {"coaxialityTolerance", analysis_.coaxialityTolerance},
+                               {"coaxialityAngle", analysis_.coaxialityAngle},
+                               {"diameterTolerance", analysis_.diameterTolerance},
+                               {"interferenceVolumeTolerance", analysis_.interferenceVolumeTolerance},
+                               {"fastenerFilter", analysis_.fastenerFilter},
+                               {"separateCoincidentFaces", analysis_.separateCoincidentFaces}};
+        }
         if (!sections_.empty()) {
             json arr = json::array();
             for (const modeling::SavedSection& e : sections_) {
@@ -952,6 +1000,7 @@ public:
             readViews(j);
             readMeshes(j);
             readSavedViews(j);
+            readAnalysis(j);
             readConfigurations(j);
             finish();
             return out;
@@ -1289,6 +1338,23 @@ private:
             dm.spec.value = m.contains("value") ? number(m, "value") : 0.0;
             dm.spec.alignment = alignmentFrom(text(m, "alignment", "Closest"));
             dm.spec.internalTangency = flag(m, "internalTangency");
+            // v6: сопряжения уровня 2 (в v1–v5 полей нет — значения по умолчанию).
+            dm.spec.valueMax = m.contains("valueMax") ? number(m, "valueMax") : 0.0;
+            dm.spec.lockRotation = flag(m, "lockRotation");
+            if (m.contains("lockPhase")) dm.lockPhase = number(m, "lockPhase");
+            if (dm.spec.lockRotation && !dm.lockPhase)
+                bad("mate " + std::to_string(dm.id) + " locks rotation but has no lockPhase");
+            if (m.contains("extra")) {
+                const json& extra = m.at("extra");
+                if (!extra.is_array()) bad("mate extra must be an array");
+                for (const json& e : extra) dm.spec.extra.push_back(readRef(e, pathError, container));
+            }
+            const bool needsExtra = dm.spec.type == MateType::Symmetric || dm.spec.type == MateType::Width;
+            if (needsExtra && dm.spec.extra.size() != (dm.spec.type == MateType::Width ? 2u : 1u))
+                bad("mate " + std::to_string(dm.id) + " has a wrong number of extra references");
+            if (!needsExtra && dm.spec.type != MateType::Angle && !dm.spec.extra.empty())
+                bad("mate " + std::to_string(dm.id) + " must not have extra references");
+            dm.extraBound.resize(dm.spec.extra.size());
             dm.suppressed = flag(m, "suppressed");
             dm.brokenReason = text(m, "broken");
             if (m.contains("rigidRelative")) dm.rigidRelative = placementFrom(m.at("rigidRelative"), version_);
@@ -1310,11 +1376,17 @@ private:
                 if (!b.is_array() || b.size() != 2) bad("mate bound must have two sides");
                 dm.bound[0] = readBound(b[0], dm.spec.a, touched);
                 dm.bound[1] = readBound(b[1], dm.spec.b, touched);
+                if (!dm.spec.extra.empty()) {
+                    const json eb = m.contains("extraBound") ? m.at("extraBound") : json::array();
+                    if (!eb.is_array() || eb.size() != dm.spec.extra.size()) bad("mate extraBound must match extra");
+                    for (std::size_t k = 0; k < dm.spec.extra.size(); ++k)
+                        dm.extraBound[k] = readBound(eb[k], dm.spec.extra[k], touched);
+                }
             } else {
                 // v1 (без сигнатур) и жёсткие сопряжения: привязка по текущей геометрии.
-                for (int k = 0; k < 2; ++k) {
-                    const GeometryRef& ref = k == 0 ? dm.spec.a : dm.spec.b;
-                    if (auto s = doc_->bindSide(ref, dm.bound[k], !rigid); !s && dm.brokenReason.empty())
+                for (std::size_t k = 0; k < dm.spec.sideCount(); ++k) {
+                    const GeometryRef& ref = dm.spec.side(k);
+                    if (auto s = doc_->bindSide(ref, dm.boundAt(k), !rigid); !s && dm.brokenReason.empty())
                         dm.brokenReason = s.error().message;
                     if (auto def = doc_->terminalDefinition(ref.path); def && affected_.count(def.value()))
                         touched.insert(def.value());
@@ -1461,6 +1533,27 @@ private:
 
     // Сохранённые сечения и измерения (v5). Ссылка на исчезнувшее вхождение — не ошибка файла:
     // измерение читается висячим.
+    // Пороги анализа (v8); у файла старее v8 поля нет — значения по умолчанию.
+    void readAnalysis(const json& j) {
+        if (!j.contains("analysis") || j.at("analysis").is_null()) return;
+        const json& a = j.at("analysis");
+        if (!a.is_object()) bad("analysis must be an object");
+        AnalysisSettings s;
+        auto num = [&](const char* key, double& v) {
+            if (!a.contains(key)) return;
+            v = number(a, key);
+            if (!(v >= 0.0) || !std::isfinite(v)) bad(std::string("analysis.") + key + " must be finite and >= 0");
+        };
+        num("clearanceThreshold", s.clearanceThreshold);
+        num("coaxialityTolerance", s.coaxialityTolerance);
+        num("coaxialityAngle", s.coaxialityAngle);
+        num("diameterTolerance", s.diameterTolerance);
+        num("interferenceVolumeTolerance", s.interferenceVolumeTolerance);
+        if (a.contains("fastenerFilter")) s.fastenerFilter = flag(a, "fastenerFilter");
+        if (a.contains("separateCoincidentFaces")) s.separateCoincidentFaces = flag(a, "separateCoincidentFaces");
+        doc_->analysis_ = s;
+    }
+
     void readSavedViews(const json& j) {
         if (j.contains("sections")) {
             for (const json& e : j.at("sections")) {

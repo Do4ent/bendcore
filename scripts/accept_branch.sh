@@ -80,6 +80,7 @@ step "node viewport tools" node_test tests/wasm/viewport_tools.test.mjs --modeli
 step "node dxf sketch" node_test tests/wasm/dxf_sketch.test.mjs --module $W/wasm_modeling
 step "node part configurations" node_test tests/wasm/part_configurations.test.mjs --module $W/wasm_modeling
 step "node assembly configurations" node_test tests/wasm/assembly_configurations.test.mjs --module $W/wasm_assembly
+step "node assembly analysis" node_test tests/wasm/assembly_analysis.test.mjs --module $W/wasm_assembly
 step "node assembly design table" node_test tests/wasm/assembly_design_table.test.mjs --module $W/wasm_assembly
 step "node reference mesh" node_test tests/wasm/reference_mesh.test.mjs --modeling $W/wasm_modeling \
   --assembly $W/wasm_assembly

@@ -318,7 +318,8 @@ Result<ConfigurationActivation> AssemblyDocument::applyConfiguration(const std::
     }
     for (const DocumentMate& m : mates_) {
         if (m.suppressed) continue;
-        for (const OccurrencePath* path : {&m.spec.a.path, &m.spec.b.path}) {
+        for (std::size_t side = 0; side < m.spec.sideCount(); ++side) {
+            const OccurrencePath* path = &m.spec.side(side).path;
             auto it = std::find_if(path->begin(), path->end(), [&](OccurrenceId id) {
                 const Occurrence* o = findOccurrence(id);
                 return o && o->suppressed;

@@ -27,7 +27,7 @@ import { bomTableRows } from './assemblyMath';
 import type { V3 } from './assemblyMath';
 import { massText } from './labels';
 import { caption, useI18n } from '../app/i18n';
-import { MATE_TYPES, allowedMateTypes, mateValueUnit, suggestMateType } from './mateRules';
+import { MATE_TYPES, allowedMateTypes, mateSlotCount, mateValueUnit, suggestMateType } from './mateRules';
 import { Icon } from '../icons';
 import { MATE_ICONS } from './assemblyRibbon';
 import type { PickedElement } from './mateRules';
@@ -62,14 +62,17 @@ function PickSlot({ title, pick, onClear, testId }: { title: string; pick: Picke
 // ------------------------------------------------------------------ mate
 
 export interface MatePanelProps {
-  slots: [PickedElement | null, PickedElement | null];
-  onClearSlot: (slot: 0 | 1) => void;
+  /** A, B, then the extra elements (symmetry plane / width faces / reference direction). */
+  slots: (PickedElement | null)[];
+  onClearSlot: (slot: number) => void;
+  /** Number of slots the chosen type needs; the page routes the next picks accordingly. */
+  onNeed?: (count: number) => void;
   onAdd: (spec: MateSpec) => void;
   /** Type chosen on the ribbon (taken when the picked pair allows it). */
   requestedType?: { type: MateType; serial: number } | null;
 }
 
-export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd, requestedType = null }) => {
+export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd, onNeed, requestedType = null }) => {
   const { t } = useI18n();
   const [a, b] = slots;
   const allowed = useMemo(() => allowedMateTypes(a, b), [a, b]);
@@ -77,6 +80,14 @@ export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd,
   const [value, setValue] = useState('0');
   const [alignment, setAlignment] = useState<Alignment>('closest');
   const [internal, setInternal] = useState(false);
+  const [valueMax, setValueMax] = useState('0');
+  const [fraction, setFraction] = useState('50');
+  const [lockRotation, setLockRotation] = useState(false);
+  const [oriented, setOriented] = useState(false);
+  const need = mateSlotCount(type, oriented);
+  useEffect(() => {
+    onNeed?.(need);
+  }, [need, onNeed]);
   useEffect(() => {
     setType((t) => (t && allowed.includes(t) ? t : suggestMateType(a, b)));
   }, [a, b, allowed]);
@@ -85,22 +96,42 @@ export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestedType]);
   const unit = type ? mateValueUnit(type) : null;
+  const isLimit = type === 'limit-distance' || type === 'limit-angle';
+  const complete = !!a && !!b && !!type && slots.slice(2, need).every(Boolean);
   const add = () => {
-    if (!a || !b || !type) return;
-    onAdd({
+    if (!a || !b || !type || !complete) return;
+    const spec: MateSpec = {
       type,
       a: a.ref,
       b: b.ref,
-      value: unit ? num(value) : 0,
+      value: type === 'width' ? num(fraction) / 100 : unit ? num(value) : 0,
       alignment,
       internal: type === 'tangent' ? internal : false,
-    });
+    };
+    if (isLimit) spec.max = num(valueMax);
+    if (type === 'concentric' && lockRotation) spec.lockRotation = true;
+    if (need > 2) spec.extra = slots.slice(2, need).map((s) => s!.ref);
+    onAdd(spec);
+  };
+  const extraTitles: Record<string, string[]> = {
+    symmetric: [t('assembly.mate.symmetryPlane')],
+    width: [t('assembly.mate.widthA2'), t('assembly.mate.widthB2')],
+    angle: [t('assembly.mate.reference')],
   };
   return (
     <div className="as-panel" data-testid="mate-panel">
       <h2>{t('assembly.mate.title')}</h2>
       <PickSlot title="A" pick={a} onClear={() => onClearSlot(0)} testId="mate-slot-a" />
       <PickSlot title="B" pick={b} onClear={() => onClearSlot(1)} testId="mate-slot-b" />
+      {(type ? (extraTitles[type] ?? []) : []).slice(0, need - 2).map((title, i) => (
+        <PickSlot
+          key={title}
+          title={title}
+          pick={slots[i + 2] ?? null}
+          onClear={() => onClearSlot(i + 2)}
+          testId={`mate-slot-${i + 3}`}
+        />
+      ))}
       {a && b && allowed.length === 0 && <p className="as-warn">{t('assembly.mate.sameComponent')}</p>}
       <div className="as-types" role="radiogroup">
         {MATE_TYPES.map((m) => (
@@ -121,11 +152,51 @@ export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd,
       </div>
       {unit && (
         <label className="as-field">
-          {unit === 'mm' ? t('assembly.mate.distance') : t('assembly.mate.angle')}
+          {isLimit
+            ? unit === 'mm'
+              ? t('assembly.mate.minDistance')
+              : t('assembly.mate.minAngle')
+            : unit === 'mm'
+              ? t('assembly.mate.distance')
+              : t('assembly.mate.angle')}
           <input data-testid="mate-value" value={value} onChange={(e) => setValue(e.target.value)} />
         </label>
       )}
-      {type && type !== 'rigid' && type !== 'perpendicular' && type !== 'angle' && (
+      {isLimit && (
+        <label className="as-field">
+          {unit === 'mm' ? t('assembly.mate.maxDistance') : t('assembly.mate.maxAngle')}
+          <input data-testid="mate-max" value={valueMax} onChange={(e) => setValueMax(e.target.value)} />
+        </label>
+      )}
+      {type === 'width' && (
+        <label className="as-field">
+          {t('assembly.mate.fraction')}
+          <input data-testid="mate-fraction" value={fraction} onChange={(e) => setFraction(e.target.value)} />
+        </label>
+      )}
+      {type === 'concentric' && (
+        <label className="as-field">
+          <input
+            type="checkbox"
+            checked={lockRotation}
+            onChange={(e) => setLockRotation(e.target.checked)}
+            data-testid="mate-lock-rotation"
+          />
+          {t('assembly.mate.lockRotation')}
+        </label>
+      )}
+      {type === 'angle' && (
+        <label className="as-field">
+          <input
+            type="checkbox"
+            checked={oriented}
+            onChange={(e) => setOriented(e.target.checked)}
+            data-testid="mate-oriented"
+          />
+          {t('assembly.mate.oriented')}
+        </label>
+      )}
+      {type && type !== 'rigid' && type !== 'perpendicular' && (type !== 'angle' || oriented) && !isLimit && type !== 'symmetric' && type !== 'width' && (
         <label className="as-field">
           {type === 'tangent' ? t('assembly.mate.side') : t('assembly.mate.alignment')}
           <select value={alignment} onChange={(e) => setAlignment(e.target.value as Alignment)} data-testid="mate-alignment">
@@ -141,7 +212,7 @@ export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd,
           {t('assembly.mate.internal')}
         </label>
       )}
-      <button type="button" className="as-primary" disabled={!a || !b || !type} onClick={add} data-testid="mate-add">
+      <button type="button" className="as-primary" disabled={!complete} onClick={add} data-testid="mate-add">
         {t('assembly.mate.add')}
       </button>
     </div>
@@ -310,24 +381,47 @@ export const FastenerPanel: React.FC<FastenerPanelProps> = ({ kernel, hole, onCl
 
 export interface InterferencePanelProps {
   report: InterferenceReport | null;
+  /** Touching and coincident-face contacts are listed. */
   showTouching: boolean;
+  /** Overlaps of fasteners in threaded holes are listed. */
+  showThreads: boolean;
+  /** Level 2 options of the document (docs/assembly/ANALYSIS.md, section 4). */
+  fastenerFilter: boolean;
+  separateCoincidentFaces: boolean;
   selectedPair: number | null;
   onCheck: () => void;
   onShowTouching: (show: boolean) => void;
+  onShowThreads: (show: boolean) => void;
+  onFastenerFilter: (on: boolean) => void;
+  onSeparateCoincidentFaces: (on: boolean) => void;
   onSelectPair: (index: number | null) => void;
 }
+
+/** Interference kinds of a report row: the ones that are errors and the ones that are not. */
+const isContactKind = (kind: string) => kind === 'touching' || kind === 'coincidentFaces';
 
 export const InterferencePanel: React.FC<InterferencePanelProps> = ({
   report,
   showTouching,
+  showThreads,
+  fastenerFilter,
+  separateCoincidentFaces,
   selectedPair,
   onCheck,
   onShowTouching,
+  onShowThreads,
+  onFastenerFilter,
+  onSeparateCoincidentFaces,
   onSelectPair,
 }) => {
   const { t } = useI18n();
-  const pairs = report ? report.pairs.map((p, i) => ({ ...p, i })).filter((p) => showTouching || p.kind === 'interference') : [];
-  const interfering = report ? report.pairs.filter((p) => p.kind === 'interference').length : 0;
+  const pairs = report
+    ? report.pairs
+        .map((p, i) => ({ ...p, i }))
+        .filter((p) => p.kind === 'interference' || (isContactKind(p.kind) ? showTouching : showThreads))
+    : [];
+  const count = (pred: (kind: string) => boolean) => (report ? report.pairs.filter((p) => pred(p.kind)).length : 0);
+  const rowClass = (kind: string) => (kind === 'interference' ? 'as-interference' : kind === 'fastenerThread' ? 'as-thread' : 'as-touching');
   return (
     <div className="as-panel" data-testid="interference-panel">
       <h2>{t('assembly.interference.title')}</h2>
@@ -335,14 +429,28 @@ export const InterferencePanel: React.FC<InterferencePanelProps> = ({
         {t('assembly.interference.check')}
       </button>
       <label className="as-field">
-        <input type="checkbox" checked={showTouching} onChange={(e) => onShowTouching(e.target.checked)} />
+        <input type="checkbox" checked={fastenerFilter} onChange={(e) => onFastenerFilter(e.target.checked)} data-testid="interference-fastener-filter" />
+        {t('assembly.interference.fastenerFilter')}
+      </label>
+      <label className="as-field">
+        <input type="checkbox" checked={separateCoincidentFaces} onChange={(e) => onSeparateCoincidentFaces(e.target.checked)} data-testid="interference-coincident" />
+        {t('assembly.interference.coincidentFaces')}
+      </label>
+      <label className="as-field">
+        <input type="checkbox" checked={showTouching} onChange={(e) => onShowTouching(e.target.checked)} data-testid="interference-show-touching" />
         {t('assembly.interference.touching')}
+      </label>
+      <label className="as-field">
+        <input type="checkbox" checked={showThreads} onChange={(e) => onShowThreads(e.target.checked)} data-testid="interference-show-threads" />
+        {t('assembly.interference.threads')}
       </label>
       {report && (
         <p data-testid="interference-summary">
           {t('assembly.interference.summary', {
-            interfering,
-            touching: report.pairs.length - interfering,
+            interfering: count((k) => k === 'interference'),
+            threads: count((k) => k === 'fastenerThread'),
+            coincident: count((k) => k === 'coincidentFaces'),
+            touching: count((k) => k === 'touching'),
             pairs: report.totalPairs,
             candidates: report.candidatePairs,
             volume: report.totalVolume.toFixed(3),
@@ -353,14 +461,24 @@ export const InterferencePanel: React.FC<InterferencePanelProps> = ({
         {pairs.map((p) => (
           <li
             key={p.i}
-            className={`as-row ${p.kind === 'interference' ? 'as-interference' : 'as-touching'} ${selectedPair === p.i ? 'as-selected' : ''}`}
+            className={`as-row ${rowClass(p.kind)} ${selectedPair === p.i ? 'as-selected' : ''}`}
             onClick={() => onSelectPair(selectedPair === p.i ? null : p.i)}
             data-testid={`interference-pair-${p.i}`}
+            data-kind={p.kind}
+            data-volume={p.volume}
           >
             <span className="as-name">
               {report!.parts[p.a].pathName} ↔ {report!.parts[p.b].pathName}
             </span>
-            <span className="as-status">{p.kind === 'interference' ? t('assembly.interference.volume', { volume: p.volume.toFixed(3) }) : t('assembly.interference.touch')}</span>
+            <span className="as-status">
+              {p.kind === 'interference'
+                ? t('assembly.interference.volume', { volume: p.volume.toFixed(3) })
+                : p.kind === 'fastenerThread'
+                  ? t('assembly.interference.thread', { volume: p.volume.toFixed(3) })
+                  : p.kind === 'coincidentFaces'
+                    ? t('assembly.interference.coincident', { area: p.coincidentArea.toFixed(3) })
+                    : t('assembly.interference.touch')}
+            </span>
           </li>
         ))}
       </ul>
@@ -690,12 +808,16 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ occurrence, de
   const [title, setTitle] = useState('');
   const [material, setMaterial] = useState('');
   const [density, setDensity] = useState('');
+  const [massOverride, setMassOverride] = useState('');
+  const [centerOfMass, setCenterOfMass] = useState('');
   useEffect(() => {
     setName(occurrence?.name ?? '');
     setDesignation(definition?.properties.designation ?? '');
     setTitle(definition?.properties.name ?? '');
     setMaterial(definition?.properties.material ?? '');
     setDensity(definition?.properties.density !== null && definition?.properties.density !== undefined ? String(definition.properties.density) : '');
+    setMassOverride(definition?.properties.massOverride != null ? String(definition.properties.massOverride) : '');
+    setCenterOfMass(definition?.properties.centerOfMass ? definition.properties.centerOfMass.join('; ') : '');
   }, [occurrence, definition]);
   if (!occurrence || !definition) {
     return (
@@ -764,17 +886,45 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ occurrence, de
         {t('assembly.props.density')}
         <input value={density} onChange={(e) => setDensity(e.target.value)} data-testid="prop-density" />
       </label>
+      {definition.kind === 'part' && (
+        <fieldset className="as-field" data-testid="prop-purchased">
+          <legend>{t('assembly.props.purchased')}</legend>
+          <label className="as-field">
+            {t('assembly.props.massOverride')}
+            <input value={massOverride} onChange={(e) => setMassOverride(e.target.value)} data-testid="prop-mass-override" />
+          </label>
+          <label className="as-field">
+            {t('assembly.props.centerOfMass')}
+            <input
+              value={centerOfMass}
+              disabled={massOverride.trim() === ''}
+              placeholder="x; y; z"
+              onChange={(e) => setCenterOfMass(e.target.value)}
+              data-testid="prop-center-of-mass"
+            />
+          </label>
+        </fieldset>
+      )}
       <button
         type="button"
         className="as-primary"
-        onClick={() =>
-          onProperties({
+        onClick={() => {
+          const props: Partial<PartProperties> = {
             designation,
             name: title,
             material,
             density: density.trim() === '' ? null : num(density),
-          })
-        }
+          };
+          if (definition.kind === 'part') {
+            props.massOverride = massOverride.trim() === '' ? null : num(massOverride);
+            const c = centerOfMass
+              .split(/[;\s]+/)
+              .filter((x) => x !== '')
+              .map((x) => num(x, NaN));
+            props.centerOfMass = massOverride.trim() === '' || c.length !== 3 || c.some(Number.isNaN) ? null : [c[0], c[1], c[2]];
+          }
+          onProperties(props);
+        }}
         data-testid="prop-apply"
       >
         {t('assembly.props.apply')}

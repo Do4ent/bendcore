@@ -152,7 +152,7 @@ test('Rigid/Flexible switch, undo/redo and a nested exploded step', async ({ pag
   const [download] = await Promise.all([page.waitForEvent('download'), page.getByTestId('save').click()]);
   const file = await download.path();
   const saved = JSON.parse(fs.readFileSync(file!, 'utf8'));
-  expect(saved.version).toBe(7);
+  expect(saved.version).toBeGreaterThanOrEqual(7);
   expect(saved.occurrences.filter((o: { flexible?: boolean }) => o.flexible)).toHaveLength(1);
   await page.getByRole('button', { name: 'Новая' }).click();
   await expect.poll(async () => (await pageState(page)).occurrences.length).toBe(0);

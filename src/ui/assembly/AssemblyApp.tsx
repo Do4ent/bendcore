@@ -23,6 +23,9 @@ import type {
   ConfigurationActivation,
   ElementInfo,
   InterferenceReport,
+  ClearanceReport,
+  CoaxialityReport,
+  AnalysisSettings,
   KernelMesh,
   LibraryMaterial,
   MateInfo,
@@ -32,6 +35,7 @@ import type {
   SolveReport,
 } from '../../wasm/bendcore_assembly_api.mjs';
 import { BomPanel, ExplodePanel, FastenerPanel, InterferencePanel, MatePanel, PatternPanel, PropertiesPanel } from './AssemblyPanels';
+import { ClearancePanel, CoaxialityPanel, MassPanel } from './AnalysisPanels';
 import AssemblyTree, { refLabel } from './AssemblyTree';
 import AssemblyConfigurationPanel from './AssemblyConfigurationPanel';
 import { assemblyTableInput } from './configurationTable';
@@ -82,7 +86,7 @@ import { IMPORT_ACCEPT, importFormatOf } from '../exchange/exchange';
 import type { ImportFormat } from '../exchange/exchange';
 import { handOver } from '../worker/protocol';
 import { dofText } from './labels';
-import { allowedMateTypes, nextMateSlots } from './mateRules';
+import { allowedMateTypes, emptySlots, nextMateSlots } from './mateRules';
 import type { MateType } from '../../wasm/bendcore_assembly_api.mjs';
 import Ribbon from '../app/Ribbon';
 import { Icon } from '../icons';
@@ -95,7 +99,18 @@ import { KernelMessageText } from '../app/KernelMessageText';
 
 const MESH_PARAMS = { linearDeflection: 0.05, angularDeflection: 0.25 };
 
-type PanelId = 'mate' | 'fasteners' | 'interference' | 'bom' | 'explode' | 'pattern' | 'properties' | 'configurations';
+type PanelId =
+  | 'mate'
+  | 'fasteners'
+  | 'interference'
+  | 'clearance'
+  | 'coaxiality'
+  | 'mass'
+  | 'bom'
+  | 'explode'
+  | 'pattern'
+  | 'properties'
+  | 'configurations';
 
 /** Icons of the pick modes in the ribbon's selection group. */
 const PICK_MODE_ICONS = { face: 'pick-face', edge: 'pick-edge', component: 'pick-component', drag: 'drag' } as const;
@@ -125,6 +140,9 @@ export interface AssemblyPageState {
   };
   bom: Bom | null;
   interference: InterferenceReport | null;
+  /** Analysis reports (docs/assembly/ANALYSIS.md): cleared by every document edit. */
+  clearance: ClearanceReport | null;
+  coaxiality: CoaxialityReport | null;
   explode: { view: number | null; progress: number };
   /** Solve report of the last drag step while dragging. */
   dragSolve: SolveReport | null;
@@ -250,7 +268,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   const [parts, setParts] = useState<PlacedPart[]>([]);
   const [panel, setPanel] = useState<PanelId>('mate');
   const [pickMode, setPickMode] = useState<AssemblyPickMode>('face');
-  const [mateSlots, setMateSlots] = useState<[PickedElement | null, PickedElement | null]>([null, null]);
+  const [mateSlots, setMateSlots] = useState<(PickedElement | null)[]>(emptySlots);
+  const [mateNeed, setMateNeed] = useState(2);
   /** Mate type chosen on the ribbon, passed to the mate panel (serial: the same type chosen again). */
   const [mateRequest, setMateRequest] = useState<{ type: MateType; serial: number } | null>(null);
   const [hole, setHole] = useState<PickedElement | null>(null);
@@ -267,7 +286,16 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   const [activation, setActivation] = useState<ConfigurationActivation | null>(null);
   const [interference, setInterference] = useState<InterferenceReport | null>(null);
   const [showTouching, setShowTouching] = useState(false);
+  const [showThreads, setShowThreads] = useState(false);
   const [selectedPair, setSelectedPair] = useState<number | null>(null);
+  const [clearance, setClearance] = useState<ClearanceReport | null>(null);
+  const [clearanceBodies, setClearanceBodies] = useState<'parts' | 'groups'>('parts');
+  const [showContacts, setShowContacts] = useState(false);
+  const [selectedClearance, setSelectedClearance] = useState<number | null>(null);
+  const [coaxiality, setCoaxiality] = useState<CoaxialityReport | null>(null);
+  const [onlyDeviations, setOnlyDeviations] = useState(false);
+  const [selectedCoaxial, setSelectedCoaxial] = useState<number | null>(null);
+  const [massSelection, setMassSelection] = useState<number[] | null>(null);
   const [explode, setExplode] = useState<{ view: number | null; progress: number }>({ view: null, progress: 0 });
   const [dragSolve, setDragSolve] = useState<SolveReport | null>(null);
   const [frameKey, setFrameKey] = useState(0);
@@ -455,6 +483,10 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
           setError(null);
           setInterference(null);
           setSelectedPair(null);
+          setClearance(null);
+          setSelectedClearance(null);
+          setCoaxiality(null);
+          setSelectedCoaxial(null);
           await refreshRef.current(opts);
           await takeSnapshot(doc).catch(() => undefined);
           autoRecoverRef.current = true;
@@ -490,10 +522,12 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     snapshotRef.current = saved;
     meshesRef.current = {};
     setMeshes({});
-    setMateSlots([null, null]);
+    setMateSlots(emptySlots());
     setHole(null);
     setSelectedComponent(null);
     setInterference(null);
+    setClearance(null);
+    setCoaxiality(null);
     setExplode({ view: null, progress: 0 });
     setFrameKey((k) => k + 1);
   }, []);
@@ -810,6 +844,16 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     setExporting(true);
   }, [exportRequest]);
 
+  const loadMassReport = async () => {
+    await queueRef.current;
+    const doc = docRef.current;
+    if (!doc) throw new Error('no document');
+    return doc.massProperties();
+  };
+
+  /** Thresholds and modes of the analysis panels: saved in the file, one undo step. */
+  const setAnalysis = (changes: Partial<AnalysisSettings>) => run((d) => d.setAnalysisSettings(changes));
+
   const loadMass = async (): Promise<MassResult> => {
     const doc = docRef.current;
     if (!doc) return { kind: 'empty', reason: 'noBody' };
@@ -881,7 +925,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     const element = await pickedElement(pick);
     if (!element) return;
     if (panel === 'fasteners' || panel === 'pattern') setHole(element);
-    else if (panel === 'mate') setMateSlots((s) => nextMateSlots(s, element));
+    else if (panel === 'mate') setMateSlots((s) => nextMateSlots(s, element, mateNeed));
   };
 
   const onPickComponent = (path: number[] | null, op: SelectOp) => {
@@ -993,7 +1037,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     save: () => void onSave(),
     open: () => openInputRef.current?.click(),
     escape: () => {
-      setMateSlots([null, null]);
+      setMateSlots(emptySlots());
       setHole(null);
       setSelectedComponent(null);
     },
@@ -1001,7 +1045,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       const id = selectedComponent;
       if (id === null) return;
       setSelectedComponent(null);
-      setMateSlots([null, null]);
+      setMateSlots(emptySlots());
       void run((d) => d.removeOccurrence(id));
     },
     fit: () => setFrameKey((k) => k + 1),
@@ -1038,19 +1082,39 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     for (const id of selComponents) {
       for (const p of parts) if (p.path[0] === id) h[pathKey(p.path)] = 'selected';
     }
+    if (panel === 'mass' && massSelection) {
+      for (const p of parts) if (massSelection.every((id, k) => p.path[k] === id)) h[pathKey(p.path)] = 'selected';
+    }
     if (interference) {
       interference.pairs.forEach((pair, i) => {
         if (selectedPair !== null && selectedPair !== i) return;
-        if (pair.kind === 'touching' && !showTouching && selectedPair === null) return;
-        const mark: PartHighlight = pair.kind === 'interference' ? 'interference' : 'touching';
+        const contact = pair.kind === 'touching' || pair.kind === 'coincidentFaces';
+        if (contact && !showTouching && selectedPair === null) return;
+        if (pair.kind === 'fastenerThread' && !showThreads && selectedPair === null) return;
+        const mark: PartHighlight = pair.kind === 'interference' ? 'interference' : pair.kind === 'fastenerThread' ? 'thread' : 'touching';
         for (const idx of [pair.a, pair.b]) {
           const k = pathKey(interference.parts[idx].path);
           if (h[k] !== 'interference') h[k] = mark;
         }
       });
     }
+    if (clearance && panel === 'clearance') {
+      clearance.pairs.forEach((pair, i) => {
+        if (selectedClearance !== null && selectedClearance !== i) return;
+        if (pair.kind === 'contact' && !showContacts && selectedClearance === null) return;
+        for (const idx of [pair.a, pair.b])
+          for (const path of clearance.bodies[idx].paths) h[pathKey(path)] = pair.kind === 'violation' ? 'clearance' : 'touching';
+      });
+    }
+    if (coaxiality && panel === 'coaxiality') {
+      coaxiality.pairs.forEach((pair, i) => {
+        if (selectedCoaxial !== null && selectedCoaxial !== i) return;
+        if (pair.ok && onlyDeviations && selectedCoaxial === null) return;
+        for (const idx of [pair.a, pair.b]) h[pathKey(coaxiality.holes[idx].path)] = pair.ok ? 'thread' : 'interference';
+      });
+    }
     return h;
-  }, [selectedComponent, selComponents, parts, interference, selectedPair, showTouching]);
+  }, [selectedComponent, selComponents, parts, interference, selectedPair, showTouching, showThreads, panel, massSelection, clearance, selectedClearance, showContacts, coaxiality, selectedCoaxial, onlyDeviations]);
 
   // ---------------------------------------------------------------- reference meshes
 
@@ -1136,6 +1200,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     },
     bom,
     interference,
+    clearance,
+    coaxiality,
     explode,
     dragSolve,
     parts,
@@ -1310,7 +1376,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               onSetSuppressed={(id, suppressed) => void run((d) => d.setOccurrence(id, { suppressed }))}
               onRemoveComponent={(id) => {
                 if (selectedComponent === id) setSelectedComponent(null);
-                setMateSlots([null, null]);
+                setMateSlots(emptySlots());
                 void run((d) => d.removeOccurrence(id));
               }}
               onSelectMate={async (m: MateInfo) => {
@@ -1319,7 +1385,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
                     ? pickedElement({ path: r.path, kind: r.kind, index: r.index, point: [0, 0, 0] })
                     : Promise.resolve(null);
                 setPanel('mate');
-                setMateSlots(await Promise.all([el(m.a), el(m.b)]));
+                const slots = await Promise.all([el(m.a), el(m.b), ...(m.extra ?? []).map(el)]);
+                setMateSlots([...slots, ...emptySlots()].slice(0, emptySlots().length));
               }}
               onSuppressMate={(id, s) => void run((d) => d.setMateSuppressed(id, s))}
               onRemoveMate={(id) => void run((d) => d.removeMate(id))}
@@ -1405,14 +1472,15 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
           }}
           frameKey={frameKey}
         />
-        <aside className={`kv-panel pm-right as-right ${panel === 'bom' || panel === 'configurations' ? 'as-right-wide' : ''}`}>
+        <aside className={`kv-panel pm-right as-right ${panel === 'bom' || panel === 'configurations' || panel === 'mass' ? 'as-right-wide' : ''}`}>
           {panel === 'mate' && (
             <MatePanel
               slots={mateSlots}
               requestedType={mateRequest}
-              onClearSlot={(i) => setMateSlots((s) => (i === 0 ? [s[1], null] : [s[0], null]))}
+              onNeed={setMateNeed}
+              onClearSlot={(i) => setMateSlots((s) => s.map((x, k) => (k === i ? null : x)))}
               onAdd={(spec: MateSpec) => {
-                void run((d) => d.addMate(spec)).then((ok) => ok && setMateSlots([null, null]));
+                void run((d) => d.addMate(spec)).then((ok) => ok && setMateSlots(emptySlots()));
               }}
             />
           )}
@@ -1441,15 +1509,26 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               }}
             />
           )}
-          {panel === 'interference' && (
+          {panel === 'interference' && state && (
             <InterferencePanel
               report={interference}
               showTouching={showTouching}
+              showThreads={showThreads}
+              fastenerFilter={state.analysis.fastenerFilter}
+              separateCoincidentFaces={state.analysis.separateCoincidentFaces}
               selectedPair={selectedPair}
               onCheck={async () => {
                 try {
                   await queueRef.current;
-                  setInterference((await docRef.current?.interference()) ?? null);
+                  const settings = state.analysis;
+                  setInterference(
+                    (await docRef.current?.interference({
+                      fastenerFilter: settings.fastenerFilter,
+                      separateCoincidentFaces: settings.separateCoincidentFaces,
+                      volumeTolerance: settings.interferenceVolumeTolerance,
+                      sortByVolume: true,
+                    })) ?? null,
+                  );
                   setSelectedPair(null);
                   setError(null);
                 } catch (e) {
@@ -1457,7 +1536,73 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
                 }
               }}
               onShowTouching={setShowTouching}
+              onShowThreads={setShowThreads}
+              onFastenerFilter={(on) => void setAnalysis({ fastenerFilter: on })}
+              onSeparateCoincidentFaces={(on) => void setAnalysis({ separateCoincidentFaces: on })}
               onSelectPair={setSelectedPair}
+            />
+          )}
+          {panel === 'clearance' && state && (
+            <ClearancePanel
+              settings={state.analysis}
+              report={clearance}
+              bodies={clearanceBodies}
+              showContacts={showContacts}
+              selectedPair={selectedClearance}
+              onBodies={(m) => {
+                setClearanceBodies(m);
+                setClearance(null);
+                setSelectedClearance(null);
+              }}
+              onShowContacts={setShowContacts}
+              onThreshold={(mm) => void setAnalysis({ clearanceThreshold: mm })}
+              onCheck={async () => {
+                try {
+                  await queueRef.current;
+                  const groups =
+                    clearanceBodies === 'groups'
+                      ? state.occurrences.map((o) => ({ name: o.name, members: [[o.id]] }))
+                      : undefined;
+                  setClearance(
+                    (await docRef.current?.clearance({ threshold: state.analysis.clearanceThreshold, groups, includeContacts: true })) ?? null,
+                  );
+                  setSelectedClearance(null);
+                  setError(null);
+                } catch (e) {
+                  if (!isCancelled(e)) fail(e);
+                }
+              }}
+              onSelectPair={setSelectedClearance}
+            />
+          )}
+          {panel === 'coaxiality' && state && (
+            <CoaxialityPanel
+              settings={state.analysis}
+              report={coaxiality}
+              onlyDeviations={onlyDeviations}
+              selectedPair={selectedCoaxial}
+              onOnlyDeviations={setOnlyDeviations}
+              onSettings={(changes) => void setAnalysis(changes)}
+              onCheck={async () => {
+                try {
+                  await queueRef.current;
+                  setCoaxiality((await docRef.current?.coaxiality()) ?? null);
+                  setSelectedCoaxial(null);
+                  setError(null);
+                } catch (e) {
+                  if (!isCancelled(e)) fail(e);
+                }
+              }}
+              onSelectPair={setSelectedCoaxial}
+            />
+          )}
+          {panel === 'mass' && state && (
+            <MassPanel
+              load={loadMassReport}
+              version={state}
+              total={<MassSection load={loadMass} version={state} />}
+              selectedPath={massSelection}
+              onSelect={setMassSelection}
             />
           )}
           {panel === 'bom' && (

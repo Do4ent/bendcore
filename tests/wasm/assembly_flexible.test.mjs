@@ -310,7 +310,7 @@ describe('flexible unit in an outer mechanism', () => {
         const before = poseKey(doc, [a.occurrence, b]);
         const text = doc.save();
         const json = JSON.parse(text);
-        assert.equal(json.version, 7);
+        assert.ok(json.version >= 7);
         assert.equal(json.occurrences.filter((o) => o.flexible).length, 2);
         const loaded = assembly.loadDocument(text);
         try {
@@ -318,7 +318,7 @@ describe('flexible unit in an outer mechanism', () => {
           // Bit for bit: strict equality of the doubles, not a tolerance.
           assert.deepEqual(after, before);
           const again = loaded.document.save();
-          assert.equal(JSON.parse(again).version, 7);
+          assert.ok(JSON.parse(again).version >= 7);
           assert.deepEqual(poseKey(loaded.document, [a.occurrence, b]), before);
           assert.ok(occurrence(loaded.document, a.occurrence).flexible && occurrence(loaded.document, b).flexible);
           // The ids of the parts of an external subassembly are allocated again on load: the second

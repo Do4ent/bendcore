@@ -46,6 +46,13 @@ struct MateDiagnostic {
     double residualNorm = 0.0;
 };
 
+// Состояние предельного сопряжения в решении (метод активного набора).
+struct LimitStatus {
+    MateId id = 0;
+    LimitState state = LimitState::Inactive;
+    double measure = 0.0;  // расстояние (мм) или угол (рад) в решении
+};
+
 struct SubsystemReport {
     std::vector<ComponentId> components;  // нефиксированные компоненты подсистемы
     std::vector<MateId> mates;
@@ -60,6 +67,8 @@ struct SubsystemReport {
     // Сопряжения с ненулевой невязкой в точке минимума (только при Conflicting).
     std::vector<MateId> conflictingMates;
     std::vector<MateDiagnostic> mateDiagnostics;
+    // Предельные сопряжения подсистемы: неактивные не входят в систему и не уменьшают dof.
+    std::vector<LimitStatus> limits;
 };
 
 struct SolveResult {

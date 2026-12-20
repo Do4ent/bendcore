@@ -2,11 +2,22 @@
 
 #include <bendcore/assembly_v2/interference.hpp>
 
+#include "cylinders.hpp"
+#include "pair_runner.hpp"
+
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
+#include <GeomAbs_SurfaceType.hxx>
+#include <gp_Ax2.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <OSD_ThreadPool.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepGProp.hxx>
+#include <gp_Cone.hxx>
+#include <gp_Cylinder.hxx>
+#include <gp_Sphere.hxx>
 #include <GProp_GProps.hxx>
 #include <NCollection_List.hxx>
 #include <gp_Pln.hxx>
@@ -40,6 +51,8 @@ const char* toString(ContactKind kind) noexcept {
     switch (kind) {
         case ContactKind::Interference: return "Interference";
         case ContactKind::Touching: return "Touching";
+        case ContactKind::FastenerThread: return "FastenerThread";
+        case ContactKind::CoincidentFaces: return "CoincidentFaces";
     }
     return "Unknown";
 }
@@ -166,63 +179,142 @@ std::vector<Piece> splitByGrid(const TopoDS_Shape& shape, const Bnd_Box& box, in
     return pieces;
 }
 
-// Параллельный перебор для проверки пересечений (docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 6,
-// «Параллельный расчёт»): индексы [0, count) на потоках пула OCCT по умолчанию
-// (OSD_ThreadPool::DefaultPool(): в native — по числу ядер, в WebAssembly с pthreads —
-// wasm::threadCount(), в однопоточной сборке — только вызывающий поток). Задания раздаются по
-// одному (атомарный счётчик пула): тяжёлые пары не ждут друг друга. Вложенные параллельные
-// алгоритмы OCCT (BOP, BRepExtrema) внутри задания не находят свободных потоков пула и считаются
-// в потоке задания.
-//
-// privateShape(thread, shape) — копия формы (BRepBuilderAPI_Copy вместе с геометрией), одна на
-// поток и форму: булева операция и расстояние одного потока не касаются топологии, которую в это
-// время читает другой (экземпляры одной детали — общие TShape). Без параллельного запуска
-// (thread = -1) копий нет — форма как есть.
-class PairRunner {
-public:
-    explicit PairRunner(bool parallel) {
-#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
-        parallel = false;  // WebAssembly without pthreads: no threads to start
-#endif
-        const occ::handle<OSD_ThreadPool>& pool = OSD_ThreadPool::DefaultPool();
-        if (parallel && !pool.IsNull() && pool->NbThreads() > 1) pool_ = pool.get();
-        copies_.resize(pool_ ? static_cast<std::size_t>(pool_->NbThreads()) : 0);
-    }
 
-    template <typename Fn>
-    void forEach(std::size_t count, Fn&& fn) {
-        if (count == 0) return;
-        if (pool_ && count > 1) {
-            OSD_ThreadPool::Launcher launcher(*pool_, static_cast<int>(std::min<std::size_t>(count, pool_->NbThreads())));
-            if (launcher.NbThreads() > 1) {
-                launcher.Perform(0, static_cast<int>(count),
-                                 [&fn](int thread, int k) { fn(thread, static_cast<std::size_t>(k)); });
-                return;
-            }
-        }
-        for (std::size_t k = 0; k < count; ++k) fn(-1, k);
-    }
-
-    const TopoDS_Shape& privateShape(int thread, const TopoDS_Shape& shape) {
-        if (thread < 0 || static_cast<std::size_t>(thread) >= copies_.size()) return shape;
-        auto& mine = copies_[static_cast<std::size_t>(thread)];
-        const auto [first, last] = mine.equal_range(shape.TShape().get());
-        for (auto it = first; it != last; ++it)
-            if (it->second.original.IsEqual(shape)) return it->second.copy;
-        BRepBuilderAPI_Copy copy(shape, true, false);
-        if (!copy.IsDone()) throw Standard_Failure("BRepBuilderAPI_Copy failed for a part of the interference check");
-        return mine.emplace(shape.TShape().get(), Copied{shape, copy.Shape()})->second.copy;
-    }
-
-private:
-    struct Copied {
-        TopoDS_Shape original;  // держит TShape: адрес ключа не переиспользуется
-        TopoDS_Shape copy;
-    };
-    OSD_ThreadPool* pool_ = nullptr;
-    // По потоку: TShape исходной формы -> копии (одна на размещение и ориентацию).
-    std::vector<std::unordered_multimap<const TopoDS_TShape*, Copied>> copies_;
+// Резьбовое пересечение крепежа (docs/assembly/ANALYSIS.md, раздел 4): ось и радиусы кольца, в котором
+// должно лежать всё пересечение стандартного изделия и детали с соосным отверстием.
+struct ThreadRing {
+    Vec3 point = Vec3::Zero();
+    Vec3 direction = Vec3::UnitZ();
+    double outer = 0.0;  // радиус стержня
+    double inner = 0.0;  // радиус отверстия
+    double lo = 0.0;     // протяжённость по оси от point, мм
+    double hi = 0.0;
 };
+
+constexpr double kMinHoleCoverage = 3.1;  // рад (чуть меньше π): половины разрезного отверстия тоже отверстие
+
+std::optional<ThreadRing> findThreadRing(const std::vector<detail::CylinderGroup>& shafts,
+                                         const std::vector<detail::CylinderGroup>& holes,
+                                         const InterferenceOptions& options) {
+    const detail::CylinderGroup* shank = nullptr;
+    for (const detail::CylinderGroup& g : shafts)
+        if (!shank || g.tMax - g.tMin > shank->tMax - shank->tMin) shank = &g;
+    if (!shank) return std::nullopt;
+    std::optional<ThreadRing> best;
+    for (const detail::CylinderGroup& h : holes) {
+        if (std::abs(std::abs(h.direction.dot(shank->direction)) - 1.0) > 1e-9) continue;
+        if (detail::distanceToLine(h.point, shank->point, shank->direction) > options.threadAxisTolerance) continue;
+        if (!(h.radius < shank->radius) || h.radius < shank->radius * (1.0 - options.threadDepthRatio)) continue;
+        const double shift = (h.point - shank->point).dot(shank->direction);
+        const bool same = h.direction.dot(shank->direction) > 0.0;
+        const double lo = same ? shift + h.tMin : shift - h.tMax;
+        const double hi = same ? shift + h.tMax : shift - h.tMin;
+        if (hi < shank->tMin || lo > shank->tMax) continue;  // отверстие не там, где стержень
+        if (best && best->inner <= h.radius) continue;
+        ThreadRing r;
+        r.point = shank->point;
+        r.direction = shank->direction;
+        r.outer = shank->radius;
+        r.inner = h.radius;
+        r.lo = std::min(shank->tMin, lo) - 1.0;
+        r.hi = std::max(shank->tMax, hi) + 1.0;
+        best = r;
+    }
+    return best;
+}
+
+// Объём части пересечения вне кольца ring (снаружи цилиндра радиуса outer и внутри цилиндра
+// радиуса inner); ошибка булевой операции — вся часть вне кольца.
+double volumeOutsideRing(const TopoDS_Shape& common, const ThreadRing& ring, const kernel::BooleanOptions& boolean,
+                         double commonVolume) {
+    const double eps = 1e-5 * std::max(1.0, ring.outer);
+    auto cylinder = [&](double radius) {
+        const gp_Pnt o(ring.point.x() + ring.direction.x() * ring.lo, ring.point.y() + ring.direction.y() * ring.lo,
+                       ring.point.z() + ring.direction.z() * ring.lo);
+        return BRepPrimAPI_MakeCylinder(gp_Ax2(o, gp_Dir(ring.direction.x(), ring.direction.y(), ring.direction.z())),
+                                        radius, ring.hi - ring.lo)
+            .Shape();
+    };
+    double outside = 0.0;
+    auto big = kernel::booleanOp(kernel::BooleanType::Cut, common, cylinder(ring.outer + eps), boolean);
+    if (!big) return commonVolume;
+    outside += big.value().volume;
+    if (ring.inner - eps > 0.0) {
+        auto small = kernel::booleanOp(kernel::BooleanType::Common, common, cylinder(ring.inner - eps), boolean);
+        if (!small) return commonVolume;
+        outside += small.value().volume;
+    }
+    return outside;
+}
+
+// Площадь, на которой грани деталей a и b совпадают (одна плоскость, цилиндр, сфера или конус в
+// пределах tolerance). Формы — копии потока.
+double coincidentFaceArea(const TopoDS_Shape& a, const TopoDS_Shape& b, double tolerance) {
+    struct Face {
+        TopoDS_Face face;
+        Bnd_Box box;
+        GeomAbs_SurfaceType type;
+    };
+    auto collect = [&](const TopoDS_Shape& shape) {
+        std::vector<Face> out;
+        for (TopExp_Explorer e(shape, TopAbs_FACE); e.More(); e.Next()) {
+            Face f;
+            f.face = TopoDS::Face(e.Current());
+            const GeomAbs_SurfaceType t = BRepAdaptor_Surface(f.face).GetType();
+            if (t != GeomAbs_Plane && t != GeomAbs_Cylinder && t != GeomAbs_Sphere && t != GeomAbs_Cone) continue;
+            f.type = t;
+            BRepBndLib::AddOptimal(f.face, f.box, false, false);
+            f.box.Enlarge(tolerance);
+            out.push_back(std::move(f));
+        }
+        return out;
+    };
+    auto sameSurface = [&](const Face& x, const Face& y) {
+        const BRepAdaptor_Surface sx(x.face), sy(y.face);
+        auto vec = [](const gp_Pnt& p) { return Vec3(p.X(), p.Y(), p.Z()); };
+        auto dir = [](const gp_Dir& d) { return Vec3(d.X(), d.Y(), d.Z()); };
+        switch (x.type) {
+            case GeomAbs_Plane: {
+                const gp_Pln px = sx.Plane(), py = sy.Plane();
+                const Vec3 n = dir(px.Axis().Direction());
+                return std::abs(std::abs(n.dot(dir(py.Axis().Direction()))) - 1.0) < 1e-9 &&
+                       std::abs((vec(py.Location()) - vec(px.Location())).dot(n)) <= tolerance;
+            }
+            case GeomAbs_Cylinder: {
+                const gp_Cylinder cx = sx.Cylinder(), cy = sy.Cylinder();
+                const Vec3 d = dir(cx.Axis().Direction());
+                return std::abs(cx.Radius() - cy.Radius()) <= tolerance &&
+                       std::abs(std::abs(d.dot(dir(cy.Axis().Direction()))) - 1.0) < 1e-9 &&
+                       detail::distanceToLine(vec(cy.Location()), vec(cx.Location()), d) <= tolerance;
+            }
+            case GeomAbs_Sphere: {
+                const gp_Sphere qx = sx.Sphere(), qy = sy.Sphere();
+                return std::abs(qx.Radius() - qy.Radius()) <= tolerance &&
+                       (vec(qx.Location()) - vec(qy.Location())).norm() <= tolerance;
+            }
+            case GeomAbs_Cone: {
+                const gp_Cone kx = sx.Cone(), ky = sy.Cone();
+                const Vec3 d = dir(kx.Axis().Direction());
+                return std::abs(std::abs(kx.SemiAngle()) - std::abs(ky.SemiAngle())) < 1e-9 &&
+                       std::abs(std::abs(d.dot(dir(ky.Axis().Direction()))) - 1.0) < 1e-9 &&
+                       (vec(kx.Apex()) - vec(ky.Apex())).norm() <= tolerance;
+            }
+            default: return false;
+        }
+    };
+    const std::vector<Face> fa = collect(a), fb = collect(b);
+    double area = 0.0;
+    for (const Face& x : fa)
+        for (const Face& y : fb) {
+            if (x.type != y.type || x.box.IsOut(y.box) || !sameSurface(x, y)) continue;
+            BRepAlgoAPI_Common common(x.face, y.face);
+            if (!common.IsDone() || common.Shape().IsNull()) continue;
+            GProp_GProps g;
+            BRepGProp::SurfaceProperties(common.Shape(), g);
+            area += g.Mass();
+        }
+    return area;
+}
 
 }  // namespace
 
@@ -244,7 +336,7 @@ Result<InterferenceReport> checkInterference(std::vector<PlacedOccurrence> parts
     };
     // Каждый этап ниже пишет только в свои ячейки (по детали или по кандидату); итог собирается
     // в порядке кандидатов — отчёт не зависит от числа потоков.
-    PairRunner runner(options.parallelPairs);
+    detail::PairRunner runner(options.parallelPairs);
     try {
         // Габариты, расширенные на допуск касания: касающиеся детали остаются кандидатами.
         std::vector<Bnd_Box> boxes(n);
@@ -308,6 +400,28 @@ Result<InterferenceReport> checkInterference(std::vector<PlacedOccurrence> parts
             prepareFaces(rep.parts[used[k]].shape, faceEnlarge, faces[used[k]]);
         });
 
+        // Фильтр «крепёж в отверстиях»: цилиндры стержней стандартных изделий и отверстия деталей
+        // их пар (только чтение формы).
+        std::vector<char> isFastener(n, 0);
+        std::vector<std::vector<detail::CylinderGroup>> shafts(n), holes(n);
+        if (options.fastenerFilter) {
+            for (std::size_t p = 0; p < n; ++p)
+                isFastener[p] = rep.parts[p].fastener ||
+                                std::find(options.fastenerDefinitions.begin(), options.fastenerDefinitions.end(),
+                                          rep.parts[p].definition) != options.fastenerDefinitions.end();
+            std::vector<char> withFastener(n, 0);
+            for (const auto& [i, j] : candidates)
+                if (isFastener[i] || isFastener[j]) withFastener[i] = withFastener[j] = 1;
+            std::vector<std::size_t> need;
+            for (std::size_t p = 0; p < n; ++p)
+                if (withFastener[p]) need.push_back(p);
+            runner.forEach(need.size(), [&](int, std::size_t k) {
+                const std::size_t p = need[k];
+                holes[p] = detail::findCylinderGroups(rep.parts[p].shape, true, kMinHoleCoverage);
+                if (isFastener[p]) shafts[p] = detail::findCylinderGroups(rep.parts[p].shape, false, kMinHoleCoverage);
+            });
+        }
+
         // Этап 2: отбор по габаритам граней (классификация точки — только чтение).
         std::vector<char> kept(nc, 1);
         runner.forEach(nc, [&](int, std::size_t k) {
@@ -362,6 +476,15 @@ Result<InterferenceReport> checkInterference(std::vector<PlacedOccurrence> parts
             const auto [i, j] = candidates[k];
             Outcome& out = outcomes[k];
             try {
+                std::optional<ThreadRing> ring;
+                double outsideRing = 0.0;
+                if (options.fastenerFilter && (isFastener[i] || isFastener[j])) {
+                    for (const auto& [f, o] : {std::pair{i, j}, std::pair{j, i}}) {
+                        if (!isFastener[f]) continue;
+                        ring = findThreadRing(shafts[f], holes[o], options);
+                        if (ring) break;
+                    }
+                }
                 // Куски обеих деталей рядом с другой деталью (мелкая деталь — один кусок, она сама).
                 auto local = [&](std::size_t p, const Bnd_Box& other) {
                     std::vector<const Piece*> pieces;
@@ -389,9 +512,13 @@ Result<InterferenceReport> checkInterference(std::vector<PlacedOccurrence> parts
                             return;
                         }
                         volume += common.value().volume;
+                        if (ring && common.value().volume > 0.0 && !common.value().shape.IsNull())
+                            outsideRing += volumeOutsideRing(common.value().shape, *ring, options.boolean, common.value().volume);
                     }
                 if (volume > options.volumeTolerance) {
-                    out.pair = InterferencePair{i, j, ContactKind::Interference, volume, 0.0};
+                    const bool thread = ring && outsideRing <= options.volumeTolerance + 1e-6 * volume;
+                    out.pair = InterferencePair{i, j, thread ? ContactKind::FastenerThread : ContactKind::Interference,
+                                                volume, 0.0, 0.0};
                     return;
                 }
                 if (!options.reportTouching || near.empty()) return;
@@ -409,8 +536,17 @@ Result<InterferenceReport> checkInterference(std::vector<PlacedOccurrence> parts
                     }
                     distance = std::min(distance, dist.Value());
                 }
-                if (distance <= options.contactTolerance)
-                    out.pair = InterferencePair{i, j, ContactKind::Touching, std::max(volume, 0.0), distance};
+                if (distance <= options.contactTolerance) {
+                    ContactKind kind = ContactKind::Touching;
+                    double area = 0.0;
+                    if (options.separateCoincidentFaces) {
+                        area = coincidentFaceArea(runner.privateShape(thread, rep.parts[i].shape),
+                                                  runner.privateShape(thread, rep.parts[j].shape),
+                                                  std::max(options.contactTolerance, 1e-7));
+                        if (area >= options.coincidentAreaTolerance) kind = ContactKind::CoincidentFaces;
+                    }
+                    out.pair = InterferencePair{i, j, kind, std::max(volume, 0.0), distance, area};
+                }
             } catch (const Standard_Failure& e) {
                 out.error = Error{ErrorCode::OperationFailed, std::string("OCCT exception in interference check: ") + e.what()};
             } catch (const std::exception& e) {
@@ -424,6 +560,25 @@ Result<InterferenceReport> checkInterference(std::vector<PlacedOccurrence> parts
             if (!o.pair) continue;
             rep.pairs.push_back(*o.pair);
             if (o.pair->kind == ContactKind::Interference) rep.totalVolume += o.pair->volume;
+            if (o.pair->kind == ContactKind::FastenerThread) rep.fastenerVolume += o.pair->volume;
+        }
+        if (options.sortByVolume) {
+            auto rank = [](ContactKind k) {
+                switch (k) {
+                    case ContactKind::Interference: return 0;
+                    case ContactKind::FastenerThread: return 1;
+                    case ContactKind::CoincidentFaces: return 2;
+                    case ContactKind::Touching: return 3;
+                }
+                return 4;
+            };
+            auto key = [](const InterferencePair& p) {
+                return p.kind == ContactKind::CoincidentFaces ? p.coincidentArea : p.volume;
+            };
+            std::stable_sort(rep.pairs.begin(), rep.pairs.end(), [&](const InterferencePair& x, const InterferencePair& y) {
+                if (rank(x.kind) != rank(y.kind)) return rank(x.kind) < rank(y.kind);
+                return key(x) > key(y);
+            });
         }
     } catch (const Standard_Failure& e) {
         return Error{ErrorCode::OperationFailed, std::string("OCCT exception in interference check: ") + e.what()};

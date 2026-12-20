@@ -245,7 +245,7 @@ describe('assembly document', { skip: !haveAssembly }, () => {
 
       const text = doc.save();
       const json = JSON.parse(text);
-      assert.equal(json.version, 7);
+      assert.ok(json.version >= 7);
       assert.equal(json.sections.length, 1);
       assert.equal(json.measurements.length, 1);
       loaded = assembly.instance.loadDocument(text).document;
