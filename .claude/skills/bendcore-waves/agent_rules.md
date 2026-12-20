@@ -10,7 +10,7 @@
 - Сборка native: cmake -S . -B build-occt -G Ninja -DCMAKE_BUILD_TYPE=Release -DBENDCORE_WITH_OCCT=ON -DBENDCORE_OCCT_DIR=/home/user/bendcore/third_party/occt-install-checked ; cmake --build build-occt -j2 ; ctest --test-dir build-occt -j2 -E 'wasm|performance|stress|fuzz'. Release, а не RelWithDebInfo: сборка в разы меньше на диске (три агента делят ~50 ГБ).
 - WASM: source /root/emsdk/emsdk_env.sh; st — OCCT /home/user/bendcore/third_party/occt-install-wasm-checked, mt — -DBENDCORE_WASM_THREADS=ON и occt-install-wasm-mt (смотри scripts/accept_branch.sh, как конфигурируются build-wasm-all и build-wasm-mt). node-тесты tests/wasm/*.test.mjs в st и mt; добавь свой node-тест в cmake/wasm_modeling.cmake.
 - UI: React + three.js (src/ui/modeling, src/ui/kernel/KernelViewport.tsx), лента, панели, дерево. Playwright: web/part-modeler/playwright.config.ts, --trace off, PLAYWRIGHT_CHROMIUM_EXECUTABLE=/opt/pw-browsers/chromium-1243/chrome-linux64/chrome, переменные BENDCORE_*_WASM_DIR на свои каталоги, st (BENDCORE_WASM_MT=off) и mt. Используй свой порт (PORT/переменную из конфига), чтобы не мешать другим агентам. Перед щелчком по модели в тесте жди data-frames и data-pick-mode вьюпорта.
-- npx tsc --noEmit -p . и npx jest — зелёные.
+- npx tsc --noEmit -p . и npx jest — зелёные. Если в worktree нет node_modules (или в нём нет three, @tabler/icons) — `ln -s /home/user/bendcore/node_modules node_modules` перед Jest и tsc; не устанавливай пакеты.
 - Диск общий и ограничен: после проверки удаляй build-wasm-*; не держи больше одной копии сборки. При «No space left» удаляй свои артефакты.
 - Коммить в свою ветку worktree с трейлером в конце каждого сообщения:
   Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
