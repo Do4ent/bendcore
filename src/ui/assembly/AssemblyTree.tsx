@@ -141,7 +141,7 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
                       {o.flexible ? t('assembly.tree.makeRigidShort') : t('assembly.tree.makeFlexibleShort')}
                     </button>
                   )}
-                  {o.kind === 'assembly' && onEditSubassembly && state.definitions.find((d) => d.id === o.definition)?.editable && (
+                  {o.kind === 'assembly' && onEditSubassembly && state.definitions?.find((d) => d.id === o.definition)?.editable && (
                     <button
                       type="button"
                       data-testid={`edit-in-place-${o.id}`}
