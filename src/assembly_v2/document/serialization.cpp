@@ -289,7 +289,9 @@ constexpr MateType kMateTypes[] = {MateType::Coincident, MateType::Concentric, M
                                    MateType::Angle,      MateType::Parallel,   MateType::Perpendicular,
                                    MateType::Tangent,    MateType::Rigid,      MateType::Gear,
                                    MateType::LimitDistance, MateType::LimitAngle, MateType::Symmetric,
-                                   MateType::Width};
+                                   MateType::Width,      MateType::Cam,        MateType::Slot,
+                                   MateType::Path,       MateType::Screw,      MateType::RackPinion,
+                                   MateType::Hinge,      MateType::Universal,  MateType::LinearCoupling};
 constexpr EntityUse kUses[] = {EntityUse::Auto, EntityUse::Axis, EntityUse::Point};
 constexpr PatternKind kPatternKinds[] = {PatternKind::Linear, PatternKind::Circular, PatternKind::Feature,
                                          PatternKind::Curve,  PatternKind::Chain,    PatternKind::Points,
@@ -769,8 +771,13 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                       {"suppressed", m.suppressed},
                       {"bound", json::array({boundJson(m.bound[0]), boundJson(m.bound[1])})}};
             // v6: сопряжения уровня 2. Поля пишутся только когда задействованы.
-            if (m.spec.type == MateType::LimitDistance || m.spec.type == MateType::LimitAngle)
+            if (m.spec.type == MateType::LimitDistance || m.spec.type == MateType::LimitAngle ||
+                m.spec.type == MateType::Hinge || m.spec.type == MateType::Path)
                 j["valueMax"] = m.spec.valueMax;
+            // v11: механические сопряжения.
+            if (m.spec.leftHanded) j["leftHanded"] = true;
+            if (m.spec.followTangent) j["followTangent"] = true;
+            if (!m.mechPhase.empty()) j["mechPhase"] = m.mechPhase;
             if (m.spec.lockRotation) j["lockRotation"] = true;
             if (m.lockPhase) j["lockPhase"] = *m.lockPhase;
             if (!m.spec.extra.empty()) {
@@ -1430,6 +1437,17 @@ private:
             // v6: сопряжения уровня 2 (в v1–v5 полей нет — значения по умолчанию).
             dm.spec.valueMax = m.contains("valueMax") ? number(m, "valueMax") : 0.0;
             dm.spec.lockRotation = flag(m, "lockRotation");
+            // v11: механические сопряжения (в v1–v10 полей нет).
+            dm.spec.leftHanded = flag(m, "leftHanded");
+            dm.spec.followTangent = flag(m, "followTangent");
+            if (m.contains("mechPhase")) {
+                const json& ph = m.at("mechPhase");
+                if (!ph.is_array() || ph.size() > 8) bad("mate mechPhase must be an array of up to eight numbers");
+                for (const json& v : ph) {
+                    if (!v.is_number()) bad("mate mechPhase must contain numbers");
+                    dm.mechPhase.push_back(v.get<double>());
+                }
+            }
             if (m.contains("lockPhase")) dm.lockPhase = number(m, "lockPhase");
             if (dm.spec.lockRotation && !dm.lockPhase)
                 bad("mate " + std::to_string(dm.id) + " locks rotation but has no lockPhase");
@@ -1438,11 +1456,18 @@ private:
                 if (!extra.is_array()) bad("mate extra must be an array");
                 for (const json& e : extra) dm.spec.extra.push_back(readRef(e, pathError, container));
             }
-            const bool needsExtra = dm.spec.type == MateType::Symmetric || dm.spec.type == MateType::Width;
-            if (needsExtra && dm.spec.extra.size() != (dm.spec.type == MateType::Width ? 2u : 1u))
+            const bool needsExtra = dm.spec.type == MateType::Symmetric || dm.spec.type == MateType::Width ||
+                                    dm.spec.type == MateType::Hinge;
+            const bool chain = dm.spec.type == MateType::Cam || dm.spec.type == MateType::Slot || dm.spec.type == MateType::Path;
+            if (needsExtra && dm.spec.extra.size() != (dm.spec.type == MateType::Symmetric ? 1u : 2u))
                 bad("mate " + std::to_string(dm.id) + " has a wrong number of extra references");
-            if (!needsExtra && dm.spec.type != MateType::Angle && !dm.spec.extra.empty())
+            if (!needsExtra && !chain && dm.spec.type != MateType::Angle && !dm.spec.extra.empty())
                 bad("mate " + std::to_string(dm.id) + " must not have extra references");
+            const MateType mt = dm.spec.type;
+            const std::size_t phaseSize = mt == MateType::Screw || mt == MateType::RackPinion || mt == MateType::Universal ? 2
+                                          : mt == MateType::Hinge ? 1 : mt == MateType::LinearCoupling ? 8 : 0;
+            if (dm.mechPhase.size() != phaseSize)
+                bad("mate " + std::to_string(dm.id) + " has a wrong mechPhase size");
             dm.extraBound.resize(dm.spec.extra.size());
             dm.suppressed = flag(m, "suppressed");
             dm.brokenReason = text(m, "broken");

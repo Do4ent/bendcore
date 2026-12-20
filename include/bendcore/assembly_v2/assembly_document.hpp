@@ -309,8 +309,18 @@ struct MateSpec {
     // Дополнительные ссылки: Symmetric — [плоскость симметрии]; Width — [вторая грань a, вторая
     // грань b] (грани пары — на том же вхождении верхнего уровня, что a и b; value — доля, 0.5 —
     // центр); Angle — [опорное направление] (необязательно: с ним Aligned / AntiAligned задаёт
-    // ориентированный угол +θ / −θ). Для остальных типов пусто.
+    // ориентированный угол +θ / −θ); Hinge — [плоскость a, плоскость b] (совпадают; грани на вхождениях a и b);
+    // Cam — остальные грани цепочки кулачка (b — первая; все на вхождении b); Slot / Path — остальные рёбра
+    // цепочки средней кривой (b — первое). Для остальных типов пусто.
     std::vector<GeometryRef> extra;
+    // A2 (docs/assembly/SOLVER.md, раздел 2.2): Screw — value шаг (мм/оборот), leftHanded — левая резьба;
+    // Cam — value радиус толкателя (0 — радиус цилиндра/сферы a); Path — followTangent: ось a вдоль
+    // касательной, value — рыскание, valueMax — тангаж (рад); RackPinion — value делительный радиус
+    // (0 — радиус цилиндра a); Hinge — value, valueMax пределы угла (рад) от положения при добавлении
+    // (предел задан, если valueMax > value); Universal — value угол входной вилки от плоскости валов
+    // при добавлении (рад); LinearCoupling — value коэффициент k.
+    bool leftHanded = false;
+    bool followTangent = false;
 
     // Стороны сопряжения по порядку: a, b, extra[0], ...
     std::size_t sideCount() const { return 2 + extra.size(); }
@@ -339,6 +349,26 @@ struct MateSpec {
     static MateSpec orientedAngle(GeometryRef a, GeometryRef b, GeometryRef reference, double radians,
                                   Alignment al = Alignment::Aligned);
     static MateSpec lockedConcentric(GeometryRef a, GeometryRef b, Alignment al = Alignment::Closest);
+
+    // ---- механические сопряжения (A2)
+    // Кулачок: follower — точка, сфера или цилиндр; camFaces — грани цепочки (одно вхождение).
+    static MateSpec cam(GeometryRef follower, std::vector<GeometryRef> camFaces, double followerRadius = 0.0,
+                        Alignment side = Alignment::Closest);
+    // Паз: follower — точка или ось; centerEdges — рёбра средней кривой паза (одно вхождение).
+    static MateSpec slot(GeometryRef follower, std::vector<GeometryRef> centerEdges);
+    static MateSpec path(GeometryRef follower, std::vector<GeometryRef> curveEdges, bool followTangent = false,
+                         double yaw = 0.0, double pitch = 0.0, Alignment al = Alignment::Closest);
+    static MateSpec screw(GeometryRef a, GeometryRef b, double pitch, bool leftHanded = false,
+                          Alignment al = Alignment::Closest);
+    static MateSpec rackPinion(GeometryRef pinion, GeometryRef rack, double pitchRadius = 0.0,
+                               Alignment al = Alignment::Closest);
+    static MateSpec hinge(GeometryRef axisA, GeometryRef planeA, GeometryRef axisB, GeometryRef planeB,
+                          Alignment al = Alignment::Closest);
+    static MateSpec hingeLimited(GeometryRef axisA, GeometryRef planeA, GeometryRef axisB, GeometryRef planeB,
+                                 double minRadians, double maxRadians, Alignment al = Alignment::Closest);
+    static MateSpec universal(GeometryRef shaftA, GeometryRef shaftB, double inputAngle = 0.0,
+                              Alignment al = Alignment::Closest);
+    static MateSpec linearCoupling(GeometryRef a, GeometryRef b, double ratio);
 };
 
 // Разрешённая сторона сопряжения: индекс элемента, его сигнатура (в СК детали) и
@@ -386,6 +416,7 @@ struct DocumentMate {
     std::optional<double> lockPhase;  // Concentric с lockRotation: относительный угол осей при добавлении
     std::optional<Transform> rigidRelative;  // Rigid: положение b в СК a
     std::optional<Eigen::Vector2d> gearPhase;  // Gear: углы осей a и b при добавлении (gearAngles)
+    std::vector<double> mechPhase;             // A2: состояние отсчёта (initialMechPhase), раскладка — Mate::phase
     std::string brokenReason;                // не пусто: ссылка не разрешилась, сопряжение не решается
     bool suppressed = false;                 // подавлено пользователем: не решается
     bool broken() const { return !brokenReason.empty(); }
@@ -1068,14 +1099,15 @@ public:
     Status saveFile(const std::string& path, const SaveOptions& options = {}) const;
     static kernel::Result<LoadedAssembly> loadFile(const std::string& path,
                                                    std::shared_ptr<const modeling::FeatureRegistry> registry);
-    // v10 — датчики "sensors" и настройки визуализации "visualization" (docs/assembly/ANALYSIS.md); v9 — массивы уровня 2,
+    // v11 — механические сопряжения (кулачок, паз, путь, винт, рейка-шестерня, шарнир, кардан, линейная связь:
+    // поля "leftHanded", "followTangent", "mechPhase" сопряжения, раздел 10.5); v10 — датчики "sensors" и настройки визуализации "visualization" (docs/assembly/ANALYSIS.md); v9 — массивы уровня 2,
     // пропуск «skip», зеркальная деталь «mirror» (раздел 5); v8 — переопределённая масса покупного изделия (свойства
     // определения "massOverride", "centerOfMass") и пороги анализа "analysis"; v7 — гибкие подсборки (флаг и положения
     // компонентов у вхождения, сопряжения определений, вложенные вхождения в шагах разнесённого вида);
     // v6 — сопряжения уровня 2 (valueMax, extra, lockRotation, lockPhase); v5 — сохранённые «sections» и «measurements»,
     // v4 — справочные сетки «referenceMeshes», v3 — таблица исполнений «configurations»
     // (v1–v3 читаются).
-    static constexpr int kFormatVersion = 10;
+    static constexpr int kFormatVersion = 11;
 
     // ---- обмен STEP (структура, имена, цвета, положения; сопряжения в STEP не пишутся)
     kernel::Result<kernel::AssemblyDocument> toXcaf() const;
@@ -1097,6 +1129,8 @@ private:
     kernel::Result<Transform> componentPose(const OccurrencePath& path) const;
     // Сущность ссылки в СК самой детали (компонент гибкой подсборки).
     kernel::Result<Entity> localEntityForBound(const GeometryRef& ref, const BoundElement& bound) const;
+    // Грань или ребро направляющей кулачка/паза/пути в СК компонента решателя.
+    kernel::Result<TopoDS_Shape> guideShape(const GeometryRef& ref, const BoundElement& bound) const;
     bool sameComponent(const GeometryRef& a, const GeometryRef& b) const;
     // Все списки сопряжений: верхнего уровня и определений.
     std::vector<std::vector<DocumentMate>*> mateLists();
