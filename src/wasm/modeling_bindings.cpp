@@ -3226,6 +3226,73 @@ val docRemoveSection(std::uint32_t handle, val id) {
     return withDocument(handle, [&](m::PartDocument& doc) { return status(doc.removeSection(requireString(id, "id"))); });
 }
 
+// ------------------------------------------------------------------ mate references (A1b)
+
+val mateReferenceInfoJs(const m::MateReferenceInfo& i) {
+    val o = val::object();
+    o.set("id", i.saved.id);
+    o.set("name", i.saved.name);
+    o.set("use", std::string(m::toString(i.saved.use)));
+    o.set("kind", std::string(m::toString(i.saved.element.kind)));
+    o.set("dangling", i.dangling);
+    o.set("reason", i.reason);
+    o.set("elementName", i.dangling ? i.saved.element.name : i.elementName);
+    o.set("index", i.dangling ? val::null() : val(static_cast<double>(i.index)));
+    return o;
+}
+
+// Mate references of the part, found again on every call: [{id, name, use, kind, dangling, reason,
+// elementName, index}]; index is null for a dangling one.
+val docMateReferences(std::uint32_t handle) {
+    return withDocument(handle, [](m::PartDocument& doc) {
+        val out = val::array();
+        for (const m::MateReferenceInfo& i : doc.mateReferences()) out.call<void>("push", mateReferenceInfoJs(i));
+        return success(out);
+    });
+}
+
+m::MateReferenceUse mateReferenceUseOf(const val& v, const std::string& what) {
+    const auto use = m::mateReferenceUseFromString(requireString(v, what));
+    if (!use) throw InputError(what + " must be 'auto', 'axis' or 'point'");
+    return *use;
+}
+
+// spec {name, kind: 'face'|'edge'|'vertex', index, use?} with the index of the final shape -> id.
+val docAddMateReference(std::uint32_t handle, val spec) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const std::string name = requireString(spec["name"], "spec.name");
+        const auto kind = m::elementKindFromString(requireString(spec["kind"], "spec.kind"));
+        if (!kind) throw InputError("spec.kind must be 'face', 'edge' or 'vertex'");
+        const m::NamedShape shape = doc.finalShape();
+        if (shape.isNull()) throw InputError("the part has no body");
+        const int index = requireInt(spec["index"], "spec.index");
+        if (index < 0 || static_cast<std::size_t>(index) >= shape.count(*kind))
+            throw InputError("spec: element " + std::to_string(index) + " does not exist");
+        auto ref = m::makeReference(shape, shape.element(*kind, static_cast<std::size_t>(index)));
+        if (!ref) throw InputError("spec: " + ref.error().message);
+        const m::MateReferenceUse use = present(spec["use"]) ? mateReferenceUseOf(spec["use"], "spec.use") : m::MateReferenceUse::Auto;
+        auto id = doc.addMateReference(name, ref.value(), use);
+        if (!id) return failure(id.error());
+        return success(val(id.value()));
+    });
+}
+
+// edits {name?, use?}: those given replace the saved ones; one undo step.
+val docEditMateReference(std::uint32_t handle, val idValue, val edits) {
+    return withDocument(handle, [&](m::PartDocument& doc) {
+        if (!isObject(edits)) throw InputError("edits must be an object");
+        const std::string name = present(edits["name"]) ? requireString(edits["name"], "edits.name") : std::string();
+        std::optional<m::MateReferenceUse> use;
+        if (present(edits["use"])) use = mateReferenceUseOf(edits["use"], "edits.use");
+        return status(doc.editMateReference(requireString(idValue, "id"), name, use));
+    });
+}
+
+val docRemoveMateReference(std::uint32_t handle, val id) {
+    return withDocument(handle, [&](m::PartDocument& doc) { return status(doc.removeMateReference(requireString(id, "id"))); });
+}
+
 val measurementInfoJs(const m::MeasurementInfo& i) {
     val o = val::object();
     o.set("id", i.saved.id);
@@ -3398,6 +3465,10 @@ EMSCRIPTEN_BINDINGS(bendcore_modeling) {
     emscripten::function("docAddSection", &docAddSection);
     emscripten::function("docEditSection", &docEditSection);
     emscripten::function("docRemoveSection", &docRemoveSection);
+    emscripten::function("docMateReferences", &docMateReferences);
+    emscripten::function("docAddMateReference", &docAddMateReference);
+    emscripten::function("docEditMateReference", &docEditMateReference);
+    emscripten::function("docRemoveMateReference", &docRemoveMateReference);
     emscripten::function("docMeasurements", &docMeasurements);
     emscripten::function("docAddMeasurement", &docAddMeasurement);
     emscripten::function("docRemoveMeasurement", &docRemoveMeasurement);

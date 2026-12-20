@@ -971,6 +971,13 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                     j["mirror"] = {{"source", d.mirror->source}, {"plane", d.mirror->plane}};
                     if (!d.mirror->document.empty()) j["mirror"]["document"] = d.mirror->document;
                 }
+                if (!d.mateReferences.empty()) {
+                    json refs = json::array();
+                    for (const PartMateReference& r : d.mateReferences)
+                        refs.push_back({{"name", r.name}, {"kind", modeling::toString(r.kind)}, {"index", r.index},
+                                        {"use", toString(r.use)}});
+                    j["mateReferences"] = std::move(refs);
+                }
                 if (!d.partPatterns.empty()) {
                     json pp = json::array();
                     for (const PartFeaturePattern& p : d.partPatterns) {
@@ -1024,6 +1031,11 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
         json mates = json::array();
         for (const DocumentMate& m : mates_) mates.push_back(mateJson(m));
         doc["mates"] = std::move(mates);
+        if (!mateFolders_.empty()) {
+            json folders = json::array();
+            for (const MateFolder& f : mateFolders_) folders.push_back({{"id", f.id}, {"name", f.name}, {"mates", f.mates}});
+            doc["mateFolders"] = std::move(folders);
+        }
 
         json patterns = json::array();
         for (const ComponentPattern& p : patterns_) patterns.push_back(patternJson(p));
@@ -1220,6 +1232,21 @@ private:
                 def.partPatterns.push_back(std::move(p));
             }
         }
+        if (d.contains("mateReferences")) {
+            for (const json& rj : d.at("mateReferences")) {
+                PartMateReference r;
+                r.name = text(rj, "name");
+                const auto kind = modeling::elementKindFromString(text(rj, "kind"));
+                if (!kind || r.name.empty()) bad("part '" + def.name + "': invalid mate reference");
+                r.kind = *kind;
+                r.index = uid(field(rj, "index"), "mate reference index");
+                const std::string use = text(rj, "use");
+                if (use == "Axis") r.use = EntityUse::Axis;
+                else if (use == "Point") r.use = EntityUse::Point;
+                else if (use != "Auto" && !use.empty()) bad("part '" + def.name + "': unknown mate reference use '" + use + "'");
+                def.mateReferences.push_back(std::move(r));
+            }
+        }
         if (d.contains("mirror") && !d.at("mirror").is_null()) {
             const json& m = d.at("mirror");
             MirrorLink link;
@@ -1256,6 +1283,7 @@ private:
                 def.shape = data.value().shape;
                 def.elementMap = data.value().elementMap;
                 def.partPatterns = data.value().patterns;
+                def.mateReferences = data.value().mateReferences;
                 def.partDocument = data.value().document;
                 def.topology = topologyOf(def.shape);
                 const json now = fingerprintJson(def);
@@ -1519,6 +1547,29 @@ private:
         MateId maxId = 0;
         for (MateId id : mateIds_) maxId = std::max(maxId, id);
         doc_->nextMate_ = std::max(nextMate_, maxId + 1);
+        // Mate folders (v13): top-level mates only; a mate that does not exist is dropped from the folder.
+        if (j.contains("mateFolders")) {
+            std::set<MateFolderId> folderIds;
+            std::set<MateId> placed;
+            for (const json& f : j.at("mateFolders")) {
+                MateFolder folder;
+                folder.id = uid(field(f, "id"), "mate folder id");
+                if (folder.id == 0 || !folderIds.insert(folder.id).second)
+                    bad("duplicate or invalid mate folder id " + std::to_string(folder.id));
+                folder.name = text(f, "name");
+                if (folder.name.empty()) bad("mate folder " + std::to_string(folder.id) + " has no name");
+                for (const json& m : field(f, "mates")) {
+                    const MateId id = uid(m, "mate folder entry");
+                    if (!placed.count(id) && doc_->findMate(id) &&
+                        doc_->mateContainer(id) == std::optional<DefinitionId>(doc_->root())) {
+                        placed.insert(id);
+                        folder.mates.push_back(id);
+                    }
+                }
+                doc_->nextMateFolder_ = std::max(doc_->nextMateFolder_, folder.id + 1);
+                doc_->mateFolders_.push_back(std::move(folder));
+            }
+        }
     }
 
     void readMateList(const json& list, DefinitionId container, std::vector<DocumentMate>& out) {

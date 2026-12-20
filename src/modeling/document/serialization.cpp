@@ -807,6 +807,7 @@ bool usesMold(const NodeDefinition& n) {
 // Saved geometry analyses (docs/modeling/ANALYSIS_LEVEL2.md, B6) make the document v19: an older reader
 // would drop them. Version 17 (B2b) and 18 (B4a) are written by other stages; a v19 reader reads them.
 bool usesAnalysisLevel2(const std::vector<SavedAnalysis>& analyses) { return !analyses.empty(); }
+bool usesMateReferences(const std::vector<SavedMateReference>& references) { return !references.empty(); }
 // 3D sketch (docs/modeling/SKETCH3D.md, B2b): a Sketch3D node and a Loft whose guides or centre line are curves
 // (options guides/centerline = "curve") make the document v17, so that older versions refuse a file whose 3D
 // sketch or curve guides they would not reproduce.
@@ -877,7 +878,7 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         bool weldments = false;
         for (const auto& n : nodes_) weldments = weldments || usesWeldments(*n);
         json doc{{"format", kFormatName},
-                 {"version", meshBodies ? 26 : mold ? 25 : weldments ? 24 : frames ? 23 : textWrap ? 22 : directEdit ? 21 : surfaces2b ? 20 : usesAnalysisLevel2(analyses_) ? 19 : surfaces2 ? 18 : sketch3d ? 17 : loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
+                 {"version", usesMateReferences(mateReferences_) ? 27 : meshBodies ? 26 : mold ? 25 : weldments ? 24 : frames ? 23 : textWrap ? 22 : directEdit ? 21 : surfaces2b ? 20 : usesAnalysisLevel2(analyses_) ? 19 : surfaces2 ? 18 : sketch3d ? 17 : loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
         json vars = json::array();
         for (const auto& [name, expr] : variables_) vars.push_back(json{{"name", name}, {"expression", expr}});
         doc["variables"] = vars;
@@ -991,6 +992,12 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
                 arr.push_back(std::move(o));
             }
             doc["measurements"] = arr;
+        }
+        if (usesMateReferences(mateReferences_)) {
+            json arr = json::array();
+            for (const SavedMateReference& e : mateReferences_)
+                arr.push_back({{"id", e.id}, {"name", e.name}, {"use", toString(e.use)}, {"element", referenceToJson(e.element)}});
+            doc["mateReferences"] = std::move(arr);
         }
         if (usesAnalysisLevel2(analyses_)) {
             json arr = json::array();
@@ -1266,6 +1273,20 @@ Result<PartDocument> PartDocument::fromJson(std::string_view text, std::shared_p
                 e.value = j.value("value", 0.0);
                 e.unit = j.value("unit", std::string(measurementUnit(e.type)));
                 part.measurements_.push_back(std::move(e));
+            }
+        }
+        if (doc.contains("mateReferences")) {
+            for (const auto& j : doc.at("mateReferences")) {
+                SavedMateReference e;
+                e.id = j.at("id").get<std::string>();
+                e.name = j.at("name").get<std::string>();
+                const std::string use = j.value("use", std::string("auto"));
+                const auto u = mateReferenceUseFromString(use);
+                if (!u) return R::failure(ErrorCode::ParseError, "mate reference '" + e.id + "': unknown use '" + use + "'");
+                e.use = *u;
+                e.element = referenceFromJson(j.at("element"));
+                if (e.name.empty()) return R::failure(ErrorCode::ParseError, "mate reference '" + e.id + "': empty name");
+                part.mateReferences_.push_back(std::move(e));
             }
         }
         if (doc.contains("analyses")) {

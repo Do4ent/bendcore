@@ -36,6 +36,7 @@ import type {
   PartMaterial,
   PartMesh,
   SavedMeasurementInfo,
+  MateReferenceInfo,
   SavedAnalysisInfo,
   AnalysisKind,
   SavedSectionInfo,
@@ -59,6 +60,8 @@ import { ReferenceMeshPanel } from '../kernel/ReferenceMeshPanel';
 import type { ReferenceMeshEdits } from '../kernel/ReferenceMeshPanel';
 import { MeasurePanel, SectionPanel } from '../kernel/ViewToolsPanel';
 import { SavedMeasurementsPanel, SavedSectionsPanel } from '../kernel/SavedViewsPanel';
+import { MateReferencesPanel } from '../kernel/MateReferencesPanel';
+import type { MateReferenceTarget, MateReferenceUse } from '../kernel/MateReferencesPanel';
 import AnalysisPanel from './AnalysisPanel';
 import MoldCheckPanel from './MoldCheckPanel';
 import RecognizedPanel from './RecognizedPanel';
@@ -362,6 +365,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
   const [meshes, setMeshes] = useState<PartMeshInfo[]>([]);
   const [savedSections, setSavedSections] = useState<SavedSectionInfo[]>([]);
   const [savedMeasures, setSavedMeasures] = useState<SavedMeasurementInfo[]>([]);
+  const [mateRefs, setMateRefs] = useState<MateReferenceInfo[]>([]);
   const [shownMeasureId, setShownMeasureId] = useState<string | null>(null);
   const [savedAnalyses, setSavedAnalyses] = useState<SavedAnalysisInfo[]>([]);
   const [analysisKind, setAnalysisKind] = useState<AnalysisKind | null>(null);
@@ -502,7 +506,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
     const doc = docRef.current;
     if (!doc) return;
     try {
-      const [features, state, variables, properties, shown, configurations, meshList, documentProperties, sectionList, measureList, sheetMetal, measures, rules, violations, project, derived, surfaces, analysisList] = await Promise.all([
+      const [features, state, variables, properties, shown, configurations, meshList, documentProperties, sectionList, measureList, sheetMetal, measures, rules, violations, project, derived, surfaces, analysisList, mateRefList] = await Promise.all([
         doc.features(),
         doc.state(),
         doc.variables(),
@@ -521,6 +525,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
         doc.derivedSources(),
         doc.surfaceBodies(),
         doc.analyses(),
+        doc.mateReferences(),
       ]);
       // Display meshes: fetched again only when the placement of a mesh changed.
       const cache = meshCacheRef.current;
@@ -554,6 +559,7 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
       setSavedSections(sectionList);
       setSavedMeasures(measureList);
       setSavedAnalyses(analysisList);
+      setMateRefs(mateRefList);
       setMeshGeoms(geoms);
       setShownBodies(bodies);
       // Surface bodies: hidden ones leave the mesh of the final shape; a failed knit shows the shape before it with
@@ -1173,6 +1179,14 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
   useEffect(() => setAnalysisHighlight(null), [pickedKey]);
   const selRef = useRef(sel);
   selRef.current = sel;
+  // The one element picked in the viewport that a mate reference can name.
+  const mateRefTarget = useMemo<MateReferenceTarget | null>(() => {
+    const { faces, edges, vertices } = sel.selected;
+    if (faces.length + edges.length + vertices.length !== 1) return null;
+    if (faces.length === 1) return { kind: 'face', index: faces[0] };
+    if (edges.length === 1) return { kind: 'edge', index: edges[0] };
+    return { kind: 'vertex', index: vertices[0] };
+  }, [sel.selected]);
 
   // ------------------------------------------------------------- reference meshes
 
@@ -2501,6 +2515,14 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
                 }}
               />
             )}
+            <MateReferencesPanel
+              rows={mateRefs}
+              target={mateRefTarget}
+              onAdd={(name, target, use: MateReferenceUse) => void run(async (d) => { await d.addMateReference({ name, kind: target.kind, index: target.index, use }); })}
+              onRename={(id, name) => void run((d) => d.editMateReference(id, { name }))}
+              onUse={(id, use) => void run((d) => d.editMateReference(id, { use }))}
+              onRemove={(id) => void run((d) => d.removeMateReference(id))}
+            />
             <SavedMeasurementsPanel
               rows={savedMeasures}
               canSave={tools.savableMeasure !== null && !busyPanel}

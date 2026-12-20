@@ -92,3 +92,11 @@
 .as-sensor .as-actions { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .as-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; }
 .as-legend-item { display: inline-flex; align-items: center; gap: 4px; }
+
+.as-note { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 5; padding: 4px 10px; border-radius: 4px; background: var(--pm-panel, #333); border: 1px solid var(--pm-border, #555); cursor: pointer; }
+.as-suggest { margin: 6px 0; padding: 6px; border: 1px solid var(--pm-border, #555); border-radius: 4px; }
+.as-mate-tools { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 4px 0; }
+.as-mate-tools input[type='search'] { flex: 1 1 100px; min-width: 0; }
+.as-folder > .as-row { font-weight: 600; }
+.as-folder-name { flex: 1 1 auto; min-width: 0; background: transparent; border: 1px solid transparent; color: inherit; }
+.as-folder-name:focus { border-color: var(--pm-border, #555); }

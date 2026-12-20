@@ -13,7 +13,7 @@ import type { SavedMeasureRow, SavedSectionRow } from './savedViews';
 import { formatMeasure } from './viewTools';
 
 /** Text field that commits on Enter or when it loses focus; follows the value of the model. */
-const CommitInput: React.FC<{
+export const CommitInput: React.FC<{
   value: string;
   testId: string;
   label: string;

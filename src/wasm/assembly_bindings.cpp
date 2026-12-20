@@ -96,7 +96,7 @@ struct MeshEntry {
 };
 
 // A document (or subassembly) left while a subassembly is edited in place: its history and the
-// definition being edited (docs/assembly/ASSEMBLY_DOCUMENT.md, section 17).
+// definition being edited (docs/assembly/ASSEMBLY_DOCUMENT.md, section 18).
 struct SavedLevel {
     a::AssemblyHistory parent;
     a::DefinitionId definition = 0;
@@ -427,9 +427,17 @@ const char* useName(a::EntityUse u) {
 }
 
 // Reference {path: [occurrence ids], kind, index | name, use}.
-a::GeometryRef refFromJs(const val& v, const std::string& what, bool requireElement = true) {
+a::GeometryRef refFromJs(const val& v, const std::string& what, bool requireElement = true,
+                         const a::AssemblyDocument* doc = nullptr) {
     if (!isObject(v)) throw InputError(what + " must be an object");
     a::GeometryRef r;
+    // {path, reference}: the mate reference of the part by name (docs/assembly/ASSEMBLY_DOCUMENT.md, section 18).
+    if (present(v["reference"])) {
+        if (!doc) throw InputError(what + ".reference is not supported here");
+        const std::string name = requireString(v["reference"], what + ".reference");
+        const a::OccurrencePath path = pathFromJs(v["path"], what + ".path");
+        return take(doc->referenceGeometry(path, name));
+    }
     // A side through a pattern instance by its key (docs/assembly/ASSEMBLY_DOCUMENT.md, section 5);
     // the path may then be empty.
     if (present(v["instance"])) {
@@ -525,13 +533,13 @@ bool angularMate(a::MateType t) {
 // Mate {type, a, b, value (mm; angle: degrees; width: fraction), max (limit mates), alignment,
 // internal, lockRotation, extra: [GeometryRef] (symmetric: plane; width: second faces; angle:
 // reference direction), name}.
-a::MateSpec mateFromJs(const val& v) {
+a::MateSpec mateFromJs(const val& v, const a::AssemblyDocument* doc = nullptr) {
     if (!isObject(v)) throw InputError("mate must be an object");
     a::MateSpec spec;
     spec.type = mateTypeFromString(requireString(v["type"], "mate.type"), "mate.type");
     const bool rigid = spec.type == a::MateType::Rigid;
-    spec.a = refFromJs(v["a"], "mate.a", !rigid);
-    spec.b = refFromJs(v["b"], "mate.b", !rigid);
+    spec.a = refFromJs(v["a"], "mate.a", !rigid, doc);
+    spec.b = refFromJs(v["b"], "mate.b", !rigid, doc);
     const double value = optionalNumber(v, "value", 0.0, "mate");
     spec.value = angularMate(spec.type) ? value * kPi / 180.0 : value;
     const double max = optionalNumber(v, "max", 0.0, "mate");
@@ -543,7 +551,7 @@ a::MateSpec mateFromJs(const val& v) {
     spec.followTangent = optionalBool(v, "followTangent", false, "mate");
     if (present(v["extra"])) {
         int k = 0;
-        for (const val& e : arrayItems(v["extra"], "mate.extra")) spec.extra.push_back(refFromJs(e, "mate.extra[" + std::to_string(k++) + "]"));
+        for (const val& e : arrayItems(v["extra"], "mate.extra")) spec.extra.push_back(refFromJs(e, "mate.extra[" + std::to_string(k++) + "]", true, doc));
     }
     spec.name = optionalString(v, "name", "", "mate");
     return spec;
@@ -969,6 +977,16 @@ val stateToJs(const Session& s) {
             x.set("mirror", mr);
         }
         x.set("hasPartDocument", d.partDocument != nullptr);
+        val mateRefs = val::array();
+        for (const a::PartMateReference& r : d.mateReferences) {
+            val y = val::object();
+            y.set("name", r.name);
+            y.set("kind", std::string(kindName(r.kind)));
+            y.set("index", static_cast<double>(r.index));
+            y.set("use", std::string(useName(r.use)));
+            mateRefs.call<void>("push", y);
+        }
+        x.set("mateReferences", mateRefs);
         // Pattern features of the part document (component patterns "by a part pattern").
         val partPatterns = val::array();
         for (const a::PartFeaturePattern& pp : d.partPatterns) {
@@ -1034,7 +1052,7 @@ val stateToJs(const Session& s) {
         }
         x.set("external", d.external);
         x.set("readOnly", d.kind == a::DefinitionKind::Assembly && doc.isReadOnlyAssembly(d.id));
-        // In-place editing (section 17): the subassembly can be activated; its file has unsaved edits.
+        // In-place editing (section 18): the subassembly can be activated; its file has unsaved edits.
         x.set("editable", d.kind == a::DefinitionKind::Assembly && doc.canEditSubassembly(d.id));
         x.set("pending", d.kind == a::DefinitionKind::Assembly && !d.external && !d.source.empty() &&
                              doc.pendingSources().count(a::splitConfigurationSource(d.source).first) > 0);
@@ -1052,6 +1070,15 @@ val stateToJs(const Session& s) {
     val mates = val::array();
     for (const a::DocumentMate& mt : doc.mates()) mates.call<void>("push", mateToJs(mt, report, doc.root()));
     out.set("mates", mates);
+    val folders = val::array();
+    for (const a::MateFolder& f : doc.mateFolders()) {
+        val y = val::object();
+        y.set("id", static_cast<double>(f.id));
+        y.set("name", f.name);
+        y.set("mates", idArray(f.mates));
+        folders.call<void>("push", y);
+    }
+    out.set("mateFolders", folders);
     // Mates of subassembly definitions (solved when the occurrence is flexible); external ones are read-only.
     val definitionMates = val::array();
     for (const a::Definition& d : doc.definitions())
@@ -2065,6 +2092,8 @@ a::PartData partFromJs(const val& v) {
     throw InputError("part.format must be 'part-json', 'step' or 'iges'");
 }
 
+val referenceMatesToJs(const a::ReferenceMateReport& r);
+
 // {name, format, data, placement, properties, fixed, parent} -> {definition, occurrence}
 val asmInsertPart(std::uint32_t handle, val spec) {
     return withSession(handle, [&](Session& s) {
@@ -2099,6 +2128,10 @@ val asmInsertPart(std::uint32_t handle, val spec) {
         std::optional<a::DefinitionId> parent;
         if (present(spec["parent"])) parent = requireId(spec["parent"], "part.parent");
         if (beside && parent) throw InputError("part.beside applies to top-level components only");
+        // matchReferences: mate the new component to the same-named mate references of the assembly.
+        const bool mateReferences = optionalBool(spec, "matchReferences", false, "part");
+        if (mateReferences && (parent || fixed)) throw InputError("part.matchReferences applies to a free top-level component");
+        a::ReferenceMateReport referenceReport;
         a::DefinitionId def = 0;
         a::OccurrenceId occ = 0;
         edit(s, "Insert " + name, [&](a::AssemblyDocument& d) {
@@ -2116,10 +2149,12 @@ val asmInsertPart(std::uint32_t handle, val spec) {
             occ = take(d.addOccurrence(def, placement, name, parent));
             if (beside) placeBeside(d, occ);
             if (fixed) check(d.setFixed(occ, true));
+            if (mateReferences) referenceReport = take(d.mateByReferences(occ));
         });
         val out = val::object();
         out.set("definition", static_cast<double>(def));
         out.set("occurrence", static_cast<double>(occ));
+        if (mateReferences) out.set("referenceMates", referenceMatesToJs(referenceReport));
         return success(out);
     });
 }
@@ -2136,12 +2171,22 @@ val asmInsertOccurrence(std::uint32_t handle, val spec) {
         const bool fixed = optionalBool(spec, "fixed", false, "occurrence");
         const bool beside = optionalBool(spec, "beside", false, "occurrence");
         if (beside && parent) throw InputError("occurrence.beside applies to top-level components only");
+        const bool mateReferences = optionalBool(spec, "matchReferences", false, "occurrence");
+        if (mateReferences && (parent || fixed)) throw InputError("occurrence.matchReferences applies to a free top-level component");
+        a::ReferenceMateReport referenceReport;
         a::OccurrenceId occ = 0;
         edit(s, "Insert component", [&](a::AssemblyDocument& d) {
             occ = take(d.addOccurrence(def, placement, name, parent));
             if (beside) placeBeside(d, occ);
             if (fixed) check(d.setFixed(occ, true));
+            if (mateReferences) referenceReport = take(d.mateByReferences(occ));
         });
+        if (mateReferences) {
+            val out = val::object();
+            out.set("occurrence", static_cast<double>(occ));
+            out.set("referenceMates", referenceMatesToJs(referenceReport));
+            return success(out);
+        }
         return success(val(static_cast<double>(occ)));
     });
 }
@@ -2338,7 +2383,7 @@ val asmSetProperties(std::uint32_t handle, std::uint32_t definition, val propert
 
 val asmAddMate(std::uint32_t handle, val spec) {
     return withSession(handle, [&](Session& s) {
-        a::MateSpec m = mateFromJs(spec);
+        a::MateSpec m = mateFromJs(spec, &s.history.document());
         a::MateId id = 0;
         // definition: the subassembly the mate is written into (paths are relative to it).
         std::optional<a::DefinitionId> container;
@@ -2350,7 +2395,7 @@ val asmAddMate(std::uint32_t handle, val spec) {
 
 val asmEditMate(std::uint32_t handle, std::uint32_t id, val spec) {
     return withSession(handle, [&](Session& s) {
-        a::MateSpec m = mateFromJs(spec);
+        a::MateSpec m = mateFromJs(spec, &s.history.document());
         edit(s, "Edit mate", [&](a::AssemblyDocument& d) { check(d.editMate(id, m)); });
         return success(val(true));
     });
@@ -2367,6 +2412,155 @@ val asmSetMateSuppressed(std::uint32_t handle, std::uint32_t id, bool suppressed
     return withSession(handle, [&](Session& s) {
         edit(s, suppressed ? "Suppress mate" : "Unsuppress mate",
              [&](a::AssemblyDocument& d) { check(d.setMateSuppressed(id, suppressed)); });
+        return success(val(true));
+    });
+}
+
+// ---- automatic mates, mate references, folders (docs/assembly/ASSEMBLY_DOCUMENT.md, section 18)
+
+val referenceMatesToJs(const a::ReferenceMateReport& r) {
+    val out = val::object();
+    out.set("mates", idArray(r.mates));
+    val skipped = val::array();
+    for (const auto& [name, reason] : r.skipped) {
+        val y = val::object();
+        y.set("name", name);
+        y.set("reason", reason);
+        skipped.call<void>("push", y);
+    }
+    out.set("skipped", skipped);
+    out.set("totalDof", r.totalDof);
+    return out;
+}
+
+val mateSpecToJs(const a::MateSpec& spec) {
+    a::DocumentMate tmp;
+    tmp.spec = spec;
+    return mateToJs(tmp, a::DocumentSolveReport{}, 0);
+}
+
+// {a, b}: the element of the moving component and the element under the cursor -> {kind,
+// classA, classB, radiusA, radiusB, mates: [mate]}; nothing changes.
+val asmSuggestMates(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const a::AssemblyDocument& doc = s.history.document();
+        const a::MateSuggestion sug = take(doc.suggestMates(refFromJs(spec["a"], "spec.a", true, &doc),
+                                                            refFromJs(spec["b"], "spec.b", true, &doc)));
+        val out = val::object();
+        out.set("kind", sug.kind);
+        out.set("classA", std::string(a::toString(sug.classA)));
+        out.set("classB", std::string(a::toString(sug.classB)));
+        out.set("radiusA", sug.radiusA);
+        out.set("radiusB", sug.radiusB);
+        val mates = val::array();
+        for (const a::MateSpec& m : sug.mates) mates.call<void>("push", mateSpecToJs(m));
+        out.set("mates", mates);
+        return success(out);
+    });
+}
+
+std::vector<a::MateSpec> matesFromJs(const val& v, const a::AssemblyDocument& doc, const std::string& what) {
+    std::vector<a::MateSpec> specs;
+    for (const val& m : arrayItems(v, what)) specs.push_back(mateFromJs(m, &doc));
+    if (specs.empty()) throw InputError(what + " is empty");
+    return specs;
+}
+
+// {occurrence, mates: [mate]} -> {placement, success, residual, dof}: the component alone moves to the
+// position that satisfies the mates; the document is not changed (the preview of the auto mate).
+val asmPreviewMates(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const a::AssemblyDocument& doc = s.history.document();
+        const a::MatePreview p = take(doc.previewMates(requireId(spec["occurrence"], "spec.occurrence"),
+                                                       matesFromJs(spec["mates"], doc, "spec.mates")));
+        val out = val::object();
+        out.set("placement", transformToJs(p.placement));
+        out.set("success", p.success);
+        out.set("residual", p.residualNorm);
+        out.set("dof", p.totalDof);
+        return success(out);
+    });
+}
+
+// {occurrence, mates: [mate]} -> [mate ids]: moves the component and adds the mates, one undo step.
+val asmApplyMates(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const a::OccurrenceId occ = requireId(spec["occurrence"], "spec.occurrence");
+        std::vector<a::MateSpec> specs = matesFromJs(spec["mates"], s.history.document(), "spec.mates");
+        std::vector<a::MateId> ids;
+        edit(s, optionalString(spec, "label", "Auto mate", "spec"),
+             [&](a::AssemblyDocument& d) { ids = take(d.applyMates(occ, std::move(specs))); });
+        return success(idArray(ids));
+    });
+}
+
+// Mates the component by its mate references (one undo step).
+val asmMateByReferences(std::uint32_t handle, std::uint32_t occurrence) {
+    return withSession(handle, [&](Session& s) {
+        a::ReferenceMateReport report;
+        edit(s, "Mate by references", [&](a::AssemblyDocument& d) { report = take(d.mateByReferences(occurrence)); });
+        return success(referenceMatesToJs(report));
+    });
+}
+
+// New element of one side of a mate: side 0 = a, 1 = b, 2.. = extra.
+val asmRetargetMate(std::uint32_t handle, std::uint32_t id, std::uint32_t side, val ref) {
+    return withSession(handle, [&](Session& s) {
+        const a::GeometryRef r = refFromJs(ref, "ref", true, &s.history.document());
+        edit(s, "Edit mate references", [&](a::AssemblyDocument& d) { check(d.retargetMate(id, side, r)); });
+        return success(val(true));
+    });
+}
+
+val asmMatesOf(std::uint32_t handle, std::uint32_t occurrence) {
+    return withSession(handle, [&](Session& s) { return success(idArray(s.history.document().matesOfOccurrence(occurrence))); });
+}
+
+// {name, mates?: [ids]} -> folder id.
+val asmAddMateFolder(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const std::string name = requireString(spec["name"], "spec.name");
+        std::vector<a::MateId> mates;
+        if (present(spec["mates"]))
+            for (const val& m : arrayItems(spec["mates"], "spec.mates")) mates.push_back(requireId(m, "spec.mates[]"));
+        a::MateFolderId id = 0;
+        edit(s, "Add mate folder", [&](a::AssemblyDocument& d) { id = take(d.addMateFolder(name, mates)); }, false);
+        return success(val(static_cast<double>(id)));
+    });
+}
+
+val asmRenameMateFolder(std::uint32_t handle, std::uint32_t id, std::string name) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, "Rename mate folder", [&](a::AssemblyDocument& d) { check(d.renameMateFolder(id, name)); }, false);
+        return success(val(true));
+    });
+}
+
+val asmRemoveMateFolder(std::uint32_t handle, std::uint32_t id) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, "Remove mate folder", [&](a::AssemblyDocument& d) { check(d.removeMateFolder(id)); }, false);
+        return success(val(true));
+    });
+}
+
+// folder: id, or null / undefined to take the mate out of its folder.
+val asmMoveMateToFolder(std::uint32_t handle, std::uint32_t mate, val folder) {
+    return withSession(handle, [&](Session& s) {
+        std::optional<a::MateFolderId> target;
+        if (present(folder)) target = requireId(folder, "folder");
+        edit(s, "Move mate to folder", [&](a::AssemblyDocument& d) { check(d.moveMateToFolder(mate, target)); }, false);
+        return success(val(true));
+    });
+}
+
+val asmSetMateFolderSuppressed(std::uint32_t handle, std::uint32_t id, bool suppressed) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, suppressed ? "Suppress mate folder" : "Unsuppress mate folder",
+             [&](a::AssemblyDocument& d) { check(d.setMateFolderSuppressed(id, suppressed)); });
         return success(val(true));
     });
 }
@@ -3671,6 +3865,17 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmEditMate", &asmEditMate);
     emscripten::function("asmRemoveMate", &asmRemoveMate);
     emscripten::function("asmSetMateSuppressed", &asmSetMateSuppressed);
+    emscripten::function("asmSuggestMates", &asmSuggestMates);
+    emscripten::function("asmPreviewMates", &asmPreviewMates);
+    emscripten::function("asmApplyMates", &asmApplyMates);
+    emscripten::function("asmMateByReferences", &asmMateByReferences);
+    emscripten::function("asmRetargetMate", &asmRetargetMate);
+    emscripten::function("asmMatesOf", &asmMatesOf);
+    emscripten::function("asmAddMateFolder", &asmAddMateFolder);
+    emscripten::function("asmRenameMateFolder", &asmRenameMateFolder);
+    emscripten::function("asmRemoveMateFolder", &asmRemoveMateFolder);
+    emscripten::function("asmMoveMateToFolder", &asmMoveMateToFolder);
+    emscripten::function("asmSetMateFolderSuppressed", &asmSetMateFolderSuppressed);
     emscripten::function("asmSolve", &asmSolve);
     emscripten::function("asmUndo", &asmUndo);
     emscripten::function("asmRedo", &asmRedo);

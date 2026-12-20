@@ -220,6 +220,14 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/part_configurations.test.mjs"
             --module "${BENDCORE_WASM_MODELING_OUT}")
   set_tests_properties(wasm_part_configurations PROPERTIES TIMEOUT 300)
+  # Mate references of the part, automatic mates and mate folders of the assembly (plan A1b,
+  # docs/assembly/ASSEMBLY_DOCUMENT.md, section 17): reference mate with coincident axes (1e-9), the
+  # degrees of freedom as of a hand-made mate, the edge of a bore, folders, undo, file.
+  add_test(NAME wasm_mate_references
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/mate_references.test.mjs"
+            --modeling "${BENDCORE_WASM_MODELING_OUT}"
+            --assembly "${CMAKE_BINARY_DIR}/wasm_assembly")
+  set_tests_properties(wasm_mate_references PROPERTIES TIMEOUT 600)
 endif()
 
 # The JS API files are copied by the POST_BUILD step above, which runs only when the module

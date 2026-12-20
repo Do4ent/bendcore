@@ -73,6 +73,11 @@ export interface AssemblyViewportHandle {
   viewDirection(): V3;
 }
 
+export interface DragAssist {
+  moving: { path: number[]; index: number };
+  target: { path: number[]; index: number };
+}
+
 export interface AssemblyViewportProps {
   meshes: Record<string, KernelMesh>;
   parts: PlacedPart[];
@@ -90,7 +95,11 @@ export interface AssemblyViewportProps {
    */
   onDragStart?: (path: number[], face: number, point: V3) => DragStart | Promise<DragStart>;
   onDragMove?: (target: V3) => void;
-  onDragEnd?: () => void;
+  /**
+   * Drag released. With Alt held, assist names the grabbed face and the face of another component
+   * under the cursor: the page recognises the pair and mates it (docs/assembly/ASSEMBLY_DOCUMENT.md, section 18).
+   */
+  onDragEnd?: (assist?: DragAssist) => void;
   onReady?: (handle: AssemblyViewportHandle | null) => void;
   /** Changing it re-frames the view on the next non-empty scene. */
   frameKey?: number;
@@ -354,8 +363,8 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
       raycaster.setFromCamera(ndc, camera);
       return raycaster;
     };
-    const faceHit = (raycaster: THREE.Raycaster) => {
-      const objects = [...state.instances.values()].map((i) => i.faces);
+    const faceHit = (raycaster: THREE.Raycaster, skip?: (path: number[]) => boolean) => {
+      const objects = [...state.instances.values()].filter((i) => !skip || !skip(i.path)).map((i) => i.faces);
       const hit = raycaster.intersectObjects(objects, false).find((h) => !state.clip || state.clip.distanceToPoint(h.point) >= 0);
       if (!hit || hit.faceIndex === undefined) return null;
       const inst = state.instances.get(hit.object.userData.instance as string);
@@ -411,7 +420,7 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
 
     // Drag: capture-phase listener so that OrbitControls is disabled before it sees the press.
     let down: { x: number; y: number } | null = null;
-    let drag: { point: THREE.Vector3; normal: THREE.Vector3; pending: V3 | null; frame: number } | null = null;
+    let drag: { point: THREE.Vector3; normal: THREE.Vector3; pending: V3 | null; frame: number; alt: boolean; path: number[]; face: number } | null = null;
     const onDragPointerMove = (e: PointerEvent) => {
       if (!drag) return;
       const ray = rayAt(e.clientX, e.clientY).ray;
@@ -433,17 +442,23 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
         });
       }
     };
-    const finishDrag = () => {
+    const finishDrag = (e?: PointerEvent) => {
       if (!drag) return;
       if (drag.frame) cancelAnimationFrame(drag.frame);
       if (drag.pending) cb.current.onDragMove?.(drag.pending);
+      let assist: DragAssist | undefined;
+      if (e && drag.alt) {
+        const grabbed = drag;
+        const hit = faceHit(rayAt(e.clientX, e.clientY), (path) => path[0] === grabbed.path[0]);
+        if (hit) assist = { moving: { path: grabbed.path, index: grabbed.face }, target: { path: hit.inst.path, index: hit.face } };
+      }
       drag = null;
       controls.enabled = true;
       window.removeEventListener('pointermove', onDragPointerMove);
       window.removeEventListener('pointerup', onDragPointerUp);
-      cb.current.onDragEnd?.();
+      cb.current.onDragEnd?.(assist);
     };
-    const onDragPointerUp = () => finishDrag();
+    const onDragPointerUp = (e: PointerEvent) => finishDrag(e);
 
     const onPointerDown = (e: PointerEvent) => {
       down = { x: e.clientX, y: e.clientY };
@@ -460,7 +475,7 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
         // A face plane seen nearly edge-on would throw the target far away: camera plane then.
         const n = accepted.planeNormal;
         if (n && Math.abs(normal.x * n[0] + normal.y * n[1] + normal.z * n[2]) > 0.25) normal.set(n[0], n[1], n[2]);
-        drag = { point: p.clone(), normal, pending: null, frame: 0 };
+        drag = { point: p.clone(), normal, pending: null, frame: 0, alt: e.altKey, path: fh.inst.path, face: fh.face };
         window.addEventListener('pointermove', onDragPointerMove);
         window.addEventListener('pointerup', onDragPointerUp);
       };

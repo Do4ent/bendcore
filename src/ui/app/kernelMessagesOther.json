@@ -11,7 +11,8 @@
   "js-api-contract": "Проверка аргументов привязок WebAssembly (src/wasm): тип, структура и допустимые значения полей объектов, которые собирает типизированный код интерфейса по описанию .d.mts, и значения перечислений. Ошибка означает дефект вызывающего кода, а не ввод пользователя; значения, которые пользователь вводит сам (радиусы, глубины, плотность), покрыты шаблонами.",
   "construction-check": "Проверка промежуточной геометрии построения скруглений, фасок и отступов в вершине (замкнутость и число оболочек, объём, плоскостность и замкнутость сечения, построение граней и инструмента): срабатывает только при сбое алгоритма OCCT на входе, который пользовательские сообщения о радиусе, отступе, сечении и выборе граней не отвергли заранее; формулировки для пользователя у неё нет, показывается заголовок кода и исходный текст в подробностях.",
   "sheet-geometry-step": "Внутренний шаг построения листового тела (сшивка граней, призма, обрезка, поиск внутренней точки грани, разбор контуров): сообщает о сбое геометрического алгоритма или об нарушенном внутреннем инварианте. Пользователь видит заголовок кода с исходным текстом в подробностях, а причину операция формулирует сообщениями с шаблонами выше по стеку (выход за границы, перекрытие полок, непригодное тело).",
-  "analysis-file-field": "Проверка полей массы и порогов анализа при чтении документа сборки: файл, записанный самой программой, их не нарушает; повреждённый файл сообщает причину обёрткой «assembly document: …» с шаблоном, а исходный текст остаётся в подробностях."
+  "analysis-file-field": "Проверка полей массы и порогов анализа при чтении документа сборки: файл, записанный самой программой, их не нарушает; повреждённый файл сообщает причину обёрткой «assembly document: …» с шаблоном, а исходный текст остаётся в подробностях.",
+  "saved-field": "Проверка полей файла, который записала сама программа (ссылки сопряжений детали, папки сопряжений сборки): корректный файл их не нарушает, пользователь видит заголовок кода ошибки и исходный текст."
  },
  "entries": {
   "InvalidInput\tBOM mode must be 'flat' or 'structured'": "js-api-contract",
@@ -564,6 +565,19 @@
   "forwarded\t{}: {}": "generic-wrapper",
   "message\tresult is a surface without faces": "construction-check",
   "message\t{}OCCT warnings: {}": "occt-diagnostic",
-  "message\t{}SimplifyResult rejected: {}": "occt-diagnostic"
+  "message\t{}SimplifyResult rejected: {}": "occt-diagnostic",
+  "InvalidInput\toccurrence.matchReferences applies to a free top-level component": "js-api-contract",
+  "InvalidInput\tpart.matchReferences applies to a free top-level component": "js-api-contract",
+  "InvalidInput\tspec.kind must be 'face', 'edge' or 'vertex'": "js-api-contract",
+  "InvalidInput\tspec: element {} does not exist": "js-api-contract",
+  "InvalidInput\tspec: {}": "js-api-contract",
+  "InvalidInput\t{} is empty": "js-api-contract",
+  "InvalidInput\t{} must be 'auto', 'axis' or 'point'": "js-api-contract",
+  "InvalidInput\t{}.reference is not supported here": "js-api-contract",
+  "OperationFailed\tOCCT exception while classifying an element: {}": "occt-diagnostic",
+  "ParseError\tduplicate or invalid mate folder id {}": "saved-field",
+  "ParseError\tmate folder {} has no name": "saved-field",
+  "ParseError\tmate reference '{}': empty name": "saved-field",
+  "ParseError\tmate reference '{}': unknown use '{}'": "saved-field"
  }
 }

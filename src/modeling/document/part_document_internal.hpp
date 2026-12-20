@@ -122,6 +122,7 @@ struct PartDocument::State {
     std::vector<DerivedSource> derived;
     std::vector<SavedSection> sections;
     std::vector<SavedMeasurement> measurements;
+    std::vector<SavedMateReference> mateReferences;
     std::vector<std::string> hiddenSurfaces;
     std::vector<SavedAnalysis> analyses;
     std::vector<MeasureVariable> measureVariables;
