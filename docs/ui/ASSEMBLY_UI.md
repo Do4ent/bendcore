@@ -507,6 +507,22 @@ node tests/assembly-fixtures/make_parts.mjs --module build-wasm/wasm_modeling
 Jest `assemblyTreeFlexible`, node `tests/wasm/assembly_flexible.test.mjs`
 (`wasm_assembly_flexible`), Playwright `tests/e2e-assembly/flexible.spec.ts`.
 
+## Правка подсборки на месте
+
+В строке подсборки, которую можно править (`editable`: файл без `#`, не исполнение), кнопка
+«Править» (`edit-in-place-<id>`). Страница переходит в режим правки: полоса `edit-bar` с путём
+«сборка › подсборка» (`edit-path`) и кнопками «Завершить правку» (`finish-edit`, запись в
+определение или в файл подсборки, один шаг истории родителя) и «Отменить правку»
+(`discard-edit`). Внутри работают прежние вкладки: сопряжения, вставка, массивы, исполнения,
+отмена и повтор действуют на документ подсборки. «Сохранить» записывает сборку и скачивает
+файлы внешних подсборок, правленных на месте (`pendingSources`, затем `sourceSaved`).
+Изменение файла внешней подсборки в другой вкладке (одноимённый файл сборки передаётся
+редактору свойством `siblingFiles`) или повторная загрузка одноимённого файла показывает
+панель `external-changes`: «Перечитать» (`reload-<id>`, правка на месте отбрасывается) и
+«Позже» (`later-<id>`). Список исполнений в свойствах показывается и у подсборки.
+Тексты — RU/EN (`assembly.edit.*`). Проверка: Jest `assemblyTreeEditInPlace`, node
+`wasm_assembly_subassembly_edit`, Playwright `tests/e2e-assembly/subassembly_edit.spec.ts`.
+
 ## Выполнение в Web Worker (фаза 5)
 
 Страница вызывает модуль не напрямую, а через воркер (`docs/ui/APP_SHELL.md`): загрузчик
