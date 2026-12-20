@@ -97,8 +97,11 @@ function housing(doc) {
 }
 function shaftAt(doc, name, position, placement = {}) {
   const shaft = doc.insertPart({ name, format: 'part-json', data: fixture('shaft.json'), placement: { position, ...placement } });
-  return { shaft, side: faceWhere(doc, [shaft.occurrence], isCylinder(10), `${name} side`) };
+  // A vertex of the shaft (the seam point of its end circle): the point follower of cam and path.
+  const end = { path: [shaft.occurrence], kind: 'vertex', index: 0 };
+  return { shaft, end, side: faceWhere(doc, [shaft.occurrence], isCylinder(10), `${name} side`) };
 }
+const vertexPoint = (doc, s) => doc.element(s.end).entity.point;
 const pos = (doc, id) => occurrence(doc, id).placement.position;
 
 describe('screw', () => {
@@ -172,6 +175,9 @@ describe('rack and pinion', () => {
         doc.addMate({ type: 'concentric', a: pinion.side, b: h.bore });
         const rack = shaftAt(doc, 'Rack', [100, 0, 100], { axis: [1, 0, 0], angle: 90 });
         const r = 10;
+        // The rack is guided: its axis stays parallel to the housing edge along y (otherwise the
+        // solver may satisfy the law by turning the rack, which the mate does not forbid).
+        doc.addMate({ type: 'parallel', a: rack.side, b: { path: [h.block.occurrence], kind: 'edge', index: 5 } });
         const id = doc.addMate({ type: 'rack-pinion', a: pinion.side, b: rack.side, alignment: 'aligned' });
         assert.equal(mateInfo(doc, id).type, 'rack-pinion');
         const a0 = zAngle(occurrence(doc, pinion.shaft.occurrence).placement);
@@ -241,8 +247,8 @@ describe('hinge', () => {
         assert.equal(sub(down).limits.find((l) => l.mate === id).state, 'min');
         assert.equal(sub(mid).limits.find((l) => l.mate === id).state, 'inactive');
         const info = mateInfo(doc, id);
-        assert.equal(info.value, -30);
-        assert.equal(info.max, 60);
+        close(info.value, -30, 1e-9, 'lower limit in the mate info');
+        close(info.max, 60, 1e-9, 'upper limit in the mate info');
       },
     ));
 });
@@ -282,9 +288,9 @@ describe('guide mates', () => {
       (doc) => {
         const h = housing(doc);
         const s = shaftAt(doc, 'Follower', [60, 10, 70]);
-        const follower = { ...s.side, use: 'point' };
+        const follower = s.end;
         doc.addMate({ type: 'cam', a: follower, b: h.top });
-        const p = pos(doc, s.shaft.occurrence);
+        const p = vertexPoint(doc, s);
         close(p[2], 20, 1e-6, 'the follower point lies on the cam face z = 20');
       },
     ));
@@ -300,18 +306,18 @@ describe('guide mates', () => {
         const circles = [];
         for (let i = 0; i < def.edges; ++i) {
           const e = doc.element({ path: [h.block.occurrence], kind: 'edge', index: i });
-          if (e.entity && near(e.entity.point[2], 20, 1e-6) && e.entity.radius !== undefined && near(e.entity.radius, 10, 1e-6)) circles.push(i);
+          if (e.geometry === 'Circle' && e.entity && near(e.entity.point[0], 40, 1e-6) && near(e.entity.point[1], 30, 1e-6) && near(e.entity.point[2], 20, 1e-6)) circles.push(i);
         }
         assert.ok(circles.length >= 1, 'the bore circle edge at the housing top');
         const edge = { path: [h.block.occurrence], kind: 'edge', index: circles[0] };
-        doc.addMate({ type: 'path', a: { ...s.side, use: 'point' }, b: edge });
-        const p = pos(doc, s.shaft.occurrence);
+        doc.addMate({ type: 'path', a: s.end, b: edge });
+        const p = vertexPoint(doc, s);
         close(p[2], 20, 1e-6, 'on the plane of the circle');
         close(Math.hypot(p[0] - 40, p[1] - 30), 10, 1e-6, 'on the circle of radius 10');
         doc.undo();
         assert.equal(doc.state().mates.length, 0);
         // An edge chain needs edges: a face as the guide is diagnosed.
-        assert.throws(() => doc.addMate({ type: 'path', a: { ...s.side, use: 'point' }, b: h.top }), (e) => e.code === 'InvalidInput');
+        assert.throws(() => doc.addMate({ type: 'path', a: s.end, b: h.top }), (e) => e.code === 'InvalidInput');
       },
     ));
 });
@@ -326,7 +332,7 @@ describe('diagnosed errors', () => {
         const depth = doc.state().history.depth;
         assert.throws(() => doc.addMate({ type: 'hinge', a: s.side, b: h.bore }), (e) => e.code === 'InvalidInput');
         assert.throws(() => doc.addMate({ type: 'universal', a: s.side, b: h.bore }), (e) => e.code === 'InvalidInput');
-        assert.throws(() => doc.addMate({ type: 'cam', a: s.side, b: h.top, extra: [h.bore] }), (e) => e.code === 'InvalidInput');
+        assert.throws(() => doc.addMate({ type: 'cam', a: s.end, b: h.top, extra: [{ path: [h.block.occurrence], kind: 'edge', index: 5 }] }), (e) => e.code === 'InvalidInput');
         assert.equal(doc.state().history.depth, depth);
       },
     ));
