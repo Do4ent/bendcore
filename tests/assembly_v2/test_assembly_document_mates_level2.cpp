@@ -323,7 +323,7 @@ TEST(AssemblyDocumentMatesLevel2, FormatVersionSixRoundTripKeepsLevel2Mates) {
     ASSERT_TRUE(limitText.ok());
     auto loadedLimit = AssemblyDocument::fromJson(limitText.value(), {});
     ASSERT_TRUE(loadedLimit.ok()) << loadedLimit.error().message;
-    EXPECT_EQ(loadedLimit.value().report.fileVersion, 6);
+    EXPECT_EQ(loadedLimit.value().report.fileVersion, AssemblyDocument::kFormatVersion);
     EXPECT_FALSE(loadedLimit.value().report.migrated);
     const DocumentMate* l = loadedLimit.value().document.findMate(s.limit);
     ASSERT_NE(l, nullptr);
@@ -377,7 +377,7 @@ TEST(AssemblyDocumentMatesLevel2, VersionFiveFileMigratesWithoutLevel2Fields) {
     auto text = m.doc.toJson();
     ASSERT_TRUE(text.ok());
     std::string v5 = text.value();
-    const std::string from = "\"version\": 6";
+    const std::string from = "\"version\": " + std::to_string(AssemblyDocument::kFormatVersion);
     const auto pos = v5.find(from);
     ASSERT_NE(pos, std::string::npos);
     v5.replace(pos, from.size(), "\"version\": 5");
