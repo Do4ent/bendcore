@@ -560,6 +560,9 @@ struct MirrorReport {
     std::string symmetry;            // найденная симметрия повёрнутой копии: «plane-X», «plane-Y», «plane-Z», «inversion», «axis»
 };
 
+// Ключи пропущенных экземпляров массива (поле skip его описания).
+const std::vector<std::string>& patternSkipKeys(const PatternSpec& spec);
+
 // ---- развёртка
 
 struct PlacedOccurrence {

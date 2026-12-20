@@ -51,6 +51,8 @@ Transform rotationOnly(const Mat3& R) {
 
 }  // namespace
 
+const std::vector<std::string>& patternSkipKeys(const PatternSpec& spec) { return skipOf(spec); }
+
 Status checkLevel2(const PatternSpec& spec) {
     if (const auto* c = std::get_if<CurvePatternSpec>(&spec)) {
         if (auto s = checkCurve(c->curve); !s) return s;
