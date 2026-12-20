@@ -88,3 +88,37 @@ export function quaternionToEuler(q: readonly number[]): V3 {
   };
   return [deg(Math.atan2(r21, r22)), deg(Math.asin(Math.max(-1, Math.min(1, -r20)))), deg(Math.atan2(r10, r00))];
 }
+
+/** A vector perpendicular to the axis with the given length (start point of a full circle). */
+export function perpendicular(axis: V3, length: number): V3 {
+  const n = Math.hypot(axis[0], axis[1], axis[2]);
+  if (n === 0) return [length, 0, 0];
+  const a: V3 = [axis[0] / n, axis[1] / n, axis[2] / n];
+  const helper: V3 = Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const c: V3 = [a[1] * helper[2] - a[2] * helper[1], a[2] * helper[0] - a[0] * helper[2], a[0] * helper[1] - a[1] * helper[0]];
+  const m = Math.hypot(c[0], c[1], c[2]);
+  return [(c[0] / m) * length, (c[1] / m) * length, (c[2] / m) * length];
+}
+
+/** Segments of a pattern curve: a full circle with centre, axis and radius. */
+export function circleCurve(center: V3, axis: V3, radius: number) {
+  return { segments: [{ kind: 'arc' as const, center, axis, start: add(center, perpendicular(axis, radius)), sweep: 360 }] };
+}
+
+/** Rows of numbers: one row per line, values separated by commas, semicolons or spaces; empty lines are skipped. */
+export function parseNumberRows(text: string): { numbers: number[]; text: string[] }[] {
+  const rows: { numbers: number[]; text: string[] }[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const parts = line.split(/[;,\s]+/).filter(Boolean);
+    if (!parts.length) continue;
+    const numbers: number[] = [];
+    const words: string[] = [];
+    for (const part of parts) {
+      const v = Number(part);
+      if (Number.isFinite(v)) numbers.push(v);
+      else words.push(part);
+    }
+    rows.push({ numbers, text: words });
+  }
+  return rows;
+}

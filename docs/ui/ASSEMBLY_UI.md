@@ -105,7 +105,8 @@ try {
 | `removeOccurrence`, `setOccurrence(id, {fixed, suppressed, name, designation, placement, color, configuration})`, `setProperties(def, {designation, name, material, density})` | правка состава; `configuration` — `setOccurrenceConfiguration` (исполнение документа детали или внешней подсборки, `''` — как сохранена; шаг истории «Component configuration») |
 | `addMate`, `editMate`, `removeMate`, `setMateSuppressed`, `solve()` | сопряжения: `type` — `coincident`, `concentric`, `distance`, `angle` (значение в градусах), `parallel`, `perpendicular`, `tangent` (`internal`), `rigid`; `alignment` — `closest`, `aligned`, `anti-aligned`; ссылки `{path, kind: face/edge/vertex, index \| name, use: auto/axis/point}` |
 | `dragBegin(occ, point)`, `dragMove(target)`, `dragEnd()`, `dragCancel()` | перетаскивание: рабочая копия документа решается `AssemblyDocument::drag` (мягкая цель, затем жёсткие сопряжения); `dragEnd` записывает копию одним шагом «Drag component»; во время перетаскивания правки отклоняются |
-| `addPattern({kind: linear \| circular \| feature, seed, …})`, `removePattern` | массивы компонентов (угловой шаг кругового — в градусах) |
+| `addPattern({kind: linear \| circular \| feature \| curve \| chain \| points \| table, seed, skip?, …})`, `editPattern`, `setPatternSkip`, `explodePattern`, `removePattern` | массивы компонентов (углы — в градусах; кривая — `{segments: [{kind: line, p0, p1} \| {kind: arc, center, axis, start, sweep}], edge?, normal?}`; `state().patterns[]` дополнены `memberKeys`, `skip`, `reference`, `spec`) |
+| `mirrorComponent({occurrence, plane: {point, normal}, mode: auto \| rotated \| new, localPlane?, name?})` | зеркальное отражение компонента: повёрнутая копия или новая деталь (`MirrorReport`); определение зеркальной детали — `definitions[].mirror {source, plane, derived}` |
 | `addExplodedView({name, steps: [{occurrences, nested, direction, distance}]})`, `removeExplodedView` | разнесённые виды; `nested` — пути `[вхождение, …, вложенное]` (`ASSEMBLY_DOCUMENT.md`, раздел 7) |
 | `tessellate({params, skip, view, progress})` | сетка каждого определения детали в её СК (ключ — по форме OCCT, сетки повторно не передаются, если ключ в `skip`) и все вхождения с мировой матрицей; `view/progress` — положения разнесённого вида (`explodedPlacements`, документ не меняется) |
 | `placements({view, progress})` | только мировые положения (ползунок разнесённого вида) |
@@ -196,7 +197,8 @@ try {
   масса единицы и общая; итог деталей и массы.
 - **Разнесённый вид**: шаги «выбранный компонент — направление ±X/±Y/±Z — смещение», создание
   вида, ползунок 0…число шагов (шаг 0,05) — положения `placements({view, progress})`.
-- **Массив**: линейный, круговой, по отверстиям детали (исходное отверстие — щелчок по грани).
+- **Массив**: линейный, круговой, по отверстиям детали (исходное отверстие — щелчок по грани), по кривой, цепочка по замкнутой кривой (ребро или окружность), по точкам, по таблице. В дереве у массива флажки экземпляров (пропуск) и кнопка «⇲» — разбить на независимые компоненты (`pattern-<id>-key-<ключ>`, `pattern-split-<id>`).
+- **Зеркало**: панель `mirror-panel` (точка и нормаль плоскости, способ, имя); результат — повёрнутая копия или новая деталь, уведомление `assembly-notice`.
 - **Вписывание вида**: при открытии документа и вставке деталей/подсборок вид вписывается в
   модель; после массива и крепежа — только если добавленные вхождения не видны целиком
   (`KERNEL_VIEWPORT.md`, «Автоматическое вписывание»); перетаскивание, сопряжения и
@@ -399,11 +401,11 @@ Jest `src/ui/assembly/__tests__/selectionSet.test.ts` (объединение м
 npm ci --ignore-scripts
 BENDCORE_ASSEMBLY_WASM_DIR=build-wasm/wasm_assembly npm run dev:assembly   # http://127.0.0.1:3120/
 
-ctest --test-dir build-wasm -R 'wasm_assembly_(document|configurations|design_table)' --output-on-failure
+ctest --test-dir build-wasm -R 'wasm_assembly_(document|configurations|design_table|patterns2)' --output-on-failure
 npm run test:assembly-wasm -- --module build-wasm/wasm_assembly
 npx jest src/ui/assembly
 PLAYWRIGHT_CHROMIUM_EXECUTABLE=/opt/pw-browsers/chromium-1243/chrome-linux64/chrome \
-  BENDCORE_ASSEMBLY_WASM_DIR=$PWD/build-wasm/wasm_assembly npm run test:e2e:assembly -- --trace off
+  BENDCORE_ASSEMBLY_WASM_DIR=$PWD/build-wasm/wasm_assembly npm run test:e2e:assembly -- --trace off   # в том числе patterns_level2.spec.ts (порт ASSEMBLY_PAGE_PORT, режимы st и mt)
 # снимок для документации:
 BENDCORE_DOC_SCREENSHOT=$PWD/docs/ui/img/assembly.png npm run test:e2e:assembly -- -g fasteners
 # документы деталей тестов заново (модуль детали):

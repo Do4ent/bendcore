@@ -111,9 +111,10 @@ TEST(PatternInstanceMates, MateToInstanceFaceAndStableKeys) {
     ASSERT_TRUE(r.doc.solve().ok());
     expectVecNear(occAt(r.doc, r.cap).placement.position, Vec3(100, 25, 30), 1e-7);
 
-    // Ошибки: экземпляр нельзя двигать и перетаскивать; ключа нет — addMate отказывает.
+    // Ошибки: экземпляр нельзя двигать напрямую (его положение задаёт массив); ключа нет — addMate
+    // отказывает. Перетаскивание экземпляра допустимо: он зависимая переменная, двигается исходное.
     EXPECT_FALSE(r.doc.setPlacement(back, Transform::identity()).ok());
-    EXPECT_EQ(r.doc.drag(back, Vec3::Zero(), Vec3(0, 0, 100)).error().code, ErrorCode::InvalidInput);
+    EXPECT_TRUE(r.doc.drag(back, Vec3::Zero(), Vec3(0, 0, 100)).ok());
     GeometryRef missing = faceRef(0, cylinderFace(r.postShape, 4));
     missing.path.clear();
     missing.instance = PatternInstanceRef{r.pattern, "7,0"};
@@ -127,12 +128,12 @@ TEST(PatternInstanceMates, SeedMovesAndSolveRepeats) {
     r.capOn(r.instance("1,0"));
     ASSERT_TRUE(r.doc.solve().ok());
     expectVecNear(occAt(r.doc, r.cap).placement.position, Vec3(60, 25, 30), 1e-7);
-    // Плита поднята на 7 мм: стойка следует (жёсткое сопряжение), экземпляр — за ней после
-    // первого прохода, колпачок — за экземпляром во втором.
+    // Плита поднята на 7 мм: стойка следует (жёсткое сопряжение), экземпляр — за ней по связи,
+    // колпачок — за экземпляром; всё в одном решении (экземпляр — зависимая переменная).
     ASSERT_TRUE(r.doc.setPlacement(r.plate, Transform::fromTranslation({0, 0, 7})).ok());
     auto s = r.doc.solve();
     ASSERT_TRUE(s.ok());
-    EXPECT_EQ(s.value().passes, 2);
+    EXPECT_EQ(s.value().passes, 1);
     EXPECT_TRUE(s.value().patternsConverged);
     EXPECT_TRUE(s.value().success);
     expectVecNear(occAt(r.doc, r.instance("1,0")).placement.position, Vec3(60, 25, 17), 1e-7);

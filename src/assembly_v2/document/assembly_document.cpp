@@ -161,6 +161,10 @@ const char* toString(PatternKind kind) noexcept {
         case PatternKind::Linear: return "Linear";
         case PatternKind::Circular: return "Circular";
         case PatternKind::Feature: return "Feature";
+        case PatternKind::Curve: return "Curve";
+        case PatternKind::Chain: return "Chain";
+        case PatternKind::Points: return "Points";
+        case PatternKind::Table: return "Table";
     }
     return "Unknown";
 }
@@ -199,6 +203,7 @@ Result<DefinitionId> AssemblyDocument::addPart(std::string name, PartData data, 
     d.shape = data.shape;
     d.elementMap = std::move(data.elementMap);
     d.partPatterns = std::move(data.patterns);
+    d.partDocument = std::move(data.document);
     d.topology = topo.value();
     definitions_.push_back(std::move(d));
     return definitions_.back().id;
@@ -917,21 +922,63 @@ Result<std::vector<std::pair<OccurrencePath, FlexiblePose>>> AssemblyDocument::f
     return flexiblePoseList(*top, true);
 }
 
-Result<AssemblyDocument::SolverModel> AssemblyDocument::buildSolverModel() const {
+Result<AssemblyDocument::SolverModel> AssemblyDocument::buildSolverModel() const { return buildSolverModelWith({}); }
+
+Result<AssemblyDocument::SolverModel> AssemblyDocument::buildSolverModelWith(
+    const std::set<OccurrenceId>& extraInstances) const {
     SolverModel model;
     std::map<OccurrencePath, ComponentId> comp;
-    // Экземпляры массивов, на которые ссылаются действующие сопряжения: неподвижные компоненты
-    // на позе массива (их положение задаёт массив, не решатель).
-    std::set<OccurrenceId> mated;
+    // Экземпляры массивов, на которые ссылаются действующие сопряжения (или которые нужны
+    // вызывающему): зависимые переменные решателя с явной связью с исходным и опорным
+    // вхождениями (link.hpp), без повторных проходов решения.
+    std::set<OccurrenceId> needed = extraInstances;
     for (const DocumentMate& m : mates_)
         if (!m.suppressed && !m.broken())
             for (std::size_t k = 0; k < m.spec.sideCount(); ++k) {
                 const GeometryRef& r = m.spec.side(k);
-                if (r.instance && !r.path.empty()) mated.insert(r.path[0]);
+                if (r.instance && !r.path.empty()) needed.insert(r.path[0]);
             }
+    // Опорное вхождение, само являющееся экземпляром другого массива, — тоже зависимая переменная.
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (OccurrenceId id : std::vector<OccurrenceId>(needed.begin(), needed.end())) {
+            const Occurrence* o = findOccurrence(id);
+            if (!o || !o->pattern) continue;
+            for (const ComponentPattern& p : patterns_) {
+                if (p.id != *o->pattern || !p.reference) continue;
+                const Occurrence* ref = findOccurrence(*p.reference);
+                if (ref && ref->pattern && needed.insert(*p.reference).second) grew = true;
+            }
+        }
+    }
+    struct InstanceInfo {
+        const ComponentPattern* pattern = nullptr;
+        std::size_t index = 0;
+    };
+    const auto instanceInfo = [&](OccurrenceId id) {
+        InstanceInfo info;
+        for (const ComponentPattern& p : patterns_)
+            for (std::size_t i = 0; i < p.instances.size(); ++i)
+                if (p.instances[i] == id) {
+                    info.pattern = &p;
+                    info.index = i;
+                    return info;
+                }
+        return info;
+    };
+    const auto live = [&](OccurrenceId id) {
+        const Occurrence* o = findOccurrence(id);
+        return o && !o->suppressed;
+    };
+    // Связь возможна, если исходное и опорное вхождения участвуют в решении; иначе экземпляр —
+    // неподвижный компонент на позе массива.
+    const auto linkable = [&](const InstanceInfo& info) {
+        return info.pattern && info.index < info.pattern->transforms.size() && live(info.pattern->seed) &&
+               (!info.pattern->reference || live(*info.pattern->reference));
+    };
+    std::vector<std::pair<OccurrenceId, InstanceInfo>> links;
     for (const Occurrence& o : topLevel()) {
         if (o.suppressed) continue;
-        if (o.pattern && !mated.count(o.id)) continue;
         if (o.flexible && definitions_[o.definition].kind == DefinitionKind::Assembly) {
             // Гибкая подсборка: каждая деталь — тело решателя (мировое положение = СК вхождения · положение детали).
             std::vector<OccurrencePath> leaves;
@@ -949,9 +996,24 @@ Result<AssemblyDocument::SolverModel> AssemblyDocument::buildSolverModel() const
             }
             continue;
         }
-        comp[{o.id}] = model.assembly.addComponent(o.name, o.placement, o.fixed || o.pattern.has_value());
+        bool dependent = false;
+        if (o.pattern) {
+            if (!needed.count(o.id)) continue;
+            const InstanceInfo info = instanceInfo(o.id);
+            dependent = linkable(info);
+            if (dependent) links.emplace_back(o.id, info);
+        }
+        comp[{o.id}] = model.assembly.addComponent(o.name, o.placement, o.pattern && !dependent ? true : o.fixed);
         model.occurrenceOf.push_back(o.id);
         model.componentPath.push_back({o.id});
+    }
+    for (const auto& [id, info] : links) {
+        Link l;
+        l.dependent = comp.at(OccurrencePath{id});
+        l.seed = comp.at(OccurrencePath{info.pattern->seed});
+        if (info.pattern->reference) l.reference = comp.at(OccurrencePath{*info.pattern->reference});
+        l.relative = info.pattern->transforms[info.index];
+        if (auto added = model.assembly.addLink(l); !added) return added.error();
     }
     // Тело решателя ссылки: деталь гибкой подсборки — по полному пути, остальное — вхождение верхнего уровня.
     auto keyOf = [&](const OccurrencePath& path) {
@@ -1064,7 +1126,7 @@ void AssemblyDocument::applyPoses(const SolverModel& model, const std::vector<Tr
         const OccurrencePath& path = model.componentPath[i];
         Occurrence* o = findOccurrenceMutable(path[0]);
         if (path.size() == 1) {
-            if (!o->pattern) o->placement = poses[i];
+            o->placement = poses[i];
             continue;
         }
         FlexiblePose& fp = o->flexComponents[OccurrencePath(path.begin() + 1, path.end())];
@@ -1088,46 +1150,9 @@ Result<DocumentSolveReport> AssemblyDocument::solvePass(const SolverOptions& opt
 }
 
 Result<DocumentSolveReport> AssemblyDocument::solve(const SolverOptions& options) {
-    // Сопряжения с экземплярами массивов: экземпляр в решателе неподвижен на позе массива; после
-    // решения массив пересчитывается от нового положения исходного (и опорного) вхождения, и
-    // решение повторяется, пока позы экземпляров не перестанут меняться.
-    constexpr int kMaxPasses = 8;
-    auto instancePoses = [&]() {
-        std::map<OccurrenceId, Transform> poses;
-        for (const DocumentMate& m : mates_)
-            for (std::size_t k = 0; k < m.spec.sideCount(); ++k) {
-                const GeometryRef& r = m.spec.side(k);
-                if (r.instance && !r.path.empty())
-                    if (const Occurrence* o = findOccurrence(r.path[0])) poses[o->id] = o->placement;
-            }
-        return poses;
-    };
-    auto moved = [](const std::map<OccurrenceId, Transform>& a, const std::map<OccurrenceId, Transform>& b) {
-        if (a.size() != b.size()) return true;
-        for (const auto& [id, t] : a) {
-            auto it = b.find(id);
-            if (it == b.end()) return true;
-            if ((t.position - it->second.position).norm() > 1e-9) return true;
-            if (t.rotation.angularDistance(it->second.rotation) > 1e-10) return true;
-        }
-        return false;
-    };
-    std::map<OccurrenceId, Transform> before = instancePoses();
-    auto r = solvePass(options);
-    if (!r) return r;
-    if (before.empty()) return r;
-    for (int pass = 2; pass <= kMaxPasses; ++pass) {
-        std::map<OccurrenceId, Transform> after = instancePoses();
-        if (!moved(before, after)) return r;
-        before = std::move(after);
-        auto next = solvePass(options);
-        if (!next) return next;
-        next.value().passes = pass;
-        r = std::move(next);
-    }
-    r.value().patternsConverged = !moved(before, instancePoses());
-    if (!r.value().patternsConverged) r.value().success = false;
-    return r;
+    // Экземпляры массивов в сопряжениях — зависимые переменные одной системы (buildSolverModel):
+    // решение одно, повторных проходов нет (docs/assembly/SOLVER.md, раздел 2.10).
+    return solvePass(options);
 }
 
 Result<DocumentSolveReport> AssemblyDocument::drag(OccurrenceId occurrence, const Vec3& localPoint,
@@ -1138,8 +1163,11 @@ Result<DocumentSolveReport> AssemblyDocument::drag(OccurrenceId occurrence, cons
 Result<DocumentSolveReport> AssemblyDocument::dragComponent(const OccurrencePath& component, const Vec3& localPoint,
                                                             const Vec3& target, const SolverOptions& options) {
     if (component.empty()) return Error{ErrorCode::InvalidInput, "occurrence path is empty"};
+    const Occurrence* dragged = findOccurrence(component[0]);
+    if (!dragged) return Error{ErrorCode::InvalidInput, "unknown occurrence " + std::to_string(component[0])};
     for (Occurrence& o : definitions_[0].occurrences) syncFlexible(o);
-    auto model = buildSolverModel();
+    // Экземпляр массива — зависимая переменная: перетаскивание сдвигает исходное вхождение.
+    auto model = buildSolverModelWith(dragged->pattern ? std::set<OccurrenceId>{component[0]} : std::set<OccurrenceId>{});
     if (!model) return model.error();
     const auto& paths = model.value().componentPath;
     auto it = std::find(paths.begin(), paths.end(), component);
@@ -1147,8 +1175,6 @@ Result<DocumentSolveReport> AssemblyDocument::dragComponent(const OccurrencePath
         return Error{ErrorCode::InvalidInput,
                      occName(component[0]) + " is not a component that can be dragged (a flexible subassembly is dragged by its parts)"};
     DragGoal goal;
-    if (findOccurrence(component[0])->pattern)
-        return Error{ErrorCode::InvalidInput, occName(component[0]) + " is placed by its pattern; drag the seed"};
     goal.component = static_cast<ComponentId>(it - paths.begin());
     goal.localPoint = localPoint;
     goal.target = target;

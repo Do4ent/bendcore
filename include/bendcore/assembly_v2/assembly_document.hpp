@@ -25,6 +25,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -145,6 +146,10 @@ struct PartData {
     std::optional<PartProperties> properties;
     // Массивы операций детали (partDataFromDocument: построенные узлы с копиями).
     std::vector<PartFeaturePattern> patterns;
+    // Текст документа детали (toJson), если он известен вызывающему: нужен «зеркальному компоненту»
+    // для новой зеркальной детали через производную деталь (MirrorMode::NewPart). Не пишется в файл
+    // сборки (в файле остаётся форма и, у зеркальной детали, текст производной детали).
+    std::shared_ptr<const std::string> document;
 };
 
 // Загрузка детали по пути или ID документа детали.
@@ -226,6 +231,15 @@ struct Occurrence {
     // пути, без самого вхождения), значение — положение детали в СК вхождения. Недостающие
     // записи берутся из определения; записи исчезнувших компонентов отбрасываются при решении.
     std::map<OccurrencePath, FlexiblePose> flexComponents;
+};
+
+// Новая зеркальная деталь (исполнение по ГОСТ 2.113): связь с исходной деталью-определением и
+// производной деталью, из которой построена форма (docs/modeling/BODIES_LEVEL2.md, раздел 5).
+struct MirrorLink {
+    DefinitionId source = 0;
+    std::string plane;     // зеркалируемая плоскость СК исходной детали: YZ, XZ или XY
+    std::string document;  // документ производной детали (DerivedPart, зеркало plane); пусто — форма зеркальна геометрически
+    bool operator==(const MirrorLink&) const = default;
 };
 
 // ---- справочная сетка (docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 14)
@@ -388,7 +402,9 @@ struct Definition {
     std::shared_ptr<const kernel::TopologyIndex> topology;
     std::string source;     // путь/ID документа детали; пусто — форма задана напрямую
     std::uint32_t revision = 0;  // растёт при каждой замене геометрии
-    std::vector<PartFeaturePattern> partPatterns;  // массивы операций детали (PartData::patterns)
+    std::vector<PartFeaturePattern> partPatterns;  // part feature patterns (PartData::patterns)
+    std::optional<MirrorLink> mirror;  // new mirrored part (format v9)
+    std::shared_ptr<const std::string> partDocument;  // PartData::document (not written to file)
     std::optional<kernel::AssemblyColor> color;
     std::vector<kernel::FaceColor> faceColors;
     // Сборка:
@@ -453,7 +469,7 @@ struct ReplaceReport {
 
 // ---- массивы компонентов
 
-enum class PatternKind { Linear, Circular, Feature };
+enum class PatternKind { Linear, Circular, Feature, Curve, Chain, Points, Table };
 
 const char* toString(PatternKind kind) noexcept;
 
@@ -468,6 +484,8 @@ struct LinearPatternSpec {
     Vec3 direction2 = Vec3::UnitY();
     double spacing2 = 0.0;
     int count2 = 1;
+    // Ключи пропущенных экземпляров (раздел 5): их вхождений нет, ссылки на них висячие.
+    std::vector<std::string> skip;
 };
 
 struct CircularPatternSpec {
@@ -477,6 +495,7 @@ struct CircularPatternSpec {
     Vec3 axisDirection = Vec3::UnitZ();
     double angleStep = 0.0;  // рад
     int count = 2;           // вместе с исходным
+    std::vector<std::string> skip;
 };
 
 // Массив по массиву детали. Без partPattern — по отверстиям: seedHole — цилиндрическая грань
@@ -492,25 +511,158 @@ struct FeaturePatternSpec {
     std::optional<double> radius;
     double tolerance = 1e-6;  // мм и рад
     std::string partPattern;
+    std::vector<std::string> skip;
 };
+
+// Участок кривой массива, СК опорного вхождения (мировая без опорного): отрезок p0 → p1 или
+// дуга окружности (центр, ось, начало p0, угол sweep от начала: положительный — против часовой
+// стрелки вокруг оси, радиус — расстояние p0 до оси).
+struct CurveSegment {
+    enum class Kind { Line, Arc };
+    Kind kind = Kind::Line;
+    Vec3 p0 = Vec3::Zero();
+    Vec3 p1 = Vec3::Zero();  // Line: конец
+    Vec3 center = Vec3::Zero();                 // Arc
+    Vec3 axis = Vec3::UnitZ();                  // Arc
+    double sweep = 0.0;                         // Arc, рад
+    static CurveSegment line(const Vec3& a, const Vec3& b);
+    static CurveSegment arc(const Vec3& center, const Vec3& axis, const Vec3& start, double sweep);
+    bool operator==(const CurveSegment&) const = default;
+};
+
+// Кривая массива: либо цепочка участков (связных), либо ребро детали (ссылка на ребро, длина
+// и положение пересчитываются при каждом пересчёте массива).
+struct PatternCurve {
+    std::vector<CurveSegment> segments;
+    std::optional<GeometryRef> edge;
+    // Подсказка бинормали (нормаль плоскости кривой), СК опорного вхождения; пусто — по кривой.
+    std::optional<Vec3> normal;
+};
+
+// Массив по кривой: экземпляр k стоит на расстоянии offset + k·step вдоль кривой от её начала
+// (исходное вхождение — в точке offset, вместе со своей кривой СК: положение и поворот сдвигаются
+// вместе с подвижным репером кривой). step = 0 — равномерно: у разомкнутой кривой от offset до
+// конца включительно, у замкнутой — по окружности кривой. orient = false — только перенос.
+struct CurvePatternSpec {
+    OccurrenceId seed = 0;
+    std::optional<OccurrenceId> reference;
+    PatternCurve curve;
+    int count = 2;  // вместе с исходным
+    double step = 0.0;
+    double offset = 0.0;
+    bool orient = true;
+    std::vector<std::string> skip;
+};
+
+// Цепной массив: звенья вдоль замкнутой кривой с шагом pitch (по длине кривой) или count звеньев
+// с шагом L/count; звенья ориентируются по касательной, каждое второе дополнительно поворачивается
+// вокруг касательной на alternateAngle (внутренние и внешние звенья цепи).
+struct ChainPatternSpec {
+    OccurrenceId seed = 0;
+    std::optional<OccurrenceId> reference;
+    PatternCurve curve;
+    double pitch = 0.0;
+    int count = 0;
+    double offset = 0.0;
+    double alternateAngle = 0.0;
+    std::vector<std::string> skip;
+};
+
+// Точка массива по точкам эскиза: координаты в СК опорного вхождения, либо вершина детали (ссылка,
+// координаты берутся из геометрии при каждом пересчёте).
+struct PatternPoint {
+    Vec3 position = Vec3::Zero();
+    std::optional<GeometryRef> vertex;
+};
+
+// Массив по точкам: экземпляр i — исходное вхождение, его опорная точка anchor которого перенесена в
+// точку i (анкер по умолчанию — начало исходного вхождения в СК опорного); точка, совпавшая с
+// анкером, экземпляра не даёт. Ключ — «p<i>» (номер точки с 0).
+struct PointsPatternSpec {
+    OccurrenceId seed = 0;
+    std::optional<OccurrenceId> reference;
+    std::vector<PatternPoint> points;
+    std::optional<Vec3> anchor;
+    std::vector<std::string> skip;
+};
+
+// Строка таблицы массива: положение анкера и поворот вокруг него (углы Эйлера XYZ, градусы:
+// R = Rz·Ry·Rx в СК опорного вхождения). key — ключ экземпляра (уникальный, непустой); пусто —
+// «r<i>».
+struct TableRow {
+    std::string key;
+    Vec3 position = Vec3::Zero();
+    Vec3 rotationDegrees = Vec3::Zero();
+};
+
+struct TablePatternSpec {
+    OccurrenceId seed = 0;
+    std::optional<OccurrenceId> reference;
+    std::vector<TableRow> rows;
+    std::optional<Vec3> anchor;
+    std::vector<std::string> skip;
+};
+
+using PatternSpec = std::variant<LinearPatternSpec, CircularPatternSpec, FeaturePatternSpec, CurvePatternSpec,
+                                 ChainPatternSpec, PointsPatternSpec, TablePatternSpec>;
 
 struct ComponentPattern {
     PatternId id = 0;
     PatternKind kind = PatternKind::Linear;
     OccurrenceId seed = 0;
     std::optional<OccurrenceId> reference;
-    std::variant<LinearPatternSpec, CircularPatternSpec, FeaturePatternSpec> spec;
+    PatternSpec spec;
     std::vector<OccurrenceId> instances;
     // Устойчивые ключи экземпляров (по одному на instances): линейный «i,j», круговой «k»,
     // по отверстиям — имя грани отверстия (если оно единственно) или «@dx,dy,dz» смещения
     // оси, по массиву детали — ключ копии. Экземпляр с тем же ключом сохраняет своё вхождение.
     std::vector<std::string> keys;
+    // Ключи всех членов массива, включая пропущенные (skip): для списка пропуска в интерфейсе.
+    std::vector<std::string> memberKeys;
     // Преобразования экземпляров L_i в СК опорного вхождения:
     // поза экземпляра = P_ref · L_i · P_ref⁻¹ · P_seed.
     std::vector<Transform> transforms;
     // Массив по отверстиям: разрешённая грань исходного отверстия.
     std::optional<BoundElement> holeBound;
 };
+
+// ---- зеркальный компонент (раздел 5.5)
+
+enum class MirrorMode {
+    Auto,         // крепёж и симметричные детали — повёрнутая копия, иначе новая зеркальная деталь
+    RotatedCopy,  // то же определение детали, повёрнутое: зеркальный образ совпадает с самой деталью
+    NewPart,      // новое определение: зеркальная деталь (ГОСТ 2.113) через производную деталь
+};
+
+const char* toString(MirrorMode mode) noexcept;
+
+struct MirrorComponentSpec {
+    OccurrenceId occurrence = 0;           // вхождение верхнего уровня (не экземпляр массива)
+    Vec3 planePoint = Vec3::Zero();        // плоскость зеркала, мировая СК
+    Vec3 planeNormal = Vec3::UnitX();
+    MirrorMode mode = MirrorMode::Auto;
+    // NewPart: плоскость СК исходной детали, относительно которой отражается форма (YZ, XZ, XY).
+    std::string localPlane = "YZ";
+    std::string name;  // имя нового вхождения; пусто — «<имя>_M»
+    // Реестр операций детали: нужен, чтобы построить производную деталь из PartData::document.
+    std::shared_ptr<const modeling::FeatureRegistry> registry;
+    double symmetryTolerance = 1e-6;  // относительная разность объёма при проверке симметрии
+};
+
+struct MirrorReport {
+    OccurrenceId occurrence = 0;
+    DefinitionId definition = 0;
+    MirrorMode mode = MirrorMode::RotatedCopy;  // применённый режим
+    bool autoSelected = false;
+    bool fastener = false;           // стандартное изделие: режим выбран автоматически — повёрнутая копия
+    bool newDefinition = false;      // создано новое определение (иначе то же или ранее созданное)
+    bool derived = false;            // форма построена через производную деталь (есть связь с документом)
+    int orientation = 1;             // знак ориентации детали (−1 у новой зеркальной детали)
+    std::string symmetry;            // найденная симметрия повёрнутой копии: «plane-X», «plane-Y», «plane-Z», «inversion», «axis»
+};
+
+// Ключи пропущенных экземпляров массива (поле skip его описания).
+const std::vector<std::string>& patternSkipKeys(const PatternSpec& spec);
 
 // ---- развёртка
 
@@ -687,7 +839,7 @@ public:
     // Новое описание массива того же вида с тем же исходным вхождением (число, шаг, ось…):
     // экземпляры с прежними ключами сохраняют вхождения, ссылки сопряжений через исчезнувшие
     // экземпляры становятся висячими. Ошибки — как у add*Pattern; при ошибке массив не меняется.
-    Status editPattern(PatternId id, std::variant<LinearPatternSpec, CircularPatternSpec, FeaturePatternSpec> spec);
+    Status editPattern(PatternId id, PatternSpec spec);
     // Вхождение экземпляра массива по ключу; ключ экземпляра по вхождению.
     std::optional<OccurrenceId> patternInstance(PatternId pattern, const std::string& key) const;
     std::optional<PatternInstanceRef> instanceRefOf(OccurrenceId occurrence) const;
@@ -831,10 +983,29 @@ public:
     kernel::Result<PatternId> addLinearPattern(const LinearPatternSpec& spec);
     kernel::Result<PatternId> addCircularPattern(const CircularPatternSpec& spec);
     kernel::Result<PatternId> addFeaturePattern(const FeaturePatternSpec& spec);
+    // Массивы уровня 2 (раздел 5): по кривой, цепной, по точкам эскиза, по таблице.
+    kernel::Result<PatternId> addCurvePattern(const CurvePatternSpec& spec);
+    kernel::Result<PatternId> addChainPattern(const ChainPatternSpec& spec);
+    kernel::Result<PatternId> addPointsPattern(const PointsPatternSpec& spec);
+    kernel::Result<PatternId> addTablePattern(const TablePatternSpec& spec);
+    // Пропуск экземпляров: ключи (ComponentPattern::memberKeys) пропущенных; остальные восстанавливаются.
+    Status setPatternSkip(PatternId id, const std::vector<std::string>& skipKeys);
+    // Разбиение массива в независимые компоненты: экземпляры становятся обычными вхождениями на
+    // своих мировых положениях (сопряжения через них сохраняются), массив удаляется. Возвращает
+    // вхождения бывших экземпляров.
+    kernel::Result<std::vector<OccurrenceId>> explodePattern(PatternId id);
     Status removePattern(PatternId id);  // вместе с экземплярами
     const std::vector<ComponentPattern>& patterns() const { return patterns_; }
     // Пересчитывает преобразования и положения экземпляров всех массивов (вызывается solve).
     Status updatePatterns();
+
+    // ---- зеркальный компонент (раздел 5.5)
+    // Зеркальный образ вхождения относительно плоскости: режим RotatedCopy — новое вхождение того же
+    // определения (деталь симметрична или это крепёж), NewPart — вхождение нового определения
+    // зеркальной детали. Ошибки InvalidInput: не вхождение верхнего уровня, экземпляр массива,
+    // подавлено, нулевая нормаль; Unsupported: подсборка, крепёж как новая деталь; InvalidInput:
+    // RotatedCopy для несимметричной детали.
+    kernel::Result<MirrorReport> mirrorComponent(const MirrorComponentSpec& spec);
 
     // ---- справочные сетки (раздел 14): правки сразу в силе, отмена — AssemblyHistory::apply.
     // Файл читается и проверяется при вставке (kernel::readReferenceMesh): ошибки читателя
@@ -897,11 +1068,12 @@ public:
     Status saveFile(const std::string& path, const SaveOptions& options = {}) const;
     static kernel::Result<LoadedAssembly> loadFile(const std::string& path,
                                                    std::shared_ptr<const modeling::FeatureRegistry> registry);
-    // v10 — датчики "sensors" и настройки визуализации "visualization" (docs/assembly/ANALYSIS.md); v8 — переопределённая
-    // масса покупного изделия (свойства определения "massOverride", "centerOfMass") и пороги анализа "analysis";
-    // v7 — гибкие подсборки (флаг и положения компонентов у вхождения, сопряжения определений, вложенные вхождения
-    // в шагах разнесённого вида); v6 — сопряжения уровня 2 (valueMax, extra, lockRotation, lockPhase);
-    // v5 — сохранённые «sections» и «measurements», v4 — справочные сетки «referenceMeshes», v3 — таблица исполнений
+    // v10 — датчики "sensors" и настройки визуализации "visualization" (docs/assembly/ANALYSIS.md); v9 — массивы уровня 2,
+    // пропуск «skip», зеркальная деталь «mirror» (раздел 5); v8 — переопределённая масса покупного изделия (свойства
+    // определения "massOverride", "centerOfMass") и пороги анализа "analysis"; v7 — гибкие подсборки (флаг и положения
+    // компонентов у вхождения, сопряжения определений, вложенные вхождения в шагах разнесённого вида);
+    // v6 — сопряжения уровня 2 (valueMax, extra, lockRotation, lockPhase); v5 — сохранённые «sections» и «measurements»,
+    // v4 — справочные сетки «referenceMeshes», v3 — таблица исполнений «configurations»
     // (v1–v3 читаются).
     static constexpr int kFormatVersion = 10;
 
@@ -943,6 +1115,8 @@ private:
         Transform transform;
     };
     kernel::Result<std::vector<PatternMember>> computePatternTransforms(const ComponentPattern& pattern) const;
+    // Members of the level-2 kinds (curve, chain, points, table): patterns_level2.cpp.
+    kernel::Result<std::vector<PatternMember>> computeLevel2Members(const ComponentPattern& pattern) const;
     Status syncPatternInstances(ComponentPattern& pattern, std::vector<PatternMember> members);
     // Ссылки сопряжений через экземпляры массивов: path[0] по ключу; исчезнувший экземпляр —
     // сопряжение висячее (brokenReason), вернувшийся — привязывается заново.
@@ -951,8 +1125,9 @@ private:
     Status resolveInstanceRef(GeometryRef& ref) const;
     kernel::Result<DocumentSolveReport> solvePass(const SolverOptions& options);
     void applyPoses(const SolverModel& model, const std::vector<Transform>& poses);
+    kernel::Result<SolverModel> buildSolverModelWith(const std::set<OccurrenceId>& extraInstances) const;
     kernel::Result<PatternId> addPattern(PatternKind kind, OccurrenceId seed, std::optional<OccurrenceId> reference,
-                                         std::variant<LinearPatternSpec, CircularPatternSpec, FeaturePatternSpec> spec);
+                                         PatternSpec spec);
     void collectPlaced(DefinitionId def, const Transform& world, OccurrencePath& path, const std::string& prefix,
                        const std::map<OccurrenceId, Transform>* overrides,
                        const std::map<OccurrencePath, Vec3>* nested, const Vec3& carry, const Occurrence* flexible,

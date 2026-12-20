@@ -1,7 +1,7 @@
 // Массивы компонентов: линейный, круговой, по отверстиям детали
 // (docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 5).
 
-#include <bendcore/assembly_v2/assembly_document.hpp>
+#include "patterns_internal.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -45,8 +45,7 @@ constexpr const char* kDangling = "dangling pattern instance: ";
 }  // namespace
 
 Result<PatternId> AssemblyDocument::addPattern(
-    PatternKind kind, OccurrenceId seed, std::optional<OccurrenceId> reference,
-    std::variant<LinearPatternSpec, CircularPatternSpec, FeaturePatternSpec> spec) {
+    PatternKind kind, OccurrenceId seed, std::optional<OccurrenceId> reference, PatternSpec spec) {
     const auto seedParent = parentOf(seed);
     if (!seedParent || *seedParent != root())
         return Error{ErrorCode::InvalidInput, "pattern seed must be a top-level occurrence"};
@@ -129,8 +128,7 @@ Result<PatternId> AssemblyDocument::addFeaturePattern(const FeaturePatternSpec& 
     return addPattern(PatternKind::Feature, spec.seed, spec.seedHole.path[0], spec);
 }
 
-Status AssemblyDocument::editPattern(PatternId id,
-                                     std::variant<LinearPatternSpec, CircularPatternSpec, FeaturePatternSpec> spec) {
+Status AssemblyDocument::editPattern(PatternId id, PatternSpec spec) {
     auto it = std::find_if(patterns_.begin(), patterns_.end(), [&](const ComponentPattern& p) { return p.id == id; });
     if (it == patterns_.end()) return Status::failure(ErrorCode::InvalidInput, "unknown pattern " + std::to_string(id));
     if (spec.index() != it->spec.index())
@@ -147,14 +145,17 @@ Status AssemblyDocument::editPattern(PatternId id,
         if (auto s = checkCircular(*c); !s) return s;
         seed = c->seed;
         reference = c->reference;
-    } else {
-        const auto& f = std::get<FeaturePatternSpec>(spec);
-        if (auto s = checkFeature(f); !s) return s;
-        seed = f.seed;
-        reference = f.seedHole.path[0];
+    } else if (const auto* f = std::get_if<FeaturePatternSpec>(&spec)) {
+        if (auto s = checkFeature(*f); !s) return s;
+        seed = f->seed;
+        reference = f->seedHole.path[0];
         BoundElement b;
-        if (auto s = bindSide(f.seedHole, b, true); !s) return s;
+        if (auto s = bindSide(f->seedHole, b, true); !s) return s;
         next.holeBound = b;
+    } else {
+        if (auto s = checkLevel2(spec); !s) return s;
+        seed = seedOf(spec);
+        reference = referenceOf(spec);
     }
     if (seed != it->seed)
         return Status::failure(ErrorCode::InvalidInput, "pattern " + std::to_string(id) + ": the seed cannot change");
@@ -198,6 +199,9 @@ Result<std::vector<AssemblyDocument::PatternMember>> AssemblyDocument::computePa
         }
         return out;
     }
+    if (p.kind == PatternKind::Curve || p.kind == PatternKind::Chain || p.kind == PatternKind::Points ||
+        p.kind == PatternKind::Table)
+        return computeLevel2Members(p);
     const auto& f = std::get<FeaturePatternSpec>(p.spec);
     if (!p.holeBound) return Error{ErrorCode::InvalidInput, "feature pattern has no resolved seed hole"};
     if (!f.partPattern.empty()) {
@@ -297,6 +301,16 @@ Status AssemblyDocument::syncPatternInstances(ComponentPattern& pattern, std::ve
     if (!seed) return Status::failure(ErrorCode::InvalidInput, "pattern seed no longer exists");
     const DefinitionId def = seed->definition;
     const std::string seedName = seed->name;
+    // Пропущенные экземпляры (skip) не создаются; ключи всех членов остаются для списка пропуска.
+    pattern.memberKeys.clear();
+    for (const PatternMember& m : members) pattern.memberKeys.push_back(m.key);
+    const std::vector<std::string>& skipped = skipOf(pattern.spec);
+    if (!skipped.empty())
+        members.erase(std::remove_if(members.begin(), members.end(),
+                                     [&](const PatternMember& m) {
+                                         return std::find(skipped.begin(), skipped.end(), m.key) != skipped.end();
+                                     }),
+                      members.end());
     // Файл без ключей (до ключей экземпляров) — ключи по порядку экземпляров.
     if (pattern.keys.size() != pattern.instances.size()) {
         pattern.keys.clear();

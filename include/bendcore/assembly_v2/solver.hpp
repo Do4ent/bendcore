@@ -56,6 +56,7 @@ struct LimitStatus {
 struct SubsystemReport {
     std::vector<ComponentId> components;  // нефиксированные компоненты подсистемы
     std::vector<MateId> mates;
+    std::vector<LinkId> links;  // связи зависимых компонентов (link.hpp)
     SubsystemStatus status = SubsystemStatus::Solved;
     int iterations = 0;
     double residualNorm = 0.0;  // ‖r‖₂ по сопряжениям подсистемы
@@ -80,11 +81,13 @@ struct SolveResult {
     bool success() const;  // все подсистемы Solved
 };
 
-// Подсистема: связная компонента графа «нефиксированный компонент — сопряжение».
+// Подсистема: связная компонента графа «нефиксированный компонент — сопряжение или связь» (связь
+// объединяет зависимый, исходный и опорный компоненты).
 // Сопряжения только между фиксированными компонентами образуют подсистему без компонентов.
 struct Subsystem {
     std::vector<ComponentId> components;
     std::vector<std::size_t> mateIndices;  // индексы в Assembly::mates(), по возрастанию
+    std::vector<std::size_t> linkIndices;  // индексы в Assembly::links(), по возрастанию
 };
 
 std::vector<Subsystem> partitionSubsystems(const Assembly& assembly);

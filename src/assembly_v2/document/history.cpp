@@ -208,6 +208,70 @@ Result<PatternId> AssemblyHistory::addFeaturePattern(const FeaturePatternSpec& s
                           options_.solveAfterEdit);
 }
 
+Result<PatternId> AssemblyHistory::addCurvePattern(const CurvePatternSpec& spec) {
+    return addPatternStep(*this, "Curve pattern", spec,
+                          [](AssemblyDocument& d, const CurvePatternSpec& s) { return d.addCurvePattern(s); },
+                          options_.solveAfterEdit);
+}
+
+Result<PatternId> AssemblyHistory::addChainPattern(const ChainPatternSpec& spec) {
+    return addPatternStep(*this, "Chain pattern", spec,
+                          [](AssemblyDocument& d, const ChainPatternSpec& s) { return d.addChainPattern(s); },
+                          options_.solveAfterEdit);
+}
+
+Result<PatternId> AssemblyHistory::addPointsPattern(const PointsPatternSpec& spec) {
+    return addPatternStep(*this, "Sketch points pattern", spec,
+                          [](AssemblyDocument& d, const PointsPatternSpec& s) { return d.addPointsPattern(s); },
+                          options_.solveAfterEdit);
+}
+
+Result<PatternId> AssemblyHistory::addTablePattern(const TablePatternSpec& spec) {
+    return addPatternStep(*this, "Table pattern", spec,
+                          [](AssemblyDocument& d, const TablePatternSpec& s) { return d.addTablePattern(s); },
+                          options_.solveAfterEdit);
+}
+
+Status AssemblyHistory::editPattern(PatternId id, PatternSpec spec) {
+    return apply("Edit pattern", [&](AssemblyDocument& d) { return d.editPattern(id, std::move(spec)); },
+                 options_.solveAfterEdit);
+}
+
+Status AssemblyHistory::setPatternSkip(PatternId id, const std::vector<std::string>& skipKeys) {
+    return apply("Skip pattern instances", [&](AssemblyDocument& d) { return d.setPatternSkip(id, skipKeys); },
+                 options_.solveAfterEdit);
+}
+
+Result<std::vector<OccurrenceId>> AssemblyHistory::explodePattern(PatternId id) {
+    std::vector<OccurrenceId> out;
+    auto s = apply(
+        "Split pattern",
+        [&](AssemblyDocument& d) -> Status {
+            auto r = d.explodePattern(id);
+            if (!r) return r.error();
+            out = std::move(r).value();
+            return std::monostate{};
+        },
+        options_.solveAfterEdit);
+    if (!s) return s.error();
+    return out;
+}
+
+Result<MirrorReport> AssemblyHistory::mirrorComponent(const MirrorComponentSpec& spec) {
+    MirrorReport report;
+    auto s = apply(
+        "Mirror component",
+        [&](AssemblyDocument& d) -> Status {
+            auto r = d.mirrorComponent(spec);
+            if (!r) return r.error();
+            report = std::move(r).value();
+            return std::monostate{};
+        },
+        options_.solveAfterEdit);
+    if (!s) return s.error();
+    return report;
+}
+
 Status AssemblyHistory::removePattern(PatternId id) {
     return apply("Remove pattern", [&](AssemblyDocument& d) { return d.removePattern(id); }, options_.solveAfterEdit);
 }
