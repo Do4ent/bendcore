@@ -40,13 +40,15 @@ test('chain, skip, split, table and mirror through the panels', async ({ page })
   await expect.poll(async () => (await pageState(page)).occurrences.length).toBe(1);
   const seed = (await pageState(page)).occurrences[0];
   const p = seed.placement.position;
-  const r = Math.hypot(p[0], p[1]);
+  // The circle axis stands R mm from the seed along -X: every link is the seed turned about it.
+  const centre = [p[0] - R, p[1], p[2]];
 
   await page.getByTestId(`component-${seed.id}`).locator('.as-name').click();
   await page.getByTestId('tab-pattern').click();
   await page.getByTestId('pattern-kind').selectOption('chain');
   await page.getByTestId('pattern-source').selectOption('circle');
   await page.getByTestId('pattern-radius').fill(String(R));
+  await page.getByTestId('pattern-axis-point').fill(centre.join(', '));
   await page.getByTestId('pattern-pitch').fill(String(link));
   await page.getByTestId('pattern-create').click();
   await expect.poll(async () => (await pageState(page)).patterns.length).toBe(1);
@@ -56,20 +58,21 @@ test('chain, skip, split, table and mirror through the panels', async ({ page })
   expect(chain.kind).toBe('Chain');
   expect(chain.instances.length).toBe(5);
   const byId = (id: number) => s.occurrences.find((o) => o.id === id)!.placement.position;
-  const angle0 = Math.atan2(p[1], p[0]);
+  const angleOf = (q: number[]) => Math.atan2(q[1] - centre[1], q[0] - centre[0]);
+  const angle0 = angleOf(p);
   const turned = chain.instances.map((id) => {
     const q = byId(id);
-    expect(Math.hypot(q[0], q[1])).toBeCloseTo(r, 6);
-    return (((Math.atan2(q[1], q[0]) - angle0) * 180) / Math.PI + 360) % 360;
+    expect(Math.hypot(q[0] - centre[0], q[1] - centre[1])).toBeCloseTo(R, 6);
+    return (((angleOf(q) - angle0) * 180) / Math.PI + 360) % 360;
   });
   expect(turned.sort((a, b) => a - b).map((x) => Math.round(x * 1e6) / 1e6)).toEqual([60, 120, 180, 240, 300]);
 
   // Skip one instance by its checkbox, then bring it back.
   const key = chain.memberKeys[2];
-  await page.getByTestId(`pattern-${chain.id}-key-${key}`).uncheck();
+  await page.getByTestId(`pattern-${chain.id}-key-${key}`).click();
   await expect.poll(async () => (await pageState(page)).patterns[0].instances.length).toBe(4);
   expect((await pageState(page)).patterns[0].skip).toEqual([key]);
-  await page.getByTestId(`pattern-${chain.id}-key-${key}`).check();
+  await page.getByTestId(`pattern-${chain.id}-key-${key}`).click();
   await expect.poll(async () => (await pageState(page)).patterns[0].instances.length).toBe(5);
 
   // Split: ordinary components that keep their poses.

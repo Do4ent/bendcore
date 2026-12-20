@@ -690,6 +690,7 @@ export const PatternPanel: React.FC<PatternPanelProps> = ({ seed, hole, onAdd })
   const [axisPoint, setAxisPoint] = useState('0, 0, 0');
   const [angle, setAngle] = useState('90');
   const [source, setSource] = useState<'edge' | 'circle' | 'line'>('edge');
+  const [curveAxis, setCurveAxis] = useState('0, 0, 1');
   const [p0, setP0] = useState('0, 0, 0');
   const [p1, setP1] = useState('100, 0, 0');
   const [radius, setRadius] = useState('50');
@@ -707,7 +708,7 @@ export const PatternPanel: React.FC<PatternPanelProps> = ({ seed, hole, onAdd })
   const curveSource = kind === 'curve' || kind === 'chain';
   const curveSpec = (): Record<string, unknown> | null => {
     if (source === 'edge') return hole ? { edge: hole.ref } : null;
-    if (source === 'circle') return circleCurve(vec(axisPoint), vec(dir), num(radius));
+    if (source === 'circle') return circleCurve(vec(axisPoint), vec(curveAxis), num(radius));
     return { segments: [{ kind: 'line', p0: vec(p0), p1: vec(p1) }] };
   };
   const ready = () => {
@@ -730,7 +731,7 @@ export const PatternPanel: React.FC<PatternPanelProps> = ({ seed, hole, onAdd })
         seed: seed.id,
         curve: curveSpec(),
         pitch: num(pitch),
-        count: Math.round(num(count, 0)),
+        count: num(pitch) > 0 ? 0 : Math.round(num(count, 0)),
         offset: num(offset),
         alternateAngle: num(alternate),
       });
@@ -794,9 +795,10 @@ export const PatternPanel: React.FC<PatternPanelProps> = ({ seed, hole, onAdd })
         </>
       )}
       {curveSource && source === 'circle' && field(t('assembly.pattern.radius'), radius, setRadius, 'pattern-radius')}
-      {(kind === 'linear' || kind === 'circular' || (curveSource && source === 'circle')) &&
+      {(kind === 'linear' || kind === 'circular') &&
         field(kind === 'linear' ? t('assembly.pattern.direction') : t('assembly.pattern.axisDirection'), dir, setDir)}
-      {(kind === 'circular' || (curveSource && source === 'circle')) && field(t('assembly.pattern.axisPoint'), axisPoint, setAxisPoint)}
+      {curveSource && source === 'circle' && field(t('assembly.pattern.axisDirection'), curveAxis, setCurveAxis, 'pattern-curve-axis')}
+      {(kind === 'circular' || (curveSource && source === 'circle')) && field(t('assembly.pattern.axisPoint'), axisPoint, setAxisPoint, 'pattern-axis-point')}
       {kind === 'linear' && field(t('assembly.pattern.spacing'), spacing, setSpacing)}
       {kind === 'circular' && field(t('assembly.pattern.angle'), angle, setAngle)}
       {kind === 'curve' && field(t('assembly.pattern.step'), step, setStep, 'pattern-step')}
