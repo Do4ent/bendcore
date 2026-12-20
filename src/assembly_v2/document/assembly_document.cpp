@@ -784,7 +784,10 @@ Result<Mate> AssemblyDocument::solverMate(const DocumentMate& mate, ComponentId 
         extra.push_back(e.value());
     }
     if (s.type == MateType::Width || s.type == MateType::Hinge) {
-        if (extra.size() != 2) return Error{ErrorCode::InvalidInput, std::string(toString(s.type)) + " mate needs two more faces"};
+        if (extra.size() != 2) {
+            if (s.type == MateType::Width) return Error{ErrorCode::InvalidInput, "width mate needs two more faces"};
+            return Error{ErrorCode::InvalidInput, "hinge mate needs a plane on each component"};
+        }
         m.a2 = Feature{a, extra[0]};
         m.b2 = Feature{b, extra[1]};
     } else if (!extra.empty()) {
@@ -858,8 +861,9 @@ Result<MateId> AssemblyDocument::addMate(MateSpec spec, std::optional<Definition
         const ElementKind kind = spec.type == MateType::Cam ? ElementKind::Face : ElementKind::Edge;
         for (std::size_t k = 1; k < spec.sideCount(); ++k) {
             if (spec.side(k).element.kind != kind)
-                return Error{ErrorCode::InvalidInput, std::string(toString(spec.type)) + " needs " +
-                                                          (kind == ElementKind::Face ? "faces" : "edges") + " in the guide chain"};
+                return Error{ErrorCode::InvalidInput, kind == ElementKind::Face
+                                                          ? "the guide chain of a cam must consist of faces"
+                                                          : "the guide chain of a slot or path must consist of edges"};
             if (spec.side(k).path[0] != spec.b.path[0])
                 return Error{ErrorCode::InvalidInput, "the guide chain must belong to one occurrence"};
         }
