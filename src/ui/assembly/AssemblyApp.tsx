@@ -86,7 +86,7 @@ import { IMPORT_ACCEPT, importFormatOf } from '../exchange/exchange';
 import type { ImportFormat } from '../exchange/exchange';
 import { handOver } from '../worker/protocol';
 import { dofText } from './labels';
-import { allowedMateTypes, nextMateSlots } from './mateRules';
+import { allowedMateTypes, emptySlots, nextMateSlots } from './mateRules';
 import type { MateType } from '../../wasm/bendcore_assembly_api.mjs';
 import Ribbon from '../app/Ribbon';
 import { Icon } from '../icons';
@@ -268,7 +268,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   const [parts, setParts] = useState<PlacedPart[]>([]);
   const [panel, setPanel] = useState<PanelId>('mate');
   const [pickMode, setPickMode] = useState<AssemblyPickMode>('face');
-  const [mateSlots, setMateSlots] = useState<[PickedElement | null, PickedElement | null]>([null, null]);
+  const [mateSlots, setMateSlots] = useState<(PickedElement | null)[]>(emptySlots);
+  const [mateNeed, setMateNeed] = useState(2);
   /** Mate type chosen on the ribbon, passed to the mate panel (serial: the same type chosen again). */
   const [mateRequest, setMateRequest] = useState<{ type: MateType; serial: number } | null>(null);
   const [hole, setHole] = useState<PickedElement | null>(null);
@@ -515,7 +516,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     snapshotRef.current = saved;
     meshesRef.current = {};
     setMeshes({});
-    setMateSlots([null, null]);
+    setMateSlots(emptySlots());
     setHole(null);
     setSelectedComponent(null);
     setInterference(null);
@@ -918,7 +919,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     const element = await pickedElement(pick);
     if (!element) return;
     if (panel === 'fasteners' || panel === 'pattern') setHole(element);
-    else if (panel === 'mate') setMateSlots((s) => nextMateSlots(s, element));
+    else if (panel === 'mate') setMateSlots((s) => nextMateSlots(s, element, mateNeed));
   };
 
   const onPickComponent = (path: number[] | null, op: SelectOp) => {
@@ -1028,7 +1029,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     save: () => void onSave(),
     open: () => openInputRef.current?.click(),
     escape: () => {
-      setMateSlots([null, null]);
+      setMateSlots(emptySlots());
       setHole(null);
       setSelectedComponent(null);
     },
@@ -1036,7 +1037,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       const id = selectedComponent;
       if (id === null) return;
       setSelectedComponent(null);
-      setMateSlots([null, null]);
+      setMateSlots(emptySlots());
       void run((d) => d.removeOccurrence(id));
     },
     fit: () => setFrameKey((k) => k + 1),
@@ -1364,7 +1365,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               onSetSuppressed={(id, suppressed) => void run((d) => d.setOccurrence(id, { suppressed }))}
               onRemoveComponent={(id) => {
                 if (selectedComponent === id) setSelectedComponent(null);
-                setMateSlots([null, null]);
+                setMateSlots(emptySlots());
                 void run((d) => d.removeOccurrence(id));
               }}
               onSelectMate={async (m: MateInfo) => {
@@ -1373,7 +1374,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
                     ? pickedElement({ path: r.path, kind: r.kind, index: r.index, point: [0, 0, 0] })
                     : Promise.resolve(null);
                 setPanel('mate');
-                setMateSlots(await Promise.all([el(m.a), el(m.b)]));
+                const slots = await Promise.all([el(m.a), el(m.b), ...(m.extra ?? []).map(el)]);
+                setMateSlots([...slots, ...emptySlots()].slice(0, emptySlots().length));
               }}
               onSuppressMate={(id, s) => void run((d) => d.setMateSuppressed(id, s))}
               onRemoveMate={(id) => void run((d) => d.removeMate(id))}
@@ -1464,9 +1466,10 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
             <MatePanel
               slots={mateSlots}
               requestedType={mateRequest}
-              onClearSlot={(i) => setMateSlots((s) => (i === 0 ? [s[1], null] : [s[0], null]))}
+              onNeed={setMateNeed}
+              onClearSlot={(i) => setMateSlots((s) => s.map((x, k) => (k === i ? null : x)))}
               onAdd={(spec: MateSpec) => {
-                void run((d) => d.addMate(spec)).then((ok) => ok && setMateSlots([null, null]));
+                void run((d) => d.addMate(spec)).then((ok) => ok && setMateSlots(emptySlots()));
               }}
             />
           )}

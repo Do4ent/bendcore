@@ -27,7 +27,7 @@ import { bomTableRows } from './assemblyMath';
 import type { V3 } from './assemblyMath';
 import { massText } from './labels';
 import { caption, useI18n } from '../app/i18n';
-import { MATE_TYPES, allowedMateTypes, mateValueUnit, suggestMateType } from './mateRules';
+import { MATE_TYPES, allowedMateTypes, mateSlotCount, mateValueUnit, suggestMateType } from './mateRules';
 import { Icon } from '../icons';
 import { MATE_ICONS } from './assemblyRibbon';
 import type { PickedElement } from './mateRules';
@@ -62,14 +62,17 @@ function PickSlot({ title, pick, onClear, testId }: { title: string; pick: Picke
 // ------------------------------------------------------------------ mate
 
 export interface MatePanelProps {
-  slots: [PickedElement | null, PickedElement | null];
-  onClearSlot: (slot: 0 | 1) => void;
+  /** A, B, then the extra elements (symmetry plane / width faces / reference direction). */
+  slots: (PickedElement | null)[];
+  onClearSlot: (slot: number) => void;
+  /** Number of slots the chosen type needs; the page routes the next picks accordingly. */
+  onNeed?: (count: number) => void;
   onAdd: (spec: MateSpec) => void;
   /** Type chosen on the ribbon (taken when the picked pair allows it). */
   requestedType?: { type: MateType; serial: number } | null;
 }
 
-export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd, requestedType = null }) => {
+export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd, onNeed, requestedType = null }) => {
   const { t } = useI18n();
   const [a, b] = slots;
   const allowed = useMemo(() => allowedMateTypes(a, b), [a, b]);
@@ -77,6 +80,14 @@ export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd,
   const [value, setValue] = useState('0');
   const [alignment, setAlignment] = useState<Alignment>('closest');
   const [internal, setInternal] = useState(false);
+  const [valueMax, setValueMax] = useState('0');
+  const [fraction, setFraction] = useState('50');
+  const [lockRotation, setLockRotation] = useState(false);
+  const [oriented, setOriented] = useState(false);
+  const need = mateSlotCount(type, oriented);
+  useEffect(() => {
+    onNeed?.(need);
+  }, [need, onNeed]);
   useEffect(() => {
     setType((t) => (t && allowed.includes(t) ? t : suggestMateType(a, b)));
   }, [a, b, allowed]);
@@ -85,22 +96,42 @@ export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestedType]);
   const unit = type ? mateValueUnit(type) : null;
+  const isLimit = type === 'limit-distance' || type === 'limit-angle';
+  const complete = !!a && !!b && !!type && slots.slice(2, need).every(Boolean);
   const add = () => {
-    if (!a || !b || !type) return;
-    onAdd({
+    if (!a || !b || !type || !complete) return;
+    const spec: MateSpec = {
       type,
       a: a.ref,
       b: b.ref,
-      value: unit ? num(value) : 0,
+      value: type === 'width' ? num(fraction) / 100 : unit ? num(value) : 0,
       alignment,
       internal: type === 'tangent' ? internal : false,
-    });
+    };
+    if (isLimit) spec.max = num(valueMax);
+    if (type === 'concentric' && lockRotation) spec.lockRotation = true;
+    if (need > 2) spec.extra = slots.slice(2, need).map((s) => s!.ref);
+    onAdd(spec);
+  };
+  const extraTitles: Record<string, string[]> = {
+    symmetric: [t('assembly.mate.symmetryPlane')],
+    width: [t('assembly.mate.widthA2'), t('assembly.mate.widthB2')],
+    angle: [t('assembly.mate.reference')],
   };
   return (
     <div className="as-panel" data-testid="mate-panel">
       <h2>{t('assembly.mate.title')}</h2>
       <PickSlot title="A" pick={a} onClear={() => onClearSlot(0)} testId="mate-slot-a" />
       <PickSlot title="B" pick={b} onClear={() => onClearSlot(1)} testId="mate-slot-b" />
+      {(type ? (extraTitles[type] ?? []) : []).slice(0, need - 2).map((title, i) => (
+        <PickSlot
+          key={title}
+          title={title}
+          pick={slots[i + 2] ?? null}
+          onClear={() => onClearSlot(i + 2)}
+          testId={`mate-slot-${i + 3}`}
+        />
+      ))}
       {a && b && allowed.length === 0 && <p className="as-warn">{t('assembly.mate.sameComponent')}</p>}
       <div className="as-types" role="radiogroup">
         {MATE_TYPES.map((m) => (
@@ -121,11 +152,51 @@ export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd,
       </div>
       {unit && (
         <label className="as-field">
-          {unit === 'mm' ? t('assembly.mate.distance') : t('assembly.mate.angle')}
+          {isLimit
+            ? unit === 'mm'
+              ? t('assembly.mate.minDistance')
+              : t('assembly.mate.minAngle')
+            : unit === 'mm'
+              ? t('assembly.mate.distance')
+              : t('assembly.mate.angle')}
           <input data-testid="mate-value" value={value} onChange={(e) => setValue(e.target.value)} />
         </label>
       )}
-      {type && type !== 'rigid' && type !== 'perpendicular' && type !== 'angle' && (
+      {isLimit && (
+        <label className="as-field">
+          {unit === 'mm' ? t('assembly.mate.maxDistance') : t('assembly.mate.maxAngle')}
+          <input data-testid="mate-max" value={valueMax} onChange={(e) => setValueMax(e.target.value)} />
+        </label>
+      )}
+      {type === 'width' && (
+        <label className="as-field">
+          {t('assembly.mate.fraction')}
+          <input data-testid="mate-fraction" value={fraction} onChange={(e) => setFraction(e.target.value)} />
+        </label>
+      )}
+      {type === 'concentric' && (
+        <label className="as-field">
+          <input
+            type="checkbox"
+            checked={lockRotation}
+            onChange={(e) => setLockRotation(e.target.checked)}
+            data-testid="mate-lock-rotation"
+          />
+          {t('assembly.mate.lockRotation')}
+        </label>
+      )}
+      {type === 'angle' && (
+        <label className="as-field">
+          <input
+            type="checkbox"
+            checked={oriented}
+            onChange={(e) => setOriented(e.target.checked)}
+            data-testid="mate-oriented"
+          />
+          {t('assembly.mate.oriented')}
+        </label>
+      )}
+      {type && type !== 'rigid' && type !== 'perpendicular' && (type !== 'angle' || oriented) && !isLimit && type !== 'symmetric' && type !== 'width' && (
         <label className="as-field">
           {type === 'tangent' ? t('assembly.mate.side') : t('assembly.mate.alignment')}
           <select value={alignment} onChange={(e) => setAlignment(e.target.value as Alignment)} data-testid="mate-alignment">
@@ -141,7 +212,7 @@ export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd,
           {t('assembly.mate.internal')}
         </label>
       )}
-      <button type="button" className="as-primary" disabled={!a || !b || !type} onClick={add} data-testid="mate-add">
+      <button type="button" className="as-primary" disabled={!complete} onClick={add} data-testid="mate-add">
         {t('assembly.mate.add')}
       </button>
     </div>

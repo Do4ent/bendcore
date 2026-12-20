@@ -1,5 +1,6 @@
 #include <bendcore/assembly_v2/mate.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 #include <string>
@@ -20,6 +21,19 @@ const char* toString(MateType type) noexcept {
         case MateType::Tangent: return "Tangent";
         case MateType::Rigid: return "Rigid";
         case MateType::Gear: return "Gear";
+        case MateType::LimitDistance: return "LimitDistance";
+        case MateType::LimitAngle: return "LimitAngle";
+        case MateType::Symmetric: return "Symmetric";
+        case MateType::Width: return "Width";
+    }
+    return "Unknown";
+}
+
+const char* toString(LimitState state) noexcept {
+    switch (state) {
+        case LimitState::Inactive: return "Inactive";
+        case LimitState::AtMin: return "AtMin";
+        case LimitState::AtMax: return "AtMax";
     }
     return "Unknown";
 }
@@ -41,6 +55,16 @@ const char* toString(MateForm form) noexcept {
         case MateForm::TangentPlaneSphere: return "TangentPlaneSphere";
         case MateForm::Rigid: return "Rigid";
         case MateForm::Gear: return "Gear";
+        case MateForm::LimitPointPoint: return "LimitPointPoint";
+        case MateForm::LimitPointPlane: return "LimitPointPlane";
+        case MateForm::LimitPlanePlane: return "LimitPlanePlane";
+        case MateForm::LimitAngle: return "LimitAngle";
+        case MateForm::SymmetricPoints: return "SymmetricPoints";
+        case MateForm::SymmetricLines: return "SymmetricLines";
+        case MateForm::SymmetricPlanes: return "SymmetricPlanes";
+        case MateForm::Width: return "Width";
+        case MateForm::AngleOriented: return "AngleOriented";
+        case MateForm::LineLineLocked: return "LineLineLocked";
     }
     return "Unknown";
 }
@@ -62,8 +86,28 @@ int equationCount(MateForm form) noexcept {
         case MateForm::TangentPlaneSphere: return 1;
         case MateForm::Rigid: return 9;
         case MateForm::Gear: return 1;
+        case MateForm::LimitPointPoint: return 1;
+        case MateForm::LimitPointPlane: return 1;
+        case MateForm::LimitPlanePlane: return 4;
+        case MateForm::LimitAngle: return 1;
+        case MateForm::SymmetricPoints: return 3;
+        case MateForm::SymmetricLines: return 5;
+        case MateForm::SymmetricPlanes: return 4;
+        case MateForm::Width: return 4;
+        case MateForm::AngleOriented: return 1;
+        case MateForm::LineLineLocked: return 6;
     }
     return 0;
+}
+
+bool usesThirdFeature(MateForm form) noexcept {
+    return form == MateForm::SymmetricPoints || form == MateForm::SymmetricLines ||
+           form == MateForm::SymmetricPlanes || form == MateForm::AngleOriented;
+}
+
+bool isLimitForm(MateForm form) noexcept {
+    return form == MateForm::LimitPointPoint || form == MateForm::LimitPointPlane ||
+           form == MateForm::LimitPlanePlane || form == MateForm::LimitAngle;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -119,6 +163,46 @@ Mate Mate::gear(const Feature& a, const Feature& b, double ratio, bool internal)
     return m;
 }
 
+Mate Mate::limitDistance(const Feature& a, const Feature& b, double min, double max, Alignment al) {
+    Mate m = makeMate(MateType::LimitDistance, a, b, min, al);
+    m.valueMax = max;
+    return m;
+}
+Mate Mate::limitAngle(const Feature& a, const Feature& b, double minRadians, double maxRadians) {
+    Mate m = makeMate(MateType::LimitAngle, a, b, minRadians, Alignment::Closest);
+    m.valueMax = maxRadians;
+    return m;
+}
+Mate Mate::symmetric(const Feature& a, const Feature& b, const Feature& plane, Alignment al) {
+    Mate m = makeMate(MateType::Symmetric, a, b, 0.0, al);
+    m.c = plane;
+    return m;
+}
+Mate Mate::width(const Feature& a, const Feature& a2, const Feature& b, const Feature& b2, double fraction,
+                 Alignment al) {
+    Mate m = makeMate(MateType::Width, a, b, fraction, al);
+    m.a2 = a2;
+    m.b2 = b2;
+    return m;
+}
+Mate Mate::orientedAngle(const Feature& a, const Feature& b, const Feature& reference, double radians,
+                         Alignment al) {
+    Mate m = makeMate(MateType::Angle, a, b, radians, al);
+    m.c = reference;
+    return m;
+}
+Mate Mate::lockedConcentric(const Feature& a, const Feature& b, Alignment al) {
+    Mate m = makeMate(MateType::Concentric, a, b, 0.0, al);
+    m.lockRotation = true;
+    return m;
+}
+
+std::vector<ComponentId> mateComponents(const Mate& m) {
+    std::vector<ComponentId> out{m.a.component, m.b.component};
+    if (m.c) out.push_back(m.c->component);
+    return out;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Проверка и каноническая форма
 
@@ -167,7 +251,23 @@ kernel::Result<Mate> prepareMate(Mate m) {
     }
     if (auto err = sanitize(m.a.entity); !err.empty()) return fail(ErrorCode::InvalidInput, m, err);
     if (auto err = sanitize(m.b.entity); !err.empty()) return fail(ErrorCode::InvalidInput, m, err);
-    if (!std::isfinite(m.value)) return fail(ErrorCode::InvalidInput, m, "value is not finite");
+    for (std::optional<Feature>* extra : {&m.c, &m.a2, &m.b2}) {
+        if (*extra) {
+            if (auto err = sanitize((*extra)->entity); !err.empty()) return fail(ErrorCode::InvalidInput, m, err);
+        }
+    }
+    if (!std::isfinite(m.value) || !std::isfinite(m.valueMax)) {
+        return fail(ErrorCode::InvalidInput, m, "value is not finite");
+    }
+    if (m.c && m.type != MateType::Symmetric && m.type != MateType::Angle) {
+        return fail(ErrorCode::InvalidInput, m, "a third entity is used by Symmetric and Angle only");
+    }
+    if ((m.a2 || m.b2) && m.type != MateType::Width) {
+        return fail(ErrorCode::InvalidInput, m, "second plane entities are used by Width only");
+    }
+    if (m.lockRotation && m.type != MateType::Concentric) {
+        return fail(ErrorCode::InvalidInput, m, "rotation lock applies to Concentric only");
+    }
 
     const Entity& ea = m.a.entity;
     const Entity& eb = m.b.entity;
@@ -213,8 +313,14 @@ kernel::Result<Mate> prepareMate(Mate m) {
         }
         case MateType::Concentric:
             if (ea.isLineLike() && eb.isLineLike()) {
-                m.form = MateForm::LineLine;
+                m.form = m.lockRotation ? MateForm::LineLineLocked : MateForm::LineLine;
+                if (m.lockPhase && !std::isfinite(*m.lockPhase)) {
+                    return fail(ErrorCode::InvalidInput, m, "lock phase is not finite");
+                }
                 return m;
+            }
+            if (m.lockRotation) {
+                return fail(ErrorCode::Unsupported, m, "rotation lock needs two axes or cylinders, got " + pairName(m));
             }
             if (is(ea, EntityType::Sphere) && is(eb, EntityType::Sphere)) {
                 m.form = MateForm::PointPoint;
@@ -228,6 +334,14 @@ kernel::Result<Mate> prepareMate(Mate m) {
             if (!(m.value > 1e-6 && m.value < std::numbers::pi - 1e-6)) {
                 return fail(ErrorCode::InvalidInput, m,
                             "angle must lie in (0, pi); use Parallel for 0 or pi");
+            }
+            if (m.c) {
+                if (!m.c->entity.hasDirection()) {
+                    return fail(ErrorCode::InvalidInput, m, "the reference needs a direction, got " +
+                                                                std::string(toString(m.c->entity.type)));
+                }
+                m.form = MateForm::AngleOriented;
+                return m;
             }
             m.form = MateForm::Angle;
             return m;
@@ -269,6 +383,85 @@ kernel::Result<Mate> prepareMate(Mate m) {
             if (m.gearPhase && !m.gearPhase->allFinite()) return fail(ErrorCode::InvalidInput, m, "gear phase is not finite");
             m.form = MateForm::Gear;
             return m;
+        case MateType::LimitDistance:
+            if (m.value < 0.0 && ea.isPointLike() && eb.isPointLike()) {
+                return fail(ErrorCode::InvalidInput, m, "point-point distance limits must not be negative");
+            }
+            if (!(m.valueMax >= m.value)) {
+                return fail(ErrorCode::InvalidInput, m, "the upper limit must not be below the lower limit");
+            }
+            if (ea.isPointLike() && eb.isPointLike()) {
+                if (!(m.valueMax > 0.0)) {
+                    return fail(ErrorCode::InvalidInput, m, "the upper point-point limit must be positive");
+                }
+                m.form = MateForm::LimitPointPoint;
+                return m;
+            }
+            if ((ea.isPointLike() && is(eb, EntityType::Plane)) || (is(ea, EntityType::Plane) && eb.isPointLike())) {
+                if (is(ea, EntityType::Plane)) swapAB(m);
+                m.form = MateForm::LimitPointPlane;
+                return m;
+            }
+            if (is(ea, EntityType::Plane) && is(eb, EntityType::Plane)) {
+                m.form = MateForm::LimitPlanePlane;
+                return m;
+            }
+            return fail(ErrorCode::Unsupported, m, "unsupported entity pair " + pairName(m));
+        case MateType::LimitAngle:
+            if (!ea.hasDirection() || !eb.hasDirection()) {
+                return fail(ErrorCode::InvalidInput, m, "both entities need a direction, got " + pairName(m));
+            }
+            if (!(m.value >= 0.0 && m.valueMax <= std::numbers::pi + 1e-12 && m.value <= m.valueMax)) {
+                return fail(ErrorCode::InvalidInput, m, "angle limits must satisfy 0 <= min <= max <= pi");
+            }
+            m.form = MateForm::LimitAngle;
+            return m;
+        case MateType::Symmetric: {
+            if (!m.c) return fail(ErrorCode::InvalidInput, m, "needs a symmetry plane");
+            if (!is(m.c->entity, EntityType::Plane)) {
+                return fail(ErrorCode::Unsupported, m, "the symmetry entity must be a plane, got " +
+                                                           std::string(toString(m.c->entity.type)));
+            }
+            if (ea.isPointLike() && eb.isPointLike()) {
+                m.form = MateForm::SymmetricPoints;
+                return m;
+            }
+            if (ea.isLineLike() && eb.isLineLike()) {
+                m.form = MateForm::SymmetricLines;
+                return m;
+            }
+            if (is(ea, EntityType::Plane) && is(eb, EntityType::Plane)) {
+                m.form = MateForm::SymmetricPlanes;
+                return m;
+            }
+            return fail(ErrorCode::Unsupported, m, "unsupported entity pair " + pairName(m));
+        }
+        case MateType::Width: {
+            if (!m.a2 || !m.b2) return fail(ErrorCode::InvalidInput, m, "needs two plane pairs");
+            if (m.a2->component != m.a.component || m.b2->component != m.b.component) {
+                return fail(ErrorCode::InvalidInput, m, "the faces of a pair must belong to one component");
+            }
+            if (m.a.component == m.b.component) return fail(ErrorCode::InvalidInput, m, "components must differ");
+            for (const Entity* e : std::initializer_list<const Entity*>{&ea, &eb, &m.a2->entity, &m.b2->entity}) {
+                if (!is(*e, EntityType::Plane)) {
+                    return fail(ErrorCode::Unsupported, m, "needs four planes, got " + std::string(toString(e->type)));
+                }
+            }
+            if (!(m.value > 0.0 && m.value < 1.0)) {
+                return fail(ErrorCode::InvalidInput, m, "the width fraction must lie in (0, 1)");
+            }
+            for (const auto& [p, q] : {std::pair<const Entity*, const Entity*>{&ea, &m.a2->entity},
+                                       std::pair<const Entity*, const Entity*>{&eb, &m.b2->entity}}) {
+                if (p->direction.cross(q->direction).norm() > 1e-6) {
+                    return fail(ErrorCode::InvalidInput, m, "the faces of a pair are not parallel");
+                }
+                if (std::abs(p->direction.dot(q->point - p->point)) < 1e-9) {
+                    return fail(ErrorCode::InvalidInput, m, "the faces of a pair coincide (zero width)");
+                }
+            }
+            m.form = MateForm::Width;
+            return m;
+        }
         case MateType::Rigid:
             break;
     }
@@ -283,7 +476,8 @@ Alignment bySign(double x) { return x >= 0.0 ? Alignment::Aligned : Alignment::A
 double signOf(Alignment al) { return al == Alignment::AntiAligned ? -1.0 : 1.0; }
 }  // namespace
 
-Mate resolveAlignment(const Mate& mate, const Transform& poseA, const Transform& poseB) {
+Mate resolveAlignment(const Mate& mate, const Transform& poseA, const Transform& poseB,
+                      const Transform& poseC) {
     Mate m = mate;
     if (m.alignment != Alignment::Closest) return m;
     const Vec3 da = poseA.applyToDirection(m.a.entity.direction);
@@ -293,11 +487,25 @@ Mate resolveAlignment(const Mate& mate, const Transform& poseA, const Transform&
     switch (m.form) {
         case MateForm::PlanePlane:
         case MateForm::LineLine:
+        case MateForm::LineLineLocked:
         case MateForm::Parallel:
         case MateForm::TangentCylinderCylinder:
         case MateForm::Gear:
+        case MateForm::LimitPlanePlane:
+        case MateForm::Width:
             m.alignment = bySign(da.dot(db));
             break;
+        case MateForm::SymmetricLines:
+        case MateForm::SymmetricPlanes: {
+            const Vec3 n = poseC.applyToDirection(m.c->entity.direction);
+            m.alignment = bySign(da.dot(db - 2.0 * n * n.dot(db)));
+            break;
+        }
+        case MateForm::AngleOriented: {
+            const Vec3 k = poseC.applyToDirection(m.c->entity.direction);
+            m.alignment = bySign(k.dot(da.cross(db)));
+            break;
+        }
         case MateForm::TangentPlaneCylinder:
         case MateForm::TangentPlaneSphere:
             m.alignment = bySign(da.dot(pb - pa));
@@ -306,6 +514,33 @@ Mate resolveAlignment(const Mate& mate, const Transform& poseA, const Transform&
             m.alignment = Alignment::Aligned;  // форма не зависит от ориентации
             break;
     }
+    return m;
+}
+
+double limitMeasure(const Mate& m, const Transform& poseA, const Transform& poseB) {
+    const Vec3 pa = poseA.applyToPoint(m.a.entity.point);
+    const Vec3 pb = poseB.applyToPoint(m.b.entity.point);
+    switch (m.form) {
+        case MateForm::LimitPointPoint: return (pa - pb).norm();
+        case MateForm::LimitPointPlane:
+        case MateForm::LimitPlanePlane: return poseB.applyToDirection(m.b.entity.direction).dot(pa - pb);
+        case MateForm::LimitAngle: {
+            const double c = poseA.applyToDirection(m.a.entity.direction).dot(poseB.applyToDirection(m.b.entity.direction));
+            return std::acos(std::clamp(c, -1.0, 1.0));
+        }
+        default: return 0.0;
+    }
+}
+
+Mate resolveLimitState(const Mate& mate, const Transform& poseA, const Transform& poseB) {
+    Mate m = mate;
+    if (!isLimitForm(m.form)) return m;
+    const double x = limitMeasure(m, poseA, poseB);
+    // Touching a bound counts as active (within the activation tolerance of updateLimitStates): a body
+    // that was stopped on a bound stays reported and counted at that bound after the next solve.
+    const double tolMin = 1e-9 * (1.0 + std::abs(m.value));
+    const double tolMax = 1e-9 * (1.0 + std::abs(m.valueMax));
+    m.limit = x <= m.value + tolMin ? LimitState::AtMin : (x >= m.valueMax - tolMax ? LimitState::AtMax : LimitState::Inactive);
     return m;
 }
 
@@ -437,6 +672,34 @@ GearAngle gearAngle(const Vec3& u, const Mat36& U, const Vec3& d, const Mat36& D
     return g;
 }
 
+// Отражение мировой точки p в плоскости симметрии C: R(p) = p − 2n(n·(p − pc)). viaPlane —
+// производная R по переменным компонента плоскости (при неизменной p); по p производная H = I − 2nnᵀ.
+struct Reflected {
+    Vec3 p;
+    Mat36 viaPlane;
+};
+
+Mat3 householder(const Vec3& n) { return Mat3::Identity() - 2.0 * n * n.transpose(); }
+
+Reflected reflectPoint(const Vec3& p, const WorldEntity& C) {
+    const Vec3 w = p - C.p;
+    const double k = C.d.dot(w);
+    Reflected r;
+    r.p = p - 2.0 * C.d * k;
+    r.viaPlane = -2.0 * (k * Mat3::Identity() + C.d * w.transpose()) * C.D + 2.0 * C.d * C.d.transpose() * C.P;
+    return r;
+}
+
+// Строки «da − s·H·db» симметрии направлений относительно плоскости C.
+void reflectedDirectionRows(const WorldEntity& A, const WorldEntity& B, const WorldEntity& C, double s, int row,
+                            MateEvaluation& out) {
+    const Mat3 H = householder(C.d);
+    out.residual.segment<3>(row) = A.d - s * (H * B.d);
+    out.jacobianA.middleRows<3>(row) = A.D;
+    out.jacobianB.middleRows<3>(row) = -s * (H * B.D);
+    out.jacobianC.middleRows<3>(row) = 2.0 * s * (B.d.dot(C.d) * Mat3::Identity() + C.d * B.d.transpose()) * C.D;
+}
+
 double wrapAngle(double a) {
     constexpr double kTwoPi = 6.283185307179586;
     a = std::fmod(a + 3.141592653589793, kTwoPi);
@@ -460,11 +723,14 @@ kernel::Result<Eigen::Vector2d> gearAngles(const Mate& m, const Transform& poseA
 
 namespace detail {
 
-void evaluateResolved(const Mate& m, const Transform& poseA, const Transform& poseB, MateEvaluation& out) {
+void evaluateResolved(const Mate& m, const Transform& poseA, const Transform& poseB, const Transform& poseC,
+                      MateEvaluation& out) {
     const int n = equationCount(m.form);
     out.residual.resize(n);
     out.jacobianA.resize(n, 6);
     out.jacobianB.resize(n, 6);
+    out.jacobianC.resize(usesThirdFeature(m.form) ? n : 0, 6);
+    if (out.jacobianC.rows() > 0) out.jacobianC.setZero();
     const double s = signOf(m.alignment);
 
     if (m.form == MateForm::Rigid) {
@@ -509,6 +775,135 @@ void evaluateResolved(const Mate& m, const Transform& poseA, const Transform& po
         const Eigen::Matrix<double, 1, 12> g = ga.grad + sigma * m.value * gb.grad;
         out.jacobianA.row(0) = g.leftCols<6>();
         out.jacobianB.row(0) = g.rightCols<6>();
+        return;
+    }
+
+    if (m.form == MateForm::SymmetricPoints || m.form == MateForm::SymmetricLines ||
+        m.form == MateForm::SymmetricPlanes) {
+        const bool lines = m.form == MateForm::SymmetricLines;
+        const WorldEntity A = toWorld(m.a.entity, poseA, lines);
+        const WorldEntity B = toWorld(m.b.entity, poseB, false);
+        const WorldEntity C = toWorld(m.c->entity, poseC, false);
+        const Mat3 H = householder(C.d);
+        const Reflected R = reflectPoint(B.p, C);
+        if (m.form == MateForm::SymmetricPoints) {
+            out.residual = A.p - R.p;
+            out.jacobianA = A.P;
+            out.jacobianB = -(H * B.P);
+            out.jacobianC = -R.viaPlane;
+            return;
+        }
+        reflectedDirectionRows(A, B, C, s, 0, out);
+        const Vec3 delta = A.p - R.p;
+        if (lines) {
+            for (int k = 0; k < 2; ++k) {
+                const Vec3& u = k == 0 ? A.u : A.v;
+                const Mat36& U = k == 0 ? A.U : A.V;
+                out.residual(3 + k) = u.dot(delta);
+                out.jacobianA.row(3 + k) = delta.transpose() * U + u.transpose() * A.P;
+                out.jacobianB.row(3 + k) = -u.transpose() * H * B.P;
+                out.jacobianC.row(3 + k) = -u.transpose() * R.viaPlane;
+            }
+        } else {
+            out.residual(3) = A.d.dot(delta);
+            out.jacobianA.row(3) = delta.transpose() * A.D + A.d.transpose() * A.P;
+            out.jacobianB.row(3) = -A.d.transpose() * H * B.P;
+            out.jacobianC.row(3) = -A.d.transpose() * R.viaPlane;
+        }
+        return;
+    }
+
+    if (m.form == MateForm::Width) {
+        const WorldEntity A = toWorld(m.a.entity, poseA, false);
+        const WorldEntity A2 = toWorld(m.a2->entity, poseA, false);
+        const WorldEntity B = toWorld(m.b.entity, poseB, false);
+        const WorldEntity B2 = toWorld(m.b2->entity, poseB, false);
+        directionRows(A, B, s, 0, out);
+        const double f = m.value;
+        const Vec3 mid = 0.5 * (B.p + B2.p);
+        const Vec3 w = mid - (1.0 - f) * A.p - f * A2.p;
+        out.residual(3) = A.d.dot(w);
+        out.jacobianA.row(3) = w.transpose() * A.D - A.d.transpose() * ((1.0 - f) * A.P + f * A2.P);
+        out.jacobianB.row(3) = 0.5 * A.d.transpose() * (B.P + B2.P);
+        return;
+    }
+
+    if (m.form == MateForm::AngleOriented) {
+        const WorldEntity A = toWorld(m.a.entity, poseA, false);
+        const WorldEntity B = toWorld(m.b.entity, poseB, false);
+        const WorldEntity C = toWorld(m.c->entity, poseC, false);
+        const Vec3 cross = A.d.cross(B.d);
+        const double x = A.d.dot(B.d);
+        const double y = C.d.dot(cross);
+        const double r2 = x * x + y * y;
+        out.jacobianA.setZero();
+        out.jacobianB.setZero();
+        if (r2 < 1e-18) {
+            out.residual(0) = 0.0;  // da ∥ db ⟂ k или вырожденные направления: угол не определён
+            return;
+        }
+        const double sigma = s;  // Aligned: +θ, AntiAligned: −θ
+        out.residual(0) = wrapAngle(std::atan2(y, x) - sigma * m.value);
+        // dx = db·dda + da·ddb; dy = (da × db)·dk + (db × k)·dda + (k × da)·ddb.
+        const Eigen::Matrix<double, 1, 6> dxA = B.d.transpose() * A.D;
+        const Eigen::Matrix<double, 1, 6> dxB = A.d.transpose() * B.D;
+        const Eigen::Matrix<double, 1, 6> dyA = B.d.cross(C.d).transpose() * A.D;
+        const Eigen::Matrix<double, 1, 6> dyB = C.d.cross(A.d).transpose() * B.D;
+        const Eigen::Matrix<double, 1, 6> dyC = cross.transpose() * C.D;
+        out.jacobianA.row(0) = (x * dyA - y * dxA) / r2;
+        out.jacobianB.row(0) = (x * dyB - y * dxB) / r2;
+        out.jacobianC.row(0) = (x * dyC) / r2;
+        return;
+    }
+
+    if (isLimitForm(m.form)) {
+        const bool basis = false;
+        const WorldEntity A = toWorld(m.a.entity, poseA, basis);
+        const WorldEntity B = toWorld(m.b.entity, poseB, basis);
+        out.jacobianA.setZero();
+        out.jacobianB.setZero();
+        const int row = n - 1;
+        const double bound = m.limit == LimitState::AtMax ? m.valueMax : m.value;
+        if (m.form == MateForm::LimitPlanePlane) directionRows(A, B, s, 0, out);
+        if (m.limit == LimitState::Inactive) {
+            out.residual(row) = 0.0;  // неактивное неравенство исключено из системы
+            return;
+        }
+        switch (m.form) {
+            case MateForm::LimitPointPoint: {
+                const Vec3 delta = A.p - B.p;
+                out.residual(0) = (delta.squaredNorm() - bound * bound) / (2.0 * bound);
+                out.jacobianA.row(0) = delta.transpose() * A.P / bound;
+                out.jacobianB.row(0) = -delta.transpose() * B.P / bound;
+                break;
+            }
+            case MateForm::LimitPointPlane:
+                planeOffsetRow(A, B, bound, 0, out);
+                break;
+            case MateForm::LimitPlanePlane:
+                planeOffsetRow(A, B, bound, 3, out);
+                break;
+            default: {  // LimitAngle
+                out.residual(0) = A.d.dot(B.d) - std::cos(bound);
+                out.jacobianA.row(0) = B.d.transpose() * A.D;
+                out.jacobianB.row(0) = A.d.transpose() * B.D;
+                break;
+            }
+        }
+        return;
+    }
+
+    if (m.form == MateForm::LineLineLocked) {
+        const WorldEntity A = toWorld(m.a.entity, poseA, true);
+        const WorldEntity B = toWorld(m.b.entity, poseB, true);
+        directionRows(A, B, s, 0, out);
+        lineOffsetRows(A, B, 3, out);
+        const double phi = m.lockPhase.value_or(0.0);
+        const double c = std::cos(phi), sn = std::sin(phi);
+        const Vec3 w = c * B.v - sn * B.u;
+        out.residual(5) = A.u.dot(w);
+        out.jacobianA.row(5) = w.transpose() * A.U;
+        out.jacobianB.row(5) = A.u.transpose() * (c * B.V - sn * B.U);
         return;
     }
 
@@ -584,24 +979,31 @@ void evaluateResolved(const Mate& m, const Transform& poseA, const Transform& po
             out.jacobianB.row(0) = A.d.transpose() * B.P;
             break;
         }
-        case MateForm::Unprepared:
-        case MateForm::Rigid:
-        case MateForm::Gear:
+        default:
             break;
     }
 }
 
 }  // namespace detail
 
-kernel::Result<MateEvaluation> evaluateMate(const Mate& mate, const Transform& poseA, const Transform& poseB) {
+kernel::Result<MateEvaluation> evaluateMate(const Mate& mate, const Transform& poseA, const Transform& poseB,
+                                            const Transform& poseC) {
     if (mate.form == MateForm::Unprepared) {
         return kernel::Result<MateEvaluation>::failure(ErrorCode::InvalidInput,
                                                        "mate is not prepared (call prepareMate)");
     }
-    const Mate resolved = resolveAlignment(mate, poseA, poseB);
+    const Mate resolved = resolveLimitState(resolveAlignment(mate, poseA, poseB, poseC), poseA, poseB);
     MateEvaluation ev;
-    detail::evaluateResolved(resolved, poseA, poseB, ev);
+    detail::evaluateResolved(resolved, poseA, poseB, poseC, ev);
     return ev;
+}
+
+kernel::Result<double> lockAngle(const Mate& m, const Transform& poseA, const Transform& poseB) {
+    using R = kernel::Result<double>;
+    if (m.form != MateForm::LineLineLocked) return R::failure(ErrorCode::InvalidInput, "lockAngle: not a locked concentric mate");
+    const WorldEntity A = toWorld(m.a.entity, poseA, true);
+    const WorldEntity B = toWorld(m.b.entity, poseB, true);
+    return std::atan2(A.u.dot(B.v), A.u.dot(B.u));
 }
 
 }  // namespace bendcore::assembly_v2

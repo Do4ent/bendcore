@@ -457,16 +457,21 @@ a::MateType mateTypeFromString(const std::string& s, const std::string& what) {
         {"distance", a::MateType::Distance},     {"angle", a::MateType::Angle},
         {"parallel", a::MateType::Parallel},     {"perpendicular", a::MateType::Perpendicular},
         {"tangent", a::MateType::Tangent},       {"rigid", a::MateType::Rigid},
+        {"limit-distance", a::MateType::LimitDistance}, {"limit-angle", a::MateType::LimitAngle},
+        {"symmetric", a::MateType::Symmetric},   {"width", a::MateType::Width},
     };
     auto it = types.find(s);
     if (it == types.end()) {
         throw InputError(what + ": unknown mate type '" + s +
-                         "' (coincident, concentric, distance, angle, parallel, perpendicular, tangent, rigid)");
+                         "' (coincident, concentric, distance, angle, parallel, perpendicular, tangent, rigid, "
+                         "limit-distance, limit-angle, symmetric, width)");
     }
     return it->second;
 }
 
 std::string mateTypeName(a::MateType t) {
+    if (t == a::MateType::LimitDistance) return "limit-distance";
+    if (t == a::MateType::LimitAngle) return "limit-angle";
     std::string s = a::toString(t);
     for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return s;
@@ -488,7 +493,12 @@ const char* alignmentName(a::Alignment al) {
     return "closest";
 }
 
-// Mate {type, a, b, value (mm; angle: degrees), alignment, internal, name}.
+// Angular values (degrees in JS, radians in the kernel): angle and limit-angle mates.
+bool angularMate(a::MateType t) { return t == a::MateType::Angle || t == a::MateType::LimitAngle; }
+
+// Mate {type, a, b, value (mm; angle: degrees; width: fraction), max (limit mates), alignment,
+// internal, lockRotation, extra: [GeometryRef] (symmetric: plane; width: second faces; angle:
+// reference direction), name}.
 a::MateSpec mateFromJs(const val& v) {
     if (!isObject(v)) throw InputError("mate must be an object");
     a::MateSpec spec;
@@ -497,11 +507,27 @@ a::MateSpec mateFromJs(const val& v) {
     spec.a = refFromJs(v["a"], "mate.a", !rigid);
     spec.b = refFromJs(v["b"], "mate.b", !rigid);
     const double value = optionalNumber(v, "value", 0.0, "mate");
-    spec.value = spec.type == a::MateType::Angle ? value * kPi / 180.0 : value;
+    spec.value = angularMate(spec.type) ? value * kPi / 180.0 : value;
+    const double max = optionalNumber(v, "max", 0.0, "mate");
+    spec.valueMax = angularMate(spec.type) ? max * kPi / 180.0 : max;
     spec.alignment = alignmentFromString(optionalString(v, "alignment", "closest", "mate"), "mate.alignment");
     spec.internalTangency = optionalBool(v, "internal", false, "mate");
+    spec.lockRotation = optionalBool(v, "lockRotation", false, "mate");
+    if (present(v["extra"])) {
+        int k = 0;
+        for (const val& e : arrayItems(v["extra"], "mate.extra")) spec.extra.push_back(refFromJs(e, "mate.extra[" + std::to_string(k++) + "]"));
+    }
     spec.name = optionalString(v, "name", "", "mate");
     return spec;
+}
+
+const char* limitStateName(a::LimitState s) {
+    switch (s) {
+        case a::LimitState::Inactive: return "inactive";
+        case a::LimitState::AtMin: return "min";
+        case a::LimitState::AtMax: return "max";
+    }
+    return "inactive";
 }
 
 val entityToJs(const a::Entity& e) {
@@ -682,6 +708,15 @@ val solveReportToJs(const a::DocumentSolveReport& r) {
         o.set("rank", s.rank);
         o.set("redundantMates", idArray(s.redundantMates));
         o.set("conflictingMates", idArray(s.conflictingMates));
+        val limits = val::array();
+        for (const a::DocumentMateLimit& l : s.limits) {
+            val x = val::object();
+            x.set("mate", static_cast<double>(l.mate));
+            x.set("state", std::string(limitStateName(l.state)));
+            x.set("measure", l.measure);  // mm or rad
+            limits.call<void>("push", x);
+        }
+        o.set("limits", limits);
         subs.call<void>("push", o);
     }
     out.set("subsystems", subs);
@@ -835,9 +870,25 @@ val stateToJs(const Session& s) {
         x.set("name", mt.spec.name);
         x.set("a", refToJs(mt.spec.a));
         x.set("b", refToJs(mt.spec.b));
-        x.set("value", mt.spec.type == a::MateType::Angle ? mt.spec.value * 180.0 / kPi : mt.spec.value);
+        const bool angular = angularMate(mt.spec.type);
+        x.set("value", angular ? mt.spec.value * 180.0 / kPi : mt.spec.value);
+        x.set("max", angular ? mt.spec.valueMax * 180.0 / kPi : mt.spec.valueMax);
         x.set("alignment", std::string(alignmentName(mt.spec.alignment)));
         x.set("internal", mt.spec.internalTangency);
+        x.set("lockRotation", mt.spec.lockRotation);
+        val extra = val::array();
+        for (const a::GeometryRef& e : mt.spec.extra) extra.call<void>("push", refToJs(e));
+        x.set("extra", extra);
+        // Limit mates: state in the current solution (active set) and the measured value.
+        val limit = val::null();
+        for (const auto& sub : report.subsystems)
+            for (const a::DocumentMateLimit& l : sub.limits)
+                if (l.mate == mt.id) {
+                    limit = val::object();
+                    limit.set("state", std::string(limitStateName(l.state)));
+                    limit.set("measure", angular ? l.measure * 180.0 / kPi : l.measure);
+                }
+        x.set("limit", limit);
         x.set("suppressed", mt.suppressed);
         x.set("broken", mt.brokenReason);
         std::string status = "solved";

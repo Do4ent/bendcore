@@ -107,6 +107,47 @@ MateSpec MateSpec::gear(GeometryRef a, GeometryRef b, double ratio, bool interna
     m.internalTangency = internal;
     return m;
 }
+MateSpec MateSpec::limitDistance(GeometryRef a, GeometryRef b, double min, double max, Alignment al) {
+    MateSpec m = coincident(std::move(a), std::move(b), al);
+    m.type = MateType::LimitDistance;
+    m.value = min;
+    m.valueMax = max;
+    return m;
+}
+MateSpec MateSpec::limitAngle(GeometryRef a, GeometryRef b, double minRadians, double maxRadians) {
+    MateSpec m = coincident(std::move(a), std::move(b));
+    m.type = MateType::LimitAngle;
+    m.value = minRadians;
+    m.valueMax = maxRadians;
+    return m;
+}
+MateSpec MateSpec::symmetric(GeometryRef a, GeometryRef b, GeometryRef plane, Alignment al) {
+    MateSpec m = coincident(std::move(a), std::move(b), al);
+    m.type = MateType::Symmetric;
+    m.extra.push_back(std::move(plane));
+    return m;
+}
+MateSpec MateSpec::width(GeometryRef a, GeometryRef a2, GeometryRef b, GeometryRef b2, double fraction, Alignment al) {
+    MateSpec m = coincident(std::move(a), std::move(b), al);
+    m.type = MateType::Width;
+    m.value = fraction;
+    m.extra.push_back(std::move(a2));
+    m.extra.push_back(std::move(b2));
+    return m;
+}
+MateSpec MateSpec::orientedAngle(GeometryRef a, GeometryRef b, GeometryRef reference, double radians, Alignment al) {
+    MateSpec m = coincident(std::move(a), std::move(b), al);
+    m.type = MateType::Angle;
+    m.value = radians;
+    m.extra.push_back(std::move(reference));
+    return m;
+}
+MateSpec MateSpec::lockedConcentric(GeometryRef a, GeometryRef b, Alignment al) {
+    MateSpec m = coincident(std::move(a), std::move(b), al);
+    m.type = MateType::Concentric;
+    m.lockRotation = true;
+    return m;
+}
 MateSpec MateSpec::rigid(OccurrenceId a, OccurrenceId b) {
     MateSpec m;
     m.type = MateType::Rigid;
@@ -300,7 +341,9 @@ Status AssemblyDocument::removeOccurrence(OccurrenceId id) {
     for (PatternId p : dropPatterns) removePattern(p);
     mates_.erase(std::remove_if(mates_.begin(), mates_.end(),
                                 [&](const DocumentMate& m) {
-                                    return pathContains(m.spec.a.path, id) || pathContains(m.spec.b.path, id);
+                                    for (std::size_t k = 0; k < m.spec.sideCount(); ++k)
+                                        if (pathContains(m.spec.side(k).path, id)) return true;
+                                    return false;
                                 }),
                  mates_.end());
     auto& occs = definitions_[*parent].occurrences;
@@ -491,7 +534,8 @@ Status AssemblyDocument::setMateSuppressed(MateId id, bool suppressed) {
     return fail(ErrorCode::InvalidInput, "unknown mate " + std::to_string(id));
 }
 
-Result<Mate> AssemblyDocument::solverMate(const DocumentMate& mate, ComponentId a, ComponentId b) const {
+Result<Mate> AssemblyDocument::solverMate(const DocumentMate& mate, ComponentId a, ComponentId b,
+                                          ComponentId c) const {
     const MateSpec& s = mate.spec;
     if (s.type == MateType::Rigid) return Mate::rigid(a, b, mate.rigidRelative);
     auto ea = entityForBound(s.a, mate.bound[0]);
@@ -503,15 +547,76 @@ Result<Mate> AssemblyDocument::solverMate(const DocumentMate& mate, ComponentId 
     m.a = Feature{a, ea.value()};
     m.b = Feature{b, eb.value()};
     m.value = s.value;
+    m.valueMax = s.valueMax;
     m.alignment = s.alignment;
     m.internalTangency = s.internalTangency;
+    m.lockRotation = s.lockRotation;
+    m.lockPhase = mate.lockPhase;
     if (s.type == MateType::Gear) m.gearPhase = mate.gearPhase;
+    if (s.extra.size() != mate.extraBound.size()) return Error{ErrorCode::InvalidInput, "mate extra references are not bound"};
+    std::vector<Entity> extra;
+    for (std::size_t k = 0; k < s.extra.size(); ++k) {
+        auto e = entityForBound(s.extra[k], mate.extraBound[k]);
+        if (!e) return e.error();
+        extra.push_back(e.value());
+    }
+    if (s.type == MateType::Width) {
+        if (extra.size() != 2) return Error{ErrorCode::InvalidInput, "width mate needs two more faces"};
+        m.a2 = Feature{a, extra[0]};
+        m.b2 = Feature{b, extra[1]};
+    } else if (!extra.empty()) {
+        m.c = Feature{c, extra[0]};
+    }
     return m;
 }
 
+namespace {
+
+// Число дополнительных ссылок, допустимое для типа сопряжения: {наименьшее, наибольшее}.
+std::pair<std::size_t, std::size_t> extraSideRange(MateType type) {
+    switch (type) {
+        case MateType::Symmetric: return {1, 1};
+        case MateType::Width: return {2, 2};
+        case MateType::Angle: return {0, 1};
+        default: return {0, 0};
+    }
+}
+
+// Компоненты решателя для проверки сопряжения (prepareMate): вхождения a, b и сущности c получают
+// номера 0, 1, 2 в порядке появления.
+struct TrialComponents {
+    ComponentId a = 0, b = 0, c = 0;
+};
+
+TrialComponents trialComponents(const MateSpec& spec) {
+    TrialComponents t;
+    std::vector<OccurrenceId> seen;
+    auto idOf = [&](OccurrenceId occ) {
+        auto it = std::find(seen.begin(), seen.end(), occ);
+        if (it != seen.end()) return static_cast<ComponentId>(it - seen.begin());
+        seen.push_back(occ);
+        return static_cast<ComponentId>(seen.size() - 1);
+    };
+    t.a = idOf(spec.a.path[0]);
+    t.b = idOf(spec.b.path[0]);
+    if (!spec.extra.empty()) t.c = idOf(spec.extra[0].path[0]);
+    return t;
+}
+
+}  // namespace
+
 Result<MateId> AssemblyDocument::addMate(MateSpec spec) {
     const bool rigid = spec.type == MateType::Rigid;
-    for (GeometryRef* r : {&spec.a, &spec.b}) {
+    const auto [minExtra, maxExtra] = extraSideRange(spec.type);
+    if (spec.extra.size() < minExtra || spec.extra.size() > maxExtra)
+        return Error{ErrorCode::InvalidInput, std::string(toString(spec.type)) + " mate takes " +
+                                                  (minExtra == maxExtra ? std::to_string(minExtra)
+                                                                        : std::to_string(minExtra) + " to " + std::to_string(maxExtra)) +
+                                                  " additional references, got " + std::to_string(spec.extra.size())};
+    if (spec.lockRotation && spec.type != MateType::Concentric)
+        return Error{ErrorCode::InvalidInput, "rotation lock applies to concentric mates only"};
+    for (std::size_t k = 0; k < spec.sideCount(); ++k) {
+        GeometryRef* r = &spec.side(k);
         // Ссылка через экземпляр массива — по устойчивому ключу (раздел 5).
         if (r->instance) {
             if (auto s = resolveInstanceRef(*r); !s) return s.error();
@@ -528,6 +633,9 @@ Result<MateId> AssemblyDocument::addMate(MateSpec spec) {
             r->instance.reset();
         }
     }
+    if (spec.type == MateType::Width &&
+        (spec.extra[0].path[0] != spec.a.path[0] || spec.extra[1].path[0] != spec.b.path[0]))
+        return Error{ErrorCode::InvalidInput, "the faces of a width pair must belong to one occurrence"};
     if (rigid && spec.a.instance && spec.b.instance && spec.a.path[0] == spec.b.path[0])
         return Error{ErrorCode::InvalidInput, "a rigid mate needs two different occurrences"};
     if (rigid) {
@@ -538,13 +646,16 @@ Result<MateId> AssemblyDocument::addMate(MateSpec spec) {
     m.spec = std::move(spec);
     if (auto s = bindSide(m.spec.a, m.bound[0], !rigid); !s) return s.error();
     if (auto s = bindSide(m.spec.b, m.bound[1], !rigid); !s) return s.error();
+    m.extraBound.resize(m.spec.extra.size());
+    for (std::size_t k = 0; k < m.spec.extra.size(); ++k)
+        if (auto s = bindSide(m.spec.extra[k], m.extraBound[k], true); !s) return s.error();
     if (rigid) {
         const Transform pa = findOccurrence(m.spec.a.path[0])->placement;
         const Transform pb = findOccurrence(m.spec.b.path[0])->placement;
         m.rigidRelative = pa.inverse() * pb;
     }
-    const bool same = m.spec.a.path[0] == m.spec.b.path[0];
-    auto sm = solverMate(m, 0, same ? 0 : 1);
+    const TrialComponents trial = trialComponents(m.spec);
+    auto sm = solverMate(m, trial.a, trial.b, trial.c);
     if (!sm) return sm.error();
     auto prepared = prepareMate(sm.value());
     if (!prepared) return prepared.error();
@@ -554,6 +665,13 @@ Result<MateId> AssemblyDocument::addMate(MateSpec spec) {
                                 findOccurrence(m.spec.b.path[0])->placement);
         if (!phase) return phase.error();
         m.gearPhase = phase.value();
+    }
+    if (m.spec.lockRotation) {
+        // Блокировка поворота запоминает относительный угол осей при добавлении.
+        auto phase = lockAngle(prepared.value(), findOccurrence(m.spec.a.path[0])->placement,
+                               findOccurrence(m.spec.b.path[0])->placement);
+        if (!phase) return phase.error();
+        m.lockPhase = phase.value();
     }
     m.id = nextMate_++;
     mates_.push_back(std::move(m));
@@ -584,8 +702,10 @@ Result<AssemblyDocument::SolverModel> AssemblyDocument::buildSolverModel() const
     std::set<OccurrenceId> mated;
     for (const DocumentMate& m : mates_)
         if (!m.suppressed && !m.broken())
-            for (const GeometryRef* r : {&m.spec.a, &m.spec.b})
-                if (r->instance && !r->path.empty()) mated.insert(r->path[0]);
+            for (std::size_t k = 0; k < m.spec.sideCount(); ++k) {
+                const GeometryRef& r = m.spec.side(k);
+                if (r.instance && !r.path.empty()) mated.insert(r.path[0]);
+            }
     for (const Occurrence& o : topLevel()) {
         if (o.suppressed) continue;
         if (o.pattern && !mated.count(o.id)) continue;
@@ -601,7 +721,9 @@ Result<AssemblyDocument::SolverModel> AssemblyDocument::buildSolverModel() const
                 return o && o->suppressed;
             });
         };
-        if (m.suppressed || through(m.spec.a.path) || through(m.spec.b.path)) {
+        bool suppressedThrough = false;
+        for (std::size_t k = 0; k < m.spec.sideCount(); ++k) suppressedThrough = suppressedThrough || through(m.spec.side(k).path);
+        if (m.suppressed || suppressedThrough) {
             model.suppressedMates.push_back(m.id);
             continue;
         }
@@ -611,11 +733,12 @@ Result<AssemblyDocument::SolverModel> AssemblyDocument::buildSolverModel() const
         }
         auto ia = comp.find(m.spec.a.path[0]);
         auto ib = comp.find(m.spec.b.path[0]);
-        if (ia == comp.end() || ib == comp.end()) {
+        auto ic = m.spec.extra.empty() ? ia : comp.find(m.spec.extra[0].path[0]);
+        if (ia == comp.end() || ib == comp.end() || ic == comp.end()) {
             model.rejected.emplace_back(m.id, "mate references an occurrence that is not a solver component");
             continue;
         }
-        auto sm = solverMate(m, ia->second, ib->second);
+        auto sm = solverMate(m, ia->second, ib->second, ic->second);
         if (!sm) {
             model.rejected.emplace_back(m.id, sm.error().message);
             continue;
@@ -643,6 +766,7 @@ DocumentSolveReport translate(const AssemblyDocument::SolverModel& model, SolveR
         DocumentSubsystem d;
         for (ComponentId c : s.components) d.occurrences.push_back(model.occurrenceOf[c]);
         d.mates = mapMates(s.mates);
+        for (const LimitStatus& l : s.limits) d.limits.push_back({model.documentMateOf.at(l.id), l.state, l.measure});
         d.status = s.status;
         d.dof = s.dof;
         d.rank = s.rank;
@@ -685,9 +809,11 @@ Result<DocumentSolveReport> AssemblyDocument::solve(const SolverOptions& options
     auto instancePoses = [&]() {
         std::map<OccurrenceId, Transform> poses;
         for (const DocumentMate& m : mates_)
-            for (const GeometryRef* r : {&m.spec.a, &m.spec.b})
-                if (r->instance && !r->path.empty())
-                    if (const Occurrence* o = findOccurrence(r->path[0])) poses[o->id] = o->placement;
+            for (std::size_t k = 0; k < m.spec.sideCount(); ++k) {
+                const GeometryRef& r = m.spec.side(k);
+                if (r.instance && !r.path.empty())
+                    if (const Occurrence* o = findOccurrence(r.path[0])) poses[o->id] = o->placement;
+            }
         return poses;
     };
     auto moved = [](const std::map<OccurrenceId, Transform>& a, const std::map<OccurrenceId, Transform>& b) {
@@ -819,18 +945,20 @@ void AssemblyDocument::revalidateMates(ReplaceReport& report) {
         const bool rigid = m.spec.type == MateType::Rigid;
         bool remapped = false;
         std::string reason;
-        std::array<BoundElement, 2> nb = m.bound;
-        const GeometryRef* sides[2] = {&m.spec.a, &m.spec.b};
-        for (int k = 0; k < 2 && reason.empty(); ++k) {
-            auto def = terminalDefinition(sides[k]->path);
+        const std::size_t sides = m.spec.sideCount();
+        std::vector<BoundElement> nb;
+        for (std::size_t k = 0; k < sides; ++k) nb.push_back(m.boundAt(k));
+        for (std::size_t k = 0; k < sides && reason.empty(); ++k) {
+            const GeometryRef& side = m.spec.side(k);
+            auto def = terminalDefinition(side.path);
             if (!def) {
                 reason = def.error().message;
                 break;
             }
             if (rigid) continue;
             const Definition& d = definitions_[def.value()];
-            if (d.id == m.bound[k].definition && d.revision == m.bound[k].revision && !m.broken()) continue;
-            auto b = remapSide(*sides[k], m.bound[k], d.id);
+            if (d.id == m.boundAt(k).definition && d.revision == m.boundAt(k).revision && !m.broken()) continue;
+            auto b = remapSide(side, m.boundAt(k), d.id);
             if (!b) {
                 reason = b.error().message;
                 break;
@@ -840,9 +968,9 @@ void AssemblyDocument::revalidateMates(ReplaceReport& report) {
         }
         if (reason.empty() && remapped) {
             DocumentMate trial = m;
-            trial.bound = nb;
-            const bool same = m.spec.a.path[0] == m.spec.b.path[0];
-            auto sm = solverMate(trial, 0, same ? 0 : 1);
+            for (std::size_t k = 0; k < sides; ++k) trial.boundAt(k) = nb[k];
+            const TrialComponents tc = trialComponents(trial.spec);
+            auto sm = solverMate(trial, tc.a, tc.b, tc.c);
             if (!sm) reason = sm.error().message;
             else if (auto p = prepareMate(sm.value()); !p) reason = p.error().message;
         }
@@ -850,11 +978,11 @@ void AssemblyDocument::revalidateMates(ReplaceReport& report) {
             m.brokenReason = reason;
             report.broken.emplace_back(m.id, reason);
         } else if (remapped) {
-            m.bound = nb;
+            for (std::size_t k = 0; k < sides; ++k) m.boundAt(k) = nb[k];
             m.brokenReason.clear();
             // Ссылка по имени следует за элементом (новое основное имя).
-            for (int k = 0; k < 2; ++k) {
-                GeometryRef& ref = k == 0 ? m.spec.a : m.spec.b;
+            for (std::size_t k = 0; k < sides; ++k) {
+                GeometryRef& ref = m.spec.side(k);
                 const Definition& d = definitions_[nb[k].definition];
                 if (!ref.element.name.empty() && d.elementMap)
                     ref.element.name = d.elementMap->record(ref.element.kind, nb[k].index).name;
