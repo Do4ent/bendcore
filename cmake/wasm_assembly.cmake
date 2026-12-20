@@ -62,6 +62,12 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_analysis.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_analysis PROPERTIES TIMEOUT 600)
+  # Level-2 analysis, part 2: comparison of assemblies, colouring, sensors, format v10
+  # (docs/assembly/ANALYSIS.md, sections 8-10).
+  add_test(NAME wasm_assembly_compare_sensors
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_compare_sensors.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_compare_sensors PROPERTIES TIMEOUT 600)
   # Assembly configurations: composition, BOM, DOF, switching, CSV, undo, nested subassembly
   # (docs/assembly/ASSEMBLY_DOCUMENT.md, section 8.2).
   add_test(NAME wasm_assembly_design_table

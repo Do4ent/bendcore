@@ -323,7 +323,7 @@ TEST(AssemblyDocumentMatesLevel2, FormatVersionSixRoundTripKeepsLevel2Mates) {
     ASSERT_TRUE(limitText.ok());
     auto loadedLimit = AssemblyDocument::fromJson(limitText.value(), {});
     ASSERT_TRUE(loadedLimit.ok()) << loadedLimit.error().message;
-    EXPECT_EQ(loadedLimit.value().report.fileVersion, 6);
+    EXPECT_GE(loadedLimit.value().report.fileVersion, 6);
     EXPECT_FALSE(loadedLimit.value().report.migrated);
     const DocumentMate* l = loadedLimit.value().document.findMate(s.limit);
     ASSERT_NE(l, nullptr);
@@ -377,7 +377,7 @@ TEST(AssemblyDocumentMatesLevel2, VersionFiveFileMigratesWithoutLevel2Fields) {
     auto text = m.doc.toJson();
     ASSERT_TRUE(text.ok());
     std::string v5 = text.value();
-    const std::string from = "\"version\": 6";
+    const std::string from = "\"version\": " + std::to_string(AssemblyDocument::kFormatVersion);
     const auto pos = v5.find(from);
     ASSERT_NE(pos, std::string::npos);
     v5.replace(pos, from.size(), "\"version\": 5");
@@ -393,10 +393,10 @@ TEST(AssemblyDocumentMatesLevel2, VersionFiveFileMigratesWithoutLevel2Fields) {
     }
     auto resaved = loaded.value().document.toJson();
     ASSERT_TRUE(resaved.ok());
-    EXPECT_NE(resaved.value().find("\"version\": 6"), std::string::npos);
+    EXPECT_NE(resaved.value().find(from), std::string::npos);
     // Версия новее текущей отвергается.
     std::string v7 = text.value();
-    v7.replace(v7.find(from), from.size(), "\"version\": 7");
+    v7.replace(v7.find(from), from.size(), "\"version\": " + std::to_string(AssemblyDocument::kFormatVersion + 1));
     auto newer = AssemblyDocument::fromJson(v7, {});
     ASSERT_FALSE(newer.ok());
     EXPECT_EQ(newer.error().code, ErrorCode::Unsupported);

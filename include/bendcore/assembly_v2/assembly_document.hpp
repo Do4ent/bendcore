@@ -80,6 +80,47 @@ struct AnalysisSettings {
 };
 
 
+// ---- датчики и настройки визуализации (формат v10, docs/assembly/ANALYSIS.md, разделы 9–10)
+
+enum class SensorKind { Mass, Clearance, Distance };
+// Условие срабатывания: Less — значение < threshold; Greater — значение > threshold; OutsideRange —
+// значение вне допустимого диапазона [threshold, thresholdMax].
+enum class SensorCondition { Less, Greater, OutsideRange };
+const char* toString(SensorKind kind) noexcept;
+const char* toString(SensorCondition condition) noexcept;
+std::optional<SensorKind> sensorKindFromString(const std::string& text);
+std::optional<SensorCondition> sensorConditionFromString(const std::string& text);
+
+// Датчик: величина документа и порог. Mass — масса компонентов `a` (пусто — вся сборка), кг;
+// Clearance — наименьшее расстояние между группами компонентов `a` и `b`, мм; Distance — значение
+// сохранённого измерения-расстояния `measurement`, мм.
+struct AssemblySensor {
+    std::string id;    // "Sensor001"; пусто при добавлении — назначается
+    std::string name;  // пусто — ID
+    SensorKind kind = SensorKind::Mass;
+    SensorCondition condition = SensorCondition::Less;
+    double threshold = 0.0;
+    double thresholdMax = 0.0;  // OutsideRange: верхняя граница
+    std::vector<OccurrencePath> a;
+    std::vector<OccurrencePath> b;
+    std::string measurement;  // Distance: ID сохранённого измерения
+    bool enabled = true;
+    bool operator==(const AssemblySensor&) const = default;
+};
+
+enum class VisualizationMode { None, Mass, Material, Count, Property };
+const char* toString(VisualizationMode mode) noexcept;
+std::optional<VisualizationMode> visualizationModeFromString(const std::string& text);
+
+// Окраска и сортировка компонентов по свойству. property — ключ свойства для режима Property
+// (visualization.hpp, visualizationProperties()).
+struct VisualizationSettings {
+    VisualizationMode mode = VisualizationMode::None;
+    std::string property = "designation";
+    bool descending = true;  // порядок списка: по убыванию значения
+    bool operator==(const VisualizationSettings&) const = default;
+};
+
 // Массив операции детали (LinearPattern, CircularPattern, BodyLinearPattern,
 // BodyCircularPattern документа детали): преобразования копий в СК детали без исходного
 // экземпляра и устойчивые ключи копий — «i,j» у линейного (i — по первому направлению),
@@ -564,6 +605,23 @@ struct ConfigurationActivation {
     std::optional<DocumentSolveReport> solve;  // если ActivationOptions::solve
 };
 
+/// Last "alerted" state of each sensor, used to report newly raised alerts. It belongs to the live
+/// document and is not part of the document content: copying yields an empty memory and assigning
+/// keeps the target's own memory, so undo and redo (snapshot restore) do not carry stale state.
+class SensorAlertMemory {
+public:
+    SensorAlertMemory() = default;
+    SensorAlertMemory(const SensorAlertMemory&) {}
+    SensorAlertMemory(SensorAlertMemory&&) noexcept {}
+    SensorAlertMemory& operator=(const SensorAlertMemory&) { return *this; }
+    SensorAlertMemory& operator=(SensorAlertMemory&&) noexcept { return *this; }
+    bool& operator[](const std::string& id) { return map_[id]; }
+    void erase(const std::string& id) { map_.erase(id); }
+
+private:
+    std::map<std::string, bool> map_;
+};
+
 class AssemblyDocument {
 public:
     explicit AssemblyDocument(std::string name = "Assembly");
@@ -705,6 +763,20 @@ public:
     const AnalysisSettings& analysisSettings() const { return analysis_; }
     Status setAnalysisSettings(const AnalysisSettings& settings);
 
+    // ---- датчики (формат v10): правки сразу в силе, отмена — AssemblyHistory::apply.
+    // Ошибки InvalidInput: пороги не конечны, для диапазона нижняя граница больше верхней, нет
+    // компонента или измерения, группы зазора пусты или пересекаются, повтор ID.
+    kernel::Result<std::string> addSensor(AssemblySensor sensor);
+    Status editSensor(const std::string& id, AssemblySensor sensor);
+    Status removeSensor(const std::string& id);
+    const std::vector<AssemblySensor>& sensors() const { return sensors_; }
+    // Запоминает состояние «сработал» датчика и возвращает прежнее (для предупреждения о новом срабатывании).
+    bool exchangeSensorAlert(const std::string& id, bool alerted) const;
+
+    // ---- настройки визуализации (формат v10): правка — один шаг истории.
+    const VisualizationSettings& visualization() const { return visualization_; }
+    Status setVisualization(const VisualizationSettings& settings);
+
     // ---- массивы
     kernel::Result<PatternId> addLinearPattern(const LinearPatternSpec& spec);
     kernel::Result<PatternId> addCircularPattern(const CircularPatternSpec& spec);
@@ -772,11 +844,11 @@ public:
     Status saveFile(const std::string& path, const SaveOptions& options = {}) const;
     static kernel::Result<LoadedAssembly> loadFile(const std::string& path,
                                                    std::shared_ptr<const modeling::FeatureRegistry> registry);
-    // v8 — переопределённая масса покупного изделия (свойства определения "massOverride", "centerOfMass") и
+    // v10 — датчики "sensors" и настройки визуализации "visualization" (docs/assembly/ANALYSIS.md); v8 — переопределённая масса покупного изделия (свойства определения "massOverride", "centerOfMass") и
     // пороги анализа "analysis" (docs/assembly/ANALYSIS.md); v6 — сопряжения уровня 2 (valueMax, extra,
     // lockRotation, lockPhase); v5 — сохранённые «sections» и «measurements», v4 — справочные сетки «referenceMeshes», v3 — таблица исполнений «configurations»
     // (v1–v3 читаются).
-    static constexpr int kFormatVersion = 8;
+    static constexpr int kFormatVersion = 10;
 
     // ---- обмен STEP (структура, имена, цвета, положения; сопряжения в STEP не пишутся)
     kernel::Result<kernel::AssemblyDocument> toXcaf() const;
@@ -844,6 +916,9 @@ private:
     mutable std::vector<SavedAssemblyMeasurement> measurements_;
     ReferenceMeshId nextMesh_ = 1;
     AnalysisSettings analysis_;
+    std::vector<AssemblySensor> sensors_;
+    VisualizationSettings visualization_;
+    mutable SensorAlertMemory sensorAlerts_;  // последнее состояние «сработал»
     AssemblyConfigurationTable configurations_;
     std::vector<std::string> configurationBase_;  // по столбцу configurations_
     // Положения вхождений верхнего уровня, которые были у исполнения при уходе с него

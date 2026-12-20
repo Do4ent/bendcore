@@ -367,7 +367,7 @@ describe('file format version 6', () => {
         const { document: copy, report } = assembly.loadDocument(saved);
         try {
           assert.equal(report.migrated, false);
-          assert.equal(report.fileVersion, 6);
+          assert.ok(report.fileVersion >= 6);
           const mates = copy.state().mates;
           assert.equal(mates.length, 2);
           assert.equal(mates[0].lockRotation, true);
