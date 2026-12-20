@@ -89,7 +89,7 @@ test('colouring by mass: the list is in the order of the analytic masses, the sc
   await expect.poll(async () => Object.values(await partColors(page)).sort()).toEqual([css(stops[0].color), css(stops[stops.length - 1].color)].sort());
 
   // Ascending reverses the list; one undo step each; the mode off removes the colours.
-  await page.getByTestId('viz-descending').uncheck();
+  await page.getByTestId('viz-descending').click();
   await expect(page.getByTestId('viz-row-0')).toHaveAttribute('data-color', css(stops[0].color));
   await page.getByTestId('undo').click();
   await expect.poll(async () => (await pageState(page)).state!.visualization.descending).toBe(true);

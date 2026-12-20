@@ -389,7 +389,11 @@ export const SensorsPanel: React.FC<SensorsPanelProps> = ({ state, report, selec
                 </label>
                 <select
                   value={s.condition}
-                  onChange={(e) => onEdit(s.id, { condition: e.target.value as SensorCondition })}
+                  onChange={(e) => {
+                    const condition = e.target.value as SensorCondition;
+                    // A range needs an upper bound not below the lower one.
+                    onEdit(s.id, condition === 'outside' && s.thresholdMax < s.threshold ? { condition, thresholdMax: s.threshold } : { condition });
+                  }}
                   data-testid={`sensor-edit-condition-${s.id}`}
                 >
                   {SENSOR_CONDITIONS.map((c) => (
