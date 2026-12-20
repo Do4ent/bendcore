@@ -192,6 +192,13 @@ function download(name: string, text: string, type: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** Short content hash of a text (change detection of the sibling tabs). */
+const hashText = (text: string): string => {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619) >>> 0;
+  return h.toString(36);
+};
+
 const baseName = (file: string) => file.replace(/\.[^.]+$/, '');
 
 function findOccurrence(list: OccurrenceInfo[], id: number): OccurrenceInfo | null {
@@ -232,6 +239,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   defaultMaterial = null,
   importFile = null,
   exportRequest,
+  siblingFiles,
 }) => {
   const { t, lang } = useI18n();
   const [kernel, setKernel] = useState<WasmClient<AssemblyKernel> | null>(null);
@@ -274,6 +282,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   const openInputRef = useRef<HTMLInputElement | null>(null);
   const dragRunner = useRef(new LatestRunner()).current;
   const [notice, setNotice] = useState<string | null>(null);
+  /** Last text registered per subassembly source from the sibling tabs (not registered again while equal). */
+  const registeredRef = useRef(new Map<string, string>());
   const [sensorReport, setSensorReport] = useState<SensorReport | null>(null);
   const [sensorAlerts, setSensorAlerts] = useState<string[]>([]);
   const [vizReport, setVizReport] = useState<VisualizationReport | null>(null);
@@ -507,7 +517,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     }
     journal.commit(text, JSON.stringify(st.history));
     hostRef.current.onChange?.(
-      { kind: 'assembly', name: `${st.name || 'assembly'}.bcasm.json`, text, parts: partsRef.current, journal: packJournal(journal.record(), text) },
+      { kind: 'assembly', name: `${(st.edit.depth > 0 ? st.edit.root : st.name) || 'assembly'}.bcasm.json`, text, parts: partsRef.current, journal: packJournal(journal.record(), text) },
       text !== savedRef.current,
     );
   }, []);
@@ -864,13 +874,65 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     }
   };
 
+  /** Opens the subassembly of an occurrence for editing in place. */
+  const onEditSubassembly = (occurrence: number) => {
+    const def = state?.occurrences.find((o) => o.id === occurrence)?.definition;
+    if (def === undefined) return;
+    setSelectedComponent(null);
+    setMateSlots(emptySlots());
+    void run((d) => d.editSubassembly(def), { panel: 'mate' });
+  };
+
+  /** Leaves the subassembly being edited: `commit` writes it into the definition, otherwise the edit is discarded. */
+  const onFinishEdit = (commit: boolean) => {
+    setSelectedComponent(null);
+    setMateSlots(emptySlots());
+    void run((d) => d.finishSubassembly(commit));
+  };
+
+  const onReloadSource = (definition: number) => {
+    void run((d) => d.reloadSubassembly(definition));
+  };
+
+  // A file of an external subassembly changed in another open editor: its text replaces the registered one.
+  const [laterSources, setLaterSources] = useState<string[]>([]);
+  const siblingKey = (siblingFiles ?? []).map((f) => `${f.name}\n${f.text.length}\n${hashText(f.text)}`).join('\u0000');
+  useEffect(() => {
+    if (!kernel || !state || !siblingFiles?.length) return;
+    const sources = [...new Set(state.definitions.filter((d) => d.external && d.assemblySource).map((d) => d.assemblySource!))];
+    const stem = (n: string) => n.replace(/^.*[\\/]/, '').replace(/(\.bcasm)?\.json$/i, '');
+    let changed = false;
+    void (async () => {
+      for (const src of sources) {
+        const sib = siblingFiles.find((f) => stem(f.name) === stem(src));
+        if (!sib) continue;
+        const known = registeredRef.current.get(src);
+        if (known === sib.text) continue;
+        registeredRef.current.set(src, sib.text);
+        try {
+          await registerSource(kernel.root, src, sib.text);
+          changed = true;
+        } catch {
+          /* not an assembly document: ignored */
+        }
+      }
+      if (changed) await run(() => undefined);
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [siblingKey, kernel, state?.definitions.length]);
+
   const onSave = async () => {
     const doc = docRef.current;
     if (!doc) return;
     try {
       const text = await doc.save();
       const st = await doc.state();
-      const name = `${st.name || 'assembly'}.json`;
+      const name = `${(st.edit.depth > 0 ? st.edit.root : st.name) || 'assembly'}.json`;
+      // Files of external subassemblies edited in place are saved with the assembly (section 17).
+      for (const f of await doc.pendingSources()) {
+        download(f.source.replace(/^.*[\\/]/, ''), f.text, 'application/json');
+        await doc.sourceSaved(f.source, f.text);
+      }
       savedRef.current = text;
       snapshotRef.current = text;
       journal.commit(text, JSON.stringify(st.history));
@@ -1444,6 +1506,38 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
           <KernelMessageText code={error.code} message={error.message} />
         </div>
       )}
+      {state && state.edit.depth > 0 && (
+        <div className="app-notice" role="status" data-testid="edit-bar" data-depth={state.edit.depth}>
+          <span data-testid="edit-path">
+            {t('assembly.edit.editing')}: {[state.edit.root, ...state.edit.levels.map((l) => l.name)].join(' › ')}
+          </span>
+          <button type="button" data-testid="finish-edit" onClick={() => onFinishEdit(true)}>
+            {t('assembly.edit.finish')}
+          </button>
+          <button type="button" data-testid="discard-edit" onClick={() => onFinishEdit(false)}>
+            {t('assembly.edit.discard')}
+          </button>
+        </div>
+      )}
+      {state && state.edit.depth === 0 && state.externalChanges.some((c) => (c.state === 'Changed' || c.state === 'Conflict' || c.state === 'Missing') && !laterSources.includes(c.source)) && (
+        <div className="app-notice" role="alert" data-testid="external-changes">
+          {state.externalChanges
+            .filter((c) => (c.state === 'Changed' || c.state === 'Conflict' || c.state === 'Missing') && !laterSources.includes(c.source))
+            .map((c) => (
+              <span key={c.definition} data-testid={`external-change-${c.definition}`} data-state={c.state}>
+                {t(`assembly.edit.change.${c.state}`, { name: c.name, source: c.source })}{' '}
+                {c.state !== 'Missing' && (
+                  <button type="button" data-testid={`reload-${c.definition}`} onClick={() => onReloadSource(c.definition)}>
+                    {t('assembly.edit.reload')}
+                  </button>
+                )}
+                <button type="button" data-testid={`later-${c.definition}`} onClick={() => setLaterSources((l) => [...l, c.source])}>
+                  {t('assembly.edit.later')}
+                </button>
+              </span>
+            ))}
+        </div>
+      )}
       {exporting && docRef.current && (
         <ExportDialog
           name={state?.name || t('assembly.defaultName')}
@@ -1477,6 +1571,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               onSelectComponent={setSelectedComponent}
               selectedNested={selectedNested}
               onSelectNested={setSelectedNested}
+              onEditSubassembly={onEditSubassembly}
               onSetFlexible={(id, flexible) => void run((d) => d.setOccurrence(id, { flexible }))}
               onSetFixed={(id, fixed) => void run((d) => d.setOccurrence(id, { fixed }))}
               onSetSuppressed={(id, suppressed) => void run((d) => d.setOccurrence(id, { suppressed }))}

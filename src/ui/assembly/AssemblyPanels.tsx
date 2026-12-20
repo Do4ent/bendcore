@@ -991,7 +991,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ occurrence, de
           counts: definition.faces !== undefined ? t('assembly.props.counts', { faces: definition.faces, edges: definition.edges ?? 0 }) : '',
         })}
       </p>
-      {definition.kind === 'part' && definition.configurations && definition.configurations.length > 0 && (
+      {definition.configurations && definition.configurations.length > 0 && (
         <label className="as-field">
           {t('assembly.props.configuration')}
           <select
