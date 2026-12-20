@@ -1,5 +1,5 @@
 // Automatic mates, mate references and mate folders (A1b, docs/assembly/ASSEMBLY_DOCUMENT.md,
-// section 17). The recognition looks at the geometry class of the two picked elements; the trial
+// section 18). The recognition looks at the geometry class of the two picked elements; the trial
 // solution runs on a copy of the document with every other top-level component fixed, so the
 // moved component alone travels to the position that satisfies the suggested mates.
 

@@ -1,5 +1,5 @@
 // Assisted mates of the assembly editor (docs/assembly/ASSEMBLY_LEVEL2_PLAN.md, stage A1b;
-// docs/assembly/ASSEMBLY_DOCUMENT.md, section 17): the pair of picked elements is recognised
+// docs/assembly/ASSEMBLY_DOCUMENT.md, section 18): the pair of picked elements is recognised
 // (cylinder and bore -> concentric) with a preview and one undo step; Alt-drag of a face onto a face of
 // another component mates the pair; a part inserted from the library with the mate reference "axis" goes
 // to the same reference of the housing; mate folders and the mate search of the tree.

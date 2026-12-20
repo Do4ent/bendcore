@@ -616,7 +616,7 @@ cut mesh 'Mesh001'».
 ## Ссылки сопряжений
 
 Именованные элементы детали для автоматических сопряжений при вставке в сборку (этап A1b,
-`docs/assembly/ASSEMBLY_DOCUMENT.md`, раздел 17; как именованные грани крепежа в
+`docs/assembly/ASSEMBLY_DOCUMENT.md`, раздел 18; как именованные грани крепежа в
 `docs/assembly/FASTENERS.md`, раздел 5). Как сохранённые измерения, ссылки лежат вне дерева
 построения, записываются в историю отмены и разрешаются при обращении по устойчивой ссылке
 `TopoReference`; исходник — `src/modeling/document/mate_references.cpp`, типы — `SavedMateReference`,

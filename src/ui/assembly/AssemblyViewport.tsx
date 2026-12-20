@@ -97,7 +97,7 @@ export interface AssemblyViewportProps {
   onDragMove?: (target: V3) => void;
   /**
    * Drag released. With Alt held, assist names the grabbed face and the face of another component
-   * under the cursor: the page recognises the pair and mates it (docs/assembly/ASSEMBLY_DOCUMENT.md, section 17).
+   * under the cursor: the page recognises the pair and mates it (docs/assembly/ASSEMBLY_DOCUMENT.md, section 18).
    */
   onDragEnd?: (assist?: DragAssist) => void;
   onReady?: (handle: AssemblyViewportHandle | null) => void;

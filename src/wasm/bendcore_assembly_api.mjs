@@ -106,6 +106,43 @@ export class AssemblyDocumentHandle {
     return this.#call('asmInsertSubassembly', spec);
   }
 
+  /**
+   * Opens a subassembly of the document for editing in place (section 18 of docs/assembly/ASSEMBLY_DOCUMENT.md):
+   * its document becomes the one this handle edits, so mates, insertion, patterns, executions and undo
+   * work on the subassembly. Returns the state of the subassembly document.
+   */
+  editSubassembly(definition) {
+    return this.#call('asmEditSubassembly', definition);
+  }
+
+  /**
+   * Leaves the subassembly being edited: commit = true writes it into the definition (one history step of
+   * the document it was opened from, none when it was not edited), false discards the edit.
+   */
+  finishSubassembly(commit = true) {
+    return this.#call('asmFinishSubassembly', commit);
+  }
+
+  /** Files of external subassemblies edited in place and not saved yet: [{ source, text }]. */
+  pendingSources() {
+    return this.#call('asmPendingSources');
+  }
+
+  /** The file `source` is saved with `text`: it is the registered text now and the edit is no longer pending. */
+  sourceSaved(source, text) {
+    this.#call('asmSourceSaved', source, text);
+  }
+
+  /** External subassemblies whose registered file changed or that have unsaved edits: [{ definition, name, source, state, message }]. */
+  externalChanges() {
+    return this.#call('asmExternalChanges');
+  }
+
+  /** Reads the registered file of an external subassembly again; the edit made in place is discarded. */
+  reloadSubassembly(definition) {
+    return this.#call('asmReloadSubassembly', definition);
+  }
+
   removeOccurrence(id) {
     this.#call('asmRemoveOccurrence', id);
   }
@@ -151,7 +188,7 @@ export class AssemblyDocumentHandle {
     this.#call('asmRemoveMate', id);
   }
 
-  // ---- automatic mates, mate references and folders (docs/assembly/ASSEMBLY_DOCUMENT.md, section 17)
+  // ---- automatic mates, mate references and folders (docs/assembly/ASSEMBLY_DOCUMENT.md, section 18)
 
   /**
    * { a, b } — the element of the moving component and the element under the cursor →

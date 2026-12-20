@@ -21,12 +21,14 @@ export interface AssemblyTreeProps {
   onSetFixed: (id: number, fixed: boolean) => void;
   /** Rigid / flexible switch of a subassembly occurrence (docs/assembly/ASSEMBLY_DOCUMENT.md, section 16). */
   onSetFlexible?: (id: number, flexible: boolean) => void;
+  /** Activates the subassembly of an occurrence for in-place editing (ASSEMBLY_DOCUMENT.md, section 18). */
+  onEditSubassembly?: (id: number) => void;
   onSetSuppressed: (id: number, suppressed: boolean) => void;
   onRemoveComponent: (id: number) => void;
   onSelectMate: (mate: MateInfo) => void;
   onSuppressMate: (id: number, suppressed: boolean) => void;
   onRemoveMate: (id: number) => void;
-  /** Mate folders (docs/assembly/ASSEMBLY_DOCUMENT.md, section 17). */
+  /** Mate folders (docs/assembly/ASSEMBLY_DOCUMENT.md, section 18). */
   onAddFolder?: (name: string) => void;
   onRenameFolder?: (id: number, name: string) => void;
   onRemoveFolder?: (id: number) => void;
@@ -68,6 +70,7 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
   onSelectNested,
   onSetFixed,
   onSetFlexible,
+  onEditSubassembly,
   onSetSuppressed,
   onRemoveComponent,
   onSelectMate,
@@ -199,6 +202,16 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
                       onClick={() => onSetFlexible(o.id, !o.flexible)}
                     >
                       {o.flexible ? t('assembly.tree.makeRigidShort') : t('assembly.tree.makeFlexibleShort')}
+                    </button>
+                  )}
+                  {o.kind === 'assembly' && onEditSubassembly && state.definitions?.find((d) => d.id === o.definition)?.editable && (
+                    <button
+                      type="button"
+                      data-testid={`edit-in-place-${o.id}`}
+                      title={t('assembly.tree.editInPlace')}
+                      onClick={() => onEditSubassembly(o.id)}
+                    >
+                      {t('assembly.tree.editInPlaceShort')}
                     </button>
                   )}
                   <button type="button" title={o.fixed ? t('menu.unfix') : t('menu.fix')} onClick={() => onSetFixed(o.id, !o.fixed)}>

@@ -95,8 +95,19 @@ struct MeshEntry {
     std::string key;
 };
 
+// A document (or subassembly) left while a subassembly is edited in place: its history and the
+// definition being edited (docs/assembly/ASSEMBLY_DOCUMENT.md, section 18).
+struct SavedLevel {
+    a::AssemblyHistory parent;
+    a::DefinitionId definition = 0;
+    std::string name;
+};
+
 struct Session {
+    // The document being edited: the assembly, or the subassembly opened by asmEditSubassembly
+    // (levels.back() holds the document it was opened from).
     a::AssemblyHistory history;
+    std::vector<SavedLevel> levels;
     std::optional<a::AssemblyDocument> drag;  // working copy while dragging
     a::OccurrenceId dragOccurrence = 0;
     a::OccurrencePath dragPath;  // [occurrence] or the part of a flexible subassembly
@@ -420,7 +431,7 @@ a::GeometryRef refFromJs(const val& v, const std::string& what, bool requireElem
                          const a::AssemblyDocument* doc = nullptr) {
     if (!isObject(v)) throw InputError(what + " must be an object");
     a::GeometryRef r;
-    // {path, reference}: the mate reference of the part by name (docs/assembly/ASSEMBLY_DOCUMENT.md, section 17).
+    // {path, reference}: the mate reference of the part by name (docs/assembly/ASSEMBLY_DOCUMENT.md, section 18).
     if (present(v["reference"])) {
         if (!doc) throw InputError(what + ".reference is not supported here");
         const std::string name = requireString(v["reference"], what + ".reference");
@@ -742,6 +753,7 @@ val solveReportToJs(const a::DocumentSolveReport& r) {
 
 const std::vector<ConfigurationEntry>* subassemblyConfigurations(const std::string& source);
 a::LoadOptions memoryLoadOptions();
+std::vector<ConfigurationEntry> configurationEntriesOfText(const std::string& text);
 
 // Diagnostics of the current positions without changing the document (solved copy).
 a::DocumentSolveReport currentReport(const a::AssemblyDocument& doc) {
@@ -898,6 +910,37 @@ val analysisSettingsToJs(const a::AnalysisSettings& st) {
 
 val patternSpecToJs(const a::PatternSpec& spec);
 
+// The chain of subassemblies being edited in place: [{definition, name}] from the assembly inwards.
+val editToJs(const Session& s) {
+    val out = val::object();
+    val levels = val::array();
+    for (const SavedLevel& l : s.levels) {
+        val x = val::object();
+        x.set("definition", static_cast<double>(l.definition));
+        x.set("name", l.name);
+        levels.call<void>("push", x);
+    }
+    out.set("levels", levels);
+    out.set("depth", static_cast<double>(s.levels.size()));
+    out.set("root", s.levels.empty() ? s.history.document().name() : s.levels.front().parent.document().name());
+    return out;
+}
+
+// External subassemblies whose file differs from the loaded one or has unsaved edits made in place.
+val externalChangesToJs(const a::AssemblyDocument& doc) {
+    val list = val::array();
+    for (const a::ExternalSourceChange& c : doc.externalSourceChanges(memoryLoadOptions())) {
+        val x = val::object();
+        x.set("definition", static_cast<double>(c.definition));
+        x.set("name", c.name);
+        x.set("source", c.source);
+        x.set("state", std::string(a::toString(c.state)));
+        x.set("message", c.message);
+        list.call<void>("push", x);
+    }
+    return list;
+}
+
 val stateToJs(const Session& s) {
     const a::AssemblyDocument& doc = s.active();
     const a::DocumentSolveReport report = currentReport(doc);
@@ -947,9 +990,30 @@ val stateToJs(const Session& s) {
             auto it = d.kind == a::DefinitionKind::Part ? partSources().find(path) : partSources().end();
             const std::vector<ConfigurationEntry>* sub =
                 d.kind == a::DefinitionKind::Assembly && !d.external && !path.empty() ? subassemblyConfigurations(path) : nullptr;
+            // Text edited in place and not saved yet: its configurations, not the registered file's.
+            std::vector<ConfigurationEntry> pendingList;
+            if (sub) {
+                if (const auto pending = doc.pendingSources().find(path); pending != doc.pendingSources().end()) {
+                    pendingList = configurationEntriesOfText(*pending->second);
+                    sub = &pendingList;
+                }
+            }
+            // Executions of an embedded subassembly (rows of its table); a derived one lists those of its base.
+            std::vector<ConfigurationEntry> embeddedList;
+            if (d.kind == a::DefinitionKind::Assembly && d.source.empty()) {
+                const a::Definition& base = d.variant ? doc.definition(d.variant->base) : d;
+                if (base.configurations && (!d.external || d.variant)) {
+                    const a::AssemblyConfigurationTable& table = base.configurations->table;
+                    for (std::size_t r = 0; r < table.rows.size(); ++r)
+                        embeddedList.push_back({table.rows[r].designation,
+                                                a::fullDesignation(table, r, base.properties.designation), table.rows[r].name});
+                    sub = &embeddedList;
+                }
+            }
+            if (d.variant) x.set("configuration", d.variant->designation);
             if (sub) {
                 x.set("partSource", val::null());
-                x.set("assemblySource", path);
+                if (!path.empty()) x.set("assemblySource", path);
                 for (const ConfigurationEntry& e : *sub) {
                     val c = val::object();
                     c.set("designation", e.designation);
@@ -973,6 +1037,11 @@ val stateToJs(const Session& s) {
         }
         x.set("external", d.external);
         x.set("readOnly", d.kind == a::DefinitionKind::Assembly && doc.isReadOnlyAssembly(d.id));
+        // In-place editing (section 18): the subassembly can be activated; its file has unsaved edits.
+        x.set("editable", d.kind == a::DefinitionKind::Assembly && doc.canEditSubassembly(d.id));
+        x.set("pending", d.kind == a::DefinitionKind::Assembly && !d.external && !d.source.empty() &&
+                             doc.pendingSources().count(a::splitConfigurationSource(d.source).first) > 0);
+        x.set("variantOf", d.variant ? val(static_cast<double>(d.variant->base)) : val::null());
         x.set("loadError", d.loadError);
         x.set("color", colorToJs(d.color));
         if (d.kind == a::DefinitionKind::Part && d.topology) {
@@ -1049,6 +1118,8 @@ val stateToJs(const Session& s) {
     hist.set("redoLabel", s.history.redoLabel());
     hist.set("depth", static_cast<double>(s.history.undoDepth()));
     out.set("history", hist);
+    out.set("edit", editToJs(s));
+    out.set("externalChanges", externalChangesToJs(doc));
     out.set("dragging", s.drag ? val(static_cast<double>(s.dragOccurrence)) : val::null());
     val cfg = val::object();
     cfg.set("active", doc.activeConfiguration());
@@ -1145,6 +1216,18 @@ a::LoadOptions memoryLoadOptions() {
         return it->second;
     };
     return o;
+}
+
+// Configurations of a subassembly document text.
+std::vector<ConfigurationEntry> configurationEntriesOfText(const std::string& text) {
+    std::vector<ConfigurationEntry> list;
+    auto loaded = a::AssemblyDocument::fromJson(text, memoryLoadOptions());
+    if (!loaded) return list;
+    const a::AssemblyDocument& sub = loaded.value().document;
+    const a::AssemblyConfigurationTable t = sub.configurationTable();
+    for (std::size_t r = 0; r < t.rows.size(); ++r)
+        list.push_back({t.rows[r].designation, sub.configurationFullDesignation(r), t.rows[r].name});
+    return list;
 }
 
 // Configurations of a registered subassembly document; nullptr — not registered or not readable.
@@ -1893,6 +1976,18 @@ val asmState(std::uint32_t handle) {
     return withSession(handle, [&](Session& s) { return success(stateToJs(s)); });
 }
 
+// The assembly as it would be after leaving every subassembly being edited in place (the session
+// itself is not changed): saving and the list of files to save work without leaving them.
+a::AssemblyDocument rootWithEdits(const Session& s) {
+    a::AssemblyDocument edited = s.history.document();
+    for (std::size_t i = s.levels.size(); i-- > 0;) {
+        a::AssemblyDocument parent = s.levels[i].parent.document();
+        take(parent.commitSubassembly(s.levels[i].definition, edited, memoryLoadOptions()));
+        edited = std::move(parent);
+    }
+    return edited;
+}
+
 val asmSave(std::uint32_t handle, val options) {
     return withSession(handle, [&](Session& s) {
         a::SaveOptions o;
@@ -1900,7 +1995,7 @@ val asmSave(std::uint32_t handle, val options) {
             o.embedGeometry = optionalBool(options, "embedGeometry", true, "options");
             o.indent = present(options["indent"]) ? requireInt(options["indent"], "options.indent") : 1;
         }
-        return success(val(take(s.history.document().toJson(o))));
+        return success(val(take(rootWithEdits(s).toJson(o))));
     });
 }
 
@@ -2105,6 +2200,104 @@ val asmInsertSubassembly(std::uint32_t handle, val spec) {
     });
 }
 
+// Opens a subassembly of the document for editing in place: its document becomes the one the session
+// edits (state, mates, insertion, patterns, undo work on it). {definition}.
+val asmEditSubassembly(std::uint32_t handle, std::uint32_t definition) {
+    return withSession(handle, [&](Session& s) {
+        requireNoDrag(s);
+        const a::AssemblyDocument& doc = s.history.document();
+        if (!doc.hasDefinition(definition) || doc.definition(definition).kind != a::DefinitionKind::Assembly)
+            throw InputError("definition " + std::to_string(definition) + " is not a subassembly");
+        a::AssemblyDocument sub = take(doc.subassemblyDocument(definition, memoryLoadOptions()));
+        // The name is read before the parent document is moved away (doc refers into it).
+        std::string levelName = doc.definition(definition).name;
+        SavedLevel level{std::move(s.history), definition, std::move(levelName)};
+        s.history = a::AssemblyHistory(std::move(sub), Session::historyOptions());
+        s.levels.push_back(std::move(level));
+        return success(stateToJs(s));
+    });
+}
+
+// Leaves the subassembly being edited: commit true writes it into the definition (one history step of
+// the document it was opened from, nothing when it was not edited), false discards it.
+val asmFinishSubassembly(std::uint32_t handle, bool commit) {
+    return withSession(handle, [&](Session& s) {
+        requireNoDrag(s);
+        if (s.levels.empty()) throw InputError("no subassembly is being edited");
+        SavedLevel level = std::move(s.levels.back());
+        s.levels.pop_back();
+        a::AssemblyHistory sub = std::move(s.history);
+        s.history = std::move(level.parent);
+        if (commit && sub.undoDepth() > 0) {
+            auto r = s.history.commitSubassembly(level.definition, sub.document(), memoryLoadOptions());
+            if (!r) {
+                // Back into the subassembly: the edit is not lost.
+                level.parent = std::move(s.history);
+                s.history = std::move(sub);
+                s.levels.push_back(std::move(level));
+                throw KernelFailure(r.error());
+            }
+        }
+        return success(stateToJs(s));
+    });
+}
+
+// Files with edits made in place that are not saved yet: [{source, text}] (the nested ones are
+// included). Saving the assembly does not write them: the host saves each file and calls
+// asmSourceSaved.
+val asmPendingSources(std::uint32_t handle) {
+    return withSession(handle, [&](Session& s) {
+        const a::AssemblyDocument root = rootWithEdits(s);
+        val list = val::array();
+        for (const auto& [source, text] : root.pendingSources()) {
+            val x = val::object();
+            x.set("source", source);
+            x.set("text", *text);
+            list.call<void>("push", x);
+        }
+        return success(list);
+    });
+}
+
+// The file of an external subassembly is saved with `text`: it is the registered text now, the edit made
+// in place is no longer pending and later changes of the registered text are changes of the file.
+val asmSourceSaved(std::uint32_t handle, std::string source, std::string text) {
+    return withSession(handle, [&](Session& s) {
+        if (source.empty() || source.find('#') != std::string::npos) throw InputError("source name must be non-empty, without '#'");
+        sources()[source] = text;
+        assemblyConfigurations().erase(source);
+        s.history.sourceSaved(source, text);
+        for (SavedLevel& l : s.levels) l.parent.sourceSaved(source, text);
+        return success(val(true));
+    });
+}
+
+// External subassemblies changed in the registered files (another open instance saved them) or with
+// unsaved edits: [{definition, name, source, state, message}].
+val asmExternalChanges(std::uint32_t handle) {
+    return withSession(handle, [&](Session& s) { return success(externalChangesToJs(s.history.document())); });
+}
+
+// Reads the registered file of an external subassembly again; the edit made in place is discarded.
+// {removed: occurrences that are gone from the file, broken: mates broken by it}.
+val asmReloadSubassembly(std::uint32_t handle, std::uint32_t definition) {
+    return withSession(handle, [&](Session& s) {
+        requireNoDrag(s);
+        a::SubassemblyCommitReport report = take(s.history.reloadSubassembly(definition, memoryLoadOptions()));
+        val out = val::object();
+        out.set("removed", idArray(report.removed));
+        val broken = val::array();
+        for (const auto& [mate, reason] : report.replace.broken) {
+            val b = val::object();
+            b.set("mate", static_cast<double>(mate));
+            b.set("reason", reason);
+            broken.call<void>("push", b);
+        }
+        out.set("broken", broken);
+        return success(out);
+    });
+}
+
 val asmRemoveOccurrence(std::uint32_t handle, std::uint32_t id) {
     return withSession(handle, [&](Session& s) {
         edit(s, "Remove component", [&](a::AssemblyDocument& d) { check(d.removeOccurrence(id)); });
@@ -2208,7 +2401,7 @@ val asmSetMateSuppressed(std::uint32_t handle, std::uint32_t id, bool suppressed
     });
 }
 
-// ---- automatic mates, mate references, folders (docs/assembly/ASSEMBLY_DOCUMENT.md, section 17)
+// ---- automatic mates, mate references, folders (docs/assembly/ASSEMBLY_DOCUMENT.md, section 18)
 
 val referenceMatesToJs(const a::ReferenceMateReport& r) {
     val out = val::object();
@@ -3644,6 +3837,12 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmInsertPart", &asmInsertPart);
     emscripten::function("asmInsertOccurrence", &asmInsertOccurrence);
     emscripten::function("asmInsertSubassembly", &asmInsertSubassembly);
+    emscripten::function("asmEditSubassembly", &asmEditSubassembly);
+    emscripten::function("asmFinishSubassembly", &asmFinishSubassembly);
+    emscripten::function("asmPendingSources", &asmPendingSources);
+    emscripten::function("asmSourceSaved", &asmSourceSaved);
+    emscripten::function("asmExternalChanges", &asmExternalChanges);
+    emscripten::function("asmReloadSubassembly", &asmReloadSubassembly);
     emscripten::function("asmRemoveOccurrence", &asmRemoveOccurrence);
     emscripten::function("asmSetOccurrence", &asmSetOccurrence);
     emscripten::function("asmSetProperties", &asmSetProperties);

@@ -1,5 +1,5 @@
 // Node check of the mate references, automatic mates and mate folders of the part and assembly
-// WebAssembly modules (plan A1b; docs/assembly/ASSEMBLY_DOCUMENT.md, section 17;
+// WebAssembly modules (plan A1b; docs/assembly/ASSEMBLY_DOCUMENT.md, section 18;
 // docs/modeling/PART_DOCUMENT.md, "Ссылки сопряжений"). Independent references: the housing block
 // has a through bore of radius 10 on the axis x = 40, y = 30 (tests/assembly-fixtures/make_parts.mjs)
 // and the shaft is a cylinder of radius 10 on its own Z axis; after the mate by the references

@@ -74,6 +74,12 @@ export interface EditorHostProps {
   onFile?: (file: DocumentFile) => void;
   /** Part editor: "create drawing" of the current part. */
   onCreateDrawing?: (part: DocumentFile) => void;
+  /**
+   * Assembly editor: the assembly files of the other open tabs. A file of an external subassembly
+   * with the same name as one of them is read from that tab, so an edit made there is offered for
+   * reload (docs/assembly/ASSEMBLY_DOCUMENT.md, section 17).
+   */
+  siblingFiles?: { name: string; text: string }[];
   /** Assembly editor: "open component part" of a component defined by a bendcore part. */
   onOpenPart?: (part: DocumentFile) => void;
   /**

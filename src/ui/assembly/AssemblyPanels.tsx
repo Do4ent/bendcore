@@ -77,7 +77,7 @@ export interface MatePanelProps {
   editing?: MateInfo | null;
   /** New references of the editing mate: the same mate with the picked A and B (one undo step). */
   onUpdateRefs?: (id: number, spec: MateSpec) => void;
-  /** Recognised mate of the picked pair (docs/assembly/ASSEMBLY_DOCUMENT.md, section 17). */
+  /** Recognised mate of the picked pair (docs/assembly/ASSEMBLY_DOCUMENT.md, section 18). */
   suggestion?: MateSuggestion | null;
   suggestionError?: string | null;
   previewing?: MatePreview | null;
@@ -1056,7 +1056,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ occurrence, de
           counts: definition.faces !== undefined ? t('assembly.props.counts', { faces: definition.faces, edges: definition.edges ?? 0 }) : '',
         })}
       </p>
-      {definition.kind === 'part' && definition.configurations && definition.configurations.length > 0 && (
+      {definition.configurations && definition.configurations.length > 0 && (
         <label className="as-field">
           {t('assembly.props.configuration')}
           <select

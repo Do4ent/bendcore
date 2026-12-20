@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace bendcore::assembly_v2 {
@@ -76,6 +77,18 @@ public:
                                                                   const LoadOptions& options = {});
     kernel::Result<ReplaceReport> setComponentConfiguration(OccurrenceId id, const std::string& configuration,
                                                             const LoadOptions& options);
+
+    // Правка подсборки на месте (раздел 17): запись документа правки в определение — один шаг
+    // («Edit subassembly»); перечитывание внешней подсборки — шаг «Reload subassembly». Решение
+    // после правки входит в шаг.
+    kernel::Result<SubassemblyCommitReport> commitSubassembly(DefinitionId id, const AssemblyDocument& edited,
+                                                              const LoadOptions& options = {},
+                                                              const SaveOptions& saveOptions = {});
+    kernel::Result<SubassemblyCommitReport> reloadSubassembly(DefinitionId id, const LoadOptions& options);
+
+    // Файл внешней подсборки записан снаружи (не шаг истории): несохранённая правка с тем же
+    // текстом снимается и в состояниях отмены и повтора, прежний текст файла обновляется.
+    void sourceSaved(const std::string& source, std::string_view text);
 
     bool canUndo() const noexcept { return !undo_.empty(); }
     bool canRedo() const noexcept { return !redo_.empty(); }
