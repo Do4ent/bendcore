@@ -21,6 +21,8 @@ export interface AssemblyTreeProps {
   onSuppressMate: (id: number, suppressed: boolean) => void;
   onRemoveMate: (id: number) => void;
   onRemovePattern: (id: number) => void;
+  onSkipPattern: (id: number, keys: string[]) => void;
+  onExplodePattern: (id: number) => void;
 }
 
 function occurrenceName(state: AssemblyState, path: number[]): string {
@@ -53,6 +55,8 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
   onSuppressMate,
   onRemoveMate,
   onRemovePattern,
+  onSkipPattern,
+  onExplodePattern,
 }) => {
   const { t } = useI18n();
   const rows = flattenOccurrences(state.occurrences);
@@ -146,13 +150,32 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
             {state.patterns.map((p) => (
               <li key={p.id} className="as-row" data-testid={`pattern-${p.id}`}>
                 <span className="as-name">
-                  {caption(t, 'assembly.tree.pattern.', p.kind === 'Linear' || p.kind === 'Circular' ? p.kind : 'Feature')}{' '}
+                  {caption(t, 'assembly.tree.pattern.', p.kind)}{' '}
                   {occurrenceName(state, [p.seed])} × {p.instances.length + 1}
                 </span>
                 <span className="as-actions">
+                  <button type="button" title={t('assembly.tree.explodePattern')} data-testid={`pattern-split-${p.id}`} onClick={() => onExplodePattern(p.id)}>
+                    ⇲
+                  </button>
                   <button type="button" title={t('assembly.tree.removePattern')} onClick={() => onRemovePattern(p.id)}>
                     ✕
                   </button>
+                </span>
+                <span className="as-pattern-keys" data-testid={`pattern-keys-${p.id}`}>
+                  {p.memberKeys.map((key) => {
+                    const skipped = p.skip.includes(key);
+                    return (
+                      <label key={key} className="as-key" title={t('assembly.tree.skipKey')}>
+                        <input
+                          type="checkbox"
+                          checked={!skipped}
+                          data-testid={`pattern-${p.id}-key-${key}`}
+                          onChange={() => onSkipPattern(p.id, skipped ? p.skip.filter((k) => k !== key) : [...p.skip, key])}
+                        />
+                        {key}
+                      </label>
+                    );
+                  })}
                 </span>
               </li>
             ))}

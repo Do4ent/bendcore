@@ -19,6 +19,7 @@ import type {
   AssemblyKernel,
   AssemblyConfigurationTableInfo,
   AssemblyState,
+  MirrorReport,
   Bom,
   ConfigurationActivation,
   ElementInfo,
@@ -34,7 +35,7 @@ import type {
   PlacedPart,
   SolveReport,
 } from '../../wasm/bendcore_assembly_api.mjs';
-import { BomPanel, ExplodePanel, FastenerPanel, InterferencePanel, MatePanel, PatternPanel, PropertiesPanel } from './AssemblyPanels';
+import { BomPanel, ExplodePanel, FastenerPanel, InterferencePanel, MatePanel, MirrorPanel, PatternPanel, PropertiesPanel } from './AssemblyPanels';
 import { ClearancePanel, CoaxialityPanel, MassPanel } from './AnalysisPanels';
 import AssemblyTree, { refLabel } from './AssemblyTree';
 import AssemblyConfigurationPanel from './AssemblyConfigurationPanel';
@@ -109,6 +110,7 @@ type PanelId =
   | 'bom'
   | 'explode'
   | 'pattern'
+  | 'mirror'
   | 'properties'
   | 'configurations';
 
@@ -1378,6 +1380,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               onSuppressMate={(id, s) => void run((d) => d.setMateSuppressed(id, s))}
               onRemoveMate={(id) => void run((d) => d.removeMate(id))}
               onRemovePattern={(id) => void run((d) => d.removePattern(id))}
+              onSkipPattern={(id, keys) => void run((d) => d.setPatternSkip(id, keys))}
+              onExplodePattern={(id) => void run((d) => d.explodePattern(id))}
             />
           )}
           {!tools.capturing && (
@@ -1624,6 +1628,22 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
           )}
           {panel === 'pattern' && (
             <PatternPanel seed={selectedOccurrence} hole={hole} onAdd={(spec) => void run((d) => d.addPattern(spec))} />
+          )}
+          {panel === 'mirror' && (
+            <MirrorPanel
+              occurrence={selectedOccurrence}
+              onMirror={(spec) => {
+                let report: MirrorReport | null = null;
+                void run(async (d) => {
+                  report = await d.mirrorComponent(spec);
+                }).then((ok) => {
+                  if (ok && report) {
+                    const r = report as MirrorReport;
+                    setNotice(t(r.mode === 'rotated' ? 'assembly.mirror.doneRotated' : 'assembly.mirror.doneNew', { symmetry: r.symmetry }));
+                  }
+                });
+              }}
+            />
           )}
           {panel === 'properties' && (
             <PropertiesPanel

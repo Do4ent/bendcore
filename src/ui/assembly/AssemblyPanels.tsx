@@ -23,7 +23,7 @@ import type {
   OccurrenceInfo,
   PartProperties,
 } from '../../wasm/bendcore_assembly_api.mjs';
-import { bomTableRows } from './assemblyMath';
+import { bomTableRows, circleCurve, parseNumberRows } from './assemblyMath';
 import type { V3 } from './assemblyMath';
 import { massText } from './labels';
 import { caption, useI18n } from '../app/i18n';
@@ -602,31 +602,86 @@ export const ExplodePanel: React.FC<ExplodePanelProps> = ({
 
 // ------------------------------------------------------------------ pattern
 
+export type PatternKindId = 'linear' | 'circular' | 'feature' | 'curve' | 'chain' | 'points' | 'table';
+
 export interface PatternPanelProps {
   seed: OccurrenceInfo | null;
   hole: PickedElement | null;
-  onAdd: (spec: Record<string, unknown> & { kind: 'linear' | 'circular' | 'feature'; seed: number }) => void;
+  onAdd: (spec: Record<string, unknown> & { kind: PatternKindId; seed: number }) => void;
 }
 
 export const PatternPanel: React.FC<PatternPanelProps> = ({ seed, hole, onAdd }) => {
   const { t } = useI18n();
-  const [kind, setKind] = useState<'linear' | 'circular' | 'feature'>('linear');
+  const [kind, setKind] = useState<PatternKindId>('linear');
   const [dir, setDir] = useState('1, 0, 0');
   const [spacing, setSpacing] = useState('50');
   const [count, setCount] = useState('3');
   const [axisPoint, setAxisPoint] = useState('0, 0, 0');
   const [angle, setAngle] = useState('90');
+  const [source, setSource] = useState<'edge' | 'circle' | 'line'>('edge');
+  const [p0, setP0] = useState('0, 0, 0');
+  const [p1, setP1] = useState('100, 0, 0');
+  const [radius, setRadius] = useState('50');
+  const [step, setStep] = useState('0');
+  const [pitch, setPitch] = useState('0');
+  const [offset, setOffset] = useState('0');
+  const [orient, setOrient] = useState(true);
+  const [alternate, setAlternate] = useState('0');
+  const [pointsText, setPointsText] = useState('0, 0, 0\n50, 0, 0');
+  const [tableText, setTableText] = useState('0, 0, 0, 0, 0, 0\n50, 0, 0, 0, 0, 90');
   const vec = (s: string): V3 => {
     const p = s.split(/[;,\s]+/).filter(Boolean).map((x) => num(x));
     return [p[0] ?? 0, p[1] ?? 0, p[2] ?? 0];
   };
+  const curveSource = kind === 'curve' || kind === 'chain';
+  const curveSpec = (): Record<string, unknown> | null => {
+    if (source === 'edge') return hole ? { edge: hole.ref } : null;
+    if (source === 'circle') return circleCurve(vec(axisPoint), vec(dir), num(radius));
+    return { segments: [{ kind: 'line', p0: vec(p0), p1: vec(p1) }] };
+  };
+  const ready = () => {
+    if (!seed) return false;
+    if (kind === 'feature') return !!hole;
+    if (curveSource) return curveSpec() !== null;
+    return true;
+  };
   const add = () => {
-    if (!seed) return;
+    if (!seed || !ready()) return;
     if (kind === 'linear') onAdd({ kind, seed: seed.id, direction: vec(dir), spacing: num(spacing), count: Math.round(num(count, 2)) });
     else if (kind === 'circular')
       onAdd({ kind, seed: seed.id, axisPoint: vec(axisPoint), axisDirection: vec(dir), angleStep: num(angle), count: Math.round(num(count, 2)) });
-    else if (hole) onAdd({ kind, seed: seed.id, seedHole: hole.ref });
+    else if (kind === 'feature' && hole) onAdd({ kind, seed: seed.id, seedHole: hole.ref });
+    else if (kind === 'curve')
+      onAdd({ kind, seed: seed.id, curve: curveSpec(), count: Math.round(num(count, 2)), step: num(step), offset: num(offset), orient });
+    else if (kind === 'chain')
+      onAdd({
+        kind,
+        seed: seed.id,
+        curve: curveSpec(),
+        pitch: num(pitch),
+        count: Math.round(num(count, 0)),
+        offset: num(offset),
+        alternateAngle: num(alternate),
+      });
+    else if (kind === 'points')
+      onAdd({ kind, seed: seed.id, points: parseNumberRows(pointsText).map((r) => ({ position: [r.numbers[0] ?? 0, r.numbers[1] ?? 0, r.numbers[2] ?? 0] })) });
+    else if (kind === 'table')
+      onAdd({
+        kind,
+        seed: seed.id,
+        rows: parseNumberRows(tableText).map((r) => ({
+          ...(r.text[0] ? { key: r.text[0] } : {}),
+          position: [r.numbers[0] ?? 0, r.numbers[1] ?? 0, r.numbers[2] ?? 0],
+          rotation: [r.numbers[3] ?? 0, r.numbers[4] ?? 0, r.numbers[5] ?? 0],
+        })),
+      });
   };
+  const field = (label: string, value: string, set: (v: string) => void, testId?: string) => (
+    <label className="as-field">
+      {label}
+      <input value={value} onChange={(e) => set(e.target.value)} data-testid={testId} />
+    </label>
+  );
   return (
     <div className="as-panel" data-testid="pattern-panel">
       <h2>{t('assembly.pattern.title')}</h2>
@@ -635,40 +690,65 @@ export const PatternPanel: React.FC<PatternPanelProps> = ({ seed, hole, onAdd })
       </p>
       <label className="as-field">
         {t('assembly.pattern.kind')}
-        <select value={kind} onChange={(e) => setKind(e.target.value as typeof kind)} data-testid="pattern-kind">
+        <select value={kind} onChange={(e) => setKind(e.target.value as PatternKindId)} data-testid="pattern-kind">
           <option value="linear">{t('assembly.pattern.linear')}</option>
           <option value="circular">{t('assembly.pattern.circular')}</option>
           <option value="feature">{t('assembly.pattern.feature')}</option>
+          <option value="curve">{t('assembly.pattern.curve')}</option>
+          <option value="chain">{t('assembly.pattern.chain')}</option>
+          <option value="points">{t('assembly.pattern.points')}</option>
+          <option value="table">{t('assembly.pattern.table')}</option>
         </select>
       </label>
-      {kind !== 'feature' && (
+      {curveSource && (
         <label className="as-field">
-          {kind === 'linear' ? t('assembly.pattern.direction') : t('assembly.pattern.axisDirection')}
-          <input value={dir} onChange={(e) => setDir(e.target.value)} />
+          {t('assembly.pattern.source')}
+          <select value={source} onChange={(e) => setSource(e.target.value as typeof source)} data-testid="pattern-source">
+            <option value="edge">{t('assembly.pattern.sourceEdge')}</option>
+            <option value="circle">{t('assembly.pattern.sourceCircle')}</option>
+            {kind === 'curve' && <option value="line">{t('assembly.pattern.sourceLine')}</option>}
+          </select>
         </label>
       )}
-      {kind === 'circular' && (
+      {curveSource && source === 'edge' && (
+        <p>
+          {t('assembly.pattern.curveEdge')}{' '}
+          {hole ? `${hole.label} (${caption(t, 'assembly.geometry.', hole.geometry)})` : <span className="as-muted">{t('assembly.pattern.pickEdge')}</span>}
+        </p>
+      )}
+      {curveSource && source === 'line' && (
+        <>
+          {field(t('assembly.pattern.lineStart'), p0, setP0)}
+          {field(t('assembly.pattern.lineEnd'), p1, setP1)}
+        </>
+      )}
+      {curveSource && source === 'circle' && field(t('assembly.pattern.radius'), radius, setRadius, 'pattern-radius')}
+      {(kind === 'linear' || kind === 'circular' || (curveSource && source === 'circle')) &&
+        field(kind === 'linear' ? t('assembly.pattern.direction') : t('assembly.pattern.axisDirection'), dir, setDir)}
+      {(kind === 'circular' || (curveSource && source === 'circle')) && field(t('assembly.pattern.axisPoint'), axisPoint, setAxisPoint)}
+      {kind === 'linear' && field(t('assembly.pattern.spacing'), spacing, setSpacing)}
+      {kind === 'circular' && field(t('assembly.pattern.angle'), angle, setAngle)}
+      {kind === 'curve' && field(t('assembly.pattern.step'), step, setStep, 'pattern-step')}
+      {kind === 'chain' && field(t('assembly.pattern.pitch'), pitch, setPitch, 'pattern-pitch')}
+      {curveSource && field(t('assembly.pattern.offset'), offset, setOffset)}
+      {kind === 'chain' && field(t('assembly.pattern.alternate'), alternate, setAlternate)}
+      {kind === 'curve' && (
         <label className="as-field">
-          {t('assembly.pattern.axisPoint')}
-          <input value={axisPoint} onChange={(e) => setAxisPoint(e.target.value)} />
+          <input type="checkbox" checked={orient} onChange={(e) => setOrient(e.target.checked)} /> {t('assembly.pattern.orient')}
         </label>
       )}
-      {kind === 'linear' && (
+      {(kind === 'linear' || kind === 'circular' || kind === 'curve' || kind === 'chain') &&
+        field(kind === 'chain' ? t('assembly.pattern.countOrPitch') : t('assembly.pattern.count'), count, setCount, 'pattern-count')}
+      {kind === 'points' && (
         <label className="as-field">
-          {t('assembly.pattern.spacing')}
-          <input value={spacing} onChange={(e) => setSpacing(e.target.value)} />
+          {t('assembly.pattern.pointsList')}
+          <textarea rows={4} value={pointsText} onChange={(e) => setPointsText(e.target.value)} data-testid="pattern-points" />
         </label>
       )}
-      {kind === 'circular' && (
+      {kind === 'table' && (
         <label className="as-field">
-          {t('assembly.pattern.angle')}
-          <input value={angle} onChange={(e) => setAngle(e.target.value)} />
-        </label>
-      )}
-      {kind !== 'feature' && (
-        <label className="as-field">
-          {t('assembly.pattern.count')}
-          <input value={count} onChange={(e) => setCount(e.target.value)} />
+          {t('assembly.pattern.tableRows')}
+          <textarea rows={4} value={tableText} onChange={(e) => setTableText(e.target.value)} data-testid="pattern-table" />
         </label>
       )}
       {kind === 'feature' && (
@@ -677,8 +757,72 @@ export const PatternPanel: React.FC<PatternPanelProps> = ({ seed, hole, onAdd })
           {hole ? `${hole.label} (${caption(t, 'assembly.geometry.', hole.geometry)})` : <span className="as-muted">{t('assembly.pattern.pickHole')}</span>}
         </p>
       )}
-      <button type="button" className="as-primary" disabled={!seed || (kind === 'feature' && !hole)} onClick={add}>
+      <button type="button" className="as-primary" disabled={!ready()} onClick={add} data-testid="pattern-create">
         {t('assembly.pattern.create')}
+      </button>
+    </div>
+  );
+};
+
+// ------------------------------------------------------------------ mirror
+
+export interface MirrorPanelProps {
+  occurrence: OccurrenceInfo | null;
+  onMirror: (spec: {
+    occurrence: number;
+    plane: { point: V3; normal: V3 };
+    mode: 'auto' | 'rotated' | 'new';
+    name?: string;
+  }) => void;
+}
+
+export const MirrorPanel: React.FC<MirrorPanelProps> = ({ occurrence, onMirror }) => {
+  const { t } = useI18n();
+  const [point, setPoint] = useState('0, 0, 0');
+  const [normal, setNormal] = useState('1, 0, 0');
+  const [mode, setMode] = useState<'auto' | 'rotated' | 'new'>('auto');
+  const [name, setName] = useState('');
+  const vec = (s: string): V3 => {
+    const p = s.split(/[;,\s]+/).filter(Boolean).map((x) => num(x));
+    return [p[0] ?? 0, p[1] ?? 0, p[2] ?? 0];
+  };
+  return (
+    <div className="as-panel" data-testid="mirror-panel">
+      <h2>{t('assembly.mirror.title')}</h2>
+      <p>
+        {t('assembly.mirror.component')}{' '}
+        {occurrence ? occurrence.name : <span className="as-muted">{t('assembly.pattern.pickSeed')}</span>}
+      </p>
+      <label className="as-field">
+        {t('assembly.mirror.planePoint')}
+        <input value={point} onChange={(e) => setPoint(e.target.value)} data-testid="mirror-point" />
+      </label>
+      <label className="as-field">
+        {t('assembly.mirror.planeNormal')}
+        <input value={normal} onChange={(e) => setNormal(e.target.value)} data-testid="mirror-normal" />
+      </label>
+      <label className="as-field">
+        {t('assembly.mirror.mode')}
+        <select value={mode} onChange={(e) => setMode(e.target.value as typeof mode)} data-testid="mirror-mode">
+          <option value="auto">{t('assembly.mirror.auto')}</option>
+          <option value="rotated">{t('assembly.mirror.rotated')}</option>
+          <option value="new">{t('assembly.mirror.new')}</option>
+        </select>
+      </label>
+      {mode !== 'rotated' && (
+        <label className="as-field">
+          {t('assembly.mirror.name')}
+          <input value={name} onChange={(e) => setName(e.target.value)} />
+        </label>
+      )}
+      <button
+        type="button"
+        className="as-primary"
+        disabled={!occurrence}
+        data-testid="mirror-create"
+        onClick={() => occurrence && onMirror({ occurrence: occurrence.id, plane: { point: vec(point), normal: vec(normal) }, mode, ...(name ? { name } : {}) })}
+      >
+        {t('assembly.mirror.create')}
       </button>
     </div>
   );

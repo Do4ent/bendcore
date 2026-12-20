@@ -21,6 +21,7 @@ export type AssemblyPanel =
   | 'bom'
   | 'explode'
   | 'pattern'
+  | 'mirror'
   | 'properties'
   | 'configurations';
 
@@ -34,6 +35,7 @@ export const PANEL_ICONS: Record<AssemblyPanel, string> = {
   bom: 'bom',
   explode: 'explode',
   pattern: 'pattern-component',
+  mirror: 'mirror',
   properties: 'component-properties',
   configurations: 'configurations',
 };
@@ -185,7 +187,7 @@ export function assemblyRibbon(
       label: t('ribbon.tab.components'),
       groups: [
         { id: 'insert', label: t('ribbon.group.insert'), items: insert },
-        { id: 'components', label: t('ribbon.group.components'), items: [panel('pattern'), panel('fasteners'), panel('properties')] },
+        { id: 'components', label: t('ribbon.group.components'), items: [panel('pattern'), panel('mirror'), panel('fasteners'), panel('properties')] },
         {
           id: 'exchange',
           label: t('ribbon.group.exchange'),

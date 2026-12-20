@@ -68,6 +68,12 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_design_table.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_design_table PROPERTIES TIMEOUT 300)
+  # Level-2 patterns (curve, chain, points, table, skip, split) and the mirror component
+  # (docs/assembly/ASSEMBLY_DOCUMENT.md, sections 5.1-5.5).
+  add_test(NAME wasm_assembly_patterns2
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_patterns2.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_patterns2 PROPERTIES TIMEOUT 600)
   # STEP/IGES insertion and import give the same document text byte for byte (replay of the edit
   # journal after a worker crash, docs/assembly/ASSEMBLY_DOCUMENT.md, section 10, «Встроенный
   # BRep»); in a build with BENDCORE_WASM_THREADS=ON the same test runs the -mt module.
