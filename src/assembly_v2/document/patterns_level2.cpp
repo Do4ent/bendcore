@@ -262,8 +262,10 @@ Result<std::vector<OccurrenceId>> AssemblyDocument::explodePattern(PatternId id)
     for (OccurrenceId occ : instances)
         if (Occurrence* o = findOccurrenceMutable(occ)) o->pattern.reset();
     for (DocumentMate& m : mates_)
-        for (GeometryRef* r : {&m.spec.a, &m.spec.b})
-            if (r->instance && r->instance->pattern == id) r->instance.reset();
+        for (std::size_t k = 0; k < m.spec.sideCount(); ++k) {
+            GeometryRef& r = m.spec.side(k);
+            if (r.instance && r.instance->pattern == id) r.instance.reset();
+        }
     patterns_.erase(it);
     refreshInstanceRefs();
     return instances;

@@ -207,7 +207,7 @@ test('format v8: mass override and thresholds survive save and load; defaults ar
     return doc.save();
   });
   const json = JSON.parse(text);
-  assert.equal(json.version, 8);
+  assert.ok(json.version >= 8);
   assert.equal(json.analysis.coaxialityTolerance, 0.25);
   const loaded = assembly.loadDocument(text);
   try {

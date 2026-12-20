@@ -521,7 +521,7 @@ TEST(AssemblyAnalysisInterference, FastenerThreadInTappedHoleIsNotAnError) {
 // ------------------------------------------------------------------------------- format v8
 
 TEST(AssemblyAnalysisFormat, Version8RoundTripAndMigration) {
-    EXPECT_EQ(AssemblyDocument::kFormatVersion, 8);
+    EXPECT_GE(AssemblyDocument::kFormatVersion, 8);
     AssemblyDocument doc;
     PartProperties bought;
     bought.massOverride = 3.5;

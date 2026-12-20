@@ -56,8 +56,19 @@ std::vector<Subsystem> partitionSubsystems(const Assembly& assembly) {
     const auto& comps = assembly.components();
     const auto& mates = assembly.mates();
     DisjointSet ds(comps.size());
+    // Свободные компоненты одного сопряжения (a, b, c) образуют одну подсистему.
     for (const Mate& m : mates) {
-        if (!comps[m.a.component].fixed && !comps[m.b.component].fixed) ds.unite(m.a.component, m.b.component);
+        ComponentId first = 0;
+        bool haveFirst = false;
+        for (ComponentId c : mateComponents(m)) {
+            if (comps[c].fixed) continue;
+            if (!haveFirst) {
+                first = c;
+                haveFirst = true;
+            } else {
+                ds.unite(first, c);
+            }
+        }
     }
     // Связь объединяет все свои нефиксированные компоненты.
     const auto linkMembers = [&](const Link& l) {
@@ -78,13 +89,15 @@ std::vector<Subsystem> partitionSubsystems(const Assembly& assembly) {
     Subsystem fixedOnly;
     for (std::size_t i = 0; i < mates.size(); ++i) {
         const Mate& m = mates[i];
-        if (!comps[m.a.component].fixed) {
-            byRoot[ds.find(m.a.component)].mateIndices.push_back(i);
-        } else if (!comps[m.b.component].fixed) {
-            byRoot[ds.find(m.b.component)].mateIndices.push_back(i);
-        } else {
-            fixedOnly.mateIndices.push_back(i);
+        bool placed = false;
+        for (ComponentId c : mateComponents(m)) {
+            if (!comps[c].fixed) {
+                byRoot[ds.find(c)].mateIndices.push_back(i);
+                placed = true;
+                break;
+            }
         }
+        if (!placed) fixedOnly.mateIndices.push_back(i);
     }
     for (std::size_t i = 0; i < assembly.links().size(); ++i) {
         const auto members = linkMembers(assembly.links()[i]);
@@ -102,6 +115,8 @@ std::vector<Subsystem> partitionSubsystems(const Assembly& assembly) {
 // Задача одной подсистемы
 
 namespace {
+
+const Transform kIdentityPose = Transform::identity();
 
 struct Problem {
     std::vector<ComponentId> comps;
@@ -126,7 +141,10 @@ Problem buildProblem(const Assembly& assembly, const Subsystem& sub, const std::
     for (std::size_t k = 0; k < p.comps.size(); ++k) p.block[p.comps[k]] = static_cast<int>(k);
     for (std::size_t idx : sub.mateIndices) {
         const Mate& m = assembly.mates()[idx];
-        p.mates.push_back(resolveAlignment(m, poses[m.a.component], poses[m.b.component]));
+        const Transform& poseC = m.c ? poses[m.c->component] : kIdentityPose;
+        // Состояние предельного сопряжения — по положениям на входе (метод активного набора).
+        p.mates.push_back(resolveLimitState(resolveAlignment(m, poses[m.a.component], poses[m.b.component], poseC),
+                                            poses[m.a.component], poses[m.b.component]));
         p.mateIds.push_back(m.id);
         p.rowOffset.push_back(p.hardRows);
         p.hardRows += equationCount(m.form);
@@ -148,12 +166,16 @@ void evaluate(const Problem& p, const std::vector<Transform>& poses, Eigen::Vect
     MateEvaluation ev;
     for (std::size_t k = 0; k < p.mates.size(); ++k) {
         const Mate& m = p.mates[k];
-        detail::evaluateResolved(m, poses[m.a.component], poses[m.b.component], ev);
+        detail::evaluateResolved(m, poses[m.a.component], poses[m.b.component],
+                                 m.c ? poses[m.c->component] : kIdentityPose, ev);
         const int off = p.rowOffset[k];
         const int n = static_cast<int>(ev.residual.size());
         r.segment(off, n) = ev.residual;
         if (const int ia = p.block[m.a.component]; ia >= 0) J.block(off, 6 * ia, n, 6) += ev.jacobianA;
         if (const int ib = p.block[m.b.component]; ib >= 0) J.block(off, 6 * ib, n, 6) += ev.jacobianB;
+        if (m.c && usesThirdFeature(m.form)) {
+            if (const int ic = p.block[m.c->component]; ic >= 0) J.block(off, 6 * ic, n, 6) += ev.jacobianC;
+        }
     }
     for (std::size_t k = 0; k < p.links.size(); ++k) {
         const Link& l = p.links[k];
@@ -325,6 +347,9 @@ std::vector<double> characteristicLengths(const Problem& p) {
         } else {
             note(m.a.component, m.a.entity.point.norm());
             note(m.b.component, m.b.entity.point.norm());
+            if (m.c) note(m.c->component, m.c->entity.point.norm());
+            if (m.a2) note(m.a2->component, m.a2->entity.point.norm());
+            if (m.b2) note(m.b2->component, m.b2->entity.point.norm());
         }
     }
     for (std::size_t k = 0; k < p.links.size(); ++k) {
@@ -415,15 +440,76 @@ void diagnose(const Problem& p, const std::vector<Transform>& poses, const Solve
         rep.mateDiagnostics.push_back(d);
     }
 
+    // Неактивное предельное сопряжение не входит в систему и не считается избыточным.
+    const auto inactiveLimit = [&](MateId id) {
+        for (std::size_t k = 0; k < hard.mates.size(); ++k)
+            if (hard.mateIds[k] == id) return isLimitForm(hard.mates[k].form) && hard.mates[k].limit == LimitState::Inactive;
+        return false;
+    };
     const double maxRes = mateRes.empty() ? 0.0 : *std::max_element(mateRes.begin(), mateRes.end());
     const double conflictThreshold = std::max(opt.conflictAbsolute, opt.conflictRelative * maxRes);
     for (const MateDiagnostic& d : rep.mateDiagnostics) {
         const bool conflicting = rep.status == SubsystemStatus::Conflicting && d.residualNorm > conflictThreshold;
         if (conflicting) {
             rep.conflictingMates.push_back(d.id);
-        } else if (d.independent == 0 && d.residualNorm <= conflictThreshold) {
+        } else if (d.independent == 0 && d.residualNorm <= conflictThreshold && !inactiveLimit(d.id)) {
             rep.redundantMates.push_back(d.id);
         }
+    }
+}
+
+// Метод активного набора поверх Левенберга — Марквардта (docs/assembly/SOLVER.md, раздел 5).
+// Предельные сопряжения: неактивное неравенство исключено из системы; нарушенное закрепляется на
+// ближайшей границе (активируется) и система решается заново. При мягкой цели (release) активное
+// сопряжение освобождается, если цель тянет внутрь допустимого интервала: в компромиссном
+// минимуме невязка активного ограничения имеет знак силы, прижимающей тело к границе.
+bool updateLimitStates(Problem& p, const std::vector<Transform>& poses, bool release) {
+    bool changed = false;
+    for (Mate& m : p.mates) {
+        if (!isLimitForm(m.form)) continue;
+        const double x = limitMeasure(m, poses[m.a.component], poses[m.b.component]);
+        const double tolMin = 1e-9 * (1.0 + std::abs(m.value));
+        const double tolMax = 1e-9 * (1.0 + std::abs(m.valueMax));
+        LimitState next = m.limit;
+        switch (m.limit) {
+            case LimitState::Inactive:
+                if (x < m.value - tolMin) next = LimitState::AtMin;
+                else if (x > m.valueMax + tolMax) next = LimitState::AtMax;
+                break;
+            case LimitState::AtMin:
+                if (release && x > m.value + tolMin) next = x > m.valueMax + tolMax ? LimitState::AtMax : LimitState::Inactive;
+                break;
+            case LimitState::AtMax:
+                if (release && x < m.valueMax - tolMax) next = x < m.value - tolMin ? LimitState::AtMin : LimitState::Inactive;
+                break;
+        }
+        if (next != m.limit) {
+            m.limit = next;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+LmOutcome solveWithLimits(Problem& p, std::vector<Transform>& poses, const SolverOptions& opt, bool release) {
+    LmOutcome total = levenbergMarquardt(p, poses, opt);
+    const int limits = static_cast<int>(std::count_if(p.mates.begin(), p.mates.end(),
+                                                      [](const Mate& m) { return isLimitForm(m.form); }));
+    for (int pass = 0; pass < 2 * limits + 4 && limits > 0; ++pass) {
+        if (!updateLimitStates(p, poses, release)) break;
+        const LmOutcome next = levenbergMarquardt(p, poses, opt);
+        total.iterations += next.iterations;
+        total.converged = next.converged;
+        total.stationary = next.stationary;
+    }
+    return total;
+}
+
+void reportLimits(const Problem& p, const std::vector<Transform>& poses, SubsystemReport& rep) {
+    for (std::size_t k = 0; k < p.mates.size(); ++k) {
+        const Mate& m = p.mates[k];
+        if (!isLimitForm(m.form)) continue;
+        rep.limits.push_back({p.mateIds[k], m.limit, limitMeasure(m, poses[m.a.component], poses[m.b.component])});
     }
 }
 
@@ -438,11 +524,11 @@ SubsystemReport solveSubsystem(const Assembly& assembly, const Subsystem& sub, s
         // Этап 1: мягкая цель вместе с жёсткими сопряжениями.
         Problem soft = buildProblem(assembly, sub, poses);
         soft.goal = goal;
-        rep.iterations += levenbergMarquardt(soft, poses, opt).iterations;
+        rep.iterations += solveWithLimits(soft, poses, opt, true).iterations;
     }
-    // Ориентации Closest разрешаются по положениям на входе этого этапа.
+    // Ориентации Closest и состояния пределов разрешаются по положениям на входе этого этапа.
     Problem p = buildProblem(assembly, sub, poses);
-    const LmOutcome lm = levenbergMarquardt(p, poses, opt);
+    const LmOutcome lm = solveWithLimits(p, poses, opt, false);
     rep.iterations += lm.iterations;
     if (lm.converged) {
         rep.status = SubsystemStatus::Solved;
@@ -452,6 +538,7 @@ SubsystemReport solveSubsystem(const Assembly& assembly, const Subsystem& sub, s
         rep.status = SubsystemStatus::NotConverged;
     }
     diagnose(p, poses, opt, rep);
+    reportLimits(p, poses, rep);
     return rep;
 }
 

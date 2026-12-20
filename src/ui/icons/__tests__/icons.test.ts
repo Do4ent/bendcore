@@ -95,7 +95,7 @@ describe('registry', () => {
       'parameters-table', 'reference-mesh',
       // assembly
       'insert-part', 'insert-subassembly', 'mate-coincident', 'mate-concentric', 'mate-distance', 'mate-angle',
-      'mate-parallel', 'mate-perpendicular', 'mate-tangent', 'mate-rigid', 'mate-gear', 'fastener', 'interference', 'bom',
+      'mate-parallel', 'mate-perpendicular', 'mate-tangent', 'mate-limit-distance', 'mate-limit-angle', 'mate-symmetric', 'mate-width', 'mate-rigid', 'mate-gear', 'fastener', 'interference', 'bom',
       'explode', 'pattern-component', 'configurations',
       // drawing
       'view-base', 'view-projected', 'view-section', 'view-local-section', 'view-cross-section', 'view-detail',

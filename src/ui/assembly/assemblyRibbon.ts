@@ -48,6 +48,10 @@ export const MATE_ICONS: Record<MateType, string> = {
   parallel: 'mate-parallel',
   perpendicular: 'mate-perpendicular',
   tangent: 'mate-tangent',
+  'limit-distance': 'mate-limit-distance',
+  'limit-angle': 'mate-limit-angle',
+  symmetric: 'mate-symmetric',
+  width: 'mate-width',
   rigid: 'mate-rigid',
 };
 

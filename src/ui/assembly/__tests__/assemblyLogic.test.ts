@@ -1,5 +1,5 @@
 import { bomTableRows, clampProgress, flattenOccurrences, insertionDirection, rayPlane } from '../assemblyMath';
-import { allowedMateTypes, mateAccepts, nextMateSlots, suggestMateType } from '../mateRules';
+import { allowedMateTypes, mateAccepts, mateSlotCount, mateValueUnit, nextMateSlots, suggestMateType } from '../mateRules';
 import type { PickedElement } from '../mateRules';
 import { dofText, massText } from '../labels';
 import { translate } from '../../app/i18n';
@@ -34,7 +34,7 @@ describe('mate rules', () => {
     expect(suggestMateType(pick(1, 0, 'plane'), pick(2, 3, 'plane'))).toBe('coincident');
     expect(suggestMateType(pick(1, 0, 'plane'), pick(2, 3, 'cylinder'))).toBe('tangent');
     const allowed = allowedMateTypes(pick(1, 0, 'plane'), pick(2, 3, 'plane'));
-    expect(allowed).toEqual(['coincident', 'distance', 'angle', 'parallel', 'perpendicular', 'rigid']);
+    expect(allowed).toEqual(['coincident', 'distance', 'angle', 'parallel', 'perpendicular', 'limit-distance', 'limit-angle', 'symmetric', 'width', 'rigid']);
     const noEntity = { ...pick(2, 1, 'plane'), entity: null };
     expect(allowedMateTypes(pick(1, 0, 'plane'), noEntity)).toEqual(['rigid']);
   });
@@ -48,6 +48,35 @@ describe('mate rules', () => {
     expect(nextMateSlots([a, b], c)).toEqual([a, c]);
     expect(nextMateSlots([a, b], a)).toEqual([b, null]);
     expect(nextMateSlots([a, b], b)).toEqual([a, null]);
+  });
+
+  it('routes the picks of a mate with extra elements and counts the slots', () => {
+    const a = pick(1, 0, 'plane');
+    const b = pick(2, 0, 'plane');
+    const c = pick(2, 1, 'plane');
+    const d = pick(1, 1, 'plane');
+    const e = pick(1, 2, 'plane');
+    expect(mateSlotCount('symmetric')).toBe(3);
+    expect(mateSlotCount('width')).toBe(4);
+    expect(mateSlotCount('angle')).toBe(2);
+    expect(mateSlotCount('angle', true)).toBe(3);
+    expect(nextMateSlots([a, b, null, null], c, 3)).toEqual([a, b, c, null]);
+    expect(nextMateSlots([a, b, c, null], d, 4)).toEqual([a, b, c, d]);
+    expect(nextMateSlots([a, b, c, d], e, 4)).toEqual([a, b, c, e]);
+    expect(nextMateSlots([a, b, c, d], b, 4)).toEqual([a, c, d, null]);
+  });
+
+  it('limit, symmetry and width mates accept the expected pairs', () => {
+    expect(mateAccepts('limit-distance', 'plane', 'plane')).toBe(true);
+    expect(mateAccepts('limit-distance', 'axis', 'plane')).toBe(false);
+    expect(mateAccepts('limit-angle', 'axis', 'plane')).toBe(true);
+    expect(mateAccepts('symmetric', 'point', 'point')).toBe(true);
+    expect(mateAccepts('symmetric', 'cylinder', 'axis')).toBe(true);
+    expect(mateAccepts('symmetric', 'plane', 'cylinder')).toBe(false);
+    expect(mateAccepts('width', 'plane', 'plane')).toBe(true);
+    expect(mateAccepts('width', 'plane', 'point')).toBe(false);
+    expect(mateValueUnit('limit-distance')).toBe('mm');
+    expect(mateValueUnit('limit-angle')).toBe('deg');
   });
 });
 

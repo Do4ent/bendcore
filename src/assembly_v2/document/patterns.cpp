@@ -429,9 +429,9 @@ void AssemblyDocument::refreshInstanceRefs() {
     for (DocumentMate& m : mates_) {
         std::string dangling;
         bool rebind = false;
-        GeometryRef* sides[2] = {&m.spec.a, &m.spec.b};
-        for (int k = 0; k < 2; ++k) {
-            GeometryRef& r = *sides[k];
+        const std::size_t sideCount = m.spec.sideCount();
+        for (std::size_t k = 0; k < sideCount; ++k) {
+            GeometryRef& r = m.spec.side(k);
             if (!r.instance) continue;
             const OccurrenceId before = r.path.empty() ? 0 : r.path[0];
             if (auto s = resolveInstanceRef(r); !s) {
@@ -450,15 +450,15 @@ void AssemblyDocument::refreshInstanceRefs() {
         bool okAll = true;
         std::string why;
         const bool rigid = m.spec.type == MateType::Rigid;
-        for (int k = 0; k < 2; ++k) {
-            if (!sides[k]->instance && !wasDangling) continue;
+        for (std::size_t k = 0; k < sideCount; ++k) {
+            if (!m.spec.side(k).instance && !wasDangling) continue;
             BoundElement b;
-            if (auto s = bindSide(*sides[k], b, !rigid); !s) {
+            if (auto s = bindSide(m.spec.side(k), b, !rigid); !s) {
                 okAll = false;
                 why = s.error().message;
                 break;
             }
-            m.bound[k] = b;
+            m.boundAt(k) = b;
         }
         if (okAll && wasDangling) m.brokenReason.clear();
         else if (!okAll) m.brokenReason = std::string(kDangling) + why;

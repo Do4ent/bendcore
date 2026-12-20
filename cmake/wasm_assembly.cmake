@@ -81,6 +81,12 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_insert_determinism.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_insert_determinism PROPERTIES TIMEOUT 600)
+  # Level-2 mates (plan A1a): limit distance / angle with the active set, symmetry, width,
+  # oriented angle, rotation lock, format version 6.
+  add_test(NAME wasm_assembly_mates_level2
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_mates_level2.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_mates_level2 PROPERTIES TIMEOUT 300)
 endif()
 
 # The JS API files are copied by the POST_BUILD step above, which runs only when the module

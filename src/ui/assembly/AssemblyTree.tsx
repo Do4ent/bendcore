@@ -132,6 +132,11 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
               {m.type === 'angle' && ` ${m.value}°`}
             </span>
             <span className="as-status">{caption(t, 'assembly.mateStatus.', m.status)}</span>
+            {m.limit && m.limit.state !== 'inactive' && (
+              <span className="as-status" data-testid={`mate-limit-${m.id}`}>
+                {t(m.limit.state === 'min' ? 'assembly.mate.limit.min' : 'assembly.mate.limit.max')}
+              </span>
+            )}
             <span className="as-actions" onClick={(e) => e.stopPropagation()}>
               <button type="button" onClick={() => onSuppressMate(m.id, !m.suppressed)}>
                 {m.suppressed ? t('assembly.tree.unsuppressShort') : t('assembly.tree.suppress')}
