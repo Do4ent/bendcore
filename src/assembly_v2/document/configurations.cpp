@@ -288,8 +288,13 @@ Result<ConfigurationActivation> AssemblyDocument::applyConfiguration(const std::
     // Положения уходящего исполнения — чтобы вернуться к ним.
     auto& saved = configurationPlacements_[configurations_.active];
     saved.clear();
-    for (const Occurrence& o : topLevel())
-        if (!o.pattern) saved[o.id] = o.placement;
+    auto& savedFlex = configurationFlexPlacements_[configurations_.active];
+    savedFlex.clear();
+    for (const Occurrence& o : topLevel()) {
+        if (o.pattern) continue;
+        saved[o.id] = o.placement;
+        if (o.flexible && !o.flexComponents.empty()) savedFlex[o.id] = o.flexComponents;
+    }
 
     ConfigurationActivation report;
     report.designation = designation;
@@ -308,6 +313,15 @@ Result<ConfigurationActivation> AssemblyDocument::applyConfiguration(const std::
         for (const auto& [id, placement] : it->second) {
             Occurrence* o = findOccurrenceMutable(id);
             if (o && !o->pattern && parentOf(id) == std::optional<DefinitionId>(root())) o->placement = placement;
+        }
+    }
+    // Положения деталей гибких подсборок, которые были у этого исполнения (формат v12).
+    if (auto it = configurationFlexPlacements_.find(designation); it != configurationFlexPlacements_.end()) {
+        for (const auto& [id, poses] : it->second) {
+            Occurrence* o = findOccurrenceMutable(id);
+            if (!o || !o->flexible || o->pattern || parentOf(id) != std::optional<DefinitionId>(root())) continue;
+            for (const auto& [path, pose] : poses) o->flexComponents[path] = pose;
+            syncFlexible(*o);
         }
     }
     if (auto u = updatePatterns(); !u) return u.error();
@@ -376,6 +390,10 @@ Status AssemblyDocument::setConfigurationTable(AssemblyConfigurationTable table,
     configurationBase_ = std::move(base);
     for (auto it = configurationPlacements_.begin(); it != configurationPlacements_.end();) {
         if (!it->first.empty() && !configurations_.rowOf(it->first)) it = configurationPlacements_.erase(it);
+        else ++it;
+    }
+    for (auto it = configurationFlexPlacements_.begin(); it != configurationFlexPlacements_.end();) {
+        if (!it->first.empty() && !configurations_.rowOf(it->first)) it = configurationFlexPlacements_.erase(it);
         else ++it;
     }
     if (active.empty() && !activation.solve) return ok();

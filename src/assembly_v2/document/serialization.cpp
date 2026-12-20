@@ -2,6 +2,7 @@
 // сохранение, загрузка с миграцией v1 → v2, внешние подсборки, диагностика перемещённых и
 // изменённых источников по каждому затронутому сопряжению.
 
+#include "external_sources.hpp"
 #include "patterns_internal.hpp"
 
 #include <bendcore/assembly_v2/assembly_document.hpp>
@@ -469,6 +470,10 @@ std::shared_ptr<const kernel::TopologyIndex> topologyOf(const TopoDS_Shape& shap
 
 // ---------------------------------------------------------------- пути источников
 
+}  // namespace
+
+namespace detail {
+
 std::string joinSource(const std::string& dir, const std::string& source) {
     if (dir.empty() || source.empty()) return source;
     const std::filesystem::path p(source);
@@ -508,6 +513,7 @@ Result<LoadedAssembly> loadExternal(const std::string& sourceWithConfiguration, 
     const std::string savedPrefix = g_loadPrefix;
     g_loadStack.push_back(key);
     g_loadPrefix = directoryOf(key);
+    const std::uint64_t hash = sourceTextHash(text.value());
     auto loaded = AssemblyDocument::fromJson(text.value(), nestedOptions(options, directoryOf(source)));
     if (!loaded) {
         g_loadStack.pop_back();
@@ -525,10 +531,36 @@ Result<LoadedAssembly> loadExternal(const std::string& sourceWithConfiguration, 
     }
     g_loadStack.pop_back();
     g_loadPrefix = savedPrefix;
+    loaded.value().sourceHash = hash;
     return loaded;
 }
 
-}  // namespace
+}  // namespace detail
+
+using detail::directoryOf;
+using detail::joinSource;
+using detail::loadExternal;
+using detail::nestedOptions;
+
+std::uint64_t sourceTextHash(std::string_view text) noexcept {
+    std::uint64_t h = 1469598103934665603ull;
+    for (const char ch : text) {
+        h ^= static_cast<unsigned char>(ch);
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+const char* toString(ExternalSourceState state) noexcept {
+    switch (state) {
+        case ExternalSourceState::Unchanged: return "Unchanged";
+        case ExternalSourceState::Changed: return "Changed";
+        case ExternalSourceState::LocalEdits: return "LocalEdits";
+        case ExternalSourceState::Conflict: return "Conflict";
+        case ExternalSourceState::Missing: return "Missing";
+    }
+    return "Unknown";
+}
 
 Result<TopoDS_Shape> canonicalPartShape(const TopoDS_Shape& shape) {
     auto bytes = canonicalBrep(shape);
@@ -563,11 +595,29 @@ const char* toString(MateOutcome outcome) noexcept {
 // ---------------------------------------------------------------- внешние подсборки
 
 Status AssemblyDocument::mergeExternal(DefinitionId target, const AssemblyDocument& sub, const std::string& subSource) {
+    return mergeExternalImpl(target, sub, subSource, false, nullptr);
+}
+
+// reuseIds — перечитывание состава: вхождения target, оставшиеся в sub (по sourceId), сохраняют ID.
+// shareParts — sub получен от встроенной подсборки: её детали остаются теми же определениями.
+Status AssemblyDocument::mergeExternalImpl(DefinitionId target, const AssemblyDocument& sub, const std::string& subSource,
+                                           bool reuseIds, const SubassemblyOrigin* shareParts) {
     const std::string dir = directoryOf(subSource);
     std::vector<DefinitionId> map(sub.definitions_.size(), 0);
     map[0] = target;
+    std::map<OccurrenceId, OccurrenceId> reuse;  // sourceId → ID вхождения target
+    if (reuseIds) {
+        for (const Occurrence& o : definitions_[target].occurrences) reuse[o.sourceId.value_or(o.id)] = o.id;
+        definitions_[target].occurrences.clear();
+        definitions_[target].mates.clear();
+    }
     for (std::size_t i = 1; i < sub.definitions_.size(); ++i) {
         const Definition& sd = sub.definitions_[i];
+        if (shareParts && sd.kind == DefinitionKind::Part && i < shareParts->parentDefinition.size() &&
+            shareParts->parentDefinition[i]) {
+            map[i] = *shareParts->parentDefinition[i];
+            continue;
+        }
         const std::string source = joinSource(dir, sd.source);
         if (sd.kind == DefinitionKind::Part && !source.empty()) {
             // Деталь из того же файла уже есть в документе — одно определение (BOM, замена).
@@ -585,6 +635,10 @@ Status AssemblyDocument::mergeExternal(DefinitionId target, const AssemblyDocume
         d.external = true;
         d.occurrences.clear();
         d.mates.clear();  // сопряжения переносятся ниже с новыми номерами вхождений
+        d.patterns.clear();
+        d.configurations.reset();
+        d.variant.reset();
+        d.sourceHash = 0;
         map[i] = d.id;
         definitions_.push_back(std::move(d));
     }
@@ -593,7 +647,8 @@ Status AssemblyDocument::mergeExternal(DefinitionId target, const AssemblyDocume
         if (sub.definitions_[i].kind != DefinitionKind::Assembly) continue;
         for (const Occurrence& so : sub.definitions_[i].occurrences) {
             Occurrence o;
-            o.id = nextOccurrence_++;
+            const auto reused = i == 0 ? reuse.find(so.sourceId.value_or(so.id)) : reuse.end();
+            o.id = reused != reuse.end() ? reused->second : nextOccurrence_++;
             idMap[so.id] = o.id;
             o.name = so.name;
             o.definition = map[so.definition];
@@ -645,7 +700,7 @@ Status AssemblyDocument::mergeExternal(DefinitionId target, const AssemblyDocume
 Result<DefinitionId> AssemblyDocument::addSubassemblyFromSource(std::string name, std::string source,
                                                                 const LoadOptions& options, PartProperties properties) {
     if (source.empty()) return Error{ErrorCode::InvalidInput, "subassembly source is empty"};
-    auto loaded = loadExternal(source, options);
+    auto loaded = loadExternal(source, effectiveOptions(options));
     if (!loaded) return loaded.error();
     const AssemblyDocument& sub = loaded.value().document;
     if (properties.designation.empty() && properties.name.empty() && properties.material.empty() &&
@@ -656,6 +711,7 @@ Result<DefinitionId> AssemblyDocument::addSubassemblyFromSource(std::string name
     definitions_[id.value()].source = source;
     definitions_[id.value()].color = sub.definitions_[0].color;
     if (auto m = mergeExternal(id.value(), sub, source); !m) return m.error();
+    definitions_[id.value()].sourceHash = loaded.value().sourceHash;
     return id;
 }
 
@@ -667,6 +723,7 @@ Result<ReplaceReport> AssemblyDocument::setOccurrenceConfiguration(OccurrenceId 
         return setOccurrenceConfiguration(id, configuration, options.parts);
     if (o->pattern) return Error{ErrorCode::InvalidInput, "occurrence " + std::to_string(id) + " is a pattern instance; set the configuration of the seed"};
     const Definition& old = definitions_[o->definition];
+    if (old.source.empty() && (!old.external || old.variant)) return setEmbeddedConfiguration(id, configuration, options);
     if (old.source.empty() || old.external)
         return Error{ErrorCode::InvalidInput, "occurrence " + std::to_string(id) +
                                                   " is a subassembly without a source document: configurations need one"};
@@ -677,7 +734,7 @@ Result<ReplaceReport> AssemblyDocument::setOccurrenceConfiguration(OccurrenceId 
     for (const Definition& d : definitions_)
         if (d.kind == DefinitionKind::Assembly && d.source == source && !d.external) target = d.id;
     if (!target) {
-        auto loaded = loadExternal(source, options);
+        auto loaded = loadExternal(source, effectiveOptions(options));
         if (!loaded) return loaded.error();
         const AssemblyDocument& sub = loaded.value().document;
         // Свойства исполнения подсборки (обозначение и наименование строки её таблицы) поверх
@@ -694,6 +751,7 @@ Result<ReplaceReport> AssemblyDocument::setOccurrenceConfiguration(OccurrenceId 
         definitions_[added.value()].source = source;
         definitions_[added.value()].color = color;
         if (auto m = mergeExternal(added.value(), sub, source); !m) return m.error();
+        definitions_[added.value()].sourceHash = loaded.value().sourceHash;
         target = added.value();
     }
     // Ссылки сопряжений внутрь подсборки — на вхождения нового состава (по ID в файле).
@@ -795,75 +853,44 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
             return j;
         };
 
-        json doc;
-        doc["format"] = kFormatName;
-        doc["version"] = kFormatVersion;
-        doc["name"] = name();
-        doc["properties"] = propertiesJson(definitions_[0].properties);
-        doc["color"] = colorJson(definitions_[0].color);
-        doc["next"] = {{"occurrence", nextOccurrence_}, {"mate", nextMate_}, {"pattern", nextPattern_}, {"referenceMesh", nextMesh_}};
-
-        json defs = json::array();
-        for (std::size_t i = 1; i < definitions_.size(); ++i) {
-            const Definition& d = definitions_[i];
-            if (d.external && !reachable.count(d.id)) continue;  // принадлежит файлу внешней подсборки
-            json j = {{"id", d.id},
-                      {"kind", d.kind == DefinitionKind::Part ? "part" : "assembly"},
-                      {"name", d.name},
-                      {"properties", propertiesJson(d.properties)},
-                      {"color", colorJson(d.color)}};
-            if (!d.source.empty()) j["source"] = d.source;
-            if (d.kind == DefinitionKind::Part) {
-                j["revision"] = d.revision;
-                if (d.mirror) {
-                    j["mirror"] = {{"source", d.mirror->source}, {"plane", d.mirror->plane}};
-                    if (!d.mirror->document.empty()) j["mirror"]["document"] = d.mirror->document;
-                }
-                if (!d.partPatterns.empty()) {
-                    json pp = json::array();
-                    for (const PartFeaturePattern& p : d.partPatterns) {
-                        json tr = json::array();
-                        for (const Transform& t : p.transforms) tr.push_back(placementJson(t));
-                        pp.push_back({{"feature", p.feature}, {"label", p.label}, {"type", p.type}, {"keys", p.keys},
-                                      {"transforms", tr}});
-                    }
-                    j["partPatterns"] = std::move(pp);
-                }
-                json fc = json::array();
-                for (const kernel::FaceColor& f : d.faceColors) fc.push_back({{"face", f.faceIndex}, {"color", colorJson(f.color)}});
-                j["faceColors"] = std::move(fc);
-                if (!d.shape.IsNull()) {
-                    j["fingerprint"] = fingerprintJson(d);
-                    if (options.embedGeometry && (options.embedSourcedGeometry || d.source.empty())) {
-                        auto bytes = canonicalBrep(d.shape);
-                        if (!bytes) return Error{bytes.error().code, "part '" + d.name + "': " + bytes.error().message};
-                        j["brep"] = base64Encode(bytes.value());
-                        if (d.elementMap) j["elementMap"] = elementMapJson(*d.elementMap);
-                    }
-                }
-            } else if (!isReadOnlyAssembly(d.id) || d.source.empty()) {
-                json occ = json::array();
-                for (const Occurrence& o : d.occurrences) occ.push_back(occurrenceJson(o));
-                j["occurrences"] = std::move(occ);
-                if (!d.mates.empty()) {
-                    json dm = json::array();
-                    for (const DocumentMate& m : d.mates) dm.push_back(mateJson(m));
-                    j["mates"] = std::move(dm);
-                }
+        // Таблица исполнений: столбцы, строки, базовые значения и положения других исполнений
+        // (положения деталей гибких подсборок — с формата v12; пути — локальные ID).
+        auto configurationJson = [&](const AssemblyConfigurationTable& table, const std::vector<std::string>& base,
+                                     const std::map<std::string, std::map<OccurrenceId, Transform>>& placementsOf,
+                                     const std::map<std::string, std::map<OccurrenceId, std::map<OccurrencePath, FlexiblePose>>>& flexOf) {
+            json cols = json::array();
+            for (const AssemblyConfigurationColumn& c : table.columns)
+                cols.push_back({{"kind", toString(c.kind)}, {"target", c.target}});
+            json rows = json::array();
+            for (const AssemblyConfiguration& r : table.rows)
+                rows.push_back({{"designation", r.designation}, {"name", r.name}, {"cells", r.cells}});
+            std::set<std::string> keys;
+            for (const auto& [designation, poses] : placementsOf) keys.insert(designation);
+            for (const auto& [designation, poses] : flexOf) keys.insert(designation);
+            json placements = json::array();
+            for (const std::string& designation : keys) {
+                if (designation == table.active) continue;  // положения активного — в вхождениях
+                json list = json::array();
+                if (auto it = placementsOf.find(designation); it != placementsOf.end())
+                    for (const auto& [id, t] : it->second) list.push_back({{"occurrence", id}, {"placement", placementJson(t)}});
+                json entry = {{"configuration", designation}, {"occurrences", std::move(list)}};
+                json flex = json::array();
+                if (auto it = flexOf.find(designation); it != flexOf.end())
+                    for (const auto& [id, poses] : it->second)
+                        for (const auto& [path, pose] : poses) {
+                            json pj = json::array();
+                            for (OccurrenceId k : path) pj.push_back(localId(k));
+                            flex.push_back({{"occurrence", id}, {"path", std::move(pj)},
+                                            {"placement", placementJson(pose.placement)}, {"fixed", pose.fixed}});
+                        }
+                if (!flex.empty()) entry["flex"] = std::move(flex);
+                placements.push_back(std::move(entry));
             }
-            defs.push_back(std::move(j));
-        }
-        doc["definitions"] = std::move(defs);
-        json top = json::array();
-        for (const Occurrence& o : topLevel()) top.push_back(occurrenceJson(o));
-        doc["occurrences"] = std::move(top);
+            return json{{"columns", std::move(cols)}, {"rows", std::move(rows)}, {"active", table.active},
+                        {"base", base}, {"placements", std::move(placements)}};
+        };
 
-        json mates = json::array();
-        for (const DocumentMate& m : mates_) mates.push_back(mateJson(m));
-        doc["mates"] = std::move(mates);
-
-        json patterns = json::array();
-        for (const ComponentPattern& p : patterns_) {
+        auto patternJson = [&](const ComponentPattern& p) {
             json j = {{"id", p.id}, {"kind", toString(p.kind)}, {"seed", p.seed}, {"instances", p.instances},
                       {"keys", p.keys}};
             j["reference"] = p.reference ? json(*p.reference) : json(nullptr);
@@ -917,8 +944,89 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                 if (p.holeBound) j["holeBound"] = boundJson(*p.holeBound);
             }
             if (!skipOf(p.spec).empty()) j["skip"] = skipOf(p.spec);
-            patterns.push_back(std::move(j));
+            return j;
+        };
+
+        json doc;
+        doc["format"] = kFormatName;
+        doc["version"] = kFormatVersion;
+        doc["name"] = name();
+        doc["properties"] = propertiesJson(definitions_[0].properties);
+        doc["color"] = colorJson(definitions_[0].color);
+        doc["next"] = {{"occurrence", nextOccurrence_}, {"mate", nextMate_}, {"pattern", nextPattern_}, {"referenceMesh", nextMesh_}};
+
+        json defs = json::array();
+        for (std::size_t i = 1; i < definitions_.size(); ++i) {
+            const Definition& d = definitions_[i];
+            if (d.external && !reachable.count(d.id)) continue;  // принадлежит файлу внешней подсборки
+            json j = {{"id", d.id},
+                      {"kind", d.kind == DefinitionKind::Part ? "part" : "assembly"},
+                      {"name", d.name},
+                      {"properties", propertiesJson(d.properties)},
+                      {"color", colorJson(d.color)}};
+            if (!d.source.empty()) j["source"] = d.source;
+            if (d.kind == DefinitionKind::Part) {
+                j["revision"] = d.revision;
+                if (d.mirror) {
+                    j["mirror"] = {{"source", d.mirror->source}, {"plane", d.mirror->plane}};
+                    if (!d.mirror->document.empty()) j["mirror"]["document"] = d.mirror->document;
+                }
+                if (!d.partPatterns.empty()) {
+                    json pp = json::array();
+                    for (const PartFeaturePattern& p : d.partPatterns) {
+                        json tr = json::array();
+                        for (const Transform& t : p.transforms) tr.push_back(placementJson(t));
+                        pp.push_back({{"feature", p.feature}, {"label", p.label}, {"type", p.type}, {"keys", p.keys},
+                                      {"transforms", tr}});
+                    }
+                    j["partPatterns"] = std::move(pp);
+                }
+                json fc = json::array();
+                for (const kernel::FaceColor& f : d.faceColors) fc.push_back({{"face", f.faceIndex}, {"color", colorJson(f.color)}});
+                j["faceColors"] = std::move(fc);
+                if (!d.shape.IsNull()) {
+                    j["fingerprint"] = fingerprintJson(d);
+                    if (options.embedGeometry && (options.embedSourcedGeometry || d.source.empty())) {
+                        auto bytes = canonicalBrep(d.shape);
+                        if (!bytes) return Error{bytes.error().code, "part '" + d.name + "': " + bytes.error().message};
+                        j["brep"] = base64Encode(bytes.value());
+                        if (d.elementMap) j["elementMap"] = elementMapJson(*d.elementMap);
+                    }
+                }
+            } else if (d.variant) {
+                // Исполнение встроенной подсборки (v12): состав получается активацией исполнения.
+                j["variantOf"] = {{"definition", d.variant->base}, {"designation", d.variant->designation}};
+            } else if (!isReadOnlyAssembly(d.id) || d.source.empty()) {
+                json occ = json::array();
+                for (const Occurrence& o : d.occurrences) occ.push_back(occurrenceJson(o));
+                j["occurrences"] = std::move(occ);
+                if (!d.mates.empty()) {
+                    json dm = json::array();
+                    for (const DocumentMate& m : d.mates) dm.push_back(mateJson(m));
+                    j["mates"] = std::move(dm);
+                }
+                if (!d.patterns.empty()) {
+                    json dp = json::array();
+                    for (const ComponentPattern& p : d.patterns) dp.push_back(patternJson(p));
+                    j["patterns"] = std::move(dp);
+                }
+                if (d.configurations && !d.configurations->table.empty())
+                    j["configurations"] = configurationJson(d.configurations->table, d.configurations->base,
+                                                            d.configurations->placements, d.configurations->flexPlacements);
+            }
+            defs.push_back(std::move(j));
         }
+        doc["definitions"] = std::move(defs);
+        json top = json::array();
+        for (const Occurrence& o : topLevel()) top.push_back(occurrenceJson(o));
+        doc["occurrences"] = std::move(top);
+
+        json mates = json::array();
+        for (const DocumentMate& m : mates_) mates.push_back(mateJson(m));
+        doc["mates"] = std::move(mates);
+
+        json patterns = json::array();
+        for (const ComponentPattern& p : patterns_) patterns.push_back(patternJson(p));
         doc["patterns"] = std::move(patterns);
 
         json views = json::array();
@@ -1021,21 +1129,7 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
 
         if (!configurations_.empty()) {
             const AssemblyConfigurationTable table = configurationTable();
-            json cols = json::array();
-            for (const AssemblyConfigurationColumn& c : table.columns)
-                cols.push_back({{"kind", toString(c.kind)}, {"target", c.target}});
-            json rows = json::array();
-            for (const AssemblyConfiguration& r : table.rows)
-                rows.push_back({{"designation", r.designation}, {"name", r.name}, {"cells", r.cells}});
-            json placements = json::array();
-            for (const auto& [designation, poses] : configurationPlacements_) {
-                if (designation == table.active) continue;  // положения активного — в вхождениях
-                json list = json::array();
-                for (const auto& [id, t] : poses) list.push_back({{"occurrence", id}, {"placement", placementJson(t)}});
-                placements.push_back({{"configuration", designation}, {"occurrences", std::move(list)}});
-            }
-            doc["configurations"] = {{"columns", std::move(cols)}, {"rows", std::move(rows)}, {"active", table.active},
-                                     {"base", configurationBase()}, {"placements", std::move(placements)}};
+            doc["configurations"] = configurationJson(table, configurationBase(), configurationPlacements_, configurationFlexPlacements_);
         }
         return doc.dump(options.indent);
     } catch (const Standard_Failure& e) {
@@ -1078,6 +1172,8 @@ public:
             if (j.contains("color")) doc_->definitions_[0].color = colorFrom(j.at("color"));
             readDefinitions(j);
             readExternals();
+            readDefinitionData(j);
+            readVariants();
             readFlexible();
             readMates(j);
             readPatterns(j);
@@ -1224,7 +1320,7 @@ private:
             occ.definition = mapDefinition(field(o, "definition"));
             if (occ.definition == 0) bad("occurrence " + std::to_string(occ.id) + " inserts the root assembly");
             occ.placement = placementFrom(field(o, "placement"), version_);
-            occ.fixed = parent == 0 && flag(o, "fixed");
+            occ.fixed = flag(o, "fixed");  // v12: also in embedded subassemblies (grounded when edited in place)
             if (o.contains("color")) occ.color = colorFrom(o.at("color"));
             if (o.contains("pattern") && !o.at("pattern").is_null()) occ.pattern = uid(o.at("pattern"), "pattern id");
             occ.suppressed = flag(o, "suppressed");
@@ -1239,6 +1335,7 @@ private:
     void readDefinitions(const json& j) {
         defMap_[0] = 0;
         std::vector<std::pair<DefinitionId, const json*>> assemblies;
+        std::vector<std::pair<DefinitionId, const json*>> pendingVariants;
         for (const json& d : field(j, "definitions")) {
             const std::uint32_t saved = uid(field(d, "id"), "definition id");
             if (saved == 0 || defMap_.count(saved)) bad("duplicate or root definition id " + std::to_string(saved));
@@ -1251,10 +1348,23 @@ private:
             if (d.contains("properties")) def.properties = propertiesFrom(d.at("properties"));
             if (d.contains("color")) def.color = colorFrom(d.at("color"));
             def.source = text(d, "source");
+            if (def.kind == DefinitionKind::Assembly && d.contains("variantOf")) {
+                if (version_ < 12) bad("definition variantOf needs format version 12");
+                def.external = true;  // состав получен от исходного определения, не пишется
+                pendingVariants.emplace_back(def.id, &d.at("variantOf"));
+            }
             if (def.kind == DefinitionKind::Part) loadPart(d, def);
             else assemblies.emplace_back(def.id, &d);
             defMap_[saved] = def.id;
             doc_->definitions_.push_back(std::move(def));
+        }
+        for (const auto& [id, v] : pendingVariants) {
+            const DefinitionId base = mapDefinition(field(*v, "definition"));
+            const Definition& b = doc_->definitions_[base];
+            if (b.kind != DefinitionKind::Assembly || !b.source.empty() || b.external || b.variant)
+                bad("variantOf must refer to an embedded subassembly");
+            doc_->definitions_[id].variant = VariantLink{base, text(*v, "designation")};
+            variants_.push_back(id);
         }
         readOccurrences(field(j, "occurrences"), 0);
         for (const auto& [id, d] : assemblies)
@@ -1292,6 +1402,7 @@ private:
             }
             const std::string source = d.source;
             doc_->mergeExternal(static_cast<DefinitionId>(i), loaded.value().document, source);
+            doc_->definitions_[i].sourceHash = loaded.value().sourceHash;
             diag.status = SourceStatus::AssemblyLoaded;
             diag.message = "loaded";
             report_->sources.push_back(std::move(diag));
@@ -1405,15 +1516,6 @@ private:
 
     void readMates(const json& j) {
         if (j.contains("mates")) readMateList(j.at("mates"), 0, doc_->mates_);
-        // Сопряжения определений подсборок (v7).
-        if (j.contains("definitions"))
-            for (const json& d : j.at("definitions")) {
-                if (!d.contains("mates")) continue;
-                const DefinitionId container = mapDefinition(field(d, "id"));
-                if (doc_->definitions_[container].kind != DefinitionKind::Assembly || !doc_->definitions_[container].source.empty())
-                    bad("mates are written only for embedded subassemblies");
-                readMateList(d.at("mates"), container, doc_->definitions_[container].mates);
-            }
         MateId maxId = 0;
         for (MateId id : mateIds_) maxId = std::max(maxId, id);
         doc_->nextMate_ = std::max(nextMate_, maxId + 1);
@@ -1538,10 +1640,11 @@ private:
         return out;
     }
 
-    void readPatterns(const json& j) {
-        PatternId maxId = 0;
-        if (j.contains("patterns")) {
-            for (const json& p : j.at("patterns")) {
+    // Массивы документа (container = 0) или определения встроенной подсборки (v12).
+    void readPatternList(const json& list, DefinitionId container, std::vector<ComponentPattern>& out) {
+        PatternId& maxId = maxPatternId_;
+        {
+            for (const json& p : list) {
                 ComponentPattern cp;
                 cp.id = uid(field(p, "id"), "pattern id");
                 maxId = std::max(maxId, cp.id);
@@ -1616,7 +1719,7 @@ private:
                         pt.position = vecFrom(field(q, "position"));
                         if (q.contains("vertex") && !q.at("vertex").is_null()) {
                             std::string err;
-                            pt.vertex = readRef(q.at("vertex"), err);
+                            pt.vertex = readRef(q.at("vertex"), err, container);
                             if (!err.empty()) report_->warnings.push_back("pattern " + std::to_string(cp.id) + ": " + err);
                         }
                         pp.points.push_back(std::move(pt));
@@ -1640,7 +1743,7 @@ private:
                     FeaturePatternSpec f;
                     f.seed = cp.seed;
                     std::string pathError;
-                    f.seedHole = readRef(field(s, "seedHole"), pathError);
+                    f.seedHole = readRef(field(s, "seedHole"), pathError, container);
                     f.tolerance = number(s, "tolerance");
                     if (s.contains("radius") && !s.at("radius").is_null()) f.radius = number(s, "radius");
                     f.partPattern = text(s, "partPattern");
@@ -1659,14 +1762,21 @@ private:
                 }
                 std::vector<Transform> transforms(cp.instances.size());
                 cp.transforms = std::move(transforms);
-                doc_->patterns_.push_back(std::move(cp));
+                out.push_back(std::move(cp));
             }
         }
-        doc_->nextPattern_ = std::max(nextPattern_, maxId + 1);
+    }
+
+    void readPatterns(const json& j) {
+        if (j.contains("patterns")) readPatternList(j.at("patterns"), 0, doc_->patterns_);
+        doc_->nextPattern_ = std::max(nextPattern_, maxPatternId_ + 1);
+        std::set<PatternId> known;
+        for (const ComponentPattern& p : doc_->patterns_) known.insert(p.id);
+        for (const Definition& d : doc_->definitions_)
+            for (const ComponentPattern& p : d.patterns) known.insert(p.id);
         for (const Definition& d : doc_->definitions_)
             for (const Occurrence& o : d.occurrences)
-                if (o.pattern && std::none_of(doc_->patterns_.begin(), doc_->patterns_.end(),
-                                              [&](const ComponentPattern& p) { return p.id == *o.pattern; }))
+                if (o.pattern && !known.count(*o.pattern))
                     bad("occurrence " + std::to_string(o.id) + " refers to unknown pattern " + std::to_string(*o.pattern));
     }
 
@@ -1855,11 +1965,12 @@ private:
 
     // Таблица исполнений (v3). Состояние вхождений и сопряжений в файле — активного
     // исполнения; base — значения без исполнения, placements — положения других исполнений.
-    void readConfigurations(const json& j) {
-        if (!j.contains("configurations")) return;
-        const json& c = j.at("configurations");
+    // Таблица исполнений из JSON: столбцы, строки, базовые значения, положения (v12 — и деталей
+    // гибких подсборок). base — только если записан (hasBase).
+    ConfigurationState readConfigurationState(const json& c, bool& hasBase) {
         if (!c.is_object()) bad("configurations must be an object");
-        AssemblyConfigurationTable table;
+        ConfigurationState st;
+        AssemblyConfigurationTable& table = st.table;
         for (const json& col : field(c, "columns")) {
             AssemblyConfigurationColumn column;
             const std::string kind = text(col, "kind");
@@ -1880,28 +1991,114 @@ private:
             table.rows.push_back(std::move(row));
         }
         table.active = text(c, "active");
-        if (auto s = doc_->checkConfigurationTable(table); !s) bad("configurations: " + s.error().message);
-        std::vector<std::string> base;
-        if (c.contains("base")) {
+        hasBase = c.contains("base");
+        if (hasBase) {
             for (const json& cell : c.at("base")) {
                 if (!cell.is_string()) bad("configurations: base values must be strings");
-                base.push_back(cell.get<std::string>());
+                st.base.push_back(cell.get<std::string>());
             }
-            if (base.size() != table.columns.size()) bad("configurations: base has " + std::to_string(base.size()) +
-                                                         " values, the table has " + std::to_string(table.columns.size()) +
-                                                         " columns");
+            if (st.base.size() != table.columns.size())
+                bad("configurations: base has " + std::to_string(st.base.size()) + " values, the table has " +
+                    std::to_string(table.columns.size()) + " columns");
         }
         if (c.contains("placements")) {
             for (const json& p : c.at("placements")) {
-                auto& poses = doc_->configurationPlacements_[text(p, "configuration")];
+                const std::string designation = text(p, "configuration");
+                auto& poses = st.placements[designation];
                 for (const json& o : field(p, "occurrences"))
                     poses[uid(field(o, "occurrence"), "occurrence id")] = placementFrom(field(o, "placement"), version_);
+                if (version_ >= 12 && p.contains("flex")) {
+                    for (const json& f : p.at("flex")) {
+                        OccurrencePath path;
+                        for (const json& e : field(f, "path")) path.push_back(uid(e, "path element"));
+                        FlexiblePose pose;
+                        pose.placement = placementFrom(field(f, "placement"), version_);
+                        pose.fixed = flag(f, "fixed");
+                        flexPending_.push_back({designation, uid(field(f, "occurrence"), "occurrence id"), std::move(path), pose});
+                    }
+                }
             }
         }
-        doc_->configurations_ = std::move(table);
-        doc_->configurationBase_ = std::move(base);
+        return st;
+    }
+
+    // Положения деталей гибких подсборок исполнений: локальные ID пути переводятся в ID вхождений
+    // загруженного состава (как положения активного исполнения, readFlexible).
+    void resolveConfigurationFlex(ConfigurationState& st) {
+        for (const PendingConfigFlex& f : flexPending_) {
+            const Occurrence* top = doc_->findOccurrence(f.occurrence);
+            if (!top) continue;
+            OccurrencePath path;
+            DefinitionId current = top->definition;
+            bool lost = false;
+            for (OccurrenceId local : f.path) {
+                const auto& occs = doc_->definitions_[current].occurrences;
+                auto it = std::find_if(occs.begin(), occs.end(), [&](const Occurrence& o) { return o.sourceId.value_or(o.id) == local; });
+                if (it == occs.end()) {
+                    lost = true;
+                    break;
+                }
+                path.push_back(it->id);
+                current = it->definition;
+            }
+            if (!lost) st.flexPlacements[f.designation][f.occurrence][path] = f.pose;
+        }
+        flexPending_.clear();
+    }
+
+    void readConfigurations(const json& j) {
+        if (!j.contains("configurations")) return;
+        bool hasBase = false;
+        ConfigurationState st = readConfigurationState(j.at("configurations"), hasBase);
+        resolveConfigurationFlex(st);
+        if (auto s = doc_->checkConfigurationTable(st.table); !s) bad("configurations: " + s.error().message);
+        doc_->configurationPlacements_ = std::move(st.placements);
+        doc_->configurationFlexPlacements_ = std::move(st.flexPlacements);
+        doc_->configurations_ = std::move(st.table);
+        doc_->configurationBase_ = std::move(st.base);
         // Без base (файл записан не этой программой): базовые значения — состояние в файле.
         doc_->captureConfiguration();
+    }
+
+    // Данные определений встроенных подсборок: сопряжения и массивы (v7/v12), исполнения (v12).
+    void readDefinitionData(const json& j) {
+        if (!j.contains("definitions")) return;
+        for (const json& d : j.at("definitions")) {
+            if (!d.contains("mates") && !d.contains("patterns") && !d.contains("configurations")) continue;
+            const DefinitionId container = mapDefinition(field(d, "id"));
+            Definition& def = doc_->definitions_[container];
+            if (def.kind != DefinitionKind::Assembly || !def.source.empty() || def.variant)
+                bad("mates, patterns and configurations are written only for embedded subassemblies");
+            if (d.contains("mates")) readMateList(d.at("mates"), container, def.mates);
+            if (d.contains("patterns")) {
+                if (version_ < 12) bad("definition patterns need format version 12");
+                readPatternList(d.at("patterns"), container, def.patterns);
+            }
+            if (d.contains("configurations")) {
+                if (version_ < 12) bad("definition configurations need format version 12");
+                bool hasBase = false;
+                ConfigurationState st = readConfigurationState(d.at("configurations"), hasBase);
+                resolveConfigurationFlex(st);
+                def.configurations = std::move(st);
+            }
+        }
+    }
+
+    // Определения-исполнения встроенных подсборок: состав строится активацией исполнения.
+    void readVariants() {
+        for (DefinitionId id : variants_) {
+            if (auto s = doc_->refillVariant(id, options_); !s) {
+                Definition& d = doc_->definitions_[id];
+                SourceDiagnostic diag;
+                diag.definition = id;
+                diag.name = d.name;
+                diag.source = d.variant ? d.name : std::string();
+                diag.status = SourceStatus::AssemblyMissing;
+                diag.message = s.error().message + "; the configuration is empty";
+                affected_.insert(id);
+                report_->sources.push_back(std::move(diag));
+            }
+        }
     }
 
     // Перепроверка сопряжений, затронутых изменёнными/отсутствующими источниками, и отчёт.
@@ -1959,6 +2156,15 @@ private:
     std::map<OccurrenceId, const json*> pendingFlex_;
     MateId nextMate_ = 1;
     PatternId nextPattern_ = 1;
+    PatternId maxPatternId_ = 0;
+    std::vector<DefinitionId> variants_;
+    struct PendingConfigFlex {
+        std::string designation;
+        OccurrenceId occurrence = 0;
+        OccurrencePath path;
+        FlexiblePose pose;
+    };
+    std::vector<PendingConfigFlex> flexPending_;
 };
 
 Result<LoadedAssembly> AssemblyDocument::fromJson(std::string_view json, const LoadOptions& options) {

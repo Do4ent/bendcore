@@ -57,6 +57,12 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_flexible.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_flexible PROPERTIES TIMEOUT 300)
+  # Editing a subassembly in place, pending files, detection and reload of a changed file
+  # (docs/assembly/ASSEMBLY_DOCUMENT.md, section 17).
+  add_test(NAME wasm_assembly_subassembly_edit
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_subassembly_edit.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_subassembly_edit PROPERTIES TIMEOUT 300)
   # Component configurations: two components of different configurations of one part document,
   # BOM and mass by configuration (docs/assembly/ASSEMBLY_DOCUMENT.md, "Исполнения деталей").
   add_test(NAME wasm_assembly_configurations

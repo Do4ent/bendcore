@@ -422,36 +422,6 @@ struct DocumentMate {
     bool broken() const { return !brokenReason.empty(); }
 };
 
-struct Definition {
-    DefinitionId id = 0;
-    DefinitionKind kind = DefinitionKind::Part;
-    std::string name;
-    PartProperties properties;
-    // Деталь:
-    TopoDS_Shape shape;
-    std::shared_ptr<const modeling::NamedShape> elementMap;  // может отсутствовать
-    std::shared_ptr<const kernel::TopologyIndex> topology;
-    std::string source;     // путь/ID документа детали; пусто — форма задана напрямую
-    std::uint32_t revision = 0;  // растёт при каждой замене геометрии
-    std::vector<PartFeaturePattern> partPatterns;  // part feature patterns (PartData::patterns)
-    std::optional<MirrorLink> mirror;  // new mirrored part (format v9)
-    std::shared_ptr<const std::string> partDocument;  // PartData::document (not written to file)
-    std::optional<kernel::AssemblyColor> color;
-    std::vector<kernel::FaceColor> faceColors;
-    // Сборка:
-    std::vector<Occurrence> occurrences;
-    // Сопряжения определения сборки (пути ссылок — от вхождений этого определения: path[0] —
-    // вхождение в нём). Решаются, только когда подсборка вставлена гибкой (Occurrence::flexible);
-    // у жёсткой вставки они не используются. У внешней подсборки — сопряжения её файла (только
-    // для чтения, не сохраняются: файл подсборки читается заново).
-    std::vector<DocumentMate> mates;
-    // Сборка с непустым source — внешняя подсборка (документ сборки в отдельном файле):
-    // её состав только для чтения. external — определение создано при загрузке внешней
-    // подсборки (принадлежит её файлу).
-    bool external = false;
-    // Деталь: источник не загрузился и встроенной геометрии нет (shape пуст) — причина.
-    std::string loadError;
-};
 
 // ---- решение
 
@@ -657,6 +627,65 @@ struct ComponentPattern {
     std::optional<BoundElement> holeBound;
 };
 
+// Состояние таблицы исполнений: сама таблица, базовые значения столбцов и положения, которые
+// были у исполнений при уходе с них (раздел 8.2). Положения деталей гибких подсборок — с формата v12.
+struct ConfigurationState {
+    AssemblyConfigurationTable table;
+    std::vector<std::string> base;  // по столбцу table
+    // Ключ — обозначение исполнения («» — базовые значения).
+    std::map<std::string, std::map<OccurrenceId, Transform>> placements;
+    std::map<std::string, std::map<OccurrenceId, std::map<OccurrencePath, FlexiblePose>>> flexPlacements;
+};
+
+// Определение-исполнение встроенной подсборки: исходное определение и обозначение строки таблицы.
+struct VariantLink {
+    DefinitionId base = 0;
+    std::string designation;
+};
+
+struct Definition {
+    DefinitionId id = 0;
+    DefinitionKind kind = DefinitionKind::Part;
+    std::string name;
+    PartProperties properties;
+    // Деталь:
+    TopoDS_Shape shape;
+    std::shared_ptr<const modeling::NamedShape> elementMap;  // может отсутствовать
+    std::shared_ptr<const kernel::TopologyIndex> topology;
+    std::string source;     // путь/ID документа детали; пусто — форма задана напрямую
+    std::uint32_t revision = 0;  // растёт при каждой замене геометрии
+    std::vector<PartFeaturePattern> partPatterns;  // part feature patterns (PartData::patterns)
+    std::optional<MirrorLink> mirror;  // new mirrored part (format v9)
+    std::shared_ptr<const std::string> partDocument;  // PartData::document (not written to file)
+    std::optional<kernel::AssemblyColor> color;
+    std::vector<kernel::FaceColor> faceColors;
+    // Сборка:
+    std::vector<Occurrence> occurrences;
+    // Сопряжения определения сборки (пути ссылок — от вхождений этого определения: path[0] —
+    // вхождение в нём). Решаются, только когда подсборка вставлена гибкой (Occurrence::flexible);
+    // у жёсткой вставки они не используются. У внешней подсборки — сопряжения её файла (только
+    // для чтения, не сохраняются: файл подсборки читается заново).
+    std::vector<DocumentMate> mates;
+    // Сборка с непустым source — внешняя подсборка (документ сборки в отдельном файле):
+    // её состав только для чтения. external — определение создано при загрузке внешней
+    // подсборки (принадлежит её файлу).
+    bool external = false;
+    // Деталь: источник не загрузился и встроенной геометрии нет (shape пуст) — причина.
+    std::string loadError;
+    // Встроенная подсборка (формат v12, раздел 17): массивы её состава (пути и ID — как у массивов
+    // верхнего уровня; ID из общего счётчика документа). Пересчитываются и правятся в документе
+    // подсборки (subassemblyDocument), в родительском документе остаются как записаны.
+    std::vector<ComponentPattern> patterns;
+    // Встроенная подсборка: таблица её исполнений (формат v12, раздел 17).
+    std::optional<ConfigurationState> configurations;
+    // Определение-исполнение встроенной подсборки: состав получен активацией исполнения base
+    // (read-only, в файл не пишется, перестраивается при загрузке и правке base).
+    std::optional<VariantLink> variant;
+    // Внешняя подсборка верхнего уровня (source непусто, external = false): FNV-1a текста файла,
+    // из которого прочитан состав; по расхождению с текущим текстом находятся изменения (раздел 17).
+    std::uint64_t sourceHash = 0;
+};
+
 // ---- зеркальный компонент (раздел 5.5)
 
 enum class MirrorMode {
@@ -791,6 +820,45 @@ struct LoadReport {
 
 class AssemblyDocument;
 struct LoadedAssembly;
+
+// ---- правка подсборки на месте и внешние источники (раздел 17)
+
+// Откуда получен документ правки подсборки (AssemblyDocument::subassemblyDocument).
+struct SubassemblyOrigin {
+    DefinitionId definition = 0;  // определение в родительском документе
+    bool external = false;        // подсборка из своего файла (иначе встроенная)
+    std::string source;           // внешняя: путь в системе координат родительского документа
+    // Встроенная: определение родительского документа для каждого определения документа правки
+    // (nullopt — определение создано при правке).
+    std::vector<std::optional<DefinitionId>> parentDefinition;
+};
+
+enum class ExternalSourceState {
+    Unchanged,   // файл прежний, несохранённых правок нет
+    Changed,     // файл изменён (например, во втором открытом экземпляре)
+    LocalEdits,  // правка подсборки на месте ещё не записана в её файл
+    Conflict,    // изменён файл и есть несохранённая правка
+    Missing,     // файл не читается
+};
+
+const char* toString(ExternalSourceState state) noexcept;
+
+struct ExternalSourceChange {
+    DefinitionId definition = 0;
+    std::string name;
+    std::string source;  // путь без «#исполнение»
+    ExternalSourceState state = ExternalSourceState::Unchanged;
+    std::string message;
+};
+
+// Итог записи правки подсборки в определение и перезагрузки внешней подсборки.
+struct SubassemblyCommitReport {
+    std::vector<OccurrenceId> removed;  // вхождения, которых больше нет
+    ReplaceReport replace;              // перепроверка сопряжений родительского документа
+};
+
+// FNV-1a 64 текста файла подсборки (Definition::sourceHash).
+std::uint64_t sourceTextHash(std::string_view text) noexcept;
 
 // ---- исполнения сборки (раздел 8.2)
 
@@ -1086,6 +1154,48 @@ public:
     Status removeExplodedView(std::size_t index);
     const std::vector<ExplodedView>& explodedViews() const { return views_; }
 
+    // ---- правка подсборки на месте (раздел 17)
+    // Подсборку можно править на месте, если это встроенная подсборка (без источника) или внешняя
+    // подсборка, вставленная в этот документ (source непусто, не часть чужого файла), без
+    // «#исполнение». Определение-исполнение и содержимое чужого файла правятся в своей подсборке.
+    bool canEditSubassembly(DefinitionId id) const;
+    // Документ правки: состав подсборки как самостоятельный документ сборки. Встроенная — копия
+    // определения (ID вхождений, сопряжений и массивов те же, что в родителе); внешняя — её файл
+    // (с несохранённой правкой, если она есть). Все операции документа сборки (сопряжения, вставка,
+    // массивы, решение, исполнения) работают над ним как над обычным документом.
+    // Ошибки InvalidInput: нельзя править на месте (с причиной); чтения/разбора файла.
+    kernel::Result<AssemblyDocument> subassemblyDocument(DefinitionId id, const LoadOptions& options = {}) const;
+    // Записывает документ правки в определение: встроенная — вхождения, сопряжения, массивы и
+    // исполнения определения; внешняя — текст её файла (до сохранения хранится в документе,
+    // pendingSources) и состав всех определений с тем же файлом. Сопряжения родителя через
+    // исчезнувшие вхождения удаляются. Ошибки InvalidInput: документ не получен от этого
+    // определения, документ родителя менялся после открытия правки. При ошибке не меняется.
+    // saveOptions — как документ подсборки будет записан в файл (внешняя): те же, что у сохранения
+    // этого файла отдельно, тогда текст в точности совпадает.
+    kernel::Result<SubassemblyCommitReport> commitSubassembly(DefinitionId id, const AssemblyDocument& edited,
+                                                              const LoadOptions& options = {},
+                                                              const SaveOptions& saveOptions = {});
+    const std::optional<SubassemblyOrigin>& subassemblyOrigin() const { return origin_; }
+    // Тексты внешних подсборок с несохранённой правкой на месте: путь (как у Definition::source,
+    // без «#») → текст файла.
+    const std::map<std::string, std::shared_ptr<const std::string>>& pendingSources() const { return pendingSources_; }
+    // Записывает pendingSources в файлы (пути — относительно baseDirectory) и очищает их.
+    Status savePendingSources(const std::string& baseDirectory);
+    // Файл подсборки source (путь без «#») записан снаружи с текстом text: несохранённая правка
+    // снимается, текст становится прежним для обнаружения изменений.
+    void sourceSaved(const std::string& source, std::string_view text);
+    void setPendingSource(const std::string& source, std::shared_ptr<const std::string> text) {
+        pendingSources_[source] = std::move(text);
+    }
+    // Сравнивает файлы внешних подсборок с прочитанными при загрузке (options.assemblies читает
+    // текущий текст): изменённые, пропавшие и подсборки с несохранённой правкой. Подсборки без
+    // изменений в списке не повторяются, если includeUnchanged = false.
+    std::vector<ExternalSourceChange> externalSourceChanges(const LoadOptions& options, bool includeUnchanged = false) const;
+    // Перечитывает файл внешней подсборки id (и всех определений с тем же файлом) и заменяет их
+    // состав; вхождения, оставшиеся в файле, сохраняют ID (положения у вхождений, сопряжения родителя
+    // остаются). Несохранённая правка файла отбрасывается. Ошибки чтения/разбора — документ не меняется.
+    kernel::Result<SubassemblyCommitReport> reloadSubassembly(DefinitionId id, const LoadOptions& options);
+
     // ---- внешние подсборки и собственный формат
     // Определение-сборка, состав которой загружается из документа сборки source (его
     // сопряжения не решаются: подсборка — жёсткое тело с сохранёнными положениями).
@@ -1100,14 +1210,15 @@ public:
     static kernel::Result<LoadedAssembly> loadFile(const std::string& path,
                                                    std::shared_ptr<const modeling::FeatureRegistry> registry);
     // v11 — механические сопряжения (кулачок, паз, путь, винт, рейка-шестерня, шарнир, кардан, линейная связь:
-    // поля "leftHanded", "followTangent", "mechPhase" сопряжения, раздел 10.5); v10 — датчики "sensors" и настройки визуализации "visualization" (docs/assembly/ANALYSIS.md); v9 — массивы уровня 2,
+    // поля "leftHanded", "followTangent", "mechPhase" сопряжения, раздел 10.5); v12 — правка подсборки на месте: массивы "patterns", исполнения "configurations" встроенных подсборок,
+    // положения деталей гибких подсборок в исполнениях (раздел 17); v10 — датчики "sensors" и настройки визуализации "visualization" (docs/assembly/ANALYSIS.md); v9 — массивы уровня 2,
     // пропуск «skip», зеркальная деталь «mirror» (раздел 5); v8 — переопределённая масса покупного изделия (свойства
     // определения "massOverride", "centerOfMass") и пороги анализа "analysis"; v7 — гибкие подсборки (флаг и положения
     // компонентов у вхождения, сопряжения определений, вложенные вхождения в шагах разнесённого вида);
     // v6 — сопряжения уровня 2 (valueMax, extra, lockRotation, lockPhase); v5 — сохранённые «sections» и «measurements»,
     // v4 — справочные сетки «referenceMeshes», v3 — таблица исполнений «configurations»
     // (v1–v3 читаются).
-    static constexpr int kFormatVersion = 11;
+    static constexpr int kFormatVersion = 12;
 
     // ---- обмен STEP (структура, имена, цвета, положения; сопряжения в STEP не пишутся)
     kernel::Result<kernel::AssemblyDocument> toXcaf() const;
@@ -1174,6 +1285,17 @@ private:
                                            DefinitionId newDefinition) const;
     // a, b, c — компоненты решателя сторон a, b и extra[0] (если есть).
     kernel::Result<Mate> solverMate(const DocumentMate& mate, ComponentId a, ComponentId b, ComponentId c = 0) const;
+    // ---- правка подсборки на месте (serialization.cpp, subassembly_edit.cpp)
+    LoadOptions effectiveOptions(const LoadOptions& options) const;  // pendingSources поверх options.assemblies
+    Status mergeExternalImpl(DefinitionId target, const AssemblyDocument& sub, const std::string& subSource,
+                             bool reuseIds, const SubassemblyOrigin* shareParts);
+    kernel::Result<ReplaceReport> setEmbeddedConfiguration(OccurrenceId id, const std::string& configuration,
+                                                           const LoadOptions& options);
+    kernel::Result<DefinitionId> buildVariant(DefinitionId base, const std::string& designation, const LoadOptions& options);
+    Status refillVariant(DefinitionId variant, const LoadOptions& options);
+    Status refillExternal(DefinitionId id, const LoadOptions& options, SubassemblyCommitReport& report);
+    ConfigurationState configurationState() const;
+    Status setConfigurationState(ConfigurationState state);
     // Исполнения сборки (configurations.cpp).
     Status checkConfigurationTable(const AssemblyConfigurationTable& table) const;
     kernel::Result<std::string> columnValue(const AssemblyConfigurationColumn& column) const;
@@ -1210,12 +1332,19 @@ private:
     // Положения вхождений верхнего уровня, которые были у исполнения при уходе с него
     // (ключ — обозначение, «» — базовые значения).
     std::map<std::string, std::map<OccurrenceId, Transform>> configurationPlacements_;
+    // То же для деталей гибких подсборок (формат v12): положения и фиксация у вхождения.
+    std::map<std::string, std::map<OccurrenceId, std::map<OccurrencePath, FlexiblePose>>> configurationFlexPlacements_;
+    // Документ правки подсборки: откуда получен.
+    std::optional<SubassemblyOrigin> origin_;
+    // Внешние подсборки с несохранённой правкой на месте (раздел 17).
+    std::map<std::string, std::shared_ptr<const std::string>> pendingSources_;
 };
 
 // Положение ↔ TopLoc_Location. Ошибка Unsupported — масштаб или отражение.
 struct LoadedAssembly {
     AssemblyDocument document;
     LoadReport report;
+    std::uint64_t sourceHash = 0;  // внешняя подсборка: sourceTextHash текста файла
 };
 
 TopLoc_Location toLocation(const Transform& t);

@@ -416,6 +416,22 @@ Status AssemblyDocument::removeOccurrence(OccurrenceId id) {
     for (const ComponentPattern& p : patterns_)
         if (p.seed == id || p.reference == std::optional<OccurrenceId>(id)) dropPatterns.push_back(p.id);
     for (PatternId p : dropPatterns) removePattern(p);
+    // Patterns of embedded subassemblies (format v12) that use the occurrence as seed or reference
+    // go with their instances.
+    std::set<OccurrenceId> droppedInstances;
+    for (Definition& d : definitions_)
+        for (auto it = d.patterns.begin(); it != d.patterns.end();) {
+            if (it->seed == id || it->reference == std::optional<OccurrenceId>(id)) {
+                droppedInstances.insert(it->instances.begin(), it->instances.end());
+                it = d.patterns.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    for (Definition& d : definitions_)
+        d.occurrences.erase(std::remove_if(d.occurrences.begin(), d.occurrences.end(),
+                                           [&](const Occurrence& x) { return droppedInstances.count(x.id) > 0; }),
+                            d.occurrences.end());
     eraseMatesIf([&](const DocumentMate& m) {
         for (std::size_t k = 0; k < m.spec.sideCount(); ++k)
             if (pathContains(m.spec.side(k).path, id)) return true;

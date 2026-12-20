@@ -697,6 +697,10 @@ const AppShell: React.FC = () => {
 
   const activeTab = tabs.find((x) => x.id === active) ?? null;
 
+  /** Assembly files of the other open tabs (the "second instance" of an external subassembly). */
+  const siblingAssemblies = (id: string) =>
+    tabs.filter((x) => x.id !== id && x.kind === 'assembly' && x.snapshot).map((x) => ({ name: x.snapshot!.name, text: x.snapshot!.text }));
+
   const editorOf = (tab: Tab) => {
     const isActive = tab.id === active;
     const common = {
@@ -729,6 +733,7 @@ const AppShell: React.FC = () => {
             exportRequest={tab.exportRequest}
             importFile={tab.importAssembly ?? null}
             partLibrary={partLibrary}
+            siblingFiles={siblingAssemblies(tab.id)}
             defaultMaterial={tab.defaultMaterial ?? null}
             onOpenPart={(part) => openTab('part', part)}
           />
