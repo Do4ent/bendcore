@@ -100,6 +100,12 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_mates_level2.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_mates_level2 PROPERTIES TIMEOUT 300)
+  # Mechanical mates (plan A2): screw, rack and pinion, hinge with limits, linear coupling, cam,
+  # path; format version 11.
+  add_test(NAME wasm_assembly_mechanical
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_mechanical.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_mechanical PROPERTIES TIMEOUT 300)
 endif()
 
 # The JS API files are copied by the POST_BUILD step above, which runs only when the module
