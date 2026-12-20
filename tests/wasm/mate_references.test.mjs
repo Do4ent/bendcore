@@ -85,6 +85,7 @@ function indices() {
         bore: elementWhere(doc, [block.occurrence], 'face', isCylinder(10), 'bore'),
         top: elementWhere(doc, [block.occurrence], 'face', isTopPlane(20), 'housing top'),
         side: elementWhere(doc, [shaft.occurrence], 'face', isCylinder(10), 'shaft side'),
+        end: elementWhere(doc, [shaft.occurrence], 'face', (e) => e.type === 'plane' && near(e.direction[2], -1, 1e-9), 'shaft end'),
       };
     },
   );
@@ -179,18 +180,12 @@ describe('insertion with mate references', () => {
         assert.equal(shaft.referenceMates.totalDof, 2, 'slide and turn, as the concentric mate by hand');
         const bore = doc.element({ path: [block.occurrence], kind: 'face', index: idx.bore }).entity;
         const side = doc.element({ path: [shaft.occurrence], kind: 'face', index: idx.side }).entity;
-        // The world entities: the element() entity is in the part frame, so transform by the placement.
-        const state = doc.state();
+                const state = doc.state();
         assert.equal(state.mates.length, 1);
         assert.equal(state.mates[0].type, 'concentric');
         assert.equal(state.mates[0].name, 'Ось');
-        const placement = state.occurrences.find((o) => o.id === shaft.occurrence).placement;
-        const m = placement.matrix;
-        const world = (e) => ({
-          point: [0, 1, 2].map((r) => m[r] * e.point[0] + m[4 + r] * e.point[1] + m[8 + r] * e.point[2] + m[12 + r]),
-          direction: [0, 1, 2].map((r) => m[r] * e.direction[0] + m[4 + r] * e.direction[1] + m[8 + r] * e.direction[2]),
-        });
-        assert.ok(lineGap(bore, world(side)) < 1e-9, `axes coincide: gap ${lineGap(bore, world(side))}`);
+        // element() entities are in world coordinates.
+        assert.ok(lineGap(bore, side) < 1e-9, `axes coincide: gap ${lineGap(bore, side)}`);
         // Same by hand in another document: the same degrees of freedom.
         withDoc(
           () => assembly.createDocument('Manual'),
@@ -288,7 +283,7 @@ describe('automatic mates under the cursor', () => {
         assert.equal(doc.state().mates.length, 0);
         assert.equal(JSON.stringify(doc.state().occurrences), before, 'undo restores the placement');
         // Planes: the shaft end face on the housing top is a coincident mate.
-        const shaftEnd = elementWhere(doc, [shaft.occurrence], 'face', (e) => e.type === 'plane' && near(e.direction[2], -1, 1e-9), 'shaft end');
+        const shaftEnd = idx.end;
         const planes = doc.suggestMates({ a: { path: [shaft.occurrence], kind: 'face', index: shaftEnd }, b: { path: [block.occurrence], kind: 'face', index: idx.top } });
         assert.equal(planes.kind, 'coincident');
         assert.throws(() => doc.suggestMates({ a: moving, b: { path: [block.occurrence], kind: 'face', index: 99999 } }), (e) => e.code === 'InvalidInput');
@@ -308,7 +303,7 @@ describe('mate folders and mates of a component', () => {
         const bore = { path: [block.occurrence], kind: 'face', index: idx.bore };
         const side = { path: [shaft.occurrence], kind: 'face', index: idx.side };
         const m1 = doc.addMate({ type: 'concentric', a: side, b: bore });
-        const shaftEnd = elementWhere(doc, [shaft.occurrence], 'face', (e) => e.type === 'plane' && near(e.direction[2], -1, 1e-9), 'shaft end');
+        const shaftEnd = idx.end;
         const m2 = doc.addMate({ type: 'coincident', a: { path: [shaft.occurrence], kind: 'face', index: shaftEnd }, b: { path: [block.occurrence], kind: 'face', index: idx.top } });
         assert.deepEqual(doc.matesOf(shaft.occurrence).sort(), [m1, m2].sort());
         assert.deepEqual(doc.matesOf(block.occurrence).sort(), [m1, m2].sort());
