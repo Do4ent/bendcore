@@ -114,6 +114,38 @@ Result<ReplaceReport> AssemblyHistory::setComponentConfiguration(OccurrenceId id
     return report;
 }
 
+Result<SubassemblyCommitReport> AssemblyHistory::commitSubassembly(DefinitionId id, const AssemblyDocument& edited,
+                                                                   const LoadOptions& options,
+                                                                   const SaveOptions& saveOptions) {
+    SubassemblyCommitReport report;
+    auto s = apply(
+        "Edit subassembly",
+        [&](AssemblyDocument& d) -> Status {
+            auto r = d.commitSubassembly(id, edited, options, saveOptions);
+            if (!r) return r.error();
+            report = std::move(r).value();
+            return std::monostate{};
+        },
+        options_.solveAfterEdit);
+    if (!s) return s.error();
+    return report;
+}
+
+Result<SubassemblyCommitReport> AssemblyHistory::reloadSubassembly(DefinitionId id, const LoadOptions& options) {
+    SubassemblyCommitReport report;
+    auto s = apply(
+        "Reload subassembly",
+        [&](AssemblyDocument& d) -> Status {
+            auto r = d.reloadSubassembly(id, options);
+            if (!r) return r.error();
+            report = std::move(r).value();
+            return std::monostate{};
+        },
+        options_.solveAfterEdit);
+    if (!s) return s.error();
+    return report;
+}
+
 Status AssemblyHistory::moveComponent(OccurrenceId id, const Transform& placement) {
     return apply("Move component", [&](AssemblyDocument& d) { return d.setPlacement(id, placement); });
 }

@@ -77,6 +77,14 @@ public:
     kernel::Result<ReplaceReport> setComponentConfiguration(OccurrenceId id, const std::string& configuration,
                                                             const LoadOptions& options);
 
+    // Правка подсборки на месте (раздел 17): запись документа правки в определение — один шаг
+    // («Edit subassembly»); перечитывание внешней подсборки — шаг «Reload subassembly». Решение
+    // после правки входит в шаг.
+    kernel::Result<SubassemblyCommitReport> commitSubassembly(DefinitionId id, const AssemblyDocument& edited,
+                                                              const LoadOptions& options = {},
+                                                              const SaveOptions& saveOptions = {});
+    kernel::Result<SubassemblyCommitReport> reloadSubassembly(DefinitionId id, const LoadOptions& options);
+
     bool canUndo() const noexcept { return !undo_.empty(); }
     bool canRedo() const noexcept { return !redo_.empty(); }
     // Название шага, который отменит undo() / повторит redo(); пусто, если шага нет.
