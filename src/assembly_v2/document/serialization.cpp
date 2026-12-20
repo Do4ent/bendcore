@@ -2,6 +2,8 @@
 // сохранение, загрузка с миграцией v1 → v2, внешние подсборки, диагностика перемещённых и
 // изменённых источников по каждому затронутому сопряжению.
 
+#include "patterns_internal.hpp"
+
 #include <bendcore/assembly_v2/assembly_document.hpp>
 
 #include <bendcore/kernel/brep_io.hpp>
@@ -287,7 +289,9 @@ constexpr MateType kMateTypes[] = {MateType::Coincident, MateType::Concentric, M
                                    MateType::Angle,      MateType::Parallel,   MateType::Perpendicular,
                                    MateType::Tangent,    MateType::Rigid,      MateType::Gear};
 constexpr EntityUse kUses[] = {EntityUse::Auto, EntityUse::Axis, EntityUse::Point};
-constexpr PatternKind kPatternKinds[] = {PatternKind::Linear, PatternKind::Circular, PatternKind::Feature};
+constexpr PatternKind kPatternKinds[] = {PatternKind::Linear, PatternKind::Circular, PatternKind::Feature,
+                                         PatternKind::Curve,  PatternKind::Chain,    PatternKind::Points,
+                                         PatternKind::Table};
 
 const char* alignmentName(Alignment a) {
     switch (a) {
@@ -722,6 +726,10 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
             if (!d.source.empty()) j["source"] = d.source;
             if (d.kind == DefinitionKind::Part) {
                 j["revision"] = d.revision;
+                if (d.mirror) {
+                    j["mirror"] = {{"source", d.mirror->source}, {"plane", d.mirror->plane}};
+                    if (!d.mirror->document.empty()) j["mirror"]["document"] = d.mirror->document;
+                }
                 if (!d.partPatterns.empty()) {
                     json pp = json::array();
                     for (const PartFeaturePattern& p : d.partPatterns) {
@@ -780,12 +788,48 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
             json j = {{"id", p.id}, {"kind", toString(p.kind)}, {"seed", p.seed}, {"instances", p.instances},
                       {"keys", p.keys}};
             j["reference"] = p.reference ? json(*p.reference) : json(nullptr);
+            const auto curveJson = [&](const PatternCurve& c) {
+                json cj = json::object();
+                json segs = json::array();
+                for (const CurveSegment& sg : c.segments) {
+                    if (sg.kind == CurveSegment::Kind::Line)
+                        segs.push_back({{"kind", "line"}, {"p0", vec(sg.p0)}, {"p1", vec(sg.p1)}});
+                    else
+                        segs.push_back({{"kind", "arc"}, {"center", vec(sg.center)}, {"axis", vec(sg.axis)},
+                                        {"start", vec(sg.p0)}, {"sweep", sg.sweep}});
+                }
+                cj["segments"] = std::move(segs);
+                if (c.edge) cj["edge"] = refJson(*c.edge);
+                if (c.normal) cj["normal"] = vec(*c.normal);
+                return cj;
+            };
             if (const auto* l = std::get_if<LinearPatternSpec>(&p.spec)) {
                 j["spec"] = {{"direction", vec(l->direction)}, {"spacing", l->spacing},     {"count", l->count},
                              {"direction2", vec(l->direction2)}, {"spacing2", l->spacing2}, {"count2", l->count2}};
             } else if (const auto* c = std::get_if<CircularPatternSpec>(&p.spec)) {
                 j["spec"] = {{"axisPoint", vec(c->axisPoint)}, {"axisDirection", vec(c->axisDirection)},
                              {"angleStep", c->angleStep},      {"count", c->count}};
+            } else if (const auto* cv = std::get_if<CurvePatternSpec>(&p.spec)) {
+                j["spec"] = {{"curve", curveJson(cv->curve)}, {"count", cv->count}, {"step", cv->step},
+                             {"offset", cv->offset},          {"orient", cv->orient}};
+            } else if (const auto* ch = std::get_if<ChainPatternSpec>(&p.spec)) {
+                j["spec"] = {{"curve", curveJson(ch->curve)}, {"pitch", ch->pitch}, {"count", ch->count},
+                             {"offset", ch->offset},          {"alternateAngle", ch->alternateAngle}};
+            } else if (const auto* pt = std::get_if<PointsPatternSpec>(&p.spec)) {
+                json pts = json::array();
+                for (const PatternPoint& q : pt->points) {
+                    json qj = {{"position", vec(q.position)}};
+                    if (q.vertex) qj["vertex"] = refJson(*q.vertex);
+                    pts.push_back(std::move(qj));
+                }
+                j["spec"] = {{"points", std::move(pts)}};
+                if (pt->anchor) j["spec"]["anchor"] = vec(*pt->anchor);
+            } else if (const auto* tb = std::get_if<TablePatternSpec>(&p.spec)) {
+                json rows = json::array();
+                for (const TableRow& r : tb->rows)
+                    rows.push_back({{"key", r.key}, {"position", vec(r.position)}, {"rotation", vec(r.rotationDegrees)}});
+                j["spec"] = {{"rows", std::move(rows)}};
+                if (tb->anchor) j["spec"]["anchor"] = vec(*tb->anchor);
             } else {
                 const auto& f = std::get<FeaturePatternSpec>(p.spec);
                 j["spec"] = {{"seedHole", refJson(f.seedHole)}, {"tolerance", f.tolerance}};
@@ -793,6 +837,7 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                 if (!f.partPattern.empty()) j["spec"]["partPattern"] = f.partPattern;
                 if (p.holeBound) j["holeBound"] = boundJson(*p.holeBound);
             }
+            if (!skipOf(p.spec).empty()) j["skip"] = skipOf(p.spec);
             patterns.push_back(std::move(j));
         }
         doc["patterns"] = std::move(patterns);
@@ -955,6 +1000,16 @@ private:
                 def.partPatterns.push_back(std::move(p));
             }
         }
+        if (d.contains("mirror") && !d.at("mirror").is_null()) {
+            const json& m = d.at("mirror");
+            MirrorLink link;
+            link.source = uid(field(m, "source"), "mirror source");
+            link.plane = text(m, "plane");
+            link.document = text(m, "document");
+            if (link.plane != "YZ" && link.plane != "XZ" && link.plane != "XY")
+                bad("part '" + def.name + "': mirror plane must be YZ, XZ or XY");
+            def.mirror = std::move(link);
+        }
         TopoDS_Shape embedded;
         std::shared_ptr<const modeling::NamedShape> embeddedMap;
         if (d.contains("brep")) {
@@ -981,6 +1036,7 @@ private:
                 def.shape = data.value().shape;
                 def.elementMap = data.value().elementMap;
                 def.partPatterns = data.value().patterns;
+                def.partDocument = data.value().document;
                 def.topology = topologyOf(def.shape);
                 const json now = fingerprintJson(def);
                 const std::string diff = d.contains("fingerprint") ? fingerprintDifference(d.at("fingerprint"), now) : "";
@@ -1256,6 +1312,28 @@ private:
         doc_->nextMate_ = std::max(nextMate_, maxId + 1);
     }
 
+    PatternCurve readCurve(const json& c, PatternId pattern) {
+        PatternCurve out;
+        for (const json& sg : field(c, "segments")) {
+            const std::string kind = text(sg, "kind");
+            if (kind == "line") {
+                out.segments.push_back(CurveSegment::line(vecFrom(field(sg, "p0")), vecFrom(field(sg, "p1"))));
+            } else if (kind == "arc") {
+                out.segments.push_back(CurveSegment::arc(vecFrom(field(sg, "center")), vecFrom(field(sg, "axis")),
+                                                         vecFrom(field(sg, "start")), number(sg, "sweep")));
+            } else {
+                bad("pattern " + std::to_string(pattern) + ": unknown curve segment kind '" + kind + "'");
+            }
+        }
+        if (c.contains("edge") && !c.at("edge").is_null()) {
+            std::string err;
+            out.edge = readRef(c.at("edge"), err);
+            if (!err.empty()) report_->warnings.push_back("pattern " + std::to_string(pattern) + ": " + err);
+        }
+        if (c.contains("normal") && !c.at("normal").is_null()) out.normal = vecFrom(c.at("normal"));
+        return out;
+    }
+
     void readPatterns(const json& j) {
         PatternId maxId = 0;
         if (j.contains("patterns")) {
@@ -1305,6 +1383,55 @@ private:
                     c.angleStep = number(s, "angleStep");
                     c.count = static_cast<int>(number(s, "count"));
                     cp.spec = c;
+                } else if (cp.kind == PatternKind::Curve) {
+                    CurvePatternSpec c;
+                    c.seed = cp.seed;
+                    c.reference = cp.reference;
+                    c.curve = readCurve(field(s, "curve"), cp.id);
+                    c.count = static_cast<int>(number(s, "count"));
+                    c.step = number(s, "step");
+                    c.offset = number(s, "offset");
+                    c.orient = flag(s, "orient");
+                    cp.spec = c;
+                } else if (cp.kind == PatternKind::Chain) {
+                    ChainPatternSpec c;
+                    c.seed = cp.seed;
+                    c.reference = cp.reference;
+                    c.curve = readCurve(field(s, "curve"), cp.id);
+                    c.pitch = number(s, "pitch");
+                    c.count = static_cast<int>(number(s, "count"));
+                    c.offset = number(s, "offset");
+                    c.alternateAngle = number(s, "alternateAngle");
+                    cp.spec = c;
+                } else if (cp.kind == PatternKind::Points) {
+                    PointsPatternSpec pp;
+                    pp.seed = cp.seed;
+                    pp.reference = cp.reference;
+                    for (const json& q : field(s, "points")) {
+                        PatternPoint pt;
+                        pt.position = vecFrom(field(q, "position"));
+                        if (q.contains("vertex") && !q.at("vertex").is_null()) {
+                            std::string err;
+                            pt.vertex = readRef(q.at("vertex"), err);
+                            if (!err.empty()) report_->warnings.push_back("pattern " + std::to_string(cp.id) + ": " + err);
+                        }
+                        pp.points.push_back(std::move(pt));
+                    }
+                    if (s.contains("anchor") && !s.at("anchor").is_null()) pp.anchor = vecFrom(s.at("anchor"));
+                    cp.spec = pp;
+                } else if (cp.kind == PatternKind::Table) {
+                    TablePatternSpec tp;
+                    tp.seed = cp.seed;
+                    tp.reference = cp.reference;
+                    for (const json& r : field(s, "rows")) {
+                        TableRow row;
+                        row.key = text(r, "key");
+                        row.position = vecFrom(field(r, "position"));
+                        row.rotationDegrees = vecFrom(field(r, "rotation"));
+                        tp.rows.push_back(std::move(row));
+                    }
+                    if (s.contains("anchor") && !s.at("anchor").is_null()) tp.anchor = vecFrom(s.at("anchor"));
+                    cp.spec = tp;
                 } else {
                     FeaturePatternSpec f;
                     f.seed = cp.seed;
@@ -1317,6 +1444,14 @@ private:
                     std::set<DefinitionId> touched;
                     if (p.contains("holeBound")) cp.holeBound = readBound(p.at("holeBound"), f.seedHole, touched);
                     cp.spec = f;
+                }
+                if (p.contains("skip")) {
+                    std::vector<std::string> skip;
+                    for (const json& k : p.at("skip")) {
+                        if (!k.is_string()) bad("pattern " + std::to_string(cp.id) + ": skip keys must be strings");
+                        skip.push_back(k.get<std::string>());
+                    }
+                    std::visit([&](auto& sp) { sp.skip = skip; }, cp.spec);
                 }
                 std::vector<Transform> transforms(cp.instances.size());
                 cp.transforms = std::move(transforms);

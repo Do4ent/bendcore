@@ -50,6 +50,27 @@ bool Assembly::removeMate(MateId id) {
     return true;
 }
 
+kernel::Result<LinkId> Assembly::addLink(Link link) {
+    const auto bad = [](const std::string& why) {
+        return kernel::Result<LinkId>::failure(ErrorCode::InvalidInput, "link: " + why);
+    };
+    if (!hasComponent(link.dependent) || !hasComponent(link.seed) ||
+        (link.reference && !hasComponent(*link.reference)))
+        return bad("unknown component id");
+    if (link.dependent == link.seed || (link.reference && *link.reference == link.dependent))
+        return bad("the dependent component must differ from its seed and reference");
+    if (link.reference && *link.reference == link.seed) return bad("the reference must differ from the seed");
+    if (components_[link.dependent].fixed) return bad("a fixed component cannot be dependent");
+    for (const Link& l : links_)
+        if (l.dependent == link.dependent) return bad("the component is already dependent on another link");
+    if (!link.relative.position.allFinite() || !link.relative.rotation.coeffs().allFinite())
+        return bad("the relative transform must be finite");
+    link.relative.rotation.normalize();
+    link.id = nextLinkId_++;
+    links_.push_back(link);
+    return links_.back().id;
+}
+
 bool Assembly::setPose(ComponentId id, const Transform& pose) {
     if (!hasComponent(id)) return false;
     components_[id].pose = pose;

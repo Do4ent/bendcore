@@ -29,7 +29,7 @@ if(NOT GTest_FOUND)
   return()
 endif()
 
-foreach(_t models placement)
+foreach(_t models placement mirror)
   add_executable(test_fasteners_${_t} ${BENDCORE_FASTENERS_ROOT}/tests/assembly_v2/test_fasteners_${_t}.cpp)
   target_link_libraries(test_fasteners_${_t} PRIVATE bendcore_fasteners GTest::gtest GTest::gtest_main)
   bendcore_add_test(fasteners_${_t} test_fasteners_${_t})

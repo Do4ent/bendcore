@@ -51,6 +51,14 @@ public:
     kernel::Result<PatternId> addLinearPattern(const LinearPatternSpec& spec);
     kernel::Result<PatternId> addCircularPattern(const CircularPatternSpec& spec);
     kernel::Result<PatternId> addFeaturePattern(const FeaturePatternSpec& spec);
+    kernel::Result<PatternId> addCurvePattern(const CurvePatternSpec& spec);
+    kernel::Result<PatternId> addChainPattern(const ChainPatternSpec& spec);
+    kernel::Result<PatternId> addPointsPattern(const PointsPatternSpec& spec);
+    kernel::Result<PatternId> addTablePattern(const TablePatternSpec& spec);
+    Status editPattern(PatternId id, PatternSpec spec);
+    Status setPatternSkip(PatternId id, const std::vector<std::string>& skipKeys);
+    kernel::Result<std::vector<OccurrenceId>> explodePattern(PatternId id);
+    kernel::Result<MirrorReport> mirrorComponent(const MirrorComponentSpec& spec);
     Status removePattern(PatternId id);
 
     kernel::Result<DocumentSolveReport> solve();

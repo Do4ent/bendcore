@@ -120,6 +120,10 @@ const char* toString(PatternKind kind) noexcept {
         case PatternKind::Linear: return "Linear";
         case PatternKind::Circular: return "Circular";
         case PatternKind::Feature: return "Feature";
+        case PatternKind::Curve: return "Curve";
+        case PatternKind::Chain: return "Chain";
+        case PatternKind::Points: return "Points";
+        case PatternKind::Table: return "Table";
     }
     return "Unknown";
 }
@@ -158,6 +162,7 @@ Result<DefinitionId> AssemblyDocument::addPart(std::string name, PartData data, 
     d.shape = data.shape;
     d.elementMap = std::move(data.elementMap);
     d.partPatterns = std::move(data.patterns);
+    d.partDocument = std::move(data.document);
     d.topology = topo.value();
     definitions_.push_back(std::move(d));
     return definitions_.back().id;
@@ -576,21 +581,78 @@ const DocumentMate* AssemblyDocument::findMate(MateId id) const {
 
 // ---------------------------------------------------------------- решение
 
-Result<AssemblyDocument::SolverModel> AssemblyDocument::buildSolverModel() const {
+Result<AssemblyDocument::SolverModel> AssemblyDocument::buildSolverModel() const { return buildSolverModelWith({}); }
+
+Result<AssemblyDocument::SolverModel> AssemblyDocument::buildSolverModelWith(
+    const std::set<OccurrenceId>& extraInstances) const {
     SolverModel model;
     std::map<OccurrenceId, ComponentId> comp;
-    // Экземпляры массивов, на которые ссылаются действующие сопряжения: неподвижные компоненты
-    // на позе массива (их положение задаёт массив, не решатель).
-    std::set<OccurrenceId> mated;
+    // Экземпляры массивов, на которые ссылаются действующие сопряжения (или которые нужны
+    // вызывающему): зависимые переменные решателя с явной связью с исходным и опорным
+    // вхождениями (link.hpp), без повторных проходов решения.
+    std::set<OccurrenceId> needed = extraInstances;
     for (const DocumentMate& m : mates_)
         if (!m.suppressed && !m.broken())
             for (const GeometryRef* r : {&m.spec.a, &m.spec.b})
-                if (r->instance && !r->path.empty()) mated.insert(r->path[0]);
+                if (r->instance && !r->path.empty()) needed.insert(r->path[0]);
+    // Опорное вхождение, само являющееся экземпляром другого массива, — тоже зависимая переменная.
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (OccurrenceId id : std::vector<OccurrenceId>(needed.begin(), needed.end())) {
+            const Occurrence* o = findOccurrence(id);
+            if (!o || !o->pattern) continue;
+            for (const ComponentPattern& p : patterns_) {
+                if (p.id != *o->pattern || !p.reference) continue;
+                const Occurrence* ref = findOccurrence(*p.reference);
+                if (ref && ref->pattern && needed.insert(*p.reference).second) grew = true;
+            }
+        }
+    }
+    struct InstanceInfo {
+        const ComponentPattern* pattern = nullptr;
+        std::size_t index = 0;
+    };
+    const auto instanceInfo = [&](OccurrenceId id) {
+        InstanceInfo info;
+        for (const ComponentPattern& p : patterns_)
+            for (std::size_t i = 0; i < p.instances.size(); ++i)
+                if (p.instances[i] == id) {
+                    info.pattern = &p;
+                    info.index = i;
+                    return info;
+                }
+        return info;
+    };
+    const auto live = [&](OccurrenceId id) {
+        const Occurrence* o = findOccurrence(id);
+        return o && !o->suppressed;
+    };
+    // Связь возможна, если исходное и опорное вхождения участвуют в решении; иначе экземпляр —
+    // неподвижный компонент на позе массива.
+    const auto linkable = [&](const InstanceInfo& info) {
+        return info.pattern && info.index < info.pattern->transforms.size() && live(info.pattern->seed) &&
+               (!info.pattern->reference || live(*info.pattern->reference));
+    };
+    std::vector<std::pair<OccurrenceId, InstanceInfo>> links;
     for (const Occurrence& o : topLevel()) {
         if (o.suppressed) continue;
-        if (o.pattern && !mated.count(o.id)) continue;
-        comp[o.id] = model.assembly.addComponent(o.name, o.placement, o.fixed || o.pattern.has_value());
+        bool dependent = false;
+        if (o.pattern) {
+            if (!needed.count(o.id)) continue;
+            const InstanceInfo info = instanceInfo(o.id);
+            dependent = linkable(info);
+            if (dependent) links.emplace_back(o.id, info);
+        }
+        comp[o.id] = model.assembly.addComponent(o.name, o.placement, o.pattern && !dependent ? true : o.fixed);
         model.occurrenceOf.push_back(o.id);
+    }
+    for (const auto& [id, info] : links) {
+        Link l;
+        l.dependent = comp.at(id);
+        l.seed = comp.at(info.pattern->seed);
+        if (info.pattern->reference) l.reference = comp.at(*info.pattern->reference);
+        l.relative = info.pattern->transforms[info.index];
+        if (auto added = model.assembly.addLink(l); !added) return added.error();
     }
     for (const DocumentMate& m : mates_) {
         // Сопряжение со ссылкой через подавленное (исключённое) вхождение на любом уровне пути
@@ -669,75 +731,36 @@ Result<DocumentSolveReport> AssemblyDocument::solvePass(const SolverOptions& opt
         for (DocumentMate& m : mates_)
             if (m.id == id) m.brokenReason = reason;
     SolveResult r = assembly_v2::solve(model.value().assembly, options);
-    for (std::size_t i = 0; i < model.value().occurrenceOf.size(); ++i) {
-        Occurrence* o = findOccurrenceMutable(model.value().occurrenceOf[i]);
-        if (!o->pattern) o->placement = r.poses[i];
-    }
+    for (std::size_t i = 0; i < model.value().occurrenceOf.size(); ++i)
+        findOccurrenceMutable(model.value().occurrenceOf[i])->placement = r.poses[i];
     if (auto u = updatePatterns(); !u) return u.error();
     return translate(model.value(), std::move(r));
 }
 
 Result<DocumentSolveReport> AssemblyDocument::solve(const SolverOptions& options) {
-    // Сопряжения с экземплярами массивов: экземпляр в решателе неподвижен на позе массива; после
-    // решения массив пересчитывается от нового положения исходного (и опорного) вхождения, и
-    // решение повторяется, пока позы экземпляров не перестанут меняться.
-    constexpr int kMaxPasses = 8;
-    auto instancePoses = [&]() {
-        std::map<OccurrenceId, Transform> poses;
-        for (const DocumentMate& m : mates_)
-            for (const GeometryRef* r : {&m.spec.a, &m.spec.b})
-                if (r->instance && !r->path.empty())
-                    if (const Occurrence* o = findOccurrence(r->path[0])) poses[o->id] = o->placement;
-        return poses;
-    };
-    auto moved = [](const std::map<OccurrenceId, Transform>& a, const std::map<OccurrenceId, Transform>& b) {
-        if (a.size() != b.size()) return true;
-        for (const auto& [id, t] : a) {
-            auto it = b.find(id);
-            if (it == b.end()) return true;
-            if ((t.position - it->second.position).norm() > 1e-9) return true;
-            if (t.rotation.angularDistance(it->second.rotation) > 1e-10) return true;
-        }
-        return false;
-    };
-    std::map<OccurrenceId, Transform> before = instancePoses();
-    auto r = solvePass(options);
-    if (!r) return r;
-    if (before.empty()) return r;
-    for (int pass = 2; pass <= kMaxPasses; ++pass) {
-        std::map<OccurrenceId, Transform> after = instancePoses();
-        if (!moved(before, after)) return r;
-        before = std::move(after);
-        auto next = solvePass(options);
-        if (!next) return next;
-        next.value().passes = pass;
-        r = std::move(next);
-    }
-    r.value().patternsConverged = !moved(before, instancePoses());
-    if (!r.value().patternsConverged) r.value().success = false;
-    return r;
+    // Экземпляры массивов в сопряжениях — зависимые переменные одной системы (buildSolverModel):
+    // решение одно, повторных проходов нет (docs/assembly/SOLVER.md, раздел 2.10).
+    return solvePass(options);
 }
 
 Result<DocumentSolveReport> AssemblyDocument::drag(OccurrenceId occurrence, const Vec3& localPoint,
                                                    const Vec3& target, const SolverOptions& options) {
-    auto model = buildSolverModel();
+    const Occurrence* dragged = findOccurrence(occurrence);
+    if (!dragged) return Error{ErrorCode::InvalidInput, "unknown occurrence " + std::to_string(occurrence)};
+    // Экземпляр массива — зависимая переменная: перетаскивание сдвигает исходное вхождение.
+    auto model = buildSolverModelWith(dragged->pattern ? std::set<OccurrenceId>{occurrence} : std::set<OccurrenceId>{});
     if (!model) return model.error();
     const auto& occs = model.value().occurrenceOf;
     auto it = std::find(occs.begin(), occs.end(), occurrence);
     if (it == occs.end())
         return Error{ErrorCode::InvalidInput, occName(occurrence) + " is not a top-level occurrence that can be dragged"};
     DragGoal goal;
-    if (findOccurrence(occurrence)->pattern)
-        return Error{ErrorCode::InvalidInput, occName(occurrence) + " is placed by its pattern; drag the seed"};
     goal.component = static_cast<ComponentId>(it - occs.begin());
     goal.localPoint = localPoint;
     goal.target = target;
     auto r = assembly_v2::drag(model.value().assembly, goal, options);
     if (!r) return r.error();
-    for (std::size_t i = 0; i < occs.size(); ++i) {
-        Occurrence* o = findOccurrenceMutable(occs[i]);
-        if (!o->pattern) o->placement = r.value().poses[i];
-    }
+    for (std::size_t i = 0; i < occs.size(); ++i) findOccurrenceMutable(occs[i])->placement = r.value().poses[i];
     if (auto u = updatePatterns(); !u) return u.error();
     return translate(model.value(), std::move(r).value());
 }
