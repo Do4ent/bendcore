@@ -54,11 +54,46 @@ export function mateAccepts(type: MateType, a: EntityType, b: EntityType): boole
       return (pointLike(a) && pointLike(b)) || (lineLike(a) && lineLike(b)) || (a === 'plane' && b === 'plane');
     case 'width':
       return a === 'plane' && b === 'plane';
+    case 'cam':
+      // A is the follower (point, sphere or cylinder); B is the first face of the cam chain.
+      return pointLike(a) || a === 'cylinder';
+    case 'slot':
+    case 'path':
+      // A is the follower (point, axis or cylinder); B is the first edge of the guide chain.
+      return pointLike(a) || lineLike(a);
+    case 'screw':
+    case 'rack-pinion':
+    case 'hinge':
+    case 'universal':
+      return lineLike(a) && lineLike(b);
+    case 'linear-coupling':
+      return hasDirection(a) && hasDirection(b);
     case 'rigid':
       return true;
   }
   return false;
 }
+
+/** Guide mates: B is a face (cam) or an edge (slot, path) chain whose geometry the kernel reads itself. */
+export function guideKind(type: MateType): 'face' | 'edge' | null {
+  if (type === 'cam') return 'face';
+  if (type === 'slot' || type === 'path') return 'edge';
+  return null;
+}
+
+export const isGuideMate = (type: MateType | null): boolean => !!type && guideKind(type) !== null;
+
+/** Mechanical mates of the ribbon group "Механические сопряжения". */
+export const MECHANICAL_MATES: MateType[] = [
+  'cam',
+  'slot',
+  'path',
+  'screw',
+  'rack-pinion',
+  'hinge',
+  'universal',
+  'linear-coupling',
+];
 
 export const MATE_TYPES: MateType[] = [
   'coincident',
@@ -73,18 +108,24 @@ export const MATE_TYPES: MateType[] = [
   'symmetric',
   'width',
   'rigid',
+  ...MECHANICAL_MATES,
 ];
 
 /** Number of picked elements a mate needs: A and B plus the extra ones (symmetry plane, width faces). */
 export function mateSlotCount(type: MateType | null, oriented = false): number {
   if (type === 'symmetric') return 3;
-  if (type === 'width') return 4;
+  if (type === 'width' || type === 'hinge') return 4;
   if (type === 'angle' && oriented) return 3;
   return 2;
 }
 
 /** Number of slots the panel keeps (A, B and up to two extra elements). */
-export const MATE_SLOT_TOTAL = 4;
+export const MATE_SLOT_TOTAL = 6;
+
+/** Slots the page routes picks to: guide mates take further chain elements after A and B. */
+export function mateRouteCount(type: MateType | null, oriented = false): number {
+  return isGuideMate(type) ? MATE_SLOT_TOTAL : mateSlotCount(type, oriented);
+}
 
 export const emptySlots = (): (PickedElement | null)[] => Array.from({ length: MATE_SLOT_TOTAL }, () => null);
 
@@ -95,6 +136,22 @@ export function mateValueUnit(type: MateType): 'mm' | 'deg' | null {
   return null;
 }
 
+/** Numeric field of a mechanical mate: what `value` means and its unit (null: no field). */
+export function mechanicalValueUnit(type: MateType): 'mm' | 'deg' | 'ratio' | null {
+  switch (type) {
+    case 'cam':
+    case 'screw':
+    case 'rack-pinion':
+      return 'mm';
+    case 'universal':
+      return 'deg';
+    case 'linear-coupling':
+      return 'ratio';
+    default:
+      return null;
+  }
+}
+
 /** Allowed types for the picks; rigid needs two different top-level components. */
 export function allowedMateTypes(a: PickedElement | null, b: PickedElement | null): MateType[] {
   if (!a || !b) return [];
@@ -102,6 +159,11 @@ export function allowedMateTypes(a: PickedElement | null, b: PickedElement | nul
   if (!differentComponents) return [];
   return MATE_TYPES.filter((t) => {
     if (t === 'rigid') return true;
+    const kind = guideKind(t);
+    if (kind) {
+      // The guide element needs no mate entity (any face or edge is a guide); the follower does.
+      return !!a.entity && b.ref.kind === kind && mateAccepts(t, a.entity.type, a.entity.type);
+    }
     if (!a.entity || !b.entity) return false;
     return mateAccepts(t, a.entity.type, b.entity.type);
   });
