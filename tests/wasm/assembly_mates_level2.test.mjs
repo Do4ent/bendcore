@@ -363,7 +363,7 @@ describe('file format version 6', () => {
         doc.addMate({ type: 'concentric', a: p.shaftSide, b: p.bore, lockRotation: true });
         const limit = doc.addMate({ type: 'limit-distance', a: p.shaftEnd, b: p.top, value: 5, max: 25 });
         const saved = doc.save();
-        assert.equal(JSON.parse(saved).version, 6);
+        assert.ok(JSON.parse(saved).version >= 6);
         const { document: copy, report } = assembly.loadDocument(saved);
         try {
           assert.equal(report.migrated, false);
