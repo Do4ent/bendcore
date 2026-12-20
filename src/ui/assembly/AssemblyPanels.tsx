@@ -27,7 +27,18 @@ import { bomTableRows, circleCurve, parseNumberRows } from './assemblyMath';
 import type { V3 } from './assemblyMath';
 import { massText } from './labels';
 import { caption, useI18n } from '../app/i18n';
-import { MATE_TYPES, allowedMateTypes, mateSlotCount, mateValueUnit, suggestMateType } from './mateRules';
+import {
+  MATE_SLOT_TOTAL,
+  MATE_TYPES,
+  MECHANICAL_MATES,
+  allowedMateTypes,
+  isGuideMate,
+  mateRouteCount,
+  mateSlotCount,
+  mateValueUnit,
+  mechanicalValueUnit,
+  suggestMateType,
+} from './mateRules';
 import { Icon } from '../icons';
 import { MATE_ICONS } from './assemblyRibbon';
 import type { PickedElement } from './mateRules';
@@ -84,10 +95,17 @@ export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd,
   const [fraction, setFraction] = useState('50');
   const [lockRotation, setLockRotation] = useState(false);
   const [oriented, setOriented] = useState(false);
+  const [leftHanded, setLeftHanded] = useState(false);
+  const [followTangent, setFollowTangent] = useState(false);
+  const [limited, setLimited] = useState(false);
+  const [mechValue, setMechValue] = useState('0');
+  const [yaw, setYaw] = useState('0');
+  const [pitchAngle, setPitchAngle] = useState('0');
   const need = mateSlotCount(type, oriented);
+  const route = mateRouteCount(type, oriented);
   useEffect(() => {
-    onNeed?.(need);
-  }, [need, onNeed]);
+    onNeed?.(route);
+  }, [route, onNeed]);
   useEffect(() => {
     setType((t) => (t && allowed.includes(t) ? t : suggestMateType(a, b)));
   }, [a, b, allowed]);
@@ -96,7 +114,10 @@ export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd,
   }, [requestedType]);
   const unit = type ? mateValueUnit(type) : null;
   const isLimit = type === 'limit-distance' || type === 'limit-angle';
-  const complete = !!a && !!b && !!type && slots.slice(2, need).every(Boolean);
+  const mechUnit = type ? mechanicalValueUnit(type) : null;
+  const guide = isGuideMate(type);
+  // Guide chains take any number of further elements; the others need all of their slots.
+  const complete = !!a && !!b && !!type && (guide || slots.slice(2, need).every(Boolean));
   const add = () => {
     if (!a || !b || !type || !complete) return;
     const spec: MateSpec = {
@@ -109,19 +130,49 @@ export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd,
     };
     if (isLimit) spec.max = num(valueMax);
     if (type === 'concentric' && lockRotation) spec.lockRotation = true;
-    if (need > 2) spec.extra = slots.slice(2, need).map((s) => s!.ref);
+    if (mechUnit) spec.value = num(mechValue);
+    if (type === 'hinge') {
+      spec.value = limited ? num(value) : 0;
+      spec.max = limited ? num(valueMax) : 0;
+    }
+    if (type === 'screw') spec.leftHanded = leftHanded;
+    if (type === 'path') {
+      spec.followTangent = followTangent;
+      if (followTangent) {
+        spec.value = num(yaw);
+        spec.max = num(pitchAngle);
+      }
+    }
+    if (guide) {
+      const chain = slots.slice(2, MATE_SLOT_TOTAL).filter((s): s is PickedElement => !!s);
+      if (chain.length > 0) spec.extra = chain.map((s) => s.ref);
+    } else if (need > 2) spec.extra = slots.slice(2, need).map((s) => s!.ref);
     onAdd(spec);
   };
   const extraTitles: Record<string, string[]> = {
     symmetric: [t('assembly.mate.symmetryPlane')],
     width: [t('assembly.mate.widthA2'), t('assembly.mate.widthB2')],
     angle: [t('assembly.mate.reference')],
+    hinge: [t('assembly.mate.hingePlaneA'), t('assembly.mate.hingePlaneB')],
   };
+  const chainTitle = (i: number) => `${t('assembly.mate.chain')} ${i + 2}`;
+  const shownExtra = guide
+    ? Math.min(MATE_SLOT_TOTAL - 2, Math.max(1, slots.slice(2).filter(Boolean).length + 1))
+    : 0;
   return (
     <div className="as-panel" data-testid="mate-panel">
       <h2>{t('assembly.mate.title')}</h2>
       <PickSlot title="A" pick={a} onClear={() => onClearSlot(0)} testId="mate-slot-a" />
       <PickSlot title="B" pick={b} onClear={() => onClearSlot(1)} testId="mate-slot-b" />
+      {Array.from({ length: shownExtra }, (_, i) => (
+        <PickSlot
+          key={`chain-${i}`}
+          title={chainTitle(i)}
+          pick={slots[i + 2] ?? null}
+          onClear={() => onClearSlot(i + 2)}
+          testId={`mate-slot-${i + 3}`}
+        />
+      ))}
       {(type ? (extraTitles[type] ?? []) : []).slice(0, need - 2).map((title, i) => (
         <PickSlot
           key={title}
@@ -167,6 +218,69 @@ export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd,
           <input data-testid="mate-max" value={valueMax} onChange={(e) => setValueMax(e.target.value)} />
         </label>
       )}
+      {mechUnit && (
+        <label className="as-field">
+          {caption(t, 'assembly.mate.mech.', type!)}
+          <input data-testid="mate-mech-value" value={mechValue} onChange={(e) => setMechValue(e.target.value)} />
+        </label>
+      )}
+      {type === 'screw' && (
+        <label className="as-field">
+          <input
+            type="checkbox"
+            checked={leftHanded}
+            onChange={(e) => setLeftHanded(e.target.checked)}
+            data-testid="mate-left-handed"
+          />
+          {t('assembly.mate.leftHanded')}
+        </label>
+      )}
+      {type === 'path' && (
+        <label className="as-field">
+          <input
+            type="checkbox"
+            checked={followTangent}
+            onChange={(e) => setFollowTangent(e.target.checked)}
+            data-testid="mate-follow-tangent"
+          />
+          {t('assembly.mate.followTangent')}
+        </label>
+      )}
+      {type === 'path' && followTangent && (
+        <>
+          <label className="as-field">
+            {t('assembly.mate.yaw')}
+            <input data-testid="mate-yaw" value={yaw} onChange={(e) => setYaw(e.target.value)} />
+          </label>
+          <label className="as-field">
+            {t('assembly.mate.pitchAngle')}
+            <input data-testid="mate-pitch" value={pitchAngle} onChange={(e) => setPitchAngle(e.target.value)} />
+          </label>
+        </>
+      )}
+      {type === 'hinge' && (
+        <label className="as-field">
+          <input
+            type="checkbox"
+            checked={limited}
+            onChange={(e) => setLimited(e.target.checked)}
+            data-testid="mate-hinge-limited"
+          />
+          {t('assembly.mate.hingeLimits')}
+        </label>
+      )}
+      {type === 'hinge' && limited && (
+        <>
+          <label className="as-field">
+            {t('assembly.mate.minAngle')}
+            <input data-testid="mate-value" value={value} onChange={(e) => setValue(e.target.value)} />
+          </label>
+          <label className="as-field">
+            {t('assembly.mate.maxAngle')}
+            <input data-testid="mate-max" value={valueMax} onChange={(e) => setValueMax(e.target.value)} />
+          </label>
+        </>
+      )}
       {type === 'width' && (
         <label className="as-field">
           {t('assembly.mate.fraction')}
@@ -195,7 +309,7 @@ export const MatePanel: React.FC<MatePanelProps> = ({ slots, onClearSlot, onAdd,
           {t('assembly.mate.oriented')}
         </label>
       )}
-      {type && type !== 'rigid' && type !== 'perpendicular' && (type !== 'angle' || oriented) && !isLimit && type !== 'symmetric' && type !== 'width' && (
+      {type && type !== 'rigid' && type !== 'perpendicular' && (type !== 'angle' || oriented) && !isLimit && type !== 'symmetric' && type !== 'width' && (!MECHANICAL_MATES.includes(type) || type === 'rack-pinion') && (
         <label className="as-field">
           {type === 'tangent' ? t('assembly.mate.side') : t('assembly.mate.alignment')}
           <select value={alignment} onChange={(e) => setAlignment(e.target.value as Alignment)} data-testid="mate-alignment">

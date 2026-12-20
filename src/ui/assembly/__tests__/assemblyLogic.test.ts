@@ -1,5 +1,15 @@
 import { bomTableRows, clampProgress, flattenOccurrences, insertionDirection, rayPlane } from '../assemblyMath';
-import { allowedMateTypes, mateAccepts, mateSlotCount, mateValueUnit, nextMateSlots, suggestMateType } from '../mateRules';
+import {
+  MATE_SLOT_TOTAL,
+  allowedMateTypes,
+  mateAccepts,
+  mateRouteCount,
+  mateSlotCount,
+  mateValueUnit,
+  mechanicalValueUnit,
+  nextMateSlots,
+  suggestMateType,
+} from '../mateRules';
 import type { PickedElement } from '../mateRules';
 import { dofText, massText } from '../labels';
 import { translate } from '../../app/i18n';
@@ -34,9 +44,30 @@ describe('mate rules', () => {
     expect(suggestMateType(pick(1, 0, 'plane'), pick(2, 3, 'plane'))).toBe('coincident');
     expect(suggestMateType(pick(1, 0, 'plane'), pick(2, 3, 'cylinder'))).toBe('tangent');
     const allowed = allowedMateTypes(pick(1, 0, 'plane'), pick(2, 3, 'plane'));
-    expect(allowed).toEqual(['coincident', 'distance', 'angle', 'parallel', 'perpendicular', 'limit-distance', 'limit-angle', 'symmetric', 'width', 'rigid']);
+    expect(allowed).toEqual(['coincident', 'distance', 'angle', 'parallel', 'perpendicular', 'limit-distance', 'limit-angle', 'symmetric', 'width', 'rigid', 'linear-coupling']);
     const noEntity = { ...pick(2, 1, 'plane'), entity: null };
     expect(allowedMateTypes(pick(1, 0, 'plane'), noEntity)).toEqual(['rigid']);
+  });
+
+  it('offers the mechanical mates by the follower and the guide kind', () => {
+    const edge = (occ: number): PickedElement => ({ ...pick(occ, 4, 'axis'), ref: { path: [occ], kind: 'edge', index: 4 } });
+    const noEntityFace = { ...pick(2, 1, 'plane'), entity: null };
+    // Cam: a point/cylinder follower and a face guide (any face, even without a mate entity).
+    expect(allowedMateTypes(pick(1, 0, 'point'), noEntityFace)).toContain('cam');
+    expect(allowedMateTypes(pick(1, 0, 'plane'), noEntityFace)).not.toContain('cam');
+    // Slot and path: B is an edge.
+    expect(allowedMateTypes(pick(1, 0, 'axis'), edge(2))).toEqual(expect.arrayContaining(['slot', 'path']));
+    expect(allowedMateTypes(pick(1, 0, 'axis'), noEntityFace)).not.toContain('slot');
+    // Axis pairs: screw, rack and pinion, hinge, universal joint.
+    const axes = allowedMateTypes(pick(1, 0, 'axis'), pick(2, 3, 'cylinder'));
+    expect(axes).toEqual(expect.arrayContaining(['screw', 'rack-pinion', 'hinge', 'universal', 'linear-coupling']));
+    expect(allowedMateTypes(pick(1, 0, 'point'), pick(2, 3, 'point'))).not.toContain('screw');
+    expect(mateSlotCount('hinge')).toBe(4);
+    expect(mateRouteCount('cam')).toBe(MATE_SLOT_TOTAL);
+    expect(mateRouteCount('screw')).toBe(2);
+    expect(mechanicalValueUnit('screw')).toBe('mm');
+    expect(mechanicalValueUnit('universal')).toBe('deg');
+    expect(mechanicalValueUnit('hinge')).toBeNull();
   });
 
   it('fills, replaces and clears the two slots', () => {

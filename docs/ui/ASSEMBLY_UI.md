@@ -103,7 +103,7 @@ try {
 | `setOccurrence(id, {flexible})`, `setComponent(path, {placement, fixed})`, `dragBeginComponent(path, point)`, `addMate({…, definition})` | гибкие подсборки (`ASSEMBLY_DOCUMENT.md`, раздел 16): режим вхождения, положение и фиксация детали гибкой подсборки по пути `[вхождение, …, деталь]`, перетаскивание детали, сопряжение, записанное в определение подсборки; `state()` отдаёт `flexible`, `components` и `definitionMates` |
 | `insertSubassembly({source, …})` | `addSubassemblyFromSource`: текст файла подсборки берётся из `AssemblyKernel.registerSource(name, text)` |
 | `removeOccurrence`, `setOccurrence(id, {fixed, suppressed, name, designation, placement, color, configuration})`, `setProperties(def, {designation, name, material, density})` | правка состава; `configuration` — `setOccurrenceConfiguration` (исполнение документа детали или внешней подсборки, `''` — как сохранена; шаг истории «Component configuration») |
-| `addMate`, `editMate`, `removeMate`, `setMateSuppressed`, `solve()` | сопряжения: `type` — `coincident`, `concentric`, `distance`, `angle` (значение в градусах), `parallel`, `perpendicular`, `tangent` (`internal`), `rigid`; `alignment` — `closest`, `aligned`, `anti-aligned`; ссылки `{path, kind: face/edge/vertex, index \| name, use: auto/axis/point}` |
+| `addMate`, `editMate`, `removeMate`, `setMateSuppressed`, `solve()` | сопряжения: `type` — `coincident`, `concentric`, `distance`, `angle` (значение в градусах), `parallel`, `perpendicular`, `tangent` (`internal`), `rigid`; уровень 2 — `limit-distance`, `limit-angle`, `symmetric`, `width`; механические (этап A2) — `cam`, `slot`, `path`, `screw`, `rack-pinion`, `hinge`, `universal`, `linear-coupling`: `value`/`max` — шаг (мм), радиус (мм), углы и пределы (градусы), отношение; `leftHanded`, `followTangent`; `extra` — плоскости шарнира или остальные элементы цепочки направляющей; `alignment` — `closest`, `aligned`, `anti-aligned`; ссылки `{path, kind: face/edge/vertex, index \| name, use: auto/axis/point}` |
 | `dragBegin(occ, point)`, `dragMove(target)`, `dragEnd()`, `dragCancel()` | перетаскивание: рабочая копия документа решается `AssemblyDocument::drag` (мягкая цель, затем жёсткие сопряжения); `dragEnd` записывает копию одним шагом «Drag component»; во время перетаскивания правки отклоняются |
 | `addPattern({kind: linear \| circular \| feature \| curve \| chain \| points \| table, seed, skip?, …})`, `editPattern`, `setPatternSkip`, `explodePattern`, `removePattern` | массивы компонентов (углы — в градусах; кривая — `{segments: [{kind: line, p0, p1} \| {kind: arc, center, axis, start, sweep}], edge?, normal?}`; `state().patterns[]` дополнены `memberKeys`, `skip`, `reference`, `spec`) |
 | `mirrorComponent({occurrence, plane: {point, normal}, mode: auto \| rotated \| new, localPlane?, name?})` | зеркальное отражение компонента: повёрнутая копия или новая деталь (`MirrorReport`); определение зеркальной детали — `definitions[].mirror {source, plane, derived}` |
@@ -264,6 +264,23 @@ try {
   детали без плотности перечислены (`mass-missing`).
 - `importFile` (свойство `AssemblyApp`): байты STEP/IGES (`{name, format, bytes}`), импортируемый при запуске вместо
   `initial` (импорт из оболочки).
+
+## Механические сопряжения (A2)
+
+Группа ленты «Механические сопряжения» (вкладка «Сопряжения»; `MECHANICAL_MATES` в `mateRules.ts`)
+содержит восемь типов; кнопка типа затенена, если выбранная пара его не допускает. Правила
+(`mateAccepts`, `allowedMateTypes`): толкатель A — точка, сфера или цилиндр (кулачок), точка, ось или
+цилиндр (паз, путь); B кулачка — любая грань, B паза и пути — любое ребро (сущность сопряжения не
+нужна: направляющую строит ядро); винт, рейка-шестерня, шарнир, карданный шарнир — две оси или
+цилиндра; линейная связь — два элемента с направлением. Панель сопряжения (`MatePanel`) получает
+поля по типу: шаг и «левая резьба» (винт), делительный радиус (рейка-шестерня), радиус ролика
+(кулачок), «ориентировать по касательной» с рысканием и тангажом (путь), «ограничить угол» с
+пределами (шарнир), угол входной вилки (карданный шарнир), передаточное отношение (линейная связь).
+Дополнительные слоты: у шарнира два (плоскости), у кулачка, паза и пути — цепочка до четырёх
+дополнительных элементов (`MATE_SLOT_TOTAL = 6`, `mateRouteCount`). Отмена и повтор — общая история
+документа. Подписи — `assembly.mateType.*`, `assembly.mate.mech.*`, `ribbon.group.mechanicalMates` (RU и
+EN); новые сообщения ядра — шаблоны `mate*` в `kernelMessages.ts`. Playwright —
+`tests/e2e-assembly/mates_mechanical.spec.ts`.
 
 ## Измерения
 
