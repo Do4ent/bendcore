@@ -337,6 +337,49 @@ export class AssemblyDocumentHandle {
     return this.#call('asmSetAnalysisSettings', changes);
   }
 
+  /**
+   * Comparison with a base assembly (docs/assembly/ANALYSIS.md, section 8). `base` is an open document
+   * (this API's document object) or the text of a saved one; this document is the current one. Returns
+   * { changes: [{ kind: 'added' | 'removed' | 'changed', pathName, pathA, pathB, definitionA, definitionB,
+   * replaced, configurationChanged, suppressionChanged, geometryChanged, moved, shift, shiftDistance,
+   * axis, angle, parts }], added, removed, changed, unchanged, configurationA, configurationB, identical }.
+   */
+  compare(base, options = {}) {
+    return this.#call('asmCompare', typeof base === 'string' ? base : base.handle, options);
+  }
+
+  /**
+   * Colouring and sorted list by the visualization settings of the document (section 10); `options`
+   * ({ mode, property, descending }) override them without changing the document. { settings,
+   * components: [{ path, pathName, label, value, hasValue, color, rank, category }], order, legend }.
+   */
+  visualization(options) {
+    return this.#call('asmVisualization', options ?? null);
+  }
+
+  /** Visualization settings of the document (format v10); one history step. */
+  setVisualization(changes) {
+    return this.#call('asmSetVisualization', changes);
+  }
+
+  /** Sensors (section 9): { sensors: [{ id, name, kind, condition, status, value, unit, ... }], alerts, newAlerts }. */
+  sensors() {
+    return this.#call('asmSensors');
+  }
+
+  /** Adds a sensor → its ID; one history step. */
+  addSensor(spec) {
+    return this.#call('asmAddSensor', spec);
+  }
+
+  editSensor(id, changes) {
+    return this.#call('asmEditSensor', id, changes);
+  }
+
+  removeSensor(id) {
+    return this.#call('asmRemoveSensor', id);
+  }
+
   /** 'flat' | 'structured' → { rows, totalMass, totalVolume, totalParts } */
   bom(mode = 'flat') {
     return this.#call('asmBom', mode);

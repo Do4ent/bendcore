@@ -5,7 +5,7 @@
  */
 
 import React from 'react';
-import type { AssemblyState, MateInfo, OccurrenceInfo } from '../../wasm/bendcore_assembly_api.mjs';
+import type { AssemblyState, MateInfo, OccurrenceInfo, SensorReport } from '../../wasm/bendcore_assembly_api.mjs';
 import { flattenOccurrences } from './assemblyMath';
 import { caption, translate, useI18n } from '../app/i18n';
 import type { Translate } from '../app/i18n';
@@ -23,6 +23,9 @@ export interface AssemblyTreeProps {
   onRemovePattern: (id: number) => void;
   onSkipPattern: (id: number, keys: string[]) => void;
   onExplodePattern: (id: number) => void;
+  /** Evaluated sensors (state.sensors holds their definitions); null — none yet. */
+  sensors?: SensorReport | null;
+  onSelectSensors?: () => void;
 }
 
 function occurrenceName(state: AssemblyState, path: number[]): string {
@@ -57,6 +60,8 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
   onRemovePattern,
   onSkipPattern,
   onExplodePattern,
+  sensors = null,
+  onSelectSensors,
 }) => {
   const { t } = useI18n();
   const rows = flattenOccurrences(state.occurrences);
@@ -147,6 +152,27 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
             </span>
           </li>
         ))}
+      </ul>
+      <h2>{t('assembly.tree.sensors')}</h2>
+      {state.sensors.length === 0 && <p className="pm-hint">{t('assembly.tree.sensorsEmpty')}</p>}
+      <ul>
+        {state.sensors.map((sensor) => {
+          const st = sensors?.sensors.find((x) => x.id === sensor.id);
+          const status = st?.status ?? (sensor.enabled ? 'ok' : 'disabled');
+          return (
+            <li
+              key={sensor.id}
+              className={`as-row as-sensor as-sensor-${status}`}
+              data-testid={`tree-sensor-${sensor.id}`}
+              data-status={status}
+              title={st?.reason || undefined}
+              onClick={onSelectSensors}
+            >
+              <span className="as-name">{sensor.name}</span>
+              <span className="as-status">{caption(t, 'assembly.sensors.status.', status)}</span>
+            </li>
+          );
+        })}
       </ul>
       {state.patterns.length > 0 && (
         <>

@@ -60,7 +60,8 @@ export interface AssemblyPick {
   point: V3;
 }
 
-export type PartHighlight = 'interference' | 'touching' | 'thread' | 'clearance' | 'selected';
+/** 'added', 'moved', 'changed': the marks of the comparison with a base assembly. */
+export type PartHighlight = 'interference' | 'touching' | 'thread' | 'clearance' | 'selected' | 'added' | 'moved' | 'changed';
 
 export type DragStart = false | { planeNormal: V3 | null };
 
@@ -78,6 +79,8 @@ export interface AssemblyViewportProps {
   pickMode: AssemblyPickMode;
   selected: GeometryRef[];
   highlights: Record<string, PartHighlight>;
+  /** Part colours of the visualization (path key → 0xRRGGBB); a highlight overrides them. */
+  partColors?: Record<string, number>;
   onPick: (pick: AssemblyPick | null) => void;
   /**
    * Press on face `face` of the part at `path`: false refuses the drag; otherwise the drag plane
@@ -121,6 +124,9 @@ const HIGHLIGHT_COLORS: Record<PartHighlight, number> = {
   thread: 0x4caf7a,
   clearance: 0xf08c3a,
   selected: 0x7fb0ec,
+  added: 0x2e9e5b,
+  moved: 0xe0902a,
+  changed: 0x4a7fd6,
 };
 const BACKGROUND = 0xf3f5f8;
 const CLICK_TOLERANCE = 4;
@@ -243,6 +249,7 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
   pickMode,
   selected,
   highlights,
+  partColors,
   onPick,
   onDragStart,
   onDragMove,
@@ -839,13 +846,20 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
   const highlightKey = Object.entries(highlights)
     .map(([k, v]) => `${k}=${v}`)
     .join(',');
+  const colorKey = Object.entries(partColors ?? {})
+    .map(([k, v]) => `${k}=${v}`)
+    .join(',');
   useEffect(() => {
     const state = stateRef.current;
     if (!state) return;
+    const shown: Record<string, string> = {};
     for (const inst of state.instances.values()) {
       const mesh = meshes[inst.meshKey];
       const h = highlights[inst.key];
-      inst.baseMaterial.color.setHex(h ? HIGHLIGHT_COLORS[h] : (inst.baseMaterial.userData.partColor as number) ?? BASE_COLOR);
+      const visual = partColors?.[inst.key];
+      const hex = h ? HIGHLIGHT_COLORS[h] : visual ?? (inst.baseMaterial.userData.partColor as number) ?? BASE_COLOR;
+      inst.baseMaterial.color.setHex(hex);
+      if (h || visual !== undefined) shown[inst.key] = `#${hex.toString(16).padStart(6, '0')}`;
       const faceSet = new Set<number>();
       const edgeSet = new Set<number>();
       for (const r of selected) {
@@ -862,10 +876,12 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
         inst.highlight.add(edgeLines(packEdgePolylines(chosen), SELECTED_COLOR));
       }
     }
+    // The colours that differ from the model's own, for end-to-end tests.
+    state.renderer.domElement.parentElement?.setAttribute('data-part-colors', JSON.stringify(shown));
     state.render();
-    // selectionKey and highlightKey stand for the arrays.
+    // selectionKey, highlightKey and colorKey stand for the arrays.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [meshes, parts, selectionKey, highlightKey]);
+  }, [meshes, parts, selectionKey, highlightKey, colorKey]);
 
   // Box selection: the left button drags a rectangle, so it no longer orbits.
   useEffect(() => {

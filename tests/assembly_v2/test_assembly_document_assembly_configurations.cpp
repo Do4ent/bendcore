@@ -382,9 +382,10 @@ TEST(AssemblyConfigurations, FileRoundTripAndOldVersions) {
     const DefinitionId p = plain.addPart("P", PartData{box(0, 0, 0, 1, 1, 1), nullptr, std::nullopt}).value();
     plain.addOccurrence(p, Transform::identity());
     std::string text = plain.toJson().value();
-    const auto at = text.find("\"version\": " + std::to_string(AssemblyDocument::kFormatVersion));
+    const std::string current = "\"version\": " + std::to_string(AssemblyDocument::kFormatVersion);
+    const auto at = text.find(current);
     ASSERT_NE(at, std::string::npos);
-    text.replace(at, 12, "\"version\": 2");
+    text.replace(at, current.size(), "\"version\": 2");
     auto v2 = AssemblyDocument::fromJson(text, {});
     ASSERT_TRUE(v2.ok()) << v2.error().message;
     EXPECT_TRUE(v2.value().report.migrated);

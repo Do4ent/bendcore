@@ -23,7 +23,10 @@ export type AssemblyPanel =
   | 'pattern'
   | 'mirror'
   | 'properties'
-  | 'configurations';
+  | 'configurations'
+  | 'compare'
+  | 'visualization'
+  | 'sensors';
 
 export const PANEL_ICONS: Record<AssemblyPanel, string> = {
   mate: 'mate',
@@ -38,6 +41,9 @@ export const PANEL_ICONS: Record<AssemblyPanel, string> = {
   mirror: 'mirror',
   properties: 'component-properties',
   configurations: 'configurations',
+  compare: 'assembly-compare',
+  visualization: 'assembly-visualize',
+  sensors: 'sensor',
 };
 
 export const MATE_ICONS: Record<MateType, string> = {
@@ -252,8 +258,9 @@ export function assemblyRibbon(
       id: 'analysis',
       label: t('ribbon.tab.analysis'),
       groups: [
-        { id: 'check', label: t('ribbon.group.check'), items: [panel('interference'), panel('clearance'), panel('coaxiality'), panel('mass'), panel('bom')] },
-        { id: 'presentation', label: t('ribbon.group.presentation'), items: [panel('explode')] },
+        { id: 'check', label: t('ribbon.group.check'), items: [panel('interference'), panel('clearance'), panel('coaxiality'), panel('mass'), panel('bom'), panel('compare')] },
+        { id: 'presentation', label: t('ribbon.group.presentation'), items: [panel('explode'), panel('visualization')] },
+        { id: 'sensors', label: t('ribbon.group.sensors'), items: [panel('sensors')] },
         {
           id: 'measure',
           label: t('ribbon.group.measure'),
