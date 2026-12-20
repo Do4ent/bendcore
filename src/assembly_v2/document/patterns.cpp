@@ -50,6 +50,8 @@ Result<PatternId> AssemblyDocument::addPattern(
     if (!seedParent || *seedParent != root())
         return Error{ErrorCode::InvalidInput, "pattern seed must be a top-level occurrence"};
     if (findOccurrence(seed)->pattern) return Error{ErrorCode::InvalidInput, "pattern seed is itself a pattern instance"};
+    if (findOccurrence(seed)->flexible)
+        return Error{ErrorCode::InvalidInput, "a flexible subassembly cannot be the seed of a pattern"};
     if (reference) {
         const auto rp = parentOf(*reference);
         if (!rp || *rp != root()) return Error{ErrorCode::InvalidInput, "pattern reference must be a top-level occurrence"};

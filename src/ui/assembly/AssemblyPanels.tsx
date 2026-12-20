@@ -557,9 +557,14 @@ export interface ExplodePanelProps {
   view: number | null;
   progress: number;
   selectedComponent: number | null;
+  /** Nested occurrence picked in the tree (path of two or more ids). */
+  selectedNested?: number[] | null;
   onSelectView: (index: number | null) => void;
   onProgress: (p: number) => void;
-  onAddView: (view: { name: string; steps: { occurrences: number[]; direction: V3; distance: number }[] }) => void;
+  onAddView: (view: {
+    name: string;
+    steps: { occurrences: number[]; nested?: number[][]; direction: V3; distance: number }[];
+  }) => void;
   onRemoveView: (index: number) => void;
 }
 
@@ -577,18 +582,31 @@ export const ExplodePanel: React.FC<ExplodePanelProps> = ({
   view,
   progress,
   selectedComponent,
+  selectedNested = null,
   onSelectView,
   onProgress,
   onAddView,
   onRemoveView,
 }) => {
   const { t } = useI18n();
-  const [steps, setSteps] = useState<{ occurrences: number[]; direction: V3; distance: number }[]>([]);
+  const [steps, setSteps] = useState<{ occurrences: number[]; nested?: number[][]; direction: V3; distance: number }[]>([]);
   const [direction, setDirection] = useState('+Z');
   const [distance, setDistance] = useState('50');
   const [name, setName] = useState(() => t('assembly.explode.defaultName'));
   const current = view !== null ? state.explodedViews[view] : null;
   const nameOf = (id: number) => state.occurrences.find((o) => o.id === id)?.name ?? String(id);
+  // Name of a nested occurrence by its path (parent / ... / occurrence).
+  const nestedName = (path: number[]) => {
+    const names: string[] = [];
+    let list = state.occurrences;
+    for (const id of path) {
+      const o = list.find((x) => x.id === id);
+      if (!o) return path.join('/');
+      names.push(o.name);
+      list = o.children ?? [];
+    }
+    return names.join(' / ');
+  };
   return (
     <div className="as-panel" data-testid="explode-panel">
       <h2>{t('assembly.explode.title')}</h2>
@@ -639,7 +657,7 @@ export const ExplodePanel: React.FC<ExplodePanelProps> = ({
       </label>
       <button
         type="button"
-        disabled={selectedComponent === null}
+        disabled={selectedComponent === null || selectedNested !== null}
         onClick={() =>
           selectedComponent !== null &&
           setSteps([...steps, { occurrences: [selectedComponent], direction: DIRECTIONS[direction], distance: num(distance) }])
@@ -648,10 +666,25 @@ export const ExplodePanel: React.FC<ExplodePanelProps> = ({
       >
         {t('assembly.explode.addStep')}
       </button>
+      <button
+        type="button"
+        disabled={selectedNested === null}
+        onClick={() =>
+          selectedNested !== null &&
+          setSteps([...steps, { occurrences: [], nested: [selectedNested], direction: DIRECTIONS[direction], distance: num(distance) }])
+        }
+        data-testid="explode-add-nested-step"
+      >
+        {t('assembly.explode.addNestedStep')}
+      </button>
       <ol className="as-list">
         {steps.map((s, i) => (
           <li key={i}>
-            {t('assembly.explode.step', { names: s.occurrences.map(nameOf).join(', '), distance: s.distance, direction: s.direction.join(', ') })}
+            {t('assembly.explode.step', {
+              names: [...s.occurrences.map(nameOf), ...(s.nested ?? []).map(nestedName)].join(', '),
+              distance: s.distance,
+              direction: s.direction.join(', '),
+            })}
           </li>
         ))}
       </ol>

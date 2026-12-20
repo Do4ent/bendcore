@@ -344,15 +344,18 @@ Status AssemblyDocument::removeOccurrence(OccurrenceId id) {
     for (const ComponentPattern& p : patterns_)
         if (p.seed == id || p.reference == std::optional<OccurrenceId>(id)) dropPatterns.push_back(p.id);
     for (PatternId p : dropPatterns) removePattern(p);
-    mates_.erase(std::remove_if(mates_.begin(), mates_.end(),
-                                [&](const DocumentMate& m) {
-                                    for (std::size_t k = 0; k < m.spec.sideCount(); ++k)
-                                        if (pathContains(m.spec.side(k).path, id)) return true;
-                                    return false;
-                                }),
-                 mates_.end());
+    eraseMatesIf([&](const DocumentMate& m) {
+        for (std::size_t k = 0; k < m.spec.sideCount(); ++k)
+            if (pathContains(m.spec.side(k).path, id)) return true;
+        return false;
+    });
     auto& occs = definitions_[*parent].occurrences;
     occs.erase(std::remove_if(occs.begin(), occs.end(), [&](const Occurrence& x) { return x.id == id; }), occs.end());
+    // Положения компонентов гибких подсборок, которых больше нет.
+    for (Definition& d : definitions_)
+        for (Occurrence& top : d.occurrences)
+            for (auto it = top.flexComponents.begin(); it != top.flexComponents.end();)
+                it = pathContains(it->first, id) ? top.flexComponents.erase(it) : std::next(it);
     pruneConfigurationColumns();
     return ok();
 }
@@ -401,7 +404,10 @@ Status AssemblyDocument::setOccurrenceDesignation(OccurrenceId id, std::string d
 
 Result<DefinitionId> AssemblyDocument::terminalDefinition(const OccurrencePath& path) const {
     if (path.empty()) return Error{ErrorCode::InvalidInput, "occurrence path is empty"};
-    DefinitionId current = root();
+    // path[0] — вхождение верхнего уровня или (у сопряжения определения) вхождение в нём.
+    const auto first = parentOf(path[0]);
+    if (!first) return Error{ErrorCode::InvalidInput, "unknown " + occName(path[0])};
+    DefinitionId current = *first;
     for (OccurrenceId id : path) {
         const auto& occs = definitions_[current].occurrences;
         auto it = std::find_if(occs.begin(), occs.end(), [&](const Occurrence& o) { return o.id == id; });
@@ -413,8 +419,46 @@ Result<DefinitionId> AssemblyDocument::terminalDefinition(const OccurrencePath& 
     return current;
 }
 
+const Occurrence* AssemblyDocument::flexibleTop(const OccurrencePath& path) const {
+    if (path.empty()) return nullptr;
+    const Occurrence* top = findOccurrence(path[0]);
+    if (!top || !top->flexible || parentOf(path[0]) != std::optional<DefinitionId>(root())) return nullptr;
+    return top;
+}
+
+Transform AssemblyDocument::flexiblePlacementOf(const Occurrence& top, const OccurrencePath& relative) const {
+    auto it = top.flexComponents.find(relative);
+    if (it != top.flexComponents.end()) return it->second.placement;
+    Transform acc = Transform::identity();
+    for (OccurrenceId id : relative) {
+        const Occurrence* o = findOccurrence(id);
+        if (o) acc = acc * o->placement;
+    }
+    return acc;
+}
+
+Result<Transform> AssemblyDocument::componentPose(const OccurrencePath& path) const {
+    if (path.empty()) return Error{ErrorCode::InvalidInput, "occurrence path is empty"};
+    const Occurrence* o = findOccurrence(path[0]);
+    if (!o) return Error{ErrorCode::InvalidInput, "unknown " + occName(path[0])};
+    if (const Occurrence* top = flexibleTop(path); top && path.size() > 1)
+        return top->placement * flexiblePlacementOf(*top, OccurrencePath(path.begin() + 1, path.end()));
+    return o->placement;
+}
+
+bool AssemblyDocument::sameComponent(const GeometryRef& a, const GeometryRef& b) const {
+    if (a.path.empty() || b.path.empty()) return false;
+    if (a.path[0] != b.path[0]) return false;
+    if (flexibleTop(a.path) && (a.path.size() > 1 || b.path.size() > 1)) return a.path == b.path;
+    return true;
+}
+
 Result<Transform> AssemblyDocument::placementInTopLevel(const OccurrencePath& path) const {
-    if (auto t = terminalDefinition(path); !t) return t.error();
+    auto terminal = terminalDefinition(path);
+    if (!terminal) return terminal.error();
+    if (const Occurrence* top = flexibleTop(path);
+        top && path.size() > 1 && definitions_[terminal.value()].kind == DefinitionKind::Part)
+        return flexiblePlacementOf(*top, OccurrencePath(path.begin() + 1, path.end()));
     Transform acc = Transform::identity();
     for (std::size_t k = 1; k < path.size(); ++k) acc = acc * findOccurrence(path[k])->placement;
     return acc;
@@ -474,6 +518,17 @@ Result<Entity> AssemblyDocument::entityForBound(const GeometryRef& ref, const Bo
     return transformEntity(e.value(), t.value());
 }
 
+Result<Entity> AssemblyDocument::localEntityForBound(const GeometryRef& ref, const BoundElement& bound) const {
+    auto def = terminalDefinition(ref.path);
+    if (!def) return def.error();
+    const Definition& d = definitions_[def.value()];
+    if (d.kind != DefinitionKind::Part)
+        return Error{ErrorCode::InvalidInput, "path ends at assembly '" + d.name + "', not at a part"};
+    if (!d.topology)
+        return Error{ErrorCode::InvalidInput, "part '" + d.name + "' has no geometry: " + d.loadError};
+    return entityFromIndex(*d.topology, ref.element.kind, bound.index, ref.use);
+}
+
 Result<Entity> AssemblyDocument::resolveEntity(const GeometryRef& ref) const {
     auto idx = resolveIndex(ref);
     if (!idx) return idx.error();
@@ -508,34 +563,77 @@ Status AssemblyDocument::bindSide(const GeometryRef& ref, BoundElement& bound, b
     return ok();
 }
 
+std::vector<std::vector<DocumentMate>*> AssemblyDocument::mateLists() {
+    std::vector<std::vector<DocumentMate>*> out{&mates_};
+    for (Definition& d : definitions_)
+        if (!d.mates.empty()) out.push_back(&d.mates);
+    return out;
+}
+
+std::vector<const std::vector<DocumentMate>*> AssemblyDocument::mateLists() const {
+    std::vector<const std::vector<DocumentMate>*> out{&mates_};
+    for (const Definition& d : definitions_)
+        if (!d.mates.empty()) out.push_back(&d.mates);
+    return out;
+}
+
+void AssemblyDocument::eraseMatesIf(const std::function<bool(const DocumentMate&)>& pred) {
+    for (auto* list : mateLists()) list->erase(std::remove_if(list->begin(), list->end(), pred), list->end());
+}
+
+Status AssemblyDocument::checkMateContainer(DefinitionId container) const {
+    if (!hasDefinition(container)) return fail(ErrorCode::InvalidInput, "unknown definition " + std::to_string(container));
+    const Definition& d = definitions_[container];
+    if (d.kind != DefinitionKind::Assembly)
+        return fail(ErrorCode::InvalidInput, "'" + d.name + "' is a part: mates are written into assemblies");
+    if (isReadOnlyAssembly(container))
+        return fail(ErrorCode::InvalidInput, "subassembly '" + d.name + "' comes from an external document and is read-only");
+    return ok();
+}
+
+std::optional<DefinitionId> AssemblyDocument::mateContainer(MateId id) const {
+    if (std::any_of(mates_.begin(), mates_.end(), [&](const DocumentMate& m) { return m.id == id; })) return root();
+    for (const Definition& d : definitions_)
+        for (const DocumentMate& m : d.mates)
+            if (m.id == id) return d.id;
+    return std::nullopt;
+}
+
 Status AssemblyDocument::editMate(MateId id, MateSpec spec) {
-    auto it = std::find_if(mates_.begin(), mates_.end(), [&](const DocumentMate& m) { return m.id == id; });
-    if (it == mates_.end()) return fail(ErrorCode::InvalidInput, "unknown mate " + std::to_string(id));
+    const auto container = mateContainer(id);
+    if (!container) return fail(ErrorCode::InvalidInput, "unknown mate " + std::to_string(id));
+    if (auto c = checkMateContainer(*container); !c) return c;
+    std::vector<DocumentMate>& list = *container == root() ? mates_ : definitions_[*container].mates;
+    auto it = std::find_if(list.begin(), list.end(), [&](const DocumentMate& m) { return m.id == id; });
     // Проверка и привязка — как при добавлении, на копии без изменения документа.
-    const std::size_t pos = static_cast<std::size_t>(it - mates_.begin());
+    const std::size_t pos = static_cast<std::size_t>(it - list.begin());
     DocumentMate old = *it;
     const MateId savedNext = nextMate_;
-    mates_.erase(mates_.begin() + static_cast<std::ptrdiff_t>(pos));
-    auto added = addMate(std::move(spec));
+    list.erase(list.begin() + static_cast<std::ptrdiff_t>(pos));
+    auto added = addMate(std::move(spec), *container);
     nextMate_ = savedNext;
     if (!added) {
-        mates_.insert(mates_.begin() + static_cast<std::ptrdiff_t>(pos), std::move(old));
+        list.insert(list.begin() + static_cast<std::ptrdiff_t>(pos), std::move(old));
         return added.error();
     }
-    DocumentMate fresh = std::move(mates_.back());
-    mates_.pop_back();
+    DocumentMate fresh = std::move(list.back());
+    list.pop_back();
     fresh.id = id;
     fresh.suppressed = old.suppressed;
-    mates_.insert(mates_.begin() + static_cast<std::ptrdiff_t>(pos), std::move(fresh));
+    list.insert(list.begin() + static_cast<std::ptrdiff_t>(pos), std::move(fresh));
     return ok();
 }
 
 Status AssemblyDocument::setMateSuppressed(MateId id, bool suppressed) {
-    for (DocumentMate& m : mates_)
-        if (m.id == id) {
-            m.suppressed = suppressed;
-            return ok();
-        }
+    const auto container = mateContainer(id);
+    if (!container) return fail(ErrorCode::InvalidInput, "unknown mate " + std::to_string(id));
+    if (auto c = checkMateContainer(*container); !c) return c;
+    for (auto* list : mateLists())
+        for (DocumentMate& m : *list)
+            if (m.id == id) {
+                m.suppressed = suppressed;
+                return ok();
+            }
     return fail(ErrorCode::InvalidInput, "unknown mate " + std::to_string(id));
 }
 
@@ -543,9 +641,12 @@ Result<Mate> AssemblyDocument::solverMate(const DocumentMate& mate, ComponentId 
                                           ComponentId c) const {
     const MateSpec& s = mate.spec;
     if (s.type == MateType::Rigid) return Mate::rigid(a, b, mate.rigidRelative);
-    auto ea = entityForBound(s.a, mate.bound[0]);
+    // Сторона — деталь гибкой подсборки: сущность в СК самой детали (она — тело решателя).
+    const bool localA = flexibleTop(s.a.path) && s.a.path.size() > 1;
+    const bool localB = flexibleTop(s.b.path) && s.b.path.size() > 1;
+    auto ea = localA ? localEntityForBound(s.a, mate.bound[0]) : entityForBound(s.a, mate.bound[0]);
     if (!ea) return ea.error();
-    auto eb = entityForBound(s.b, mate.bound[1]);
+    auto eb = localB ? localEntityForBound(s.b, mate.bound[1]) : entityForBound(s.b, mate.bound[1]);
     if (!eb) return eb.error();
     Mate m;
     m.type = s.type;
@@ -561,7 +662,8 @@ Result<Mate> AssemblyDocument::solverMate(const DocumentMate& mate, ComponentId 
     if (s.extra.size() != mate.extraBound.size()) return Error{ErrorCode::InvalidInput, "mate extra references are not bound"};
     std::vector<Entity> extra;
     for (std::size_t k = 0; k < s.extra.size(); ++k) {
-        auto e = entityForBound(s.extra[k], mate.extraBound[k]);
+        const bool localE = flexibleTop(s.extra[k].path) && s.extra[k].path.size() > 1;
+        auto e = localE ? localEntityForBound(s.extra[k], mate.extraBound[k]) : entityForBound(s.extra[k], mate.extraBound[k]);
         if (!e) return e.error();
         extra.push_back(e.value());
     }
@@ -587,30 +689,11 @@ std::pair<std::size_t, std::size_t> extraSideRange(MateType type) {
     }
 }
 
-// Компоненты решателя для проверки сопряжения (prepareMate): вхождения a, b и сущности c получают
-// номера 0, 1, 2 в порядке появления.
-struct TrialComponents {
-    ComponentId a = 0, b = 0, c = 0;
-};
-
-TrialComponents trialComponents(const MateSpec& spec) {
-    TrialComponents t;
-    std::vector<OccurrenceId> seen;
-    auto idOf = [&](OccurrenceId occ) {
-        auto it = std::find(seen.begin(), seen.end(), occ);
-        if (it != seen.end()) return static_cast<ComponentId>(it - seen.begin());
-        seen.push_back(occ);
-        return static_cast<ComponentId>(seen.size() - 1);
-    };
-    t.a = idOf(spec.a.path[0]);
-    t.b = idOf(spec.b.path[0]);
-    if (!spec.extra.empty()) t.c = idOf(spec.extra[0].path[0]);
-    return t;
-}
-
 }  // namespace
 
-Result<MateId> AssemblyDocument::addMate(MateSpec spec) {
+Result<MateId> AssemblyDocument::addMate(MateSpec spec, std::optional<DefinitionId> container) {
+    const DefinitionId where = container.value_or(root());
+    if (auto c = checkMateContainer(where); !c) return c.error();
     const bool rigid = spec.type == MateType::Rigid;
     const auto [minExtra, maxExtra] = extraSideRange(spec.type);
     if (spec.extra.size() < minExtra || spec.extra.size() > maxExtra)
@@ -622,21 +705,29 @@ Result<MateId> AssemblyDocument::addMate(MateSpec spec) {
         return Error{ErrorCode::InvalidInput, "rotation lock applies to concentric mates only"};
     for (std::size_t k = 0; k < spec.sideCount(); ++k) {
         GeometryRef* r = &spec.side(k);
-        // Ссылка через экземпляр массива — по устойчивому ключу (раздел 5).
+        // Ссылка через экземпляр массива — по устойчивому ключу (раздел 5); массивы — верхнего уровня.
         if (r->instance) {
+            if (where != root())
+                return Error{ErrorCode::InvalidInput, "pattern instances can be mated only at the top level"};
             if (auto s = resolveInstanceRef(*r); !s) return s.error();
         }
         if (r->path.empty()) return Error{ErrorCode::InvalidInput, "mate reference has an empty occurrence path"};
         const auto parent = parentOf(r->path[0]);
-        if (!parent || *parent != root())
-            return Error{ErrorCode::InvalidInput, occName(r->path[0]) + " is not a top-level occurrence"};
-        if (findOccurrence(r->path[0])->pattern) {
+        if (!parent || *parent != where)
+            return Error{ErrorCode::InvalidInput, occName(r->path[0]) + (where == root()
+                                                                             ? std::string(" is not a top-level occurrence")
+                                                                             : " is not an occurrence of '" +
+                                                                                   definitions_[where].name + "'")};
+        if (where == root() && findOccurrence(r->path[0])->pattern) {
             auto key = instanceRefOf(r->path[0]);
             if (!key) return Error{ErrorCode::InvalidInput, occName(r->path[0]) + " is an instance of an unknown pattern"};
             r->instance = *key;
         } else {
             r->instance.reset();
         }
+        if (rigid && where == root() && findOccurrence(r->path[0])->flexible)
+            return Error{ErrorCode::InvalidInput, "a rigid mate cannot reference flexible " + occName(r->path[0]) +
+                                                      ": it has no single body"};
     }
     if (spec.type == MateType::Width &&
         (spec.extra[0].path[0] != spec.a.path[0] || spec.extra[1].path[0] != spec.b.path[0]))
@@ -659,15 +750,22 @@ Result<MateId> AssemblyDocument::addMate(MateSpec spec) {
         const Transform pb = findOccurrence(m.spec.b.path[0])->placement;
         m.rigidRelative = pa.inverse() * pb;
     }
-    const TrialComponents trial = trialComponents(m.spec);
-    auto sm = solverMate(m, trial.a, trial.b, trial.c);
+    // Компоненты решателя для проверки: a, b и опорная сущность c получают номера в порядке появления.
+    const bool same = sameComponent(m.spec.a, m.spec.b);
+    const ComponentId ta = 0, tb = same ? 0 : 1;
+    ComponentId tc = 2;
+    if (!m.spec.extra.empty()) tc = sameComponent(m.spec.extra[0], m.spec.a) ? ta : sameComponent(m.spec.extra[0], m.spec.b) ? tb : 2;
+    auto sm = solverMate(m, ta, tb, tc);
     if (!sm) return sm.error();
     auto prepared = prepareMate(sm.value());
     if (!prepared) return prepared.error();
     if (m.spec.type == MateType::Gear) {
-        // Фаза передачи — углы осей при добавлении (положения вхождений верхнего уровня).
-        auto phase = gearAngles(prepared.value(), findOccurrence(m.spec.a.path[0])->placement,
-                                findOccurrence(m.spec.b.path[0])->placement);
+        // Фаза передачи — углы осей при добавлении (положения тел: вхождение или деталь гибкой подсборки).
+        auto pa = componentPose(m.spec.a.path);
+        if (!pa) return pa.error();
+        auto pb = componentPose(m.spec.b.path);
+        if (!pb) return pb.error();
+        auto phase = gearAngles(prepared.value(), pa.value(), pb.value());
         if (!phase) return phase.error();
         m.gearPhase = phase.value();
     }
@@ -679,32 +777,157 @@ Result<MateId> AssemblyDocument::addMate(MateSpec spec) {
         m.lockPhase = phase.value();
     }
     m.id = nextMate_++;
-    mates_.push_back(std::move(m));
-    return mates_.back().id;
+    std::vector<DocumentMate>& list = where == root() ? mates_ : definitions_[where].mates;
+    list.push_back(std::move(m));
+    return list.back().id;
 }
 
 Status AssemblyDocument::removeMate(MateId id) {
-    auto it = std::find_if(mates_.begin(), mates_.end(), [&](const DocumentMate& m) { return m.id == id; });
-    if (it == mates_.end()) return fail(ErrorCode::InvalidInput, "unknown mate " + std::to_string(id));
-    mates_.erase(it);
+    const auto container = mateContainer(id);
+    if (!container) return fail(ErrorCode::InvalidInput, "unknown mate " + std::to_string(id));
+    if (auto c = checkMateContainer(*container); !c) return c;
+    eraseMatesIf([&](const DocumentMate& m) { return m.id == id; });
     pruneConfigurationColumns();
     return ok();
 }
 
 const DocumentMate* AssemblyDocument::findMate(MateId id) const {
-    for (const DocumentMate& m : mates_)
-        if (m.id == id) return &m;
+    for (const auto* list : mateLists())
+        for (const DocumentMate& m : *list)
+            if (m.id == id) return &m;
     return nullptr;
 }
 
 // ---------------------------------------------------------------- решение
+
+namespace {
+
+// Детали-листья определения сборки (пути относительно определения) в порядке обхода в глубину.
+void collectLeaves(const std::vector<Definition>& defs, DefinitionId def, bool skipSuppressed, OccurrencePath& rel,
+                   std::vector<OccurrencePath>& out) {
+    for (const Occurrence& o : defs[def].occurrences) {
+        if (skipSuppressed && o.suppressed) continue;
+        rel.push_back(o.id);
+        if (defs[o.definition].kind == DefinitionKind::Part) out.push_back(rel);
+        else collectLeaves(defs, o.definition, skipSuppressed, rel, out);
+        rel.pop_back();
+    }
+}
+
+}  // namespace
+
+void AssemblyDocument::syncFlexible(Occurrence& top) {
+    if (!top.flexible) return;
+    std::vector<OccurrencePath> leaves;
+    OccurrencePath rel;
+    collectLeaves(definitions_, top.definition, false, rel, leaves);
+    std::map<OccurrencePath, FlexiblePose> next;
+    for (const OccurrencePath& leaf : leaves) {
+        auto it = top.flexComponents.find(leaf);
+        if (it != top.flexComponents.end()) {
+            next[leaf] = it->second;
+        } else {
+            FlexiblePose pose;
+            pose.placement = flexiblePlacementOf(top, leaf);
+            next[leaf] = pose;
+        }
+    }
+    top.flexComponents = std::move(next);
+}
+
+Status AssemblyDocument::setOccurrenceFlexible(OccurrenceId id, bool flexible) {
+    Occurrence* o = findOccurrenceMutable(id);
+    if (!o) return fail(ErrorCode::InvalidInput, "unknown " + occName(id));
+    if (parentOf(id) != std::optional<DefinitionId>(root()))
+        return fail(ErrorCode::InvalidInput, "only top-level subassemblies can be flexible");
+    if (definitions_[o->definition].kind != DefinitionKind::Assembly)
+        return fail(ErrorCode::InvalidInput, occName(id) + " is a part: only subassemblies can be flexible");
+    if (o->flexible == flexible) return ok();
+    if (flexible) {
+        if (o->pattern)
+            return fail(ErrorCode::InvalidInput, occName(id) + " is a pattern instance: a flexible subassembly cannot be patterned");
+        for (const ComponentPattern& p : patterns_)
+            if (p.seed == id || p.reference == std::optional<OccurrenceId>(id))
+                return fail(ErrorCode::InvalidInput, occName(id) + " is the seed or reference of pattern " +
+                                                         std::to_string(p.id) + ": a flexible subassembly cannot be patterned");
+        for (const DocumentMate& m : mates_)
+            if (m.spec.type == MateType::Rigid && (m.spec.a.path[0] == id || m.spec.b.path[0] == id))
+                return fail(ErrorCode::InvalidInput, occName(id) + " is referenced by rigid mate " + std::to_string(m.id) +
+                                                         ": a flexible subassembly has no single body");
+        o->flexible = true;
+        o->flexComponents.clear();
+        syncFlexible(*o);
+    } else {
+        o->flexible = false;
+        o->flexComponents.clear();
+    }
+    return ok();
+}
+
+Status AssemblyDocument::setComponentPlacement(const OccurrencePath& path, const Transform& placement) {
+    if (path.empty()) return fail(ErrorCode::InvalidInput, "occurrence path is empty");
+    if (path.size() == 1) return setPlacement(path[0], placement);
+    Occurrence* top = findOccurrenceMutable(path[0]);
+    if (!flexibleTop(path))
+        return fail(ErrorCode::InvalidInput, occName(path[0]) + " is a rigid subassembly: move it as a whole or make it flexible");
+    auto terminal = terminalDefinition(path);
+    if (!terminal) return terminal.error();
+    if (definitions_[terminal.value()].kind != DefinitionKind::Part)
+        return fail(ErrorCode::InvalidInput, "the path does not end at a part");
+    syncFlexible(*top);
+    auto it = top->flexComponents.find(OccurrencePath(path.begin() + 1, path.end()));
+    if (it == top->flexComponents.end()) return fail(ErrorCode::InvalidInput, "the path is not a component of the subassembly");
+    it->second.placement = placement;
+    it->second.placement.rotation.normalize();
+    return ok();
+}
+
+Status AssemblyDocument::setComponentFixed(const OccurrencePath& path, bool fixed) {
+    if (path.empty()) return fail(ErrorCode::InvalidInput, "occurrence path is empty");
+    if (path.size() == 1) return setFixed(path[0], fixed);
+    Occurrence* top = findOccurrenceMutable(path[0]);
+    if (!flexibleTop(path))
+        return fail(ErrorCode::InvalidInput, occName(path[0]) + " is a rigid subassembly: fix it as a whole or make it flexible");
+    auto terminal = terminalDefinition(path);
+    if (!terminal) return terminal.error();
+    if (definitions_[terminal.value()].kind != DefinitionKind::Part)
+        return fail(ErrorCode::InvalidInput, "the path does not end at a part");
+    syncFlexible(*top);
+    auto it = top->flexComponents.find(OccurrencePath(path.begin() + 1, path.end()));
+    if (it == top->flexComponents.end()) return fail(ErrorCode::InvalidInput, "the path is not a component of the subassembly");
+    it->second.fixed = fixed;
+    return ok();
+}
+
+std::vector<std::pair<OccurrencePath, FlexiblePose>> AssemblyDocument::flexiblePoseList(const Occurrence& top,
+                                                                                         bool skipSuppressed) const {
+    std::vector<OccurrencePath> leaves;
+    OccurrencePath rel;
+    collectLeaves(definitions_, top.definition, skipSuppressed, rel, leaves);
+    std::vector<std::pair<OccurrencePath, FlexiblePose>> out;
+    for (const OccurrencePath& leaf : leaves) {
+        FlexiblePose pose;
+        pose.placement = flexiblePlacementOf(top, leaf);
+        if (auto it = top.flexComponents.find(leaf); it != top.flexComponents.end()) pose.fixed = it->second.fixed;
+        OccurrencePath full{top.id};
+        full.insert(full.end(), leaf.begin(), leaf.end());
+        out.emplace_back(std::move(full), pose);
+    }
+    return out;
+}
+
+Result<std::vector<std::pair<OccurrencePath, FlexiblePose>>> AssemblyDocument::flexibleComponents(OccurrenceId id) const {
+    const Occurrence* top = findOccurrence(id);
+    if (!top || !top->flexible) return Error{ErrorCode::InvalidInput, occName(id) + " is not a flexible subassembly"};
+    return flexiblePoseList(*top, true);
+}
 
 Result<AssemblyDocument::SolverModel> AssemblyDocument::buildSolverModel() const { return buildSolverModelWith({}); }
 
 Result<AssemblyDocument::SolverModel> AssemblyDocument::buildSolverModelWith(
     const std::set<OccurrenceId>& extraInstances) const {
     SolverModel model;
-    std::map<OccurrenceId, ComponentId> comp;
+    std::map<OccurrencePath, ComponentId> comp;
     // Экземпляры массивов, на которые ссылаются действующие сопряжения (или которые нужны
     // вызывающему): зависимые переменные решателя с явной связью с исходным и опорным
     // вхождениями (link.hpp), без повторных проходов решения.
@@ -756,6 +979,23 @@ Result<AssemblyDocument::SolverModel> AssemblyDocument::buildSolverModelWith(
     std::vector<std::pair<OccurrenceId, InstanceInfo>> links;
     for (const Occurrence& o : topLevel()) {
         if (o.suppressed) continue;
+        if (o.flexible && definitions_[o.definition].kind == DefinitionKind::Assembly) {
+            // Гибкая подсборка: каждая деталь — тело решателя (мировое положение = СК вхождения · положение детали).
+            std::vector<OccurrencePath> leaves;
+            OccurrencePath rel;
+            collectLeaves(definitions_, o.definition, true, rel, leaves);
+            for (const OccurrencePath& leaf : leaves) {
+                OccurrencePath full{o.id};
+                full.insert(full.end(), leaf.begin(), leaf.end());
+                bool fixed = o.fixed;
+                if (auto it = o.flexComponents.find(leaf); it != o.flexComponents.end()) fixed = fixed || it->second.fixed;
+                const Transform world = o.placement * flexiblePlacementOf(o, leaf);
+                comp[full] = model.assembly.addComponent(o.name + "/" + findOccurrence(leaf.back())->name, world, fixed);
+                model.occurrenceOf.push_back(o.id);
+                model.componentPath.push_back(full);
+            }
+            continue;
+        }
         bool dependent = false;
         if (o.pattern) {
             if (!needed.count(o.id)) continue;
@@ -763,54 +1003,82 @@ Result<AssemblyDocument::SolverModel> AssemblyDocument::buildSolverModelWith(
             dependent = linkable(info);
             if (dependent) links.emplace_back(o.id, info);
         }
-        comp[o.id] = model.assembly.addComponent(o.name, o.placement, o.pattern && !dependent ? true : o.fixed);
+        comp[{o.id}] = model.assembly.addComponent(o.name, o.placement, o.pattern && !dependent ? true : o.fixed);
         model.occurrenceOf.push_back(o.id);
+        model.componentPath.push_back({o.id});
     }
     for (const auto& [id, info] : links) {
         Link l;
-        l.dependent = comp.at(id);
-        l.seed = comp.at(info.pattern->seed);
-        if (info.pattern->reference) l.reference = comp.at(*info.pattern->reference);
+        l.dependent = comp.at(OccurrencePath{id});
+        l.seed = comp.at(OccurrencePath{info.pattern->seed});
+        if (info.pattern->reference) l.reference = comp.at(OccurrencePath{*info.pattern->reference});
         l.relative = info.pattern->transforms[info.index];
         if (auto added = model.assembly.addLink(l); !added) return added.error();
     }
-    for (const DocumentMate& m : mates_) {
+    // Тело решателя ссылки: деталь гибкой подсборки — по полному пути, остальное — вхождение верхнего уровня.
+    auto keyOf = [&](const OccurrencePath& path) {
+        if (flexibleTop(path) && path.size() > 1) return path;
+        return OccurrencePath{path[0]};
+    };
+    auto through = [&](const OccurrencePath& path) {
+        return std::any_of(path.begin(), path.end(), [&](OccurrenceId id) {
+            const Occurrence* o = findOccurrence(id);
+            return o && o->suppressed;
+        });
+    };
+    // Сопряжение (верхнего уровня или определения, тогда с путями от вхождения гибкой подсборки).
+    auto place = [&](const DocumentMate& stored, const OccurrencePath& prefix) {
+        DocumentMate m = stored;
+        for (std::size_t k = 0; k < m.spec.sideCount(); ++k) {
+            GeometryRef& r = m.spec.side(k);
+            r.path.insert(r.path.begin(), prefix.begin(), prefix.end());
+        }
         // Сопряжение со ссылкой через подавленное (исключённое) вхождение на любом уровне пути
         // отключается без ошибки.
-        auto through = [&](const OccurrencePath& path) {
-            return std::any_of(path.begin(), path.end(), [&](OccurrenceId id) {
-                const Occurrence* o = findOccurrence(id);
-                return o && o->suppressed;
-            });
-        };
         bool suppressedThrough = false;
         for (std::size_t k = 0; k < m.spec.sideCount(); ++k) suppressedThrough = suppressedThrough || through(m.spec.side(k).path);
         if (m.suppressed || suppressedThrough) {
             model.suppressedMates.push_back(m.id);
-            continue;
+            return;
         }
         if (m.broken()) {
             model.brokenMates.push_back(m.id);
-            continue;
+            return;
         }
-        auto ia = comp.find(m.spec.a.path[0]);
-        auto ib = comp.find(m.spec.b.path[0]);
-        auto ic = m.spec.extra.empty() ? ia : comp.find(m.spec.extra[0].path[0]);
+        auto ia = comp.find(keyOf(m.spec.a.path));
+        auto ib = comp.find(keyOf(m.spec.b.path));
+        auto ic = m.spec.extra.empty() ? ia : comp.find(keyOf(m.spec.extra[0].path));
         if (ia == comp.end() || ib == comp.end() || ic == comp.end()) {
             model.rejected.emplace_back(m.id, "mate references an occurrence that is not a solver component");
-            continue;
+            return;
         }
         auto sm = solverMate(m, ia->second, ib->second, ic->second);
         if (!sm) {
             model.rejected.emplace_back(m.id, sm.error().message);
-            continue;
+            return;
         }
         auto id = model.assembly.addMate(sm.value());
         if (!id) {
             model.rejected.emplace_back(m.id, id.error().message);
-            continue;
+            return;
         }
         model.documentMateOf[id.value()] = m.id;
+    };
+    for (const DocumentMate& m : mates_) place(m, {});
+    // Сопряжения определений гибких подсборок: по одному набору на каждое вхождение узла.
+    std::function<void(DefinitionId, OccurrencePath&)> visit = [&](DefinitionId def, OccurrencePath& prefix) {
+        for (const DocumentMate& m : definitions_[def].mates) place(m, prefix);
+        for (const Occurrence& o : definitions_[def].occurrences) {
+            if (o.suppressed || definitions_[o.definition].kind != DefinitionKind::Assembly) continue;
+            prefix.push_back(o.id);
+            visit(o.definition, prefix);
+            prefix.pop_back();
+        }
+    };
+    for (const Occurrence& o : topLevel()) {
+        if (o.suppressed || !o.flexible || definitions_[o.definition].kind != DefinitionKind::Assembly) continue;
+        OccurrencePath prefix{o.id};
+        visit(o.definition, prefix);
     }
     return model;
 }
@@ -826,7 +1094,11 @@ DocumentSolveReport translate(const AssemblyDocument::SolverModel& model, SolveR
     };
     for (const SubsystemReport& s : result.subsystems) {
         DocumentSubsystem d;
-        for (ComponentId c : s.components) d.occurrences.push_back(model.occurrenceOf[c]);
+        for (ComponentId c : s.components) {
+            const OccurrenceId top = model.occurrenceOf[c];
+            if (std::find(d.occurrences.begin(), d.occurrences.end(), top) == d.occurrences.end()) d.occurrences.push_back(top);
+            d.components.push_back(model.componentPath[c]);
+        }
         d.mates = mapMates(s.mates);
         for (const LimitStatus& l : s.limits) d.limits.push_back({model.documentMateOf.at(l.id), l.state, l.measure});
         d.status = s.status;
@@ -848,15 +1120,31 @@ DocumentSolveReport translate(const AssemblyDocument::SolverModel& model, SolveR
 
 }  // namespace
 
+// Записывает положения тел решателя: вхождения верхнего уровня и детали гибких подсборок.
+void AssemblyDocument::applyPoses(const SolverModel& model, const std::vector<Transform>& poses) {
+    for (std::size_t i = 0; i < model.componentPath.size(); ++i) {
+        const OccurrencePath& path = model.componentPath[i];
+        Occurrence* o = findOccurrenceMutable(path[0]);
+        if (path.size() == 1) {
+            o->placement = poses[i];
+            continue;
+        }
+        FlexiblePose& fp = o->flexComponents[OccurrencePath(path.begin() + 1, path.end())];
+        fp.placement = o->placement.inverse() * poses[i];
+        fp.placement.rotation.normalize();
+    }
+}
+
 Result<DocumentSolveReport> AssemblyDocument::solvePass(const SolverOptions& options) {
+    for (Occurrence& o : definitions_[0].occurrences) syncFlexible(o);
     auto model = buildSolverModel();
     if (!model) return model.error();
     for (const auto& [id, reason] : model.value().rejected)
-        for (DocumentMate& m : mates_)
-            if (m.id == id) m.brokenReason = reason;
+        for (auto* list : mateLists())
+            for (DocumentMate& m : *list)
+                if (m.id == id && !isReadOnlyAssembly(*mateContainer(id))) m.brokenReason = reason;
     SolveResult r = assembly_v2::solve(model.value().assembly, options);
-    for (std::size_t i = 0; i < model.value().occurrenceOf.size(); ++i)
-        findOccurrenceMutable(model.value().occurrenceOf[i])->placement = r.poses[i];
+    applyPoses(model.value(), r.poses);
     if (auto u = updatePatterns(); !u) return u.error();
     return translate(model.value(), std::move(r));
 }
@@ -869,22 +1157,30 @@ Result<DocumentSolveReport> AssemblyDocument::solve(const SolverOptions& options
 
 Result<DocumentSolveReport> AssemblyDocument::drag(OccurrenceId occurrence, const Vec3& localPoint,
                                                    const Vec3& target, const SolverOptions& options) {
-    const Occurrence* dragged = findOccurrence(occurrence);
-    if (!dragged) return Error{ErrorCode::InvalidInput, "unknown occurrence " + std::to_string(occurrence)};
+    return dragComponent({occurrence}, localPoint, target, options);
+}
+
+Result<DocumentSolveReport> AssemblyDocument::dragComponent(const OccurrencePath& component, const Vec3& localPoint,
+                                                            const Vec3& target, const SolverOptions& options) {
+    if (component.empty()) return Error{ErrorCode::InvalidInput, "occurrence path is empty"};
+    const Occurrence* dragged = findOccurrence(component[0]);
+    if (!dragged) return Error{ErrorCode::InvalidInput, "unknown occurrence " + std::to_string(component[0])};
+    for (Occurrence& o : definitions_[0].occurrences) syncFlexible(o);
     // Экземпляр массива — зависимая переменная: перетаскивание сдвигает исходное вхождение.
-    auto model = buildSolverModelWith(dragged->pattern ? std::set<OccurrenceId>{occurrence} : std::set<OccurrenceId>{});
+    auto model = buildSolverModelWith(dragged->pattern ? std::set<OccurrenceId>{component[0]} : std::set<OccurrenceId>{});
     if (!model) return model.error();
-    const auto& occs = model.value().occurrenceOf;
-    auto it = std::find(occs.begin(), occs.end(), occurrence);
-    if (it == occs.end())
-        return Error{ErrorCode::InvalidInput, occName(occurrence) + " is not a top-level occurrence that can be dragged"};
+    const auto& paths = model.value().componentPath;
+    auto it = std::find(paths.begin(), paths.end(), component);
+    if (it == paths.end())
+        return Error{ErrorCode::InvalidInput,
+                     occName(component[0]) + " is not a component that can be dragged (a flexible subassembly is dragged by its parts)"};
     DragGoal goal;
-    goal.component = static_cast<ComponentId>(it - occs.begin());
+    goal.component = static_cast<ComponentId>(it - paths.begin());
     goal.localPoint = localPoint;
     goal.target = target;
     auto r = assembly_v2::drag(model.value().assembly, goal, options);
     if (!r) return r.error();
-    for (std::size_t i = 0; i < occs.size(); ++i) findOccurrenceMutable(occs[i])->placement = r.value().poses[i];
+    applyPoses(model.value(), r.value().poses);
     if (auto u = updatePatterns(); !u) return u.error();
     return translate(model.value(), std::move(r).value());
 }
@@ -962,7 +1258,11 @@ Result<BoundElement> AssemblyDocument::remapSide(const GeometryRef& ref, const B
 }
 
 void AssemblyDocument::revalidateMates(ReplaceReport& report) {
-    for (DocumentMate& m : mates_) {
+    for (auto* list : mateLists()) revalidateList(*list, report);
+}
+
+void AssemblyDocument::revalidateList(std::vector<DocumentMate>& list, ReplaceReport& report) {
+    for (DocumentMate& m : list) {
         const bool rigid = m.spec.type == MateType::Rigid;
         bool remapped = false;
         std::string reason;
@@ -990,8 +1290,12 @@ void AssemblyDocument::revalidateMates(ReplaceReport& report) {
         if (reason.empty() && remapped) {
             DocumentMate trial = m;
             for (std::size_t k = 0; k < sides; ++k) trial.boundAt(k) = nb[k];
-            const TrialComponents tc = trialComponents(trial.spec);
-            auto sm = solverMate(trial, tc.a, tc.b, tc.c);
+            const bool same = sameComponent(m.spec.a, m.spec.b);
+            const ComponentId ta = 0, tb = same ? 0 : 1;
+            ComponentId tcc = 2;
+            if (!m.spec.extra.empty())
+                tcc = sameComponent(m.spec.extra[0], m.spec.a) ? ta : sameComponent(m.spec.extra[0], m.spec.b) ? tb : 2;
+            auto sm = solverMate(trial, ta, tb, tcc);
             if (!sm) reason = sm.error().message;
             else if (auto p = prepareMate(sm.value()); !p) reason = p.error().message;
         }
@@ -1042,6 +1346,8 @@ Result<ReplaceReport> AssemblyDocument::replaceOccurrenceDefinition(OccurrenceId
         }
     }
     revalidateMates(report);
+    // Состав гибкой подсборки мог измениться вместе с определением.
+    for (Occurrence& top : definitions_[0].occurrences) syncFlexible(top);
     if (auto u = updatePatterns(); !u) return u.error();
     return report;
 }
@@ -1127,6 +1433,8 @@ Result<ReplaceReport> AssemblyDocument::reloadPart(DefinitionId id, const PartRe
 
 void AssemblyDocument::collectPlaced(DefinitionId def, const Transform& world, OccurrencePath& path,
                                      const std::string& prefix, const std::map<OccurrenceId, Transform>* overrides,
+                                     const std::map<OccurrencePath, Vec3>* nested, const Vec3& carry,
+                                     const Occurrence* flexible, const Transform& flexibleWorld,
                                      std::vector<PlacedOccurrence>& out) const {
     for (const Occurrence& o : definitions_[def].occurrences) {
         if (o.suppressed) continue;
@@ -1136,13 +1444,26 @@ void AssemblyDocument::collectPlaced(DefinitionId def, const Transform& world, O
             if (it != overrides->end()) w = it->second;
         }
         path.push_back(o.id);
+        // Смещение вложенного вхождения действует на весь его состав (разнесённый вид).
+        Vec3 c = carry;
+        if (nested && path.size() > 1)
+            if (auto it = nested->find(path); it != nested->end()) c += it->second;
         const std::string name = prefix.empty() ? o.name : prefix + "/" + o.name;
         const Definition& d = definitions_[o.definition];
+        const Occurrence* fl = flexible;
+        Transform flw = flexibleWorld;
+        if (path.size() == 1 && o.flexible && d.kind == DefinitionKind::Assembly) {
+            fl = &o;
+            flw = w;
+        }
         if (d.kind == DefinitionKind::Part) {
             if (d.shape.IsNull()) {  // источник не загрузился (Definition::loadError)
                 path.pop_back();
                 continue;
             }
+            // Деталь гибкой подсборки стоит в положении вхождения, а не определения.
+            if (fl) w = flw * flexiblePlacementOf(*fl, OccurrencePath(path.begin() + 1, path.end()));
+            w.position += c;
             PlacedOccurrence p;
             p.path = path;
             p.definition = d.id;
@@ -1158,18 +1479,19 @@ void AssemblyDocument::collectPlaced(DefinitionId def, const Transform& world, O
             }
             out.push_back(std::move(p));
         } else {
-            collectPlaced(d.id, w, path, name, overrides, out);
+            collectPlaced(d.id, w, path, name, overrides, nested, c, fl, flw, out);
         }
         path.pop_back();
     }
 }
 
 Result<std::vector<PlacedOccurrence>> AssemblyDocument::placedParts(
-    const std::map<OccurrenceId, Transform>* overrides) const {
+    const std::map<OccurrenceId, Transform>* overrides, const std::map<OccurrencePath, Vec3>* nestedOffsets) const {
     std::vector<PlacedOccurrence> out;
     OccurrencePath path;
     try {
-        collectPlaced(root(), Transform::identity(), path, {}, overrides, out);
+        collectPlaced(root(), Transform::identity(), path, {}, overrides, nestedOffsets, Vec3::Zero(), nullptr,
+                      Transform::identity(), out);
     } catch (const Standard_Failure& e) {
         return Error{ErrorCode::OperationFailed, std::string("OCCT exception while placing parts: ") + e.what()};
     }
@@ -1205,6 +1527,35 @@ Result<std::map<OccurrenceId, Transform>> explodedPlacements(const AssemblyDocum
                 return Error{ErrorCode::InvalidInput, "explode step " + std::to_string(s) + ": " + occName(id) +
                                                           " is not a top-level occurrence"};
             it->second.position += offset;
+        }
+    }
+    return out;
+}
+
+Result<std::map<OccurrencePath, Vec3>> explodedNestedOffsets(const AssemblyDocument& document,
+                                                            const ExplodedView& view, double progress) {
+    if (!std::isfinite(progress)) return Error{ErrorCode::InvalidInput, "progress must be finite"};
+    std::map<OccurrencePath, Vec3> out;
+    for (std::size_t s = 0; s < view.steps.size(); ++s) {
+        const ExplodeStep& step = view.steps[s];
+        if (step.nested.empty()) continue;
+        const double n = step.direction.norm();
+        if (!(n > 0.0) || !std::isfinite(n) || !std::isfinite(step.distance))
+            return Error{ErrorCode::InvalidInput, "explode step " + std::to_string(s) + " has an invalid direction or distance"};
+        const double f = std::clamp(progress - static_cast<double>(s), 0.0, 1.0);
+        const Vec3 offset = step.direction / n * (step.distance * f);
+        for (const OccurrencePath& path : step.nested) {
+            if (path.size() < 2)
+                return Error{ErrorCode::InvalidInput, "explode step " + std::to_string(s) +
+                                                          ": a nested occurrence path has at least two elements"};
+            if (auto t = document.placementInTopLevel(path); !t)
+                return Error{ErrorCode::InvalidInput, "explode step " + std::to_string(s) + ": " + t.error().message};
+            if (document.parentOf(path[0]) != std::optional<DefinitionId>(document.root()))
+                return Error{ErrorCode::InvalidInput, "explode step " + std::to_string(s) + ": " + occName(path[0]) +
+                                                          " is not a top-level occurrence"};
+            auto it = out.find(path);
+            if (it == out.end()) out[path] = offset;
+            else it->second += offset;
         }
     }
     return out;

@@ -582,14 +582,17 @@ Status AssemblyDocument::mergeExternal(DefinitionId target, const AssemblyDocume
         d.source = source;
         d.external = true;
         d.occurrences.clear();
+        d.mates.clear();  // сопряжения переносятся ниже с новыми номерами вхождений
         map[i] = d.id;
         definitions_.push_back(std::move(d));
     }
+    std::map<OccurrenceId, OccurrenceId> idMap;  // вхождение файла подсборки → вхождение документа
     for (std::size_t i = 0; i < sub.definitions_.size(); ++i) {
         if (sub.definitions_[i].kind != DefinitionKind::Assembly) continue;
         for (const Occurrence& so : sub.definitions_[i].occurrences) {
             Occurrence o;
             o.id = nextOccurrence_++;
+            idMap[so.id] = o.id;
             o.name = so.name;
             o.definition = map[so.definition];
             o.placement = so.placement;
@@ -600,6 +603,40 @@ Status AssemblyDocument::mergeExternal(DefinitionId target, const AssemblyDocume
             definitions_[map[i]].occurrences.push_back(std::move(o));
         }
     }
+    // Сопряжения подсборки (её файла и вложенных определений) — сопряжения определения: решаются,
+    // когда вхождение подсборки гибкое. Только для чтения, в файл документа не пишутся.
+    auto importMates = [&](const std::vector<DocumentMate>& from, DefinitionId into) {
+        for (const DocumentMate& sm : from) {
+            DocumentMate m = sm;
+            bool known = true;
+            for (std::size_t side = 0; side < m.spec.sideCount(); ++side) {
+                GeometryRef* r = &m.spec.side(side);
+                r->instance.reset();
+                for (OccurrenceId& id : r->path) {
+                    auto it = idMap.find(id);
+                    if (it == idMap.end()) known = false;
+                    else id = it->second;
+                }
+            }
+            if (!known) continue;
+            for (BoundElement& b : m.bound)
+                if (b.definition < map.size()) b.definition = map[b.definition];
+            for (BoundElement& b : m.extraBound)
+                if (b.definition < map.size()) b.definition = map[b.definition];
+            m.id = nextExternalMate_++;
+            definitions_[into].mates.push_back(std::move(m));
+        }
+    };
+    importMates(sub.mates_, target);
+    for (std::size_t i = 1; i < sub.definitions_.size(); ++i)
+        if (sub.definitions_[i].kind == DefinitionKind::Assembly && !sub.definitions_[i].mates.empty() &&
+            map[i] != target && definitions_[map[i]].external)
+            importMates(sub.definitions_[i].mates, map[i]);
+    ReplaceReport ignored;
+    revalidateList(definitions_[target].mates, ignored);
+    for (std::size_t i = 1; i < sub.definitions_.size(); ++i)
+        if (sub.definitions_[i].kind == DefinitionKind::Assembly && map[i] != target && definitions_[map[i]].external)
+            revalidateList(definitions_[map[i]].mates, ignored);
     return std::monostate{};
 }
 
@@ -707,6 +744,47 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                       {"placement", placementJson(o.placement)},     {"fixed", o.fixed},
                       {"color", colorJson(o.color)}, {"suppressed", o.suppressed}, {"designation", o.designation}};
             if (o.pattern) j["pattern"] = *o.pattern;
+            if (o.flexible) {
+                // Гибкая подсборка (v7): положения и фиксация деталей этого вхождения, полный состав.
+                j["flexible"] = true;
+                json flex = json::array();
+                for (const auto& [path, pose] : flexiblePoseList(o, false)) {
+                    json p = json::array();
+                    for (std::size_t k = 0; k < path.size(); ++k) p.push_back(k == 0 ? path[0] : localId(path[k]));
+                    flex.push_back({{"path", std::move(p)}, {"placement", placementJson(pose.placement)}, {"fixed", pose.fixed}});
+                }
+                j["flex"] = std::move(flex);
+            }
+            return j;
+        };
+        auto mateJson = [&](const DocumentMate& m) {
+            json j = {{"id", m.id},
+                      {"type", toString(m.spec.type)},
+                      {"name", m.spec.name},
+                      {"a", refJson(m.spec.a)},
+                      {"b", refJson(m.spec.b)},
+                      {"value", m.spec.value},
+                      {"alignment", alignmentName(m.spec.alignment)},
+                      {"internalTangency", m.spec.internalTangency},
+                      {"suppressed", m.suppressed},
+                      {"bound", json::array({boundJson(m.bound[0]), boundJson(m.bound[1])})}};
+            // v6: сопряжения уровня 2. Поля пишутся только когда задействованы.
+            if (m.spec.type == MateType::LimitDistance || m.spec.type == MateType::LimitAngle)
+                j["valueMax"] = m.spec.valueMax;
+            if (m.spec.lockRotation) j["lockRotation"] = true;
+            if (m.lockPhase) j["lockPhase"] = *m.lockPhase;
+            if (!m.spec.extra.empty()) {
+                json extra = json::array(), extraBound = json::array();
+                for (std::size_t k = 0; k < m.spec.extra.size(); ++k) {
+                    extra.push_back(refJson(m.spec.extra[k]));
+                    extraBound.push_back(boundJson(m.extraBound[k]));
+                }
+                j["extra"] = std::move(extra);
+                j["extraBound"] = std::move(extraBound);
+            }
+            if (m.rigidRelative) j["rigidRelative"] = placementJson(*m.rigidRelative);
+            if (m.gearPhase) j["gearPhase"] = json::array({(*m.gearPhase)(0), (*m.gearPhase)(1)});
+            if (m.broken()) j["broken"] = m.brokenReason;
             return j;
         };
 
@@ -760,6 +838,11 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                 json occ = json::array();
                 for (const Occurrence& o : d.occurrences) occ.push_back(occurrenceJson(o));
                 j["occurrences"] = std::move(occ);
+                if (!d.mates.empty()) {
+                    json dm = json::array();
+                    for (const DocumentMate& m : d.mates) dm.push_back(mateJson(m));
+                    j["mates"] = std::move(dm);
+                }
             }
             defs.push_back(std::move(j));
         }
@@ -769,36 +852,7 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
         doc["occurrences"] = std::move(top);
 
         json mates = json::array();
-        for (const DocumentMate& m : mates_) {
-            json j = {{"id", m.id},
-                      {"type", toString(m.spec.type)},
-                      {"name", m.spec.name},
-                      {"a", refJson(m.spec.a)},
-                      {"b", refJson(m.spec.b)},
-                      {"value", m.spec.value},
-                      {"alignment", alignmentName(m.spec.alignment)},
-                      {"internalTangency", m.spec.internalTangency},
-                      {"suppressed", m.suppressed},
-                      {"bound", json::array({boundJson(m.bound[0]), boundJson(m.bound[1])})}};
-            // v6: сопряжения уровня 2. Поля пишутся только когда задействованы (v5-читатели их не знают).
-            if (m.spec.type == MateType::LimitDistance || m.spec.type == MateType::LimitAngle)
-                j["valueMax"] = m.spec.valueMax;
-            if (m.spec.lockRotation) j["lockRotation"] = true;
-            if (m.lockPhase) j["lockPhase"] = *m.lockPhase;
-            if (!m.spec.extra.empty()) {
-                json extra = json::array(), extraBound = json::array();
-                for (std::size_t k = 0; k < m.spec.extra.size(); ++k) {
-                    extra.push_back(refJson(m.spec.extra[k]));
-                    extraBound.push_back(boundJson(m.extraBound[k]));
-                }
-                j["extra"] = std::move(extra);
-                j["extraBound"] = std::move(extraBound);
-            }
-            if (m.rigidRelative) j["rigidRelative"] = placementJson(*m.rigidRelative);
-            if (m.gearPhase) j["gearPhase"] = json::array({(*m.gearPhase)(0), (*m.gearPhase)(1)});
-            if (m.broken()) j["broken"] = m.brokenReason;
-            mates.push_back(std::move(j));
-        }
+        for (const DocumentMate& m : mates_) mates.push_back(mateJson(m));
         doc["mates"] = std::move(mates);
 
         json patterns = json::array();
@@ -863,8 +917,19 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
         json views = json::array();
         for (const ExplodedView& v : views_) {
             json steps = json::array();
-            for (const ExplodeStep& s : v.steps)
-                steps.push_back({{"occurrences", s.occurrences}, {"direction", vec(s.direction)}, {"distance", s.distance}});
+            for (const ExplodeStep& s : v.steps) {
+                json step = {{"occurrences", s.occurrences}, {"direction", vec(s.direction)}, {"distance", s.distance}};
+                if (!s.nested.empty()) {
+                    json nested = json::array();
+                    for (const OccurrencePath& path : s.nested) {
+                        json p = json::array();
+                        for (std::size_t k = 0; k < path.size(); ++k) p.push_back(k == 0 ? path[0] : localId(path[k]));
+                        nested.push_back(std::move(p));
+                    }
+                    step["nested"] = std::move(nested);
+                }
+                steps.push_back(std::move(step));
+            }
             views.push_back({{"name", v.name}, {"steps", std::move(steps)}});
         }
         doc["explodedViews"] = std::move(views);
@@ -1006,6 +1071,7 @@ public:
             if (j.contains("color")) doc_->definitions_[0].color = colorFrom(j.at("color"));
             readDefinitions(j);
             readExternals();
+            readFlexible();
             readMates(j);
             readPatterns(j);
             readViews(j);
@@ -1156,6 +1222,9 @@ private:
             if (o.contains("pattern") && !o.at("pattern").is_null()) occ.pattern = uid(o.at("pattern"), "pattern id");
             occ.suppressed = flag(o, "suppressed");
             occ.designation = text(o, "designation");
+            // Гибкая подсборка (v7): положения компонентов читаются после внешних подсборок.
+            occ.flexible = version_ >= 7 && parent == 0 && flag(o, "flexible");
+            if (occ.flexible && o.contains("flex")) pendingFlex_[occ.id] = &o.at("flex");
             doc_->definitions_[parent].occurrences.push_back(std::move(occ));
         }
     }
@@ -1233,11 +1302,32 @@ private:
         }
     }
 
-    // Путь: path[0] — ID вхождения верхнего уровня, далее — локальные ID в составе родителя.
-    OccurrencePath decodePath(const json& raw, std::string& error) {
+    // Положения компонентов гибких вхождений; состав приводится к определению (новые детали — из
+    // определения, исчезнувшие отбрасываются).
+    void readFlexible() {
+        for (const auto& [id, flex] : pendingFlex_) {
+            Occurrence* top = doc_->findOccurrenceMutable(id);
+            if (!top) continue;
+            if (!flex->is_array()) bad("flex of occurrence " + std::to_string(id) + " must be an array");
+            for (const json& c : *flex) {
+                std::string error;
+                OccurrencePath path = decodePath(field(c, "path"), error);
+                if (!error.empty() || path.size() < 2 || path[0] != id) continue;  // компонента больше нет
+                FlexiblePose pose;
+                pose.placement = placementFrom(field(c, "placement"), version_);
+                pose.fixed = flag(c, "fixed");
+                top->flexComponents[OccurrencePath(path.begin() + 1, path.end())] = pose;
+            }
+            doc_->syncFlexible(*top);
+        }
+    }
+
+    // Путь: path[0] — ID вхождения верхнего уровня (container = 0) или вхождения в определении
+    // container, далее — локальные ID в составе родителя.
+    OccurrencePath decodePath(const json& raw, std::string& error, DefinitionId container = 0) {
         OccurrencePath path;
         if (!raw.is_array() || raw.empty()) bad("reference path must be a non-empty array");
-        DefinitionId current = 0;
+        DefinitionId current = container;
         bool lost = false;
         for (const json& v : raw) {
             const OccurrenceId local = uid(v, "path element");
@@ -1250,7 +1340,9 @@ private:
                 return o.sourceId.value_or(o.id) == local;
             });
             if (it == occs.end()) {
-                if (current == 0) bad("reference to unknown top-level occurrence " + std::to_string(local));
+                if (current == container)
+                    bad("reference to unknown " + std::string(container == 0 ? "top-level occurrence " : "occurrence ") +
+                        std::to_string(local));
                 error = "occurrence " + std::to_string(local) + " no longer exists in '" +
                         doc_->definitions_[current].name + "'";
                 lost = true;
@@ -1263,9 +1355,9 @@ private:
         return path;
     }
 
-    GeometryRef readRef(const json& r, std::string& error) {
+    GeometryRef readRef(const json& r, std::string& error, DefinitionId container = 0) {
         GeometryRef ref;
-        ref.path = decodePath(field(r, "path"), error);
+        ref.path = decodePath(field(r, "path"), error, container);
         ref.element.kind = kindFrom(text(r, "kind", "face"));
         if (r.contains("index") && !r.at("index").is_null()) ref.element.index = uid(r.at("index"), "element index");
         ref.element.name = text(r, "name");
@@ -1305,17 +1397,33 @@ private:
     }
 
     void readMates(const json& j) {
-        if (!j.contains("mates")) return;
-        std::set<MateId> ids;
-        for (const json& m : j.at("mates")) {
+        if (j.contains("mates")) readMateList(j.at("mates"), 0, doc_->mates_);
+        // Сопряжения определений подсборок (v7).
+        if (j.contains("definitions"))
+            for (const json& d : j.at("definitions")) {
+                if (!d.contains("mates")) continue;
+                const DefinitionId container = mapDefinition(field(d, "id"));
+                if (doc_->definitions_[container].kind != DefinitionKind::Assembly || !doc_->definitions_[container].source.empty())
+                    bad("mates are written only for embedded subassemblies");
+                readMateList(d.at("mates"), container, doc_->definitions_[container].mates);
+            }
+        MateId maxId = 0;
+        for (MateId id : mateIds_) maxId = std::max(maxId, id);
+        doc_->nextMate_ = std::max(nextMate_, maxId + 1);
+    }
+
+    void readMateList(const json& list, DefinitionId container, std::vector<DocumentMate>& out) {
+        std::set<MateId>& ids = mateIds_;
+        for (const json& m : list) {
             DocumentMate dm;
             dm.id = uid(field(m, "id"), "mate id");
-            if (dm.id == 0 || !ids.insert(dm.id).second) bad("duplicate mate id " + std::to_string(dm.id));
+            if (dm.id == 0 || dm.id >= 0x80000000u || !ids.insert(dm.id).second)
+                bad("duplicate or invalid mate id " + std::to_string(dm.id));
             std::string pathError;
             dm.spec.type = enumFrom(text(m, "type"), kMateTypes, "mate type");
             dm.spec.name = text(m, "name");
-            dm.spec.a = readRef(field(m, "a"), pathError);
-            dm.spec.b = readRef(field(m, "b"), pathError);
+            dm.spec.a = readRef(field(m, "a"), pathError, container);
+            dm.spec.b = readRef(field(m, "b"), pathError, container);
             dm.spec.value = m.contains("value") ? number(m, "value") : 0.0;
             dm.spec.alignment = alignmentFrom(text(m, "alignment", "Closest"));
             dm.spec.internalTangency = flag(m, "internalTangency");
@@ -1328,7 +1436,7 @@ private:
             if (m.contains("extra")) {
                 const json& extra = m.at("extra");
                 if (!extra.is_array()) bad("mate extra must be an array");
-                for (const json& e : extra) dm.spec.extra.push_back(readRef(e, pathError));
+                for (const json& e : extra) dm.spec.extra.push_back(readRef(e, pathError, container));
             }
             const bool needsExtra = dm.spec.type == MateType::Symmetric || dm.spec.type == MateType::Width;
             if (needsExtra && dm.spec.extra.size() != (dm.spec.type == MateType::Width ? 2u : 1u))
@@ -1379,11 +1487,8 @@ private:
                 }
             }
             if (!touched.empty()) touched_[dm.id] = std::move(touched);
-            doc_->mates_.push_back(std::move(dm));
+            out.push_back(std::move(dm));
         }
-        MateId maxId = 0;
-        for (MateId id : ids) maxId = std::max(maxId, id);
-        doc_->nextMate_ = std::max(nextMate_, maxId + 1);
     }
 
     PatternCurve readCurve(const json& c, PatternId pattern) {
@@ -1548,6 +1653,17 @@ private:
             for (const json& s : field(v, "steps")) {
                 ExplodeStep step;
                 for (const json& o : field(s, "occurrences")) step.occurrences.push_back(uid(o, "explode occurrence"));
+                if (s.contains("nested")) {
+                    for (const json& p : s.at("nested")) {
+                        std::string error;
+                        OccurrencePath path = decodePath(p, error);
+                        if (!error.empty()) {
+                            report_->warnings.push_back("exploded view '" + view.name + "': " + error);
+                            continue;
+                        }
+                        step.nested.push_back(std::move(path));
+                    }
+                }
                 step.direction = vecFrom(field(s, "direction"));
                 step.distance = number(s, "distance");
                 view.steps.push_back(std::move(step));
@@ -1769,7 +1885,12 @@ private:
         doc_->revalidateMates(rr);
         std::map<MateId, std::string> broken(rr.broken.begin(), rr.broken.end());
         std::set<MateId> remapped(rr.remapped.begin(), rr.remapped.end());
-        for (const DocumentMate& m : doc_->mates_) {
+        std::vector<const DocumentMate*> all;
+        for (const auto* list : doc_->mateLists())
+            for (const DocumentMate& m : *list)
+                if (m.id < 0x80000000u) all.push_back(&m);  // сопряжения внешних подсборок — не из этого файла
+        for (const DocumentMate* mp : all) {
+            const DocumentMate& m = *mp;
             const auto t = touched_.find(m.id);
             const bool isBroken = broken.count(m.id) > 0;
             if (t == touched_.end() && !isBroken && !remapped.count(m.id)) continue;
@@ -1809,6 +1930,8 @@ private:
     std::set<DefinitionId> affected_;  // источник изменён или не загрузился
     std::map<MateId, std::set<DefinitionId>> touched_;
     std::set<OccurrenceId> occurrenceIds_;
+    std::set<MateId> mateIds_;
+    std::map<OccurrenceId, const json*> pendingFlex_;
     MateId nextMate_ = 1;
     PatternId nextPattern_ = 1;
 };

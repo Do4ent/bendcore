@@ -99,6 +99,7 @@ struct Session {
     a::AssemblyHistory history;
     std::optional<a::AssemblyDocument> drag;  // working copy while dragging
     a::OccurrenceId dragOccurrence = 0;
+    a::OccurrencePath dragPath;  // [occurrence] or the part of a flexible subassembly
     a::Vec3 dragLocal = a::Vec3::Zero();
 
     explicit Session(a::AssemblyDocument doc) : history(std::move(doc), historyOptions()) {}
@@ -689,7 +690,7 @@ int occurrenceDof(const a::DocumentSolveReport& report, const a::Occurrence& o, 
     if (o.fixed) return 0;
     for (const auto& s : report.subsystems) {
         if (std::find(s.occurrences.begin(), s.occurrences.end(), o.id) != s.occurrences.end()) {
-            *shared = s.occurrences.size() > 1;
+            *shared = s.components.size() > 1;
             return s.dof;
         }
     }
@@ -705,6 +706,9 @@ val solveReportToJs(const a::DocumentSolveReport& r) {
     for (const auto& s : r.subsystems) {
         val o = val::object();
         o.set("occurrences", idArray(s.occurrences));
+        val comps = val::array();
+        for (const auto& c : s.components) comps.call<void>("push", idArray(c));
+        o.set("components", comps);
         o.set("mates", idArray(s.mates));
         o.set("status", std::string(a::toString(s.status)));
         o.set("dof", s.dof);
@@ -737,6 +741,50 @@ a::DocumentSolveReport currentReport(const a::AssemblyDocument& doc) {
     return take(copy.solve());
 }
 
+val mateToJs(const a::DocumentMate& mt, const a::DocumentSolveReport& report, a::DefinitionId container) {
+    val x = val::object();
+    x.set("id", static_cast<double>(mt.id));
+    x.set("definition", static_cast<double>(container));
+    x.set("type", mateTypeName(mt.spec.type));
+    x.set("name", mt.spec.name);
+    x.set("a", refToJs(mt.spec.a));
+    x.set("b", refToJs(mt.spec.b));
+    const bool angular = angularMate(mt.spec.type);
+    x.set("value", angular ? mt.spec.value * 180.0 / kPi : mt.spec.value);
+    x.set("max", angular ? mt.spec.valueMax * 180.0 / kPi : mt.spec.valueMax);
+    x.set("alignment", std::string(alignmentName(mt.spec.alignment)));
+    x.set("internal", mt.spec.internalTangency);
+    x.set("lockRotation", mt.spec.lockRotation);
+    val extra = val::array();
+    for (const a::GeometryRef& e : mt.spec.extra) extra.call<void>("push", refToJs(e));
+    x.set("extra", extra);
+    // Limit mates: state in the current solution (active set) and the measured value.
+    val limit = val::null();
+    for (const auto& sub : report.subsystems)
+        for (const a::DocumentMateLimit& l : sub.limits)
+            if (l.mate == mt.id) {
+                limit = val::object();
+                limit.set("state", std::string(limitStateName(l.state)));
+                limit.set("measure", angular ? l.measure * 180.0 / kPi : l.measure);
+            }
+    x.set("limit", limit);
+    x.set("suppressed", mt.suppressed);
+    x.set("broken", mt.brokenReason);
+    std::string status = "solved";
+    if (mt.broken()) status = "broken";
+    else if (mt.suppressed || std::count(report.suppressedMates.begin(), report.suppressedMates.end(), mt.id))
+        status = "suppressed";
+    for (const auto& sub : report.subsystems) {
+        if (std::count(sub.conflictingMates.begin(), sub.conflictingMates.end(), mt.id)) status = "conflicting";
+        else if (std::count(sub.redundantMates.begin(), sub.redundantMates.end(), mt.id)) status = "redundant";
+        else if (std::count(sub.mates.begin(), sub.mates.end(), mt.id) && sub.status != a::SubsystemStatus::Solved &&
+                 status == "solved")
+            status = "unsolved";
+    }
+    x.set("status", status);
+    return x;
+}
+
 val occurrencesToJs(const a::AssemblyDocument& doc, const a::Definition& def, const a::DocumentSolveReport* report) {
     val list = val::array();
     for (const a::Occurrence& o : def.occurrences) {
@@ -750,6 +798,21 @@ val occurrencesToJs(const a::AssemblyDocument& doc, const a::Definition& def, co
         x.set("designation", o.designation);
         x.set("color", colorToJs(o.color));
         x.set("pattern", o.pattern ? val(static_cast<double>(*o.pattern)) : val::null());
+        x.set("flexible", o.flexible);
+        if (o.flexible) {
+            // Parts of a flexible subassembly: path, placement in the occurrence frame, fixed.
+            val comps = val::array();
+            if (auto list = doc.flexibleComponents(o.id)) {
+                for (const auto& [path, pose] : list.value()) {
+                    val c = val::object();
+                    c.set("path", idArray(path));
+                    c.set("placement", transformToJs(pose.placement));
+                    c.set("fixed", pose.fixed);
+                    comps.call<void>("push", c);
+                }
+            }
+            x.set("components", comps);
+        }
         if (report) {
             bool shared = false;
             x.set("dof", occurrenceDof(*report, o, &shared));
@@ -903,49 +966,13 @@ val stateToJs(const Session& s) {
     out.set("definitions", defs);
     out.set("occurrences", occurrencesToJs(doc, doc.definition(doc.root()), &report));
     val mates = val::array();
-    for (const a::DocumentMate& mt : doc.mates()) {
-        val x = val::object();
-        x.set("id", static_cast<double>(mt.id));
-        x.set("type", mateTypeName(mt.spec.type));
-        x.set("name", mt.spec.name);
-        x.set("a", refToJs(mt.spec.a));
-        x.set("b", refToJs(mt.spec.b));
-        const bool angular = angularMate(mt.spec.type);
-        x.set("value", angular ? mt.spec.value * 180.0 / kPi : mt.spec.value);
-        x.set("max", angular ? mt.spec.valueMax * 180.0 / kPi : mt.spec.valueMax);
-        x.set("alignment", std::string(alignmentName(mt.spec.alignment)));
-        x.set("internal", mt.spec.internalTangency);
-        x.set("lockRotation", mt.spec.lockRotation);
-        val extra = val::array();
-        for (const a::GeometryRef& e : mt.spec.extra) extra.call<void>("push", refToJs(e));
-        x.set("extra", extra);
-        // Limit mates: state in the current solution (active set) and the measured value.
-        val limit = val::null();
-        for (const auto& sub : report.subsystems)
-            for (const a::DocumentMateLimit& l : sub.limits)
-                if (l.mate == mt.id) {
-                    limit = val::object();
-                    limit.set("state", std::string(limitStateName(l.state)));
-                    limit.set("measure", angular ? l.measure * 180.0 / kPi : l.measure);
-                }
-        x.set("limit", limit);
-        x.set("suppressed", mt.suppressed);
-        x.set("broken", mt.brokenReason);
-        std::string status = "solved";
-        if (mt.broken()) status = "broken";
-        else if (mt.suppressed || std::count(report.suppressedMates.begin(), report.suppressedMates.end(), mt.id))
-            status = "suppressed";
-        for (const auto& sub : report.subsystems) {
-            if (std::count(sub.conflictingMates.begin(), sub.conflictingMates.end(), mt.id)) status = "conflicting";
-            else if (std::count(sub.redundantMates.begin(), sub.redundantMates.end(), mt.id)) status = "redundant";
-            else if (std::count(sub.mates.begin(), sub.mates.end(), mt.id) && sub.status != a::SubsystemStatus::Solved &&
-                     status == "solved")
-                status = "unsolved";
-        }
-        x.set("status", status);
-        mates.call<void>("push", x);
-    }
+    for (const a::DocumentMate& mt : doc.mates()) mates.call<void>("push", mateToJs(mt, report, doc.root()));
     out.set("mates", mates);
+    // Mates of subassembly definitions (solved when the occurrence is flexible); external ones are read-only.
+    val definitionMates = val::array();
+    for (const a::Definition& d : doc.definitions())
+        for (const a::DocumentMate& mt : d.mates) definitionMates.call<void>("push", mateToJs(mt, report, d.id));
+    out.set("definitionMates", definitionMates);
     val patterns = val::array();
     for (const a::ComponentPattern& p : doc.patterns()) {
         val x = val::object();
@@ -976,6 +1003,9 @@ val stateToJs(const Session& s) {
         for (const a::ExplodeStep& st : v.steps) {
             val y = val::object();
             y.set("occurrences", idArray(st.occurrences));
+            val nested = val::array();
+            for (const a::OccurrencePath& path : st.nested) nested.call<void>("push", idArray(path));
+            y.set("nested", nested);
             y.set("direction", jsVec(st.direction));
             y.set("distance", st.distance);
             steps.call<void>("push", y);
@@ -1112,13 +1142,26 @@ std::uint32_t addSession(a::AssemblyDocument doc) {
     return h;
 }
 
-// Exploded-view overrides {view: index, progress} or none.
-std::optional<std::map<a::OccurrenceId, a::Transform>> overridesFromJs(const a::AssemblyDocument& doc, const val& v) {
-    if (!present(v) || !present(v["view"])) return std::nullopt;
+// Exploded-view overrides {view: index, progress}: positions of the top-level occurrences and
+// offsets of nested occurrences (docs/assembly/ASSEMBLY_DOCUMENT.md, section 7); empty without a view.
+struct ExplodeOverrides {
+    std::optional<std::map<a::OccurrenceId, a::Transform>> top;
+    std::optional<std::map<a::OccurrencePath, a::Vec3>> nested;
+};
+
+ExplodeOverrides overridesFromJs(const a::AssemblyDocument& doc, const val& v) {
+    ExplodeOverrides out;
+    if (!present(v) || !present(v["view"])) return out;
     const std::uint32_t index = requireId(v["view"], "options.view");
     if (index >= doc.explodedViews().size()) throw InputError("options.view: no exploded view " + std::to_string(index));
     const double progress = optionalNumber(v, "progress", 0.0, "options");
-    return take(a::explodedPlacements(doc, doc.explodedViews()[index], progress));
+    out.top = take(a::explodedPlacements(doc, doc.explodedViews()[index], progress));
+    out.nested = take(a::explodedNestedOffsets(doc, doc.explodedViews()[index], progress));
+    return out;
+}
+
+k::Result<std::vector<a::PlacedOccurrence>> placedWith(const a::AssemblyDocument& doc, const ExplodeOverrides& o) {
+    return doc.placedParts(o.top ? &*o.top : nullptr, o.nested ? &*o.nested : nullptr);
 }
 
 std::string meshKeyOf(const TopoDS_Shape& shape) {
@@ -2024,7 +2067,7 @@ val asmRemoveOccurrence(std::uint32_t handle, std::uint32_t id) {
     });
 }
 
-// {fixed?, suppressed?, name?, designation?, placement?, color? (null clears)}
+// {fixed?, suppressed?, name?, designation?, placement?, color? (null clears), flexible?, configuration?}
 val asmSetOccurrence(std::uint32_t handle, std::uint32_t id, val changes) {
     return withSession(handle, [&](Session& s) {
         if (!isObject(changes)) throw InputError("changes must be an object");
@@ -2034,7 +2077,11 @@ val asmSetOccurrence(std::uint32_t handle, std::uint32_t id, val changes) {
             label = optionalBool(changes, "suppressed", false, "changes") ? "Suppress component" : "Unsuppress component";
         if (present(changes["placement"])) label = "Move component";
         if (present(changes["configuration"])) label = "Component configuration";
+        if (present(changes["flexible"]))
+            label = optionalBool(changes, "flexible", false, "changes") ? "Flexible subassembly" : "Rigid subassembly";
         edit(s, label, [&](a::AssemblyDocument& d) {
+            if (present(changes["flexible"]))
+                check(d.setOccurrenceFlexible(id, optionalBool(changes, "flexible", false, "changes")));
             if (present(changes["fixed"])) check(d.setFixed(id, optionalBool(changes, "fixed", false, "changes")));
             if (present(changes["suppressed"]))
                 check(d.setOccurrenceSuppressed(id, optionalBool(changes, "suppressed", false, "changes")));
@@ -2054,6 +2101,23 @@ val asmSetOccurrence(std::uint32_t handle, std::uint32_t id, val changes) {
     });
 }
 
+// A part of a flexible subassembly (path [occurrence, ...part]) or a top-level occurrence:
+// {placement?, fixed?}. The placement of a flexible part is kept in the occurrence, not in the definition.
+val asmSetComponent(std::uint32_t handle, val path, val changes) {
+    return withSession(handle, [&](Session& s) {
+        const a::OccurrencePath p = pathFromJs(path, "path");
+        if (!isObject(changes)) throw InputError("changes must be an object");
+        std::string label = "Edit component";
+        if (present(changes["fixed"])) label = optionalBool(changes, "fixed", false, "changes") ? "Fix component" : "Float component";
+        if (present(changes["placement"])) label = "Move component";
+        edit(s, label, [&](a::AssemblyDocument& d) {
+            if (present(changes["fixed"])) check(d.setComponentFixed(p, optionalBool(changes, "fixed", false, "changes")));
+            if (present(changes["placement"])) check(d.setComponentPlacement(p, transformFromJs(changes["placement"], "changes.placement")));
+        });
+        return success(val(true));
+    });
+}
+
 val asmSetProperties(std::uint32_t handle, std::uint32_t definition, val properties) {
     return withSession(handle, [&](Session& s) {
         edit(s, "Properties", [&](a::AssemblyDocument& d) {
@@ -2068,7 +2132,10 @@ val asmAddMate(std::uint32_t handle, val spec) {
     return withSession(handle, [&](Session& s) {
         a::MateSpec m = mateFromJs(spec);
         a::MateId id = 0;
-        edit(s, "Add " + mateTypeName(m.type) + " mate", [&](a::AssemblyDocument& d) { id = take(d.addMate(m)); });
+        // definition: the subassembly the mate is written into (paths are relative to it).
+        std::optional<a::DefinitionId> container;
+        if (present(spec["definition"])) container = requireId(spec["definition"], "mate.definition");
+        edit(s, "Add " + mateTypeName(m.type) + " mate", [&](a::AssemblyDocument& d) { id = take(d.addMate(m, container)); });
         return success(val(static_cast<double>(id)));
     });
 }
@@ -2122,35 +2189,53 @@ val asmRedo(std::uint32_t handle) {
 
 // ---- drag
 
-// Starts dragging the top-level occurrence at the world point `point` (the grabbed point).
-val asmDragBegin(std::uint32_t handle, std::uint32_t occurrence, val point) {
+// Starts dragging the component `path` at the world point `point` (the grabbed point): a
+// top-level occurrence ([id]) or a part of a flexible subassembly ([occurrence, ...part]).
+val dragBegin(std::uint32_t handle, const a::OccurrencePath& path, const val& point) {
     return withSession(handle, [&](Session& s) {
         requireNoDrag(s);
         const a::AssemblyDocument& doc = s.history.document();
-        const a::Occurrence* o = doc.findOccurrence(occurrence);
-        if (!o || doc.parentOf(occurrence) != doc.root())
-            throw InputError("occurrence " + std::to_string(occurrence) + " is not a top-level component");
+        const a::Occurrence* o = doc.findOccurrence(path[0]);
+        if (!o || doc.parentOf(path[0]) != doc.root())
+            throw InputError("occurrence " + std::to_string(path[0]) + " is not a top-level component");
+        if (path.size() == 1 && o->flexible)
+            throw InputError("component '" + o->name + "' is a flexible subassembly: drag one of its parts");
+        if (path.size() > 1 && !o->flexible)
+            throw InputError("component '" + o->name + "' is a rigid subassembly: drag it as a whole or make it flexible");
         if (o->fixed) throw InputError("component '" + o->name + "' is fixed");
+        if (path.size() > 1) {
+            for (const auto& [full, pose] : take(doc.flexibleComponents(path[0])))
+                if (full == path && pose.fixed) throw InputError("the part of '" + o->name + "' is fixed");
+        }
         const a::Vec3 world = vec3(point, "point");
         s.drag = doc;
-        s.dragOccurrence = occurrence;
-        s.dragLocal = o->placement.inverse().applyToPoint(world);
+        s.dragOccurrence = path[0];
+        s.dragPath = path;
+        s.dragLocal = take(doc.worldPlacement(path)).inverse().applyToPoint(world);
         val out = val::object();
         out.set("localPoint", jsVec(s.dragLocal));
         return success(out);
     });
 }
 
+val asmDragBegin(std::uint32_t handle, std::uint32_t occurrence, val point) {
+    return dragBegin(handle, a::OccurrencePath{occurrence}, point);
+}
+
+val asmDragBeginComponent(std::uint32_t handle, val path, val point) {
+    return dragBegin(handle, pathFromJs(path, "path"), point);
+}
+
 // Moves the grabbed point towards `target` (world) with the mates kept: {report, placements}.
 val asmDragMove(std::uint32_t handle, val target) {
     return withSession(handle, [&](Session& s) {
         if (!s.drag) throw InputError("no drag in progress (dragBegin)");
-        a::DocumentSolveReport report = take(s.drag->drag(s.dragOccurrence, s.dragLocal, vec3(target, "target")));
-        const a::Occurrence* o = s.drag->findOccurrence(s.dragOccurrence);
+        a::DocumentSolveReport report = take(s.drag->dragComponent(s.dragPath, s.dragLocal, vec3(target, "target")));
+        const a::Transform world = take(s.drag->worldPlacement(s.dragPath));
         val out = val::object();
         out.set("solve", solveReportToJs(report));
-        out.set("placement", transformToJs(o->placement));
-        out.set("grabbed", jsVec(o->placement.applyToPoint(s.dragLocal)));
+        out.set("placement", transformToJs(world));
+        out.set("grabbed", jsVec(world.applyToPoint(s.dragLocal)));
         out.set("placements", placedToJs(*s.drag, take(s.drag->placedParts())));
         return success(out);
     });
@@ -2513,10 +2598,19 @@ val asmAddExplodedView(std::uint32_t handle, val spec) {
         for (const val& st : arrayItems(spec["steps"], "view.steps")) {
             const std::string what = "view.steps[" + std::to_string(i++) + "]";
             a::ExplodeStep step;
-            step.occurrences = idList(st["occurrences"], what + ".occurrences");
+            if (present(st["occurrences"])) step.occurrences = idList(st["occurrences"], what + ".occurrences");
+            // nested: paths [top-level occurrence, ..., nested occurrence] moved with their parts.
+            if (present(st["nested"])) {
+                std::size_t n = 0;
+                for (const val& np : arrayItems(st["nested"], what + ".nested"))
+                    step.nested.push_back(pathFromJs(np, what + ".nested[" + std::to_string(n++) + "]"));
+            }
             step.direction = vec3(st["direction"], what + ".direction");
             step.distance = requireNumber(st["distance"], what + ".distance");
-            if (step.occurrences.empty()) throw InputError(what + ".occurrences must not be empty");
+            if (step.occurrences.empty() && step.nested.empty())
+                throw InputError(what + ".occurrences or .nested must not be empty");
+            for (const a::OccurrencePath& np : step.nested)
+                if (np.size() < 2) throw InputError(what + ".nested paths need at least two occurrences");
             if (!(step.direction.norm() > 1e-12)) throw InputError(what + ".direction must not be zero");
             step.direction.normalize();
             for (a::OccurrenceId id : step.occurrences) {
@@ -2525,6 +2619,7 @@ val asmAddExplodedView(std::uint32_t handle, val spec) {
             }
             view.steps.push_back(std::move(step));
         }
+        take(a::explodedNestedOffsets(s.history.document(), view, 1.0));  // nested paths exist
         std::size_t index = 0;
         edit(s, "Add exploded view", [&](a::AssemblyDocument& d) { index = d.addExplodedView(view); }, false);
         return success(val(static_cast<double>(index)));
@@ -2561,8 +2656,7 @@ val asmTessellate(std::uint32_t handle, val options) {
         }
         p.inParallel = bendcore::wasm::threaded();  // BRepMesh on OSD_ThreadPool with pthreads
         p.requireAllFaces = false;
-        const auto overrides = overridesFromJs(doc, options);
-        const auto placed = take(doc.placedParts(overrides ? &*overrides : nullptr));
+        const auto placed = take(placedWith(doc, overridesFromJs(doc, options)));
         val meshes = val::object();
         std::set<a::DefinitionId> done;
         for (const a::PlacedOccurrence& pl : placed) {
@@ -2594,8 +2688,7 @@ val asmTessellate(std::uint32_t handle, val options) {
 val asmPlacements(std::uint32_t handle, val options) {
     return withSession(handle, [&](Session& s) {
         const a::AssemblyDocument& doc = s.active();
-        const auto overrides = overridesFromJs(doc, options);
-        return success(placedToJs(doc, take(doc.placedParts(overrides ? &*overrides : nullptr))));
+        return success(placedToJs(doc, take(placedWith(doc, overridesFromJs(doc, options)))));
     });
 }
 
@@ -2827,8 +2920,7 @@ val asmSection(std::uint32_t handle, val plane, double deflection, val options) 
     return withSession(handle, [&](Session& s) {
         namespace wa = bendcore::wasm_analysis;
         const a::AssemblyDocument& doc = s.active();
-        const auto overrides = overridesFromJs(doc, options);
-        const auto placed = take(doc.placedParts(overrides ? &*overrides : nullptr));
+        const auto placed = take(placedWith(doc, overridesFromJs(doc, options)));
         double area = 0.0;
         std::uint32_t cut = 0;
         val lines = val::array();
@@ -3369,6 +3461,8 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmUndo", &asmUndo);
     emscripten::function("asmRedo", &asmRedo);
     emscripten::function("asmDragBegin", &asmDragBegin);
+    emscripten::function("asmDragBeginComponent", &asmDragBeginComponent);
+    emscripten::function("asmSetComponent", &asmSetComponent);
     emscripten::function("asmDragMove", &asmDragMove);
     emscripten::function("asmDragEnd", &asmDragEnd);
     emscripten::function("asmDragCancel", &asmDragCancel);

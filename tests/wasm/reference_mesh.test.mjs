@@ -243,7 +243,7 @@ describe('assembly reference mesh', () => {
       assert.ok(near(doc.state().referenceMeshes[0].properties.min[2], 0, 1e-9));
       doc.redo();
       const text = doc.save();
-      assert.equal(JSON.parse(text).version, 5);
+      assert.ok(JSON.parse(text).version >= 7);
       loaded = assembly.loadDocument(text).document;
       const m = loaded.state().referenceMeshes[0];
       assert.equal(m.fileName, 'cube.stl');

@@ -202,6 +202,12 @@ PartResolver filePartResolver(std::shared_ptr<const modeling::FeatureRegistry> r
 enum class DefinitionKind { Part, Assembly };
 
 
+// Положение и фиксация компонента гибкой подсборки (Occurrence::flexComponents).
+struct FlexiblePose {
+    Transform placement;  // деталь в СК вхождения подсборки
+    bool fixed = false;   // компонент неподвижен относительно мира
+};
+
 struct Occurrence {
     OccurrenceId id = 0;
     std::string name;
@@ -216,6 +222,15 @@ struct Occurrence {
     // Вхождение из файла внешней подсборки: его ID в том файле (ссылки сопряжений
     // сохраняются через этот ID, docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 10).
     std::optional<OccurrenceId> sourceId;
+    // Подсборка, вставленная гибкой (только верхний уровень, docs/assembly/ASSEMBLY_DOCUMENT.md,
+    // раздел 16): её компоненты — переменные решателя верхнего уровня, а сопряжения определения
+    // подсборки входят в общую систему. Положения компонентов хранит вхождение (flexComponents),
+    // поэтому два вхождения одной подсборки стоят в разных положениях.
+    bool flexible = false;
+    // Компонент гибкой подсборки: ключ — путь компонента внутри вхождения (path[1..] полного
+    // пути, без самого вхождения), значение — положение детали в СК вхождения. Недостающие
+    // записи берутся из определения; записи исчезнувших компонентов отбрасываются при решении.
+    std::map<OccurrencePath, FlexiblePose> flexComponents;
 };
 
 // Новая зеркальная деталь (исполнение по ГОСТ 2.113): связь с исходной деталью-определением и
@@ -225,32 +240,6 @@ struct MirrorLink {
     std::string plane;     // зеркалируемая плоскость СК исходной детали: YZ, XZ или XY
     std::string document;  // документ производной детали (DerivedPart, зеркало plane); пусто — форма зеркальна геометрически
     bool operator==(const MirrorLink&) const = default;
-};
-
-struct Definition {
-    DefinitionId id = 0;
-    DefinitionKind kind = DefinitionKind::Part;
-    std::string name;
-    PartProperties properties;
-    // Деталь:
-    TopoDS_Shape shape;
-    std::shared_ptr<const modeling::NamedShape> elementMap;  // может отсутствовать
-    std::shared_ptr<const kernel::TopologyIndex> topology;
-    std::string source;     // путь/ID документа детали; пусто — форма задана напрямую
-    std::uint32_t revision = 0;  // растёт при каждой замене геометрии
-    std::vector<PartFeaturePattern> partPatterns;  // массивы операций детали (PartData::patterns)
-    std::optional<MirrorLink> mirror;  // новая зеркальная деталь (формат v9)
-    std::shared_ptr<const std::string> partDocument;  // PartData::document (не пишется в файл)
-    std::optional<kernel::AssemblyColor> color;
-    std::vector<kernel::FaceColor> faceColors;
-    // Сборка:
-    std::vector<Occurrence> occurrences;
-    // Сборка с непустым source — внешняя подсборка (документ сборки в отдельном файле):
-    // её состав только для чтения. external — определение создано при загрузке внешней
-    // подсборки (принадлежит её файлу).
-    bool external = false;
-    // Деталь: источник не загрузился и встроенной геометрии нет (shape пуст) — причина.
-    std::string loadError;
 };
 
 // ---- справочная сетка (docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 14)
@@ -402,6 +391,37 @@ struct DocumentMate {
     bool broken() const { return !brokenReason.empty(); }
 };
 
+struct Definition {
+    DefinitionId id = 0;
+    DefinitionKind kind = DefinitionKind::Part;
+    std::string name;
+    PartProperties properties;
+    // Деталь:
+    TopoDS_Shape shape;
+    std::shared_ptr<const modeling::NamedShape> elementMap;  // может отсутствовать
+    std::shared_ptr<const kernel::TopologyIndex> topology;
+    std::string source;     // путь/ID документа детали; пусто — форма задана напрямую
+    std::uint32_t revision = 0;  // растёт при каждой замене геометрии
+    std::vector<PartFeaturePattern> partPatterns;  // part feature patterns (PartData::patterns)
+    std::optional<MirrorLink> mirror;  // new mirrored part (format v9)
+    std::shared_ptr<const std::string> partDocument;  // PartData::document (not written to file)
+    std::optional<kernel::AssemblyColor> color;
+    std::vector<kernel::FaceColor> faceColors;
+    // Сборка:
+    std::vector<Occurrence> occurrences;
+    // Сопряжения определения сборки (пути ссылок — от вхождений этого определения: path[0] —
+    // вхождение в нём). Решаются, только когда подсборка вставлена гибкой (Occurrence::flexible);
+    // у жёсткой вставки они не используются. У внешней подсборки — сопряжения её файла (только
+    // для чтения, не сохраняются: файл подсборки читается заново).
+    std::vector<DocumentMate> mates;
+    // Сборка с непустым source — внешняя подсборка (документ сборки в отдельном файле):
+    // её состав только для чтения. external — определение создано при загрузке внешней
+    // подсборки (принадлежит её файлу).
+    bool external = false;
+    // Деталь: источник не загрузился и встроенной геометрии нет (shape пуст) — причина.
+    std::string loadError;
+};
+
 // ---- решение
 
 // Состояние предельного сопряжения в решении (метод активного набора).
@@ -412,7 +432,9 @@ struct DocumentMateLimit {
 };
 
 struct DocumentSubsystem {
-    std::vector<OccurrenceId> occurrences;  // нефиксированные вхождения верхнего уровня
+    std::vector<OccurrenceId> occurrences;  // вхождения верхнего уровня (у гибкой подсборки — она сама, один раз)
+    // Компоненты подсистемы: [вхождение] у жёсткого, полный путь детали у компонента гибкой подсборки.
+    std::vector<OccurrencePath> components;
     std::vector<MateId> mates;
     std::vector<DocumentMateLimit> limits;
     SubsystemStatus status = SubsystemStatus::Solved;
@@ -661,6 +683,9 @@ struct ExplodeStep {
     std::vector<OccurrenceId> occurrences;  // вхождения верхнего уровня
     Vec3 direction = Vec3::UnitZ();         // мировая СК
     double distance = 0.0;                  // мм
+    // Вложенные вхождения (полные пути длиной не меньше 2): смещаются вместе со своим составом,
+    // остальные вхождения родителя остаются на месте (docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 7).
+    std::vector<OccurrencePath> nested;
 };
 
 struct ExplodedView {
@@ -829,27 +854,52 @@ public:
     // ---- сопряжения
     // Ошибки: InvalidInput (путь, элемент, имя не найдено, экземпляр массива), Unsupported
     // (геометрия элемента), ошибки prepareMate решателя.
-    kernel::Result<MateId> addMate(MateSpec spec);
+    // container — определение сборки, в которое пишется сопряжение (пути ссылок от его
+    // вхождений: path[0] — вхождение в нём); пусто — верхний уровень. Сопряжения определения
+    // решаются у вхождений, вставленных гибкими (раздел 16). Внешняя подсборка только для чтения.
+    kernel::Result<MateId> addMate(MateSpec spec, std::optional<DefinitionId> container = {});
     Status removeMate(MateId id);
     // Новое описание сопряжения с тем же ID (ссылки разрешаются заново). При ошибке не меняется.
     Status editMate(MateId id, MateSpec spec);
     Status setMateSuppressed(MateId id, bool suppressed);
     const std::vector<DocumentMate>& mates() const { return mates_; }
+    // Сопряжение верхнего уровня или определения подсборки.
     const DocumentMate* findMate(MateId id) const;
+    // Определение, в котором лежит сопряжение (корень — верхний уровень).
+    std::optional<DefinitionId> mateContainer(MateId id) const;
 
     // Сущность ссылки в СК вхождения верхнего уровня path[0] и в мировой СК.
     kernel::Result<Entity> resolveEntity(const GeometryRef& ref) const;
     kernel::Result<Entity> worldEntity(const GeometryRef& ref) const;
+
+    // ---- гибкие подсборки (раздел 16)
+    // Гибкая подсборка: её детали — компоненты решателя верхнего уровня, сопряжения определения
+    // входят в общую систему, положения хранит вхождение. Вставка жёсткой подсборки — тело с
+    // положениями определения. Включение сохраняет текущие положения деталей (по определению),
+    // выключение отбрасывает положения вхождения. Ошибки InvalidInput: не верхний уровень, не
+    // сборка, экземпляр или исходное вхождение массива, ссылка жёсткого сопряжения (rigid).
+    Status setOccurrenceFlexible(OccurrenceId id, bool flexible);
+    // Деталь гибкой подсборки: положение в СК вхождения верхнего уровня path[0] / фиксация.
+    // Ошибки InvalidInput: путь не ведёт к детали гибкого вхождения.
+    Status setComponentPlacement(const OccurrencePath& path, const Transform& placement);
+    Status setComponentFixed(const OccurrencePath& path, bool fixed);
+    // Пути деталей вхождения в порядке обхода (без подавленных), положение и фиксация каждой.
+    kernel::Result<std::vector<std::pair<OccurrencePath, FlexiblePose>>> flexibleComponents(OccurrenceId id) const;
 
     // Решает сопряжения, записывает положения вхождений верхнего уровня и пересчитывает массивы.
     kernel::Result<DocumentSolveReport> solve(const SolverOptions& options = {});
     // Перетаскивание точки localPoint (СК вхождения) к target (мировая СК) с учётом сопряжений.
     kernel::Result<DocumentSolveReport> drag(OccurrenceId occurrence, const Vec3& localPoint, const Vec3& target,
                                              const SolverOptions& options = {});
-    // Модель решателя без решения: компонент i — вхождение occurrenceOf[i].
+    // То же для компонента по пути: [вхождение] или деталь гибкой подсборки (localPoint — в СК детали).
+    kernel::Result<DocumentSolveReport> dragComponent(const OccurrencePath& component, const Vec3& localPoint,
+                                                      const Vec3& target, const SolverOptions& options = {});
+    // Модель решателя без решения: компонент i — вхождение верхнего уровня occurrenceOf[i]
+    // (жёсткое тело) или деталь componentPath[i] гибкой подсборки.
     struct SolverModel {
         Assembly assembly;
-        std::vector<OccurrenceId> occurrenceOf;
+        std::vector<OccurrenceId> occurrenceOf;      // вхождение верхнего уровня компонента i
+        std::vector<OccurrencePath> componentPath;   // путь компонента i: [вхождение] или путь детали гибкой подсборки
         std::map<MateId, MateId> documentMateOf;  // ID решателя → ID документа
         std::vector<MateId> brokenMates;  // помечены сломанными и пропущены
         std::vector<MateId> suppressedMates;  // подавлены (или вхождение подавлено)
@@ -994,8 +1044,11 @@ public:
 
     // ---- развёртка
     // overrides — мировые положения вхождений верхнего уровня вместо текущих (разнесённый вид).
+    // nestedOffsets — смещения (мировая СК) вложенных вхождений вместе с их составом
+    // (explodedNestedOffsets), складываются по префиксам пути.
     kernel::Result<std::vector<PlacedOccurrence>> placedParts(
-        const std::map<OccurrenceId, Transform>* overrides = nullptr) const;
+        const std::map<OccurrenceId, Transform>* overrides = nullptr,
+        const std::map<OccurrencePath, Vec3>* nestedOffsets = nullptr) const;
 
     // ---- разнесённые виды
     std::size_t addExplodedView(ExplodedView view);
@@ -1015,9 +1068,12 @@ public:
     Status saveFile(const std::string& path, const SaveOptions& options = {}) const;
     static kernel::Result<LoadedAssembly> loadFile(const std::string& path,
                                                    std::shared_ptr<const modeling::FeatureRegistry> registry);
-    // v9 — массивы уровня 2, пропуск «skip», зеркальная деталь «mirror» (раздел 5); v10 — датчики "sensors" и настройки визуализации "visualization" (docs/assembly/ANALYSIS.md); v8 — переопределённая масса покупного изделия (свойства определения "massOverride", "centerOfMass") и
-    // пороги анализа "analysis" (docs/assembly/ANALYSIS.md); v6 — сопряжения уровня 2 (valueMax, extra,
-    // lockRotation, lockPhase); v5 — сохранённые «sections» и «measurements», v4 — справочные сетки «referenceMeshes», v3 — таблица исполнений «configurations»
+    // v10 — датчики "sensors" и настройки визуализации "visualization" (docs/assembly/ANALYSIS.md); v9 — массивы уровня 2,
+    // пропуск «skip», зеркальная деталь «mirror» (раздел 5); v8 — переопределённая масса покупного изделия (свойства
+    // определения "massOverride", "centerOfMass") и пороги анализа "analysis"; v7 — гибкие подсборки (флаг и положения
+    // компонентов у вхождения, сопряжения определений, вложенные вхождения в шагах разнесённого вида);
+    // v6 — сопряжения уровня 2 (valueMax, extra, lockRotation, lockPhase); v5 — сохранённые «sections» и «measurements»,
+    // v4 — справочные сетки «referenceMeshes», v3 — таблица исполнений «configurations»
     // (v1–v3 читаются).
     static constexpr int kFormatVersion = 10;
 
@@ -1034,6 +1090,23 @@ private:
     Status mergeExternal(DefinitionId target, const AssemblyDocument& sub, const std::string& subSource);
     bool containsDefinition(DefinitionId container, DefinitionId target) const;
     kernel::Result<DefinitionId> terminalDefinition(const OccurrencePath& path) const;
+    // Гибкая подсборка (path[0] — вхождение верхнего уровня, путь ведёт к детали) и ключ положения.
+    const Occurrence* flexibleTop(const OccurrencePath& path) const;
+    Transform flexiblePlacementOf(const Occurrence& top, const OccurrencePath& relative) const;
+    // Положение компонента-тела в мире: вхождение верхнего уровня или деталь гибкой подсборки.
+    kernel::Result<Transform> componentPose(const OccurrencePath& path) const;
+    // Сущность ссылки в СК самой детали (компонент гибкой подсборки).
+    kernel::Result<Entity> localEntityForBound(const GeometryRef& ref, const BoundElement& bound) const;
+    bool sameComponent(const GeometryRef& a, const GeometryRef& b) const;
+    // Все списки сопряжений: верхнего уровня и определений.
+    std::vector<std::vector<DocumentMate>*> mateLists();
+    std::vector<const std::vector<DocumentMate>*> mateLists() const;
+    void eraseMatesIf(const std::function<bool(const DocumentMate&)>& pred);
+    // Приводит flexComponents гибкого вхождения к составу определения (недостающие — из определения).
+    void syncFlexible(Occurrence& top);
+    std::vector<std::pair<OccurrencePath, FlexiblePose>> flexiblePoseList(const Occurrence& top, bool skipSuppressed) const;
+    void revalidateList(std::vector<DocumentMate>& list, ReplaceReport& report);
+    Status checkMateContainer(DefinitionId container) const;
     Status bindSide(const GeometryRef& ref, BoundElement& bound, bool requireElement) const;
     // Перепроверяет все сопряжения после изменения определений.
     void revalidateMates(ReplaceReport& report);
@@ -1051,12 +1124,14 @@ private:
     // Привязка ссылки через экземпляр (path[0] по instance); ошибка — экземпляра нет.
     Status resolveInstanceRef(GeometryRef& ref) const;
     kernel::Result<DocumentSolveReport> solvePass(const SolverOptions& options);
+    void applyPoses(const SolverModel& model, const std::vector<Transform>& poses);
     kernel::Result<SolverModel> buildSolverModelWith(const std::set<OccurrenceId>& extraInstances) const;
     kernel::Result<PatternId> addPattern(PatternKind kind, OccurrenceId seed, std::optional<OccurrenceId> reference,
                                          PatternSpec spec);
     void collectPlaced(DefinitionId def, const Transform& world, OccurrencePath& path, const std::string& prefix,
                        const std::map<OccurrenceId, Transform>* overrides,
-                       std::vector<PlacedOccurrence>& out) const;
+                       const std::map<OccurrencePath, Vec3>* nested, const Vec3& carry, const Occurrence* flexible,
+                       const Transform& flexibleWorld, std::vector<PlacedOccurrence>& out) const;
     kernel::Result<std::uint32_t> resolveIndex(const GeometryRef& ref) const;
     // Элемент детали в мировых координатах и его индекс; ошибка — причина висячей ссылки.
     kernel::Result<TopoDS_Shape> worldElementOf(const GeometryRef& ref) const;
@@ -1083,6 +1158,9 @@ private:
     std::vector<ExplodedView> views_;
     OccurrenceId nextOccurrence_ = 1;
     MateId nextMate_ = 1;
+    // Идентификаторы сопряжений внешних подсборок (не сохраняются: файл подсборки читается
+    // заново): отдельное пространство, чтобы не сдвигать nextMate_.
+    MateId nextExternalMate_ = 0x80000000u;
     PatternId nextPattern_ = 1;
     std::vector<ReferenceMeshComponent> meshes_;
     std::vector<modeling::SavedSection> sections_;
@@ -1112,6 +1190,11 @@ kernel::Result<Transform> fromLocation(const TopLoc_Location& location);
 // Мировые положения вхождений верхнего уровня в разнесённом виде: шаг s (с 0) выполнен на
 // clamp(progress − s, 0, 1); смещения шагов суммируются. Документ не меняется.
 kernel::Result<std::map<OccurrenceId, Transform>> explodedPlacements(const AssemblyDocument& document,
+                                                                     const ExplodedView& view, double progress);
+// Смещения вложенных вхождений (шаги ExplodeStep::nested) при том же progress: ключ — полный
+// путь, значение — смещение в мировой СК (смещения одного пути из разных шагов суммируются).
+// Ошибка InvalidInput — путь не существует или короче 2.
+kernel::Result<std::map<OccurrencePath, Vec3>> explodedNestedOffsets(const AssemblyDocument& document,
                                                                      const ExplodedView& view, double progress);
 
 // CSV таблицы исполнений сборки — тем же кодом, что у деталей (modeling::configurationTableToCsv,

@@ -302,6 +302,12 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   const [mateRequest, setMateRequest] = useState<{ type: MateType; serial: number } | null>(null);
   const [hole, setHole] = useState<PickedElement | null>(null);
   const [selectedComponent, setSelectedComponent] = useState<number | null>(null);
+  /** Nested occurrence picked in the tree (path of two or more ids), for exploded-view steps. */
+  const [selectedNested, setSelectedNested] = useState<number[] | null>(null);
+  useEffect(() => {
+    // The nested pick belongs to the selected top-level component only.
+    setSelectedNested((n) => (n && n[0] !== selectedComponent ? null : n));
+  }, [selectedComponent]);
   const [bomMode, setBomMode] = useState<'flat' | 'structured'>('flat');
   const [bom, setBom] = useState<Bom | null>(null);
   const [configTable, setConfigTable] = useState<AssemblyConfigurationTableInfo | null>(null);
@@ -1067,7 +1073,9 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     try {
       await queueRef.current;
       const entity = (await doc.element({ path, kind: 'face', index: face })).entity;
-      await doc.dragBegin(path[0], point);
+      // A part of a flexible subassembly is grabbed itself; a rigid subassembly moves as a whole.
+      if (state?.occurrences.find((o) => o.id === path[0])?.flexible && path.length > 1) await doc.dragBeginComponent(path, point);
+      else await doc.dragBegin(path[0], point);
       setSelectedComponent(path[0]);
       setError(null);
       return { planeNormal: entity?.type === 'plane' && entity.direction ? (entity.direction as V3) : null };
@@ -1467,6 +1475,9 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               state={state}
               selectedComponent={selectedComponent}
               onSelectComponent={setSelectedComponent}
+              selectedNested={selectedNested}
+              onSelectNested={setSelectedNested}
+              onSetFlexible={(id, flexible) => void run((d) => d.setOccurrence(id, { flexible }))}
               onSetFixed={(id, fixed) => void run((d) => d.setOccurrence(id, { fixed }))}
               onSetSuppressed={(id, suppressed) => void run((d) => d.setOccurrence(id, { suppressed }))}
               onRemoveComponent={(id) => {
@@ -1758,6 +1769,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               view={explode.view}
               progress={explode.progress}
               selectedComponent={selectedComponent}
+              selectedNested={selectedNested}
               onSelectView={(v) => onExplode(v, 0)}
               onProgress={(p) => onExplode(explode.view, p)}
               onAddView={(view) => {

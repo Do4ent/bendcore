@@ -128,12 +128,26 @@ Status AssemblyHistory::setComponentSuppressed(OccurrenceId id, bool suppressed)
                  [&](AssemblyDocument& d) { return d.setOccurrenceSuppressed(id, suppressed); }, options_.solveAfterEdit);
 }
 
-Result<MateId> AssemblyHistory::addMate(MateSpec spec) {
+Status AssemblyHistory::setFlexible(OccurrenceId id, bool flexible) {
+    return apply(flexible ? "Flexible subassembly" : "Rigid subassembly",
+                 [&](AssemblyDocument& d) { return d.setOccurrenceFlexible(id, flexible); }, options_.solveAfterEdit);
+}
+
+Status AssemblyHistory::moveFlexibleComponent(const OccurrencePath& path, const Transform& placement) {
+    return apply("Move component", [&](AssemblyDocument& d) { return d.setComponentPlacement(path, placement); });
+}
+
+Status AssemblyHistory::setFlexibleComponentFixed(const OccurrencePath& path, bool fixed) {
+    return apply(fixed ? "Fix component" : "Float component",
+                 [&](AssemblyDocument& d) { return d.setComponentFixed(path, fixed); }, options_.solveAfterEdit);
+}
+
+Result<MateId> AssemblyHistory::addMate(MateSpec spec, std::optional<DefinitionId> container) {
     MateId id = 0;
     auto s = apply(
         "Add mate",
         [&](AssemblyDocument& d) -> Status {
-            auto r = d.addMate(std::move(spec));
+            auto r = d.addMate(std::move(spec), container);
             if (!r) return r.error();
             id = r.value();
             return std::monostate{};

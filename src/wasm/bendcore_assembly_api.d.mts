@@ -330,6 +330,8 @@ export interface MateSpec {
    *  aligned gives +angle, anti-aligned −angle (flip). */
   extra?: GeometryRef[];
   name?: string;
+  /** Subassembly definition the mate is written into (paths relative to it). */
+  definition?: number;
 }
 
 export interface PartProperties {
@@ -398,6 +400,10 @@ export interface OccurrenceInfo {
   /** The DOF belong to a subsystem of several occurrences. */
   dofShared?: boolean;
   children?: OccurrenceInfo[];
+  /** Subassembly inserted as flexible (top level only): its parts are solver variables. */
+  flexible?: boolean;
+  /** Parts of a flexible subassembly: path, placement in the occurrence frame, fixed. */
+  components?: { path: number[]; placement: Placement; fixed: boolean }[];
 }
 
 export interface MateInfo {
@@ -418,10 +424,14 @@ export interface MateInfo {
   suppressed: boolean;
   broken: string;
   status: MateStatus;
+  /** Assembly the mate is written into: 0 — the top level, otherwise a subassembly definition. */
+  definition?: number;
 }
 
 export interface SubsystemInfo {
   occurrences: number[];
+  /** [occurrence] of a rigid body or [occurrence, ...part] of a part of a flexible subassembly. */
+  components: number[][];
   mates: number[];
   status: 'Solved' | 'Conflicting' | 'NotConverged';
   dof: number;
@@ -470,6 +480,8 @@ export interface MirrorReport {
 
 export interface ExplodeStep {
   occurrences: number[];
+  /** Paths [top-level occurrence, ..., nested occurrence] moved together with their parts. */
+  nested?: number[][];
   direction: Vec3;
   /** mm */
   distance: number;
@@ -485,6 +497,8 @@ export interface AssemblyState {
   definitions: DefinitionInfo[];
   occurrences: OccurrenceInfo[];
   mates: MateInfo[];
+  /** Mates of subassembly definitions (solved at flexible occurrences); external ones are read-only. */
+  definitionMates: MateInfo[];
   patterns: PatternInfo[];
   explodedViews: ExplodedView[];
   solve: SolveReport;
@@ -903,8 +917,12 @@ export class AssemblyDocumentHandle {
       color?: number[] | null;
       /** Configuration of the component's part document ('' — as saved). */
       configuration?: string;
+      /** Subassembly flexible (parts are solver variables) or rigid (one body). */
+      flexible?: boolean;
     },
   ): void;
+  /** A part of a flexible subassembly by path [occurrence, ...part]. */
+  setComponent(path: number[], changes: { placement?: PlacementInput; fixed?: boolean }): void;
   setProperties(definition: number, properties: Partial<PartProperties>): void;
   addMate(spec: MateSpec): number;
   editMate(id: number, spec: MateSpec): void;
@@ -914,6 +932,7 @@ export class AssemblyDocumentHandle {
   undo(): void;
   redo(): void;
   dragBegin(occurrence: number, point: Vec3): { localPoint: Vec3 };
+  dragBeginComponent(path: number[], point: Vec3): { localPoint: Vec3 };
   dragMove(target: Vec3): { solve: SolveReport; placement: Placement; grabbed: Vec3; placements: PlacedPart[] };
   dragEnd(): void;
   dragCancel(): void;

@@ -43,7 +43,13 @@ public:
     Status setFixed(OccurrenceId id, bool fixed);
     Status setComponentSuppressed(OccurrenceId id, bool suppressed);
 
-    kernel::Result<MateId> addMate(MateSpec spec);
+    // Гибкая подсборка (docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 16): режим вхождения, положение и
+    // фиксация детали по пути — шаги отмены; режим решается в той же транзакции.
+    Status setFlexible(OccurrenceId id, bool flexible);
+    Status moveFlexibleComponent(const OccurrencePath& path, const Transform& placement);
+    Status setFlexibleComponentFixed(const OccurrencePath& path, bool fixed);
+
+    kernel::Result<MateId> addMate(MateSpec spec, std::optional<DefinitionId> container = {});
     Status editMate(MateId id, MateSpec spec);
     Status removeMate(MateId id);
     Status setMateSuppressed(MateId id, bool suppressed);

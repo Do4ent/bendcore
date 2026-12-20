@@ -393,7 +393,7 @@ TEST(AssemblyDocumentMatesLevel2, VersionFiveFileMigratesWithoutLevel2Fields) {
     }
     auto resaved = loaded.value().document.toJson();
     ASSERT_TRUE(resaved.ok());
-    EXPECT_NE(resaved.value().find(from), std::string::npos);
+    EXPECT_NE(resaved.value().find("\"version\": " + std::to_string(AssemblyDocument::kFormatVersion)), std::string::npos);
     // Версия новее текущей отвергается.
     std::string v7 = text.value();
     v7.replace(v7.find(from), from.size(), "\"version\": " + std::to_string(AssemblyDocument::kFormatVersion + 1));
