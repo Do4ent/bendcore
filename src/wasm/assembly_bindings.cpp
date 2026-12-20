@@ -17,6 +17,9 @@
 // shape, i.e. the indices of ElementRef::face / ElementRef::edge in mates.
 
 #include <bendcore/assembly_v2/analysis.hpp>
+#include <bendcore/assembly_v2/compare.hpp>
+#include <bendcore/assembly_v2/sensors.hpp>
+#include <bendcore/assembly_v2/visualization.hpp>
 #include <bendcore/assembly_v2/assembly_document.hpp>
 #include <bendcore/assembly_v2/bom.hpp>
 #include <bendcore/assembly_v2/fasteners.hpp>
@@ -846,6 +849,33 @@ val referenceMeshToJs(const a::AssemblyDocument& doc, const a::ReferenceMeshComp
 val savedSectionToJs(const a::AssemblyDocument& doc, const bendcore::modeling::SavedSection& e);
 val savedMeasurementToJs(const a::AssemblyMeasurementInfo& i);
 
+val sensorToJs(const a::AssemblySensor& e) {
+    val o = val::object();
+    o.set("id", e.id);
+    o.set("name", e.name);
+    o.set("kind", std::string(a::toString(e.kind)));
+    o.set("condition", std::string(a::toString(e.condition)));
+    o.set("threshold", e.threshold);
+    o.set("thresholdMax", e.thresholdMax);
+    val pa = val::array();
+    for (const a::OccurrencePath& p : e.a) pa.call<void>("push", idArray(p));
+    val pb = val::array();
+    for (const a::OccurrencePath& p : e.b) pb.call<void>("push", idArray(p));
+    o.set("a", pa);
+    o.set("b", pb);
+    o.set("measurement", e.measurement);
+    o.set("enabled", e.enabled);
+    return o;
+}
+
+val visualizationSettingsToJs(const a::VisualizationSettings& v) {
+    val o = val::object();
+    o.set("mode", std::string(a::toString(v.mode)));
+    o.set("property", v.property);
+    o.set("descending", v.descending);
+    return o;
+}
+
 val analysisSettingsToJs(const a::AnalysisSettings& st) {
     val o = val::object();
     o.set("clearanceThreshold", st.clearanceThreshold);
@@ -990,6 +1020,10 @@ val stateToJs(const Session& s) {
     for (const auto& i : doc.measurements()) measurements.call<void>("push", savedMeasurementToJs(i));
     out.set("measurements", measurements);
     out.set("analysis", analysisSettingsToJs(doc.analysisSettings()));
+    val sensors = val::array();
+    for (const a::AssemblySensor& e : doc.sensors()) sensors.call<void>("push", sensorToJs(e));
+    out.set("sensors", sensors);
+    out.set("visualization", visualizationSettingsToJs(doc.visualization()));
     return out;
 }
 
@@ -1546,6 +1580,248 @@ val asmSetAnalysisSettings(std::uint32_t handle, val changes) {
             check(d.setAnalysisSettings(st));
         }, false);
         return success(val(true));
+    });
+}
+
+// ---- comparison, visualization, sensors (docs/assembly/ANALYSIS.md, sections 8-10)
+
+val rgbToJs(const a::Rgb& c) {
+    val v = val::array();
+    for (double x : c) v.call<void>("push", x);
+    return v;
+}
+
+val changeToJs(const a::ComponentChange& c) {
+    val o = val::object();
+    o.set("kind", std::string(a::toString(c.kind)));
+    o.set("pathName", c.pathName);
+    o.set("pathA", idArray(c.pathA));
+    o.set("pathB", idArray(c.pathB));
+    o.set("definitionKind", std::string(c.definitionKind == a::DefinitionKind::Part ? "part" : "assembly"));
+    o.set("definitionA", c.definitionA);
+    o.set("definitionB", c.definitionB);
+    o.set("configurationA", c.configurationA);
+    o.set("configurationB", c.configurationB);
+    o.set("replaced", c.replaced);
+    o.set("configurationChanged", c.configurationChanged);
+    o.set("suppressionChanged", c.suppressionChanged);
+    o.set("suppressedA", c.suppressedA);
+    o.set("suppressedB", c.suppressedB);
+    o.set("geometryChanged", c.geometryChanged);
+    o.set("moved", c.moved);
+    o.set("shift", jsVec(c.shift));
+    o.set("shiftDistance", c.shiftDistance);
+    o.set("axis", jsVec(c.axis));
+    o.set("angle", c.angle);
+    o.set("parts", static_cast<double>(c.parts));
+    return o;
+}
+
+// `other` is the base (A) of the comparison: the handle of an open document or the text of a saved one;
+// the current document is B. options {positionTolerance?, angleTolerance?, geometryTolerance?} (mm, degrees).
+val asmCompare(std::uint32_t handle, val other, val options) {
+    return withSession(handle, [&](Session& s) {
+        a::CompareOptions o;
+        if (present(options)) {
+            o.positionTolerance = optionalNumber(options, "positionTolerance", o.positionTolerance, "options");
+            o.angleTolerance = optionalNumber(options, "angleTolerance", o.angleTolerance, "options");
+            o.geometryTolerance = optionalNumber(options, "geometryTolerance", o.geometryTolerance, "options");
+        }
+        std::optional<a::LoadedAssembly> loaded;
+        const a::AssemblyDocument* base = nullptr;
+        if (other.isNumber()) {
+            auto it = sessions().find(other.as<std::uint32_t>());
+            if (it == sessions().end()) throw InputError("unknown assembly handle " + std::to_string(other.as<std::uint32_t>()));
+            base = &it->second->history.document();
+        } else {
+            loaded = take(a::AssemblyDocument::fromJson(requireString(other, "other"), memoryLoadOptions()));
+            base = &loaded->document;
+        }
+        const a::AssemblyComparison r = take(a::compareAssemblies(*base, s.history.document(), o));
+        val changes = val::array();
+        for (const a::ComponentChange& c : r.changes) changes.call<void>("push", changeToJs(c));
+        val out = val::object();
+        out.set("changes", changes);
+        out.set("added", static_cast<double>(r.added));
+        out.set("removed", static_cast<double>(r.removed));
+        out.set("changed", static_cast<double>(r.changed));
+        out.set("unchanged", static_cast<double>(r.unchanged));
+        out.set("configurationA", r.configurationA);
+        out.set("configurationB", r.configurationB);
+        out.set("identical", r.identical());
+        return success(out);
+    });
+}
+
+a::VisualizationSettings visualizationFromJs(const val& v, a::VisualizationSettings base) {
+    if (!isObject(v)) throw InputError("changes must be an object");
+    if (present(v["mode"])) {
+        const std::string text = requireString(v["mode"], "changes.mode");
+        const auto m = a::visualizationModeFromString(text);
+        if (!m) throw InputError("changes.mode must be none, mass, material, count or property");
+        base.mode = *m;
+    }
+    base.property = optionalString(v, "property", base.property, "changes");
+    base.descending = optionalBool(v, "descending", base.descending, "changes");
+    return base;
+}
+
+// Colouring and the sorted list of the components; `options` overrides the settings of the document
+// ({mode, property, descending}) without changing it.
+val asmVisualization(std::uint32_t handle, val options) {
+    return withSession(handle, [&](Session& s) {
+        a::VisualizationSettings st = s.active().visualization();
+        if (present(options)) st = visualizationFromJs(options, st);
+        if (st.mode == a::VisualizationMode::None) {
+            val out = val::object();
+            out.set("settings", visualizationSettingsToJs(st));
+            out.set("components", val::array());
+            out.set("order", val::array());
+            out.set("legend", val::null());
+            return success(out);
+        }
+        const a::VisualizationReport r = take(a::visualizeAssembly(s.active(), st));
+        val comps = val::array();
+        for (const a::VisualizedComponent& c : r.components) {
+            val x = val::object();
+            x.set("path", idArray(c.path));
+            x.set("pathName", c.pathName);
+            x.set("definition", static_cast<double>(c.definition));
+            x.set("label", c.label);
+            x.set("hasValue", c.hasValue);
+            x.set("value", c.value ? val(*c.value) : val::null());
+            x.set("category", static_cast<double>(c.category));
+            x.set("color", rgbToJs(c.color));
+            x.set("rank", static_cast<double>(c.rank));
+            comps.call<void>("push", x);
+        }
+        val order = val::array();
+        for (std::size_t i : r.order) order.call<void>("push", static_cast<double>(i));
+        val legend = val::object();
+        legend.set("numeric", r.legend.numeric);
+        legend.set("unit", r.legend.unit);
+        legend.set("minimum", r.legend.minimum);
+        legend.set("maximum", r.legend.maximum);
+        legend.set("missingColor", rgbToJs(r.legend.missingColor));
+        val stops = val::array();
+        for (const a::LegendStop& g : r.legend.stops) {
+            val x = val::object();
+            x.set("t", g.t);
+            x.set("color", rgbToJs(g.color));
+            stops.call<void>("push", x);
+        }
+        legend.set("stops", stops);
+        val cats = val::array();
+        for (const a::LegendCategory& c : r.legend.categories) {
+            val x = val::object();
+            x.set("label", c.label);
+            x.set("color", rgbToJs(c.color));
+            x.set("count", static_cast<double>(c.count));
+            cats.call<void>("push", x);
+        }
+        legend.set("categories", cats);
+        val out = val::object();
+        out.set("settings", visualizationSettingsToJs(r.settings));
+        out.set("components", comps);
+        out.set("order", order);
+        out.set("legend", legend);
+        return success(out);
+    });
+}
+
+val asmSetVisualization(std::uint32_t handle, val changes) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, "Visualization", [&](a::AssemblyDocument& d) { check(d.setVisualization(visualizationFromJs(changes, d.visualization()))); }, false);
+        return success(val(true));
+    });
+}
+
+std::vector<a::OccurrencePath> pathsFromJs(const val& v, const std::string& what) {
+    std::vector<a::OccurrencePath> out;
+    if (!present(v)) return out;
+    for (const val& p : arrayItems(v, what)) out.push_back(pathFromJs(p, what + "[]"));
+    return out;
+}
+
+// spec {name?, kind: mass | clearance | distance, condition: less | greater | outside, threshold,
+// thresholdMax? (outside), a?: [path], b?: [path], measurement?, enabled?}; changes override `base`.
+a::AssemblySensor sensorFromJs(const val& spec, a::AssemblySensor base) {
+    if (!isObject(spec)) throw InputError("spec must be an object");
+    base.name = optionalString(spec, "name", base.name, "spec");
+    if (present(spec["kind"])) {
+        const auto k = a::sensorKindFromString(requireString(spec["kind"], "spec.kind"));
+        if (!k) throw InputError("spec.kind must be mass, clearance or distance");
+        base.kind = *k;
+    }
+    if (present(spec["condition"])) {
+        const auto c = a::sensorConditionFromString(requireString(spec["condition"], "spec.condition"));
+        if (!c) throw InputError("spec.condition must be less, greater or outside");
+        base.condition = *c;
+    }
+    base.threshold = optionalNumber(spec, "threshold", base.threshold, "spec");
+    base.thresholdMax = optionalNumber(spec, "thresholdMax", base.thresholdMax, "spec");
+    if (present(spec["a"])) base.a = pathsFromJs(spec["a"], "spec.a");
+    if (present(spec["b"])) base.b = pathsFromJs(spec["b"], "spec.b");
+    base.measurement = optionalString(spec, "measurement", base.measurement, "spec");
+    base.enabled = optionalBool(spec, "enabled", base.enabled, "spec");
+    return base;
+}
+
+val asmAddSensor(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        std::string id;
+        edit(s, "Add sensor", [&](a::AssemblyDocument& d) { id = take(d.addSensor(sensorFromJs(spec, {}))); }, false);
+        return success(val(id));
+    });
+}
+
+val asmEditSensor(std::uint32_t handle, val idValue, val changes) {
+    return withSession(handle, [&](Session& s) {
+        const std::string id = requireString(idValue, "id");
+        edit(s, "Edit sensor", [&](a::AssemblyDocument& d) {
+            for (const a::AssemblySensor& e : d.sensors())
+                if (e.id == id) return check(d.editSensor(id, sensorFromJs(changes, e)));
+            throw InputError("no sensor '" + id + "'");
+        }, false);
+        return success(val(true));
+    });
+}
+
+val asmRemoveSensor(std::uint32_t handle, val idValue) {
+    return withSession(handle, [&](Session& s) {
+        const std::string id = requireString(idValue, "id");
+        edit(s, "Remove sensor", [&](a::AssemblyDocument& d) { check(d.removeSensor(id)); }, false);
+        return success(val(true));
+    });
+}
+
+// Values and states of the sensors; newlyAlerted marks an alert that was not there at the previous call.
+val asmSensors(std::uint32_t handle) {
+    return withSession(handle, [&](Session& s) {
+        const a::SensorReport r = take(a::evaluateSensors(s.active()));
+        val list = val::array();
+        for (const a::SensorState& st : r.sensors) {
+            val x = val::object();
+            x.set("id", st.id);
+            x.set("name", st.name);
+            x.set("kind", std::string(a::toString(st.kind)));
+            x.set("condition", std::string(a::toString(st.condition)));
+            x.set("status", std::string(a::toString(st.status)));
+            x.set("value", st.value);
+            x.set("unit", st.unit);
+            x.set("threshold", st.threshold);
+            x.set("thresholdMax", st.thresholdMax);
+            x.set("newlyAlerted", st.newlyAlerted);
+            x.set("reason", st.reason);
+            x.set("pointA", jsVec(st.pointA));
+            x.set("pointB", jsVec(st.pointB));
+            list.call<void>("push", x);
+        }
+        val out = val::object();
+        out.set("sensors", list);
+        out.set("alerts", static_cast<double>(r.alerts));
+        out.set("newAlerts", static_cast<double>(r.newAlerts));
+        return success(out);
     });
 }
 
@@ -2920,6 +3196,13 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmMinimumDistance", &asmMinimumDistance);
     emscripten::function("asmCoaxiality", &asmCoaxiality);
     emscripten::function("asmSetAnalysisSettings", &asmSetAnalysisSettings);
+    emscripten::function("asmCompare", &asmCompare);
+    emscripten::function("asmVisualization", &asmVisualization);
+    emscripten::function("asmSetVisualization", &asmSetVisualization);
+    emscripten::function("asmAddSensor", &asmAddSensor);
+    emscripten::function("asmEditSensor", &asmEditSensor);
+    emscripten::function("asmRemoveSensor", &asmRemoveSensor);
+    emscripten::function("asmSensors", &asmSensors);
     emscripten::function("asmBom", &asmBom);
     emscripten::function("asmConfigurations", &asmConfigurations);
     emscripten::function("asmSetConfigurationTable", &asmSetConfigurationTable);

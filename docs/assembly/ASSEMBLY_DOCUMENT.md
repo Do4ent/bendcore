@@ -673,9 +673,19 @@ load 'parts/shaft.json' …»). Сломанное сопряжение сохр
 
 ### 10.5 Версии и миграция
 
-`AssemblyDocument::kFormatVersion = 8`. Версия новее — `Unsupported`; старее — миграция при
+`AssemblyDocument::kFormatVersion = 10`. Версия новее — `Unsupported`; старее — миграция при
 загрузке (`LoadReport::migrated`), сохранение всегда в текущей версии.
 
+- **v10**: датчики и настройки окраски (этап A5b, `docs/assembly/ANALYSIS.md`, разделы 8-10).
+  `"sensors"` — массив `{id, name, kind, condition, threshold, thresholdMax?, enabled, a, b,
+  measurement}`: `kind` — `mass`, `clearance`, `distance`; `condition` — `less`, `greater`,
+  `outside` (`thresholdMax` пишется только для `outside`); `a`/`b` — пути компонентов
+  (локальные id), `measurement` — id сохранённого измерения расстояния. Ключ пишется только при
+  наличии датчиков. `"visualization"` — `{mode, property, descending}`, пишется только при
+  отличии от значений по умолчанию (`none`, `designation`, по убыванию). **Миграция v9 и ниже
+  -> v10**: данные не меняются, датчиков нет, окраска выключена; `LoadReport::migrated = true`.
+  Ошибки: неверные `kind`/`condition`/`mode`, `thresholdMax < threshold` -> `ParseError`;
+  потерянные пути компонентов не ошибка (датчик получает состояние «потерян»).
 - **v8**: покупное изделие — в `properties` определения детали необязательные `"massOverride"`
   (кг, > 0) и `"centerOfMass"` (локальная СК детали, мм; только вместе с массой), и объект
   `"analysis"` с порогами анализа (раздел 6, `docs/assembly/ANALYSIS.md`, раздел 7). Ключи пишутся

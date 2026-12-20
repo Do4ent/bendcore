@@ -914,6 +914,38 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                                {"fastenerFilter", analysis_.fastenerFilter},
                                {"separateCoincidentFaces", analysis_.separateCoincidentFaces}};
         }
+        if (!sensors_.empty()) {
+            auto pathJson = [&](const OccurrencePath& p) {
+                json path = json::array();
+                for (std::size_t k = 0; k < p.size(); ++k) path.push_back(k == 0 ? p[0] : localId(p[k]));
+                return path;
+            };
+            json arr = json::array();
+            for (const AssemblySensor& e : sensors_) {
+                json o = {{"id", e.id},   {"name", e.name},           {"kind", toString(e.kind)},
+                          {"condition", toString(e.condition)},       {"threshold", e.threshold},
+                          {"enabled", e.enabled}};
+                if (e.condition == SensorCondition::OutsideRange) o["thresholdMax"] = e.thresholdMax;
+                if (e.kind != SensorKind::Distance) {
+                    json a = json::array();
+                    for (const OccurrencePath& p : e.a) a.push_back(pathJson(p));
+                    o["a"] = std::move(a);
+                }
+                if (e.kind == SensorKind::Clearance) {
+                    json b = json::array();
+                    for (const OccurrencePath& p : e.b) b.push_back(pathJson(p));
+                    o["b"] = std::move(b);
+                }
+                if (e.kind == SensorKind::Distance) o["measurement"] = e.measurement;
+                arr.push_back(std::move(o));
+            }
+            doc["sensors"] = std::move(arr);
+        }
+        if (!(visualization_ == VisualizationSettings{})) {
+            doc["visualization"] = {{"mode", toString(visualization_.mode)},
+                                    {"property", visualization_.property},
+                                    {"descending", visualization_.descending}};
+        }
         if (!sections_.empty()) {
             json arr = json::array();
             for (const modeling::SavedSection& e : sections_) {
@@ -1001,6 +1033,7 @@ public:
             readMeshes(j);
             readSavedViews(j);
             readAnalysis(j);
+            readSensors(j);
             readConfigurations(j);
             finish();
             return out;
@@ -1552,6 +1585,61 @@ private:
         if (a.contains("fastenerFilter")) s.fastenerFilter = flag(a, "fastenerFilter");
         if (a.contains("separateCoincidentFaces")) s.separateCoincidentFaces = flag(a, "separateCoincidentFaces");
         doc_->analysis_ = s;
+    }
+
+    // Датчики и настройки визуализации (v10); у файла старее v10 полей нет. Путь компонента, которого
+    // больше нет, сохраняется как есть: датчик читается висячим.
+    void readSensors(const json& j) {
+        if (j.contains("sensors") && !j.at("sensors").is_null()) {
+            if (!j.at("sensors").is_array()) bad("sensors must be an array");
+            auto readPath = [&](const json& raw) {
+                std::string ignored;
+                try {
+                    return decodePath(raw, ignored);
+                } catch (const FormatError&) {
+                    OccurrencePath p;
+                    if (!raw.is_array()) bad("sensor path must be an array");
+                    for (const json& v : raw) p.push_back(uid(v, "path element"));
+                    return p;
+                }
+            };
+            for (const json& e : j.at("sensors")) {
+                AssemblySensor s;
+                s.id = text(e, "id");
+                if (s.id.empty()) bad("sensor without an id");
+                s.name = text(e, "name", s.id);
+                const std::string kind = text(e, "kind");
+                const auto k = sensorKindFromString(kind);
+                if (!k) bad("sensor '" + s.id + "': unknown kind '" + kind + "'");
+                s.kind = *k;
+                const std::string cond = text(e, "condition", "less");
+                const auto c = sensorConditionFromString(cond);
+                if (!c) bad("sensor '" + s.id + "': unknown condition '" + cond + "'");
+                s.condition = *c;
+                s.threshold = number(e, "threshold");
+                s.thresholdMax = e.contains("thresholdMax") ? number(e, "thresholdMax") : 0.0;
+                if (!std::isfinite(s.threshold) || !std::isfinite(s.thresholdMax)) bad("sensor '" + s.id + "': thresholds must be finite");
+                s.enabled = e.contains("enabled") ? flag(e, "enabled") : true;
+                if (e.contains("a"))
+                    for (const json& p : e.at("a")) s.a.push_back(readPath(p));
+                if (e.contains("b"))
+                    for (const json& p : e.at("b")) s.b.push_back(readPath(p));
+                s.measurement = text(e, "measurement");
+                doc_->sensors_.push_back(std::move(s));
+            }
+        }
+        if (j.contains("visualization") && !j.at("visualization").is_null()) {
+            const json& v = j.at("visualization");
+            if (!v.is_object()) bad("visualization must be an object");
+            VisualizationSettings s;
+            const std::string mode = text(v, "mode", "none");
+            const auto m = visualizationModeFromString(mode);
+            if (!m) bad("visualization: unknown mode '" + mode + "'");
+            s.mode = *m;
+            s.property = text(v, "property", s.property);
+            s.descending = v.contains("descending") ? flag(v, "descending") : true;
+            doc_->visualization_ = s;
+        }
     }
 
     void readSavedViews(const json& j) {

@@ -312,6 +312,10 @@ export const ribbonRu = {
   'ribbon.tip.dxf': 'Сохранить лист в DXF',
   'ribbon.tip.svg': 'Сохранить лист в SVG',
   'ribbon.tip.retessellate': 'Пересчитать сетку модели с новыми допусками',
+  'ribbon.tip.panel.compare': 'Сравнить с базовой сборкой: добавленные, удалённые, заменённые, сдвинутые компоненты с подсветкой',
+  'ribbon.tip.panel.visualization': 'Окраска и сортировка компонентов по массе, материалу, количеству или свойству',
+  'ribbon.tip.panel.sensors': 'Датчики массы, зазора и расстояния с порогом; предупреждение при перестроении',
+  'ribbon.group.sensors': 'Датчики',
 } as const;
 
 export const ribbonEn: Record<keyof typeof ribbonRu, string> = {
@@ -622,4 +626,8 @@ export const ribbonEn: Record<keyof typeof ribbonRu, string> = {
   'ribbon.tip.dxf': 'Save the sheet to DXF',
   'ribbon.tip.svg': 'Save the sheet to SVG',
   'ribbon.tip.retessellate': 'Recompute the model mesh with the new tolerances',
+  'ribbon.tip.panel.compare': 'Compare with a base assembly: added, removed, replaced and moved components, highlighted',
+  'ribbon.tip.panel.visualization': 'Colour and sort components by mass, material, quantity or a property',
+  'ribbon.tip.panel.sensors': 'Mass, clearance and distance sensors with a threshold; a warning at rebuild',
+  'ribbon.group.sensors': 'Sensors',
 };
