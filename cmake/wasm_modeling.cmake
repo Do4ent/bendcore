@@ -228,6 +228,15 @@ if(BENDCORE_NODE)
             --modeling "${BENDCORE_WASM_MODELING_OUT}"
             --assembly "${CMAKE_BINARY_DIR}/wasm_assembly")
   set_tests_properties(wasm_mate_references PROPERTIES TIMEOUT 600)
+
+  # Part in the context of the assembly (plan B1a, docs/assembly/IN_CONTEXT.md): a part built up to the face of
+  # another component follows it after the rebuild (length L0 + delta), a frozen link does not, a broken link keeps
+  # the last geometry, edit in context, file version 15.
+  add_test(NAME wasm_in_context
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/in_context.test.mjs"
+            --modeling "${BENDCORE_WASM_MODELING_OUT}"
+            --assembly "${CMAKE_BINARY_DIR}/wasm_assembly")
+  set_tests_properties(wasm_in_context PROPERTIES TIMEOUT 600)
 endif()
 
 # The JS API files are copied by the POST_BUILD step above, which runs only when the module

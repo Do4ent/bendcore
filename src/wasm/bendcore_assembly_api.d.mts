@@ -653,6 +653,88 @@ export interface ExternalSourceChange {
   message: string;
 }
 
+/** State of an external link of a part (docs/assembly/IN_CONTEXT.md). */
+export type ExternalLinkState = 'current' | 'stale' | 'frozen' | 'broken' | 'lost';
+
+export interface ExternalLinkInfo {
+  definition: number;
+  definitionName: string;
+  reference: string;
+  name: string;
+  kind: 'face' | 'edges';
+  state: ExternalLinkState;
+  message: string;
+  frozen: boolean;
+  locked: boolean;
+  broken: boolean;
+  lost: boolean;
+  sourceName: string;
+  sourcePath: number[];
+  hostPath: number[];
+}
+
+/** A link in the part being edited in context. */
+export interface ContextLinkInfo {
+  reference: string;
+  name: string;
+  kind: 'face' | 'edges';
+  state: ExternalLinkState;
+  frozen: boolean;
+  locked: boolean;
+  broken: boolean;
+  lost: boolean;
+  message: string;
+  sourceName: string;
+  sourcePath: number[];
+  hostPath: number[];
+  edges: number;
+  usedBy: string[];
+}
+
+export interface ContextFeatureInfo {
+  id: string;
+  type: string;
+  label: string;
+  state: string;
+  parameters: Record<string, string>;
+  options: Record<string, string>;
+  messages: string[];
+}
+
+/** The part being edited in the context of the assembly (null when no part is active). */
+export interface ContextState {
+  definition: number;
+  occurrence: number;
+  name: string;
+  dirty: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+  features: ContextFeatureInfo[];
+  links: ContextLinkInfo[];
+  volume: number;
+}
+
+export interface NewPartInContextSpec {
+  name?: string;
+  face: GeometryRef;
+  profile?: 'rectangle' | 'circle';
+  width?: number;
+  height?: number;
+  distance?: number;
+  outward?: boolean;
+  upTo?: GeometryRef;
+  fixed?: boolean;
+}
+
+export interface ContextRefreshEntry {
+  definition?: number;
+  reference: string;
+  before: ExternalLinkState;
+  after: ExternalLinkState;
+  applied: boolean;
+  message: string;
+}
+
 export interface AssemblyState {
   name: string;
   definitions: DefinitionInfo[];
@@ -668,6 +750,10 @@ export interface AssemblyState {
   history: { canUndo: boolean; canRedo: boolean; undoLabel: string; redoLabel: string; depth: number };
   /** Subassemblies being edited in place, outermost first (section 18 of docs/assembly/ASSEMBLY_DOCUMENT.md). */
   edit: { levels: { definition: number; name: string }[]; depth: number; root: string };
+  /** The part being edited in the context of the assembly. */
+  context: ContextState | null;
+  /** External links of all parts with their state (the stale icon of the tree). */
+  externalLinks: ExternalLinkInfo[];
   /** External subassemblies whose registered file changed or that have edits not saved to their file. */
   externalChanges: ExternalSourceChange[];
   /** Occurrence being dragged, or null. */
@@ -1115,6 +1201,52 @@ export class AssemblyDocumentHandle {
   previewMates(spec: { occurrence: number; mates: MateSpec[] }): MatePreview;
   applyMates(spec: { occurrence: number; mates: MateSpec[]; label?: string }): number[];
   mateByReferences(occurrence: number): ReferenceMateReport;
+  createPartInContext(spec: NewPartInContextSpec): {
+    definition: number;
+    occurrence: number;
+    sketch: string;
+    extrude: string;
+    reference: string;
+    upToReference: string;
+    state: AssemblyState;
+  };
+  contextOpen(occurrence: number): AssemblyState;
+  contextClose(commit: boolean): AssemblyState;
+  contextAddLink(spec: {
+    source: number[];
+    kind?: 'face' | 'edges';
+    elements: { index?: number; name?: string }[];
+    name?: string;
+  }): { reference: string; state: AssemblyState };
+  contextLink(
+    reference: string,
+    op: 'freeze' | 'unfreeze' | 'lock' | 'unlock' | 'break' | 'remove' | 'rename',
+    arg?: string,
+  ): AssemblyState;
+  contextRefresh(apply: boolean): { entries: ContextRefreshEntry[]; changed: boolean; state: AssemblyState };
+  contextAddFeature(spec: {
+    type: string;
+    id?: string;
+    label?: string;
+    parameters?: Record<string, string>;
+    options?: Record<string, string>;
+    links?: Record<string, string>;
+  }): { id: string; state: AssemblyState };
+  contextEditFeature(
+    id: string,
+    patch: { parameters?: Record<string, string>; options?: Record<string, string> },
+  ): AssemblyState;
+  contextRemoveFeature(id: string): AssemblyState;
+  contextProjectEdges(sketch: string, link: string, construction?: boolean): { created: number[]; state: AssemblyState };
+  contextUndo(): AssemblyState;
+  contextRedo(): AssemblyState;
+  rebuildInContext(only?: number[]): {
+    rebuilt: number[];
+    entries: ContextRefreshEntry[];
+    passes: number;
+    state: AssemblyState;
+  };
+  externalLinks(): ExternalLinkInfo[];
   retargetMate(id: number, side: number, ref: GeometryRef): void;
   matesOf(occurrence: number): number[];
   addMateFolder(spec: { name: string; mates?: number[] }): number;

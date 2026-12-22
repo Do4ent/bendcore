@@ -55,6 +55,51 @@ Result<OccurrenceId> AssemblyHistory::insertComponent(DefinitionId definition, c
     return id;
 }
 
+Result<NewPartInContextResult> AssemblyHistory::createPartInContext(const NewPartInContext& spec) {
+    NewPartInContextResult out;
+    auto s = apply(
+        "New part in context",
+        [&](AssemblyDocument& d) -> Status {
+            auto r = d.createPartInContext(spec);
+            if (!r) return r.error();
+            out = std::move(r).value();
+            return std::monostate{};
+        },
+        options_.solveAfterEdit);
+    if (!s) return s.error();
+    return out;
+}
+
+Result<ReplaceReport> AssemblyHistory::commitPartInContext(DefinitionId id, modeling::PartDocument& part) {
+    ReplaceReport report;
+    auto s = apply(
+        "Edit part in context",
+        [&](AssemblyDocument& d) -> Status {
+            auto r = d.commitPartInContext(id, part);
+            if (!r) return r.error();
+            report = std::move(r).value();
+            return std::monostate{};
+        },
+        options_.solveAfterEdit);
+    if (!s) return s.error();
+    return report;
+}
+
+Result<ContextRebuildReport> AssemblyHistory::rebuildInContext(const std::vector<DefinitionId>& only) {
+    ContextRebuildReport report;
+    auto s = apply(
+        "Rebuild in context",
+        [&](AssemblyDocument& d) -> Status {
+            auto r = d.rebuildInContext(only);
+            if (!r) return r.error();
+            report = std::move(r).value();
+            return std::monostate{};
+        },
+        options_.solveAfterEdit);
+    if (!s) return s.error();
+    return report;
+}
+
 Status AssemblyHistory::removeComponent(OccurrenceId id) {
     return apply("Remove component", [&](AssemblyDocument& d) { return d.removeOccurrence(id); }, options_.solveAfterEdit);
 }

@@ -808,6 +808,16 @@ bool usesMold(const NodeDefinition& n) {
 // would drop them. Version 17 (B2b) and 18 (B4a) are written by other stages; a v19 reader reads them.
 bool usesAnalysisLevel2(const std::vector<SavedAnalysis>& analyses) { return !analyses.empty(); }
 bool usesMateReferences(const std::vector<SavedMateReference>& references) { return !references.empty(); }
+
+// Options as written: the options of external references (B1a) are left out while empty, so that a document that does not use
+// them is the same as before.
+std::map<std::string, std::string> writtenOptions(std::map<std::string, std::string> options) {
+    for (const char* name : {"limitExternal", "external", "externalRefs"}) {
+        const auto it = options.find(name);
+        if (it != options.end() && it->second.empty()) options.erase(it);
+    }
+    return options;
+}
 // 3D sketch (docs/modeling/SKETCH3D.md, B2b): a Sketch3D node and a Loft whose guides or centre line are curves
 // (options guides/centerline = "curve") make the document v17, so that older versions refuse a file whose 3D
 // sketch or curve guides they would not reproduce.
@@ -878,7 +888,7 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         bool weldments = false;
         for (const auto& n : nodes_) weldments = weldments || usesWeldments(*n);
         json doc{{"format", kFormatName},
-                 {"version", usesMateReferences(mateReferences_) ? 27 : meshBodies ? 26 : mold ? 25 : weldments ? 24 : frames ? 23 : textWrap ? 22 : directEdit ? 21 : surfaces2b ? 20 : usesAnalysisLevel2(analyses_) ? 19 : surfaces2 ? 18 : sketch3d ? 17 : loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
+                 {"version", usesExternalReferences() ? 28 : usesMateReferences(mateReferences_) ? 27 : meshBodies ? 26 : mold ? 25 : weldments ? 24 : frames ? 23 : textWrap ? 22 : directEdit ? 21 : surfaces2b ? 20 : usesAnalysisLevel2(analyses_) ? 19 : surfaces2 ? 18 : sketch3d ? 17 : loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
         json vars = json::array();
         for (const auto& [name, expr] : variables_) vars.push_back(json{{"name", name}, {"expression", expr}});
         doc["variables"] = vars;
@@ -897,7 +907,7 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
                    {"label", n->label},
                    {"suppressed", n->suppressed},
                    {"parameters", n->parameters},
-                   {"options", n->options},
+                   {"options", writtenOptions(n->options)},
                    {"references", refs},
                    {"links", n->links}};
             if (n->sketch) f["sketch"] = sketchToJson(*n->sketch);
@@ -992,6 +1002,27 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
                 arr.push_back(std::move(o));
             }
             doc["measurements"] = arr;
+        }
+        if (!externalReferences_.empty()) {
+            json arr = json::array();
+            for (const SavedExternalReference& e : externalReferences_) {
+                json o{{"id", e.id}, {"name", e.name}, {"kind", toString(e.kind)}, {"brep", e.brep}, {"stamp", e.stamp}};
+                if (!e.sourcePath.empty()) o["sourcePath"] = e.sourcePath;
+                if (!e.hostPath.empty()) o["hostPath"] = e.hostPath;
+                if (!e.sourceName.empty()) o["sourceName"] = e.sourceName;
+                json elements = json::array();
+                for (const TopoReference& r : e.elements) elements.push_back(referenceToJson(r));
+                if (!elements.empty()) o["elements"] = std::move(elements);
+                if (e.frozen) o["frozen"] = true;
+                if (e.locked) o["locked"] = true;
+                if (e.broken) o["broken"] = true;
+                if (e.lost) {
+                    o["lost"] = true;
+                    o["lostReason"] = e.lostReason;
+                }
+                arr.push_back(std::move(o));
+            }
+            doc["externalReferences"] = std::move(arr);
         }
         if (usesMateReferences(mateReferences_)) {
             json arr = json::array();
@@ -1273,6 +1304,33 @@ Result<PartDocument> PartDocument::fromJson(std::string_view text, std::shared_p
                 e.value = j.value("value", 0.0);
                 e.unit = j.value("unit", std::string(measurementUnit(e.type)));
                 part.measurements_.push_back(std::move(e));
+            }
+        }
+        if (doc.contains("externalReferences")) {
+            for (const auto& j : doc.at("externalReferences")) {
+                SavedExternalReference e;
+                e.id = j.at("id").get<std::string>();
+                e.name = j.value("name", std::string());
+                const std::string kind = j.value("kind", std::string("face"));
+                const auto k = externalGeometryKindFromString(kind);
+                if (!k) return R::failure(ErrorCode::ParseError, "external reference '" + e.id + "': unknown kind '" + kind + "'");
+                e.kind = *k;
+                if (j.contains("sourcePath")) e.sourcePath = j.at("sourcePath").get<std::vector<std::uint32_t>>();
+                if (j.contains("hostPath")) e.hostPath = j.at("hostPath").get<std::vector<std::uint32_t>>();
+                e.sourceName = j.value("sourceName", std::string());
+                if (j.contains("elements"))
+                    for (const auto& r : j.at("elements")) e.elements.push_back(referenceFromJson(r));
+                e.brep = j.value("brep", std::string());
+                e.stamp = j.value("stamp", std::string());
+                e.frozen = j.value("frozen", false);
+                e.locked = j.value("locked", false);
+                e.broken = j.value("broken", false);
+                e.lost = j.value("lost", false);
+                e.lostReason = j.value("lostReason", std::string());
+                e.shape = externalBrepShape(e.brep);
+                if (e.shape.IsNull()) return R::failure(ErrorCode::ParseError, "external reference '" + e.id + "': no geometry");
+                e.liveStamp = e.stamp;
+                part.externalReferences_.push_back(std::move(e));
             }
         }
         if (doc.contains("mateReferences")) {

@@ -14,6 +14,7 @@
 #include <bendcore/kernel/shape.hpp>
 #include <bendcore/kernel/xcaf_io.hpp>
 #include <bendcore/modeling/naming.hpp>
+#include <bendcore/modeling/part_document.hpp>
 #include <bendcore/modeling/saved_views.hpp>
 
 #include <TopLoc_Location.hxx>
@@ -716,6 +717,27 @@ struct VariantLink {
     std::string designation;
 };
 
+// Внешняя ссылка детали на геометрию другого компонента (B1a, docs/assembly/IN_CONTEXT.md): сводка записи
+// "externalReferences" документа детали — чтобы показать состояние ссылок в дереве без разбора документа.
+struct ExternalLinkSummary {
+    std::string reference;  // "ExtRef001"
+    std::string name;
+    std::string kind;       // "face" | "edges"
+    OccurrencePath sourcePath;  // вхождение-источник
+    OccurrencePath hostPath;    // вхождение, в контексте которого правится деталь
+    std::string sourceName;
+    std::string stamp;      // состояние источника, по которому построена геометрия ссылки
+    bool frozen = false;
+    bool locked = false;
+    bool broken = false;
+    bool lost = false;
+    std::string lostReason;
+    bool operator==(const ExternalLinkSummary&) const = default;
+};
+
+// Сводки ссылок из текста документа детали (пусто — ссылок нет или текст не разбирается).
+std::vector<ExternalLinkSummary> externalLinkSummaries(std::string_view partDocumentText);
+
 struct Definition {
     DefinitionId id = 0;
     DefinitionKind kind = DefinitionKind::Part;
@@ -730,7 +752,9 @@ struct Definition {
     std::vector<PartFeaturePattern> partPatterns;  // part feature patterns (PartData::patterns)
     std::vector<PartMateReference> mateReferences;  // mate references of the part (format v13)
     std::optional<MirrorLink> mirror;  // new mirrored part (format v9)
-    std::shared_ptr<const std::string> partDocument;  // PartData::document (not written to file)
+    std::shared_ptr<const std::string> partDocument;  // PartData::document (у детали без источника пишется в файл, v15)
+    // Внешние ссылки документа детали (сводка partDocument), B1a.
+    std::vector<ExternalLinkSummary> externalLinks;
     std::optional<kernel::AssemblyColor> color;
     std::vector<kernel::FaceColor> faceColors;
     // Сборка:
@@ -1053,6 +1077,59 @@ public:
 
 private:
     std::map<std::string, bool> map_;
+};
+
+// ---- деталь в контексте (B1a)
+
+// Новая деталь на грани компонента.
+struct NewPartInContext {
+    std::string name;
+    GeometryRef face;  // плоская грань компонента: плоскость эскиза
+    enum class Profile { Rectangle, Circle };
+    Profile profile = Profile::Rectangle;
+    double width = 20.0;   // прямоугольник: размер по X СК детали; круг: диаметр
+    double height = 10.0;  // прямоугольник: размер по Y
+    double distance = 10.0;  // выдавливание на расстояние, мм
+    bool outward = true;     // по наружной нормали грани (иначе — в компонент)
+    std::optional<GeometryRef> upTo;  // «до грани» другого компонента вместо расстояния
+    bool fixed = true;                // зафиксировать на месте
+};
+
+struct NewPartInContextResult {
+    DefinitionId definition = 0;
+    OccurrenceId occurrence = 0;
+    std::string sketch;    // id операций в документе детали
+    std::string extrude;
+    std::string reference;  // id внешней ссылки на грань
+    std::string upToReference;  // id ссылки «до грани» (если задана)
+};
+
+struct ExternalRefreshEntry {
+    DefinitionId definition = 0;
+    std::string reference;
+    modeling::ExternalLinkState before = modeling::ExternalLinkState::Current;
+    modeling::ExternalLinkState after = modeling::ExternalLinkState::Current;
+    bool applied = false;  // новая геометрия применена
+    std::string message;
+};
+
+struct ExternalRefreshReport {
+    std::vector<ExternalRefreshEntry> entries;
+    bool changed = false;  // геометрия хотя бы одной ссылки изменилась
+};
+
+struct ContextRebuildReport {
+    std::vector<DefinitionId> rebuilt;  // определения, форма которых записана
+    std::vector<ExternalRefreshEntry> entries;
+    std::size_t passes = 0;
+};
+
+struct ExternalLinkStatus {
+    DefinitionId definition = 0;
+    std::string definitionName;
+    ExternalLinkSummary link;
+    modeling::ExternalLinkState state = modeling::ExternalLinkState::Current;
+    std::string message;
 };
 
 class AssemblyDocument {
@@ -1439,7 +1516,39 @@ public:
     // v6 — сопряжения уровня 2 (valueMax, extra, lockRotation, lockPhase); v5 — сохранённые «sections» и «measurements»,
     // v4 — справочные сетки «referenceMeshes», v3 — таблица исполнений «configurations»
     // (v1–v3 читаются).
-    static constexpr int kFormatVersion = 16;
+    // v17 — деталь в контексте сборки: у определения детали без источника "partDocument" — текст документа детали
+    // (с внешними ссылками, формат детали 28; раздел 10.5, docs/assembly/IN_CONTEXT.md).
+    static constexpr int kFormatVersion = 17;
+
+    // ---- деталь в контексте сборки (B1a, docs/assembly/IN_CONTEXT.md)
+    // Новая деталь в сборке: плоская грань `face` компонента задаёт плоскость эскиза, деталь ставится на месте
+    // (СК детали: XY — плоскость грани, Z — наружная нормаль, начало — центр грани). Документ детали
+    // строится сразу: ссылка на грань, плоскость, эскиз профиля и выдавливание (на расстояние или до грани другого
+    // компонента). Ошибки InvalidInput: нет грани, грань не плоская, размеры <= 0. При ошибке документ не меняется.
+    kernel::Result<NewPartInContextResult> createPartInContext(const NewPartInContext& spec);
+    // Документ детали определения (разбор partDocument). InvalidInput: определение не деталь или у него нет документа.
+    kernel::Result<modeling::PartDocument> partDocumentOf(DefinitionId id) const;
+    // Описание внешней ссылки для PartDocument::addExternalReference: элементы `elements` детали по пути `source`
+    // в координатах детали вхождения `host`. Ошибки InvalidInput: пути, элемент, у источника нет карты имён.
+    kernel::Result<modeling::ExternalReferenceSpec> externalReferenceSpec(const OccurrencePath& host, const OccurrencePath& source,
+                                                                          modeling::ExternalGeometryKind kind,
+                                                                          const std::vector<ElementRef>& elements) const;
+    // Сопоставляет ссылки документа детали с источниками в сборке: ставит «текущее состояние источника» (значок устаревшей
+    // ссылки) и, если apply, применяет новую геометрию к ссылкам, не замороженным и не разорванным. Документ детали
+    // потом перестраивается вызывающим (rebuild). Ссылка, источник которой пропал, помечается потерянной.
+    kernel::Result<ExternalRefreshReport> refreshExternalReferences(modeling::PartDocument& part, bool apply) const;
+    // Записывает перестроенный документ детали в определение: форма, карта имён, текст документа (у детали с файлом —
+    // ожидающий текст файла, pendingSources). Положения вхождений не меняются; сопряжения перепроверяются.
+    // Ошибки InvalidInput: не деталь, исполнение детали (источник с «#»), документ не строится.
+    kernel::Result<ReplaceReport> commitPartInContext(DefinitionId id, modeling::PartDocument& part);
+    // Перестроение по требованию: детали со ссылками на изменившиеся источники перестраиваются в порядке зависимостей,
+    // пока ссылки не перестанут меняться. `only` — только эти определения (пусто — все). Ошибка OperationFailed —
+    // ссылки не успокаиваются (цепочка зависимостей замкнута).
+    kernel::Result<ContextRebuildReport> rebuildInContext(const std::vector<DefinitionId>& only = {});
+    // Состояние внешних ссылок всех деталей: Current, Stale (источник изменился), Frozen, Broken, Lost.
+    std::vector<ExternalLinkStatus> externalLinks() const;
+    // Состояние одной ссылки (по сводке) — значок в дереве.
+    ExternalLinkStatus externalLinkStatus(DefinitionId definition, const ExternalLinkSummary& link) const;
 
     // ---- обмен STEP (структура, имена, цвета, положения; сопряжения в STEP не пишутся)
     kernel::Result<kernel::AssemblyDocument> toXcaf() const;
@@ -1462,6 +1571,19 @@ private:
     kernel::Result<Transform> componentPose(const OccurrencePath& path) const;
     // Сущность ссылки в СК самой детали (компонент гибкой подсборки).
     kernel::Result<Entity> localEntityForBound(const GeometryRef& ref, const BoundElement& bound) const;
+    // Геометрия внешней ссылки в координатах детали, которой принадлежит host (контекст B1a, in_context.cpp).
+    struct ContextGeometry {
+        TopoDS_Shape shape;
+        std::string stamp;
+        std::vector<modeling::TopoReference> elements;
+    };
+    kernel::Result<ContextGeometry> contextGeometry(const Transform& hostWorld, const OccurrencePath& source,
+                                                    modeling::ExternalGeometryKind kind,
+                                                    const std::vector<modeling::TopoReference>& stored,
+                                                    const std::vector<ElementRef>& fresh) const;
+    // Состояние источника без построения геометрии (штамп): определение, его ревизия, положение относительно host.
+    kernel::Result<std::string> contextStamp(const Transform& hostWorld, const OccurrencePath& source) const;
+    void updateLinkSummary(Definition& d);
     // Грань или ребро направляющей кулачка/паза/пути в СК компонента решателя.
     kernel::Result<TopoDS_Shape> guideShape(const GeometryRef& ref, const BoundElement& bound) const;
     bool sameComponent(const GeometryRef& a, const GeometryRef& b) const;

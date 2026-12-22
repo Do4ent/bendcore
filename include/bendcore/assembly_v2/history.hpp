@@ -96,6 +96,13 @@ public:
                                                               const SaveOptions& saveOptions = {});
     kernel::Result<SubassemblyCommitReport> reloadSubassembly(DefinitionId id, const LoadOptions& options);
 
+    // Деталь в контексте сборки (docs/assembly/IN_CONTEXT.md): новая деталь на грани, запись правленной детали и
+    // перестроение по требованию — шаги отмены («New part in context», «Edit part in context», «Rebuild in context»);
+    // решение после шага входит в него.
+    kernel::Result<NewPartInContextResult> createPartInContext(const NewPartInContext& spec);
+    kernel::Result<ReplaceReport> commitPartInContext(DefinitionId id, modeling::PartDocument& part);
+    kernel::Result<ContextRebuildReport> rebuildInContext(const std::vector<DefinitionId>& only = {});
+
     // Файл внешней подсборки записан снаружи (не шаг истории): несохранённая правка с тем же
     // текстом снимается и в состояниях отмены и повтора, прежний текст файла обновляется.
     void sourceSaved(const std::string& source, std::string_view text);

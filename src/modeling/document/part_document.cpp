@@ -1588,6 +1588,12 @@ RebuildReport PartDocument::rebuild() {
                 for (const auto& d : derived_)
                     if (d.id == so->second) h.add(derivedKey(d));
             }
+            // A node that names external references depends on their geometry (B1a).
+            for (const std::string& eid : externalIdsOf(n.options)) {
+                h.add(eid);
+                for (const auto& er : externalReferences_)
+                    if (er.id == eid) h.add(er.brep);
+            }
             // A mesh node depends on the content and the placement of its reference mesh.
             if (const auto mo = n.options.find("mesh"); mo != n.options.end() && !mo->second.empty()) {
                 if (const MeshEntry* me = meshEntry(mo->second)) {
@@ -1772,6 +1778,23 @@ RebuildReport PartDocument::rebuild() {
                 }
             }
 
+            // The geometry of the external references of the node (options "limitExternal", "external", "externalRefs").
+            std::vector<TopoDS_Shape> externalShapes;
+            std::vector<std::string> externalIds;
+            if (!broken) {
+                for (const std::string& eid : externalIdsOf(n.options)) {
+                    const auto er = std::find_if(externalReferences_.begin(), externalReferences_.end(),
+                                                 [&](const SavedExternalReference& r) { return r.id == eid; });
+                    if (er == externalReferences_.end() || er->shape.IsNull()) {
+                        markError("there is no external reference '" + eid + "' in the document");
+                        broken = true;
+                        break;
+                    }
+                    externalShapes.push_back(er->shape);
+                    externalIds.push_back(eid);
+                }
+            }
+
             // The reference mesh of a mesh node (option "mesh").
             std::shared_ptr<const kernel::TriangleMesh> meshInput;
             if (!broken) {
@@ -1808,6 +1831,7 @@ RebuildReport PartDocument::rebuild() {
                                    exprVariables);
                 if (n.sketch3d) ctx.setSketch3D(&*n.sketch3d);
                 if (meshInput) ctx.setMesh(meshInput);
+                if (!externalShapes.empty()) ctx.setExternalShapes(std::move(externalShapes), std::move(externalIds));
                 Result<FeatureOutput> out = Result<FeatureOutput>::failure(ErrorCode::OperationFailed, "not executed");
                 try {
                     out = n.feature->execute(ctx);

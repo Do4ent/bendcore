@@ -213,6 +213,75 @@ export class AssemblyDocumentHandle {
     return this.#call('asmMateByReferences', occurrence);
   }
 
+  // ---- part in the context of the assembly (docs/assembly/IN_CONTEXT.md)
+
+  /** New part on a flat face, fixed in place (one undo step) → { definition, occurrence, sketch, extrude, reference, upToReference, state }. */
+  createPartInContext(spec) {
+    return this.#call('asmCreatePartInContext', spec);
+  }
+
+  /** Activates the component: its part document is edited in the context of the assembly → state. */
+  contextOpen(occurrence) {
+    return this.#call('asmContextOpen', occurrence);
+  }
+
+  /** Finishes the editing: commit = true writes the part (one undo step), false drops the changes → state. */
+  contextClose(commit) {
+    return this.#call('asmContextClose', commit);
+  }
+
+  /** { source: [occurrence path], kind: 'face' | 'edges', elements: [{ index | name }], name? } → { reference, state }. */
+  contextAddLink(spec) {
+    return this.#call('asmContextAddLink', spec);
+  }
+
+  /** op: 'freeze' | 'unfreeze' | 'lock' | 'unlock' | 'break' | 'remove' | 'rename' (arg: the new name) → state. */
+  contextLink(reference, op, arg) {
+    return this.#call('asmContextLink', reference, op, arg ?? null);
+  }
+
+  /** Refreshes the links from the sources; apply = true also takes the new geometry and rebuilds → { entries, changed, state }. */
+  contextRefresh(apply) {
+    return this.#call('asmContextRefresh', apply);
+  }
+
+  /** { type, id?, label?, parameters?, options?, links? } → { id, state }. */
+  contextAddFeature(spec) {
+    return this.#call('asmContextAddFeature', spec);
+  }
+
+  /** { parameters?, options? } of a feature in one undo step of the part → state. */
+  contextEditFeature(id, patch) {
+    return this.#call('asmContextEditFeature', id, patch);
+  }
+
+  contextRemoveFeature(id) {
+    return this.#call('asmContextRemoveFeature', id);
+  }
+
+  /** Projects the edges of the link into a sketch of the part → { created: [curve numbers], state }. */
+  contextProjectEdges(sketch, link, construction = true) {
+    return this.#call('asmContextProjectEdges', sketch, link, construction);
+  }
+
+  contextUndo() {
+    return this.#call('asmContextUndo', false);
+  }
+
+  contextRedo() {
+    return this.#call('asmContextUndo', true);
+  }
+
+  /** Rebuild on demand of the parts with stale links (one undo step) → { rebuilt, entries, passes, state }. */
+  rebuildInContext(only) {
+    return this.#call('asmRebuildInContext', only ?? null);
+  }
+
+  /** Links of all parts with their state: current, stale, frozen, broken, lost. */
+  externalLinks() {
+    return this.#call('asmExternalLinks');
+  }
+
   /** Puts another element on a side of the mate: side 0 — a, 1 — b, 2.. — extra. */
   retargetMate(id, side, ref) {
     this.#call('asmRetargetMate', id, side, ref);

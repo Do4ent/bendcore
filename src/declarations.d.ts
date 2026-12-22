@@ -90,6 +90,10 @@ declare module 'three' {
 
   export class Material {
     userData: Record<string, any>;
+    transparent: boolean;
+    opacity: number;
+    depthWrite: boolean;
+    needsUpdate: boolean;
     dispose(): void;
   }
 

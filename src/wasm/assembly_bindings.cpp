@@ -41,7 +41,9 @@
 
 #include <Standard_Failure.hxx>
 #include <Standard_Version.hxx>
+#include <BRepGProp.hxx>
 #include <BRep_Builder.hxx>
+#include <GProp_GProps.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_TShape.hxx>
 
@@ -104,7 +106,19 @@ struct SavedLevel {
     std::string name;
 };
 
+// The part opened for editing in the context of the assembly (docs/assembly/IN_CONTEXT.md): its own document
+// with its own undo; one history step of the assembly is written when the editing is finished.
+struct ContextEdit {
+    a::DefinitionId definition = 0;
+    a::OccurrenceId occurrence = 0;
+    std::string name;
+    m::PartDocument part;
+    bool dirty = false;
+};
+
 struct Session {
+    // The part being edited in context (asmContextOpen).
+    std::optional<ContextEdit> context;
     // The document being edited: the assembly, or the subassembly opened by asmEditSubassembly
     // (levels.back() holds the document it was opened from).
     a::AssemblyHistory history;
@@ -999,6 +1013,99 @@ val externalChangesToJs(const a::AssemblyDocument& doc) {
     return list;
 }
 
+val pathJs(const std::vector<std::uint32_t>& path) { return idArray(path); }
+
+val linkStatusToJs(const a::ExternalLinkStatus& l) {
+    val x = val::object();
+    x.set("definition", static_cast<double>(l.definition));
+    x.set("definitionName", l.definitionName);
+    x.set("reference", l.link.reference);
+    x.set("name", l.link.name);
+    x.set("kind", l.link.kind);
+    x.set("state", std::string(m::toString(l.state)));
+    x.set("message", l.message);
+    x.set("frozen", l.link.frozen);
+    x.set("locked", l.link.locked);
+    x.set("broken", l.link.broken);
+    x.set("lost", l.link.lost);
+    x.set("sourceName", l.link.sourceName);
+    x.set("sourcePath", pathJs(l.link.sourcePath));
+    x.set("hostPath", pathJs(l.link.hostPath));
+    return x;
+}
+
+// The external links of the parts of the assembly with their state (stale icons of the tree).
+val externalLinksToJs(const a::AssemblyDocument& doc) {
+    val list = val::array();
+    for (const a::ExternalLinkStatus& l : doc.externalLinks()) list.call<void>("push", linkStatusToJs(l));
+    return list;
+}
+
+// The part being edited in context: features, links (with the count of edges), the volume.
+val contextToJs(const Session& s) {
+    if (!s.context) return val::null();
+    const ContextEdit& c = *s.context;
+    val out = val::object();
+    out.set("definition", static_cast<double>(c.definition));
+    out.set("occurrence", static_cast<double>(c.occurrence));
+    out.set("name", c.name);
+    out.set("dirty", c.dirty);
+    out.set("canUndo", c.part.canUndo());
+    out.set("canRedo", c.part.canRedo());
+    val features = val::array();
+    for (const std::string& id : c.part.featureIds()) {
+        auto f = c.part.feature(id);
+        if (!f) continue;
+        val x = val::object();
+        x.set("id", f.value().id);
+        x.set("type", f.value().type);
+        x.set("label", f.value().label);
+        x.set("state", std::string(m::toString(f.value().state)));
+        val params = val::object();
+        for (const auto& [k, v] : f.value().parameters) params.set(k, v);
+        x.set("parameters", params);
+        val opts = val::object();
+        for (const auto& [k, v] : f.value().options) opts.set(k, v);
+        x.set("options", opts);
+        val messages = val::array();
+        for (const std::string& msg : f.value().messages) messages.call<void>("push", msg);
+        x.set("messages", messages);
+        features.call<void>("push", x);
+    }
+    out.set("features", features);
+    val links = val::array();
+    for (const m::ExternalReferenceInfo& i : c.part.externalReferences()) {
+        val x = val::object();
+        x.set("reference", i.saved.id);
+        x.set("name", i.saved.name);
+        x.set("kind", std::string(m::toString(i.saved.kind)));
+        x.set("state", std::string(m::toString(i.state)));
+        x.set("frozen", i.saved.frozen);
+        x.set("locked", i.saved.locked);
+        x.set("broken", i.saved.broken);
+        x.set("lost", i.saved.lost);
+        x.set("message", i.saved.lostReason);
+        x.set("sourceName", i.saved.sourceName);
+        x.set("sourcePath", pathJs(i.saved.sourcePath));
+        x.set("hostPath", pathJs(i.saved.hostPath));
+        x.set("edges", static_cast<double>(i.edgeCount));
+        val used = val::array();
+        for (const std::string& u : i.usedBy) used.call<void>("push", u);
+        x.set("usedBy", used);
+        links.call<void>("push", x);
+    }
+    out.set("links", links);
+    const m::NamedShape shape = c.part.finalShape();
+    double volume = 0.0;
+    if (!shape.isNull()) {
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(shape.shape(), props);
+        volume = props.Mass();
+    }
+    out.set("volume", volume);
+    return out;
+}
+
 val stateToJs(const Session& s) {
     const a::AssemblyDocument& doc = s.active();
     const a::DocumentSolveReport report = currentReport(doc);
@@ -1177,6 +1284,8 @@ val stateToJs(const Session& s) {
     hist.set("depth", static_cast<double>(s.history.undoDepth()));
     out.set("history", hist);
     out.set("edit", editToJs(s));
+    out.set("context", contextToJs(s));
+    out.set("externalLinks", externalLinksToJs(doc));
     out.set("externalChanges", externalChangesToJs(doc));
     out.set("dragging", s.drag ? val(static_cast<double>(s.dragOccurrence)) : val::null());
     val cfg = val::object();
@@ -2078,6 +2187,7 @@ val asmSave(std::uint32_t handle, val options) {
             o.embedGeometry = optionalBool(options, "embedGeometry", true, "options");
             o.indent = present(options["indent"]) ? requireInt(options["indent"], "options.indent") : 1;
         }
+        // The text is the committed document; the part being edited in context is written by asmContextClose.
         return success(val(take(rootWithEdits(s).toJson(o))));
     });
 }
@@ -2351,6 +2461,8 @@ val asmSourceSaved(std::uint32_t handle, std::string source, std::string text) {
         assemblyConfigurations().erase(source);
         s.history.sourceSaved(source, text);
         for (SavedLevel& l : s.levels) l.parent.sourceSaved(source, text);
+        // A part document saved after an edit in context is the registered text of the part from now on.
+        if (partSources().count(source)) registerPartSource(source, text);
         return success(val(true));
     });
 }
@@ -4110,6 +4222,282 @@ val asmInsertFasteners(std::uint32_t handle, val spec) {
 
 }  // namespace
 
+// ------------------------------------------------------------------ part in the context of the assembly
+
+ContextEdit& requireContext(Session& s) {
+    if (!s.context) throw InputError("no part is being edited in context (asmContextOpen)");
+    return *s.context;
+}
+
+// Rebuilds the part after a change; the failed features stay in the state with their messages.
+void rebuildContext(ContextEdit& c) {
+    c.part.rebuild();
+    c.dirty = true;
+}
+
+std::map<std::string, std::string> stringMap(const val& v, const std::string& what) {
+    std::map<std::string, std::string> out;
+    if (!present(v)) return out;
+    if (!isObject(v)) throw InputError(what + " must be an object");
+    const val keys = val::global("Object").call<val>("keys", v);
+    const unsigned n = keys["length"].as<unsigned>();
+    for (unsigned i = 0; i < n; ++i) {
+        const std::string key = keys[i].as<std::string>();
+        out[key] = v[key].typeOf().as<std::string>() == "number" ? std::to_string(v[key].as<double>()) : v[key].as<std::string>();
+    }
+    return out;
+}
+
+// A new part drawn on a flat face of a component, fixed in place (one history step).
+// spec = {name, face: {path, kind: 'face', index|name}, profile: 'rectangle'|'circle', width, height, distance,
+//         outward, upTo?: {path, index|name}, fixed}. Returns {definition, occurrence, sketch, extrude, reference,
+//         upToReference} and the state.
+val asmCreatePartInContext(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (s.context) throw InputError("finish editing the part in context first (asmContextClose)");
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        a::NewPartInContext n;
+        n.name = optionalString(spec, "name", "", "spec");
+        n.face = refFromJs(spec["face"], "spec.face", true, nullptr);
+        const std::string profile = optionalString(spec, "profile", "rectangle", "spec");
+        if (profile == "circle") n.profile = a::NewPartInContext::Profile::Circle;
+        else if (profile != "rectangle") throw InputError("spec.profile must be 'rectangle' or 'circle'");
+        if (present(spec["width"])) n.width = requireNumber(spec["width"], "spec.width");
+        if (present(spec["height"])) n.height = requireNumber(spec["height"], "spec.height");
+        if (present(spec["distance"])) n.distance = requireNumber(spec["distance"], "spec.distance");
+        n.outward = optionalBool(spec, "outward", true, "spec");
+        n.fixed = optionalBool(spec, "fixed", true, "spec");
+        if (present(spec["upTo"])) n.upTo = refFromJs(spec["upTo"], "spec.upTo", true, nullptr);
+        a::NewPartInContextResult r;
+        edit(s, "New part in context", [&](a::AssemblyDocument& d) { r = take(d.createPartInContext(n)); });
+        val out = val::object();
+        out.set("definition", static_cast<double>(r.definition));
+        out.set("occurrence", static_cast<double>(r.occurrence));
+        out.set("sketch", r.sketch);
+        out.set("extrude", r.extrude);
+        out.set("reference", r.reference);
+        out.set("upToReference", r.upToReference);
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
+// Activates the component: its part document opens for editing, the other components stay in the scene.
+val asmContextOpen(std::uint32_t handle, std::uint32_t occurrence) {
+    return withSession(handle, [&](Session& s) {
+        requireNoDrag(s);
+        if (s.context) throw InputError("a part is already being edited in context");
+        const a::AssemblyDocument& doc = s.history.document();
+        const a::Occurrence* o = doc.findOccurrence(occurrence);
+        if (!o) throw InputError("no occurrence " + std::to_string(occurrence));
+        m::PartDocument part = take(doc.partDocumentOf(o->definition));
+        take(doc.refreshExternalReferences(part, false));
+        s.context.emplace(ContextEdit{o->definition, occurrence, o->name, std::move(part), false});
+        return success(stateToJs(s));
+    });
+}
+
+// Finishes the editing: commit true writes the part into the definition (one history step, the mates are
+// solved), false drops the changes. Nothing is written when the part was not changed.
+val asmContextClose(std::uint32_t handle, bool commit) {
+    return withSession(handle, [&](Session& s) {
+        requireContext(s);
+        ContextEdit c = std::move(*s.context);
+        s.context.reset();
+        if (commit && c.dirty) {
+            auto r = s.history.commitPartInContext(c.definition, c.part);
+            if (!r) {
+                s.context.emplace(std::move(c));  // the editing is not lost
+                throw KernelFailure(r.error());
+            }
+        }
+        return success(stateToJs(s));
+    });
+}
+
+// An external link to geometry of another component: spec = {source: [occurrence path], kind: 'face'|'edges',
+// elements: [{index|name, kind?}]}. The host is the occurrence being edited. Returns the id of the link.
+val asmContextAddLink(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        ContextEdit& c = requireContext(s);
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const a::OccurrencePath source = pathFromJs(spec["source"], "spec.source");
+        const std::string kindText = optionalString(spec, "kind", "face", "spec");
+        const auto kind = m::externalGeometryKindFromString(kindText);
+        if (!kind) throw InputError("spec.kind must be 'face' or 'edges'");
+        std::vector<a::ElementRef> elements;
+        for (const val& e : arrayItems(spec["elements"], "spec.elements")) {
+            a::ElementRef r;
+            r.kind = *kind == m::ExternalGeometryKind::Face ? m::ElementKind::Face : m::ElementKind::Edge;
+            if (present(e["index"])) r.index = requireId(e["index"], "spec.elements[].index");
+            else if (present(e["name"])) r.name = requireString(e["name"], "spec.elements[].name");
+            else throw InputError("spec.elements[] needs index or name");
+            elements.push_back(std::move(r));
+        }
+        m::ExternalReferenceSpec rs = take(s.history.document().externalReferenceSpec({c.occurrence}, source, *kind, elements));
+        if (present(spec["name"])) rs.name = requireString(spec["name"], "spec.name");
+        const std::string id = take(c.part.addExternalReference(std::move(rs)));
+        rebuildContext(c);
+        val out = val::object();
+        out.set("reference", id);
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
+// op: 'freeze' | 'unfreeze' | 'lock' | 'unlock' | 'break' | 'remove' | 'rename' (arg = the new name).
+val asmContextLink(std::uint32_t handle, std::string id, std::string op, val arg) {
+    return withSession(handle, [&](Session& s) {
+        ContextEdit& c = requireContext(s);
+        if (op == "freeze") check(c.part.freezeExternalReference(id, true));
+        else if (op == "unfreeze") check(c.part.freezeExternalReference(id, false));
+        else if (op == "lock") check(c.part.lockExternalReference(id, true));
+        else if (op == "unlock") check(c.part.lockExternalReference(id, false));
+        else if (op == "break") check(c.part.breakExternalReference(id));
+        else if (op == "remove") check(c.part.removeExternalReference(id));
+        else if (op == "rename") check(c.part.renameExternalReference(id, requireString(arg, "arg")));
+        else throw InputError("op must be freeze, unfreeze, lock, unlock, break, remove or rename");
+        rebuildContext(c);
+        return success(stateToJs(s));
+    });
+}
+
+// Rebuilds on demand: the state of the links is read from the assembly; apply true also takes the new geometry of
+// the sources (frozen and broken links keep theirs) and the part is rebuilt. Returns {entries, changed, state}.
+val asmContextRefresh(std::uint32_t handle, bool apply) {
+    return withSession(handle, [&](Session& s) {
+        ContextEdit& c = requireContext(s);
+        a::ExternalRefreshReport r = take(s.history.document().refreshExternalReferences(c.part, apply));
+        if (apply && r.changed) rebuildContext(c);
+        val out = val::object();
+        val entries = val::array();
+        for (const a::ExternalRefreshEntry& e : r.entries) {
+            val x = val::object();
+            x.set("reference", e.reference);
+            x.set("before", std::string(m::toString(e.before)));
+            x.set("after", std::string(m::toString(e.after)));
+            x.set("applied", e.applied);
+            x.set("message", e.message);
+            entries.call<void>("push", x);
+        }
+        out.set("entries", entries);
+        out.set("changed", r.changed);
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
+// A feature of the part: spec = {type, id?, label?, parameters?, options?, links?}. Returns its id.
+val asmContextAddFeature(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        ContextEdit& c = requireContext(s);
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        m::FeatureSpec fs;
+        fs.type = requireString(spec["type"], "spec.type");
+        fs.id = optionalString(spec, "id", "", "spec");
+        fs.label = optionalString(spec, "label", "", "spec");
+        fs.parameters = stringMap(spec["parameters"], "spec.parameters");
+        fs.options = stringMap(spec["options"], "spec.options");
+        fs.links = stringMap(spec["links"], "spec.links");
+        const std::string id = take(c.part.addFeature(std::move(fs)));
+        rebuildContext(c);
+        val out = val::object();
+        out.set("id", id);
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
+// Changes parameters and options of a feature in one undo step of the part: patch = {parameters?, options?}.
+val asmContextEditFeature(std::uint32_t handle, std::string id, val patch) {
+    return withSession(handle, [&](Session& s) {
+        ContextEdit& c = requireContext(s);
+        if (!isObject(patch)) throw InputError("patch must be an object");
+        const auto parameters = stringMap(patch["parameters"], "patch.parameters");
+        const auto options = stringMap(patch["options"], "patch.options");
+        check(c.part.beginTransaction("Edit " + id));
+        try {
+            for (const auto& [k, v] : parameters) check(c.part.setParameter(id, k, v));
+            for (const auto& [k, v] : options) check(c.part.setOption(id, k, v));
+        } catch (...) {
+            c.part.abortTransaction();
+            throw;
+        }
+        check(c.part.commitTransaction());
+        rebuildContext(c);
+        return success(stateToJs(s));
+    });
+}
+
+val asmContextRemoveFeature(std::uint32_t handle, std::string id) {
+    return withSession(handle, [&](Session& s) {
+        ContextEdit& c = requireContext(s);
+        check(c.part.removeFeature(id));
+        rebuildContext(c);
+        return success(stateToJs(s));
+    });
+}
+
+// Projects the edges of an external link into a sketch of the part; returns the numbers of the new sketch curves.
+val asmContextProjectEdges(std::uint32_t handle, std::string sketch, std::string link, bool construction) {
+    return withSession(handle, [&](Session& s) {
+        ContextEdit& c = requireContext(s);
+        const std::vector<std::size_t> created = take(c.part.projectExternalEdges(sketch, link, construction));
+        rebuildContext(c);
+        val out = val::object();
+        val list = val::array();
+        for (std::size_t n : created) list.call<void>("push", static_cast<double>(n));
+        out.set("created", list);
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
+// Undo and redo inside the part being edited (the history of the part document).
+val asmContextUndo(std::uint32_t handle, bool redo) {
+    return withSession(handle, [&](Session& s) {
+        ContextEdit& c = requireContext(s);
+        if (redo ? !c.part.canRedo() : !c.part.canUndo()) throw InputError(redo ? "nothing to redo" : "nothing to undo");
+        take(redo ? c.part.redo() : c.part.undo());
+        c.dirty = true;
+        return success(stateToJs(s));
+    });
+}
+
+// Rebuild on demand for the whole assembly (or for `only`): the parts whose links are stale are rebuilt in the order
+// of the dependencies; one history step. Returns {rebuilt, entries, passes, state}.
+val asmRebuildInContext(std::uint32_t handle, val only) {
+    return withSession(handle, [&](Session& s) {
+        if (s.context) throw InputError("finish editing the part in context first (asmContextClose)");
+        std::vector<a::DefinitionId> ids;
+        if (present(only))
+            for (const val& d : arrayItems(only, "only")) ids.push_back(requireId(d, "only[]"));
+        a::ContextRebuildReport r;
+        edit(s, "Rebuild in context", [&](a::AssemblyDocument& d) { r = take(d.rebuildInContext(ids)); });
+        val out = val::object();
+        out.set("rebuilt", idArray(r.rebuilt));
+        out.set("passes", static_cast<double>(r.passes));
+        val entries = val::array();
+        for (const a::ExternalRefreshEntry& e : r.entries) {
+            val x = val::object();
+            x.set("definition", static_cast<double>(e.definition));
+            x.set("reference", e.reference);
+            x.set("before", std::string(m::toString(e.before)));
+            x.set("after", std::string(m::toString(e.after)));
+            x.set("applied", e.applied);
+            x.set("message", e.message);
+            entries.call<void>("push", x);
+        }
+        out.set("entries", entries);
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
+val asmExternalLinks(std::uint32_t handle) {
+    return withSession(handle, [&](Session& s) { return success(externalLinksToJs(s.active())); });
+}
+
 EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("assemblyInfo", &assemblyInfo);
     emscripten::function("fastenerCatalog", &fastenerCatalog);
@@ -4147,6 +4535,19 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmPreviewMates", &asmPreviewMates);
     emscripten::function("asmApplyMates", &asmApplyMates);
     emscripten::function("asmMateByReferences", &asmMateByReferences);
+    emscripten::function("asmCreatePartInContext", &asmCreatePartInContext);
+    emscripten::function("asmContextOpen", &asmContextOpen);
+    emscripten::function("asmContextClose", &asmContextClose);
+    emscripten::function("asmContextAddLink", &asmContextAddLink);
+    emscripten::function("asmContextLink", &asmContextLink);
+    emscripten::function("asmContextRefresh", &asmContextRefresh);
+    emscripten::function("asmContextAddFeature", &asmContextAddFeature);
+    emscripten::function("asmContextEditFeature", &asmContextEditFeature);
+    emscripten::function("asmContextRemoveFeature", &asmContextRemoveFeature);
+    emscripten::function("asmContextProjectEdges", &asmContextProjectEdges);
+    emscripten::function("asmContextUndo", &asmContextUndo);
+    emscripten::function("asmRebuildInContext", &asmRebuildInContext);
+    emscripten::function("asmExternalLinks", &asmExternalLinks);
     emscripten::function("asmRetargetMate", &asmRetargetMate);
     emscripten::function("asmMatesOf", &asmMatesOf);
     emscripten::function("asmAddMateFolder", &asmAddMateFolder);
