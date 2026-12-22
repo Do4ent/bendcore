@@ -179,6 +179,8 @@ declare global {
       faceClientPoint(path: number[], faceIndex: number): { x: number; y: number } | null;
       /** Element records of every face of the part at `path` (kernel element() calls). */
       faces(path: number[]): Promise<ElementInfo[]>;
+      /** Moves a free component to `position` (a document edit; for the end-to-end tests of the context links). */
+      moveComponent(id: number, position: [number, number, number]): Promise<void>;
       /** Resolves when no kernel call is in flight and the page has rendered the last result. */
       idle(): Promise<void>;
     };
@@ -1511,6 +1513,9 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       worldToClient: (x, y, z) => viewportRef.current?.worldToClient(x, y, z) ?? null,
       faceClientPoint: (path, face) => viewportRef.current?.faceClientPoint(path, face) ?? null,
       idle: () => waitIdle(() => [kernelRef.current]),
+      moveComponent: async (id, position) => {
+        await run((d) => d.setOccurrence(id, { placement: { position } }));
+      },
       faces: async (path) => {
         const doc = docRef.current;
         if (!doc) return [];

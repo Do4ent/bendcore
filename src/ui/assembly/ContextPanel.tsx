@@ -93,7 +93,7 @@ const ContextEditor: React.FC<ContextPanelProps & { context: ContextState }> = (
   return (
     <div className="as-panel" data-testid="context-editor" data-occurrence={context.occurrence}>
       <h2>{t('assembly.context.editing', { name: context.name })}</h2>
-      <p className="as-muted" data-testid="context-volume">
+      <p className="as-muted" data-testid="context-volume" data-volume={context.volume}>
         {t('assembly.context.volume', { volume: context.volume.toFixed(1) })}
       </p>
       <h3>{t('assembly.context.features')}</h3>
