@@ -1,7 +1,7 @@
 // Node check of the part in the context of the assembly (stage B1a; docs/assembly/IN_CONTEXT.md).
-// Independent references: a block 20 x 10 built from the top face of the housing (z = 20) up to the underside
-// of a plate at z = Z has the volume 20 * 10 * (Z - 20); after the plate moves by D and the assembly is rebuilt
-// the volume is 200 * (Z - 20 + D). A frozen link does not follow the plate, a broken one keeps the last geometry.
+// Independent references: a block 12 x 10 built from the top face of the housing (z = 20) up to the underside
+// of a plate at z = Z has the volume 12 * 10 * (Z - 20); after the plate moves by D and the assembly is rebuilt
+// the volume is 120 * (Z - 20 + D). A frozen link does not follow the plate, a broken one keeps the last geometry.
 //
 //   node tests/wasm/in_context.test.mjs --modeling <dir with bendcore_modeling.mjs> \
 //        --assembly <dir with bendcore_assembly.mjs>
@@ -91,7 +91,7 @@ function createBlock(doc, s) {
     name: 'Block',
     face: { path: [s.housing], kind: 'face', index: s.top },
     profile: 'rectangle',
-    width: 20,
+    width: 12,
     height: 10,
     upTo: { path: [s.plate], kind: 'face', index: s.underside },
   });
@@ -104,7 +104,7 @@ describe('part in the context of the assembly', () => {
       const made = createBlock(doc, s);
       assert.equal(made.state.history.undoLabel, 'New part in context');
       const L0 = CEILING - 20;
-      assert.ok(near(contextVolume(doc, made.occurrence), 200 * L0, 1e-6), 'volume 20 * 10 * L0');
+      assert.ok(near(contextVolume(doc, made.occurrence), 120 * L0, 1e-6), 'volume 12 * 10 * L0');
       const block = made.state.occurrences.find((o) => o.id === made.occurrence);
       assert.equal(block.fixed, true, 'the new part is fixed in place');
 
@@ -112,17 +112,17 @@ describe('part in the context of the assembly', () => {
       doc.setOccurrence(s.plate, { placement: { position: [0, 0, CEILING + delta] } });
       const stale = doc.externalLinks().filter((l) => l.state === 'stale');
       assert.equal(stale.length, 1, 'the link to the plate is stale before the rebuild');
-      assert.ok(near(contextVolume(doc, made.occurrence), 200 * L0, 1e-6), 'nothing changes by itself');
+      assert.ok(near(contextVolume(doc, made.occurrence), 120 * L0, 1e-6), 'nothing changes by itself');
 
       const rebuilt = doc.rebuildInContext();
       assert.deepEqual(rebuilt.rebuilt, [made.definition]);
-      assert.ok(near(contextVolume(doc, made.occurrence), 200 * (L0 + delta), 1e-6), 'length L0 + delta');
+      assert.ok(near(contextVolume(doc, made.occurrence), 120 * (L0 + delta), 1e-6), 'length L0 + delta');
       assert.ok(doc.externalLinks().every((l) => l.state === 'current'));
 
       doc.undo();
-      assert.ok(near(contextVolume(doc, made.occurrence), 200 * L0, 1e-6), 'undo returns the old length');
+      assert.ok(near(contextVolume(doc, made.occurrence), 120 * L0, 1e-6), 'undo returns the old length');
       doc.redo();
-      assert.ok(near(contextVolume(doc, made.occurrence), 200 * (L0 + delta), 1e-6));
+      assert.ok(near(contextVolume(doc, made.occurrence), 120 * (L0 + delta), 1e-6));
     });
   });
 
@@ -137,13 +137,13 @@ describe('part in the context of the assembly', () => {
       doc.setOccurrence(s.plate, { placement: { position: [0, 0, CEILING + 30] } });
       assert.ok(doc.externalLinks().some((l) => l.reference === made.upToReference && l.state === 'frozen'));
       doc.rebuildInContext();
-      assert.ok(near(contextVolume(doc, made.occurrence), 200 * L0, 1e-9), 'the frozen link does not follow');
+      assert.ok(near(contextVolume(doc, made.occurrence), 120 * L0, 1e-9), 'the frozen link does not follow');
 
       doc.contextOpen(made.occurrence);
       doc.contextLink(made.upToReference, 'unfreeze');
       doc.contextClose(true);
       doc.rebuildInContext();
-      assert.ok(near(contextVolume(doc, made.occurrence), 200 * (L0 + 30), 1e-6), 'unfrozen: follows again');
+      assert.ok(near(contextVolume(doc, made.occurrence), 120 * (L0 + 30), 1e-6), 'unfrozen: follows again');
 
       const kept = contextVolume(doc, made.occurrence);
       doc.contextOpen(made.occurrence);
@@ -170,10 +170,10 @@ describe('part in the context of the assembly', () => {
       assert.equal(open.context.links.length, 2);
       assert.throws(() => doc.createPartInContext({ face: { path: [s.housing], kind: 'face', index: s.top } }), (e) => e.code === 'InvalidInput');
       const edited = doc.contextEditFeature(made.extrude, { options: { extent: 'blind' }, parameters: { distance: '7' } });
-      assert.ok(near(edited.context.volume, 200 * 7, 1e-6), 'blind length 7');
+      assert.ok(near(edited.context.volume, 120 * 7, 1e-6), 'blind length 7');
       assert.equal(edited.context.canUndo, true);
       const undone = doc.contextUndo();
-      assert.ok(near(undone.context.volume, 200 * (CEILING - 20), 1e-6));
+      assert.ok(near(undone.context.volume, 120 * (CEILING - 20), 1e-6));
       doc.contextClose(false);
       assert.equal(doc.state().history.depth, depth, 'closing without commit adds no history step');
       assert.equal(doc.state().context, null);
@@ -190,7 +190,7 @@ describe('part in the context of the assembly', () => {
       const again = assembly.loadDocument(text).document;
       try {
         assert.equal(again.externalLinks().length, 2);
-        assert.ok(near(contextVolume(again, made.occurrence), 200 * (CEILING - 20), 1e-6));
+        assert.ok(near(contextVolume(again, made.occurrence), 120 * (CEILING - 20), 1e-6));
       } finally {
         again.dispose();
       }

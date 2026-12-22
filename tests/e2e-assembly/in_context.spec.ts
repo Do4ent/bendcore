@@ -1,7 +1,7 @@
 // A part in the context of the assembly in the page (stage B1a; docs/ui/ASSEMBLY_UI.md, docs/assembly/IN_CONTEXT.md).
-// The housing (top face z = 20) and the plate (underside at z = 50 after the move) are inserted; a new part 20 x 10
-// is drawn on the top face of the housing up to the underside of the plate: its volume is 20 * 10 * 30. The plate moves
-// up by 12: the tree shows the stale icon, "Rebuild" gives 20 * 10 * 42. The part is opened in context (the other
+// The housing (top face z = 20; the plate has holes at x = 25 and 75, the part stays between them) and the plate (underside at z = 50 after the move) are inserted; a new part 12 x 10
+// is drawn on the top face of the housing up to the underside of the plate: its volume is 12 * 10 * 30. The plate moves
+// up by 12: the tree shows the stale icon, "Rebuild" gives 12 * 10 * 42. The part is opened in context (the other
 // components are transparent), its link to the plate is frozen: moving the plate again does not change the part;
 // undo returns the previous state.
 import { expect, test } from '@playwright/test';
@@ -76,7 +76,7 @@ test('new part up to a face of another component, stale link, rebuild, freeze, u
   await page.getByTestId('context-upto-check').check();
   await page.getByTestId('context-pick-limit').click();
   await clickFace(page, plate.id, under);
-  await page.getByTestId('context-width').fill('20');
+  await page.getByTestId('context-width').fill('12');
   await page.getByTestId('context-height').fill('10');
   await expect(page.getByTestId('context-create')).toBeEnabled();
   await page.getByTestId('context-create').click();
@@ -89,13 +89,13 @@ test('new part up to a face of another component, stale link, rebuild, freeze, u
   expect(s.links.every((l) => l.state === 'current')).toBe(true);
   await expect(page.getByTestId(`link-state-${made.id}`)).toHaveAttribute('data-link-state', 'current');
 
-  // Open the part in context: a bar, the other components transparent, the volume 20 * 10 * 30.
+  // Open the part in context: a bar, the other components transparent, the volume 12 * 10 * 30.
   await page.getByTestId(`component-${made.id}`).hover();
   await page.getByTestId(`edit-in-context-${made.id}`).click();
   await expect(page.getByTestId('context-bar')).toBeVisible();
   await expect(page.locator('[data-context-active]')).toHaveAttribute('data-context-active', String(made.id));
   await expect(page.getByTestId('context-editor')).toBeVisible();
-  expect(await volumeOf(page)).toBeCloseTo(200 * 30, 3);
+  expect(await volumeOf(page)).toBeCloseTo(120 * 30, 3);
   await page.getByTestId('context-finish').click();
   await expect(page.getByTestId('context-bar')).toHaveCount(0);
 
@@ -106,7 +106,7 @@ test('new part up to a face of another component, stale link, rebuild, freeze, u
   await expect(page.getByTestId(`link-state-${made.id}`)).toHaveAttribute('data-link-state', 'current');
   await page.getByTestId(`component-${made.id}`).hover();
   await page.getByTestId(`edit-in-context-${made.id}`).click();
-  expect(await volumeOf(page)).toBeCloseTo(200 * 42, 3);
+  expect(await volumeOf(page)).toBeCloseTo(120 * 42, 3);
 
   // Freeze the link to the plate: the plate moves again, the part stays.
   const upTo = (await pageState(page)).context!.links.find((l) => l.sourceName.toLowerCase().includes('plate'))!;
@@ -118,12 +118,12 @@ test('new part up to a face of another component, stale link, rebuild, freeze, u
   await expect(page.getByTestId('context-rebuild')).toBeDisabled();
   await page.getByTestId(`component-${made.id}`).hover();
   await page.getByTestId(`edit-in-context-${made.id}`).click();
-  expect(await volumeOf(page)).toBeCloseTo(200 * 42, 3);
+  expect(await volumeOf(page)).toBeCloseTo(120 * 42, 3);
 
   // Break: the link keeps the last geometry. Undo (the page undoes the freeze) restores the link state.
   await page.getByTestId(`link-break-${upTo.reference}`).click();
   await expect(page.getByTestId(`context-link-${upTo.reference}`)).toHaveAttribute('data-link-state', 'broken');
-  expect(await volumeOf(page)).toBeCloseTo(200 * 42, 3);
+  expect(await volumeOf(page)).toBeCloseTo(120 * 42, 3);
   await page.getByTestId('undo').click();
   await expect(page.getByTestId('context-bar')).toHaveCount(0);
   s = await pageState(page);

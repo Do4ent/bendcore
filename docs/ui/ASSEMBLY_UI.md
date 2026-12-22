@@ -603,8 +603,8 @@ Jest `assemblyTreeFlexible`, node `tests/wasm/assembly_flexible.test.mjs`
 
 Тексты — RU/EN (`assembly.context.*`, `assembly.link.*`, `kernel.msg.ec*`). Проверка: Jest `inContext.test.tsx`
 (спецификация новой детали, действия ссылки, значок и кнопка дерева на RU и EN), узловой `wasm_in_context`,
-Playwright `tests/e2e-assembly/in_context.spec.ts` (деталь «до грани» плиты: объём 200·30; плита выше на 12 —
-значок «устарела», перестроение даёт 200·42; заморозка не следует за плитой; разрыв хранит геометрию; отмена).
+Playwright `tests/e2e-assembly/in_context.spec.ts` (деталь «до грани» плиты: объём 120·30; плита выше на 12 —
+значок «устарела», перестроение даёт 120·42; заморозка не следует за плитой; разрыв хранит геометрию; отмена).
 Для сквозных тестов страница отдаёт `window.bendcoreAssembly.moveComponent`.
 
 ## Выполнение в Web Worker (фаза 5)
