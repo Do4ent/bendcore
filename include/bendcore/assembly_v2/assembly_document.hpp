@@ -783,6 +783,89 @@ struct MirrorReport {
 // Ключи пропущенных экземпляров массива (поле skip его описания).
 const std::vector<std::string>& patternSkipKeys(const PatternSpec& spec);
 
+// ---- операции с компонентами: реструктуризация, копирование, перемещение (A4b, раздел 19)
+
+// Подсборка из выбранных компонентов: все компоненты — потомки одного родителя (общий префикс пути).
+struct FormSubassemblySpec {
+    std::vector<OccurrencePath> components;
+    std::string name;       // имя определения и вхождения; пусто — «Subassembly<N>»
+    bool flexible = true;   // гибкая (число степеней свободы сохраняется); только когда родитель — верхний уровень
+};
+
+struct FormSubassemblyReport {
+    OccurrenceId occurrence = 0;  // новое вхождение подсборки
+    DefinitionId definition = 0;
+    bool flexible = false;
+    std::vector<MateId> internalMates;  // сопряжения между выбранными: перенесены внутрь определения
+    std::vector<MateId> externalMates;  // сопряжения с остальными: ссылки идут через новое вхождение
+};
+
+struct DissolveReport {
+    std::vector<OccurrenceId> occurrences;  // компоненты подсборки в родителе
+    std::vector<MateId> mates;              // сопряжения подсборки, перенесённые в родителя
+    bool copied = false;  // определение осталось у других вхождений или внешнее: компоненты — копии с новыми ID
+};
+
+// Перенос вхождения на другой уровень дерева: мировое положение сохраняется (для выбранного
+// вхождения родителя), ссылки сопряжений, датчиков, измерений и разнесённых видов переписываются.
+struct MoveToParentReport {
+    OccurrencePath path;                 // новый полный путь компонента
+    Transform placement;                 // положение в новом родителе
+    std::vector<MateId> rewritten;       // сопряжения с переписанными ссылками
+    std::vector<MateId> dropped;         // сопряжения, ссылки которых новое положение не выражает: удалены
+};
+
+struct CopyComponentsSpec {
+    std::vector<OccurrencePath> components;  // потомки одного родителя
+    // Копия k (с 1) лежит в положении step^k, применённом к исходному в мировой СК.
+    Transform step = Transform::identity();
+    int count = 1;                           // вставка нескольких экземпляров подряд
+    bool withMates = true;                   // копировать сопряжения
+    // Сопряжения копий с остальными компонентами: false — не создаются, а попадают в pending
+    // (новые ссылки выбираются по шагам); true — копия сопрягается с теми же элементами.
+    bool keepExternalReferences = false;
+};
+
+// Сопряжение, для которого пользователь выбирает новые ссылки: spec — сопряжение копии, стороны
+// freeSides ещё указывают на исходные (внешние) элементы и заменяются выбранными.
+struct PendingMate {
+    MateId source = 0;
+    int copy = 1;  // номер копии (с 1)
+    MateSpec spec;
+    std::vector<std::size_t> freeSides;
+    std::optional<DefinitionId> container;  // пусто — верхний уровень
+};
+
+struct CopyComponentsReport {
+    std::vector<std::vector<OccurrenceId>> copies;  // по копиям: вхождения в порядке components
+    std::vector<MateId> mates;
+    std::vector<PendingMate> pending;
+};
+
+// Ось в мировой СК: точка и единичное направление.
+struct WorldAxis {
+    Vec3 point = Vec3::Zero();
+    Vec3 direction = Vec3::UnitZ();
+};
+
+// Ось по тройке точек: проходит через p2 перпендикулярно плоскости (p1, p2, p3), направление
+// нормализованное (p1 − p2) × (p3 − p2). InvalidInput — точки на одной прямой или совпадают.
+kernel::Result<WorldAxis> axisFromPointTriple(const Vec3& p1, const Vec3& p2, const Vec3& p3);
+// Поворот на radians вокруг оси (правило правой руки): точки оси неподвижны.
+Transform rotationAboutAxis(const WorldAxis& axis, double radians);
+// Перенос на distance вдоль direction (нормализуется).
+Transform translationAlongAxis(const Vec3& direction, double distance);
+// Движение, переводящее тройку from на тройку to: система (начало p1, ось X к p2, плоскость XY
+// через p3) переходит в систему to. InvalidInput — тройка вырождена или тройки не конгруэнтны
+// (расстояния между точками различаются больше tolerance мм).
+kernel::Result<Transform> tripleAlignment(const std::array<Vec3, 3>& from, const std::array<Vec3, 3>& to,
+                                          double tolerance = 1e-6);
+// Ближайшее кратное step (step ≤ 0 — значение без изменений).
+double snapToStep(double value, double step);
+// Привязка вектора к оси X, Y или Z мира: если угол с ближайшей осью не больше tolerance, вектор
+// проецируется на неё; иначе значение пусто.
+std::optional<Vec3> snapToCoordinateAxis(const Vec3& v, double toleranceRadians);
+
 // ---- развёртка
 
 struct PlacedOccurrence {
@@ -1202,6 +1285,29 @@ public:
     // RotatedCopy для несимметричной детали.
     kernel::Result<MirrorReport> mirrorComponent(const MirrorComponentSpec& spec);
 
+    // ---- реструктуризация, копирование, перемещение компонентов (раздел 19)
+    // Подсборка из выбранных компонентов: сопряжения между ними переносятся в определение,
+    // остальные идут через новое вхождение; мировые положения и число степеней свободы
+    // сохраняются. Ошибки InvalidInput: пустой или неоднородный выбор, экземпляр массива, подавленный
+    // родитель только для чтения, жёсткое сопряжение через границу выбора, гибкая подсборка в негибкую.
+    kernel::Result<FormSubassemblyReport> formSubassembly(const FormSubassemblySpec& spec);
+    // Растворение: компоненты подсборки переходят в родителя с сохранением мировых положений,
+    // сопряжения подсборки — в родителя. Ошибки InvalidInput: не подсборка, жёсткое сопряжение,
+    // массивы или исполнения внутри подсборки.
+    kernel::Result<DissolveReport> dissolveSubassembly(const OccurrencePath& path);
+    // Перетаскивание компонента на другой уровень: newParent — путь вхождения-сборки (пусто —
+    // верхний уровень). Положение компонента в мире сохраняется; изменяется определение родителя
+    // (у всех его вхождений).
+    kernel::Result<MoveToParentReport> moveOccurrenceTo(const OccurrencePath& source, const OccurrencePath& newParent);
+    // Копирование с сопряжениями (раздел 19.3).
+    kernel::Result<CopyComponentsReport> copyComponents(const CopyComponentsSpec& spec);
+    // Свободное перемещение: движение worldDelta (мировая СК) применяется к компонентам верхнего
+    // уровня и деталям гибких подсборок; сопряжения не решаются (решение — за вызывающим).
+    Status transformComponents(const std::vector<OccurrencePath>& components, const Transform& worldDelta);
+    // Выравнивание без сопряжения: вхождение переходит в положение, в котором выполняются specs
+    // (как previewMates), сопряжения не добавляются. Возвращает новое положение.
+    kernel::Result<Transform> alignComponent(OccurrenceId moving, const std::vector<MateSpec>& specs);
+
     // ---- справочные сетки (раздел 14): правки сразу в силе, отмена — AssemblyHistory::apply.
     // Файл читается и проверяется при вставке (kernel::readReferenceMesh): ошибки читателя
     // с префиксом «mesh '<файл>': »; InvalidInput — неизвестная единица, прозрачность вне [0.05, 1].
@@ -1324,6 +1430,7 @@ public:
 
 private:
     friend class JsonLoader;
+    friend struct ComponentOps;
     Occurrence* findOccurrenceMutable(OccurrenceId id);
     Status checkEditable(OccurrenceId id) const;
     Status mergeExternal(DefinitionId target, const AssemblyDocument& sub, const std::string& subSource);
