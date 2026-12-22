@@ -169,6 +169,8 @@ export interface AssemblyPageState {
   dragSolve: SolveReport | null;
   /** Collision info of the last drag step (docs/assembly/COLLISION.md); null when not dragging or detection is off. */
   dragCollision: CollisionMoveInfo | null;
+  /** The grabbed point (world) after the last drag step. */
+  dragGrabbed: V3 | null;
   /** Number of beeps played since the page was loaded. */
   beeps: number;
   parts: PlacedPart[];
@@ -351,6 +353,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   const [explode, setExplode] = useState<{ view: number | null; progress: number }>({ view: null, progress: 0 });
   const [dragSolve, setDragSolve] = useState<SolveReport | null>(null);
   const [dragCollision, setDragCollision] = useState<CollisionMoveInfo | null>(null);
+  const [dragGrabbed, setDragGrabbed] = useState<V3 | null>(null);
   const [beeps, setBeeps] = useState(0);
   const beeperRef = useRef<Beeper | null>(null);
   const lastContactsRef = useRef<CollisionMoveInfo['contacts']>([]);
@@ -1230,6 +1233,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
         setParts(r.placements);
         setDragSolve(r.solve);
         setDragCollision(r.collision);
+        setDragGrabbed(r.grabbed as V3);
         if (r.collision) {
           if (r.collision.sound && hasNewCollision(lastContactsRef.current, r.collision.contacts)) {
             beeperRef.current ??= createBeeper();
@@ -1246,6 +1250,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     void dragRunner.settled().then(async () => {
       setDragSolve(null);
       setDragCollision(null);
+      setDragGrabbed(null);
       lastContactsRef.current = [];
       await run((doc) => doc.dragEnd());
       if (assist) await autoMate(assist);
@@ -1461,6 +1466,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     sensorAlerts,
     dragSolve,
     dragCollision,
+    dragGrabbed,
     beeps,
     parts,
   };

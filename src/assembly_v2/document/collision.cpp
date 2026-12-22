@@ -418,19 +418,45 @@ private:
             if (!o || o->fixed || o->flexible || o->pattern) return false;
             work[victim].push_back(&c);
         }
+        // The bodies that move the victim are held in place while the solver moves it: whatever is mated to
+        // both stays consistent, and the victim cannot drag the pusher back.
+        std::vector<std::pair<OccurrenceId, bool>> held;
+        for (OccurrenceId top : moved) {
+            const Occurrence* o = ev.doc.findOccurrence(top);
+            if (o && !o->fixed && work.count(top) == 0) {
+                held.emplace_back(top, false);
+                if (auto f = ev.doc.setFixed(top, true); !f) return f.error();
+            }
+        }
+        auto release = [&] {
+            for (const auto& [top, was] : held) ev.doc.setFixed(top, was);
+        };
         for (auto& [victim, cs] : work) {
             auto d = displacementFor(victim, cs);
-            if (!d) return d.error();
-            if (!d.value()) return false;
+            if (!d) {
+                release();
+                return d.error();
+            }
+            if (!d.value()) {
+                release();
+                return false;
+            }
             auto placement = ev.doc.worldPlacement({victim});
-            if (!placement) return placement.error();
+            if (!placement) {
+                release();
+                return placement.error();
+            }
             // A margin beyond the search accuracy: the solver reaches the goal to its own tolerance only.
             const double length = d.value()->norm();
             const Vec3 goal = placement.value().position + *d.value() * (1.0 + 2.0 * opt_.tolerance / std::max(length, 1e-12));
             auto r = ev.doc.dragComponent({victim}, Vec3::Zero(), goal, opt_.solver);
-            if (!r) return false;
+            if (!r) {
+                release();
+                return false;
+            }
             if (std::find(ev.pushed.begin(), ev.pushed.end(), victim) == ev.pushed.end()) ev.pushed.push_back(victim);
         }
+        release();
         if (auto s = scene_.sync(ev.doc); !s) return s.error();
         return true;
     }

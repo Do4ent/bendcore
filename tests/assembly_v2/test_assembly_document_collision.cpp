@@ -381,3 +381,39 @@ TEST(AssemblyCollision, Errors) {
     AssemblyDocument other("Other");
     EXPECT_EQ(s.scene.sync(other).error().code, ErrorCode::InvalidInput);
 }
+
+TEST(AssemblyCollision, PushedBodyMatedToThePusherDoesNotDragItBack) {
+    // A and B stand on a fixed plate (bottom faces on its top) and their front faces (y = 40) are mated to each other:
+    // the relative motion along x is free. A is dragged, B is pushed; B's mate to A must not pull A back.
+    Scene s;
+    const TopoDS_Shape plateShape = box(0, 0, -5, 200, 100, 5);
+    const DefinitionId plateDef = s.doc.addPart("Plate", {plateShape, nullptr}).value();
+    const OccurrenceId plate = s.doc.addOccurrence(plateDef, Transform::identity(), "Plate").value();
+    ASSERT_TRUE(s.doc.setFixed(plate, true).ok());
+    const TopoDS_Shape blockShape = box(0, 0, 0, 10, 10, 10);
+    const DefinitionId blockDef = s.doc.addPart("Block", {blockShape, nullptr}).value();
+    const OccurrenceId a = s.doc.addOccurrence(blockDef, Transform::fromTranslation(Vec3(10, 40, 0)), "A").value();
+    const OccurrenceId b = s.doc.addOccurrence(blockDef, Transform::fromTranslation(Vec3(32, 40, 0)), "B").value();
+    const std::uint32_t bottom = horizontalFace(blockShape, 0, -1);
+    const std::uint32_t top = horizontalFace(plateShape, 0, 1);
+    ASSERT_TRUE(s.doc.addMate(MateSpec::coincident(faceRef(a, bottom), faceRef(plate, top))).ok());
+    ASSERT_TRUE(s.doc.addMate(MateSpec::coincident(faceRef(b, bottom), faceRef(plate, top))).ok());
+    auto front = findFace(blockShape, [](const BRepAdaptor_Surface& surf, const TopoDS_Face& f) {
+        if (surf.GetType() != GeomAbs_Plane) return false;
+        const gp_Ax3 ax = surf.Plane().Position();
+        gp_Dir n = ax.XDirection().Crossed(ax.YDirection());
+        if (f.Orientation() == TopAbs_REVERSED) n.Reverse();
+        return std::abs(n.Y() + 1.0) < 1e-9;
+    });
+    ASSERT_TRUE(front.has_value());
+    ASSERT_TRUE(s.doc.addMate(MateSpec::coincident(faceRef(a, *front), faceRef(b, *front))).ok());
+    ASSERT_TRUE(s.doc.solve().ok());
+    s.build();
+    CollisionMoveOptions o;
+    o.physical = true;
+    auto r = moveWithCollision(s.doc, s.scene, {a}, Vec3::Zero(), Vec3(30, 40, 0), o);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_FALSE(r.value().blocked);
+    EXPECT_NEAR(xOf(s.doc, a), 30.0, 1e-6);
+    EXPECT_NEAR(xOf(s.doc, b), 32.0 + (30.0 - 10.0 - 12.0), 5e-5);  // A moved 20, the gap was 12
+}

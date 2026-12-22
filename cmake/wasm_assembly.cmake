@@ -81,6 +81,12 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_compare_sensors.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_compare_sensors PROPERTIES TIMEOUT 600)
+  # Collision detection while dragging, stop at the contact, highlight, pushing, settings (format v16)
+  # (docs/assembly/COLLISION.md).
+  add_test(NAME wasm_assembly_collision
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_collision.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_collision PROPERTIES TIMEOUT 300)
   # Assembly configurations: composition, BOM, DOF, switching, CSV, undo, nested subassembly
   # (docs/assembly/ASSEMBLY_DOCUMENT.md, section 8.2).
   add_test(NAME wasm_assembly_design_table
