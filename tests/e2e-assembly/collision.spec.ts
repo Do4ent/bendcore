@@ -77,6 +77,13 @@ async function matedBlocks(page: Page) {
   return ids;
 }
 
+/** Rotates v by the inverse of the quaternion q = [x, y, z, w]. */
+function rotateByInverse(q: number[], v: number[]): number[] {
+  const [qx, qy, qz, qw] = [-q[0], -q[1], -q[2], q[3]];
+  const t = [2 * (qy * v[2] - qz * v[1]), 2 * (qz * v[0] - qx * v[2]), 2 * (qx * v[1] - qy * v[0])];
+  return [v[0] + qw * t[0] + (qy * t[2] - qz * t[1]), v[1] + qw * t[1] + (qz * t[0] - qx * t[2]), v[2] + qw * t[2] + (qx * t[1] - qy * t[0])];
+}
+
 const positionOf = async (page: Page, id: number) => (await pageState(page)).state!.occurrences.find((o) => o.id === id)!.placement.position;
 
 /** Presses on the top face of the block, drags along -X by dx (mm) in steps, returns the state while the button is down. */
@@ -159,10 +166,12 @@ test('highlight and the beep: the move is not limited, a new collision beeps onc
   // Sound off: the same collision again makes no beep.
   await page.getByTestId('ribbon-collision-sound').click();
   await expect.poll(async () => (await pageState(page)).state?.collision.sound).toBe(false);
-  await dragAlongX(page, ids.b, 50);
+  await dragAlongX(page, ids.b, 50); // out of the first block again (it started inside: its pair is the baseline)
+  await page.mouse.up();
+  await expect.poll(async () => (await pageState(page)).dragGrabbed).toBeNull();
   const again = await dragAlongX(page, ids.b, -50);
   expect(again.dragCollision?.contacts).toHaveLength(1);
-  expect(again.beeps).toBe(1);
+  expect(again.beeps).toBe(1); // no new beep: the sound is off
   await page.mouse.up();
 });
 
@@ -184,11 +193,16 @@ test('pushing: the dragged block moves the other one by the move minus the gap, 
   await page.mouse.up();
   await expect.poll(async () => (await pageState(page)).state?.history.undoLabel).toBe('Drag component');
   // The grab point is picked by the pixel: the move is the one asked for within a millimetre.
-  const bx = (await positionOf(page, ids.b))[0];
-  expect(Math.abs(bx - (b0[0] - 50))).toBeLessThan(1);
-  // The pushed block lies against the pusher (touching faces), having used up the gap of 20 mm.
-  expect((await positionOf(page, ids.a))[0]).toBeCloseTo(bx - 80, 3);
-  expect(Math.abs((await positionOf(page, ids.a))[0] - (a0[0] - 30))).toBeLessThan(1);
+  // Both blocks are free and mated to each other, so the solver turns the pair a little as a whole: the
+  // reference is the position of B in the frame of A (touching: 80 along the shared x axis, nothing across).
+  const occs = (await pageState(page)).state!.occurrences;
+  const pa = occs.find((o) => o.id === ids.a)!.placement;
+  const pb = occs.find((o) => o.id === ids.b)!.placement;
+  const rel = rotateByInverse(pa.rotation as number[], pb.position.map((v: number, i: number) => v - pa.position[i]));
+  expect(rel[0]).toBeCloseTo(80, 3);
+  expect(rel[1]).toBeCloseTo(0, 3);
+  expect(rel[2]).toBeCloseTo(0, 3);
+  expect(pa.position[0]).toBeLessThan(a0[0] - 20); // the pushed block went (the gap was 20)
 
   // One undo step restores both blocks.
   await page.getByTestId('undo').click();

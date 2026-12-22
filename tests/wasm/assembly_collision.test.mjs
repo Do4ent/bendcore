@@ -207,6 +207,17 @@ test('stop at the contact of a block mated to the other one (one degree of freed
   });
 });
 
+// Rotates v by the inverse of the quaternion q = [x, y, z, w].
+function rotateByInverse(q, v) {
+  const [qx, qy, qz, qw] = [-q[0], -q[1], -q[2], q[3]];
+  const t = [2 * (qy * v[2] - qz * v[1]), 2 * (qz * v[0] - qx * v[2]), 2 * (qx * v[1] - qy * v[0])];
+  return [
+    v[0] + qw * t[0] + (qy * t[2] - qz * t[1]),
+    v[1] + qw * t[1] + (qz * t[0] - qx * t[2]),
+    v[2] + qw * t[2] + (qx * t[1] - qy * t[0]),
+  ];
+}
+
 test('pushing a block that is mated to the pusher: the pusher is not pulled back (one step history)', () => {
   withDoc('MatedPush', (doc) => {
     const a = doc.insertPart({ name: 'A', format: 'part-json', data: fixture('block.json'), placement: { position: [0, 0, 0] } }).occurrence;
@@ -217,7 +228,21 @@ test('pushing a block that is mated to the pusher: the pusher is not pulled back
     doc.setCollision({ physical: true });
     doc.dragBegin(b, [108, 8, 20]);
     const r = doc.dragMove([58, 8, 20]);
-    console.log('# mated push', JSON.stringify(r.collision), x(doc, a), x(doc, b));
+    assert.equal(r.collision.blocked, false);
+    assert.deepEqual(r.collision.pushed, [a]);
+    close(r.grabbed[0], 58, 1e-4, 'the grabbed point reaches the target');
     doc.dragEnd();
+    // Both blocks are free and mated to each other, so the solver turns the pair a little as a whole: the
+    // reference is the position of B in the frame of A (touching: 80 along the shared x axis, nothing across).
+    const pa = doc.state().occurrences.find((o) => o.id === a).placement;
+    const pb = doc.state().occurrences.find((o) => o.id === b).placement;
+    const rel = rotateByInverse(pa.rotation, pb.position.map((v, i) => v - pa.position[i]));
+    close(rel[0], 80, 1e-3, 'B touches the end face of A');
+    close(rel[1], 0, 1e-3, 'and does not move sideways');
+    close(rel[2], 0, 1e-3, 'nor up');
+    assert.equal(doc.collisions().contacts.length, 0, 'no collision remains');
+    doc.undo();
+    close(x(doc, a), 0, 1e-9, 'one undo step restores A');
+    close(x(doc, b), 100, 1e-9, 'and B');
   });
 });
