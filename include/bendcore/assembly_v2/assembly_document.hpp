@@ -123,6 +123,21 @@ struct VisualizationSettings {
     bool operator==(const VisualizationSettings&) const = default;
 };
 
+// Collision detection while a component is dragged (docs/assembly/COLLISION.md, format v16):
+// Off - none; Highlight - the colliding components are highlighted, the move is not limited; Stop - the
+// component stops at the contact. `physical` - the component pushes the other movable components
+// (frictionless contact), a blocked push stops it. `sound` - the page beeps on a new collision.
+enum class CollisionMode { Off, Highlight, Stop };
+const char* toString(CollisionMode mode) noexcept;
+std::optional<CollisionMode> collisionModeFromString(const std::string& text);
+
+struct CollisionSettings {
+    CollisionMode mode = CollisionMode::Off;
+    bool physical = false;
+    bool sound = true;
+    bool operator==(const CollisionSettings&) const = default;
+};
+
 // Массив операции детали (LinearPattern, CircularPattern, BodyLinearPattern,
 // BodyCircularPattern документа детали): преобразования копий в СК детали без исходного
 // экземпляра и устойчивые ключи копий — «i,j» у линейного (i — по первому направлению),
@@ -1251,6 +1266,10 @@ public:
     const VisualizationSettings& visualization() const { return visualization_; }
     Status setVisualization(const VisualizationSettings& settings);
 
+    // ---- collision detection and physical movement while dragging (format v16): one history step.
+    const CollisionSettings& collision() const { return collision_; }
+    Status setCollision(const CollisionSettings& settings);
+
     // ---- массивы
     kernel::Result<PatternId> addLinearPattern(const LinearPatternSpec& spec);
     kernel::Result<PatternId> addCircularPattern(const CircularPatternSpec& spec);
@@ -1382,7 +1401,7 @@ public:
     Status saveFile(const std::string& path, const SaveOptions& options = {}) const;
     static kernel::Result<LoadedAssembly> loadFile(const std::string& path,
                                                    std::shared_ptr<const modeling::FeatureRegistry> registry);
-    // v11 — механические сопряжения (кулачок, паз, путь, винт, рейка-шестерня, шарнир, кардан, линейная связь:
+    // v16 — настройки столкновений при перетаскивании "collision" (docs/assembly/COLLISION.md); v11 — механические сопряжения (кулачок, паз, путь, винт, рейка-шестерня, шарнир, кардан, линейная связь:
     // поля "leftHanded", "followTangent", "mechPhase" сопряжения, раздел 10.5); v12 — правка подсборки на месте: массивы "patterns", исполнения "configurations" встроенных подсборок,
     // положения деталей гибких подсборок в исполнениях (раздел 17); v10 — датчики "sensors" и настройки визуализации "visualization" (docs/assembly/ANALYSIS.md); v9 — массивы уровня 2,
     // пропуск «skip», зеркальная деталь «mirror» (раздел 5); v8 — переопределённая масса покупного изделия (свойства
@@ -1393,7 +1412,7 @@ public:
     // (v1–v3 читаются).
     // v15 — деталь в контексте сборки: у определения детали без источника "partDocument" — текст документа детали
     // (с внешними ссылками, формат детали 28; раздел 10.5, docs/assembly/IN_CONTEXT.md).
-    static constexpr int kFormatVersion = 15;
+    static constexpr int kFormatVersion = 16;
 
     // ---- деталь в контексте сборки (B1a, docs/assembly/IN_CONTEXT.md)
     // Новая деталь в сборке: плоская грань `face` компонента задаёт плоскость эскиза, деталь ставится на месте
@@ -1546,6 +1565,7 @@ private:
     AnalysisSettings analysis_;
     std::vector<AssemblySensor> sensors_;
     VisualizationSettings visualization_;
+    CollisionSettings collision_;
     mutable SensorAlertMemory sensorAlerts_;  // последнее состояние «сработал»
     AssemblyConfigurationTable configurations_;
     std::vector<std::string> configurationBase_;  // по столбцу configurations_

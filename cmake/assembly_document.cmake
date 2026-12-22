@@ -35,7 +35,8 @@ add_library(bendcore_assembly_document STATIC
   ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/analysis.cpp
   ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/compare.cpp
   ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/sensors.cpp
-  ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/visualization.cpp)
+  ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/visualization.cpp
+  ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/collision.cpp)
 target_compile_features(bendcore_assembly_document PUBLIC cxx_std_20)
 target_include_directories(bendcore_assembly_document PUBLIC "${BENDCORE_ASSEMBLY_DOC_ROOT}/include")
 # nlohmann/json — только для собственного формата документа (serialization.cpp).
@@ -51,7 +52,7 @@ if(NOT GTest_FOUND)
   return()
 endif()
 
-foreach(_t mates mates_level2 mate_assist patterns interference bom exchange io history configurations assembly_configurations reference_mesh part_properties pattern_mates patterns_level2 saved_views flexible analysis analysis_performance compare sensors visualization subassembly_edit mates_mechanical in_context)
+foreach(_t mates mates_level2 mate_assist patterns interference bom exchange io history configurations assembly_configurations reference_mesh part_properties pattern_mates patterns_level2 saved_views flexible analysis analysis_performance compare sensors visualization subassembly_edit mates_mechanical collision collision_performance in_context)
   add_executable(test_assembly_document_${_t}
     ${BENDCORE_ASSEMBLY_DOC_ROOT}/tests/assembly_v2/test_assembly_document_${_t}.cpp)
   target_link_libraries(test_assembly_document_${_t} PRIVATE bendcore_assembly_document GTest::gtest GTest::gtest_main)
@@ -68,3 +69,4 @@ target_include_directories(test_assembly_document_saved_views SYSTEM PRIVATE "${
 target_include_directories(test_assembly_document_analysis SYSTEM PRIVATE "${BENDCORE_ASSEMBLY_DOC_ROOT}/third_party")
 target_include_directories(test_assembly_document_sensors SYSTEM PRIVATE "${BENDCORE_ASSEMBLY_DOC_ROOT}/third_party")
 target_include_directories(test_assembly_document_in_context SYSTEM PRIVATE "${BENDCORE_ASSEMBLY_DOC_ROOT}/third_party")
+target_include_directories(test_assembly_document_collision SYSTEM PRIVATE "${BENDCORE_ASSEMBLY_DOC_ROOT}/third_party")

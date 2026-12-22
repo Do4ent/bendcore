@@ -9,7 +9,7 @@ import { caption } from '../app/i18n';
 import type { Translate } from '../app/i18n';
 import type { RibbonCommand, RibbonTab } from '../app/ribbonModel';
 import { MATE_TYPES, MECHANICAL_MATES } from './mateRules';
-import type { MateType } from '../../wasm/bendcore_assembly_api.mjs';
+import type { CollisionSettings, MateType } from '../../wasm/bendcore_assembly_api.mjs';
 
 export type AssemblyPanel =
   | 'mate'
@@ -84,6 +84,7 @@ export interface AssemblyRibbonState {
   allowedMates: readonly MateType[] | null;
   measuring: boolean;
   section: boolean | null;
+  collision: CollisionSettings;
 }
 
 export interface AssemblyRibbonActions {
@@ -106,6 +107,7 @@ export interface AssemblyRibbonActions {
   mateType(type: MateType): void;
   toggleMeasure(): void;
   toggleSection(): void;
+  setCollision(changes: Partial<CollisionSettings>): void;
 }
 
 export function assemblyRibbon(
@@ -234,6 +236,56 @@ export function assemblyRibbon(
           ],
         },
         { id: 'selection', label: t('ribbon.group.selection'), items: [{ kind: 'custom', id: 'pickModes', render: a.pickModes }] },
+        {
+          id: 'collision',
+          label: t('ribbon.group.collision'),
+          items: [
+            {
+              id: 'collision:highlight',
+              testId: 'ribbon-collision-highlight',
+              icon: 'collision-highlight',
+              label: t('assembly.collision.highlight'),
+              tip: t('ribbon.tip.collision.highlight'),
+              size: 'large',
+              active: s.collision.mode === 'highlight',
+              disabled: off,
+              onClick: () => a.setCollision({ mode: s.collision.mode === 'highlight' ? 'off' : 'highlight' }),
+            },
+            {
+              id: 'collision:stop',
+              testId: 'ribbon-collision-stop',
+              icon: 'collision-stop',
+              label: t('assembly.collision.stop'),
+              tip: t('ribbon.tip.collision.stop'),
+              size: 'large',
+              active: s.collision.mode === 'stop',
+              disabled: off,
+              onClick: () => a.setCollision({ mode: s.collision.mode === 'stop' ? 'off' : 'stop' }),
+            },
+            {
+              id: 'collision:physical',
+              testId: 'ribbon-collision-physical',
+              icon: 'collision-physical',
+              label: t('assembly.collision.physical'),
+              tip: t('ribbon.tip.collision.physical'),
+              size: 'large',
+              active: s.collision.physical,
+              disabled: off,
+              onClick: () => a.setCollision({ physical: !s.collision.physical }),
+            },
+            {
+              id: 'collision:sound',
+              testId: 'ribbon-collision-sound',
+              icon: 'collision-sound',
+              label: t('assembly.collision.sound'),
+              tip: t('ribbon.tip.collision.sound'),
+              size: 'large',
+              active: s.collision.sound,
+              disabled: off,
+              onClick: () => a.setCollision({ sound: !s.collision.sound }),
+            },
+          ],
+        },
       ],
     },
     {
