@@ -884,10 +884,12 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
       inst.baseMaterial.color.setHex(hex);
       // The components other than the one edited in context are transparent (still hit by the picking ray).
       const ghost = activeOccurrence !== null && activeOccurrence !== undefined && inst.path[0] !== activeOccurrence;
-      inst.baseMaterial.transparent = ghost;
-      inst.baseMaterial.opacity = ghost ? GHOST_OPACITY : 1;
-      inst.baseMaterial.depthWrite = !ghost;
-      inst.baseMaterial.needsUpdate = true;
+      if (inst.baseMaterial.transparent !== ghost) {
+        inst.baseMaterial.transparent = ghost;
+        inst.baseMaterial.opacity = ghost ? GHOST_OPACITY : 1;
+        inst.baseMaterial.depthWrite = !ghost;
+        inst.baseMaterial.needsUpdate = true;
+      }
       if (h || visual !== undefined) shown[inst.key] = `#${hex.toString(16).padStart(6, '0')}`;
       const faceSet = new Set<number>();
       const edgeSet = new Set<number>();
