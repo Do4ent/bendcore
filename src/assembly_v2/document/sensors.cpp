@@ -182,6 +182,26 @@ Status AssemblyDocument::setVisualization(const VisualizationSettings& settings)
     return std::monostate{};
 }
 
+const char* toString(CollisionMode mode) noexcept {
+    switch (mode) {
+        case CollisionMode::Off: return "off";
+        case CollisionMode::Highlight: return "highlight";
+        case CollisionMode::Stop: return "stop";
+    }
+    return "off";
+}
+
+std::optional<CollisionMode> collisionModeFromString(const std::string& text) {
+    for (CollisionMode m : {CollisionMode::Off, CollisionMode::Highlight, CollisionMode::Stop})
+        if (text == toString(m)) return m;
+    return std::nullopt;
+}
+
+Status AssemblyDocument::setCollision(const CollisionSettings& settings) {
+    collision_ = settings;
+    return std::monostate{};
+}
+
 // ----- evaluation
 
 bool sensorAlerts(SensorCondition condition, double value, double threshold, double thresholdMax) noexcept {

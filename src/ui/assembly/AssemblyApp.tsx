@@ -28,6 +28,7 @@ import type {
   CoaxialityReport,
   AnalysisSettings,
   AssemblyComparison,
+  CollisionMoveInfo,
   KernelMesh,
   LibraryMaterial,
   MateInfo,
@@ -42,6 +43,8 @@ import { BomPanel, ExplodePanel, FastenerPanel, InterferencePanel, MatePanel, Mi
 import { ClearancePanel, CoaxialityPanel, MassPanel } from './AnalysisPanels';
 import { ComparePanel, SensorsPanel, VisualizationPanel } from './LevelTwoPanels';
 import { comparisonCsv, comparisonMarks, visualizationColors } from './levelTwo';
+import { DEFAULT_COLLISION, collisionMarks, collisionStatus, createBeeper, hasNewCollision } from './collision';
+import type { Beeper } from './collision';
 import AssemblyTree, { refLabel } from './AssemblyTree';
 import AssemblyConfigurationPanel from './AssemblyConfigurationPanel';
 import { assemblyTableInput } from './configurationTable';
@@ -164,6 +167,12 @@ export interface AssemblyPageState {
   sensorAlerts: string[];
   /** Solve report of the last drag step while dragging. */
   dragSolve: SolveReport | null;
+  /** Collision info of the last drag step (docs/assembly/COLLISION.md); null when not dragging or detection is off. */
+  dragCollision: CollisionMoveInfo | null;
+  /** The grabbed point (world) after the last drag step. */
+  dragGrabbed: V3 | null;
+  /** Number of beeps played since the page was loaded. */
+  beeps: number;
   parts: PlacedPart[];
 }
 
@@ -343,6 +352,11 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   const [massSelection, setMassSelection] = useState<number[] | null>(null);
   const [explode, setExplode] = useState<{ view: number | null; progress: number }>({ view: null, progress: 0 });
   const [dragSolve, setDragSolve] = useState<SolveReport | null>(null);
+  const [dragCollision, setDragCollision] = useState<CollisionMoveInfo | null>(null);
+  const [dragGrabbed, setDragGrabbed] = useState<V3 | null>(null);
+  const [beeps, setBeeps] = useState(0);
+  const beeperRef = useRef<Beeper | null>(null);
+  const lastContactsRef = useRef<CollisionMoveInfo['contacts']>([]);
   const [frameKey, setFrameKey] = useState(0);
   const viewportRef = useRef<AssemblyViewportHandle | null>(null);
   const [refGeoms, setRefGeoms] = useState<ReadonlyMap<number, MeshGeometry>>(new Map());
@@ -1218,6 +1232,15 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
         const r = await doc.dragMove(target);
         setParts(r.placements);
         setDragSolve(r.solve);
+        setDragCollision(r.collision);
+        setDragGrabbed(r.grabbed as V3);
+        if (r.collision) {
+          if (r.collision.sound && hasNewCollision(lastContactsRef.current, r.collision.contacts)) {
+            beeperRef.current ??= createBeeper();
+            if (beeperRef.current.beep()) setBeeps((n) => n + 1);
+          }
+          lastContactsRef.current = r.collision.contacts;
+        }
       } catch (e) {
         if (!isCancelled(e)) fail(e);
       }
@@ -1226,6 +1249,9 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   const onDragEnd = (assist?: DragAssist) => {
     void dragRunner.settled().then(async () => {
       setDragSolve(null);
+      setDragCollision(null);
+      setDragGrabbed(null);
+      lastContactsRef.current = [];
       await run((doc) => doc.dragEnd());
       if (assist) await autoMate(assist);
     });
@@ -1340,8 +1366,10 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
         for (const idx of [pair.a, pair.b]) h[pathKey(coaxiality.holes[idx].path)] = pair.ok ? 'thread' : 'interference';
       });
     }
+    // Colliding parts of the drag (the strongest mark: the user must see it while dragging).
+    if (dragCollision) Object.assign(h, collisionMarks(dragCollision.contacts, pathKey));
     return h;
-  }, [selectedComponent, selComponents, parts, interference, selectedPair, showTouching, showThreads, panel, massSelection, clearance, selectedClearance, showContacts, coaxiality, selectedCoaxial, onlyDeviations, comparison, selectedChange, vizSelection]);
+  }, [selectedComponent, selComponents, parts, interference, selectedPair, showTouching, showThreads, panel, massSelection, clearance, selectedClearance, showContacts, coaxiality, selectedCoaxial, onlyDeviations, comparison, selectedChange, vizSelection, dragCollision]);
 
   const partColors = useMemo(() => visualizationColors(vizReport), [vizReport]);
 
@@ -1437,6 +1465,9 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     comparison,
     sensorAlerts,
     dragSolve,
+    dragCollision,
+    dragGrabbed,
+    beeps,
     parts,
   };
   useEffect(() => {
@@ -1467,6 +1498,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   }, []);
 
   const solve = dragSolve ?? state?.solve ?? null;
+  const collision = collisionStatus(dragCollision);
+  useEffect(() => () => beeperRef.current?.dispose(), []);
   const history = state?.history;
 
   const ribbon = assemblyRibbon(
@@ -1483,6 +1516,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       allowedMates: mateSlots[0] && mateSlots[1] ? allowedMateTypes(mateSlots[0], mateSlots[1]) : null,
       measuring: tools.measurePanel.active,
       section: tools.sectionPanel && !tools.sectionPanel.disabled ? tools.sectionPanel.state.enabled : null,
+      collision: state?.collision ?? DEFAULT_COLLISION,
     },
     {
       newDocument: () => void onNew(),
@@ -1539,6 +1573,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
         switchPanel('mate');
         setMateRequest({ type: m, serial: Date.now() });
       },
+      setCollision: (changes) => void run((d) => d.setCollision(changes)),
       toggleMeasure: () => tools.measurePanel.onActive(!tools.measurePanel.active),
       toggleSection: () => {
         const sp = tools.sectionPanel;
@@ -1561,6 +1596,16 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
             <span className="kv-status" data-testid="status">
               {status === 'loading' && t('assembly.loading')}
               {status === 'failed' && t('assembly.failed')}
+              {status === 'ready' && collision.kind !== 'free' && (
+                <>
+                  <span className="as-bad" data-testid="collision-status" data-kind={collision.kind}>
+                    {collision.kind === 'pushing'
+                      ? t('assembly.collision.pushing', { count: collision.pushed.length })
+                      : t(collision.kind === 'stopped' ? 'assembly.collision.stopped' : 'assembly.collision.colliding', { pairs: collision.pairs.join(', ') })}
+                  </span>
+                  {' · '}
+                </>
+              )}
               {status === 'ready' && solve && (
                 <>
                   <span data-testid="total-dof">{dofText(solve.totalDof, t, lang)}</span>

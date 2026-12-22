@@ -22,6 +22,7 @@
 #include <bendcore/assembly_v2/visualization.hpp>
 #include <bendcore/assembly_v2/assembly_document.hpp>
 #include <bendcore/assembly_v2/bom.hpp>
+#include <bendcore/assembly_v2/collision.hpp>
 #include <bendcore/assembly_v2/fasteners.hpp>
 #include <bendcore/assembly_v2/history.hpp>
 #include <bendcore/assembly_v2/interference.hpp>
@@ -112,6 +113,10 @@ struct Session {
     a::OccurrenceId dragOccurrence = 0;
     a::OccurrencePath dragPath;  // [occurrence] or the part of a flexible subassembly
     a::Vec3 dragLocal = a::Vec3::Zero();
+    // Collision detection while dragging (docs/assembly/COLLISION.md): built by dragBegin when the
+    // collision settings of the document ask for detection or physical movement.
+    std::optional<a::CollisionScene> collisionScene;
+    std::vector<a::CollisionContact> collisionBaseline;
 
     explicit Session(a::AssemblyDocument doc) : history(std::move(doc), historyOptions()) {}
 
@@ -911,6 +916,44 @@ val visualizationSettingsToJs(const a::VisualizationSettings& v) {
     return o;
 }
 
+val collisionSettingsToJs(const a::CollisionSettings& c) {
+    val o = val::object();
+    o.set("mode", std::string(a::toString(c.mode)));
+    o.set("physical", c.physical);
+    o.set("sound", c.sound);
+    return o;
+}
+
+a::CollisionSettings collisionFromJs(const val& v, a::CollisionSettings base) {
+    if (!isObject(v)) throw InputError("changes must be an object");
+    if (present(v["mode"])) {
+        const std::string text = requireString(v["mode"], "changes.mode");
+        const auto m = a::collisionModeFromString(text);
+        if (!m) throw InputError("changes.mode must be off, highlight or stop");
+        base.mode = *m;
+    }
+    base.physical = optionalBool(v, "physical", base.physical, "changes");
+    base.sound = optionalBool(v, "sound", base.sound, "changes");
+    return base;
+}
+
+val collisionContactToJs(const a::CollisionContact& c) {
+    val o = val::object();
+    o.set("a", idArray(c.pathA));
+    o.set("b", idArray(c.pathB));
+    o.set("nameA", c.nameA);
+    o.set("nameB", c.nameB);
+    o.set("containment", c.containment);
+    o.set("point", jsVec(c.point));
+    return o;
+}
+
+val collisionContactsToJs(const std::vector<a::CollisionContact>& list) {
+    val out = val::array();
+    for (const a::CollisionContact& c : list) out.call<void>("push", collisionContactToJs(c));
+    return out;
+}
+
 val analysisSettingsToJs(const a::AnalysisSettings& st) {
     val o = val::object();
     o.set("clearanceThreshold", st.clearanceThreshold);
@@ -1155,6 +1198,7 @@ val stateToJs(const Session& s) {
     for (const a::AssemblySensor& e : doc.sensors()) sensors.call<void>("push", sensorToJs(e));
     out.set("sensors", sensors);
     out.set("visualization", visualizationSettingsToJs(doc.visualization()));
+    out.set("collision", collisionSettingsToJs(doc.collision()));
     return out;
 }
 
@@ -1877,6 +1921,30 @@ val asmSetVisualization(std::uint32_t handle, val changes) {
     return withSession(handle, [&](Session& s) {
         edit(s, "Visualization", [&](a::AssemblyDocument& d) { check(d.setVisualization(visualizationFromJs(changes, d.visualization()))); }, false);
         return success(val(true));
+    });
+}
+
+// Settings of the collision detection while dragging (format v16): {mode: off | highlight | stop, physical, sound}.
+val asmSetCollision(std::uint32_t handle, val changes) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, "Collision settings", [&](a::AssemblyDocument& d) { check(d.setCollision(collisionFromJs(changes, d.collision()))); }, false);
+        return success(val(true));
+    });
+}
+
+// The pairs of parts that collide now: {contacts, parts} with the options {deflection, clearance}.
+val asmCollisions(std::uint32_t handle, val options) {
+    return withSession(handle, [&](Session& s) {
+        a::CollisionOptions o;
+        if (present(options)) {
+            o.deflection = optionalNumber(options, "deflection", o.deflection, "options");
+            o.clearance = optionalNumber(options, "clearance", o.clearance, "options");
+        }
+        const a::CollisionScene scene = take(a::CollisionScene::build(s.active(), o));
+        val out = val::object();
+        out.set("contacts", collisionContactsToJs(take(scene.findContacts())));
+        out.set("parts", static_cast<double>(scene.partCount()));
+        return success(out);
     });
 }
 
@@ -2614,6 +2682,13 @@ val dragBegin(std::uint32_t handle, const a::OccurrencePath& path, const val& po
         s.dragOccurrence = path[0];
         s.dragPath = path;
         s.dragLocal = take(doc.worldPlacement(path)).inverse().applyToPoint(world);
+        s.collisionScene.reset();
+        s.collisionBaseline.clear();
+        const a::CollisionSettings& cs = doc.collision();
+        if (cs.mode != a::CollisionMode::Off || cs.physical) {
+            s.collisionScene = take(a::CollisionScene::build(*s.drag));
+            s.collisionBaseline = take(s.collisionScene->findContacts());
+        }
         val out = val::object();
         out.set("localPoint", jsVec(s.dragLocal));
         return success(out);
@@ -2628,14 +2703,42 @@ val asmDragBeginComponent(std::uint32_t handle, val path, val point) {
     return dragBegin(handle, pathFromJs(path, "path"), point);
 }
 
-// Moves the grabbed point towards `target` (world) with the mates kept: {report, placements}.
+// Moves the grabbed point towards `target` (world) with the mates kept: {solve, placement, grabbed,
+// placements, collision}. With the collision settings of the document on (mode highlight or stop, or
+// physical movement) the move is cut at the contact, or the contacts are reported, or the other
+// components are pushed (docs/assembly/COLLISION.md): collision = {mode, physical, sound, blocked,
+// fraction, contacts, baseline, pushed}; null when detection is off.
 val asmDragMove(std::uint32_t handle, val target) {
     return withSession(handle, [&](Session& s) {
         if (!s.drag) throw InputError("no drag in progress (dragBegin)");
-        a::DocumentSolveReport report = take(s.drag->dragComponent(s.dragPath, s.dragLocal, vec3(target, "target")));
-        const a::Transform world = take(s.drag->worldPlacement(s.dragPath));
         val out = val::object();
-        out.set("solve", solveReportToJs(report));
+        const a::Vec3 goal = vec3(target, "target");
+        if (s.collisionScene) {
+            const a::CollisionSettings cs = s.drag->collision();
+            a::CollisionMoveOptions o;
+            o.mode = cs.mode;
+            o.physical = cs.physical;
+            o.baseline = &s.collisionBaseline;
+            const a::CollisionMoveResult r = take(a::moveWithCollision(*s.drag, *s.collisionScene, s.dragPath, s.dragLocal, goal, o));
+            out.set("solve", solveReportToJs(r.solve));
+            val c = val::object();
+            c.set("mode", std::string(a::toString(cs.mode)));
+            c.set("physical", cs.physical);
+            c.set("sound", cs.sound);
+            c.set("blocked", r.blocked);
+            c.set("fraction", r.fraction);
+            c.set("contacts", collisionContactsToJs(r.contacts));
+            c.set("baseline", collisionContactsToJs(r.baseline));
+            val pushed = val::array();
+            for (a::OccurrenceId id : r.pushed) pushed.call<void>("push", static_cast<double>(id));
+            c.set("pushed", pushed);
+            out.set("collision", c);
+        } else {
+            a::DocumentSolveReport report = take(s.drag->dragComponent(s.dragPath, s.dragLocal, goal));
+            out.set("solve", solveReportToJs(report));
+            out.set("collision", val::null());
+        }
+        const a::Transform world = take(s.drag->worldPlacement(s.dragPath));
         out.set("placement", transformToJs(world));
         out.set("grabbed", jsVec(world.applyToPoint(s.dragLocal)));
         out.set("placements", placedToJs(*s.drag, take(s.drag->placedParts())));
@@ -2648,6 +2751,7 @@ val asmDragEnd(std::uint32_t handle) {
         if (!s.drag) throw InputError("no drag in progress (dragBegin)");
         a::AssemblyDocument dragged = std::move(*s.drag);
         s.drag.reset();
+        s.collisionScene.reset();
         check(s.history.apply("Drag component", [&](a::AssemblyDocument& d) -> a::Status {
             d = std::move(dragged);
             return std::monostate{};
@@ -2659,6 +2763,7 @@ val asmDragEnd(std::uint32_t handle) {
 val asmDragCancel(std::uint32_t handle) {
     return withSession(handle, [&](Session& s) {
         s.drag.reset();
+        s.collisionScene.reset();
         return success(val(true));
     });
 }
@@ -3917,6 +4022,8 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmCompare", &asmCompare);
     emscripten::function("asmVisualization", &asmVisualization);
     emscripten::function("asmSetVisualization", &asmSetVisualization);
+    emscripten::function("asmSetCollision", &asmSetCollision);
+    emscripten::function("asmCollisions", &asmCollisions);
     emscripten::function("asmAddSensor", &asmAddSensor);
     emscripten::function("asmEditSensor", &asmEditSensor);
     emscripten::function("asmRemoveSensor", &asmRemoveSensor);

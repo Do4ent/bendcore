@@ -1118,6 +1118,9 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                                     {"property", visualization_.property},
                                     {"descending", visualization_.descending}};
         }
+        if (!(collision_ == CollisionSettings{})) {
+            doc["collision"] = {{"mode", toString(collision_.mode)}, {"physical", collision_.physical}, {"sound", collision_.sound}};
+        }
         if (!sections_.empty()) {
             json arr = json::array();
             for (const modeling::SavedSection& e : sections_) {
@@ -1960,6 +1963,18 @@ private:
             s.property = text(v, "property", s.property);
             s.descending = v.contains("descending") ? flag(v, "descending") : true;
             doc_->visualization_ = s;
+        }
+        if (j.contains("collision") && !j.at("collision").is_null()) {
+            const json& v = j.at("collision");
+            if (!v.is_object()) bad("collision must be an object");
+            CollisionSettings s;
+            const std::string mode = text(v, "mode", "off");
+            const auto m = collisionModeFromString(mode);
+            if (!m) bad("collision: unknown mode '" + mode + "'");
+            s.mode = *m;
+            s.physical = v.contains("physical") && flag(v, "physical");
+            s.sound = v.contains("sound") ? flag(v, "sound") : true;
+            doc_->collision_ = s;
         }
     }
 
