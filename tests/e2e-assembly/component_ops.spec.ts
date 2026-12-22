@@ -55,6 +55,11 @@ async function clickFace(page: Page, occ: number, face: number) {
   await page.mouse.click(pt!.x, pt!.y);
 }
 
+/** Clicks the row of a component at its left edge: the name of a subassembly row can shrink to zero width. */
+async function selectRow(page: Page, id: number | string, modifiers: ('Control' | 'Shift')[] = []) {
+  await page.getByTestId(`component-${id}`).click({ position: { x: 6, y: 10 }, modifiers });
+}
+
 async function ready(page: Page) {
   await page.goto('/');
   await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
@@ -80,8 +85,8 @@ test('form and dissolve a subassembly, free move, rotation, copy with mates, und
   const poses = sortedPositions(s);
 
   // Form a subassembly of both components (multiple selection with Ctrl in the tree).
-  await page.getByTestId(`component-${block.id}`).locator('.as-name').click();
-  await page.getByTestId(`component-${shaft.id}`).locator('.as-name').click({ modifiers: ['Control'] });
+  await selectRow(page, block.id);
+  await selectRow(page, shaft.id, ['Control']);
   await page.getByTestId('tab-components').click();
   await expect(page.getByTestId('ops-selection')).toContainText('2');
   await page.getByTestId('ops-sub-name').fill('Узел');
@@ -105,7 +110,7 @@ test('form and dissolve a subassembly, free move, rotation, copy with mates, und
 
   // Dissolve: the components and the mate are back, the poses and the DOF are the same.
   s = await pageState(page);
-  await page.getByTestId(`component-${s.occurrences[0].id}`).locator('.as-name').click();
+  await selectRow(page, s.occurrences[0].id);
   await page.getByTestId('ops-dissolve').click();
   await expect.poll(async () => (await pageState(page)).occurrences.length).toBe(2);
   s = await pageState(page);
@@ -117,7 +122,7 @@ test('form and dissolve a subassembly, free move, rotation, copy with mates, und
   // Free move along X by 10 mm and a 90 degree rotation about the world Z axis.
   const shaft2 = s.occurrences.find((o) => o.name === 'shaft')!;
   const before = s.occurrences.find((o) => o.id === shaft2.id)!.placement.position as number[];
-  await page.getByTestId(`component-${shaft2.id}`).locator('.as-name').click();
+  await selectRow(page, shaft2.id);
   await page.getByTestId('tab-components').click();
   await page.getByTestId('ops-move-mode').selectOption('translateAxis');
   await page.getByTestId('ops-move-axis').selectOption('x');
@@ -166,7 +171,7 @@ test('drag and drop of a component between the levels of the tree', async ({ pag
   const poses = sortedPositions(s);
 
   // A subassembly of the block alone, then the shaft is dragged into it and out again.
-  await page.getByTestId(`component-${block.id}`).locator('.as-name').click();
+  await selectRow(page, block.id);
   await page.getByTestId('tab-components').click();
   await page.getByTestId('ops-form').click();
   await expect.poll(async () => (await pageState(page)).occurrences.some((o) => o.kind === 'assembly')).toBe(true);

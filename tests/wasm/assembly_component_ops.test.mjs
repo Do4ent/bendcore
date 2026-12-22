@@ -121,11 +121,14 @@ test('form and dissolve a subassembly keep the world poses to 1e-9 and the DOF; 
     samePose(after.get(`${block}`), before.get(`${block}`), 1e-9, 'housing after');
     samePose(after.get(`${shaft}`), before.get(`${shaft}`), 1e-9, 'shaft after');
 
-    doc.undo();
-    assert.equal(doc.state().occurrences.length, 1, 'undo of the dissolve restores the subassembly');
-    doc.undo();
-    assert.equal(doc.state().occurrences.length, 2, 'undo of the form restores the top level');
-    doc.redo();
+    // An explicit solve is a history step as well: undo until the structure changes back.
+    const undoTo = (count, what) => {
+      for (let i = 0; i < 4 && doc.state().occurrences.length !== count; i += 1) doc.undo();
+      assert.equal(doc.state().occurrences.length, count, what);
+    };
+    undoTo(1, 'undo of the dissolve restores the subassembly');
+    undoTo(2, 'undo of the form restores the top level');
+    for (let i = 0; i < 4 && doc.state().occurrences.length !== 1; i += 1) doc.redo();
     assert.equal(doc.state().occurrences.length, 1);
     assert.throws(() => doc.formSubassembly({ components: [] }), (e) => e.code === 'InvalidInput');
     assert.throws(() => doc.dissolveSubassembly([shaft]), (e) => e.code === 'InvalidInput', 'a missing occurrence');
