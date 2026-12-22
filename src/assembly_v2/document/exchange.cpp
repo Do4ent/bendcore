@@ -346,7 +346,10 @@ PartResolver filePartResolver(std::shared_ptr<const modeling::FeatureRegistry> r
                 auto doc = modeling::PartDocument::fromJson(text, registry);
                 if (!doc) return doc.error();
                 if (!configuration.empty()) return partDataFromDocument(doc.value(), configuration);
-                return partDataFromDocument(doc.value());
+                auto data = partDataFromDocument(doc.value());
+                // The text of the document: the part can be edited in context and written back (docs/assembly/IN_CONTEXT.md).
+                if (data) data.value().document = std::make_shared<const std::string>(text);
+                return data;
             }
             if (!configuration.empty()) {
                 return Error{ErrorCode::InvalidInput, "configuration '" + configuration + "' needs a part document (.json), not '" +

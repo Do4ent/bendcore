@@ -277,6 +277,7 @@ Result<DefinitionId> AssemblyDocument::addPart(std::string name, PartData data, 
     d.partPatterns = std::move(data.patterns);
     d.mateReferences = std::move(data.mateReferences);
     d.partDocument = std::move(data.document);
+    updateLinkSummary(d);
     d.topology = topo.value();
     definitions_.push_back(std::move(d));
     return definitions_.back().id;
@@ -1575,6 +1576,8 @@ Result<ReplaceReport> AssemblyDocument::replacePartGeometry(DefinitionId id, Par
     d.elementMap = std::move(data.elementMap);
     d.partPatterns = std::move(data.patterns);
     d.mateReferences = std::move(data.mateReferences);
+    if (data.document) d.partDocument = std::move(data.document);
+    updateLinkSummary(d);
     d.topology = topo.value();
     d.faceColors.clear();
     ++d.revision;

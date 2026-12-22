@@ -978,6 +978,8 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                                         {"use", toString(r.use)}});
                     j["mateReferences"] = std::move(refs);
                 }
+                // v15: the document of a part made in the assembly (no source file) with its external references.
+                if (d.source.empty() && d.partDocument) j["partDocument"] = *d.partDocument;
                 if (!d.partPatterns.empty()) {
                     json pp = json::array();
                     for (const PartFeaturePattern& p : d.partPatterns) {
@@ -1246,6 +1248,11 @@ private:
                 else if (use != "Auto" && !use.empty()) bad("part '" + def.name + "': unknown mate reference use '" + use + "'");
                 def.mateReferences.push_back(std::move(r));
             }
+        }
+        if (d.contains("partDocument")) {
+            if (version_ < 15) bad("part '" + def.name + "': partDocument needs format version 15");
+            if (!d.at("partDocument").is_string()) bad("part '" + def.name + "': partDocument must be a string");
+            def.partDocument = std::make_shared<const std::string>(d.at("partDocument").get<std::string>());
         }
         if (d.contains("mirror") && !d.at("mirror").is_null()) {
             const json& m = d.at("mirror");
@@ -2154,6 +2161,8 @@ private:
 
     // Перепроверка сопряжений, затронутых изменёнными/отсутствующими источниками, и отчёт.
     void finish() {
+        for (Definition& def : doc_->definitions_)
+            if (def.kind == DefinitionKind::Part) doc_->updateLinkSummary(def);
         ReplaceReport rr;
         doc_->revalidateMates(rr);
         std::map<MateId, std::string> broken(rr.broken.begin(), rr.broken.end());
