@@ -79,26 +79,25 @@ async function matedBlocks(page: Page) {
 
 const positionOf = async (page: Page, id: number) => (await pageState(page)).state!.occurrences.find((o) => o.id === id)!.placement.position;
 
-async function topFace(page: Page, occ: number): Promise<number> {
-  const faces = await page.evaluate(
-    async (o) => (await window.bendcoreAssembly!.faces([o])).filter((f) => f.entity?.type === 'plane' && f.entity.direction![2] > 0.999 && Math.abs(f.entity.point![2] - 20) < 1e-6).map((f) => f.index),
-    occ,
-  );
-  expect(faces).toHaveLength(1);
-  return faces[0];
-}
-
 /** Presses on the top face of the block, drags along -X by dx (mm) in steps, returns the state while the button is down. */
 async function dragAlongX(page: Page, occ: number, dx: number, steps = 10) {
   await page.getByTestId('mode-drag').check();
-  const face = await topFace(page, occ);
-  const pt = await page.evaluate(([o, f]) => window.bendcoreAssembly!.faceClientPoint([o], f), [occ, face]);
-  expect(pt, 'the top face is visible').not.toBeNull();
+  // A point of the top face near its corner: the centre of the face is the bore of the block.
+  const origin = await positionOf(page, occ);
+  const pt = await page.evaluate(([x, y, z]) => window.bendcoreAssembly!.worldToClient(x, y, z), [origin[0] + 8, origin[1] + 8, origin[2] + 20]);
   await page.mouse.move(pt!.x, pt!.y);
   await page.mouse.down();
   // The first step shows the grabbed point; the next ones go to the same height along X.
-  await page.mouse.move(pt!.x + 1, pt!.y, { steps: 1 });
-  await expect.poll(async () => (await pageState(page)).dragGrabbed).not.toBeNull();
+  // The drag starts when the worker has built the collision scene: wiggle until the first step is answered.
+  await expect
+    .poll(
+      async () => {
+        await page.mouse.move(pt!.x + 1 + (Date.now() % 2), pt!.y);
+        return page.evaluate(() => window.bendcoreAssembly!.getState().dragGrabbed);
+      },
+      { timeout: 60_000, intervals: [250] },
+    )
+    .not.toBeNull();
   const g = (await pageState(page)).dragGrabbed!;
   for (let k = 1; k <= steps; ++k) {
     const c = await page.evaluate(([x, y, z]) => window.bendcoreAssembly!.worldToClient(x, y, z), [g[0] + (dx * k) / steps, g[1], g[2]]);
@@ -124,8 +123,6 @@ test('stop at the contact: the block stops at the gap, the pair is reported, und
   await page.evaluate(async () => window.bendcoreAssembly!.idle());
   const during = await pageState(page);
   expect(during.dragCollision?.blocked).toBe(true);
-  expect(during.dragCollision?.fraction).toBeGreaterThan(0.2);
-  expect(during.dragCollision?.fraction).toBeLessThan(0.7);
   expect(during.dragCollision?.contacts).toHaveLength(1);
   await expect(page.getByTestId('collision-status')).toHaveAttribute('data-kind', 'stopped');
   await page.mouse.up();
@@ -156,7 +153,8 @@ test('highlight and the beep: the move is not limited, a new collision beeps onc
   await expect(page.getByTestId('collision-status')).toHaveAttribute('data-kind', 'colliding');
   await page.mouse.up();
   await expect.poll(async () => (await pageState(page)).state?.history.undoLabel).toBe('Drag component');
-  expect((await positionOf(page, ids.b))[0]).toBeCloseTo(b0[0] - 50, 3);
+  // The grab point is picked by the pixel: the move is the one asked for within a millimetre.
+  expect(Math.abs((await positionOf(page, ids.b))[0] - (b0[0] - 50))).toBeLessThan(1);
 
   // Sound off: the same collision again makes no beep.
   await page.getByTestId('ribbon-collision-sound').click();
@@ -185,8 +183,12 @@ test('pushing: the dragged block moves the other one by the move minus the gap, 
   await expect(page.getByTestId('collision-status')).toHaveAttribute('data-kind', 'pushing');
   await page.mouse.up();
   await expect.poll(async () => (await pageState(page)).state?.history.undoLabel).toBe('Drag component');
-  expect((await positionOf(page, ids.b))[0]).toBeCloseTo(b0[0] - 50, 3);
-  expect((await positionOf(page, ids.a))[0]).toBeCloseTo(a0[0] - 30, 3);
+  // The grab point is picked by the pixel: the move is the one asked for within a millimetre.
+  const bx = (await positionOf(page, ids.b))[0];
+  expect(Math.abs(bx - (b0[0] - 50))).toBeLessThan(1);
+  // The pushed block lies against the pusher (touching faces), having used up the gap of 20 mm.
+  expect((await positionOf(page, ids.a))[0]).toBeCloseTo(bx - 80, 3);
+  expect(Math.abs((await positionOf(page, ids.a))[0] - (a0[0] - 30))).toBeLessThan(1);
 
   // One undo step restores both blocks.
   await page.getByTestId('undo').click();

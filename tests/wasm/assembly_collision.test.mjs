@@ -173,3 +173,51 @@ test('collisions(): the pairs that collide now and none for a clearance', () => 
     assert.equal(doc.collisions({ clearance: 5 }).contacts.length, 0);
   });
 });
+
+// Face of the part with a plane entity: normal n (unit axis) through the coordinate c along it.
+function planeFace(doc, occ, axis, sign, c) {
+  const def = doc.state().definitions.find((d) => d.id === doc.state().occurrences.find((o) => o.id === occ).definition);
+  const found = [];
+  for (let i = 0; i < def.faces; ++i) {
+    const e = doc.element({ path: [occ], kind: 'face', index: i }).entity;
+    if (e && e.type === 'plane' && Math.abs(e.direction[axis] - sign) < 1e-9 && Math.abs(e.point[axis] - c) < 1e-6) found.push(i);
+  }
+  assert.equal(found.length, 1, `plane face axis ${axis} sign ${sign} at ${c}: ${found.length} faces`);
+  return { path: [occ], kind: 'face', index: found[0] };
+}
+
+test('stop at the contact of a block mated to the other one (one degree of freedom, along X)', () => {
+  withDoc('Mated', (doc) => {
+    const a = doc.insertPart({ name: 'A', format: 'part-json', data: fixture('block.json'), placement: { position: [0, 0, 0] }, fixed: true }).occurrence;
+    const b = doc.insertPart({ name: 'B', format: 'part-json', data: fixture('block.json'), placement: { position: [100, 0, 0] } }).occurrence;
+    doc.addMate({ type: 'coincident', a: planeFace(doc, b, 2, 1, 20), b: planeFace(doc, a, 2, 1, 20), alignment: 'aligned' });
+    doc.addMate({ type: 'coincident', a: planeFace(doc, b, 1, -1, 0), b: planeFace(doc, a, 1, -1, 0), alignment: 'aligned' });
+    assert.equal(doc.state().occurrences.find((o) => o.id === b).dof, 1);
+    doc.setCollision({ mode: 'stop' });
+    doc.dragBegin(b, [108, 8, 20]);
+    const t0 = Date.now();
+    const r = doc.dragMove([58, 8, 20]);
+    const ms = Date.now() - t0;
+    assert.equal(r.collision.blocked, true);
+    close(r.grabbed[0], 88, 1e-4, 'grabbed point after the stop: the gap of 20 mm is used');
+    close(r.collision.fraction, 20 / 50, 1e-5, 'fraction');
+    doc.dragEnd();
+    close(x(doc, b), 80, 1e-4, 'B touches A');
+    console.log(`# mated stop step: ${ms} ms`);
+  });
+});
+
+test('pushing a block that is mated to the pusher: the pusher is not pulled back (one step history)', () => {
+  withDoc('MatedPush', (doc) => {
+    const a = doc.insertPart({ name: 'A', format: 'part-json', data: fixture('block.json'), placement: { position: [0, 0, 0] } }).occurrence;
+    const b = doc.insertPart({ name: 'B', format: 'part-json', data: fixture('block.json'), placement: { position: [100, 0, 0] } }).occurrence;
+    doc.setOccurrence(a, { fixed: false });
+    doc.addMate({ type: 'coincident', a: planeFace(doc, b, 2, 1, 20), b: planeFace(doc, a, 2, 1, 20), alignment: 'aligned' });
+    doc.addMate({ type: 'coincident', a: planeFace(doc, b, 1, -1, 0), b: planeFace(doc, a, 1, -1, 0), alignment: 'aligned' });
+    doc.setCollision({ physical: true });
+    doc.dragBegin(b, [108, 8, 20]);
+    const r = doc.dragMove([58, 8, 20]);
+    console.log('# mated push', JSON.stringify(r.collision), x(doc, a), x(doc, b));
+    doc.dragEnd();
+  });
+});

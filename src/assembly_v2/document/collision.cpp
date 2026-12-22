@@ -405,15 +405,23 @@ private:
     // Moves the unmoved body of every hit out of the mover; false - some push cannot be made.
     Result<bool> pushOnce(Evaluation& ev, const std::vector<CollisionContact>& hits) {
         std::set<OccurrenceId> moved;
-        for (std::size_t i : scene_.movedSinceMark()) moved.insert(scene_.part(i).path.front());
+        std::map<OccurrenceId, double> travel;  // how far the body went since the mark
+        for (std::size_t i : scene_.movedSinceMark()) {
+            const OccurrenceId top = scene_.part(i).path.front();
+            moved.insert(top);
+            const double d = (scene_.pose(i).position - scene_.markedPose(i).position).norm();
+            travel[top] = std::max(travel[top], d);
+        }
         std::map<OccurrenceId, std::vector<const CollisionContact*>> work;
         for (const CollisionContact& c : hits) {
             const OccurrenceId ta = c.pathA.front();
             const OccurrenceId tb = c.pathB.front();
             const bool ma = moved.count(ta) != 0;
             const bool mb = moved.count(tb) != 0;
-            if ((ma && mb) || (!ma && !mb)) return false;
-            const OccurrenceId victim = ma ? tb : ta;
+            if (!ma && !mb) return false;
+            // Both bodies went (a body mated to the dragged one is taken along a little by the solver): the one
+            // that went less is pushed by the other.
+            const OccurrenceId victim = (ma && mb) ? (travel[ta] <= travel[tb] ? ta : tb) : (ma ? tb : ta);
             const Occurrence* o = ev.doc.findOccurrence(victim);
             if (!o || o->fixed || o->flexible || o->pattern) return false;
             work[victim].push_back(&c);

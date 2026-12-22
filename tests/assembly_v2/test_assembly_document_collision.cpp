@@ -417,3 +417,34 @@ TEST(AssemblyCollision, PushedBodyMatedToThePusherDoesNotDragItBack) {
     EXPECT_NEAR(xOf(s.doc, a), 30.0, 1e-6);
     EXPECT_NEAR(xOf(s.doc, b), 32.0 + (30.0 - 10.0 - 12.0), 5e-5);  // A moved 20, the gap was 12
 }
+
+TEST(AssemblyCollision, FreeBodiesMatedToEachOtherPushThroughTheContact) {
+    // Two free blocks whose top and front faces are coplanar: the pair has one relative degree of freedom (x). The
+    // solver takes the mated block along a little when the other is dragged, so both "moved"; the one that went
+    // less is pushed.
+    Scene s;
+    const TopoDS_Shape blockShape = box(0, 0, 0, 10, 10, 10);
+    const DefinitionId blockDef = s.doc.addPart("Block", {blockShape, nullptr}).value();
+    const OccurrenceId a = s.doc.addOccurrence(blockDef, Transform::fromTranslation(Vec3(0, 0, 0)), "A").value();
+    const OccurrenceId b = s.doc.addOccurrence(blockDef, Transform::fromTranslation(Vec3(22, 0, 0)), "B").value();
+    const std::uint32_t top = horizontalFace(blockShape, 10, 1);
+    ASSERT_TRUE(s.doc.addMate(MateSpec::coincident(faceRef(b, top), faceRef(a, top))).ok());
+    auto front = findFace(blockShape, [](const BRepAdaptor_Surface& surf, const TopoDS_Face& f) {
+        if (surf.GetType() != GeomAbs_Plane) return false;
+        const gp_Ax3 ax = surf.Plane().Position();
+        gp_Dir n = ax.XDirection().Crossed(ax.YDirection());
+        if (f.Orientation() == TopAbs_REVERSED) n.Reverse();
+        return std::abs(n.Y() + 1.0) < 1e-9;
+    });
+    ASSERT_TRUE(front.has_value());
+    ASSERT_TRUE(s.doc.addMate(MateSpec::coincident(faceRef(b, *front), faceRef(a, *front))).ok());
+    ASSERT_TRUE(s.doc.solve().ok());
+    s.build();
+    CollisionMoveOptions o;
+    o.physical = true;
+    auto r = moveWithCollision(s.doc, s.scene, {b}, Vec3(0, 0, 0), Vec3(22 - 20, 0, 0), o);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_FALSE(r.value().blocked);
+    EXPECT_NEAR(xOf(s.doc, b), 2.0, 1e-3);   // dragged by 20
+    EXPECT_NEAR(xOf(s.doc, a), -8.0, 1e-3);  // touching: a's right face (x + 10) on b's left face (2); gap was 12
+}
