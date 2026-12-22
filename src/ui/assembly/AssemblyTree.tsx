@@ -23,6 +23,10 @@ export interface AssemblyTreeProps {
   onSetFlexible?: (id: number, flexible: boolean) => void;
   /** Drag and drop of a component onto a subassembly or the top level: path of the component and of the new parent ([] — top level). */
   onMoveToLevel?: (source: number[], parent: number[]) => void;
+  /** Ctrl/Shift/Cmd click on a top-level row adds or removes the component to the multiple selection (section 19). */
+  onToggleComponent?: (id: number) => void;
+  /** Top-level components of the multiple selection (highlighted like the selected row). */
+  selectedMany?: number[];
   /** Activates the subassembly of an occurrence for in-place editing (ASSEMBLY_DOCUMENT.md, section 18). */
   onEditSubassembly?: (id: number) => void;
   onSetSuppressed: (id: number, suppressed: boolean) => void;
@@ -74,6 +78,8 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
   onSetFlexible,
   onEditSubassembly,
   onMoveToLevel,
+  onToggleComponent,
+  selectedMany,
   onSetSuppressed,
   onRemoveComponent,
   onSelectMate,
@@ -184,7 +190,7 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
           const cls = [
             'as-row',
             o.suppressed ? 'as-suppressed' : '',
-            top && selectedComponent === o.id && !selectedNested ? 'as-selected' : '',
+            top && ((selectedComponent === o.id && !selectedNested) || selectedMany?.includes(o.id)) ? 'as-selected' : '',
             !top && selectedNested?.join('/') === path.join('/') ? 'as-selected' : '',
             dropTarget === path.join('/') ? 'as-drop' : '',
           ].join(' ');
@@ -207,8 +213,10 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
               onDragOver={o.kind === 'assembly' ? overFor(path) : undefined}
               onDragLeave={o.kind === 'assembly' ? () => setDropTarget(null) : undefined}
               onDrop={o.kind === 'assembly' ? dropOn(path) : undefined}
-              onClick={() => {
-                if (top) {
+              onClick={(e) => {
+                if (top && onToggleComponent && (e.ctrlKey || e.shiftKey || e.metaKey)) {
+                  onToggleComponent(o.id);
+                } else if (top) {
                   onSelectComponent(o.id);
                   onSelectNested?.(null);
                 } else {

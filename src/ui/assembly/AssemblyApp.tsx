@@ -1758,7 +1758,15 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
             <AssemblyTree
               state={state}
               selectedComponent={selectedComponent}
-              onSelectComponent={setSelectedComponent}
+              onSelectComponent={(id) => {
+                setSelComponents([]);
+                setSelectedComponent(id);
+              }}
+              selectedMany={selComponents}
+              onToggleComponent={(id) => {
+                const base = selComponents.length > 0 ? selComponents : selectedComponent !== null ? [selectedComponent] : [];
+                setSelComponents(base.includes(id) ? base.filter((x) => x !== id) : [...base, id]);
+              }}
               selectedNested={selectedNested}
               onSelectNested={setSelectedNested}
               onEditSubassembly={onEditSubassembly}
