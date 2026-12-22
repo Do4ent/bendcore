@@ -84,6 +84,11 @@ export interface AssemblyViewportProps {
   pickMode: AssemblyPickMode;
   selected: GeometryRef[];
   highlights: Record<string, PartHighlight>;
+  /**
+   * A part is edited in the context of the assembly (docs/assembly/IN_CONTEXT.md): the other components are drawn
+   * transparent and stay selectable. null: no context.
+   */
+  activeOccurrence?: number | null;
   /** Part colours of the visualization (path key → 0xRRGGBB); a highlight overrides them. */
   partColors?: Record<string, number>;
   onPick: (pick: AssemblyPick | null) => void;
@@ -138,6 +143,7 @@ const HIGHLIGHT_COLORS: Record<PartHighlight, number> = {
   changed: 0x4a7fd6,
 };
 const BACKGROUND = 0xf3f5f8;
+const GHOST_OPACITY = 0.28;
 const CLICK_TOLERANCE = 4;
 const EDGE_TOLERANCE = 6;
 
@@ -259,6 +265,7 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
   selected,
   highlights,
   partColors,
+  activeOccurrence = null,
   onPick,
   onDragStart,
   onDragMove,
@@ -861,6 +868,7 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
   const highlightKey = Object.entries(highlights)
     .map(([k, v]) => `${k}=${v}`)
     .join(',');
+  const ghostKey = activeOccurrence ?? '';
   const colorKey = Object.entries(partColors ?? {})
     .map(([k, v]) => `${k}=${v}`)
     .join(',');
@@ -874,6 +882,12 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
       const visual = partColors?.[inst.key];
       const hex = h ? HIGHLIGHT_COLORS[h] : visual ?? (inst.baseMaterial.userData.partColor as number) ?? BASE_COLOR;
       inst.baseMaterial.color.setHex(hex);
+      // The components other than the one edited in context are transparent (still hit by the picking ray).
+      const ghost = activeOccurrence !== null && activeOccurrence !== undefined && inst.path[0] !== activeOccurrence;
+      inst.baseMaterial.transparent = ghost;
+      inst.baseMaterial.opacity = ghost ? GHOST_OPACITY : 1;
+      inst.baseMaterial.depthWrite = !ghost;
+      inst.baseMaterial.needsUpdate = true;
       if (h || visual !== undefined) shown[inst.key] = `#${hex.toString(16).padStart(6, '0')}`;
       const faceSet = new Set<number>();
       const edgeSet = new Set<number>();
@@ -893,10 +907,11 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
     }
     // The colours that differ from the model's own, for end-to-end tests.
     state.renderer.domElement.parentElement?.setAttribute('data-part-colors', JSON.stringify(shown));
+    state.renderer.domElement.parentElement?.setAttribute('data-context-active', activeOccurrence === null || activeOccurrence === undefined ? '' : String(activeOccurrence));
     state.render();
     // selectionKey, highlightKey and colorKey stand for the arrays.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [meshes, parts, selectionKey, highlightKey, colorKey]);
+  }, [meshes, parts, selectionKey, highlightKey, colorKey, ghostKey]);
 
   // Box selection: the left button drags a rectangle, so it no longer orbits.
   useEffect(() => {

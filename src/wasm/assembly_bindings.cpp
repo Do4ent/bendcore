@@ -2119,7 +2119,7 @@ val asmSave(std::uint32_t handle, val options) {
             o.embedGeometry = optionalBool(options, "embedGeometry", true, "options");
             o.indent = present(options["indent"]) ? requireInt(options["indent"], "options.indent") : 1;
         }
-        if (s.context) throw InputError("finish editing the part in context before saving (asmContextClose)");
+        // The text is the committed document; the part being edited in context is written by asmContextClose.
         return success(val(take(rootWithEdits(s).toJson(o))));
     });
 }

@@ -100,3 +100,10 @@
 .as-folder > .as-row { font-weight: 600; }
 .as-folder-name { flex: 1 1 auto; min-width: 0; background: transparent; border: 1px solid transparent; color: inherit; }
 .as-folder-name:focus { border-color: var(--pm-border, #555); }
+
+/* External links of a part (docs/assembly/IN_CONTEXT.md): the state icon in the tree and in the panel. */
+.as-link { display: inline-block; min-width: 1.2em; text-align: center; font-size: 12px; color: #4a7fd6; }
+.as-link-stale { color: #e0902a; font-weight: 600; }
+.as-link-lost { color: #d62828; font-weight: 600; }
+.as-link-broken { color: #7a8594; }
+.as-link-frozen { color: #3a8fb7; }

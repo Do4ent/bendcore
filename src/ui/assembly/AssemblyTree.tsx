@@ -23,6 +23,10 @@ export interface AssemblyTreeProps {
   onSetFlexible?: (id: number, flexible: boolean) => void;
   /** Activates the subassembly of an occurrence for in-place editing (ASSEMBLY_DOCUMENT.md, section 18). */
   onEditSubassembly?: (id: number) => void;
+  /** Activates a part for editing in the context of the assembly (docs/assembly/IN_CONTEXT.md). */
+  onEditInContext?: (id: number) => void;
+  /** The occurrence being edited in context. */
+  activeContext?: number | null;
   onSetSuppressed: (id: number, suppressed: boolean) => void;
   onRemoveComponent: (id: number) => void;
   onSelectMate: (mate: MateInfo) => void;
@@ -41,6 +45,23 @@ export interface AssemblyTreeProps {
   /** Evaluated sensors (state.sensors holds their definitions); null — none yet. */
   sensors?: SensorReport | null;
   onSelectSensors?: () => void;
+}
+
+const LINK_ORDER = ['lost', 'stale', 'broken', 'frozen', 'current'] as const;
+export const LINK_ICONS: Record<(typeof LINK_ORDER)[number], string> = {
+  lost: '⚠',
+  stale: '↻',
+  broken: '⛓',
+  frozen: '❄',
+  current: '∞',
+};
+
+/** The most important state of the external links of a definition (null: no links). */
+export function linkSummary(state: AssemblyState, definition: number): { worst: (typeof LINK_ORDER)[number]; count: number } | null {
+  const links = (state.externalLinks ?? []).filter((l) => l.definition === definition);
+  if (links.length === 0) return null;
+  const worst = LINK_ORDER.find((s) => links.some((l) => l.state === s)) ?? 'current';
+  return { worst, count: links.length };
 }
 
 function occurrenceName(state: AssemblyState, path: number[]): string {
@@ -71,6 +92,8 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
   onSetFixed,
   onSetFlexible,
   onEditSubassembly,
+  onEditInContext,
+  activeContext = null,
   onSetSuppressed,
   onRemoveComponent,
   onSelectMate,
@@ -182,6 +205,21 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
                   {o.flexible ? t('assembly.tree.flexible') : t('assembly.tree.rigid')}
                 </span>
               )}
+              {top && o.kind === 'part' && (() => {
+                const state_ = linkSummary(state, o.definition);
+                if (!state_) return null;
+                return (
+                  <span
+                    className={`as-link as-link-${state_.worst}`}
+                    data-testid={`link-state-${o.id}`}
+                    data-link-state={state_.worst}
+                    data-links={state_.count}
+                    title={t(`assembly.link.state.${state_.worst}`) + ` (${state_.count})`}
+                  >
+                    {LINK_ICONS[state_.worst]}
+                  </span>
+                );
+              })()}
               {top && (
                 <span
                   className={`as-dof ${o.fixed ? 'as-dof-fixed' : o.dof === 0 ? 'as-dof-zero' : ''}`}
@@ -202,6 +240,17 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
                       onClick={() => onSetFlexible(o.id, !o.flexible)}
                     >
                       {o.flexible ? t('assembly.tree.makeRigidShort') : t('assembly.tree.makeFlexibleShort')}
+                    </button>
+                  )}
+                  {o.kind === 'part' && onEditInContext && state.definitions?.find((d) => d.id === o.definition)?.hasPartDocument && (
+                    <button
+                      type="button"
+                      data-testid={`edit-in-context-${o.id}`}
+                      aria-pressed={activeContext === o.id}
+                      title={t('assembly.tree.editInContext')}
+                      onClick={() => onEditInContext(o.id)}
+                    >
+                      {t('assembly.tree.editInContextShort')}
                     </button>
                   )}
                   {o.kind === 'assembly' && onEditSubassembly && state.definitions?.find((d) => d.id === o.definition)?.editable && (

@@ -20,6 +20,7 @@ import type {
   AssemblyConfigurationTableInfo,
   AssemblyState,
   MirrorReport,
+  NewPartInContextSpec,
   Bom,
   ConfigurationActivation,
   ElementInfo,
@@ -43,6 +44,8 @@ import { ClearancePanel, CoaxialityPanel, MassPanel } from './AnalysisPanels';
 import { ComparePanel, SensorsPanel, VisualizationPanel } from './LevelTwoPanels';
 import { comparisonCsv, comparisonMarks, visualizationColors } from './levelTwo';
 import AssemblyTree, { refLabel } from './AssemblyTree';
+import { ContextPanel } from './ContextPanel';
+import type { ContextPicks, ContextTarget } from './ContextPanel';
 import AssemblyConfigurationPanel from './AssemblyConfigurationPanel';
 import { assemblyTableInput } from './configurationTable';
 import AssemblyViewport, { pathKey } from './AssemblyViewport';
@@ -118,6 +121,7 @@ type PanelId =
   | 'explode'
   | 'pattern'
   | 'mirror'
+  | 'context'
   | 'properties'
   | 'configurations'
   | 'compare'
@@ -318,6 +322,9 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   /** Mate type chosen on the ribbon, passed to the mate panel (serial: the same type chosen again). */
   const [mateRequest, setMateRequest] = useState<{ type: MateType; serial: number } | null>(null);
   const [hole, setHole] = useState<PickedElement | null>(null);
+  /** Part in context (docs/assembly/IN_CONTEXT.md): what the next click fills and the faces picked so far. */
+  const [ctxTarget, setCtxTarget] = useState<ContextTarget>('base');
+  const [ctxPicks, setCtxPicks] = useState<ContextPicks>({});
   const [selectedComponent, setSelectedComponent] = useState<number | null>(null);
   /** Nested occurrence picked in the tree (path of two or more ids), for exploded-view steps. */
   const [selectedNested, setSelectedNested] = useState<number[] | null>(null);
@@ -899,6 +906,62 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     void run((d) => d.finishSubassembly(commit));
   };
 
+  // ---------------------------------------------------------------- part in context
+
+  /** Opens the part of the occurrence for editing in the context of the assembly. */
+  const onEditInContext = (occurrence: number) => {
+    setSelectedComponent(occurrence);
+    setPanel('context');
+    void run(async (d) => {
+      if ((await d.state()).context) await d.contextClose(true);
+      await d.contextOpen(occurrence);
+    });
+  };
+
+  /** Leaves the part: the operations are already written (each one is a history step). */
+  const onCloseContext = (commit: boolean) => {
+    void run((d) => d.contextClose(commit));
+  };
+
+  /**
+   * One operation on the part being edited: it is written into the part document at once (one undo step of the
+   * assembly) and the part stays active, so the geometry on the screen is the rebuilt one.
+   */
+  const contextStep = (action: (d: AssemblyDoc) => Promise<unknown>) => {
+    const occurrence = state?.context?.occurrence;
+    if (occurrence === undefined) return;
+    void run(async (d) => {
+      await action(d);
+      await d.contextClose(true);
+      await d.contextOpen(occurrence);
+    });
+  };
+
+  const onCreatePartInContext = (spec: NewPartInContextSpec) => {
+    let made: { occurrence: number } | null = null;
+    void run(async (d) => {
+      if ((await d.state()).context) await d.contextClose(true);
+      made = await d.createPartInContext(spec);
+    }).then((ok) => {
+      if (ok && made) {
+        setSelectedComponent((made as { occurrence: number }).occurrence);
+        setCtxPicks({});
+        setCtxTarget('base');
+        setNotice(t('assembly.context.created'));
+      }
+    });
+  };
+
+  const onAddContextLink = (kind: 'face' | 'edges') => {
+    const link = ctxPicks.link;
+    const elements = kind === 'face' ? (link ? [{ index: link.index }] : []) : selEdges.map((e) => ({ index: e.index }));
+    const source = kind === 'face' ? link?.path : selEdges[0]?.path;
+    if (!source || elements.length === 0) return;
+    contextStep(async (d) => {
+      await d.contextAddLink({ source, kind, elements });
+    });
+  };
+
   const onReloadSource = (definition: number) => {
     void run((d) => d.reloadSubassembly(definition));
   };
@@ -1079,6 +1142,9 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     if (!element) return;
     if (panel === 'fasteners' || panel === 'pattern') setHole(element);
     else if (panel === 'mate') setMateSlots((s) => nextMateSlots(s, element, mateNeed));
+    else if (panel === 'context' && pick.kind === 'face') {
+      setCtxPicks((c) => ({ ...c, [ctxTarget]: { path: pick.path, index: pick.index, label: element.label } }));
+    }
   };
 
   const onPickComponent = (path: number[] | null, op: SelectOp) => {
@@ -1531,8 +1597,14 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
           ))}
         </span>
       ),
-      undo: () => void run((d) => d.undo()),
-      redo: () => void run((d) => d.redo()),
+      undo: () => void run(async (d) => {
+        if ((await d.state()).context) await d.contextClose(false);
+        await d.undo();
+      }),
+      redo: () => void run(async (d) => {
+        if ((await d.state()).context) await d.contextClose(false);
+        await d.redo();
+      }),
       solve: () => void run((d) => d.solve()),
       showPanel: switchPanel,
       mateType: (m) => {
@@ -1582,6 +1654,16 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       {error && (
         <div className="kv-error" role="alert" data-testid="error">
           <KernelMessageText code={error.code} message={error.message} />
+        </div>
+      )}
+      {state && state.context && (
+        <div className="app-notice" role="status" data-testid="context-bar" data-occurrence={state.context.occurrence}>
+          <span data-testid="context-name-bar">
+            {t('assembly.context.editing', { name: state.context.name })}
+          </span>
+          <button type="button" data-testid="context-bar-finish" onClick={() => onCloseContext(true)}>
+            {t('assembly.context.finish')}
+          </button>
         </div>
       )}
       {state && state.edit.depth > 0 && (
@@ -1650,6 +1732,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               selectedNested={selectedNested}
               onSelectNested={setSelectedNested}
               onEditSubassembly={onEditSubassembly}
+              onEditInContext={onEditInContext}
+              activeContext={state.context?.occurrence ?? null}
               onSetFlexible={(id, flexible) => void run((d) => d.setOccurrence(id, { flexible }))}
               onSetFixed={(id, fixed) => void run((d) => d.setOccurrence(id, { fixed }))}
               onSetSuppressed={(id, suppressed) => void run((d) => d.setOccurrence(id, { suppressed }))}
@@ -1747,6 +1831,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
           measure={tools.viewport.measure}
           highlights={highlights}
           partColors={partColors}
+          activeOccurrence={state?.context?.occurrence ?? null}
           onPick={(pick) => void onPick(pick)}
           filter={selFilter}
           onPickComponent={onPickComponent}
@@ -1974,6 +2059,47 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
           )}
           {panel === 'pattern' && (
             <PatternPanel seed={selectedOccurrence} hole={hole} onAdd={(spec) => void run((d) => d.addPattern(spec))} />
+          )}
+          {panel === 'context' && state && (
+            <ContextPanel
+              state={state}
+              occurrence={selectedOccurrence}
+              target={ctxTarget}
+              onTarget={setCtxTarget}
+              picks={ctxPicks}
+              edges={selEdges}
+              onCreate={onCreatePartInContext}
+              onOpen={onEditInContext}
+              onClose={onCloseContext}
+              onRebuild={() => {
+                let rebuilt = 0;
+                void run(async (d) => {
+                  rebuilt = (await d.rebuildInContext()).rebuilt.length;
+                }).then((ok) => ok && setNotice(t('assembly.context.rebuilt', { n: rebuilt })));
+              }}
+              onRefresh={() => contextStep(async (d) => { await d.contextRefresh(true); })}
+              onAddLink={onAddContextLink}
+              onLink={(reference, op) => contextStep(async (d) => { await d.contextLink(reference, op); })}
+              onUpTo={(extrude, reference) =>
+                contextStep(async (d) => {
+                  await d.contextEditFeature(extrude, { options: { extent: 'upToFace', limitExternal: reference } });
+                })
+              }
+              onDatum={(reference, offset) =>
+                contextStep(async (d) => {
+                  await d.contextAddFeature({
+                    type: 'DatumPlane',
+                    options: { method: 'external', external: reference },
+                    parameters: { offset: String(offset) },
+                  });
+                })
+              }
+              onProject={(sketch, reference) =>
+                contextStep(async (d) => {
+                  await d.contextProjectEdges(sketch, reference, true);
+                })
+              }
+            />
           )}
           {panel === 'mirror' && (
             <MirrorPanel
