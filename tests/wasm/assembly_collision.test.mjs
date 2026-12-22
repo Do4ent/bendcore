@@ -72,7 +72,7 @@ test('settings: default off, set, round trip through the file, undo', () => {
     const file = JSON.parse(doc.save());
     assert.ok(file.version >= 16, 'format version 16 or newer');
     assert.deepEqual(file.collision, { mode: 'stop', physical: true, sound: false });
-    const copy = assembly.loadDocument(doc.save());
+    const { document: copy } = assembly.loadDocument(doc.save());
     try {
       assert.deepEqual(copy.state().collision, { mode: 'stop', physical: true, sound: false });
     } finally {
