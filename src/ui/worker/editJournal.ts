@@ -85,7 +85,7 @@ export const READ_ONLY_METHODS = {
   assembly: new Set([
     'state', 'save', 'exportStep', 'exportFile', 'massProperties', 'tessellate', 'placements', 'element', 'pendingSources', 'externalChanges',
     'measure', 'section', 'meshGeometry', 'meshSection', 'interference', 'clearance', 'minimumDistance', 'coaxiality', 'bom',
-    'configurationTable', 'compare', 'visualization', 'sensors',
+    'configurationTable', 'compare', 'visualization', 'sensors', 'collisions',
     'configurationsToCsv', 'configurationBom', 'findHoles',
   ]),
   drawing: new Set([
