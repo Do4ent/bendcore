@@ -356,15 +356,15 @@ TEST(AssemblyInContext, EdgeReferenceIsGivenInTheCoordinatesOfTheHost) {
     EXPECT_FALSE(d.externalReferenceSpec({hostOcc}, {discOcc}, m::ExternalGeometryKind::Face, {ElementRef::edge(*edge)}).ok());
 }
 
-TEST(AssemblyInContext, FormatVersion15KeepsThePartDocumentAndTheLinks) {
-    EXPECT_GE(AssemblyDocument::kFormatVersion, 15);
+TEST(AssemblyInContext, FormatVersion17KeepsThePartDocumentAndTheLinks) {
+    EXPECT_GE(AssemblyDocument::kFormatVersion, 17);
     Scene s = scene();
     auto r = s.doc.createPartInContext(upToCeiling(s));
     ASSERT_TRUE(r.ok());
     auto text = s.doc.toJson();
     ASSERT_TRUE(text.ok());
     const json j = json::parse(text.value());
-    EXPECT_GE(j.at("version").get<int>(), 15);
+    EXPECT_GE(j.at("version").get<int>(), 17);
     int withDocument = 0;
     for (const json& d : j.at("definitions"))
         if (d.contains("partDocument")) ++withDocument;

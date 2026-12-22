@@ -180,12 +180,12 @@ describe('part in the context of the assembly', () => {
     });
   });
 
-  test('file version 15 keeps the part document and the links', () => {
+  test('file version 17 keeps the part document and the links', () => {
     withDoc((doc) => {
       const s = scene(doc);
       const made = createBlock(doc, s);
       const text = doc.save();
-      assert.ok(JSON.parse(text).version >= 15);
+      assert.ok(JSON.parse(text).version >= 17);
       assert.ok(JSON.parse(text).definitions.some((d) => typeof d.partDocument === 'string'));
       const again = assembly.loadDocument(text).document;
       try {

@@ -99,6 +99,12 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_patterns2.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_patterns2 PROPERTIES TIMEOUT 600)
+  # Component operations (plan A4b): form / dissolve a subassembly, move between levels, copy with
+  # mates, free movement and alignment (docs/assembly/ASSEMBLY_DOCUMENT.md, section 19).
+  add_test(NAME wasm_assembly_component_ops
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_component_ops.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_component_ops PROPERTIES TIMEOUT 600)
   # STEP/IGES insertion and import give the same document text byte for byte (replay of the edit
   # journal after a worker crash, docs/assembly/ASSEMBLY_DOCUMENT.md, section 10, «Встроенный
   # BRep»); in a build with BENDCORE_WASM_THREADS=ON the same test runs the -mt module.

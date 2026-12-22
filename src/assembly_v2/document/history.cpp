@@ -370,6 +370,83 @@ Status AssemblyHistory::removePattern(PatternId id) {
     return apply("Remove pattern", [&](AssemblyDocument& d) { return d.removePattern(id); }, options_.solveAfterEdit);
 }
 
+Result<FormSubassemblyReport> AssemblyHistory::formSubassembly(const FormSubassemblySpec& spec) {
+    FormSubassemblyReport report;
+    auto s = apply(
+        "Form subassembly",
+        [&](AssemblyDocument& d) -> Status {
+            auto r = d.formSubassembly(spec);
+            if (!r) return r.error();
+            report = std::move(r).value();
+            return std::monostate{};
+        },
+        options_.solveAfterEdit);
+    if (!s) return s.error();
+    return report;
+}
+
+Result<DissolveReport> AssemblyHistory::dissolveSubassembly(const OccurrencePath& path) {
+    DissolveReport report;
+    auto s = apply(
+        "Dissolve subassembly",
+        [&](AssemblyDocument& d) -> Status {
+            auto r = d.dissolveSubassembly(path);
+            if (!r) return r.error();
+            report = std::move(r).value();
+            return std::monostate{};
+        },
+        options_.solveAfterEdit);
+    if (!s) return s.error();
+    return report;
+}
+
+Result<MoveToParentReport> AssemblyHistory::moveOccurrenceTo(const OccurrencePath& source, const OccurrencePath& newParent) {
+    MoveToParentReport report;
+    auto s = apply(
+        "Move component to level",
+        [&](AssemblyDocument& d) -> Status {
+            auto r = d.moveOccurrenceTo(source, newParent);
+            if (!r) return r.error();
+            report = std::move(r).value();
+            return std::monostate{};
+        },
+        options_.solveAfterEdit);
+    if (!s) return s.error();
+    return report;
+}
+
+Result<CopyComponentsReport> AssemblyHistory::copyComponents(const CopyComponentsSpec& spec) {
+    CopyComponentsReport report;
+    auto s = apply(
+        "Copy components",
+        [&](AssemblyDocument& d) -> Status {
+            auto r = d.copyComponents(spec);
+            if (!r) return r.error();
+            report = std::move(r).value();
+            return std::monostate{};
+        },
+        options_.solveAfterEdit);
+    if (!s) return s.error();
+    return report;
+}
+
+Status AssemblyHistory::transformComponents(const std::vector<OccurrencePath>& components, const Transform& worldDelta,
+                                            bool solve) {
+    return apply("Move components", [&](AssemblyDocument& d) { return d.transformComponents(components, worldDelta); }, solve);
+}
+
+Result<Transform> AssemblyHistory::alignComponent(OccurrenceId moving, const std::vector<MateSpec>& specs) {
+    Transform placement;
+    auto s = apply("Align component", [&](AssemblyDocument& d) -> Status {
+        auto r = d.alignComponent(moving, specs);
+        if (!r) return r.error();
+        placement = r.value();
+        return std::monostate{};
+    });
+    if (!s) return s.error();
+    return placement;
+}
+
 Result<DocumentSolveReport> AssemblyHistory::solve() {
     DocumentSolveReport report;
     auto s = apply("Solve", [&](AssemblyDocument& d) -> Status {

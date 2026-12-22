@@ -8,7 +8,7 @@
   `src/modeling/document/external_references.cpp`; формат детали **28** (`docs/modeling/PART_DOCUMENT.md`).
 - Слой сборки: `include/bendcore/assembly_v2/assembly_document.hpp` (`createPartInContext`, `partDocumentOf`,
   `externalReferenceSpec`, `refreshExternalReferences`, `commitPartInContext`, `rebuildInContext`, `externalLinks`),
-  `src/assembly_v2/document/in_context.cpp`; формат сборки **v15** (`docs/assembly/ASSEMBLY_DOCUMENT.md`, 10.5).
+  `src/assembly_v2/document/in_context.cpp`; формат сборки **v17** (`docs/assembly/ASSEMBLY_DOCUMENT.md`, 10.5).
 - WASM: `asmCreatePartInContext`, `asmContext*`, `asmRebuildInContext`, `asmExternalLinks`;
   страница — `docs/ui/ASSEMBLY_UI.md`, «Деталь в контексте».
 - Проверка: `test_assembly_document_in_context` (9 тестов), `test_modeling_document_external_references` (10),
@@ -127,8 +127,8 @@
   sourceName, elements, brep, stamp, frozen, locked, broken, lost, lostReason}`; опции `limitExternal`, `external`,
   `externalRefs`. Версия записи — по предикату `usesExternalReferences()` (сначала самый новый). Более новый файл —
   `Unsupported`.
-- **Сборка v15**: определение без `source` с документом детали получает `"partDocument"` (строка). Ключ в файле версии
-  ниже 15 — `ParseError`. При загрузке сводка ссылок строится заново из документа. Номер 14 занят соседним этапом.
+- **Сборка v17**: определение без `source` с документом детали получает `"partDocument"` (строка). Ключ в файле версии
+  ниже 17 — `ParseError`. При загрузке сводка ссылок строится заново из документа. Номера 14–16 заняты соседними этапами.
 
 ## 8. Ограничения
 

@@ -574,6 +574,61 @@ export interface MirrorReport {
   symmetry: string;
 }
 
+export interface FormSubassemblyReport {
+  occurrence: number;
+  definition: number;
+  flexible: boolean;
+  internalMates: number[];
+  externalMates: number[];
+}
+
+export interface DissolveReport {
+  occurrences: number[];
+  mates: number[];
+  /** The components are copies (the definition stays for other occurrences or comes from a file). */
+  copied: boolean;
+}
+
+export interface MoveToParentReport {
+  path: number[];
+  placement: Placement;
+  rewritten: number[];
+  dropped: number[];
+}
+
+/** A mate of a copy that still needs new references on its free sides. */
+export interface PendingMate {
+  source: number;
+  /** Copy number, from 1. */
+  copy: number;
+  spec: MateInfo;
+  freeSides: number[];
+  /** Subassembly the mate is written into; absent — the top level. */
+  definition?: number;
+}
+
+export interface CopyComponentsReport {
+  copies: number[][];
+  mates: number[];
+  pending: PendingMate[];
+}
+
+export type MoveSpec =
+  | { kind: 'translate'; delta: Vec3; solve?: boolean }
+  | { kind: 'translate'; axis: 'x' | 'y' | 'z' | Vec3; distance: number; snap?: number; solve?: boolean }
+  | {
+      kind: 'rotate';
+      axis?: 'x' | 'y' | 'z' | Vec3;
+      /** Three points: the axis passes through the second perpendicular to their plane. */
+      points?: [Vec3, Vec3, Vec3];
+      point?: Vec3;
+      /** Degrees. */
+      angle: number;
+      snap?: number;
+      solve?: boolean;
+    }
+  | { kind: 'triples'; from: [Vec3, Vec3, Vec3]; to: [Vec3, Vec3, Vec3]; solve?: boolean };
+
 export interface ExplodeStep {
   occurrences: number[];
   /** Paths [top-level occurrence, ..., nested occurrence] moved together with their parts. */
@@ -1230,6 +1285,18 @@ export class AssemblyDocumentHandle {
     localPlane?: 'YZ' | 'XZ' | 'XY';
     name?: string;
   }): MirrorReport;
+  formSubassembly(spec: { components: number[][]; name?: string; flexible?: boolean }): FormSubassemblyReport;
+  dissolveSubassembly(path: number[]): DissolveReport;
+  moveToParent(spec: { source: number[]; parent: number[] }): MoveToParentReport;
+  copyComponents(spec: {
+    components: number[][];
+    step?: PlacementInput;
+    count?: number;
+    withMates?: boolean;
+    keepExternalReferences?: boolean;
+  }): CopyComponentsReport;
+  moveComponents(spec: MoveSpec & { components: number[][] }): { delta: Placement };
+  alignComponent(spec: { occurrence: number; mates: MateSpec[] }): { placement: Placement };
   addExplodedView(view: ExplodedView): number;
   removeExplodedView(index: number): void;
   tessellate(options?: TessellateOptions): AssemblyTessellation;
