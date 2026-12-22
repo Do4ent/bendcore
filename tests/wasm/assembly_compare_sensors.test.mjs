@@ -360,6 +360,8 @@ test('format v10: sensors and settings survive save and load; undo and redo of t
   const old = JSON.parse(text);
   delete old.sensors;
   delete old.visualization;
+  // An older file also has no later fields: the embedded part document (v17) is removed too.
+  for (const d of old.definitions ?? []) delete d.partDocument;
   old.version = 7;
   const oldLoaded = assembly.loadDocument(JSON.stringify(old));
   try {
