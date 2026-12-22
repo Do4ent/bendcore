@@ -124,6 +124,34 @@ export interface SensorReport {
 export type VisualizationMode = 'none' | 'mass' | 'material' | 'count' | 'property';
 
 /** Colouring and sorting of the components (section 10); format v10. */
+export type CollisionMode = 'off' | 'highlight' | 'stop';
+
+export interface CollisionSettings {
+  mode: CollisionMode;
+  physical: boolean;
+  sound: boolean;
+}
+
+export interface CollisionContact {
+  a: number[];
+  b: number[];
+  nameA: string;
+  nameB: string;
+  containment: boolean;
+  point: Vec3;
+}
+
+export interface CollisionMoveInfo {
+  mode: CollisionMode;
+  physical: boolean;
+  sound: boolean;
+  blocked: boolean;
+  fraction: number;
+  contacts: CollisionContact[];
+  baseline: CollisionContact[];
+  pushed: number[];
+}
+
 export interface VisualizationSettings {
   mode: VisualizationMode;
   /** designation | name | material | note | sectionCut | density | volume | mass | count */
@@ -656,6 +684,7 @@ export interface AssemblyState {
   /** Sensors and visualization settings (format v10). */
   sensors: AssemblySensor[];
   visualization: VisualizationSettings;
+  collision: CollisionSettings;
 }
 
 export interface SavedAssemblySection {
@@ -1098,7 +1127,13 @@ export class AssemblyDocumentHandle {
   redo(): void;
   dragBegin(occurrence: number, point: Vec3): { localPoint: Vec3 };
   dragBeginComponent(path: number[], point: Vec3): { localPoint: Vec3 };
-  dragMove(target: Vec3): { solve: SolveReport; placement: Placement; grabbed: Vec3; placements: PlacedPart[] };
+  dragMove(target: Vec3): {
+    solve: SolveReport;
+    placement: Placement;
+    grabbed: Vec3;
+    placements: PlacedPart[];
+    collision: CollisionMoveInfo | null;
+  };
   dragEnd(): void;
   dragCancel(): void;
   addPattern(
@@ -1184,6 +1219,10 @@ export class AssemblyDocumentHandle {
   visualization(options?: Partial<VisualizationSettings>): VisualizationReport;
   /** One history step. */
   setVisualization(changes: Partial<VisualizationSettings>): void;
+  /** Collision settings (format v16); one history step. */
+  setCollision(changes: Partial<CollisionSettings>): void;
+  /** Pairs of parts that collide now. */
+  collisions(options?: { deflection?: number; clearance?: number }): { contacts: CollisionContact[]; parts: number };
   sensors(): SensorReport;
   /** One history step; returns the ID of the sensor. */
   addSensor(spec: SensorSpec): string;

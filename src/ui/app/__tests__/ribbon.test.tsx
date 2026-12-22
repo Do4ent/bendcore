@@ -533,13 +533,14 @@ describe('assembly ribbon', () => {
     allowedMates: null,
     measuring: false,
     section: null,
+    collision: { mode: 'off' as const, physical: false, sound: true },
   };
   const accept = { importAccept: '.step', partAccept: '.json,.step' };
 
   test('tabs and groups; panel commands keep the panel test ids', () => {
     const r = assemblyRibbon(t, state, actions, accept);
     expect(layout(r)).toEqual([
-      ['Компоненты', ['Вставка', 'Компоненты', 'Обмен', 'Выбор']],
+      ['Компоненты', ['Вставка', 'Компоненты', 'Обмен', 'Выбор', 'Столкновения']],
       ['Сопряжения', ['Сопряжение', 'Типы сопряжений', 'Механические сопряжения', 'Решение']],
       ['Анализ', ['Проверка', 'Представление', 'Датчики', 'Измерения']],
       ['Исполнения', ['Исполнения']],
@@ -657,7 +658,7 @@ describe('every ribbon command has an icon of the registry', () => {
       sketchRibbon(t, { tool: 'select', canUndo: true, dxfOpen: false }, { setTool: noop, exit: noop, cancel: noop, undo: noop, fit: noop, openDxf: noop, modes: () => null }),
       assemblyRibbon(
         t,
-        { ready: true, hasParts: true, canUndo: true, canRedo: true, undoLabel: null, redoLabel: null, panel: 'bom', canOpenComponentPart: true, allowedMates: null, measuring: false, section: false },
+        { ready: true, hasParts: true, canUndo: true, canRedo: true, undoLabel: null, redoLabel: null, panel: 'bom', canOpenComponentPart: true, allowedMates: null, measuring: false, section: false, collision: { mode: 'off', physical: false, sound: true } },
         { newDocument: noop, open: noop, save: noop, importModel: noop, exportModel: noop, insertParts: noop, insertSubassembly: noop, openComponentPart: noop, pickModes: () => null, undo: noop, redo: noop, solve: noop, showPanel: noop, mateType: noop, toggleMeasure: noop, toggleSection: noop },
         { importAccept: '', partAccept: '' },
       ),

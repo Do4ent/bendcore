@@ -570,6 +570,7 @@
   "ParseError\tunderlay '{}': unsupported entity": "api-contract",
   "Unsupported\t{}: a face at the vertex does not hold two of its edges": "construction-check",
   "forwarded\t'{}': {}": "generic-wrapper",
+  "forwarded\tcollision: '{}' and '{}': {}": "generic-wrapper",
   "forwarded\tcosmetic thread: {}": "generic-wrapper",
   "forwarded\temboss: {}": "generic-wrapper",
   "forwarded\tinstance {}: {}": "generic-wrapper",

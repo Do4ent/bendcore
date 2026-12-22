@@ -273,7 +273,12 @@ export class AssemblyDocumentHandle {
     return this.#call('asmDragBeginComponent', path, point);
   }
 
-  /** Re-solves with the grabbed point pulled to target: { solve, placement, grabbed, placements }. */
+  /**
+   * Re-solves with the grabbed point pulled to target: { solve, placement, grabbed, placements, collision }.
+   * With the collision settings of the document on (mode highlight or stop, or physical movement) the move stops
+   * at the contact or the contacts are reported or the other components are pushed (docs/assembly/COLLISION.md);
+   * collision = { mode, physical, sound, blocked, fraction, contacts, baseline, pushed }, null when off.
+   */
   dragMove(target) {
     return this.#call('asmDragMove', target);
   }
@@ -514,6 +519,16 @@ export class AssemblyDocumentHandle {
   /** Visualization settings of the document (format v10); one history step. */
   setVisualization(changes) {
     return this.#call('asmSetVisualization', changes);
+  }
+
+  /** Collision settings of the document (format v16) { mode: 'off' | 'highlight' | 'stop', physical, sound }; one history step. */
+  setCollision(changes) {
+    return this.#call('asmSetCollision', changes);
+  }
+
+  /** The pairs of parts that collide now: { contacts: [{ a, b, nameA, nameB, containment, point }], parts }; options { deflection, clearance }. */
+  collisions(options) {
+    return this.#call('asmCollisions', options ?? null);
   }
 
   /** Sensors (section 9): { sensors: [{ id, name, kind, condition, status, value, unit, ... }], alerts, newAlerts }. */

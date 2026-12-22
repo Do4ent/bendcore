@@ -319,6 +319,11 @@ export const ribbonRu = {
   'ribbon.tip.panel.visualization': 'Окраска и сортировка компонентов по массе, материалу, количеству или свойству',
   'ribbon.tip.panel.sensors': 'Датчики массы, зазора и расстояния с порогом; предупреждение при перестроении',
   'ribbon.group.sensors': 'Датчики',
+  'ribbon.group.collision': 'Столкновения',
+  'ribbon.tip.collision.highlight': 'При перетаскивании подсвечивать компоненты, которые сталкиваются; перемещение не ограничивается',
+  'ribbon.tip.collision.stop': 'Остановить перетаскиваемый компонент в момент касания другого',
+  'ribbon.tip.collision.physical': 'Компонент толкает другие подвижные компоненты через контакт (без трения, сопряжения сохраняются)',
+  'ribbon.tip.collision.sound': 'Звуковой сигнал при новом столкновении',
 } as const;
 
 export const ribbonEn: Record<keyof typeof ribbonRu, string> = {
@@ -636,4 +641,9 @@ export const ribbonEn: Record<keyof typeof ribbonRu, string> = {
   'ribbon.tip.panel.visualization': 'Colour and sort components by mass, material, quantity or a property',
   'ribbon.tip.panel.sensors': 'Mass, clearance and distance sensors with a threshold; a warning at rebuild',
   'ribbon.group.sensors': 'Sensors',
+  'ribbon.group.collision': 'Collisions',
+  'ribbon.tip.collision.highlight': 'Highlight the colliding components while dragging; the move is not limited',
+  'ribbon.tip.collision.stop': 'Stop the dragged component when it touches another one',
+  'ribbon.tip.collision.physical': 'The component pushes the other movable components through the contact (no friction, mates are kept)',
+  'ribbon.tip.collision.sound': 'Beep on a new collision',
 };
