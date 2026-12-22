@@ -68,6 +68,16 @@ public:
     kernel::Result<MirrorReport> mirrorComponent(const MirrorComponentSpec& spec);
     Status removePattern(PatternId id);
 
+    // Реструктуризация, копирование и перемещение компонентов (раздел 19): каждая операция — один
+    // шаг отмены; решение сопряжений входит в шаг (кроме свободного перемещения и выравнивания).
+    kernel::Result<FormSubassemblyReport> formSubassembly(const FormSubassemblySpec& spec);
+    kernel::Result<DissolveReport> dissolveSubassembly(const OccurrencePath& path);
+    kernel::Result<MoveToParentReport> moveOccurrenceTo(const OccurrencePath& source, const OccurrencePath& newParent);
+    kernel::Result<CopyComponentsReport> copyComponents(const CopyComponentsSpec& spec);
+    // solve = true: после движения решаются сопряжения (компоненты с сопряжениями возвращаются в решение).
+    Status transformComponents(const std::vector<OccurrencePath>& components, const Transform& worldDelta, bool solve = false);
+    kernel::Result<Transform> alignComponent(OccurrenceId moving, const std::vector<MateSpec>& specs);
+
     kernel::Result<DocumentSolveReport> solve();
 
     // Исполнения сборки (раздел 8.2): таблица и активное исполнение — шаги отмены; положения

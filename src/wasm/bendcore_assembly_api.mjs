@@ -321,6 +321,45 @@ export class AssemblyDocumentHandle {
     return this.#call('asmMirrorComponent', spec);
   }
 
+  /**
+   * Subassembly from the selected components (all children of one parent): { components: [path], name?,
+   * flexible? } → { occurrence, definition, flexible, internalMates, externalMates }. Mates between the
+   * components move into the subassembly, the others go through the new occurrence; world poses and the
+   * degrees of freedom are kept.
+   */
+  formSubassembly(spec) {
+    return this.#call('asmFormSubassembly', spec);
+  }
+
+  /** Dissolves the subassembly occurrence at `path` into its parent → { occurrences, mates, copied }. */
+  dissolveSubassembly(path) {
+    return this.#call('asmDissolveSubassembly', path);
+  }
+
+  /** Moves a component to another level of the tree: { source: path, parent: path | [] } → { path, placement, rewritten, dropped }. */
+  moveToParent(spec) {
+    return this.#call('asmMoveToParent', spec);
+  }
+
+  /**
+   * Copy with mates: { components: [path], step?: placement, count?, withMates?, keepExternalReferences? } →
+   * { copies: [[occurrence]], mates, pending: [{ source, copy, spec, freeSides, definition? }] }. A pending mate
+   * is added with addMate after its free sides get the new references.
+   */
+  copyComponents(spec) {
+    return this.#call('asmCopyComponents', spec);
+  }
+
+  /** Free movement: { components: [path], kind: 'translate' | 'rotate' | 'triples', ... , solve? } → { delta }. */
+  moveComponents(spec) {
+    return this.#call('asmMoveComponents', spec);
+  }
+
+  /** Moves the component to the position of the mates without adding them: { occurrence, mates } → { placement }. */
+  alignComponent(spec) {
+    return this.#call('asmAlignComponent', spec);
+  }
+
   /** { name, steps: [{ occurrences, nested?, direction, distance }] } → view index. nested: paths of nested occurrences. */
   addExplodedView(view) {
     return this.#call('asmAddExplodedView', view);

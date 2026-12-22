@@ -3087,6 +3087,179 @@ val asmMirrorComponent(std::uint32_t handle, val spec) {
     });
 }
 
+// ---- component operations: restructuring, copy, free movement (docs/assembly/ASSEMBLY_DOCUMENT.md, section 19)
+
+std::vector<a::OccurrencePath> pathListFromJs(const val& v, const std::string& what) {
+    std::vector<a::OccurrencePath> out;
+    std::size_t i = 0;
+    for (const val& p : arrayItems(v, what)) out.push_back(pathFromJs(p, what + "[" + std::to_string(i++) + "]"));
+    if (out.empty()) throw InputError(what + " must not be empty");
+    return out;
+}
+
+// {components: [path], name, flexible} -> {occurrence, definition, flexible, internalMates, externalMates}
+val asmFormSubassembly(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        a::FormSubassemblySpec f;
+        f.components = pathListFromJs(spec["components"], "spec.components");
+        f.name = optionalString(spec, "name", "", "spec");
+        f.flexible = optionalBool(spec, "flexible", true, "spec");
+        a::FormSubassemblyReport rep;
+        edit(s, "Form subassembly", [&](a::AssemblyDocument& d) { rep = take(d.formSubassembly(f)); });
+        val out = val::object();
+        out.set("occurrence", static_cast<double>(rep.occurrence));
+        out.set("definition", static_cast<double>(rep.definition));
+        out.set("flexible", rep.flexible);
+        out.set("internalMates", idArray(rep.internalMates));
+        out.set("externalMates", idArray(rep.externalMates));
+        return success(out);
+    });
+}
+
+// path of the subassembly occurrence -> {occurrences, mates, copied}
+val asmDissolveSubassembly(std::uint32_t handle, val path) {
+    return withSession(handle, [&](Session& s) {
+        const a::OccurrencePath p = pathFromJs(path, "path");
+        a::DissolveReport rep;
+        edit(s, "Dissolve subassembly", [&](a::AssemblyDocument& d) { rep = take(d.dissolveSubassembly(p)); });
+        val out = val::object();
+        out.set("occurrences", idArray(rep.occurrences));
+        out.set("mates", idArray(rep.mates));
+        out.set("copied", rep.copied);
+        return success(out);
+    });
+}
+
+// {source: path, parent: path | []} -> {path, placement, rewritten, dropped}
+val asmMoveToParent(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const a::OccurrencePath source = pathFromJs(spec["source"], "spec.source");
+        const a::OccurrencePath parent = present(spec["parent"]) ? idList(spec["parent"], "spec.parent") : a::OccurrencePath{};
+        a::MoveToParentReport rep;
+        edit(s, "Move component to level", [&](a::AssemblyDocument& d) { rep = take(d.moveOccurrenceTo(source, parent)); });
+        val out = val::object();
+        out.set("path", idArray(rep.path));
+        out.set("placement", transformToJs(rep.placement));
+        out.set("rewritten", idArray(rep.rewritten));
+        out.set("dropped", idArray(rep.dropped));
+        return success(out);
+    });
+}
+
+// {components: [path], step: placement, count, withMates, keepExternalReferences}
+// -> {copies: [[occurrence]], mates: [id], pending: [{source, copy, spec, freeSides, definition?}]}
+val asmCopyComponents(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        a::CopyComponentsSpec c;
+        c.components = pathListFromJs(spec["components"], "spec.components");
+        c.step = transformFromJs(spec["step"], "spec.step");
+        c.count = static_cast<int>(optionalNumber(spec, "count", 1.0, "spec"));
+        c.withMates = optionalBool(spec, "withMates", true, "spec");
+        c.keepExternalReferences = optionalBool(spec, "keepExternalReferences", false, "spec");
+        a::CopyComponentsReport rep;
+        edit(s, "Copy components", [&](a::AssemblyDocument& d) { rep = take(d.copyComponents(c)); });
+        val out = val::object();
+        val copies = val::array();
+        for (const auto& list : rep.copies) copies.call<void>("push", idArray(list));
+        out.set("copies", copies);
+        out.set("mates", idArray(rep.mates));
+        val pending = val::array();
+        for (const a::PendingMate& p : rep.pending) {
+            val x = val::object();
+            x.set("source", static_cast<double>(p.source));
+            x.set("copy", p.copy);
+            x.set("spec", mateSpecToJs(p.spec));
+            val sides = val::array();
+            for (std::size_t k : p.freeSides) sides.call<void>("push", static_cast<double>(k));
+            x.set("freeSides", sides);
+            if (p.container) x.set("definition", static_cast<double>(*p.container));
+            pending.call<void>("push", x);
+        }
+        out.set("pending", pending);
+        return success(out);
+    });
+}
+
+a::Vec3 axisFromJs(const val& v, const std::string& what) {
+    if (v.isString()) {
+        const std::string name = v.as<std::string>();
+        if (name == "x") return a::Vec3::UnitX();
+        if (name == "y") return a::Vec3::UnitY();
+        if (name == "z") return a::Vec3::UnitZ();
+        throw InputError(what + " must be 'x', 'y', 'z' or [x, y, z]");
+    }
+    const a::Vec3 d = vec3(v, what);
+    if (!(d.norm() > 1e-12)) throw InputError(what + " must not be zero");
+    return d.normalized();
+}
+
+std::array<a::Vec3, 3> tripleFromJs(const val& v, const std::string& what) {
+    const auto items = arrayItems(v, what);
+    if (items.size() != 3) throw InputError(what + " must hold three points");
+    return {vec3(items[0], what + "[0]"), vec3(items[1], what + "[1]"), vec3(items[2], what + "[2]")};
+}
+
+// {components: [path], kind: 'translate' | 'rotate' | 'triples', solve}
+//   translate: {delta: [x, y, z]} or {axis: 'x'|'y'|'z'|[x, y, z], distance, snap}
+//   rotate:    {axis: 'x'|'y'|'z'|[x, y, z] | points: [p1, p2, p3], point: [x, y, z], angle (deg), snap (deg)}
+//   triples:   {from: [p, p, p], to: [p, p, p]}
+// -> {delta: placement}
+val asmMoveComponents(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const auto components = pathListFromJs(spec["components"], "spec.components");
+        const std::string kind = requireString(spec["kind"], "spec.kind");
+        a::Transform delta;
+        if (kind == "translate") {
+            if (present(spec["delta"])) {
+                delta = a::Transform::fromTranslation(vec3(spec["delta"], "spec.delta"));
+            } else {
+                const a::Vec3 axis = axisFromJs(spec["axis"], "spec.axis");
+                const double distance = a::snapToStep(requireNumber(spec["distance"], "spec.distance"), optionalNumber(spec, "snap", 0.0, "spec"));
+                delta = a::translationAlongAxis(axis, distance);
+            }
+        } else if (kind == "rotate") {
+            const double angle = a::snapToStep(requireNumber(spec["angle"], "spec.angle"), optionalNumber(spec, "snap", 0.0, "spec"));
+            a::WorldAxis axis;
+            if (present(spec["points"])) {
+                const auto p = tripleFromJs(spec["points"], "spec.points");
+                axis = take(a::axisFromPointTriple(p[0], p[1], p[2]));
+            } else {
+                axis.direction = axisFromJs(spec["axis"], "spec.axis");
+                axis.point = optionalVec3(spec, "point", a::Vec3::Zero(), "spec");
+            }
+            delta = a::rotationAboutAxis(axis, angle * kPi / 180.0);
+        } else if (kind == "triples") {
+            delta = take(a::tripleAlignment(tripleFromJs(spec["from"], "spec.from"), tripleFromJs(spec["to"], "spec.to")));
+        } else {
+            throw InputError("spec.kind must be translate, rotate or triples");
+        }
+        const bool solve = optionalBool(spec, "solve", false, "spec");
+        edit(s, "Move components", [&](a::AssemblyDocument& d) { check(d.transformComponents(components, delta)); }, solve);
+        val out = val::object();
+        out.set("delta", transformToJs(delta));
+        return success(out);
+    });
+}
+
+// {occurrence, mates: [mate]} -> {placement}: the component moves to the position of the mates, no mate is added.
+val asmAlignComponent(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const a::OccurrenceId id = requireId(spec["occurrence"], "spec.occurrence");
+        std::vector<a::MateSpec> mates;
+        for (const val& m : arrayItems(spec["mates"], "spec.mates")) mates.push_back(mateFromJs(m, &s.history.document()));
+        a::Transform placement;
+        edit(s, "Align component", [&](a::AssemblyDocument& d) { placement = take(d.alignComponent(id, mates)); }, false);
+        val out = val::object();
+        out.set("placement", transformToJs(placement));
+        return success(out);
+    });
+}
+
 val asmRemovePattern(std::uint32_t handle, std::uint32_t id) {
     return withSession(handle, [&](Session& s) {
         edit(s, "Remove pattern", [&](a::AssemblyDocument& d) { check(d.removePattern(id)); });
@@ -3996,6 +4169,12 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmSetPatternSkip", &asmSetPatternSkip);
     emscripten::function("asmExplodePattern", &asmExplodePattern);
     emscripten::function("asmMirrorComponent", &asmMirrorComponent);
+    emscripten::function("asmFormSubassembly", &asmFormSubassembly);
+    emscripten::function("asmDissolveSubassembly", &asmDissolveSubassembly);
+    emscripten::function("asmMoveToParent", &asmMoveToParent);
+    emscripten::function("asmCopyComponents", &asmCopyComponents);
+    emscripten::function("asmMoveComponents", &asmMoveComponents);
+    emscripten::function("asmAlignComponent", &asmAlignComponent);
     emscripten::function("asmAddExplodedView", &asmAddExplodedView);
     emscripten::function("asmRemoveExplodedView", &asmRemoveExplodedView);
     emscripten::function("asmTessellate", &asmTessellate);

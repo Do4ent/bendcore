@@ -122,3 +122,18 @@ export function parseNumberRows(text: string): { numbers: number[]; text: string
   }
   return rows;
 }
+
+/** "x, y, z" (comma, semicolon or space separated) → vector; missing numbers are 0. */
+export function parseVec3(text: string): V3 {
+  const parts = text
+    .split(/[;,\s]+/)
+    .filter(Boolean)
+    .map((s) => Number(s));
+  const n = (i: number) => (Number.isFinite(parts[i]) ? parts[i] : 0);
+  return [n(0), n(1), n(2)];
+}
+
+/** The multiple of `step` nearest to `value` (step <= 0: the value itself); mirrors snapToStep of the kernel. */
+export function snapToStep(value: number, step: number): number {
+  return step > 0 && Number.isFinite(step) ? Math.round(value / step) * step : value;
+}

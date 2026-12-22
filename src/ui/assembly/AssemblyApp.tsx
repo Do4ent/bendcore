@@ -20,6 +20,11 @@ import type {
   AssemblyConfigurationTableInfo,
   AssemblyState,
   MirrorReport,
+  CopyComponentsReport,
+  DissolveReport,
+  FormSubassemblyReport,
+  MoveSpec,
+  MoveToParentReport,
   Bom,
   ConfigurationActivation,
   ElementInfo,
@@ -42,6 +47,8 @@ import type {
 import { BomPanel, ExplodePanel, FastenerPanel, InterferencePanel, MatePanel, MirrorPanel, PatternPanel, PropertiesPanel } from './AssemblyPanels';
 import { ClearancePanel, CoaxialityPanel, MassPanel } from './AnalysisPanels';
 import { ComparePanel, SensorsPanel, VisualizationPanel } from './LevelTwoPanels';
+import { ComponentOpsPanel } from './ComponentOpsPanel';
+import type { PendingCopy } from './ComponentOpsPanel';
 import { comparisonCsv, comparisonMarks, visualizationColors } from './levelTwo';
 import { DEFAULT_COLLISION, collisionMarks, collisionStatus, createBeeper, hasNewCollision } from './collision';
 import type { Beeper } from './collision';
@@ -121,6 +128,7 @@ type PanelId =
   | 'explode'
   | 'pattern'
   | 'mirror'
+  | 'components'
   | 'properties'
   | 'configurations'
   | 'compare'
@@ -418,6 +426,10 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   const [selFaces, setSelFaces] = useState<ElementRef[]>([]);
   const [selEdges, setSelEdges] = useState<ElementRef[]>([]);
   const [selComponents, setSelComponents] = useState<number[]>([]);
+  /** Mates of a copy that wait for the new references chosen on the model, step by step (section 19.3). */
+  const [pendingCopy, setPendingCopy] = useState<PendingCopy | null>(null);
+  /** World point of the last click on the model: the points of the move and rotation panel. */
+  const [lastPoint, setLastPoint] = useState<[number, number, number] | null>(null);
   const [selTotal, setSelTotal] = useState<number | null>(null);
   const toolsRef = useRef(tools);
   toolsRef.current = tools;
@@ -1079,6 +1091,19 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       setSelEdges([]);
       return;
     }
+    setLastPoint(pick.point);
+    if (pendingCopy && pick.kind !== undefined && !(pick.op && pick.op !== 'replace')) {
+      // The step of a copy waits for the new reference of the free side of its mate.
+      const item = pendingCopy.items[pendingCopy.index];
+      const side = item.freeSides[0] ?? 0;
+      const ref = { path: pick.path, kind: pick.kind, index: pick.index, use: 'auto' as const };
+      const spec = { ...item.spec, definition: item.definition ?? 0 } as unknown as MateSpec & { definition: number };
+      if (side === 0) spec.a = ref;
+      else if (side === 1) spec.b = ref;
+      else spec.extra = (spec.extra ?? []).map((e, k) => (k === side - 2 ? ref : e));
+      void completePending(spec);
+      return;
+    }
     if (pick.op && pick.op !== 'replace') {
       // Shift adds, Ctrl removes: the click edits the selection set, mate slots stay.
       const found = [{ path: pick.path, index: pick.index }];
@@ -1093,6 +1118,93 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     if (!element) return;
     if (panel === 'fasteners' || panel === 'pattern') setHole(element);
     else if (panel === 'mate') setMateSlots((s) => nextMateSlots(s, element, mateNeed));
+    else if (panel === 'components') setMateSlots((s) => nextMateSlots(s, element, 2));
+  };
+
+
+  // ---------------------------------------------------------------- component operations (section 19)
+
+  /** Top-level components the operations of the components panel act on. */
+  const opsSelection = useMemo(
+    () => (selComponents.length > 0 ? selComponents : selectedComponent !== null ? [selectedComponent] : []),
+    [selComponents, selectedComponent],
+  );
+
+  const advancePending = () =>
+    setPendingCopy((p) => (p && p.index + 1 < p.items.length ? { items: p.items, index: p.index + 1 } : null));
+
+  /** Adds the mate of the current copy step; a refused mate keeps the step (the error is on the page). */
+  const completePending = async (spec: MateSpec & { definition?: number }) => {
+    const ok = await run((d) => d.addMate(spec));
+    if (ok) advancePending();
+  };
+
+  const onFormSubassembly = (spec: { components: number[][]; name: string; flexible: boolean }) => {
+    let report: FormSubassemblyReport | null = null;
+    void run(async (d) => {
+      report = await d.formSubassembly({ components: spec.components, ...(spec.name ? { name: spec.name } : {}), flexible: spec.flexible });
+    }).then((ok) => {
+      if (!ok || !report) return;
+      const r = report as FormSubassemblyReport;
+      setSelComponents([]);
+      setSelectedNested(null);
+      setSelectedComponent(r.occurrence);
+      setNotice(t('assembly.ops.sub.formed', { inner: r.internalMates.length, outer: r.externalMates.length }));
+    });
+  };
+
+  const onDissolveSubassembly = (path: number[]) => {
+    let report: DissolveReport | null = null;
+    void run(async (d) => {
+      report = await d.dissolveSubassembly(path);
+    }).then((ok) => {
+      if (!ok || !report) return;
+      const r = report as DissolveReport;
+      setSelComponents([]);
+      setSelectedNested(null);
+      setSelectedComponent(null);
+      setNotice(t('assembly.ops.sub.dissolved', { n: r.occurrences.length, m: r.mates.length }));
+    });
+  };
+
+  const onMoveToLevel = (source: number[], parent: number[]) => {
+    let report: MoveToParentReport | null = null;
+    void run(async (d) => {
+      report = await d.moveToParent({ source, parent });
+    }).then((ok) => {
+      if (!ok || !report) return;
+      const r = report as MoveToParentReport;
+      setSelectedNested(r.path.length > 1 ? r.path : null);
+      setSelectedComponent(r.path[0]);
+      setNotice(t('assembly.ops.level.moved', { n: r.rewritten.length, m: r.dropped.length }));
+    });
+  };
+
+  const onCopyComponents = (spec: Parameters<React.ComponentProps<typeof ComponentOpsPanel>['onCopy']>[0]) => {
+    let report: CopyComponentsReport | null = null;
+    void run(async (d) => {
+      report = await d.copyComponents(spec);
+    }).then((ok) => {
+      if (!ok || !report) return;
+      const r = report as CopyComponentsReport;
+      setPendingCopy(r.pending.length > 0 ? { items: r.pending, index: 0 } : null);
+      setNotice(t('assembly.ops.copy.done', { n: r.copies.length, m: r.mates.length, p: r.pending.length }));
+    });
+  };
+
+  const onMoveComponents = (spec: MoveSpec & { components: number[][] }) => {
+    void run((d) => d.moveComponents(spec));
+  };
+
+  const onAlignComponent = (spec: { type: MateSpec['type']; alignment: MateSpec['alignment'] }) => {
+    const [a, b] = mateSlots;
+    if (!a || !b) return;
+    const mate = { type: spec.type, a: a.ref, b: b.ref, alignment: spec.alignment } as MateSpec;
+    void run((d) => d.alignComponent({ occurrence: a.ref.path[0], mates: [mate] })).then((ok) => {
+      if (!ok) return;
+      setMateSlots(emptySlots());
+      setNotice(t('assembly.ops.align.done'));
+    });
   };
 
   const onPickComponent = (path: number[] | null, op: SelectOp) => {
@@ -1691,10 +1803,19 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
             <AssemblyTree
               state={state}
               selectedComponent={selectedComponent}
-              onSelectComponent={setSelectedComponent}
+              onSelectComponent={(id) => {
+                setSelComponents([]);
+                setSelectedComponent(id);
+              }}
+              selectedMany={selComponents}
+              onToggleComponent={(id) => {
+                const base = selComponents.length > 0 ? selComponents : selectedComponent !== null ? [selectedComponent] : [];
+                setSelComponents(base.includes(id) ? base.filter((x) => x !== id) : [...base, id]);
+              }}
               selectedNested={selectedNested}
               onSelectNested={setSelectedNested}
               onEditSubassembly={onEditSubassembly}
+              onMoveToLevel={onMoveToLevel}
               onSetFlexible={(id, flexible) => void run((d) => d.setOccurrence(id, { flexible }))}
               onSetFixed={(id, fixed) => void run((d) => d.setOccurrence(id, { fixed }))}
               onSetSuppressed={(id, suppressed) => void run((d) => d.setOccurrence(id, { suppressed }))}
@@ -2034,6 +2155,28 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
                   }
                 });
               }}
+            />
+          )}
+          {panel === 'components' && state && (
+            <ComponentOpsPanel
+              occurrences={state.occurrences}
+              selected={opsSelection}
+              nested={selectedNested}
+              lastPoint={lastPoint}
+              pending={pendingCopy}
+              alignSlots={[mateSlots[0]?.label ?? null, mateSlots[1]?.label ?? null]}
+              onForm={onFormSubassembly}
+              onDissolve={onDissolveSubassembly}
+              onMoveToLevel={onMoveToLevel}
+              onCopy={onCopyComponents}
+              onPendingKeep={() => {
+                const item = pendingCopy?.items[pendingCopy.index];
+                if (item) void completePending({ ...item.spec, definition: item.definition ?? 0 } as unknown as MateSpec);
+              }}
+              onPendingSkip={advancePending}
+              onPendingStop={() => setPendingCopy(null)}
+              onMove={onMoveComponents}
+              onAlign={onAlignComponent}
             />
           )}
           {panel === 'properties' && (

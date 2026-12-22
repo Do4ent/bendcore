@@ -202,6 +202,7 @@ export const CAD_ICONS: Record<string, CadIcon> = {
   // ------------------------------------------------------------------ assembly
   'insert-part': { section: 'assembly', body: SMALL_CUBE + PLUS_CORNER },
   'insert-subassembly': { section: 'assembly', body: p('M6 3l4 2.3v4.6l-4 2.3l-4 -2.3v-4.6z', 'M13 7l4 2.3v4.6l-4 2.3l-4 -2.3', 'M6 12v4l4 2.3') + PLUS_CORNER },
+  'component-operations': { section: 'assembly', body: p('M4 4h7v7h-7z', 'M13 13h7v7h-7z', 'M13 4h7v4', 'M20 8l-3 -3', 'M11 20h-7v-4', 'M4 16l3 3') },
   'open-component': { section: 'assembly', body: SMALL_CUBE + p('M17 13h4v4', 'M21 13l-5 5') },
   'mate-coincident': { section: 'assembly', body: p('M4 5h16v6h-16z', 'M4 11v6h16v-6', 'M8 8h.01', 'M16 14h.01') },
   'mate-concentric': { section: 'assembly', body: c(12, 12, 8) + c(12, 12, 4) + p('M12 2v4', 'M12 18v4', 'M2 12h4', 'M18 12h4') },
