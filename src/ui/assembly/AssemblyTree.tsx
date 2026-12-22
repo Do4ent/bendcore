@@ -21,6 +21,8 @@ export interface AssemblyTreeProps {
   onSetFixed: (id: number, fixed: boolean) => void;
   /** Rigid / flexible switch of a subassembly occurrence (docs/assembly/ASSEMBLY_DOCUMENT.md, section 16). */
   onSetFlexible?: (id: number, flexible: boolean) => void;
+  /** Drag and drop of a component onto a subassembly or the top level: path of the component and of the new parent ([] — top level). */
+  onMoveToLevel?: (source: number[], parent: number[]) => void;
   /** Activates the subassembly of an occurrence for in-place editing (ASSEMBLY_DOCUMENT.md, section 18). */
   onEditSubassembly?: (id: number) => void;
   onSetSuppressed: (id: number, suppressed: boolean) => void;
@@ -71,6 +73,7 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
   onSetFixed,
   onSetFlexible,
   onEditSubassembly,
+  onMoveToLevel,
   onSetSuppressed,
   onRemoveComponent,
   onSelectMate,
@@ -92,6 +95,29 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
   const [query, setQuery] = React.useState('');
   const [ofComponent, setOfComponent] = React.useState(false);
   const [collapsed, setCollapsed] = React.useState<Record<number, boolean>>({});
+  // Drag and drop between the levels of the tree (section 19).
+  const dragSource = React.useRef<number[] | null>(null);
+  const [dropTarget, setDropTarget] = React.useState<string | null>(null);
+  const canDrop = (parent: number[]) => {
+    const src = dragSource.current;
+    if (!src || !onMoveToLevel) return false;
+    const own = src.slice(0, -1).join('/') === parent.join('/');
+    const inside = parent.length >= src.length && src.every((id, i) => parent[i] === id);
+    return !own && !inside;
+  };
+  const dropOn = (parent: number[]) => (e: React.DragEvent) => {
+    if (!canDrop(parent)) return;
+    e.preventDefault();
+    const src = dragSource.current;
+    dragSource.current = null;
+    setDropTarget(null);
+    if (src) onMoveToLevel?.(src, parent);
+  };
+  const overFor = (parent: number[]) => (e: React.DragEvent) => {
+    if (!canDrop(parent)) return;
+    e.preventDefault();
+    setDropTarget(parent.join('/'));
+  };
   const filtered = query.trim() !== '' || ofComponent;
   const visibleMates = filterMates(state, query, ofComponent ? selectedComponent : null, (type) => caption(t, 'assembly.mateType.', type));
   const groups = groupMates(state, visibleMates, filtered);
@@ -141,7 +167,16 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
   );
   return (
     <div className="as-tree" data-testid="assembly-tree">
-      <h2>{t('assembly.tree.components')}</h2>
+      <h2
+        data-testid="tree-drop-top"
+        className={dropTarget === '' ? 'as-drop' : undefined}
+        onDragOver={overFor([])}
+        onDragLeave={() => setDropTarget(null)}
+        onDrop={dropOn([])}
+        title={onMoveToLevel ? t('assembly.tree.dropTop') : undefined}
+      >
+        {t('assembly.tree.components')}
+      </h2>
       {rows.length === 0 && <p className="pm-hint">{t('assembly.tree.empty')}</p>}
       <ul>
         {rows.map(({ occurrence: o, path, depth }) => {
@@ -151,6 +186,7 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
             o.suppressed ? 'as-suppressed' : '',
             top && selectedComponent === o.id && !selectedNested ? 'as-selected' : '',
             !top && selectedNested?.join('/') === path.join('/') ? 'as-selected' : '',
+            dropTarget === path.join('/') ? 'as-drop' : '',
           ].join(' ');
           return (
             <li
@@ -158,6 +194,19 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
               className={cls}
               style={{ paddingLeft: 4 + depth * 14 }}
               data-testid={`component-${path.join('-')}`}
+              draggable={onMoveToLevel !== undefined && o.pattern === null}
+              onDragStart={(e) => {
+                dragSource.current = path;
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', path.join('/'));
+              }}
+              onDragEnd={() => {
+                dragSource.current = null;
+                setDropTarget(null);
+              }}
+              onDragOver={o.kind === 'assembly' ? overFor(path) : undefined}
+              onDragLeave={o.kind === 'assembly' ? () => setDropTarget(null) : undefined}
+              onDrop={o.kind === 'assembly' ? dropOn(path) : undefined}
               onClick={() => {
                 if (top) {
                   onSelectComponent(o.id);

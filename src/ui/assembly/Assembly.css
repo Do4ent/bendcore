@@ -100,3 +100,11 @@
 .as-folder > .as-row { font-weight: 600; }
 .as-folder-name { flex: 1 1 auto; min-width: 0; background: transparent; border: 1px solid transparent; color: inherit; }
 .as-folder-name:focus { border-color: var(--pm-border, #555); }
+
+/* Component operations (docs/ui/ASSEMBLY_UI.md, "Операции с компонентами") */
+.as-tree .as-drop { outline: 2px dashed #3b6fb6; outline-offset: -2px; }
+.as-panel section { border-top: 1px solid #d0d7e2; padding-top: 6px; margin-top: 8px; }
+.as-panel section h3 { margin: 0 0 4px; font-size: 13px; }
+.as-point-row { display: flex; gap: 4px; align-items: end; }
+.as-point-row label { flex: 1; }
+.as-pending { margin-top: 6px; padding: 6px; border: 1px solid #3b6fb6; background: #eef4fc; }
