@@ -15,6 +15,16 @@
 
 namespace bendcore::modeling {
 
+// External references of a node (B1a): the ids named by the options "limitExternal", "external" and "externalRefs"
+// (comma-separated), in that order.
+std::vector<std::string> externalIdsOf(const std::map<std::string, std::string>& options);
+// Projection numbers of a sketch curve at or above this value designate the edge k - kExternalProjectionBase of the
+// external edges of the sketch (the "externalRefs" ids in order, the edges of each in the order of its geometry).
+constexpr int kExternalProjectionBase = 1 << 20;
+// BRep text of a shape and back (null shape: empty text / failure).
+std::string externalBrepText(const TopoDS_Shape& shape);
+TopoDS_Shape externalBrepShape(const std::string& text);
+
 // Everything a built node keeps; also the entries of the result pool and of the file cache.
 struct CachedResult {
     std::uint64_t hash = 0;
@@ -123,6 +133,7 @@ struct PartDocument::State {
     std::vector<SavedSection> sections;
     std::vector<SavedMeasurement> measurements;
     std::vector<SavedMateReference> mateReferences;
+    std::vector<SavedExternalReference> externalReferences;
     std::vector<std::string> hiddenSurfaces;
     std::vector<SavedAnalysis> analyses;
     std::vector<MeasureVariable> measureVariables;

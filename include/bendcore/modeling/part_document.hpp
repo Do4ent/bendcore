@@ -199,6 +199,15 @@ public:
     // Placed reference mesh named by the option "mesh" of a mesh node (nullptr for other features).
     const kernel::TriangleMesh* mesh() const noexcept { return mesh_.get(); }
     void setMesh(std::shared_ptr<const kernel::TriangleMesh> mesh) noexcept { mesh_ = std::move(mesh); }
+    // Geometry of the external references that the node names (options "limitExternal", "external" and
+    // "externalRefs"; B1a), in the order of the ids; empty without such an option.
+    const std::vector<TopoDS_Shape>& externalShapes() const noexcept { return externalShapes_; }
+    // The ids of the references, in the order of externalShapes().
+    const std::vector<std::string>& externalIds() const noexcept { return externalIds_; }
+    void setExternalShapes(std::vector<TopoDS_Shape> shapes, std::vector<std::string> ids) {
+        externalShapes_ = std::move(shapes);
+        externalIds_ = std::move(ids);
+    }
 
 private:
     std::string featureId_;
@@ -214,6 +223,8 @@ private:
     std::shared_ptr<const NamedShape> external_;
     std::map<std::string, double> variables_;
     std::shared_ptr<const kernel::TriangleMesh> mesh_;
+    std::vector<TopoDS_Shape> externalShapes_;
+    std::vector<std::string> externalIds_;
 };
 
 // A feature type: stateless description plus the geometric operation. The document stores
@@ -461,6 +472,65 @@ struct MateReferenceInfo {
     std::string reason;
     std::string elementName;  // current element name (after history / signature resolution)
     std::size_t index = 0;    // its index in the final shape
+};
+
+// ---- external references (B1a, docs/modeling/PART_DOCUMENT.md, "Внешние ссылки"), format version 28.
+// Geometry of another component of an assembly that the part uses while it is edited in the context of
+// the assembly: the edges that a sketch projects, or a face that an extrude goes up to or that a datum
+// plane is offset from. The reference keeps the topological names of the elements in the SOURCE part and
+// the path of the source occurrence in the assembly; the assembly fills in the geometry (in the
+// coordinates of THIS part) and a stamp of the source state. The last geometry is stored in the file, so a
+// part with references builds without the assembly.
+enum class ExternalGeometryKind { Edges, Face };
+
+const char* toString(ExternalGeometryKind kind) noexcept;
+std::optional<ExternalGeometryKind> externalGeometryKindFromString(std::string_view text) noexcept;
+
+// State of the link as the user sees it (the tree icon).
+//  Current - the geometry matches the source;  Stale - the source changed and the part is not rebuilt yet;
+//  Frozen - updates are stopped by the user (geometry as at freezing);  Broken - the link is cut, the last
+//  geometry stays as plain geometry;  Lost - the source element is gone (the last geometry stays).
+enum class ExternalLinkState { Current, Stale, Frozen, Broken, Lost };
+
+const char* toString(ExternalLinkState state) noexcept;
+
+struct SavedExternalReference {
+    std::string id;    // "ExtRef001"
+    std::string name;  // shown in the list; empty: the id
+    ExternalGeometryKind kind = ExternalGeometryKind::Face;
+    std::vector<std::uint32_t> sourcePath;  // occurrence path of the source in the assembly (empty: unknown / broken)
+    std::vector<std::uint32_t> hostPath;    // occurrence path of the component that holds the part (the context)
+    std::string sourceName;                 // name of the source component, for the list
+    std::vector<TopoReference> elements;    // elements of the source part: one face, or one or more edges
+    std::string brep;                       // geometry in the coordinates of this part (BRep text)
+    std::string stamp;                      // state of the source that `brep` was built from
+    bool frozen = false;
+    bool locked = false;  // protected: cannot be frozen, broken, removed or renamed until unlocked
+    bool broken = false;
+    bool lost = false;
+    std::string lostReason;
+    // Not written: geometry parsed from `brep`; stamp of the source as the assembly sees it now (empty: not
+    // known, the link is not stale).
+    TopoDS_Shape shape;
+    std::string liveStamp;
+};
+
+struct ExternalReferenceSpec {
+    std::string name;
+    ExternalGeometryKind kind = ExternalGeometryKind::Face;
+    std::vector<std::uint32_t> sourcePath;
+    std::vector<std::uint32_t> hostPath;
+    std::string sourceName;
+    std::vector<TopoReference> elements;
+    TopoDS_Shape shape;  // geometry in the coordinates of this part
+    std::string stamp;
+};
+
+struct ExternalReferenceInfo {
+    SavedExternalReference saved;
+    ExternalLinkState state = ExternalLinkState::Current;
+    std::vector<std::string> usedBy;  // ids of the features that use the link
+    std::size_t edgeCount = 0;        // Edges: number of edges of the geometry
 };
 
 struct SectionInfo {
@@ -775,6 +845,40 @@ public:
     // The references with their elements found again in the final shape.
     std::vector<MateReferenceInfo> mateReferences() const;
 
+    // ---- external references (B1a), format version 28. Not part of the tree; recorded for undo. The assembly
+    // (AssemblyDocument::refreshExternalReferences) supplies the geometry; features name a reference through the
+    // options "limitExternal" (Extrude: the limit face), "external" (DatumPlane, method "external": the face)
+    // and "externalRefs" (Sketch: ids separated by commas, whose edges the sketch projects).
+    // addExternalReference: InvalidInput: no geometry, a face reference without exactly one face, an edge reference
+    // without an edge. The id is ExtRef001...
+    Result<std::string> addExternalReference(ExternalReferenceSpec spec);
+    // New geometry from the source. true: applied (the node rebuilds at the next rebuild()); false: not applied
+    // because the link is frozen or broken. The reference is current afterwards (not lost). InvalidInput: no such
+    // reference, no geometry.
+    Result<bool> updateExternalReference(const std::string& id, TopoDS_Shape shape, std::string stamp,
+                                         std::vector<TopoReference> elements = {});
+    // The stamp of the source as the assembly sees it now: differs from the stored one - the link is Stale. Not recorded
+    // for undo. `lostReason` non-empty: the source element is gone (state Lost).
+    Status setExternalReferenceLive(const std::string& id, const std::string& liveStamp, const std::string& lostReason = {});
+    // Freeze / unfreeze. InvalidInput: locked, broken or no such reference.
+    Status freezeExternalReference(const std::string& id, bool frozen);
+    // Lock / unlock (protection against changes).
+    Status lockExternalReference(const std::string& id, bool locked);
+    // Cuts the link for good: no source, the last geometry stays. InvalidInput: locked or no such reference.
+    Status breakExternalReference(const std::string& id);
+    // InvalidInput: locked, used by a feature, or no such reference.
+    Status removeExternalReference(const std::string& id);
+    Status renameExternalReference(const std::string& id, std::string name);
+    std::vector<ExternalReferenceInfo> externalReferences() const;
+    // Adds projected curves for the edges of the external reference `id` to the sketch `sketchId`
+    // (the sketch plane at the last rebuild; the references of the sketch keep their numbers): every edge becomes a
+    // sketch curve pinned at its projection that follows the source at every rebuild. Returns the new sketch curve
+    // numbers (1-based); edges that project to a point are skipped. InvalidInput: no such sketch or reference, the
+    // reference is not of edges.
+    Result<std::vector<std::size_t>> projectExternalEdges(const std::string& sketchId, const std::string& id, bool construction = true);
+    // true: some node uses the external references and the file needs format version 28.
+    bool usesExternalReferences() const;
+
     // ---- saved geometry analyses (B6; docs/modeling/ANALYSIS_LEVEL2.md), format version 19. Not part
     // of the tree: they change nothing, no rebuild; recorded for undo. Empty id: Analysis001...; empty
     // name: the id. InvalidInput: unknown parameter or kind, a value that is not finite, duplicate id.
@@ -900,7 +1004,9 @@ public:
     // Version 25 adds the mould nodes MoldScale, PartingLine, PartingSurface and MoldSplit (D1, docs/modeling/MOLDS.md).
     // Version 26 adds the mesh nodes (D2: MeshToBody, MeshFitSurfaces, MeshBoolean, docs/modeling/MESH_TO_BREP.md).
     // Version 27 adds the mate references (A1b: "mateReferences").
-    static constexpr int kFormatVersion = 27;
+    // Version 28 adds the external references (B1a: "externalReferences" and the options "limitExternal",
+    // "external", "externalRefs" of Extrude, DatumPlane and Sketch).
+    static constexpr int kFormatVersion = 28;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).
@@ -960,6 +1066,7 @@ private:
     std::vector<SavedSection> sections_;
     std::vector<SavedMeasurement> measurements_;
     std::vector<SavedMateReference> mateReferences_;
+    std::vector<SavedExternalReference> externalReferences_;
     std::vector<std::string> hiddenSurfaces_;  // names of the hidden surface bodies
     std::vector<SavedAnalysis> analyses_;
     std::vector<MeasureVariable> measureVariables_;

@@ -124,7 +124,9 @@ public:
                          {"start", {"sketchPlane", "offset", "vertex", "surface"}},
                          {"draftDirection2", {"inward", "outward"}},
                          {"result", {"solid", "surface"}},
-                         {"caps", {"false", "true"}}});
+                         {"caps", {"false", "true"}},
+                         // Id of an external reference (a face of another component): the limit of the up-to extents.
+                         {"limitExternal", {""}, true}});
     }
     std::vector<LinkSlot> linkSlots() const override { return {{"sketch", {"Sketch"}, false}}; }
 
@@ -193,9 +195,19 @@ public:
             p.endVertex = BRep_Tool::Pnt(TopoDS::Vertex(v.front()));
         }
         if (p.extent == ExtentType::UpToFace || p.extent == ExtentType::UpToSurface || p.extent == ExtentType::OffsetFromFace) {
-            const auto& limit = ctx.references("limit");
-            if (limit.size() != 1) return fail(ErrorCode::InvalidInput, "up-to extent needs one 'limit' face reference");
-            p.limit = TopoDS::Face(limit.front());
+            if (!ctx.option("limitExternal").empty()) {
+                const auto& ext = ctx.externalShapes();
+                if (ext.size() != 1) return fail(ErrorCode::InvalidInput, "up-to extent needs one external face reference");
+                TopoDS_Shape face;
+                int count = 0;
+                for (TopExp_Explorer ex(ext.front(), TopAbs_FACE); ex.More(); ex.Next(), ++count) face = ex.Current();
+                if (count != 1) return fail(ErrorCode::InvalidInput, "the external limit must be one face");
+                p.limit = TopoDS::Face(face);
+            } else {
+                const auto& limit = ctx.references("limit");
+                if (limit.size() != 1) return fail(ErrorCode::InvalidInput, "up-to extent needs one 'limit' face reference");
+                p.limit = TopoDS::Face(limit.front());
+            }
         }
         if (p.extent == ExtentType::UpToBody) {
             // The limit body is the body of the part that owns the referenced face.

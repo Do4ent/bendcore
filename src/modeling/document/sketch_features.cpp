@@ -7,6 +7,12 @@
 #include <bendcore/modeling/sketch_derived.hpp>
 #include <bendcore/modeling/sketch_system.hpp>
 
+#include "part_document_internal.hpp"
+
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
+#include <GeomAbs_SurfaceType.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <TopExp.hxx>
@@ -18,6 +24,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <numbers>
 #include <map>
 #include <set>
@@ -634,7 +641,8 @@ public:
     // contour: "closed" — profile curves form regions (extrude, revolve, ...); "open" — they form
     // one chain, open or closed, for a sweep path or a rib contour (no regions).
     std::vector<OptionSpec> optionSpecs() const override {
-        return {{"plane", {"XY", "XZ", "YZ", "face", "datum"}}, {"contour", {"closed", "open"}}};
+        // externalRefs: ids of the external references (edges of other components, B1a) that the sketch projects.
+        return {{"plane", {"XY", "XZ", "YZ", "face", "datum"}}, {"contour", {"closed", "open"}}, {"externalRefs", {""}, true}};
     }
     std::vector<LinkSlot> linkSlots() const override { return {{"plane", {"DatumPlane", "DatumCsys"}, true}}; }
     bool hasSketchData() const override { return true; }
@@ -669,6 +677,43 @@ public:
             const SketchGeometryDef& def = data->geometry[g];
             if (def.projection < 0) continue;
             const std::string where = "sketch entity " + std::to_string(g + 1);
+            if (def.projection >= kExternalProjectionBase) {
+                // An edge of an external reference: the number is base + reference number * 4096 + edge.
+                const int rest = def.projection - kExternalProjectionBase;
+                const std::string refId = [&] {
+                    char buf[16];
+                    std::snprintf(buf, sizeof buf, "ExtRef%03d", rest / 4096);
+                    return std::string(buf);
+                }();
+                const auto& ids = ctx.externalIds();
+                const auto at = std::find(ids.begin(), ids.end(), refId);
+                if (at == ids.end()) return fail(ErrorCode::InvalidInput, where + ": the external reference '" + refId + "' is not named by the sketch option 'externalRefs'");
+                int k = 0;
+                TopoDS_Shape edge;
+                for (TopExp_Explorer ex(ctx.externalShapes()[static_cast<std::size_t>(at - ids.begin())], TopAbs_EDGE); ex.More(); ex.Next(), ++k) {
+                    if (k == rest % 4096) {
+                        edge = ex.Current();
+                        break;
+                    }
+                }
+                if (edge.IsNull()) return fail(ErrorCode::InvalidInput, where + ": the external reference '" + refId + "' has no edge " + std::to_string(rest % 4096));
+                auto pe = projectEdge(pl, TopoDS::Edge(edge));
+                if (!pe) return fail(pe.error().code, where + ": " + pe.error().message);
+                if (!pe.value().curve) return fail(ErrorCode::InvalidInput, where + ": the edge projects to a point");
+                auto pins = projectedPins(def, *pe.value().curve, where);
+                if (!pins) return pins.error();
+                for (const auto& [pt, at2] : pins.value().points) {
+                    if (pt < 0 || static_cast<std::size_t>(pt) >= np) return fail(ErrorCode::InvalidInput, where + ": point " + std::to_string(pt) + " does not exist");
+                    pos[static_cast<std::size_t>(pt)] = at2;
+                    fixed[static_cast<std::size_t>(pt)] = true;
+                }
+                if (pins.value().radius) {
+                    radii[g] = *pins.value().radius;
+                    projectedRadius[g] = radii[g];
+                }
+                projectedSpline[g] = pins.value().spline;
+                continue;
+            }
             if (static_cast<std::size_t>(def.projection) >= projected.size()) {
                 return fail(ErrorCode::InvalidInput, where + ": projected edge #" + std::to_string(def.projection) +
                                                          " is not among the " + std::to_string(projected.size()) +
@@ -1093,11 +1138,13 @@ public:
     // tangent to a cylindrical face (option "tangent": through a line, parallel to a direction or
     // at an angle to the base plane; the base face of a tangent plane is 'face2').
     std::vector<OptionSpec> optionSpecs() const override {
-        return {{"method", {"offset", "angle", "midway", "threePoints", "tangent"}},
+        return {{"method", {"offset", "angle", "midway", "threePoints", "tangent", "external"}},
                 {"base", {"XY", "XZ", "YZ", "face", "datum"}},
                 {"axis", {"edge", "datum", "X", "Y", "Z"}},
                 {"tangent", {"line", "direction", "angle"}},
-                {"flip", {"false", "true"}}};
+                {"flip", {"false", "true"}},
+                // Method "external": id of an external reference (a planar face of another component, B1a).
+                {"external", {""}, true}};
     }
     std::vector<LinkSlot> linkSlots() const override {
         return {{"plane", {"DatumPlane", "DatumCsys"}, true}, {"axis", {"DatumAxis"}, true},
@@ -1123,6 +1170,28 @@ public:
                 p[i] = pi.value();
             }
             plane = planeThroughPoints(p[0], p[1], p[2]);
+        } else if (method == "external") {
+            // The plane of a planar face of another component, moved by `offset` along its outward normal.
+            const auto& ext = ctx.externalShapes();
+            if (ext.size() != 1) return fail(ErrorCode::InvalidInput, "an external plane needs the option 'external': an external face reference");
+            TopoDS_Face face;
+            int count = 0;
+            for (TopExp_Explorer ex(ext.front(), TopAbs_FACE); ex.More(); ex.Next(), ++count) face = TopoDS::Face(ex.Current());
+            if (count != 1) return fail(ErrorCode::InvalidInput, "the external reference must be one face");
+            BRepAdaptor_Surface surface(face, false);
+            if (surface.GetType() != GeomAbs_Plane)
+                return fail(ErrorCode::Unsupported, "the external face is not planar: a datum plane needs a flat face");
+            gp_Pln pln = surface.Plane();
+            gp_Dir normal = pln.Axis().Direction();
+            if (face.Orientation() == TopAbs_REVERSED) normal.Reverse();
+            if (ctx.option("flip") == "true") normal.Reverse();
+            GProp_GProps props;
+            BRepGProp::SurfaceProperties(face, props);
+            const gp_Pnt centre = props.CentreOfMass();
+            const gp_Vec toCentre(pln.Location(), centre);
+            const gp_Pnt onPlane = pln.Location().Translated(toCentre - gp_Vec(pln.Axis().Direction()) * toCentre.Dot(gp_Vec(pln.Axis().Direction())));
+            gp_Dir xDir = pln.XAxis().Direction();
+            plane = planeOffset(gp_Pln(gp_Ax3(onPlane, normal, xDir)), ctx.parameter("offset"));
         } else if (method == "tangent") {
             auto face = single(ctx, "face", "face");
             if (!face) return face.error();
