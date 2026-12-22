@@ -4089,9 +4089,7 @@ val asmContextLink(std::uint32_t handle, std::string id, std::string op, val arg
 val asmContextRefresh(std::uint32_t handle, bool apply) {
     return withSession(handle, [&](Session& s) {
         ContextEdit& c = requireContext(s);
-        c.part.beginTransaction("Refresh external references");
         a::ExternalRefreshReport r = take(s.history.document().refreshExternalReferences(c.part, apply));
-        c.part.commitTransaction();
         if (apply && r.changed) rebuildContext(c);
         val out = val::object();
         val entries = val::array();
