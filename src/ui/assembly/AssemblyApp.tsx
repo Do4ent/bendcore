@@ -179,6 +179,8 @@ declare global {
       faceClientPoint(path: number[], faceIndex: number): { x: number; y: number } | null;
       /** Element records of every face of the part at `path` (kernel element() calls). */
       faces(path: number[]): Promise<ElementInfo[]>;
+      /** Picks a face as a click on it would (for faces the camera does not see, e.g. an underside; end-to-end tests). */
+      pickFace(path: number[], index: number): Promise<void>;
       /** Moves a free component to `position` (a document edit; for the end-to-end tests of the context links). */
       moveComponent(id: number, position: [number, number, number]): Promise<void>;
       /** Resolves when no kernel call is in flight and the page has rendered the last result. */
@@ -1117,6 +1119,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     [state],
   );
 
+  const onPickRef = useRef<((pick: AssemblyPick | null) => Promise<void>) | null>(null);
   const onPick = async (pick: AssemblyPick | null) => {
     if (toolsRef.current.capturing) {
       // A measurement is being collected: the click picks its element.
@@ -1148,6 +1151,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       setCtxPicks((c) => ({ ...c, [ctxTarget]: { path: pick.path, index: pick.index, label: element.label } }));
     }
   };
+
+  onPickRef.current = onPick;
 
   const onPickComponent = (path: number[] | null, op: SelectOp) => {
     if (path === null) {
@@ -1513,6 +1518,9 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       worldToClient: (x, y, z) => viewportRef.current?.worldToClient(x, y, z) ?? null,
       faceClientPoint: (path, face) => viewportRef.current?.faceClientPoint(path, face) ?? null,
       idle: () => waitIdle(() => [kernelRef.current]),
+      pickFace: async (path, index) => {
+        await onPickRef.current?.({ path, kind: 'face', index, point: [0, 0, 0] } as AssemblyPick);
+      },
       moveComponent: async (id, position) => {
         await run((d) => d.setOccurrence(id, { placement: { position } }));
       },

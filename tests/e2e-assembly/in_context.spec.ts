@@ -45,10 +45,9 @@ async function faceIndex(page: Page, occ: number, pred: string): Promise<number[
   );
 }
 
+// The plate hides the top of the housing and its own underside faces down: the faces are picked as a click would.
 async function clickFace(page: Page, occ: number, face: number) {
-  const pt = await page.evaluate(([o, f]) => window.bendcoreAssembly!.faceClientPoint([o], f), [occ, face]);
-  expect(pt, `face ${face} of occurrence ${occ} is visible`).not.toBeNull();
-  await page.mouse.click(pt!.x, pt!.y);
+  await page.evaluate(([o, f]) => window.bendcoreAssembly!.pickFace([o], f), [occ, face]);
 }
 
 const volumeOf = async (page: Page) => Number(await page.getByTestId('context-volume').getAttribute('data-volume'));
