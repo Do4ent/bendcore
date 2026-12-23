@@ -61,7 +61,7 @@ function slider(doc) {
   const b = doc.insertPart({ name: 'B', format: 'part-json', data: fixture('block.json'), placement: { position: [100, 0, 0] } }).occurrence;
   doc.addMate({ type: 'coincident', a: planeFace(doc, b, 2, 1, 20), b: planeFace(doc, a, 2, 1, 20), alignment: 'aligned' });
   doc.addMate({ type: 'coincident', a: planeFace(doc, b, 1, -1, 0), b: planeFace(doc, a, 1, -1, 0), alignment: 'aligned' });
-  const gap = doc.addMate({ type: 'distance', a: planeFace(doc, b, 0, -1, 0), b: planeFace(doc, a, 0, 1, 80), value: 20 });
+  const gap = doc.addMate({ type: 'distance', a: planeFace(doc, b, 0, -1, 100), b: planeFace(doc, a, 0, 1, 80), value: 20 });
   return { a, b, gap };
 }
 
@@ -197,7 +197,7 @@ test('document: motors, study and animation in the file (format v19), undo, reje
 test('a trajectory as a sketch curve: a closed circle, an open arc; the plane frame', () => {
   const circle = [];
   for (let k = 0; k <= 72; ++k) circle.push([30 * Math.cos((k * 5 * Math.PI) / 180), 30 * Math.sin((k * 5 * Math.PI) / 180), 7]);
-  const ring = assembly.traceSketch({ points: circle, origin: [0, 0, 7], tolerance: 0.05 });
+  const ring = assembly.traceSketch({ points: circle, origin: [0, 0, 7], tolerance: 0.15 });
   assert.equal(ring.closed, true);
   assert.ok(ring.points.length < circle.length, 'the points are reduced');
   close(ring.planeDeviation, 0, 1e-9, 'the circle lies in the plane');

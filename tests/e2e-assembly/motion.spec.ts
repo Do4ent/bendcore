@@ -76,6 +76,8 @@ async function matedBlocks(page: Page) {
 }
 
 
+const positionOf = async (page: Page, id: number) => (await pageState(page)).state!.occurrences.find((o) => o.id === id)!.placement.position;
+
 test('motion: motor on the distance mate, graphs, collision report, keyframes, playback, video', async ({ page }) => {
   test.setTimeout(240_000);
   const ids = await matedBlocks(page);
@@ -171,10 +173,18 @@ test('motion: motor on the distance mate, graphs, collision report, keyframes, p
 
   // The video of the animation: WebM through MediaRecorder.
   await page.getByTestId('playback-source').selectOption('animation');
+  // The name of the file as the page asks for it (headless Chromium reports "download" for a Cyrillic name).
+  await page.evaluate(() => {
+    const click = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {
+      (window as unknown as { lastDownload?: string }).lastDownload = this.download;
+      click.call(this);
+    };
+  });
   const download = page.waitForEvent('download', { timeout: 120_000 });
   await page.getByTestId('video-export').click();
   const file = await download;
-  expect(file.suggestedFilename()).toMatch(/\.(webm|mp4)$/);
+  expect(await page.evaluate(() => (window as unknown as { lastDownload?: string }).lastDownload)).toMatch(/\.(webm|mp4)$/);
   const saved = await file.path();
   expect(saved).not.toBeNull();
   expect((await import('fs')).statSync(saved!).size).toBeGreaterThan(1000);
