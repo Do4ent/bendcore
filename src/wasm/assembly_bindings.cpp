@@ -2077,7 +2077,9 @@ f::StandardPart standardPartFromJs(const val& spec) {
     const std::string id = optionalString(spec, "family", "", "spec");
     const auto family = f::standardFamilyFromId(id);
     if (!family) throw InputError("unknown standard part family '" + id + "'");
-    return take(f::makeStandardPart(*family, optionalString(spec, "designation", "", "spec")));
+    std::optional<double> length;
+    if (present(spec["length"])) length = requireNumber(spec["length"], "spec.length");
+    return take(f::makeStandardPart(*family, optionalString(spec, "designation", "", "spec"), length));
 }
 
 val standardPartCatalog() {
@@ -2093,9 +2095,61 @@ val standardPartCatalog() {
             val designations = val::array();
             for (const std::string& d : f::standardDesignations(info.family)) designations.call<void>("push", d);
             x.set("designations", designations);
+            // Length series of the sizes of families with a length parameter.
+            val lengths = val::object();
+            val defaults = val::object();
+            for (const std::string& d : f::standardDesignations(info.family)) {
+                const std::vector<double> series = f::standardLengths(info.family, d);
+                if (series.empty()) continue;
+                val row = val::array();
+                for (double l : series) row.call<void>("push", l);
+                lengths.set(d, row);
+                defaults.set(d, f::standardDefaultLength(info.family, d));
+            }
+            x.set("lengths", lengths);
+            x.set("defaultLengths", defaults);
             list.call<void>("push", x);
         }
         return success(list);
+    });
+}
+
+// A part document offered as a user library part: it needs a configuration table (the sizes) with
+// every row rebuildable and at least one mate reference (docs/assembly/FASTENERS.md, 18).
+val libraryPartDescribe(std::string text) {
+    return guarded([&] {
+        auto doc = m::PartDocument::fromJson(text, registry());
+        if (!doc) throw KernelFailure(doc.error());
+        const m::ConfigurationTable table = doc.value().configurationTable();
+        if (table.rows.empty()) throw InputError("a library part needs a configuration table (the sizes)");
+        const std::vector<m::ConfigurationCheck> checks = doc.value().checkConfigurations();
+        for (const m::ConfigurationCheck& c : checks) {
+            if (!c.ok) {
+                throw InputError("library part: configuration '" + c.designation + "' does not rebuild: " +
+                                 (c.problems.empty() ? std::string("no body") : c.problems.front()));
+            }
+        }
+        doc.value().rebuild();  // the references are found again in the final shape
+        val references = val::array();
+        for (const m::MateReferenceInfo& r : doc.value().mateReferences()) {
+            if (!r.dangling) references.call<void>("push", r.saved.name);
+        }
+        if (references["length"].as<unsigned>() == 0) throw InputError("a library part needs at least one mate reference");
+        const m::ConfigurationProperties own = doc.value().effectiveProperties();
+        val sizes = val::array();
+        for (std::size_t i = 0; i < table.rows.size(); ++i) {
+            val c = val::object();
+            c.set("designation", table.rows[i].designation);
+            c.set("fullDesignation", doc.value().configurationDesignation(i));
+            c.set("name", table.rows[i].name);
+            sizes.call<void>("push", c);
+        }
+        val out = val::object();
+        out.set("name", own.name);
+        out.set("designation", own.designation);
+        out.set("configurations", sizes);
+        out.set("mateReferences", references);
+        return success(out);
     });
 }
 
@@ -6297,6 +6351,7 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmRegisterSource", &asmRegisterSource);
     emscripten::function("asmCreate", &asmCreate);
     emscripten::function("asmRegisterPartSource", &asmRegisterPartSource);
+    emscripten::function("asmDescribeLibraryPart", &libraryPartDescribe);
     emscripten::function("asmLoad", &asmLoad);
     emscripten::function("asmLoadWith", &asmLoadWith);
     emscripten::function("asmLoadGeometry", &asmLoadGeometry);

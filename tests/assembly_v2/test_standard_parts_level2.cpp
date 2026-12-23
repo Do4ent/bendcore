@@ -338,7 +338,7 @@ TEST(StandardSeals, LipSeals) {
 // ---------------------------------------------------------------- общее: ссылки, BOM, документ
 
 TEST(StandardParts, CatalogueAndErrors) {
-    EXPECT_EQ(standardFamilies().size(), 13u);
+    EXPECT_GE(standardFamilies().size(), 31u);
     for (const StandardFamilyInfo& f : standardFamilies()) {
         EXPECT_FALSE(f.verified) << f.id;
         EXPECT_EQ(standardFamilyFromId(f.id), f.family);

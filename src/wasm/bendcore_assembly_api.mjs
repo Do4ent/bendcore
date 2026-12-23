@@ -916,7 +916,7 @@ export class AssemblyDocumentHandle {
     return this.#call('asmFindHoles', spec);
   }
 
-  /** A bearing, retaining ring or seal: { family, designation, placement?, fixed?, beside?, matchReferences? }. */
+  /** A standard part: { family, designation, length?, placement?, fixed?, beside?, matchReferences? }. */
   insertStandardPart(spec) {
     return this.#call('asmInsertStandardPart', spec);
   }
@@ -952,6 +952,11 @@ export class AssemblyKernel {
   /** Model data of one standard part { family, designation }: designation, mass, dimensions. */
   describeStandardPart(spec) {
     return unwrap(this.#module.standardPartDescribe(spec));
+  }
+
+  /** A user library part: { name, designation, configurations, mateReferences }. */
+  describeLibraryPart(text) {
+    return unwrap(this.#module.asmDescribeLibraryPart(text));
   }
 
   /** Built-in material library: [{ id, name, category, density (kg/m3), color, source, verified, ... }]. */
