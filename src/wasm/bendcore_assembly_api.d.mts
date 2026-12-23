@@ -1434,6 +1434,8 @@ export interface Bom {
 export interface StandardPartSpec {
   family: string;
   designation: string;
+  /** Length (mm) from StandardFamilyInfo.lengths; absent — the default length. */
+  length?: number;
 }
 
 export interface StandardPartInsertSpec extends StandardPartSpec {
@@ -1450,6 +1452,17 @@ export interface StandardFamilyInfo {
   verification: string;
   verified: boolean;
   designations: string[];
+  /** Length series by designation (families with a length parameter; else empty). */
+  lengths: Record<string, number[]>;
+  defaultLengths: Record<string, number>;
+}
+
+/** A part document usable as a user library part (describeLibraryPart). */
+export interface LibraryPartDescription {
+  name: string;
+  designation: string;
+  configurations: PartConfigurationInfo[];
+  mateReferences: string[];
 }
 
 export interface StandardPartDescription {
@@ -1961,6 +1974,8 @@ export class AssemblyKernel {
   registerSource(name: string, text: string): void;
   /** Part document whose configurations components may use. */
   registerPartSource(name: string, text: string): { configurations: PartConfigurationInfo[] };
+  /** Checks that a part document is a library part: sizes (configurations) and mate references. */
+  describeLibraryPart(text: string): LibraryPartDescription;
   createDocument(name?: string): AssemblyDocumentHandle;
   loadDocument(json: string, options?: { lightweight?: boolean }): { document: AssemblyDocumentHandle; report: LoadReport };
   /** STEP text or file bytes; bytes are read without a copy of the file in module memory. */

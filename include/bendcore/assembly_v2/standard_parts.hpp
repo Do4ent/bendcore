@@ -15,6 +15,7 @@
 // (standardFamilies()[i].verified == false, docs/qa/STANDARD_TABLES_CHECKLIST.md). Внутренняя
 // геометрия подшипников, проушин колец и манжет стандартами здесь не задаётся — она условная.
 
+#include <bendcore/assembly_v2/fasteners.hpp>
 #include <bendcore/assembly_v2/roller_bearings.hpp>
 
 #include <optional>
@@ -38,6 +39,25 @@ enum class StandardFamily {
     CirclipBoreGost,    // ГОСТ 13943
     ORing,              // ISO 3601: кольцо круглого сечения
     LipSeal,            // ГОСТ 8752: манжета армированная
+    // Этап D1b.
+    ORingGost,            // ГОСТ 9833: кольцо круглого сечения
+    SplitPinGost,         // ГОСТ 397: шплинт
+    SplitPinIso,          // ISO 1234: шплинт
+    RivetRoundHead,       // ГОСТ 10299: заклёпка с полукруглой головкой
+    RivetCountersunk,     // ГОСТ 10300: заклёпка с потайной головкой
+    LockWasherTab,        // ГОСТ 13463: шайба стопорная с лапкой
+    SetScrewCone,         // ГОСТ 1476: винт установочный с коническим концом
+    SetScrewFlat,         // ГОСТ 1477: с плоским концом
+    SetScrewDog,          // ГОСТ 1478: с цилиндрическим концом
+    SetScrewCup,          // ГОСТ 1479: с засверленным концом
+    CastleNut,            // ГОСТ 5918: гайка прорезная и корончатая
+    CompressionSpring,    // ГОСТ 13765: пружина сжатия
+    ExtensionSpring,      // ГОСТ 13765: пружина растяжения
+    SplineShaftStraight,  // ГОСТ 1139: прямобочное шлицевое соединение, вал
+    SplineHubStraight,    // ГОСТ 1139: то же, втулка
+    SplineShaftInvolute,  // ГОСТ 6033: эвольвентное шлицевое соединение, вал
+    SplineHubInvolute,    // ГОСТ 6033: то же, втулка
+    WoodruffKey,          // ГОСТ 24071: шпонка сегментная
 };
 
 struct StandardFamilyInfo {
@@ -59,6 +79,12 @@ std::vector<std::string> standardDesignations(StandardFamily family);
 // модели. Семейства разделов 8 тоже поддерживаются. Ошибки: Unsupported.
 kernel::Result<std::vector<std::pair<std::string, double>>> standardDimensions(StandardFamily family,
                                                                                const std::string& designation);
+
+// Длины (мм), которые принимает типоразмер (заклёпки, шплинты, установочные винты, шлицы); пусто —
+// у семейства нет параметра длины.
+std::vector<double> standardLengths(StandardFamily family, const std::string& designation);
+// Длина, которая берётся без указания (0 — у семейства нет параметра длины).
+double standardDefaultLength(StandardFamily family, const std::string& designation);
 
 struct StandardPart {
     StandardFamily family = StandardFamily::BallRadial;
@@ -84,7 +110,10 @@ inline constexpr const char* kSeatReference = "Упор";
 
 // Модель типоразмера. Ось — Z. Ошибки: Unsupported — нет в ряду (сообщение перечисляет ряд);
 // InvalidInput — условная геометрия не помещается; OperationFailed — OCCT.
-kernel::Result<StandardPart> makeStandardPart(StandardFamily family, const std::string& designation);
+// length — из standardLengths (без значения — standardDefaultLength); у семейств без длины
+// заданная длина — InvalidInput.
+kernel::Result<StandardPart> makeStandardPart(StandardFamily family, const std::string& designation,
+                                              std::optional<double> length = std::nullopt);
 
 PartData toPartData(const StandardPart& part);
 // Наименование — полное обозначение (ГОСТ 2.106), материал и плотность; подшипники рассекаются
