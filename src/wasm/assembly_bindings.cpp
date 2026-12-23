@@ -26,6 +26,7 @@
 #include <bendcore/assembly_v2/fasteners.hpp>
 #include <bendcore/assembly_v2/history.hpp>
 #include <bendcore/assembly_v2/interference.hpp>
+#include <bendcore/assembly_v2/motion.hpp>
 #include <bendcore/kernel/result.hpp>
 #include <bendcore/kernel/shape.hpp>
 #include <bendcore/kernel/step_io.hpp>
@@ -1106,6 +1107,10 @@ val contextToJs(const Session& s) {
     return out;
 }
 
+val motorToJs(const a::AssemblyDocument& doc, const a::AssemblyMotor& e);
+val motionStudyToJs(const a::MotionStudySettings& st);
+val animationToJs(const a::AssemblyAnimation& an);
+
 val stateToJs(const Session& s) {
     const a::AssemblyDocument& doc = s.active();
     const a::DocumentSolveReport report = currentReport(doc);
@@ -1308,6 +1313,11 @@ val stateToJs(const Session& s) {
     out.set("sensors", sensors);
     out.set("visualization", visualizationSettingsToJs(doc.visualization()));
     out.set("collision", collisionSettingsToJs(doc.collision()));
+    val motors = val::array();
+    for (const a::AssemblyMotor& e : doc.motors()) motors.call<void>("push", motorToJs(doc, e));
+    out.set("motors", motors);
+    out.set("motionStudy", motionStudyToJs(doc.motionStudy()));
+    out.set("animation", animationToJs(doc.animation()));
     return out;
 }
 
@@ -2162,6 +2172,466 @@ val asmDispose(std::uint32_t handle) {
         else ++it;
     }
     return success(val(true));
+}
+
+// ------------------------------------------------------------------ motion study (C2, docs/assembly/MOTION.md)
+
+val lawToJs(const a::MotionLaw& l) {
+    val o = val::object();
+    o.set("kind", std::string(a::toString(l.kind)));
+    o.set("start", l.start);
+    o.set("speed", l.speed);
+    val table = val::array();
+    for (const a::MotionTablePoint& p : l.table) {
+        val row = val::array();
+        row.call<void>("push", p.time);
+        row.call<void>("push", p.value);
+        table.call<void>("push", row);
+    }
+    o.set("table", table);
+    o.set("smooth", l.smooth);
+    o.set("expression", l.expression);
+    return o;
+}
+
+a::MotionLaw lawFromJs(const val& v, a::MotionLaw base, const std::string& what) {
+    if (!isObject(v)) throw InputError(what + " must be an object");
+    if (present(v["kind"])) {
+        const auto k = a::motionLawKindFromString(requireString(v["kind"], what + ".kind"));
+        if (!k) throw InputError(what + ".kind must be constant, table or expression");
+        base.kind = *k;
+    }
+    base.start = optionalNumber(v, "start", base.start, what);
+    base.speed = optionalNumber(v, "speed", base.speed, what);
+    base.smooth = optionalBool(v, "smooth", base.smooth, what);
+    base.expression = optionalString(v, "expression", base.expression, what);
+    if (present(v["table"])) {
+        base.table.clear();
+        for (const val& row : arrayItems(v["table"], what + ".table")) {
+            const auto cells = arrayItems(row, what + ".table[]");
+            if (cells.size() != 2) throw InputError(what + ".table rows are [time, value]");
+            base.table.push_back({requireNumber(cells[0], what + ".table[][0]"), requireNumber(cells[1], what + ".table[][1]")});
+        }
+    }
+    return base;
+}
+
+val motorToJs(const a::AssemblyDocument& doc, const a::AssemblyMotor& e) {
+    val o = val::object();
+    o.set("id", e.id);
+    o.set("name", e.name);
+    o.set("mate", static_cast<double>(e.mate));
+    const a::DocumentMate* mate = doc.findMate(e.mate);
+    const auto kind = mate ? a::motorKindOf(mate->spec) : std::nullopt;
+    o.set("kind", kind ? val(std::string(a::toString(*kind))) : val::null());
+    o.set("law", lawToJs(e.law));
+    o.set("enabled", e.enabled);
+    return o;
+}
+
+a::AssemblyMotor motorFromJs(const val& spec, a::AssemblyMotor base) {
+    if (!isObject(spec)) throw InputError("spec must be an object");
+    base.name = optionalString(spec, "name", base.name, "spec");
+    if (present(spec["mate"])) base.mate = requireId(spec["mate"], "spec.mate");
+    if (present(spec["law"])) base.law = lawFromJs(spec["law"], base.law, "spec.law");
+    base.enabled = optionalBool(spec, "enabled", base.enabled, "spec");
+    return base;
+}
+
+val probeToJs(const a::MotionProbe& p) {
+    val o = val::object();
+    o.set("id", p.id);
+    o.set("name", p.name);
+    o.set("path", idArray(p.path));
+    o.set("point", jsVec(p.point));
+    return o;
+}
+
+val motionStudyToJs(const a::MotionStudySettings& st) {
+    val o = val::object();
+    o.set("duration", st.duration);
+    o.set("steps", st.steps);
+    val probes = val::array();
+    for (const a::MotionProbe& p : st.probes) probes.call<void>("push", probeToJs(p));
+    o.set("probes", probes);
+    return o;
+}
+
+a::MotionStudySettings motionStudyFromJs(const val& v, a::MotionStudySettings base) {
+    if (!isObject(v)) throw InputError("changes must be an object");
+    base.duration = optionalNumber(v, "duration", base.duration, "changes");
+    base.steps = static_cast<int>(optionalNumber(v, "steps", base.steps, "changes"));
+    if (present(v["probes"])) {
+        base.probes.clear();
+        for (const val& p : arrayItems(v["probes"], "changes.probes")) {
+            a::MotionProbe probe;
+            probe.id = optionalString(p, "id", "", "probe");
+            probe.name = optionalString(p, "name", "", "probe");
+            probe.path = pathFromJs(p["path"], "probe.path");
+            probe.point = optionalVec3(p, "point", a::Vec3::Zero(), "probe");
+            base.probes.push_back(std::move(probe));
+        }
+    }
+    return base;
+}
+
+val cameraToJs(const a::AnimationCamera& c) {
+    val o = val::object();
+    o.set("position", jsVec(c.position));
+    o.set("target", jsVec(c.target));
+    o.set("up", jsVec(c.up));
+    o.set("fov", c.fov);
+    return o;
+}
+
+val explodeToJs(const a::AnimationExplode& e) {
+    val o = val::object();
+    o.set("view", e.view);
+    o.set("progress", e.progress);
+    return o;
+}
+
+val placementsToJs(const std::vector<std::pair<a::OccurrenceId, a::Transform>>& list) {
+    val out = val::array();
+    for (const auto& [id, t] : list) {
+        val x = val::object();
+        x.set("occurrence", static_cast<double>(id));
+        x.set("placement", transformToJs(t));
+        out.call<void>("push", x);
+    }
+    return out;
+}
+
+val visibilityToJs(const std::vector<std::pair<a::OccurrenceId, bool>>& list) {
+    val out = val::array();
+    for (const auto& [id, v] : list) {
+        val x = val::object();
+        x.set("occurrence", static_cast<double>(id));
+        x.set("visible", v);
+        out.call<void>("push", x);
+    }
+    return out;
+}
+
+val animationToJs(const a::AssemblyAnimation& an) {
+    val o = val::object();
+    o.set("fps", an.fps);
+    val frames = val::array();
+    for (const a::AnimationKeyframe& f : an.keyframes) {
+        val k = val::object();
+        k.set("time", f.time);
+        k.set("label", f.label);
+        k.set("ease", std::string(a::toString(f.ease)));
+        k.set("placements", placementsToJs(f.placements));
+        k.set("visibility", visibilityToJs(f.visibility));
+        k.set("camera", f.camera ? cameraToJs(*f.camera) : val::null());
+        k.set("explode", f.explode ? explodeToJs(*f.explode) : val::null());
+        frames.call<void>("push", k);
+    }
+    o.set("keyframes", frames);
+    return o;
+}
+
+a::AnimationCamera cameraFromJs(const val& v, const std::string& what) {
+    if (!isObject(v)) throw InputError(what + " must be an object");
+    a::AnimationCamera c;
+    c.position = vec3(v["position"], what + ".position");
+    c.target = vec3(v["target"], what + ".target");
+    c.up = optionalVec3(v, "up", a::Vec3::UnitY(), what);
+    c.fov = optionalNumber(v, "fov", c.fov, what);
+    return c;
+}
+
+a::AssemblyAnimation animationFromJs(const val& v, a::AssemblyAnimation base) {
+    if (!isObject(v)) throw InputError("spec must be an object");
+    base.fps = optionalNumber(v, "fps", base.fps, "spec");
+    if (present(v["keyframes"])) {
+        base.keyframes.clear();
+        std::size_t i = 0;
+        for (const val& e : arrayItems(v["keyframes"], "spec.keyframes")) {
+            const std::string what = "spec.keyframes[" + std::to_string(i++) + "]";
+            a::AnimationKeyframe f;
+            f.time = optionalNumber(e, "time", 0.0, what);
+            f.label = optionalString(e, "label", "", what);
+            if (present(e["ease"])) {
+                const auto ease = a::animationEaseFromString(requireString(e["ease"], what + ".ease"));
+                if (!ease) throw InputError(what + ".ease must be linear or smooth");
+                f.ease = *ease;
+            }
+            if (present(e["placements"]))
+                for (const val& p : arrayItems(e["placements"], what + ".placements"))
+                    f.placements.emplace_back(requireId(p["occurrence"], what + ".placements[].occurrence"),
+                                              transformFromJs(p["placement"], what + ".placements[].placement"));
+            if (present(e["visibility"]))
+                for (const val& p : arrayItems(e["visibility"], what + ".visibility"))
+                    f.visibility.emplace_back(requireId(p["occurrence"], what + ".visibility[].occurrence"),
+                                              optionalBool(p, "visible", true, what + ".visibility[]"));
+            if (present(e["camera"])) f.camera = cameraFromJs(e["camera"], what + ".camera");
+            if (present(e["explode"])) {
+                a::AnimationExplode ex;
+                ex.view = static_cast<int>(optionalNumber(e["explode"], "view", -1, what + ".explode"));
+                ex.progress = optionalNumber(e["explode"], "progress", 0.0, what + ".explode");
+                f.explode = ex;
+            }
+            base.keyframes.push_back(std::move(f));
+        }
+    }
+    return base;
+}
+
+val animationFrameToJs(const a::AnimationFrame& f) {
+    val o = val::object();
+    o.set("time", f.time);
+    o.set("placements", placementsToJs(f.placements));
+    o.set("visibility", visibilityToJs(f.visibility));
+    o.set("camera", f.camera ? cameraToJs(*f.camera) : val::null());
+    o.set("explode", f.explode ? explodeToJs(*f.explode) : val::null());
+    return o;
+}
+
+val asmAddMotor(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        std::string id;
+        edit(s, "Add motor", [&](a::AssemblyDocument& d) { id = take(d.addMotor(motorFromJs(spec, {}))); }, false);
+        return success(val(id));
+    });
+}
+
+val asmEditMotor(std::uint32_t handle, val idValue, val changes) {
+    return withSession(handle, [&](Session& s) {
+        const std::string id = requireString(idValue, "id");
+        edit(s, "Edit motor", [&](a::AssemblyDocument& d) {
+            for (const a::AssemblyMotor& e : d.motors())
+                if (e.id == id) return check(d.editMotor(id, motorFromJs(changes, e)));
+            throw InputError("no motor '" + id + "'");
+        }, false);
+        return success(val(true));
+    });
+}
+
+val asmRemoveMotor(std::uint32_t handle, val idValue) {
+    return withSession(handle, [&](Session& s) {
+        const std::string id = requireString(idValue, "id");
+        edit(s, "Remove motor", [&](a::AssemblyDocument& d) { check(d.removeMotor(id)); }, false);
+        return success(val(true));
+    });
+}
+
+// The current value of the driven quantity of a mate: {value, kind} (degrees or millimetres).
+val asmMeasureMate(std::uint32_t handle, val mateValue) {
+    return withSession(handle, [&](Session& s) {
+        const a::MateId id = requireId(mateValue, "mate");
+        const double v = take(a::measureMate(s.active(), id));
+        val out = val::object();
+        out.set("value", v);
+        out.set("kind", std::string(a::toString(*a::motorKindOf(s.active().findMate(id)->spec))));
+        return success(out);
+    });
+}
+
+// Probes and duration of the study: {duration?, steps?, probes?: [{id?, name?, path, point}]}.
+val asmSetMotionStudy(std::uint32_t handle, val changes) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, "Motion study", [&](a::AssemblyDocument& d) { check(d.setMotionStudy(motionStudyFromJs(changes, d.motionStudy()))); }, false);
+        return success(val(true));
+    });
+}
+
+// The keyframe animation: {fps?, keyframes?: [{time, label?, ease?, placements?, visibility?, camera?, explode?}]}.
+val asmSetAnimation(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, "Animation", [&](a::AssemblyDocument& d) { check(d.setAnimation(animationFromJs(spec, d.animation()))); }, false);
+        return success(val(true));
+    });
+}
+
+// The states of the animation at the times (an array of seconds): [{time, placements, visibility, camera, explode}].
+val asmSampleAnimation(std::uint32_t handle, val times) {
+    return withSession(handle, [&](Session& s) {
+        val out = val::array();
+        for (const val& t : arrayItems(times, "times"))
+            out.call<void>("push", animationFrameToJs(a::sampleAnimation(s.active().animation(), requireNumber(t, "times[]"))));
+        return success(out);
+    });
+}
+
+val collisionEventToJs(const a::MotionCollisionEvent& e) {
+    val o = val::object();
+    o.set("a", idArray(e.pathA));
+    o.set("b", idArray(e.pathB));
+    o.set("nameA", e.nameA);
+    o.set("nameB", e.nameB);
+    o.set("start", e.start);
+    o.set("end", e.end);
+    o.set("atStart", e.atStart);
+    o.set("open", e.open);
+    return o;
+}
+
+// Runs the motion study on a copy of the document. Options: {duration?, steps?, derivatives?, derivativeStep?,
+// derivativeTolerance?, maxAngleStep?, maxLinearStep?, collisions?, deflection?, clearance?, recordPoses?}.
+// The result has the typed arrays of n samples (see docs/assembly/MOTION.md): times[n], motorValues[n*M],
+// probePositions/probeVelocities/probeAccelerations[n*P*3], derivativesOk[n*P], residual[n], dof[n],
+// poses[n*parts*7] (x, y, z, qx, qy, qz, qw), and parts, motors, probes, collisions, completed, failedAt, failure.
+val asmRunMotion(std::uint32_t handle, val options) {
+    return withSession(handle, [&](Session& s) {
+        a::MotionOptions o;
+        if (present(options)) {
+            o.duration = optionalNumber(options, "duration", o.duration, "options");
+            o.steps = static_cast<int>(optionalNumber(options, "steps", o.steps, "options"));
+            o.derivatives = optionalBool(options, "derivatives", o.derivatives, "options");
+            o.derivativeStep = optionalNumber(options, "derivativeStep", o.derivativeStep, "options");
+            o.derivativeTolerance = optionalNumber(options, "derivativeTolerance", o.derivativeTolerance, "options");
+            o.maxAngleStep = optionalNumber(options, "maxAngleStep", o.maxAngleStep, "options");
+            o.maxLinearStep = optionalNumber(options, "maxLinearStep", o.maxLinearStep, "options");
+            o.collisions = optionalBool(options, "collisions", o.collisions, "options");
+            o.collision.deflection = optionalNumber(options, "deflection", o.collision.deflection, "options");
+            o.collision.clearance = optionalNumber(options, "clearance", o.collision.clearance, "options");
+            o.recordPoses = optionalBool(options, "recordPoses", o.recordPoses, "options");
+        }
+        const a::MotionResult r = take(a::runMotion(s.active(), o));
+        const std::size_t n = r.samples.size(), M = r.motors.size(), P = r.probes.size(), Q = r.parts.size();
+        std::vector<double> times(n), motorValues(n * M), pos(n * P * 3), vel(n * P * 3), acc(n * P * 3), ok(n * P), residual(n), dof(n);
+        std::vector<double> poses(o.recordPoses ? n * Q * 7 : 0);
+        for (std::size_t i = 0; i < n; ++i) {
+            const a::MotionSample& sm = r.samples[i];
+            times[i] = sm.time;
+            residual[i] = sm.residual;
+            dof[i] = sm.dof;
+            for (std::size_t j = 0; j < M; ++j) motorValues[i * M + j] = sm.motorValues[j];
+            for (std::size_t j = 0; j < P; ++j) {
+                for (int c = 0; c < 3; ++c) {
+                    pos[(i * P + j) * 3 + c] = sm.probes[j].position[c];
+                    vel[(i * P + j) * 3 + c] = sm.probes[j].velocity[c];
+                    acc[(i * P + j) * 3 + c] = sm.probes[j].acceleration[c];
+                }
+                ok[i * P + j] = sm.probes[j].derivativesOk ? 1.0 : 0.0;
+            }
+            if (o.recordPoses)
+                for (std::size_t j = 0; j < Q && j < sm.poses.size(); ++j) {
+                    const a::Transform& t = sm.poses[j];
+                    double* p = &poses[(i * Q + j) * 7];
+                    p[0] = t.position.x(); p[1] = t.position.y(); p[2] = t.position.z();
+                    p[3] = t.rotation.x(); p[4] = t.rotation.y(); p[5] = t.rotation.z(); p[6] = t.rotation.w();
+                }
+        }
+        val out = val::object();
+        out.set("duration", r.duration);
+        out.set("steps", r.steps);
+        out.set("completed", r.completed);
+        out.set("failedAt", r.failedAt);
+        out.set("failure", r.failure);
+        out.set("solves", static_cast<double>(r.solves));
+        val parts = val::array();
+        for (const a::OccurrencePath& p : r.parts) parts.call<void>("push", idArray(p));
+        out.set("parts", parts);
+        auto strings = [](const std::vector<std::string>& list) {
+            val v = val::array();
+            for (const std::string& x : list) v.call<void>("push", x);
+            return v;
+        };
+        out.set("motors", strings(r.motors));
+        out.set("probes", strings(r.probes));
+        out.set("times", typedArray("Float64Array", times));
+        out.set("motorValues", typedArray("Float64Array", motorValues));
+        out.set("probePositions", typedArray("Float64Array", pos));
+        out.set("probeVelocities", typedArray("Float64Array", vel));
+        out.set("probeAccelerations", typedArray("Float64Array", acc));
+        out.set("derivativesOk", typedArray("Float64Array", ok));
+        out.set("residual", typedArray("Float64Array", residual));
+        out.set("dof", typedArray("Float64Array", dof));
+        out.set("poses", typedArray("Float64Array", poses));
+        val events = val::array();
+        for (const a::MotionCollisionEvent& e : r.collisions) events.call<void>("push", collisionEventToJs(e));
+        out.set("collisions", events);
+        return success(out);
+    });
+}
+
+val sketchDataToJs(const m::SketchData& d) {
+    val out = val::object();
+    val points = val::array();
+    for (const m::SketchPointDef& p : d.points) {
+        val x = val::object();
+        x.set("x", p.x);
+        x.set("y", p.y);
+        x.set("fixed", p.fixed);
+        points.call<void>("push", x);
+    }
+    out.set("points", points);
+    val geometry = val::array();
+    for (const m::SketchGeometryDef& g : d.geometry) {
+        val x = val::object();
+        x.set("type", std::string(m::toString(g.type)));
+        x.set("construction", g.construction);
+        val poles = val::array();
+        for (int pole : g.poles) poles.call<void>("push", pole);
+        x.set("poles", poles);
+        val tangents = val::array();
+        for (const m::SketchTangentDef& t : g.tangents) {
+            val y = val::object();
+            y.set("index", t.index);
+            y.set("angle", t.angle);
+            y.set("weight", t.weight);
+            tangents.call<void>("push", y);
+        }
+        x.set("tangents", tangents);
+        geometry.call<void>("push", x);
+    }
+    out.set("geometry", geometry);
+    out.set("constraints", val::array());
+    out.set("regions", val::array());
+    return out;
+}
+
+// A trajectory as a curve for a sketch: spec {points: [[x, y, z]...] or a flat array, times?, origin?, xAxis?,
+// normal?, tolerance?}. Returns {origin, xAxis, yAxis, normal, points: [[x, y]], times, closed, length,
+// planeDeviation, sketch}; `sketch` is the `sketch` of a Sketch feature of a part document (interpolated splines
+// through fixed points). The session is not needed: the trace is data.
+val asmTraceSketch(val spec) {
+    return guarded([&] {
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        std::vector<a::Vec3> points;
+        const val raw = spec["points"];
+        const auto items = arrayItems(raw, "spec.points");
+        if (!items.empty() && isArray(items[0]) ) {
+            for (const val& p : items) points.push_back(vec3(p, "spec.points[]"));
+        } else {
+            if (items.size() % 3 != 0) throw InputError("spec.points must be [[x, y, z], ...] or a flat array of triples");
+            for (std::size_t i = 0; i + 2 < items.size(); i += 3)
+                points.emplace_back(requireNumber(items[i], "spec.points[]"), requireNumber(items[i + 1], "spec.points[]"),
+                                    requireNumber(items[i + 2], "spec.points[]"));
+        }
+        std::vector<double> times;
+        if (present(spec["times"]))
+            for (const val& t : arrayItems(spec["times"], "spec.times")) times.push_back(requireNumber(t, "spec.times[]"));
+        const a::MotionTrace trace = a::traceFromPoints(std::move(times), std::move(points));
+        const a::Vec3 origin = optionalVec3(spec, "origin", a::Vec3::Zero(), "spec");
+        const a::Vec3 xAxis = optionalVec3(spec, "xAxis", a::Vec3::UnitX(), "spec");
+        const a::Vec3 normal = optionalVec3(spec, "normal", a::Vec3::UnitZ(), "spec");
+        const a::TraceSketch sk = take(a::traceToSketch(trace, origin, xAxis, normal, optionalNumber(spec, "tolerance", 0.0, "spec")));
+        val out = val::object();
+        out.set("origin", jsVec(sk.origin));
+        out.set("xAxis", jsVec(sk.xAxis));
+        out.set("yAxis", jsVec(sk.yAxis));
+        out.set("normal", jsVec(sk.normal));
+        val pts = val::array();
+        for (const auto& q : sk.points) {
+            val row = val::array();
+            row.call<void>("push", q[0]);
+            row.call<void>("push", q[1]);
+            pts.call<void>("push", row);
+        }
+        out.set("points", pts);
+        val ts = val::array();
+        for (double t : sk.times) ts.call<void>("push", t);
+        out.set("times", ts);
+        out.set("closed", sk.closed);
+        out.set("length", trace.length);
+        out.set("planeDeviation", sk.planeDeviation);
+        out.set("sketch", sketchDataToJs(a::traceSketchData(sk)));
+        return success(out);
+    });
 }
 
 val asmState(std::uint32_t handle) {
@@ -4602,6 +5072,15 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmCompare", &asmCompare);
     emscripten::function("asmVisualization", &asmVisualization);
     emscripten::function("asmSetVisualization", &asmSetVisualization);
+    emscripten::function("asmAddMotor", &asmAddMotor);
+    emscripten::function("asmEditMotor", &asmEditMotor);
+    emscripten::function("asmRemoveMotor", &asmRemoveMotor);
+    emscripten::function("asmMeasureMate", &asmMeasureMate);
+    emscripten::function("asmSetMotionStudy", &asmSetMotionStudy);
+    emscripten::function("asmSetAnimation", &asmSetAnimation);
+    emscripten::function("asmSampleAnimation", &asmSampleAnimation);
+    emscripten::function("asmRunMotion", &asmRunMotion);
+    emscripten::function("asmTraceSketch", &asmTraceSketch);
     emscripten::function("asmSetCollision", &asmSetCollision);
     emscripten::function("asmCollisions", &asmCollisions);
     emscripten::function("asmAddSensor", &asmAddSensor);

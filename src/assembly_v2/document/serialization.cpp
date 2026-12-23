@@ -6,6 +6,7 @@
 #include "patterns_internal.hpp"
 
 #include <bendcore/assembly_v2/assembly_document.hpp>
+#include <bendcore/assembly_v2/motion.hpp>
 
 #include <bendcore/kernel/brep_io.hpp>
 
@@ -1123,6 +1124,56 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
         if (!(collision_ == CollisionSettings{})) {
             doc["collision"] = {{"mode", toString(collision_.mode)}, {"physical", collision_.physical}, {"sound", collision_.sound}};
         }
+        if (!motors_.empty()) {
+            json arr = json::array();
+            for (const AssemblyMotor& e : motors_) {
+                json law = {{"kind", toString(e.law.kind)}};
+                if (e.law.kind == MotionLawKind::Constant) {
+                    law["start"] = e.law.start;
+                    law["speed"] = e.law.speed;
+                } else if (e.law.kind == MotionLawKind::Table) {
+                    json rows = json::array();
+                    for (const MotionTablePoint& p : e.law.table) rows.push_back(json::array({p.time, p.value}));
+                    law["table"] = std::move(rows);
+                    law["smooth"] = e.law.smooth;
+                } else {
+                    law["expression"] = e.law.expression;
+                }
+                arr.push_back({{"id", e.id}, {"name", e.name}, {"mate", e.mate}, {"law", std::move(law)}, {"enabled", e.enabled}});
+            }
+            doc["motors"] = std::move(arr);
+        }
+        if (!(motionStudy_ == MotionStudySettings{})) {
+            json probes = json::array();
+            for (const MotionProbe& p : motionStudy_.probes) {
+                json path = json::array();
+                for (std::size_t k = 0; k < p.path.size(); ++k) path.push_back(k == 0 ? p.path[0] : localId(p.path[k]));
+                probes.push_back({{"id", p.id}, {"name", p.name}, {"path", std::move(path)}, {"point", vec(p.point)}});
+            }
+            doc["motionStudy"] = {{"duration", motionStudy_.duration}, {"steps", motionStudy_.steps}, {"probes", std::move(probes)}};
+        }
+        if (!(animation_ == AssemblyAnimation{})) {
+            json frames = json::array();
+            for (const AnimationKeyframe& f : animation_.keyframes) {
+                json o = {{"time", f.time}, {"label", f.label}, {"ease", toString(f.ease)}};
+                if (!f.placements.empty()) {
+                    json list = json::array();
+                    for (const auto& [id, t] : f.placements) list.push_back({{"occurrence", id}, {"placement", placementJson(t)}});
+                    o["placements"] = std::move(list);
+                }
+                if (!f.visibility.empty()) {
+                    json list = json::array();
+                    for (const auto& [id, v] : f.visibility) list.push_back({{"occurrence", id}, {"visible", v}});
+                    o["visibility"] = std::move(list);
+                }
+                if (f.camera)
+                    o["camera"] = {{"position", vec(f.camera->position)}, {"target", vec(f.camera->target)},
+                                   {"up", vec(f.camera->up)}, {"fov", f.camera->fov}};
+                if (f.explode) o["explode"] = {{"view", f.explode->view}, {"progress", f.explode->progress}};
+                frames.push_back(std::move(o));
+            }
+            doc["animation"] = {{"fps", animation_.fps}, {"keyframes", std::move(frames)}};
+        }
         if (!sections_.empty()) {
             json arr = json::array();
             for (const modeling::SavedSection& e : sections_) {
@@ -1199,6 +1250,7 @@ public:
             readSavedViews(j);
             readAnalysis(j);
             readSensors(j);
+            readMotion(j);
             readConfigurations(j);
             finish();
             return out;
@@ -1982,6 +2034,114 @@ private:
             s.physical = v.contains("physical") && flag(v, "physical");
             s.sound = v.contains("sound") ? flag(v, "sound") : true;
             doc_->collision_ = s;
+        }
+    }
+
+    // Motion study (v19): motors, probes and the keyframe animation; a file older than v19 has none of them.
+    void readMotion(const json& j) {
+        const bool known = version_ >= 19;
+        if (!known && (j.contains("motors") || j.contains("motionStudy") || j.contains("animation")))
+            bad("motors, motionStudy and animation need format version 19");
+        if (j.contains("motors") && !j.at("motors").is_null()) {
+            if (!j.at("motors").is_array()) bad("motors must be an array");
+            for (const json& e : j.at("motors")) {
+                AssemblyMotor m;
+                m.id = text(e, "id");
+                if (m.id.empty()) bad("motor without an id");
+                m.name = text(e, "name", m.id);
+                const double mate = number(e, "mate");
+                if (!(mate >= 1 && mate == std::floor(mate))) bad("motor '" + m.id + "': invalid mate");
+                m.mate = static_cast<MateId>(mate);
+                m.enabled = e.contains("enabled") ? flag(e, "enabled") : true;
+                const json& l = field(e, "law");
+                if (!l.is_object()) bad("motor '" + m.id + "': law must be an object");
+                const std::string kind = text(l, "kind", "constant");
+                const auto k = motionLawKindFromString(kind);
+                if (!k) bad("motor '" + m.id + "': unknown law '" + kind + "'");
+                m.law.kind = *k;
+                if (*k == MotionLawKind::Constant) {
+                    m.law.start = l.contains("start") ? number(l, "start") : 0.0;
+                    m.law.speed = number(l, "speed");
+                } else if (*k == MotionLawKind::Table) {
+                    for (const json& row : field(l, "table")) {
+                        if (!row.is_array() || row.size() != 2 || !row[0].is_number() || !row[1].is_number()) bad("motor '" + m.id + "': table rows are [time, value]");
+                        m.law.table.push_back({row[0].get<double>(), row[1].get<double>()});
+                    }
+                    m.law.smooth = l.contains("smooth") && flag(l, "smooth");
+                } else {
+                    m.law.expression = text(l, "expression");
+                }
+                if (auto st = validateLaw(m.law); !st) bad("motor '" + m.id + "': " + st.error().message);
+                doc_->motors_.push_back(std::move(m));
+            }
+        }
+        if (j.contains("motionStudy") && !j.at("motionStudy").is_null()) {
+            const json& v = j.at("motionStudy");
+            if (!v.is_object()) bad("motionStudy must be an object");
+            MotionStudySettings st;
+            st.duration = number(v, "duration");
+            const double steps = number(v, "steps");
+            if (!(st.duration > 0.0) || !(steps >= 1 && steps <= 100000 && steps == std::floor(steps))) bad("motionStudy: invalid duration or steps");
+            st.steps = static_cast<int>(steps);
+            if (v.contains("probes")) {
+                for (const json& e : v.at("probes")) {
+                    MotionProbe p;
+                    p.id = text(e, "id");
+                    if (p.id.empty()) bad("probe without an id");
+                    p.name = text(e, "name", p.id);
+                    std::string ignored;
+                    try {
+                        p.path = decodePath(field(e, "path"), ignored);
+                    } catch (const FormatError&) {
+                        p.path.clear();
+                        for (const json& x : field(e, "path")) p.path.push_back(uid(x, "path element"));
+                    }
+                    p.point = vecFrom(field(e, "point"));
+                    st.probes.push_back(std::move(p));
+                }
+            }
+            doc_->motionStudy_ = std::move(st);
+        }
+        if (j.contains("animation") && !j.at("animation").is_null()) {
+            const json& v = j.at("animation");
+            if (!v.is_object()) bad("animation must be an object");
+            AssemblyAnimation an;
+            an.fps = number(v, "fps");
+            double last = -1.0;
+            for (const json& e : field(v, "keyframes")) {
+                AnimationKeyframe f;
+                f.time = number(e, "time");
+                if (!std::isfinite(f.time) || !(f.time > last)) bad("animation: keyframe times must increase");
+                last = f.time;
+                f.label = text(e, "label");
+                const std::string ease = text(e, "ease", "linear");
+                const auto ez = animationEaseFromString(ease);
+                if (!ez) bad("animation: unknown ease '" + ease + "'");
+                f.ease = *ez;
+                if (e.contains("placements"))
+                    for (const json& p : e.at("placements")) f.placements.emplace_back(uid(field(p, "occurrence"), "occurrence"), placementFrom(field(p, "placement"), version_));
+                if (e.contains("visibility"))
+                    for (const json& p : e.at("visibility")) f.visibility.emplace_back(uid(field(p, "occurrence"), "occurrence"), flag(p, "visible"));
+                if (e.contains("camera")) {
+                    const json& c = e.at("camera");
+                    AnimationCamera cam;
+                    cam.position = vecFrom(field(c, "position"));
+                    cam.target = vecFrom(field(c, "target"));
+                    cam.up = vecFrom(field(c, "up"));
+                    cam.fov = number(c, "fov");
+                    f.camera = cam;
+                }
+                if (e.contains("explode")) {
+                    const json& c = e.at("explode");
+                    AnimationExplode ex;
+                    ex.view = static_cast<int>(number(c, "view"));
+                    ex.progress = number(c, "progress");
+                    f.explode = ex;
+                }
+                an.keyframes.push_back(std::move(f));
+            }
+            if (!std::isfinite(an.fps) || !(an.fps > 0.0) || an.fps > 240.0) bad("animation: fps must lie in (0, 240]");
+            doc_->animation_ = std::move(an);
         }
     }
 

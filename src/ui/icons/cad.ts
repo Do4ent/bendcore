@@ -236,6 +236,7 @@ export const CAD_ICONS: Record<string, CadIcon> = {
   'collision-stop': { section: 'assembly', body: p('M3 7h8v10h-8z', 'M17 4v16', 'M11 12h6', 'M14 9l3 3l-3 3') },
   'collision-physical': { section: 'assembly', body: p('M3 7h6v10h-6z', 'M11 9h6v6h-6z', 'M19 10l3 2l-3 2', 'M9 12h2') },
   'collision-sound': { section: 'assembly', body: p('M4 9h4l5 -4v14l-5 -4h-4z', 'M16 9a4 4 0 0 1 0 6', 'M18.5 6.5a8 8 0 0 1 0 11') },
+  motion: { section: 'assembly', body: p('M4 18a8 8 0 0 1 16 0', 'M12 18l-3 -8', 'M3 21h18', 'M15 6l3 2l-3 2') },
   sensor: { section: 'assembly', body: p('M4 17a8 8 0 0 1 16 0', 'M12 17l4 -5', 'M4 20h16') },
   'pattern-component': { section: 'assembly', body: p('M5 5l3.5 -2l3.5 2v4l-3.5 2l-3.5 -2z', 'M12 13l3.5 -2l3.5 2v4l-3.5 2l-3.5 -2z', 'M4 14v6h6', 'M14 4h6v6') },
   configurations: { section: 'assembly', body: p('M8 3h13v11h-13z', 'M5 6v11h13', 'M2 9v11h13') },

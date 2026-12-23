@@ -115,3 +115,9 @@
 .as-point-row { display: flex; gap: 4px; align-items: end; }
 .as-point-row label { flex: 1; }
 .as-pending { margin-top: 6px; padding: 6px; border: 1px solid #3b6fb6; background: #eef4fc; }
+
+/* Motion page (docs/assembly/MOTION.md) */
+.as-graph { width: 100%; max-width: 360px; height: auto; color: var(--kv-fg); background: #fff; border: 1px solid #d0d7e2; border-radius: 4px; }
+.as-panel textarea { font-family: monospace; font-size: 12px; resize: vertical; }
+.as-table tbody tr[data-start] { cursor: pointer; }
+.as-table tbody tr[data-start]:hover { background: #eef2f7; }
