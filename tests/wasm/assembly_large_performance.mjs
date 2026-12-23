@@ -42,3 +42,4 @@ time('drag end', () => doc.dragEnd());
 time('state after drag', () => doc.state());
 time('save', () => doc.save());
 doc.dispose();
+console.log(`peak RSS of the process ${(process.resourceUsage().maxRSS / 1024).toFixed(0)} MB`);
