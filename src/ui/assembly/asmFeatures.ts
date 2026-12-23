@@ -5,6 +5,7 @@
 import type {
   AssemblyFeatureKind,
   AssemblyFeatureSpec,
+  FastenerStandardInfo,
   GeometryRef,
   HoleSeriesSpec,
   OccurrenceInfo,
@@ -182,15 +183,23 @@ export interface FastenerForm {
 
 export const DEFAULT_SMART: FastenerForm = { screw: 'ISO 4017', washers: true, nut: true, protrusion: '2', engagement: '1' };
 
-export const SMART_SCREWS = ['ISO 4017', 'ISO 4014', 'ISO 4762', 'ГОСТ 7798-70', 'ГОСТ 11738-84'];
+/** Bolts and screws of the fastener library; the names are the designations the assembly module takes. */
+export function smartScrews(catalog: readonly FastenerStandardInfo[]): string[] {
+  return catalog.filter((s) => s.kind === 'hex-bolt' || s.kind === 'socket-head-screw').map((s) => s.designation);
+}
+
+/** Washer or nut of the same family (GOST or ISO) as the screw. */
+function companion(catalog: readonly FastenerStandardInfo[], screw: string, kind: 'plain-washer' | 'hex-nut'): string {
+  const gost = catalog.find((s) => s.designation === screw)?.gost ?? false;
+  return catalog.find((s) => s.kind === kind && s.gost === gost)?.designation ?? '';
+}
 
 /** A tapped series takes no nut: the screw is driven into the last part. */
-export function fastenerSpec(f: FastenerForm, tapped: boolean): SeriesFastenerSpec | null {
+export function fastenerSpec(f: FastenerForm, tapped: boolean, catalog: readonly FastenerStandardInfo[]): SeriesFastenerSpec | null {
   const protrusionPitches = parseNumber(f.protrusion);
   const engagement = parseNumber(f.engagement);
-  if (protrusionPitches === null || engagement === null) return null;
-  const gost = f.screw.startsWith('ГОСТ');
-  const washer = f.washers ? (gost ? 'ГОСТ 11371-78' : 'ISO 7089') : '';
-  const nut = !tapped && f.nut ? (gost ? 'ГОСТ 5915-70' : 'ISO 4032') : '';
+  if (protrusionPitches === null || engagement === null || !smartScrews(catalog).includes(f.screw)) return null;
+  const washer = f.washers ? companion(catalog, f.screw, 'plain-washer') : '';
+  const nut = !tapped && f.nut ? companion(catalog, f.screw, 'hex-nut') : '';
   return { screw: f.screw, nut, headWasher: washer, nutWasher: nut ? washer : '', protrusionPitches, engagement };
 }

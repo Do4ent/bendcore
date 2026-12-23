@@ -1,4 +1,4 @@
-import type { OccurrenceInfo } from '../../../wasm/bendcore_assembly_api.mjs';
+import type { FastenerStandardInfo, OccurrenceInfo } from '../../../wasm/bendcore_assembly_api.mjs';
 import {
   DEFAULT_FEATURE,
   DEFAULT_SERIES,
@@ -7,6 +7,7 @@ import {
   featureSpec,
   partTargets,
   seriesSpec,
+  smartScrews,
   type OpsPick,
 } from '../asmFeatures';
 
@@ -57,7 +58,17 @@ test('a counterbore head is wider than the hole; a fillet takes edges', () => {
 test('a series needs a face and parts; a tapped series takes no nut', () => {
   expect(seriesSpec(DEFAULT_SERIES)).toBeNull();
   expect(seriesSpec({ ...DEFAULT_SERIES, face, parts: ['2', '1'] })).toMatchObject({ thread: 8, row: 2, tappedLast: true, parts: [[2], [1]] });
-  expect(fastenerSpec(DEFAULT_SMART, false)).toMatchObject({ nut: 'ISO 4032', headWasher: 'ISO 7089', nutWasher: 'ISO 7089' });
-  expect(fastenerSpec(DEFAULT_SMART, true)).toMatchObject({ nut: '', nutWasher: '' });
-  expect(fastenerSpec({ ...DEFAULT_SMART, screw: 'ГОСТ 7798-70' }, false)).toMatchObject({ nut: 'ГОСТ 5915-70', headWasher: 'ГОСТ 11371-78' });
+  const standard = (designation: string, kind: string, gost: boolean) => ({ designation, kind, gost }) as FastenerStandardInfo;
+  const catalog = [
+    standard('ISO 4017', 'hex-bolt', false),
+    standard('ISO 4032', 'hex-nut', false),
+    standard('ISO 7089', 'plain-washer', false),
+    standard('GOST-bolt', 'hex-bolt', true),
+    standard('GOST-nut', 'hex-nut', true),
+    standard('GOST-washer', 'plain-washer', true),
+  ];
+  expect(fastenerSpec(DEFAULT_SMART, false, catalog)).toMatchObject({ nut: 'ISO 4032', headWasher: 'ISO 7089', nutWasher: 'ISO 7089' });
+  expect(fastenerSpec(DEFAULT_SMART, true, catalog)).toMatchObject({ nut: '', nutWasher: '' });
+  expect(fastenerSpec({ ...DEFAULT_SMART, screw: 'GOST-bolt' }, false, catalog)).toMatchObject({ nut: 'GOST-nut', headWasher: 'GOST-washer' });
+  expect(smartScrews(catalog)).toEqual(['ISO 4017', 'GOST-bolt']);
 });

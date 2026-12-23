@@ -4,14 +4,17 @@
  * state; every action is an assembly document call made by AssemblyApp through the callbacks.
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type {
   AssemblyFeatureKind,
   AssemblyFeatureSpec,
+  AssemblyKernel,
   AssemblyState,
+  FastenerStandardInfo,
   HoleSeriesSpec,
   SeriesFastenerSpec,
 } from '../../wasm/bendcore_assembly_api.mjs';
+import type { Remote } from '../worker/wasmClient';
 import { useI18n } from '../app/i18n';
 import type { MessageKey } from '../app/i18n';
 import {
@@ -19,7 +22,7 @@ import {
   DEFAULT_SERIES,
   DEFAULT_SMART,
   SERIES_THREADS,
-  SMART_SCREWS,
+  smartScrews,
   fastenerSpec,
   featureSpec,
   partTargets,
@@ -182,6 +185,8 @@ export const AssemblyFeaturesPanel: React.FC<AssemblyFeaturesPanelProps> = ({ st
 export interface HoleSeriesPanelProps {
   state: AssemblyState;
   pick: OpsPick | null;
+  /** Assembly module in the WASM worker (the fastener library). */
+  kernel: Remote<AssemblyKernel>;
   /** Result of the last smart fastener. */
   report: { designation: string; length: number; required: number } | null;
   onAdd: (spec: HoleSeriesSpec) => void;
@@ -190,17 +195,25 @@ export interface HoleSeriesPanelProps {
   onFastener: (id: string, spec: SeriesFastenerSpec) => void;
 }
 
-export const HoleSeriesPanel: React.FC<HoleSeriesPanelProps> = ({ state, pick, report, onAdd, onUpdate, onRemove, onFastener }) => {
+export const HoleSeriesPanel: React.FC<HoleSeriesPanelProps> = ({ state, pick, kernel, report, onAdd, onUpdate, onRemove, onFastener }) => {
   const { t } = useI18n();
   const [form, setForm] = useState(DEFAULT_SERIES);
   const [part, setPart] = useState('');
   const [smart, setSmart] = useState(DEFAULT_SMART);
   const [selected, setSelected] = useState('');
+  const [catalog, setCatalog] = useState<FastenerStandardInfo[]>([]);
+  useEffect(() => {
+    let live = true;
+    kernel.fastenerCatalog().then((c) => live && setCatalog(c), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [kernel]);
   const targets = partTargets(state.occurrences);
   const nameOf = (key: string) => targets.find((p) => pathKey(p.path) === key)?.name ?? key;
   const series = state.holeSeries.find((s) => s.id === selected) ?? state.holeSeries[0] ?? null;
   const spec = seriesSpec(form);
-  const fastener = series ? fastenerSpec(smart, series.tappedLast) : null;
+  const fastener = series ? fastenerSpec(smart, series.tappedLast, catalog) : null;
 
   return (
     <div className="as-panel" data-testid="series-panel">
@@ -304,7 +317,7 @@ export const HoleSeriesPanel: React.FC<HoleSeriesPanelProps> = ({ state, pick, r
           <label className="as-field">
             {t('assembly.series.screw')}
             <select data-testid="smart-screw" value={smart.screw} onChange={(e) => setSmart({ ...smart, screw: e.target.value })}>
-              {SMART_SCREWS.map((s) => (
+              {smartScrews(catalog).map((s) => (
                 <option key={s} value={s}>
                   {s}
                 </option>

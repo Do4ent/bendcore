@@ -2599,8 +2599,9 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               onRemove={(id) => void run((d) => d.removeAssemblyFeature(id))}
             />
           )}
-          {panel === 'series' && state && (
+          {panel === 'series' && state && kernel && (
             <HoleSeriesPanel
+              kernel={kernel.root}
               state={state}
               pick={opsPick}
               report={smartReport}
