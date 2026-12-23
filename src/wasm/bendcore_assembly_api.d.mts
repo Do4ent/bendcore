@@ -1117,7 +1117,58 @@ export interface HoleSeriesInfo extends Required<HoleSeriesSpec> {
   fastener: (Required<SeriesFastenerSpec> & { length: number; occurrences: number[] }) | null;
 }
 
+export type GeneratorKind = 'shaft' | 'vbelt' | 'chain' | 'spring' | 'boltedJoint';
+
+export interface LocalizedText {
+  ru: string;
+  en: string;
+}
+
+export interface GeneratorField {
+  key: string;
+  type: 'number' | 'text' | 'choice';
+  label: LocalizedText;
+  unit: string;
+  default: number | string;
+  options: string[];
+}
+
+export interface GeneratorInfo {
+  kind: GeneratorKind;
+  title: LocalizedText;
+  fields: GeneratorField[];
+}
+
+export interface GeneratorRecordInfo {
+  id: number;
+  kind: GeneratorKind;
+  name: string;
+  occurrence: number;
+  /** JSON object with every field of the kind. */
+  params: string;
+}
+
+export interface GeneratorReportRow {
+  key: string;
+  label: LocalizedText;
+  unit: string;
+  /** null: a text row (see text) or a value that is not finite. */
+  value: number | null;
+  text: string;
+}
+
+export interface GeneratorReport {
+  title: LocalizedText;
+  sections: { key: string; title: LocalizedText; rows: GeneratorReportRow[] }[];
+  notes: { severity: 'warning' | 'review'; text: LocalizedText }[];
+  diagrams: { key: string; title: LocalizedText; unit: string; x: number[]; y: number[] }[];
+  textExport: LocalizedText;
+  csvExport: LocalizedText;
+}
+
 export interface AssemblyState {
+  /** Engineering generators of the document (format v25). */
+  generators: GeneratorRecordInfo[];
   /** Lightweight mode: parts whose B-rep is not parsed yet. */
   pendingGeometry: number;
   representations: AssemblyRepresentation[];
@@ -1756,6 +1807,9 @@ export class AssemblyDocumentHandle {
     evaluations: number;
     state: AssemblyState;
   };
+  createGenerator(spec: { kind: GeneratorKind; params: string; name?: string }): { generator: number; state: AssemblyState };
+  updateGenerator(spec: { generator: number; params: string }): { state: AssemblyState };
+  generatorReport(id: number): GeneratorReport;
   addSkeleton(spec: { name: string; document: string }): { definition: number; occurrence: number; state: AssemblyState };
   publications(occurrence: number): PublicationsInfo;
   publish(spec: { occurrence: number; name: string; feature?: string; element?: { kind: 'face' | 'edge'; index: number } }): {
@@ -1995,6 +2049,8 @@ export class AssemblyKernel {
   fastenerCatalog(): FastenerStandardInfo[];
   standardPartCatalog(): StandardFamilyInfo[];
   describeStandardPart(spec: StandardPartSpec): StandardPartDescription;
+  generatorCatalog(): GeneratorInfo[];
+  calculateGenerator(spec: { kind: GeneratorKind; params: string }): GeneratorReport;
   /** Built-in material library of the kernel (the list of the part page). */
   materials(): LibraryMaterial[];
   describeFastener(spec: FastenerSpec): FastenerDescription;

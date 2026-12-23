@@ -46,6 +46,17 @@ namespace bendcore::assembly_v2 {
 using DefinitionId = std::uint32_t;
 using OccurrenceId = std::uint32_t;
 using PatternId = std::uint32_t;
+using GeneratorId = std::uint32_t;
+
+// Engineering generator stored in the document (format v25, docs/assembly/GENERATORS.md): the kind
+// and the parameters (a JSON object) of the calculation that made the subassembly `occurrence`.
+struct GeneratorRecord {
+    GeneratorId id = 0;
+    std::string kind;
+    std::string name;
+    OccurrenceId occurrence = 0;
+    std::string params;
+};
 // Путь вхождения: path[0] — вхождение верхнего уровня, path[k+1] — вхождение внутри
 // определения path[k]. Последнее вхождение пути ссылается на деталь.
 using OccurrencePath = std::vector<OccurrenceId>;
@@ -1803,6 +1814,13 @@ public:
     Status setReferenceMeshDisplay(ReferenceMeshId id, bool visible, double opacity);
     Status setReferenceMeshName(ReferenceMeshId id, std::string name);
     const std::vector<ReferenceMeshComponent>& referenceMeshes() const { return meshes_; }
+
+    // ---- engineering generators (bendcore/assembly_v2/generators.hpp, format v25)
+    // Records whose component still exists, in the order of creation.
+    std::vector<GeneratorRecord> generators() const;
+    // id 0: adds a record; else replaces the record of this id. InvalidInput: unknown id, params
+    // that are not a JSON object, no such component of the root.
+    kernel::Result<GeneratorId> setGenerator(GeneratorRecord record);
     const ReferenceMeshComponent* findReferenceMesh(ReferenceMeshId id) const;
     // Сетка в мировой СК (масштаб единиц, затем положение), мм.
     kernel::Result<kernel::TriangleMesh> worldReferenceMesh(ReferenceMeshId id) const;
@@ -1934,7 +1952,8 @@ public:
     // документа детали, правленного в контексте и ещё не сохранённого в файл источника (раздел 11).
     // v22 - B2: skeleton definitions ("skeleton": true) and the layout sketch ("layout").
     // v24 - B3: assembly features "assemblyFeatures" and hole series "holeSeries".
-    static constexpr int kFormatVersion = 24;
+    // v25 - D2a: engineering generators "generators" and "next"."generator" (docs/assembly/GENERATORS.md).
+    static constexpr int kFormatVersion = 25;
 
     // ---- деталь в контексте сборки (B1a, docs/assembly/IN_CONTEXT.md)
     // Новая деталь в сборке: плоская грань `face` компонента задаёт плоскость эскиза, деталь ставится на месте
@@ -2224,6 +2243,8 @@ private:
     // mutable: measurements() stores the last value found of each resolved measurement.
     mutable std::vector<SavedAssemblyMeasurement> measurements_;
     ReferenceMeshId nextMesh_ = 1;
+    std::vector<GeneratorRecord> generators_;
+    GeneratorId nextGenerator_ = 1;
     AnalysisSettings analysis_;
     std::vector<AssemblySensor> sensors_;
     VisualizationSettings visualization_;

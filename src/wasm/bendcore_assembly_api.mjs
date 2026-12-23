@@ -284,6 +284,23 @@ export class AssemblyDocumentHandle {
     return this.#call('asmRebuildInContext', only ?? null);
   }
 
+  // ---- engineering generators (docs/assembly/GENERATORS.md)
+
+  /** { kind, params: JSON text, name? } -> { generator, state }. */
+  createGenerator(spec) {
+    return this.#call('asmGeneratorCreate', spec);
+  }
+
+  /** { generator, params: JSON text } -> { state }: recalculates and rebuilds the parts. */
+  updateGenerator(spec) {
+    return this.#call('asmGeneratorUpdate', spec);
+  }
+
+  /** Report of a stored generator. */
+  generatorReport(id) {
+    return this.#call('asmGeneratorReport', id);
+  }
+
   // ---- skeleton, published geometry and layout sketch (docs/assembly/SKELETON.md)
 
   /** { name, document: part document text } -> { definition, occurrence, state }. */
@@ -942,6 +959,16 @@ export class AssemblyKernel {
   /** Fastener standards: { id, designation, kind, gost, counterpart, sizes, verified, source, verification } */
   fastenerCatalog() {
     return unwrap(this.#module.fastenerCatalog());
+  }
+
+  /** Engineering generators: { kind, title, fields: { key, type, label, unit, default, options } }. */
+  generatorCatalog() {
+    return unwrap(this.#module.generatorCatalog());
+  }
+
+  /** Calculation report of a generator without a model: { kind, params: JSON text }. */
+  calculateGenerator(spec) {
+    return unwrap(this.#module.generatorCalculate(spec));
   }
 
   /** Standard part families: { id, standard, designations, verified, source, verification } */
