@@ -2469,7 +2469,7 @@ private:
         const json& l = j.at("layout");
         if (!l.is_object() || !l.contains("sketch")) bad("layout needs a sketch");
         auto sketch = modeling::sketchDataFromJson(l.at("sketch").dump());
-        if (!sketch) bad(sketch.error().code, "layout: " + sketch.error().message);
+        if (!sketch) bad(sketch.error().code, "layout sketch: " + sketch.error().message);
         LayoutSketch layout;
         layout.data = std::move(sketch).value();
         const json& t = field(l, "thickness");

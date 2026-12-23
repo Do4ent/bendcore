@@ -347,7 +347,7 @@ Result<LayoutSolution> solveLayoutSketch(const SketchData& data, SketchData* wri
         if (write) m.write(*write);
         return s;
     } catch (const InputProblem& e) {
-        return Error{ErrorCode::InvalidInput, "layout: " + e.message};
+        return Error{ErrorCode::InvalidInput, "layout sketch: " + e.message};
     }
 }
 
@@ -443,7 +443,7 @@ Result<LayoutPartsReport> AssemblyDocument::updateLayoutParts(std::optional<doub
             try {
                 s = value(g.scale, "scale");
             } catch (const InputProblem& e) {
-                return Error{ErrorCode::InvalidInput, "layout: " + e.message};
+                return Error{ErrorCode::InvalidInput, "layout sketch: " + e.message};
             }
             if (std::abs(s - 1.0) > 1e-12)
                 return Error{ErrorCode::InvalidInput, "layout: a scaled block instance cannot become a part"};
