@@ -1182,7 +1182,8 @@ struct DependencyGraph {
     std::vector<DependencyEdge> edges;
     std::vector<DefinitionId> order;  // порядок построения: поставщики раньше зависимых (пусто при цикле)
     std::vector<DependencyEdge> cycle;  // цепочка рёбер цикла: каждое следующее ребро выходит из зависимого предыдущего
-    std::string cycleMessage;           // пусто — цикла нет
+    std::string cycleDetail;            // цепочка цикла без префикса (имена деталей и описания рёбер); пусто — цикла нет
+    std::string cycleMessage;           // "dependency cycle: " + cycleDetail; пусто — цикла нет
     bool acyclic() const { return cycle.empty(); }
 };
 
@@ -1581,7 +1582,7 @@ public:
     // v17 — деталь в контексте сборки: у определения детали без источника "partDocument" — текст документа детали
     // (с внешними ссылками, формат детали 28; раздел 10.5, docs/assembly/IN_CONTEXT.md).
     // v18 — адаптивные детали и встроенный несохранённый документ детали: у детали с источником "pendingPartDocument" — текст
-    // документа детали, правленного в контексте и ещё не сохранённого в файл источника (раздел 10.6).
+    // документа детали, правленного в контексте и ещё не сохранённого в файл источника (раздел 11).
     static constexpr int kFormatVersion = 18;
 
     // ---- деталь в контексте сборки (B1a, docs/assembly/IN_CONTEXT.md)
@@ -1664,7 +1665,7 @@ private:
     // Состояние источника без построения геометрии (штамп): определение, его ревизия, положение относительно host.
     kernel::Result<std::string> contextStamp(const Transform& hostWorld, const OccurrencePath& source) const;
     void updateLinkSummary(Definition& d);
-    // Сообщение о цикле графа `edges`, проходящем через определение `id` (пусто — такого цикла нет).
+    // Цепочка цикла графа `edges`, проходящего через определение `id` (без префикса; пусто — такого цикла нет).
     std::string cycleMessageThrough(DefinitionId id, const std::vector<DependencyEdge>& edges) const;
     std::string cycleText(const std::vector<DependencyEdge>& cycle) const;
     // Рёбра графа зависимостей; `overrideId` != 0 — вместо сводки ссылок этого определения берутся `links`.

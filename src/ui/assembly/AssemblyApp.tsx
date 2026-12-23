@@ -200,6 +200,10 @@ declare global {
       pickFace(path: number[], index: number): Promise<void>;
       /** Moves a free component to `position` (a document edit; for the end-to-end tests of the context links). */
       moveComponent(id: number, position: [number, number, number]): Promise<void>;
+      /** Fixes a component (end-to-end tests of the adaptive parts). */
+      fixComponent(id: number): Promise<void>;
+      /** Adds a mate (end-to-end tests of the adaptive parts). */
+      addMate(spec: MateSpec): Promise<void>;
       /** Resolves when no kernel call is in flight and the page has rendered the last result. */
       idle(): Promise<void>;
     };
@@ -1667,6 +1671,12 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       moveComponent: async (id, position) => {
         await run((d) => d.setOccurrence(id, { placement: { position } }));
       },
+      fixComponent: async (id) => {
+        await run((d) => d.setComponent([id], { fixed: true }));
+      },
+      addMate: async (spec) => {
+        await run((d) => d.addMate(spec));
+      },
       faces: async (path) => {
         const doc = docRef.current;
         if (!doc) return [];
@@ -2256,6 +2266,31 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
                   rebuilt = (await d.rebuildInContext()).rebuilt.length;
                 }).then((ok) => ok && setNotice(t('assembly.context.rebuilt', { n: rebuilt })));
               }}
+              onSolveAdaptive={() => {
+                let found: { converged: boolean; residualNorm: number } | null = null;
+                void run(async (d) => {
+                  found = await d.solveAdaptive();
+                }).then((ok) => {
+                  if (!ok || !found) return;
+                  const r = found as { converged: boolean; residualNorm: number };
+                  setNotice(r.converged ? t('assembly.adaptive.solved') : t('assembly.adaptive.notSolved', { r: r.residualNorm.toPrecision(3) }));
+                });
+              }}
+              onAdaptive={(variable, adaptive, bounds) =>
+                contextStep(async (d) => {
+                  await d.contextAdaptive(variable, adaptive, bounds);
+                })
+              }
+              onVariable={(name, expression) =>
+                contextStep(async (d) => {
+                  await d.contextVariable(name, expression);
+                })
+              }
+              onBindLength={(extrude, variable) =>
+                contextStep(async (d) => {
+                  await d.contextEditFeature(extrude, { parameters: { distance: variable } });
+                })
+              }
               onRefresh={() => contextStep(async (d) => { await d.contextRefresh(true); })}
               onAddLink={onAddContextLink}
               onLink={(reference, op) => contextStep(async (d) => { await d.contextLink(reference, op); })}

@@ -7,6 +7,7 @@
 import React from 'react';
 import type { AssemblyState, MateInfo, OccurrenceInfo, SensorReport } from '../../wasm/bendcore_assembly_api.mjs';
 import { flattenOccurrences } from './assemblyMath';
+import { adaptiveText } from './inContext';
 import { filterMates, groupMates } from './mateAssist';
 import { caption, translate, useI18n } from '../app/i18n';
 import type { Translate } from '../app/i18n';
@@ -52,6 +53,9 @@ export interface AssemblyTreeProps {
   sensors?: SensorReport | null;
   onSelectSensors?: () => void;
 }
+
+/** The mark of an adaptive part in the tree (the assembly drives a parameter of the part). */
+export const ADAPTIVE_ICON = '⇔';
 
 const LINK_ORDER = ['lost', 'stale', 'broken', 'frozen', 'current'] as const;
 export const LINK_ICONS: Record<(typeof LINK_ORDER)[number], string> = {
@@ -274,6 +278,20 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
                     title={t(`assembly.link.state.${state_.worst}`) + ` (${state_.count})`}
                   >
                     {LINK_ICONS[state_.worst]}
+                  </span>
+                );
+              })()}
+              {top && o.kind === 'part' && (() => {
+                const parameters = state.definitions?.find((d) => d.id === o.definition)?.adaptive ?? [];
+                if (parameters.length === 0) return null;
+                return (
+                  <span
+                    className="as-link as-link-adaptive"
+                    data-testid={`adaptive-${o.id}`}
+                    data-adaptive={parameters.map((a) => a.variable).join(',')}
+                    title={t('assembly.adaptive.mark', { values: adaptiveText(parameters) })}
+                  >
+                    {ADAPTIVE_ICON}
                   </span>
                 );
               })()}

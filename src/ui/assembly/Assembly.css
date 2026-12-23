@@ -107,6 +107,7 @@
 .as-link-lost { color: #d62828; font-weight: 600; }
 .as-link-broken { color: #7a8594; }
 .as-link-frozen { color: #3a8fb7; }
+.as-link-adaptive { color: #7b4fd6; font-weight: 600; }
 
 /* Component operations (docs/ui/ASSEMBLY_UI.md, "Операции с компонентами") */
 .as-tree .as-drop { outline: 2px dashed #3b6fb6; outline-offset: -2px; }

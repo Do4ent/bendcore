@@ -216,7 +216,7 @@ Result<modeling::ExternalReferenceSpec> AssemblyDocument::externalReferenceSpec(
                             definitions_[sourceDef.value()].name + "')";
         edges.push_back(std::move(added));
         if (const std::string cycle = cycleMessageThrough(hostDef.value(), edges); !cycle.empty())
-            return Error{ErrorCode::InvalidInput, cycle};
+            return Error{ErrorCode::InvalidInput, "dependency cycle: " + cycle};
     }
     auto g = contextGeometry(hostWorld.value(), source, kind, {}, elements);
     if (!g) return g.error();
@@ -356,7 +356,7 @@ Result<ReplaceReport> AssemblyDocument::commitPartInContext(DefinitionId id, mod
         if (!text) return text.error();
         const std::vector<ExternalLinkSummary> links = externalLinkSummaries(text.value());
         if (const std::string cycle = cycleMessageThrough(id, dependencyEdges(id, &links)); !cycle.empty())
-            return Error{ErrorCode::InvalidInput, cycle};
+            return Error{ErrorCode::InvalidInput, "dependency cycle: " + cycle};
     }
     const modeling::RebuildReport rebuilt = part.rebuild();
     if (!rebuilt.failed.empty()) {
@@ -385,7 +385,7 @@ Result<ContextRebuildReport> AssemblyDocument::rebuildInContext(const std::vecto
     // The dependency graph orders the work (providers first) and refuses a cycle with its chain. The limit of passes
     // stays as insurance against a dependency that the graph does not see.
     const DependencyGraph graph = dependencyGraph();
-    if (!graph.acyclic()) return Error{ErrorCode::OperationFailed, graph.cycleMessage};
+    if (!graph.acyclic()) return Error{ErrorCode::OperationFailed, "dependency cycle: " + graph.cycleDetail};
     const std::size_t limit = definitions_.size() + 2;
     for (std::size_t pass = 1; pass <= limit; ++pass) {
         out.passes = pass;

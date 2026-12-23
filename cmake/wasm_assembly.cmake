@@ -105,6 +105,13 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_component_ops.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_component_ops PROPERTIES TIMEOUT 600)
+
+  # Adaptive parts and dependency cycles (plan B1b, docs/assembly/IN_CONTEXT.md): the length of a rod between a housing
+  # and a plate is the adaptive parameter (volume pi r^2 d, follows the plate), the bounds, file version 18, the cycle message.
+  add_test(NAME wasm_assembly_adaptive
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_adaptive.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_adaptive PROPERTIES TIMEOUT 600)
   # STEP/IGES insertion and import give the same document text byte for byte (replay of the edit
   # journal after a worker crash, docs/assembly/ASSEMBLY_DOCUMENT.md, section 10, «Встроенный
   # BRep»); in a build with BENDCORE_WASM_THREADS=ON the same test runs the -mt module.

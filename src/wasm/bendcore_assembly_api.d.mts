@@ -462,6 +462,8 @@ export interface DefinitionInfo {
   /** Mirrored part (GOST 2.113 execution) and the derived part linking it to the source definition. */
   mirror?: { source: number; plane: string; derived: boolean };
   hasPartDocument?: boolean;
+  /** Adaptive parameters of the part document (empty: the part is not adaptive). */
+  adaptive?: AdaptiveParameterInfo[];
   /** Registered subassembly document of an assembly definition (registerSource), if any. */
   assemblySource?: string;
   /** Configurations of that part or subassembly document (empty without one). */
@@ -656,6 +658,49 @@ export interface ExternalSourceChange {
 /** State of an external link of a part (docs/assembly/IN_CONTEXT.md). */
 export type ExternalLinkState = 'current' | 'stale' | 'frozen' | 'broken' | 'lost';
 
+/** An adaptive parameter of a part: the assembly drives the value (docs/assembly/IN_CONTEXT.md, section 9). */
+export interface AdaptiveParameterInfo {
+  variable: string;
+  value: number | null;
+  min: number | null;
+  max: number | null;
+}
+
+/** A variable of the part being edited in context with its adaptive mark. */
+export interface ContextVariableInfo extends AdaptiveParameterInfo {
+  name: string;
+  expression: string;
+  adaptive: boolean;
+}
+
+/** The value of an adaptive parameter found by the solver. */
+export interface AdaptiveResultInfo {
+  definition: number;
+  definitionName: string;
+  variable: string;
+  before: number;
+  value: number;
+  changed: boolean;
+  atBound: boolean;
+}
+
+/** One edge of a dependency cycle: `dependent` is built from `provider`. */
+export interface DependencyEdgeInfo {
+  provider: number;
+  providerName: string;
+  dependent: number;
+  dependentName: string;
+  kind: 'externalReference' | 'adaptive';
+  reference: string;
+  description: string;
+}
+
+/** A cycle of the dependency graph "assembly -> part -> assembly" with its chain (null: no cycle). */
+export interface DependencyCycleInfo {
+  message: string;
+  chain: DependencyEdgeInfo[];
+}
+
 export interface ExternalLinkInfo {
   definition: number;
   definitionName: string;
@@ -711,6 +756,8 @@ export interface ContextState {
   canRedo: boolean;
   features: ContextFeatureInfo[];
   links: ContextLinkInfo[];
+  /** Variables of the part with the adaptive mark. */
+  variables: ContextVariableInfo[];
   volume: number;
 }
 
@@ -754,6 +801,8 @@ export interface AssemblyState {
   context: ContextState | null;
   /** External links of all parts with their state (the stale icon of the tree). */
   externalLinks: ExternalLinkInfo[];
+  /** A cycle of the dependency graph with its chain, null without one. */
+  dependencyCycle: DependencyCycleInfo | null;
   /** External subassemblies whose registered file changed or that have edits not saved to their file. */
   externalChanges: ExternalSourceChange[];
   /** Occurrence being dragged, or null. */
@@ -1240,8 +1289,19 @@ export class AssemblyDocumentHandle {
   contextProjectEdges(sketch: string, link: string, construction?: boolean): { created: number[]; state: AssemblyState };
   contextUndo(): AssemblyState;
   contextRedo(): AssemblyState;
+  contextVariable(name: string, expression: string): AssemblyState;
+  contextAdaptive(variable: string, adaptive: boolean, bounds?: { min?: number; max?: number }): AssemblyState;
+  solveAdaptive(): {
+    parameters: AdaptiveResultInfo[];
+    converged: boolean;
+    residualNorm: number;
+    iterations: number;
+    evaluations: number;
+    state: AssemblyState;
+  };
   rebuildInContext(only?: number[]): {
     rebuilt: number[];
+    adaptive: AdaptiveResultInfo[];
     entries: ContextRefreshEntry[];
     passes: number;
     state: AssemblyState;

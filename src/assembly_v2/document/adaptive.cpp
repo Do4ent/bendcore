@@ -215,7 +215,7 @@ std::string AssemblyDocument::cycleText(const std::vector<DependencyEdge>& cycle
         names += " -> '" + definitions_[cycle[i].dependent].name + "'";
         steps += (i ? "; " : "") + std::to_string(i + 1) + ") " + cycle[i].description;
     }
-    return "dependency cycle: " + names + ": " + steps;
+    return names + ": " + steps;
 }
 
 std::string AssemblyDocument::cycleMessageThrough(DefinitionId id, const std::vector<DependencyEdge>& edges) const {
@@ -231,7 +231,8 @@ DependencyGraph AssemblyDocument::dependencyGraph() const {
         if (d.kind == DefinitionKind::Part) nodes.insert(d.id);
     g.cycle = findCycle(nodes, g.edges);
     if (!g.cycle.empty()) {
-        g.cycleMessage = cycleText(g.cycle);
+        g.cycleDetail = cycleText(g.cycle);
+        g.cycleMessage = "dependency cycle: " + g.cycleDetail;
         return g;
     }
     // Kahn: providers before dependents, the smallest id first among the ready ones.
@@ -256,7 +257,7 @@ DependencyGraph AssemblyDocument::dependencyGraph() const {
 Result<AdaptiveSolveReport> AssemblyDocument::solveAdaptive(const SolverOptions& options) {
     AdaptiveSolveReport report;
     const DependencyGraph graph = dependencyGraph();
-    if (!graph.acyclic()) return Error{ErrorCode::OperationFailed, graph.cycleMessage};
+    if (!graph.acyclic()) return Error{ErrorCode::OperationFailed, "dependency cycle: " + graph.cycleDetail};
 
     std::vector<Binding> bindings;
     for (const Definition& d : definitions_) {
