@@ -59,7 +59,7 @@ Result<kernel::AssemblyDocument> AssemblyDocument::toXcaf() const {
         index[id] = order.size();
         order.push_back(id);
         for (const Occurrence& o : definitions_[id].occurrences)
-            if (!o.suppressed) visit(o.definition);
+            if (!o.suppressed && !definitions_[o.definition].skeleton) visit(o.definition);
     };
     visit(root());
     kernel::AssemblyDocument out;
@@ -80,7 +80,8 @@ Result<kernel::AssemblyDocument> AssemblyDocument::toXcaf() const {
             x.faceColors = d.faceColors;
         }
         for (const Occurrence& o : d.occurrences) {
-            if (o.suppressed) continue;
+            // A skeleton is reference geometry, not a component of the product.
+            if (o.suppressed || definitions_[o.definition].skeleton) continue;
             kernel::AssemblyComponent c;
             c.name = o.name;
             if (!o.designation.empty()) c.referenceDesignator = o.designation;
@@ -99,6 +100,7 @@ Result<kernel::AssemblyDocument> AssemblyDocument::toXcaf() const {
                 flat.description = definitions_[o.definition].properties.name;
                 for (const auto& [path, pose] : comps.value()) {
                     const Occurrence* leaf = findOccurrence(path.back());
+                    if (definitions_[leaf->definition].skeleton) continue;
                     kernel::AssemblyComponent lc;
                     lc.name = leaf->name;
                     if (!leaf->designation.empty()) lc.referenceDesignator = leaf->designation;

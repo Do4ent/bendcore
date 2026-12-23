@@ -119,6 +119,11 @@ TEST(AssemblySkeleton, SkeletonIsReferenceGeometryOnly) {
     // Not in the placed parts (mass, interference) and not in the bill of materials; listed on request.
     EXPECT_TRUE(s.doc.placedParts().value().empty());
     EXPECT_EQ(s.doc.placedParts(nullptr, nullptr, true).value().size(), 1u);
+    // STEP export: a skeleton is not a component of the product.
+    const auto step = s.doc.toXcaf();
+    ASSERT_TRUE(step.ok()) << step.error().message;
+    ASSERT_EQ(step.value().definitions.size(), 1u);
+    EXPECT_TRUE(step.value().definitions[0].components.empty());
     auto bom = structuredBom(s.doc);
     ASSERT_TRUE(bom.ok()) << bom.error().message;
     EXPECT_TRUE(bom.value().rows.empty());

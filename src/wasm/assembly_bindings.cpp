@@ -3485,7 +3485,7 @@ val asmDragMove(std::uint32_t handle, val target) {
         const a::Transform world = take(s.drag->worldPlacement(s.dragPath));
         out.set("placement", transformToJs(world));
         out.set("grabbed", jsVec(world.applyToPoint(s.dragLocal)));
-        out.set("placements", placedToJs(*s.drag, take(s.drag->placedParts())));
+        out.set("placements", placedToJs(*s.drag, take(s.drag->placedParts(nullptr, nullptr, true))));
         return success(out);
     });
 }

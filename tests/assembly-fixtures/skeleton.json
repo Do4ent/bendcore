@@ -1,0 +1,235 @@
+{
+ "features": [
+  {
+   "id": "Outline",
+   "label": "Outline",
+   "links": {},
+   "options": {
+    "contour": "closed",
+    "plane": "XY"
+   },
+   "parameters": {
+    "offset": "0",
+    "originX": "0",
+    "originY": "0",
+    "originZ": "0"
+   },
+   "references": {
+    "derived": [],
+    "face": [],
+    "projected": []
+   },
+   "sketch": {
+    "constraints": [],
+    "geometry": [
+     {
+      "center": -1,
+      "construction": false,
+      "counterClockwise": true,
+      "end": 1,
+      "projection": -1,
+      "radius": "1",
+      "start": 0,
+      "type": "line"
+     },
+     {
+      "center": -1,
+      "construction": false,
+      "counterClockwise": true,
+      "end": 2,
+      "projection": -1,
+      "radius": "1",
+      "start": 1,
+      "type": "line"
+     },
+     {
+      "center": -1,
+      "construction": false,
+      "counterClockwise": true,
+      "end": 3,
+      "projection": -1,
+      "radius": "1",
+      "start": 2,
+      "type": "line"
+     },
+     {
+      "center": -1,
+      "construction": false,
+      "counterClockwise": true,
+      "end": 0,
+      "projection": -1,
+      "radius": "1",
+      "start": 3,
+      "type": "line"
+     }
+    ],
+    "points": [
+     {
+      "fixed": true,
+      "x": "0",
+      "y": "0"
+     },
+     {
+      "fixed": true,
+      "x": "W",
+      "y": "0"
+     },
+     {
+      "fixed": true,
+      "x": "W",
+      "y": "D"
+     },
+     {
+      "fixed": true,
+      "x": "0",
+      "y": "D"
+     }
+    ],
+    "regions": []
+   },
+   "suppressed": false,
+   "type": "Sketch"
+  },
+  {
+   "id": "Bore",
+   "label": "Bore",
+   "links": {},
+   "options": {
+    "contour": "closed",
+    "plane": "XY"
+   },
+   "parameters": {
+    "offset": "0",
+    "originX": "0",
+    "originY": "0",
+    "originZ": "0"
+   },
+   "references": {
+    "derived": [],
+    "face": [],
+    "projected": []
+   },
+   "sketch": {
+    "constraints": [
+     {
+      "a": 1,
+      "b": -1,
+      "c": -1,
+      "type": "radius",
+      "value": "R"
+     }
+    ],
+    "geometry": [
+     {
+      "center": 0,
+      "construction": false,
+      "counterClockwise": true,
+      "end": -1,
+      "projection": -1,
+      "radius": "1",
+      "start": -1,
+      "type": "circle"
+     }
+    ],
+    "points": [
+     {
+      "fixed": true,
+      "x": "W/2",
+      "y": "D/2"
+     }
+    ],
+    "regions": []
+   },
+   "suppressed": false,
+   "type": "Sketch"
+  },
+  {
+   "id": "Top",
+   "label": "Top",
+   "links": {},
+   "options": {
+    "axis": "edge",
+    "base": "XY",
+    "flip": "false",
+    "method": "offset",
+    "tangent": "line"
+   },
+   "parameters": {
+    "angle": "0",
+    "offset": "H"
+   },
+   "references": {
+    "edge": [],
+    "face": [],
+    "face2": [],
+    "vertex1": [],
+    "vertex2": [],
+    "vertex3": []
+   },
+   "suppressed": false,
+   "type": "DatumPlane"
+  },
+  {
+   "id": "Spine",
+   "label": "Spine",
+   "links": {},
+   "options": {
+    "method": "Z"
+   },
+   "parameters": {},
+   "references": {
+    "edge": [],
+    "face": []
+   },
+   "suppressed": false,
+   "type": "DatumAxis"
+  }
+ ],
+ "format": "bendcore-part",
+ "publications": [
+  {
+   "feature": "Outline",
+   "id": "Pub001",
+   "kind": "sketch",
+   "name": "Outline"
+  },
+  {
+   "feature": "Bore",
+   "id": "Pub002",
+   "kind": "sketch",
+   "name": "Bore"
+  },
+  {
+   "feature": "Top",
+   "id": "Pub003",
+   "kind": "plane",
+   "name": "Top"
+  },
+  {
+   "feature": "Spine",
+   "id": "Pub004",
+   "kind": "axis",
+   "name": "Spine"
+  }
+ ],
+ "rollback": null,
+ "variables": [
+  {
+   "expression": "40",
+   "name": "W"
+  },
+  {
+   "expression": "20",
+   "name": "D"
+  },
+  {
+   "expression": "15",
+   "name": "H"
+  },
+  {
+   "expression": "3",
+   "name": "R"
+  }
+ ],
+ "version": 30
+}

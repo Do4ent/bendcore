@@ -796,3 +796,13 @@ Playwright `tests/e2e-assembly/in_context.spec.ts` (деталь «до гран
 - Таблицы крепежа требуют сверки с официальными изданиями (`FASTENERS.md`, раздел 1); панель
   показывает это у стандарта со статусом `verified = false`.
 - Сквозной тест есть только для Chromium.
+
+## Скелет и компоновка (B2)
+
+Кнопка `tab-skeleton` (группа «Компоненты») открывает панель `skeleton-panel` (`SkeletonPanel.tsx`, логика —
+`skeleton.ts`): вставка скелета (`skeleton-input`), список и публикация элементов выбранной детали
+(`publication-name`, `publication-feature`, `publish-feature`, `publish-element` — по грани или ребру, выбранным в окне),
+новая деталь от скелета (`skeleton-source`, `skeleton-sketch`, `skeleton-upto`, `skeleton-distance`,
+`skeleton-create`), копирование в деталь «в контексте» (`copy-source`, `copy-pub-*`, `copy-apply`), компоновка
+(`layout-input`, `layout-info` с `data-dof`, `layout-dimension`, `layout-value`, `layout-drive`, `layout-sweep`,
+`layout-parts`, `layout-remove`). Скелет рисуется с прозрачностью 0,18.

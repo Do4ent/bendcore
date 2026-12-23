@@ -124,6 +124,11 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_adaptive.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_adaptive PROPERTIES TIMEOUT 600)
+  # Skeleton, published geometry, part from the skeleton and layout sketch (B2, docs/assembly/SKELETON.md).
+  add_test(NAME wasm_assembly_skeleton
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_skeleton.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_skeleton PROPERTIES TIMEOUT 600)
   # STEP/IGES insertion and import give the same document text byte for byte (replay of the edit
   # journal after a worker crash, docs/assembly/ASSEMBLY_DOCUMENT.md, section 10, «Встроенный
   # BRep»); in a build with BENDCORE_WASM_THREADS=ON the same test runs the -mt module.
