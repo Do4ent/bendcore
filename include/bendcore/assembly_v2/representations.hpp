@@ -1,6 +1,6 @@
 #pragma once
 
-// Simplified representations of an assembly (docs/assembly/LARGE_ASSEMBLIES.md): the rules that
+// Representations of an assembly for large models (docs/assembly/LARGE_ASSEMBLIES.md): the rules that
 // exclude components; stored in the assembly file (format v23). Paths are occurrence paths from
 // the top level.
 

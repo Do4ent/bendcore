@@ -30,9 +30,11 @@ export type AssemblyPanel =
   | 'visualization'
   | 'display'
   | 'sensors'
-  | 'motion';
+  | 'motion'
+  | 'large';
 
 export const PANEL_ICONS: Record<AssemblyPanel, string> = {
+  large: 'component-properties',
   mate: 'mate',
   fasteners: 'fastener',
   interference: 'interference',
@@ -343,6 +345,7 @@ export function assemblyRibbon(
       label: t('ribbon.tab.analysis'),
       groups: [
         { id: 'check', label: t('ribbon.group.check'), items: [panel('interference'), panel('clearance'), panel('coaxiality'), panel('mass'), panel('bom'), panel('compare')] },
+        { id: 'large', label: t('ribbon.group.large'), items: [panel('large')] },
         { id: 'presentation', label: t('ribbon.group.presentation'), items: [panel('explode'), panel('display'), panel('visualization')] },
         { id: 'sensors', label: t('ribbon.group.sensors'), items: [panel('sensors')] },
         { id: 'motion', label: t('ribbon.group.motion'), items: [panel('motion')] },

@@ -52,6 +52,14 @@ TEST(LargeAssemblyPerformance, TenThousandOccurrencesFiveHundredParts) {
             TopoDS_Shape s = i % 3 == 0   ? cut(box(-a, -a, 0, 2 * a, 2 * a, h), cylinder(0, 0, -1, a / 3, h + 2))
                              : i % 3 == 1 ? bushing(a, a / 2, h + 0.01 * i)
                                           : cylinder(0, 0, 0, a / 2, h * 3 + 0.01 * i);
+            // BENDCORE_LARGE_HOLES = n: the plates get n x n small holes (heavier parts).
+            if (const int n = envInt("BENDCORE_LARGE_HOLES", 0); i % 3 == 0 && n > 0)
+                for (int x = 0; x < n; ++x)
+                    for (int y = 0; y < n; ++y) {
+                        const double pitch = 1.4 * a / n;
+                        const double px = -0.7 * a + pitch * (x + 0.5), py = -0.7 * a + pitch * (y + 0.5);
+                        if (std::hypot(px, py) > a / 3 + pitch / 4) s = cut(s, cylinder(px, py, -1, pitch / 5, h + 2));
+                    }
             shapes.push_back(s);
             defs.push_back(doc.addPart("Part" + std::to_string(i), {s, nullptr}).value());
         }
@@ -105,6 +113,18 @@ TEST(LargeAssemblyPerformance, TenThousandOccurrencesFiveHundredParts) {
                   << copy.pendingGeometry() << "\n";
         if (pass == 0) doc = copy;  // the mated parts stay parsed
     }
+    t0 = std::chrono::steady_clock::now();
+    {
+        const auto full = AssemblyDocument::fromJson(text, LoadOptions{});
+        ASSERT_TRUE(full.ok()) << full.error().message;
+        std::cout << "[large] full open " << seconds(t0) << " s, peak " << peakMegabytes() << " MB\n";
+    }
+    SimplifyRules internal;
+    internal.excludeInternal = true;
+    t0 = std::chrono::steady_clock::now();
+    const auto hidden = evaluateRules(doc, internal);
+    ASSERT_TRUE(hidden.ok()) << hidden.error().message;
+    std::cout << "[large] internal parts by rays " << seconds(t0) << " s, excluded " << hidden.value().size() << "\n";
     SimplifyRules rules;
     rules.minSize = 20.0;
     t0 = std::chrono::steady_clock::now();

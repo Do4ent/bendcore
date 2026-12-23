@@ -104,7 +104,7 @@ Result<std::vector<Exclusion>> evaluate(const AssemblyDocument& doc, const std::
         candidates.push_back(i);
     }
     if (!rules.excludeInternal) return out;
-    // Visibility among the remaining parts, on the middle level of detail.
+    // Visibility among the remaining parts, on the coarsest level of detail.
     std::vector<std::vector<Triangle>> surfaces(candidates.size());
     std::vector<Triangle> all;
     for (std::size_t k = 0; k < candidates.size(); ++k) {
@@ -112,7 +112,7 @@ Result<std::vector<Exclusion>> evaluate(const AssemblyDocument& doc, const std::
         const auto cache = doc.geometryCache(p.definition);
         if (!cache)
             return Error{ErrorCode::InvalidInput, "part '" + doc.definitionInfo(p.definition).name + "' has no geometry"};
-        appendTriangles(cache->lods[cache->lods.size() / 2], p.world, surfaces[k]);
+        appendTriangles(cache->lods.back(), p.world, surfaces[k]);
         all.insert(all.end(), surfaces[k].begin(), surfaces[k].end());
     }
     const TriangleBvh scene(std::move(all));
