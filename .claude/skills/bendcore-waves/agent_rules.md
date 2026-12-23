@@ -11,6 +11,7 @@
 - WASM: source /root/emsdk/emsdk_env.sh; st — OCCT /home/user/bendcore/third_party/occt-install-wasm-checked, mt — -DBENDCORE_WASM_THREADS=ON и occt-install-wasm-mt (смотри scripts/accept_branch.sh, как конфигурируются build-wasm-all и build-wasm-mt). node-тесты tests/wasm/*.test.mjs в st и mt; добавь свой node-тест в cmake/wasm_modeling.cmake.
 - UI: React + three.js (src/ui/modeling, src/ui/kernel/KernelViewport.tsx), лента, панели, дерево. Playwright: web/part-modeler/playwright.config.ts, --trace off, PLAYWRIGHT_CHROMIUM_EXECUTABLE=/opt/pw-browsers/chromium-1243/chrome-linux64/chrome, переменные BENDCORE_*_WASM_DIR на свои каталоги, st (BENDCORE_WASM_MT=off) и mt. Используй свой порт (PORT/переменную из конфига), чтобы не мешать другим агентам. Перед щелчком по модели в тесте жди data-frames и data-pick-mode вьюпорта.
 - npx tsc --noEmit -p . и npx jest — зелёные. Если в worktree нет node_modules (или в нём нет three, @tabler/icons) — `ln -s /home/user/bendcore/node_modules node_modules` перед Jest и tsc; не устанавливай пакеты.
+- Scratchpad общий для всех агентов: временные файлы и скрипты — только в своём подкаталоге scratchpad/<имя-этапа>/; чужие файлы не читай, не правь и не запускай.
 - Диск общий и ограничен: после проверки удаляй build-wasm-*; не держи больше одной копии сборки. При «No space left» удаляй свои артефакты.
 - Коммить в свою ветку worktree с трейлером в конце каждого сообщения:
   Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
