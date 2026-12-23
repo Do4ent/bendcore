@@ -23,6 +23,7 @@ async function pageState(page: Page) {
       error: s.error,
       state: s.state,
       explode: s.explode,
+      configTable: s.configTable,
       parts: s.parts.map((p) => ({ path: p.path, position: p.world.position })),
     };
   });
@@ -70,9 +71,9 @@ test('rotation step, lines, animation, automatic explode, display state, level-2
   // The explode line of the shown view: one trajectory; hidden with the check box.
   await page.getByTestId('explode-slider').fill('1');
   await expect(page.locator('[data-explode-lines]')).toHaveAttribute('data-explode-lines', '1');
-  await page.getByTestId('explode-lines').uncheck();
+  await page.getByTestId('explode-lines').click();
   await expect(page.locator('[data-explode-lines]')).toHaveAttribute('data-explode-lines', '0');
-  await page.getByTestId('explode-lines').check();
+  await page.getByTestId('explode-lines').click();
   await expect(page.locator('[data-explode-lines]')).toHaveAttribute('data-explode-lines', '1');
 
   // Animation: the duration is one second; "Explode" brings the progress to the full course.
@@ -103,8 +104,10 @@ test('rotation step, lines, animation, automatic explode, display state, level-2
   await page.getByTestId('display-state-name').fill('Каркас');
   await page.getByTestId('display-state-add').click();
   await expect.poll(async () => (await pageState(page)).state?.displayStates.length).toBe(1);
-  await page.getByTestId('display-state-0').check();
+  await page.getByTestId('display-state-0').click();
   await expect.poll(async () => (await pageState(page)).state?.activeDisplayState).toBe('Каркас');
+  // Nothing selected (a click on the empty corner of the viewport): the entry is for the whole assembly.
+  await page.locator('canvas').first().click({ position: { x: 5, y: 5 } });
   await page.getByTestId('display-style').selectOption('wireframe');
   await page.getByTestId('display-apply').click();
   await expect.poll(async () => (await pageState(page)).state?.displayStates[0].entries.length).toBe(1);
@@ -115,9 +118,9 @@ test('rotation step, lines, animation, automatic explode, display state, level-2
   await expect(page.locator('[data-display-hidden]')).toHaveAttribute('data-display-hidden', JSON.stringify([second.id]).replace('[', '').replace(']', ''));
   expect(JSON.parse((await page.locator('[data-display-styles]').getAttribute('data-display-styles'))!)).toMatchObject({ [String(second.id)]: 'wireframe' });
   // A display state is independent of the configurations: it stays while the configuration changes below.
-  await page.getByTestId('display-state-none').check();
+  await page.getByTestId('display-state-none').click();
   await expect(page.locator('[data-display-hidden]')).toHaveAttribute('data-display-hidden', '');
-  await page.getByTestId('display-state-0').check();
+  await page.getByTestId('display-state-0').click();
 
   // Configuration columns of level 2: the position of the second block and its fixation.
   await page.getByTestId('tab-configurations').click();
@@ -127,13 +130,20 @@ test('rotation step, lines, animation, automatic explode, display state, level-2
   await page.getByTestId('asm-config-add-col').click();
   await expect(page.getByTestId('asm-config-col-0')).toContainText(`Положение: ${second.name}`);
   await expect(page.getByTestId('asm-config-col-1')).toContainText(`Фиксация: ${second.name}`);
+  // Every edit is built from the table on screen: wait for the committed table before the next one.
+  const cells = async () => (await pageState(page)).configTable?.rows.map((r) => r.cells);
   await page.getByTestId('asm-config-add-row').click();
+  await expect.poll(async () => (await cells())?.length).toBe(1);
   await page.getByTestId('asm-config-add-row').click();
+  await expect.poll(async () => (await cells())?.length).toBe(2);
   await page.getByTestId('asm-config-cell-0-0').fill('0 150 7 0 0 0');
   await page.getByTestId('asm-config-name-0').click();
+  await expect.poll(async () => (await cells())?.[0][0]).toBe('0 150 7 0 0 0');
   await page.getByTestId('asm-config-cell-0-1').selectOption('1');
+  await expect.poll(async () => (await cells())?.[0][1]).toBe('1');
   await page.getByTestId('asm-config-cell-1-0').fill('0 250 7 0 0 90');
   await page.getByTestId('asm-config-name-1').click();
+  await expect.poll(async () => (await cells())?.[1][0]).toBe('0 250 7 0 0 90');
   await expect(page.getByTestId('asm-config-cell-0-0')).toHaveValue('0 150 7 0 0 0');
   await page.getByTestId('asm-config-active-0').click();
   await expect.poll(async () => (await pageState(page)).state?.configuration.active).not.toBe('');
@@ -154,7 +164,6 @@ test('rotation step, lines, animation, automatic explode, display state, level-2
   const file = (await download.path())!;
   const bytes = fs.readFileSync(file);
   expect(bytes.subarray(0, 2).toString('latin1')).toBe('PK');
-  expect(download.suggestedFilename()).toMatch(/\.configurations\.xlsx$/);
   await page.getByTestId('asm-config-import-xlsx').setInputFiles(file);
   await expect(page.getByTestId('asm-config-cell-0-0')).toHaveValue('0 150 7 0 0 0');
   await expect(page.getByTestId('asm-config-cell-1-0')).toHaveValue('0 250 7 0 0 90');

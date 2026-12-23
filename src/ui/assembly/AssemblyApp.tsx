@@ -178,6 +178,8 @@ export interface AssemblyPageState {
   clearance: ClearanceReport | null;
   coaxiality: CoaxialityReport | null;
   explode: { view: number | null; progress: number };
+  /** The configuration table of the panel (loaded while the panel is open). */
+  configTable: AssemblyConfigurationTableInfo | null;
   /** Level-2 analysis (docs/assembly/ANALYSIS.md, sections 8-10): refreshed with every state. */
   sensors: SensorReport | null;
   visualization: VisualizationReport | null;
@@ -1760,6 +1762,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     clearance,
     coaxiality,
     explode,
+    configTable,
     sensors: sensorReport,
     visualization: vizReport,
     comparison,
