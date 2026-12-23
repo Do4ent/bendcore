@@ -29,6 +29,8 @@ import type {
   OccurrenceInfo,
   PartProperties,
 } from '../../wasm/bendcore_assembly_api.mjs';
+import type { PartSource } from '../app/editorHost';
+import type { LibraryItem } from './userLibrary';
 import { bomTableRows, circleCurve, parseNumberRows } from './assemblyMath';
 import type { V3 } from './assemblyMath';
 import { massText } from './labels';
@@ -579,7 +581,11 @@ export const StandardPartPanel: React.FC<StandardPartPanelProps> = ({ kernel, on
   const [chosen, setChosen] = useState('');
   const family = catalog.find((f) => f.id === familyId) ?? catalog[0];
   const designation = family?.designations.includes(chosen) ? chosen : family?.designations[0] ?? '';
-  const specKey = family && designation ? JSON.stringify({ family: family.id, designation }) : '';
+  const lengths = family?.lengths[designation] ?? [];
+  const [chosenLength, setChosenLength] = useState(0);
+  const length = lengths.includes(chosenLength) ? chosenLength : family?.defaultLengths[designation] ?? 0;
+  const specKey =
+    family && designation ? JSON.stringify({ family: family.id, designation, ...(lengths.length ? { length } : {}) }) : '';
   const [described, setDescribed] = useState<{ key: string; description: StandardPartDescription | null; error: string }>({
     key: '',
     description: null,
@@ -621,6 +627,18 @@ export const StandardPartPanel: React.FC<StandardPartPanelProps> = ({ kernel, on
           ))}
         </select>
       </label>
+      {lengths.length > 0 && (
+        <label className="as-field">
+          {t('assembly.standard.length')}
+          <select value={String(length)} onChange={(e) => setChosenLength(Number(e.target.value))} data-testid="standard-length">
+            {lengths.map((l) => (
+              <option key={l} value={String(l)}>
+                {l}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       {description && (
         <p className="as-muted" data-testid="standard-description">
           {t('assembly.fasteners.mass', { designation: description.designation, mass: massText(description.mass) })}
@@ -638,6 +656,113 @@ export const StandardPartPanel: React.FC<StandardPartPanelProps> = ({ kernel, on
       >
         {t('assembly.standard.insert')}
       </button>
+    </div>
+  );
+};
+
+// ------------------------------------------------------------------ user part library
+
+export interface LibraryPanelProps {
+  items: LibraryItem[];
+  /** Part tabs and recent part files that can be added. */
+  openParts: PartSource[];
+  /** Resolves when the part passed the check and was stored; rejects with the reason. */
+  onAdd: (fileName: string, text: string) => Promise<void>;
+  onRemove: (source: string) => void;
+  onInsert: (item: LibraryItem, configuration: string) => void;
+}
+
+export const LibraryPanel: React.FC<LibraryPanelProps> = ({ items, openParts, onAdd, onRemove, onInsert }) => {
+  const { t } = useI18n();
+  const [source, setSource] = useState('');
+  const [size, setSize] = useState('');
+  const [open, setOpen] = useState('');
+  const [error, setError] = useState('');
+  const item = items.find((i) => i.source === source) ?? items[0];
+  const configuration = item?.sizes.some((c) => c.designation === size) ? size : item?.sizes[0]?.designation ?? '';
+  const add = (fileName: string, text: string) =>
+    onAdd(fileName, text).then(
+      () => setError(''),
+      (e: unknown) => setError((e as Error).message),
+    );
+  return (
+    <div className="as-panel" data-testid="library-panel">
+      <h2>{t('assembly.library.title')}</h2>
+      <p className="as-hint">{t('assembly.library.hint')}</p>
+      <label className="as-field">
+        {t('assembly.library.file')}
+        <input
+          type="file"
+          accept=".json"
+          data-testid="library-file"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (file) void file.text().then((text) => add(file.name, text));
+          }}
+        />
+      </label>
+      {openParts.length > 0 && (
+        <div className="as-field">
+          <select value={open} onChange={(e) => setOpen(e.target.value)} data-testid="library-open-part">
+            <option value="">{t('assembly.library.fromOpen')}</option>
+            {openParts.map((p, i) => (
+              <option key={p.name} value={String(i)}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            disabled={open === ''}
+            data-testid="library-add-open"
+            onClick={() => {
+              const p = openParts[Number(open)];
+              if (p) void add(p.name, p.text);
+            }}
+          >
+            {t('assembly.library.add')}
+          </button>
+        </div>
+      )}
+      {error && (
+        <p className="as-warn" data-testid="library-error">
+          {error}
+        </p>
+      )}
+      {!item && <p className="as-muted">{t('assembly.library.empty')}</p>}
+      {item && (
+        <>
+          <label className="as-field">
+            {t('assembly.library.part')}
+            <select value={item.source} onChange={(e) => setSource(e.target.value)} data-testid="library-item">
+              {items.map((i) => (
+                <option key={i.source} value={i.source}>
+                  {i.title}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="as-field">
+            {t('assembly.standard.size')}
+            <select value={configuration} onChange={(e) => setSize(e.target.value)} data-testid="library-size">
+              {item.sizes.map((c) => (
+                <option key={c.designation} value={c.designation}>
+                  {c.fullDesignation || c.designation}
+                  {c.name ? ` — ${c.name}` : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="as-muted">{t('assembly.library.references', { names: item.mateReferences.join(', ') })}</p>
+          <button type="button" className="as-primary" onClick={() => onInsert(item, configuration)} data-testid="library-insert">
+            {t('assembly.library.insert')}
+          </button>
+          <button type="button" onClick={() => onRemove(item.source)} data-testid="library-remove">
+            {t('assembly.library.remove')}
+          </button>
+        </>
+      )}
     </div>
   );
 };

@@ -34,7 +34,7 @@ const near = (a, b, rel = 1e-7) => assert.ok(Math.abs(a - b) <= rel * Math.abs(b
 describe('standard parts', () => {
   test('the catalogue lists every family as unverified', () => {
     const catalog = kernel.standardPartCatalog();
-    assert.equal(catalog.length, 13);
+    assert.equal(catalog.length, 31);
     for (const f of catalog) {
       assert.equal(f.verified, false, f.id);
       assert.ok(f.designations.length > 0, f.id);
