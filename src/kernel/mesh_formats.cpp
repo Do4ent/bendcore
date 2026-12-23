@@ -1,6 +1,7 @@
 #include <bendcore/kernel/mesh_formats.hpp>
 
 #include "occt_failure.hpp"
+#include "scratch_directory.hpp"
 #include "temp_xcaf_document.hpp"
 
 #include <algorithm>
@@ -38,45 +39,7 @@ using detail::TempXcafDocument;
 
 namespace {
 
-// Directory in the temporary area for the files an OCCT writer wants by name; removed with
-// everything in it.
-class ScratchDirectory {
-public:
-    ScratchDirectory() {
-        static std::atomic<unsigned long> counter{0};
-        std::error_code ec;
-        const std::filesystem::path base = std::filesystem::temp_directory_path(ec);
-        if (ec) {
-            error_ = "no temporary directory: " + ec.message();
-            return;
-        }
-        std::random_device rd;
-        for (int attempt = 0; attempt < 8 && path_.empty(); ++attempt) {
-            const std::filesystem::path candidate =
-                base / ("bendcore-mesh-" + std::to_string(rd()) + "-" + std::to_string(++counter));
-            if (std::filesystem::create_directory(candidate, ec)) {
-                path_ = candidate;
-            }
-        }
-        if (path_.empty()) error_ = "cannot create a temporary directory";
-    }
-    ~ScratchDirectory() {
-        if (!path_.empty()) {
-            std::error_code ec;
-            std::filesystem::remove_all(path_, ec);
-        }
-    }
-    ScratchDirectory(const ScratchDirectory&) = delete;
-    ScratchDirectory& operator=(const ScratchDirectory&) = delete;
-
-    bool ok() const { return !path_.empty(); }
-    const std::string& error() const { return error_; }
-    std::string file(const std::string& name) const { return (path_ / name).string(); }
-
-private:
-    std::filesystem::path path_;
-    std::string error_;
-};
+using detail::ScratchDirectory;
 
 bool readFile(const std::string& path, std::string& out) {
     std::ifstream in(path, std::ios::binary);

@@ -5,6 +5,7 @@
 #include "memory_stream.hpp"
 #include "occt_fault_guard.hpp"
 #include "step_preflight.hpp"
+#include "scratch_directory.hpp"
 #include "temp_xcaf_document.hpp"
 
 #include <algorithm>
@@ -18,6 +19,7 @@
 #include <map>
 #include <optional>
 #include <random>
+#include <set>
 #include <sstream>
 #include <utility>
 #include <vector>
@@ -45,6 +47,7 @@
 #include <NCollection_Sequence.hxx>
 #include <Quantity_Color.hxx>
 #include <Quantity_ColorRGBA.hxx>
+#include <STEPCAFControl_ExternFile.hxx>
 #include <STEPCAFControl_Reader.hxx>
 #include <STEPCAFControl_Writer.hxx>
 #include <STEPConstruct_Tool.hxx>
@@ -1133,6 +1136,195 @@ Result<std::string> writeStepAssembly(const AssemblyDocument& document, const As
         return R::failure(ErrorCode::OperationFailed, failureText(failure));
     } catch (const std::exception& e) {
         return R::failure(ErrorCode::OperationFailed, e.what());
+    }
+}
+
+// ====================================================================== STEP file sets
+
+namespace {
+
+// The multi-file writer gives no NAUO names, so the attributes of the document are applied to
+// the main model by the product of the parent assembly (definition names are unique here) and
+// the order of its components.
+void applySetAttributes(const Handle(Interface_InterfaceModel)& model, const AssemblyDocument& doc) {
+    std::map<std::string, std::size_t> byName;
+    for (std::size_t i = 0; i < doc.definitions.size(); ++i) byName[doc.definitions[i].name] = i;
+    std::vector<std::size_t> next(doc.definitions.size(), 0);
+    for (int e = 1; e <= model->NbEntities(); ++e) {
+        const Handle(Standard_Transient) entity = model->Value(e);
+        if (const auto product = Handle(StepBasic_Product)::DownCast(entity); !product.IsNull()) {
+            if (product->Name().IsNull()) continue;
+            const auto it = byName.find(stepText(product->Name(), true));
+            if (it == byName.end()) continue;
+            const AssemblyDefinition& d = doc.definitions[it->second];
+            product->SetId(stepString(d.productId.value_or(d.name)));
+            product->SetDescription(stepString(d.description));
+            continue;
+        }
+        const auto nauo = Handle(StepRepr_NextAssemblyUsageOccurrence)::DownCast(entity);
+        if (nauo.IsNull() || nauo->RelatingProductDefinition().IsNull()) continue;
+        const Handle(StepBasic_ProductDefinition) parent = nauo->RelatingProductDefinition();
+        const auto it = byName.find(stepText(parent->Formation()->OfProduct()->Name(), true));
+        if (it == byName.end() || next[it->second] >= doc.definitions[it->second].components.size()) continue;
+        const AssemblyComponent& c = doc.definitions[it->second].components[next[it->second]++];
+        const Handle(TCollection_HAsciiString) id = c.instanceId.empty() ? nauo->Id() : stepString(c.instanceId);
+        nauo->Init(id, stepString(c.name), true, stepString(c.description), nauo->RelatingProductDefinitionAP242(),
+                   nauo->RelatedProductDefinitionAP242(), c.referenceDesignator.has_value(),
+                   c.referenceDesignator ? stepString(*c.referenceDesignator) : Handle(TCollection_HAsciiString)());
+    }
+}
+
+// Definitions with distinct names that are plain file names: the writer names the external
+// files after the products.
+AssemblyDocument withUniqueNames(AssemblyDocument doc) {
+    std::set<std::string> used;
+    for (AssemblyDefinition& d : doc.definitions) {
+        std::string base = d.name.empty() ? std::string("part") : d.name;
+        if (!d.productId) d.productId = base;
+        for (char& c : base) {
+            if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' ||
+                static_cast<unsigned char>(c) < 32) {
+                c = '_';
+            }
+        }
+        std::string name = base;
+        for (int n = 2; !used.insert(name).second; ++n) name = base + " (" + std::to_string(n) + ")";
+        d.name = name;
+    }
+    return doc;
+}
+
+bool isPlainFileName(const std::string& name) {
+    return !name.empty() && name != "." && name != ".." && name.find('/') == std::string::npos &&
+           name.find('\\') == std::string::npos && name.find('\0') == std::string::npos;
+}
+
+}  // namespace
+
+Result<std::vector<StepFile>> writeStepAssemblySet(const AssemblyDocument& document, const std::string& stem,
+                                                   const AssemblyWriteOptions& options) {
+    using R = Result<std::vector<StepFile>>;
+    try {
+        if (!isPlainFileName(stem)) return R::failure(ErrorCode::InvalidInput, "STEP file set: bad file name '" + stem + "'");
+        auto checked = checkStructure(document);
+        if (!checked) return R(checked.error());
+        for (const AssemblyDefinition& d : document.definitions) {
+            if (!d.pmi.empty()) return R::failure(ErrorCode::Unsupported, "PMI cannot be written into a STEP file set");
+        }
+        TempXcafDocument xcaf;
+        const AssemblyDocument named = withUniqueNames(document);
+        DocumentToXcaf builder(named, xcaf);
+        if (auto built = builder.build(); !built) return R(built.error());
+        builder.useDocumentNames();
+        detail::ScratchDirectory dir;
+        if (!dir.ok()) return R::failure(ErrorCode::IoError, dir.error());
+
+        STEPCAFControl_Writer writer;
+        writer.SetNameMode(true);
+        writer.SetColorMode(true);
+        writer.SetLayerMode(true);
+        writer.SetDimTolMode(false);
+        DESTEP_Parameters params;
+        params.InitFromStatic();
+        params.WriteSchema = toOcctSchema(options.schema);
+        params.WriteUnit = toOcctUnit(options.fileUnit);
+        const std::string prefix = stem + "_";
+        if (!writer.Transfer(xcaf.doc(), params, STEPControl_AsIs, prefix.c_str())) {
+            return R::failure(ErrorCode::OperationFailed, "STEPCAFControl_Writer could not transfer the document");
+        }
+        applySetAttributes(writer.ChangeWriter().WS()->Model(), named);
+        const std::string mainName = stem + ".stp";
+        const IFSelect_ReturnStatus status = writer.Write(dir.file(mainName).c_str());
+        if (status != IFSelect_RetDone) {
+            return R::failure(ErrorCode::IoError, "STEP write failed (IFSelect status " + std::to_string(status) + ")");
+        }
+        std::vector<StepFile> out;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(dir.path())) {
+            if (!entry.is_regular_file()) continue;
+            StepFile file;
+            file.name = entry.path().filename().string();
+            if (!dir.read(file.name, file.data) || file.data.empty()) {
+                return R::failure(ErrorCode::IoError, "STEP file '" + file.name + "' cannot be read back");
+            }
+            out.push_back(std::move(file));
+        }
+        std::sort(out.begin(), out.end(), [&](const StepFile& a, const StepFile& b) {
+            if ((a.name == mainName) != (b.name == mainName)) return a.name == mainName;
+            return a.name < b.name;
+        });
+        if (out.empty() || out.front().name != mainName) {
+            return R::failure(ErrorCode::IoError, "STEPCAFControl_Writer wrote no main file");
+        }
+        return out;
+    } catch (const Standard_Failure& failure) {
+        return R::failure(ErrorCode::OperationFailed, failureText(failure));
+    } catch (const std::exception& e) {
+        return R::failure(ErrorCode::OperationFailed, e.what());
+    }
+}
+
+Result<AssemblyDocument> readStepAssemblySet(const std::vector<StepFile>& files, const std::string& mainName) {
+    using R = Result<AssemblyDocument>;
+    try {
+        std::set<std::string> names;
+        for (const StepFile& f : files) {
+            if (!isPlainFileName(f.name)) return R::failure(ErrorCode::InvalidInput, "STEP file set: bad file name '" + f.name + "'");
+            if (!names.insert(f.name).second) return R::failure(ErrorCode::InvalidInput, "STEP file set: '" + f.name + "' given twice");
+        }
+        if (!names.count(mainName)) return R::failure(ErrorCode::InvalidInput, "STEP file set has no file '" + mainName + "'");
+        detail::ScratchDirectory dir;
+        if (!dir.ok()) return R::failure(ErrorCode::IoError, dir.error());
+        for (const StepFile& f : files) {
+            const MemoryByteSource source(f.data);
+            if (auto tooLarge = detail::stepSizeLimitMessage(f.data.size(), kStepDefaultMaxInputBytes)) {
+                return R::failure(ErrorCode::InvalidInput, f.name + ": " + *tooLarge);
+            }
+            if (auto invalid = detail::findInvalidStepCharacter(source)) {
+                return R::failure(ErrorCode::ParseError, f.name + ": " + *invalid);
+            }
+            std::ofstream out(dir.file(f.name), std::ios::binary);
+            out.write(f.data.data(), static_cast<std::streamsize>(f.data.size()));
+            if (!out) return R::failure(ErrorCode::IoError, "STEP file set: cannot write '" + f.name + "'");
+        }
+        return detail::callConvertingFaults<R>([&]() -> R {
+            TempXcafDocument xcaf;
+            STEPCAFControl_Reader reader;
+            reader.SetNameMode(true);
+            reader.SetColorMode(true);
+            reader.SetLayerMode(true);
+            const IFSelect_ReturnStatus status = reader.ReadFile(dir.file(mainName).c_str());
+            if (status != IFSelect_RetDone) {
+                return R::failure(ErrorCode::ParseError,
+                                  "STEP input could not be parsed (IFSelect status " + std::to_string(status) + ")");
+            }
+            if (!reader.Transfer(xcaf.doc())) {
+                return R::failure(ErrorCode::OperationFailed, "STEP roots could not be transferred to XCAF");
+            }
+            for (NCollection_DataMap<TCollection_AsciiString, Handle(STEPCAFControl_ExternFile)>::Iterator it(
+                     reader.ExternFiles());
+                 it.More(); it.Next()) {
+                if (it.Value()->GetLoadStatus() != IFSelect_RetDone) {
+                    return R::failure(ErrorCode::IoError, std::string("STEP file set: external file '") +
+                                                              it.Key().ToCString() + "' is not in the set");
+                }
+            }
+            NCollection_Sequence<TDF_Label> free;
+            xcaf.shapes()->GetFreeShapes(free);
+            if (free.Length() == 0) return R::failure(ErrorCode::OperationFailed, "STEP transfer produced no shapes");
+            AssemblyDocument out;
+            const StepAttributes attributes = collectStepAttributes(reader, xcaf.shapes());
+            XcafToDocument converter(xcaf, attributes, out);
+            for (int i = 1; i <= free.Length(); ++i) {
+                auto root = converter.convert(free.Value(i));
+                if (!root) return R(root.error());
+                out.roots.push_back(root.value());
+            }
+            return out;
+        });
+    } catch (const Standard_Failure& failure) {
+        return R::failure(detail::faultOr(failure, ErrorCode::ParseError), "STEP input is malformed: " + failureText(failure));
+    } catch (const std::exception& e) {
+        return R::failure(ErrorCode::ParseError, std::string("STEP input is malformed: ") + e.what());
     }
 }
 

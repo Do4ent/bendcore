@@ -202,6 +202,28 @@ Result<AssemblyDocument> readStepAssembly(const ByteSource& data);
 Result<std::string> writeStepAssembly(const AssemblyDocument& document,
                                       const AssemblyWriteOptions& options = {});
 
+// ------------------------------------------------------------------------------- STEP file sets
+// An assembly as a set of STEP files (docs/kernel/XCAF_IO.md, "STEP with external references"):
+// the main file holds the product structure and refers to one file per part through
+// DOCUMENT_FILE entities (STEPCAFControl_Writer multi-file mode).
+
+struct StepFile {
+    std::string name;  // file name without directories
+    std::string data;  // STEP text
+};
+
+// The first file of the result is the main file `<stem>.stp`; the others are the external part
+// files `<stem>_N.stp`. Names, colours and layers are written; PRODUCT id and description and
+// PMI are not (the multi-file writer has no attribute pass), PMI is refused (Unsupported).
+// Errors as writeStepAssembly(); a stem that is not a plain file name -> InvalidInput.
+Result<std::vector<StepFile>> writeStepAssemblySet(const AssemblyDocument& document, const std::string& stem,
+                                                   const AssemblyWriteOptions& options = {});
+
+// Reads the file `mainName` of the set with every file it refers to. Errors: InvalidInput (no
+// such file, a name with directories or a repeated name), ParseError, and a part whose external
+// file is not in the set -> IoError naming the file.
+Result<AssemblyDocument> readStepAssemblySet(const std::vector<StepFile>& files, const std::string& mainName);
+
 // ------------------------------------------------------------------------------- IGES
 // IGES 5.3 through IGESCAFControl (docs/kernel/XCAF_IO.md, "IGES"). Names and colours are
 // carried; IGES has no product structure comparable to STEP, so the reader returns what
