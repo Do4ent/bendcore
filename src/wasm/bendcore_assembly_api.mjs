@@ -21,6 +21,13 @@ import { KernelError, faceOfTriangle } from './bendcore_kernel_api.mjs';
 
 export { KernelError, faceOfTriangle };
 
+/** Typed arrays of points and times become plain arrays (the module reads arrays). */
+function traceSpec(spec) {
+  if (spec === null || typeof spec !== 'object') return spec;
+  const plain = (v) => (ArrayBuffer.isView(v) ? Array.from(v) : v);
+  return { ...spec, points: plain(spec.points), times: plain(spec.times) };
+}
+
 function unwrap(result) {
   if (!result.ok) throw new KernelError(result.code, result.message);
   return result.value;
@@ -638,6 +645,11 @@ export class AssemblyDocumentHandle {
     return this.#call('asmRunMotion', options ?? null);
   }
 
+  /** A trajectory as a sketch curve (the same as AssemblyKernel.traceSketch; here for the page, which holds a document). */
+  traceSketch(spec) {
+    return unwrap(this.#module.asmTraceSketch(traceSpec(spec)));
+  }
+
   /** Sensors (section 9): { sensors: [{ id, name, kind, condition, status, value, unit, ... }], alerts, newAlerts }. */
   sensors() {
     return this.#call('asmSensors');
@@ -755,7 +767,7 @@ export class AssemblyKernel {
 
   /** A trajectory as a sketch curve: { points, times?, origin?, xAxis?, normal?, tolerance? } -> { points, sketch, ... }. */
   traceSketch(spec) {
-    return unwrap(this.#module.asmTraceSketch(spec));
+    return unwrap(this.#module.asmTraceSketch(traceSpec(spec)));
   }
 
   createDocument(name = 'Assembly') {

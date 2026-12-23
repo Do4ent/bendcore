@@ -2563,14 +2563,10 @@ val sketchDataToJs(const m::SketchData& d) {
     for (const m::SketchGeometryDef& g : d.geometry) {
         val x = val::object();
         x.set("type", std::string(m::toString(g.type)));
-        x.set("start", g.start);
-        x.set("end", g.end);
-        x.set("center", g.center);
-        x.set("radius", g.radius);
-        x.set("counterClockwise", g.counterClockwise);
         x.set("construction", g.construction);
-        x.set("projection", g.projection);
-        x.set("poles", idArray(g.poles));
+        val poles = val::array();
+        for (int pole : g.poles) poles.call<void>("push", pole);
+        x.set("poles", poles);
         val tangents = val::array();
         for (const m::SketchTangentDef& t : g.tangents) {
             val y = val::object();

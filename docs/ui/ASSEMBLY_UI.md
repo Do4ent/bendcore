@@ -344,6 +344,43 @@ components»: вал в отверстии — угол между верхни�
   (порт `ASSEMBLY_PAGE_PORT=3253`): остановка у зазора 20 мм, подсветка и сигнал, толкание на движение
   минус зазор с отменой одним шагом, настройка в документе.
 
+## Движение (C2)
+
+Код: `MotionPanel.tsx` (панель), `useMotionStudy.ts` (состояние, воспроизведение, ключевые кадры, запись видео),
+`motion.ts` (чистые функции: графики, позы, видимость, форматы видео, CSV), `videoExport.ts` (MediaRecorder),
+`AssemblyViewport.tsx` (`getCamera`, `setCamera`, `renderNow`, `canvas` в `AssemblyViewportHandle`); расчёт —
+`docs/assembly/MOTION.md`.
+
+- **Лента.** Вкладка «Анализ», группа «Движение»: кнопка `tab-motion` открывает панель `motion-panel`. Переход на другую
+  панель останавливает воспроизведение и возвращает документ в окно; разнесённый вид на этой панели не сбрасывается
+  (нужен для ключевых кадров).
+- **Двигатели.** Список сопряжений, годных для привода («Расстояние» и ориентированный «Угол»), закон (`motor-law`:
+  постоянная скорость, таблица, выражение от `$t`), «Взять текущее» (`motor-take-current`) подставляет измеренное
+  значение сопряжения. Добавление, правка скорости, включение, удаление — шаги истории документа
+  (`doc.addMotor`, `editMotor`, `removeMotor`); состояние — `state.motors`.
+- **Исследование.** Длительность и число шагов (`study-duration`, `study-steps`), точки (`probe-part`, `probe-x/y/z`,
+  `probe-add`; `state.motionStudy`), флажок столкновений, `study-run`. Расчёт идёт на копии в worker; документ не
+  меняется. Результат (`motion-result`, `data-completed`, `data-samples`) — массивы выборок (`MotionResult`).
+- **Графики.** `motion-graph` — SVG положения, скорости или ускорения выбранной точки (`graph-quantity`,
+  `graph-component`, `graph-probe`); `data-min`/`data-max` — границы шкалы; красная точка — текущее время
+  воспроизведения; выборки с недостигнутым допуском производной линией не соединяются. `motion-csv` — таблица CSV.
+- **Траектория.** `trace-make` строит кривую точки в плоскости, перпендикулярной выбранной оси (`trace-plane`), с
+  допуском прореживания; `trace-info` (`data-closed`, `data-points`, `data-deviation`) — сводка, `trace-download` —
+  JSON `{plane, sketch}` для элемента «Эскиз» детали.
+- **Отчёт о столкновениях.** Таблица `collision-report`: время «от … до» и пара компонентов; строка
+  (`collision-row-N`, `data-start`, `data-end`, `data-open`) переводит воспроизведение к началу события.
+- **Воспроизведение.** `playback-source` (расчёт или анимация), `playback-play`, `playback-stop`, ползунок
+  `playback-time`, `playback-clock`. Положения расчёта рисуются из записанных поз (линейно между выборками,
+  slerp для поворота); анимация — из `doc.sampleAnimation`.
+- **Ключевые кадры.** `key-time`, `key-label`, `key-ease`, `key-capture` записывают положения компонентов, видимость
+  (флажки `vis-toggle-ID`: скрытые компоненты не отдаются окну просмотра), камеру окна и текущий разнесённый вид;
+  кадр с тем же временем заменяется; `key-fps`. Правка — шаг истории «Animation».
+- **Видео.** `video-format` (WebM всегда там, где есть `MediaRecorder`; MP4 только если браузер его пишет),
+  `video-export`, `video-progress`, `video-cancel`. Файл скачивается как `<имя сборки>.webm|mp4`. Без `MediaRecorder` —
+  сообщение `video-unsupported`.
+- **Тесты.** Jest `motion.test.ts`, `videoExport.test.ts`; Playwright `tests/e2e-assembly/motion.spec.ts`
+  (порт `PART_MODELER_PORT=3255`).
+
 ## Сохранённые сечения и измерения
 
 Панели «Сохранённые сечения» и «Сохранённые измерения» под «Сечением» (`SavedViewsPanel`, общие с

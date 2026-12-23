@@ -251,7 +251,7 @@ export interface MotionResult {
 export interface TraceSketchSpec {
   /** [[x, y, z], ...] or a flat array of triples */
   points: Vec3[] | number[] | Float64Array;
-  times?: number[];
+  times?: number[] | Float64Array;
   origin?: Vec3;
   xAxis?: Vec3;
   normal?: Vec3;
@@ -1536,6 +1536,8 @@ export class AssemblyDocumentHandle {
     }[];
   }): void;
   sampleAnimation(times: number[]): AnimationFrame[];
+  /** A trajectory as a sketch curve (see AssemblyKernel.traceSketch). */
+  traceSketch(spec: TraceSketchSpec): TraceSketchResult;
   /** Runs the motion study on a copy of the document; the document is not changed. */
   runMotion(options?: MotionOptions): MotionResult;
   sensors(): SensorReport;

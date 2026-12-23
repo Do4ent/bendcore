@@ -28,7 +28,8 @@ export type AssemblyPanel =
   | 'configurations'
   | 'compare'
   | 'visualization'
-  | 'sensors';
+  | 'sensors'
+  | 'motion';
 
 export const PANEL_ICONS: Record<AssemblyPanel, string> = {
   mate: 'mate',
@@ -48,6 +49,7 @@ export const PANEL_ICONS: Record<AssemblyPanel, string> = {
   compare: 'assembly-compare',
   visualization: 'assembly-visualize',
   sensors: 'sensor',
+  motion: 'motion',
 };
 
 export const MATE_ICONS: Record<MateType, string> = {
@@ -341,6 +343,7 @@ export function assemblyRibbon(
         { id: 'check', label: t('ribbon.group.check'), items: [panel('interference'), panel('clearance'), panel('coaxiality'), panel('mass'), panel('bom'), panel('compare')] },
         { id: 'presentation', label: t('ribbon.group.presentation'), items: [panel('explode'), panel('visualization')] },
         { id: 'sensors', label: t('ribbon.group.sensors'), items: [panel('sensors')] },
+        { id: 'motion', label: t('ribbon.group.motion'), items: [panel('motion')] },
         {
           id: 'measure',
           label: t('ribbon.group.measure'),
