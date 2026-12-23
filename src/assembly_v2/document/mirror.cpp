@@ -118,7 +118,7 @@ Result<MirrorReport> AssemblyDocument::mirrorComponent(const MirrorComponentSpec
         return fail(ErrorCode::InvalidInput, "the mirror plane needs a finite point and a non-zero normal");
     if (spec.localPlane != "YZ" && spec.localPlane != "XZ" && spec.localPlane != "XY")
         return fail(ErrorCode::InvalidInput, "the local mirror plane must be YZ, XZ or XY");
-    const Definition src = definitions_[occ->definition];  // copy: the definition list can grow below
+    const Definition src = geom(occ->definition);  // copy: the definition list can grow below
     if (src.kind != DefinitionKind::Part)
         return fail(ErrorCode::Unsupported, "'" + src.name + "' is a subassembly: mirror its parts separately");
     if (src.shape.IsNull()) return fail(ErrorCode::InvalidInput, "part '" + src.name + "' has no geometry: " + src.loadError);

@@ -69,7 +69,7 @@ Result<ElementClass> AssemblyDocument::classifyElement(const GeometryRef& ref) c
     if (!idx) return idx.error();
     auto def = terminalDefinition(ref.path);
     if (!def) return def.error();
-    const TopoDS_Shape element = elementAt(*definitions_[def.value()].topology, ref.element.kind, idx.value());
+    const TopoDS_Shape element = elementAt(*geom(def.value()).topology, ref.element.kind, idx.value());
     if (element.IsNull()) return Error{ErrorCode::InvalidInput, "the element does not exist"};
     try {
         switch (element.ShapeType()) {
@@ -123,7 +123,7 @@ Result<MateSuggestion> AssemblyDocument::suggestMates(const GeometryRef& moving,
         auto idx = resolveIndex(ref);
         auto def = terminalDefinition(ref.path);
         if (idx && def) {
-            const double r = elementRadius(elementAt(*definitions_[def.value()].topology, ref.element.kind, idx.value()),
+            const double r = elementRadius(elementAt(*geom(def.value()).topology, ref.element.kind, idx.value()),
                                            side == 0 ? out.classA : out.classB);
             (side == 0 ? out.radiusA : out.radiusB) = r;
         }
@@ -226,7 +226,7 @@ Result<std::vector<MateId>> AssemblyDocument::applyMates(OccurrenceId moving, st
 Result<GeometryRef> AssemblyDocument::referenceGeometry(const OccurrencePath& path, const std::string& name) const {
     auto def = terminalDefinition(path);
     if (!def) return def.error();
-    const Definition& d = definitions_[def.value()];
+    const Definition& d = geom(def.value());
     if (d.kind != DefinitionKind::Part)
         return Error{ErrorCode::InvalidInput, "'" + d.name + "' is not a part: it has no mate references"};
     for (const PartMateReference& r : d.mateReferences) {
@@ -245,7 +245,7 @@ Result<ReferenceMateReport> AssemblyDocument::mateByReferences(OccurrenceId occu
     if (!occ) return Error{ErrorCode::InvalidInput, "unknown occurrence " + std::to_string(occurrence)};
     if (parentOf(occurrence) != std::optional<DefinitionId>(root()))
         return Error{ErrorCode::InvalidInput, "occurrence " + std::to_string(occurrence) + " is not a top-level occurrence"};
-    const Definition& def = definitions_[occ->definition];
+    const Definition& def = geom(occ->definition);
     ReferenceMateReport report;
     if (def.kind != DefinitionKind::Part || def.mateReferences.empty()) return report;
     if (occ->fixed || occ->pattern) {
@@ -282,7 +282,7 @@ Result<ReferenceMateReport> AssemblyDocument::mateByReferences(OccurrenceId occu
         std::string why = "no other component has a mate reference with this name";
         for (const Occurrence& other : topLevel()) {
             if (other.id == occurrence || other.suppressed) continue;
-            const Definition& od = definitions_[other.definition];
+            const Definition& od = geom(other.definition);
             if (od.kind != DefinitionKind::Part) continue;
             for (const PartMateReference& q : od.mateReferences) {
                 if (!sameName(q.name, r.name)) continue;

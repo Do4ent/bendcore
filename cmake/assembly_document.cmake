@@ -41,7 +41,10 @@ add_library(bendcore_assembly_document STATIC
   ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/visualization.cpp
   ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/collision.cpp
   ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/motion_document.cpp
-  ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/motion.cpp)
+  ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/motion.cpp
+  ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/geometry_cache.cpp
+  ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/visibility.cpp
+  ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/simplify.cpp)
 target_compile_features(bendcore_assembly_document PUBLIC cxx_std_20)
 target_include_directories(bendcore_assembly_document PUBLIC "${BENDCORE_ASSEMBLY_DOC_ROOT}/include")
 # nlohmann/json — только для собственного формата документа (serialization.cpp).
@@ -59,7 +62,7 @@ if(NOT GTest_FOUND)
   return()
 endif()
 
-foreach(_t mates_level2 mate_assist patterns interference bom exchange io history configurations assembly_configurations reference_mesh part_properties pattern_mates patterns_level2 saved_views flexible analysis analysis_performance compare sensors visualization subassembly_edit mates_mechanical collision collision_performance component_ops in_context explode motion adaptive)
+foreach(_t mates_level2 mate_assist patterns interference bom exchange io history configurations assembly_configurations reference_mesh part_properties pattern_mates patterns_level2 saved_views flexible analysis analysis_performance compare sensors visualization subassembly_edit mates_mechanical collision collision_performance component_ops in_context explode motion adaptive lightweight simplify large_performance)
   add_executable(test_assembly_document_${_t}
     ${BENDCORE_ASSEMBLY_DOC_ROOT}/tests/assembly_v2/test_assembly_document_${_t}.cpp)
   target_link_libraries(test_assembly_document_${_t} PRIVATE bendcore_assembly_document GTest::gtest GTest::gtest_main)
@@ -67,6 +70,8 @@ foreach(_t mates_level2 mate_assist patterns interference bom exchange io histor
     BENDCORE_ASSEMBLY_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/assembly_document_tmp")
   bendcore_add_test(assembly_document_${_t} test_assembly_document_${_t})
 endforeach()
+# The fastener rule of the simplification uses the fastener library (defined after this file).
+target_link_libraries(test_assembly_document_simplify PRIVATE bendcore_fasteners)
 # Корпус STEP/IGES (tests/corpus/generated) — побайтно одинаковый текст встроенного BRep.
 target_compile_definitions(test_assembly_document_io PRIVATE
   BENDCORE_ASSEMBLY_CORPUS="${BENDCORE_ASSEMBLY_DOC_ROOT}/tests/corpus/generated")

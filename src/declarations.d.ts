@@ -12,6 +12,7 @@ declare module '*.css' {
 // Minimal Three.js type declarations (for builds without @types/three)
 declare module 'three' {
   export class Vector3 {
+    setFromMatrixPosition(m: Matrix4): this;
     x: number;
     y: number;
     z: number;
@@ -41,9 +42,28 @@ declare module 'three' {
     fromArray(array: ArrayLike<number>, offset?: number): this;
   }
 
+  export class InstancedMesh extends Mesh {
+    constructor(geometry: BufferGeometry, material: Material, count: number);
+    count: number;
+    instanceMatrix: BufferAttribute;
+    instanceColor: BufferAttribute | null;
+    boundingSphere: Sphere | null;
+    setMatrixAt(index: number, matrix: Matrix4): void;
+    setColorAt(index: number, color: Color): void;
+    frustumCulled: boolean;
+    dispose(): void;
+  }
+
+  export class Frustum {
+    setFromProjectionMatrix(m: Matrix4): this;
+    intersectsSphere(sphere: Sphere): boolean;
+  }
+
   export class Matrix4 {
     elements: number[];
     constructor();
+    multiplyMatrices(a: Matrix4, b: Matrix4): this;
+    makeScale(x: number, y: number, z: number): this;
     identity(): this;
     multiply(m: Matrix4): this;
     makeBasis(x: Vector3, y: Vector3, z: Vector3): this;
@@ -75,6 +95,7 @@ declare module 'three' {
   }
 
   export class BufferAttribute {
+    needsUpdate: boolean;
     array: ArrayLike<number>;
     itemSize: number;
     count: number;
@@ -112,9 +133,11 @@ declare module 'three' {
     center: Vector3;
     radius: number;
     constructor(center?: Vector3, radius?: number);
+    set(center: Vector3, radius: number): this;
   }
 
   export interface Intersection {
+    instanceId?: number;
     distance: number;
     point: Vector3;
     object: Object3D;
@@ -278,6 +301,7 @@ declare module 'three' {
     min: Vector3;
     max: Vector3;
     constructor(min?: Vector3, max?: Vector3);
+    applyMatrix4(m: Matrix4): this;
     copy(box: Box3): this;
     setFromObject(object: Object3D): this;
     getCenter(target: Vector3): Vector3;

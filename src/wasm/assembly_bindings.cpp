@@ -27,6 +27,7 @@
 #include <bendcore/assembly_v2/history.hpp>
 #include <bendcore/assembly_v2/interference.hpp>
 #include <bendcore/assembly_v2/motion.hpp>
+#include <bendcore/assembly_v2/simplify.hpp>
 #include <bendcore/kernel/result.hpp>
 #include <bendcore/kernel/shape.hpp>
 #include <bendcore/kernel/step_io.hpp>
@@ -185,6 +186,12 @@ std::map<std::string, PartSource>& partSources() {
 
 std::map<const TopoDS_TShape*, MeshEntry>& meshKeys() {
     static std::map<const TopoDS_TShape*, MeshEntry> keys;
+    return keys;
+}
+
+// Keys of the cached meshes; the cache is held so that the address stays unique.
+std::map<const a::GeometryCache*, std::pair<std::shared_ptr<const a::GeometryCache>, std::string>>& cacheKeys() {
+    static std::map<const a::GeometryCache*, std::pair<std::shared_ptr<const a::GeometryCache>, std::string>> keys;
     return keys;
 }
 
@@ -788,6 +795,7 @@ val solveReportToJs(const a::DocumentSolveReport& r) {
 
 const std::vector<ConfigurationEntry>* subassemblyConfigurations(const std::string& source);
 a::LoadOptions memoryLoadOptions();
+val rulesToJs(const a::SimplifyRules& r);
 std::vector<ConfigurationEntry> configurationEntriesOfText(const std::string& text);
 
 // Diagnostics of the current positions without changing the document (solved copy).
@@ -875,7 +883,7 @@ val occurrencesToJs(const a::AssemblyDocument& doc, const a::Definition& def, co
             x.set("dof", occurrenceDof(*report, o, &shared));
             x.set("dofShared", shared);
         }
-        const a::Definition& child = doc.definition(o.definition);
+        const a::Definition& child = doc.definitionInfo(o.definition);
         x.set("kind", std::string(child.kind == a::DefinitionKind::Part ? "part" : "assembly"));
         if (child.kind == a::DefinitionKind::Assembly) x.set("children", occurrencesToJs(doc, child, nullptr));
         list.call<void>("push", x);
@@ -1055,9 +1063,9 @@ val dependencyCycleToJs(const a::AssemblyDocument& doc) {
     for (const a::DependencyEdge& e : graph.cycle) {
         val x = val::object();
         x.set("provider", static_cast<double>(e.provider));
-        x.set("providerName", doc.definition(e.provider).name);
+        x.set("providerName", doc.definitionInfo(e.provider).name);
         x.set("dependent", static_cast<double>(e.dependent));
-        x.set("dependentName", doc.definition(e.dependent).name);
+        x.set("dependentName", doc.definitionInfo(e.dependent).name);
         x.set("kind", std::string(e.kind == a::DependencyEdge::Kind::Adaptive ? "adaptive" : "externalReference"));
         x.set("reference", e.reference);
         x.set("description", e.description);
@@ -1241,7 +1249,7 @@ val stateToJs(const Session& s) {
             // Executions of an embedded subassembly (rows of its table); a derived one lists those of its base.
             std::vector<ConfigurationEntry> embeddedList;
             if (d.kind == a::DefinitionKind::Assembly && d.source.empty()) {
-                const a::Definition& base = d.variant ? doc.definition(d.variant->base) : d;
+                const a::Definition& base = d.variant ? doc.definitionInfo(d.variant->base) : d;
                 if (base.configurations && (!d.external || d.variant)) {
                     const a::AssemblyConfigurationTable& table = base.configurations->table;
                     for (std::size_t r = 0; r < table.rows.size(); ++r)
@@ -1284,6 +1292,11 @@ val stateToJs(const Session& s) {
         x.set("variantOf", d.variant ? val(static_cast<double>(d.variant->base)) : val::null());
         x.set("loadError", d.loadError);
         x.set("color", colorToJs(d.color));
+        if (d.kind == a::DefinitionKind::Part && !d.topology && d.cache) {
+            // Lightweight part: counts from the cache.
+            x.set("faces", static_cast<double>(d.cache->properties.faces));
+            x.set("edges", static_cast<double>(d.cache->properties.edges));
+        }
         if (d.kind == a::DefinitionKind::Part && d.topology) {
             x.set("faces", static_cast<double>(d.topology->faces().size()));
             x.set("edges", static_cast<double>(d.topology->edges().size()));
@@ -1292,6 +1305,16 @@ val stateToJs(const Session& s) {
     }
     out.set("definitions", defs);
     out.set("occurrences", occurrencesToJs(doc, doc.definition(doc.root()), &report));
+    out.set("pendingGeometry", static_cast<double>(doc.pendingGeometry()));
+    val representations = val::array();
+    for (const a::SimplifiedRepresentation& r : doc.representations()) {
+        val x = val::object();
+        x.set("id", static_cast<double>(r.id));
+        x.set("name", r.name);
+        x.set("rules", rulesToJs(r.rules));
+        representations.call<void>("push", x);
+    }
+    out.set("representations", representations);
     val mates = val::array();
     for (const a::DocumentMate& mt : doc.mates()) mates.call<void>("push", mateToJs(mt, report, doc.root()));
     out.set("mates", mates);
@@ -1535,7 +1558,7 @@ ExplodeOverrides overridesFromJs(const a::AssemblyDocument& doc, const val& v) {
 }
 
 k::Result<std::vector<a::PlacedOccurrence>> placedWith(const a::AssemblyDocument& doc, const ExplodeOverrides& o) {
-    return doc.placedParts(o.top ? &*o.top : nullptr, o.nested ? &*o.nested : nullptr);
+    return doc.placedParts(o.top ? &*o.top : nullptr, o.nested ? &*o.nested : nullptr, a::PlacedGeometry::Placements);
 }
 
 std::string meshKeyOf(const TopoDS_Shape& shape) {
@@ -1548,15 +1571,28 @@ std::string meshKeyOf(const TopoDS_Shape& shape) {
     return key;
 }
 
+std::string meshKeyOfDefinition(const a::Definition& def) {
+    if (def.cache && def.cache->revision == def.revision) {
+        auto& keys = cacheKeys();
+        auto it = keys.find(def.cache.get());
+        if (it != keys.end()) return it->second.second;
+        const std::string key = "c" + std::to_string(nextMeshKey()++);
+        keys.emplace(def.cache.get(), std::make_pair(def.cache, key));
+        return key;
+    }
+    return def.shape.IsNull() ? std::string() : meshKeyOf(def.shape);
+}
+
 val placedToJs(const a::AssemblyDocument& doc, const std::vector<a::PlacedOccurrence>& placed) {
     val list = val::array();
     for (const a::PlacedOccurrence& p : placed) {
-        const a::Definition& def = doc.definition(p.definition);
+        const a::Definition& def = doc.definitionInfo(p.definition);
         val x = val::object();
         x.set("path", idArray(p.path));
         x.set("pathName", p.pathName);
         x.set("definition", static_cast<double>(p.definition));
-        x.set("mesh", def.shape.IsNull() ? val::null() : val(meshKeyOf(def.shape)));
+        const std::string mesh = meshKeyOfDefinition(def);
+        x.set("mesh", mesh.empty() ? val::null() : val(mesh));
         x.set("world", transformToJs(p.world));
         std::optional<k::AssemblyColor> color = def.color;
         for (const a::OccurrenceId id : p.path) {
@@ -1799,7 +1835,7 @@ val massNodeToJs(const a::AssemblyDocument& doc, const a::MassNode& n) {
     c.set("level", n.level);
     c.set("parts", static_cast<double>(n.parts));
     c.set("overridden", n.overridden);
-    const a::PartProperties& pr = doc.definition(n.definition).properties;
+    const a::PartProperties& pr = doc.definitionInfo(n.definition).properties;
     c.set("material", pr.material);
     c.set("density", pr.density ? val(*pr.density) : val::null());
     c.set("volume", n.volume);
@@ -2742,6 +2778,7 @@ val asmSave(std::uint32_t handle, val options) {
         if (present(options)) {
             o.embedGeometry = optionalBool(options, "embedGeometry", true, "options");
             o.indent = present(options["indent"]) ? requireInt(options["indent"], "options.indent") : 1;
+            o.geometryCache = optionalBool(options, "geometryCache", false, "options");
         }
         // The text is the committed document; the part being edited in context is written by asmContextClose.
         return success(val(take(rootWithEdits(s).toJson(o))));
@@ -2938,7 +2975,7 @@ val asmInsertSubassembly(std::uint32_t handle, val spec) {
         a::OccurrenceId occ = 0;
         edit(s, "Insert subassembly " + source, [&](a::AssemblyDocument& d) {
             def = take(d.addSubassemblyFromSource(name, source, memoryLoadOptions()));
-            occ = take(d.addOccurrence(def, placement, name.empty() ? d.definition(def).name : name));
+            occ = take(d.addOccurrence(def, placement, name.empty() ? d.definitionInfo(def).name : name));
             if (beside) placeBeside(d, occ);
             if (fixed) check(d.setFixed(occ, true));
         });
@@ -2955,11 +2992,11 @@ val asmEditSubassembly(std::uint32_t handle, std::uint32_t definition) {
     return withSession(handle, [&](Session& s) {
         requireNoDrag(s);
         const a::AssemblyDocument& doc = s.history.document();
-        if (!doc.hasDefinition(definition) || doc.definition(definition).kind != a::DefinitionKind::Assembly)
+        if (!doc.hasDefinition(definition) || doc.definitionInfo(definition).kind != a::DefinitionKind::Assembly)
             throw InputError("definition " + std::to_string(definition) + " is not a subassembly");
         a::AssemblyDocument sub = take(doc.subassemblyDocument(definition, memoryLoadOptions()));
         // The name is read before the parent document is moved away (doc refers into it).
-        std::string levelName = doc.definition(definition).name;
+        std::string levelName = doc.definitionInfo(definition).name;
         SavedLevel level{std::move(s.history), definition, std::move(levelName)};
         s.history = a::AssemblyHistory(std::move(sub), Session::historyOptions());
         s.levels.push_back(std::move(level));
@@ -3409,7 +3446,7 @@ val asmDragMove(std::uint32_t handle, val target) {
         const a::Transform world = take(s.drag->worldPlacement(s.dragPath));
         out.set("placement", transformToJs(world));
         out.set("grabbed", jsVec(world.applyToPoint(s.dragLocal)));
-        out.set("placements", placedToJs(*s.drag, take(s.drag->placedParts())));
+        out.set("placements", placedToJs(*s.drag, take(s.drag->placedParts(nullptr, nullptr, a::PlacedGeometry::Placements))));
         return success(out);
     });
 }
@@ -4209,6 +4246,18 @@ val asmRemoveExplodedView(std::uint32_t handle, std::uint32_t index) {
 
 // {params: {linearDeflection, angularDeflection}, skip: [mesh keys the caller has], view, progress}
 // -> {meshes: {key: mesh}, occurrences: [{path, pathName, definition, mesh, world, color}]}
+// Mesh of a cached level of detail with the geometry types of the cache.
+val cachedMeshToJs(const a::GeometryCache& cache, std::size_t level) {
+    val mesh = meshToJs(cache.lods[std::min(level, cache.lods.size() - 1)]);
+    val faceTypes = val::array();
+    for (const std::string& t : cache.faceTypes) faceTypes.call<void>("push", t);
+    val edgeTypes = val::array();
+    for (const std::string& t : cache.edgeTypes) edgeTypes.call<void>("push", t);
+    mesh.set("faceTypes", faceTypes);
+    mesh.set("edgeTypes", edgeTypes);
+    return mesh;
+}
+
 val asmTessellate(std::uint32_t handle, val options) {
     return withSession(handle, [&](Session& s) {
         const a::AssemblyDocument& doc = s.active();
@@ -4216,6 +4265,9 @@ val asmTessellate(std::uint32_t handle, val options) {
         p.linearDeflection = 0.05;
         p.angularDeflection = 0.25;
         std::set<std::string> skip;
+        // lod: meshes of the geometry caches, every level of detail (coarser ones in mesh.lods)
+        // with the box of the part; caches are built where missing.
+        bool lod = false;
         if (present(options)) {
             const val params = options["params"];
             if (present(params)) {
@@ -4225,17 +4277,36 @@ val asmTessellate(std::uint32_t handle, val options) {
             }
             if (present(options["skip"]))
                 for (const val& key : arrayItems(options["skip"], "options.skip")) skip.insert(requireString(key, "options.skip[]"));
+            lod = optionalBool(options, "lod", false, "options");
         }
         p.inParallel = bendcore::wasm::threaded();  // BRepMesh on OSD_ThreadPool with pthreads
         p.requireAllFaces = false;
-        const auto placed = take(placedWith(doc, overridesFromJs(doc, options)));
+        auto placed = take(placedWith(doc, overridesFromJs(doc, options)));
         val meshes = val::object();
         std::set<a::DefinitionId> done;
         for (const a::PlacedOccurrence& pl : placed) {
             if (!done.insert(pl.definition).second) continue;
+            if (lod) doc.geometryCache(pl.definition);
+            const a::Definition& info = doc.definitionInfo(pl.definition);
+            std::shared_ptr<const a::GeometryCache> cache =
+                info.cache && info.cache->revision == info.revision ? info.cache : nullptr;
+            if (cache && (lod || info.deferred)) {
+                const std::string key = meshKeyOfDefinition(info);
+                if (skip.count(key)) continue;
+                val meshJs = cachedMeshToJs(*cache, 0);
+                val lods = val::array();
+                for (std::size_t i = 1; i < cache->lods.size(); ++i) lods.call<void>("push", cachedMeshToJs(*cache, i));
+                meshJs.set("lods", lods);
+                const a::CachedProperties& cp = cache->properties;
+                val box = val::array();
+                for (double v : {cp.min[0], cp.min[1], cp.min[2], cp.max[0], cp.max[1], cp.max[2]}) box.call<void>("push", v);
+                meshJs.set("box", box);
+                meshes.set(key, meshJs);
+                continue;
+            }
             const a::Definition& def = doc.definition(pl.definition);
             if (def.shape.IsNull()) continue;
-            const std::string key = meshKeyOf(def.shape);
+            const std::string key = meshKeyOfDefinition(def);
             if (skip.count(key)) continue;
             val meshJs = meshToJs(take(k::tessellate(k::Shape(def.shape), p)));
             // Geometry types of the faces and edges (selection filters).
@@ -4252,6 +4323,143 @@ val asmTessellate(std::uint32_t handle, val options) {
         val out = val::object();
         out.set("meshes", meshes);
         out.set("occurrences", placedToJs(doc, placed));
+        return success(out);
+    });
+}
+
+// ---- large assemblies (docs/assembly/LARGE_ASSEMBLIES.md)
+
+a::SimplifyRules rulesFromJs(const val& v) {
+    a::SimplifyRules r;
+    if (!present(v)) return r;
+    r.minSize = optionalNumber(v, "minSize", 0.0, "rules");
+    r.excludeFasteners = optionalBool(v, "fasteners", false, "rules");
+    r.excludeInternal = optionalBool(v, "internal", false, "rules");
+    for (auto [key, list] : {std::make_pair("exclude", &r.exclude), std::make_pair("keep", &r.keep)}) {
+        if (!present(v[key])) continue;
+        for (const val& path : arrayItems(v[key], key)) list->push_back(pathFromJs(path, key));
+    }
+    return r;
+}
+
+val pathsToJs(const std::vector<std::vector<std::uint32_t>>& paths) {
+    val out = val::array();
+    for (const auto& p : paths) out.call<void>("push", idArray(p));
+    return out;
+}
+
+val rulesToJs(const a::SimplifyRules& r) {
+    val out = val::object();
+    out.set("minSize", r.minSize);
+    out.set("fasteners", r.excludeFasteners);
+    out.set("internal", r.excludeInternal);
+    out.set("exclude", pathsToJs(r.exclude));
+    out.set("keep", pathsToJs(r.keep));
+    return out;
+}
+
+val exclusionsToJs(const std::vector<a::Exclusion>& list) {
+    val out = val::array();
+    for (const a::Exclusion& e : list) {
+        val x = val::object();
+        x.set("path", idArray(e.path));
+        x.set("reason", std::string(a::toString(e.reason)));
+        out.call<void>("push", x);
+    }
+    return out;
+}
+
+val asmLoadWith(std::string json, val options) {
+    return guarded([&] {
+        a::LoadOptions o = memoryLoadOptions();
+        if (present(options)) o.lightweight = optionalBool(options, "lightweight", false, "options");
+        a::LoadedAssembly loaded = take(a::AssemblyDocument::fromJson(json, o));
+        val out = val::object();
+        out.set("report", loadReportToJs(loaded.report));
+        out.set("handle", addSession(std::move(loaded.document)));
+        return success(out);
+    });
+}
+
+// Parses every deferred B-rep of the document.
+val asmLoadGeometry(std::uint32_t handle) {
+    return withSession(handle, [&](Session& s) {
+        check(s.active().loadGeometry());
+        return success(val(true));
+    });
+}
+
+// {name, rules} adds; {id, name, rules} changes.
+val asmSetRepresentation(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        a::SimplifiedRepresentation r;
+        r.id = present(spec["id"]) ? static_cast<std::uint32_t>(requireInt(spec["id"], "representation.id")) : 0;
+        r.name = optionalString(spec, "name", "", "representation");
+        r.rules = rulesFromJs(spec["rules"]);
+        std::uint32_t id = r.id;
+        edit(s, "Representation", [&](a::AssemblyDocument& d) {
+            if (r.id) check(d.updateRepresentation(r));
+            else id = take(d.addRepresentation(r));
+        }, false);
+        return success(val(static_cast<double>(id)));
+    });
+}
+
+val asmRemoveRepresentation(std::uint32_t handle, std::uint32_t id) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, "Remove representation", [&](a::AssemblyDocument& d) { check(d.removeRepresentation(id)); }, false);
+        return success(val(true));
+    });
+}
+
+val asmEvaluateRules(std::uint32_t handle, val rules) {
+    return withSession(handle, [&](Session& s) {
+        return success(exclusionsToJs(take(a::evaluateRules(s.active(), rulesFromJs(rules)))));
+    });
+}
+
+a::ShrinkwrapOptions shrinkwrapOptionsFromJs(const val& v) {
+    a::ShrinkwrapOptions o;
+    if (!present(v)) return o;
+    o.rules = rulesFromJs(v["rules"]);
+    o.minFeature = optionalNumber(v, "minFeature", 0.0, "options");
+    o.removeInvisible = optionalBool(v, "removeInvisible", true, "options");
+    return o;
+}
+
+// Envelope of a top-level subassembly or part: a new part at its place, the original suppressed.
+val asmShrinkwrap(std::uint32_t handle, std::uint32_t occurrence, val options) {
+    return withSession(handle, [&](Session& s) {
+        const a::ShrinkwrapOptions o = shrinkwrapOptionsFromJs(options);
+        a::ShrinkwrapReplacement r;
+        edit(s, "Shrinkwrap", [&](a::AssemblyDocument& d) { r = take(a::replaceWithShrinkwrap(d, occurrence, o)); });
+        val out = val::object();
+        out.set("occurrence", static_cast<double>(r.occurrence));
+        out.set("volume", r.result.volume);
+        out.set("bodies", static_cast<double>(r.result.bodies));
+        out.set("solids", static_cast<double>(r.result.solids));
+        out.set("facesBefore", static_cast<double>(r.result.facesBefore));
+        out.set("facesAfter", static_cast<double>(r.result.facesAfter));
+        out.set("featuresRemoved", static_cast<double>(r.result.featuresRemoved));
+        out.set("excluded", exclusionsToJs(r.result.excluded));
+        return success(out);
+    });
+}
+
+val asmExportSupplierStep(std::uint32_t handle, val options) {
+    return withSession(handle, [&](Session& s) {
+        a::SupplierOptions o;
+        if (present(options)) {
+            o.rules = rulesFromJs(options["rules"]);
+            o.minFeature = optionalNumber(options, "minFeature", 0.0, "options");
+        }
+        const a::SupplierExport r = take(a::exportSupplierStep(s.active(), o));
+        val out = val::object();
+        out.set("step", r.step);
+        out.set("parts", static_cast<double>(r.parts));
+        out.set("definitions", static_cast<double>(r.definitions));
+        out.set("featuresRemoved", static_cast<double>(r.featuresRemoved));
+        out.set("excluded", exclusionsToJs(r.excluded));
         return success(out);
     });
 }
@@ -4724,7 +4932,7 @@ val configurationTableToJs(const a::AssemblyDocument& doc, const a::AssemblyConf
             x.set("label", o ? o->name : std::string());
             x.set("unit", std::string());
             if (c.kind == a::AssemblyColumnKind::Configuration && o) {
-                const a::Definition& d = doc.definition(o->definition);
+                const a::Definition& d = doc.definitionInfo(o->definition);
                 const std::string path = a::splitConfigurationSource(d.source).first;
                 if (d.kind == a::DefinitionKind::Part) {
                     auto it = partSources().find(path);
@@ -4748,7 +4956,7 @@ val configurationTableToJs(const a::AssemblyDocument& doc, const a::AssemblyConf
     for (std::size_t r = 0; r < t.rows.size(); ++r) {
         val x = val::object();
         x.set("designation", t.rows[r].designation);
-        x.set("fullDesignation", a::fullDesignation(t, r, doc.definition(doc.root()).properties.designation));
+        x.set("fullDesignation", a::fullDesignation(t, r, doc.definitionInfo(doc.root()).properties.designation));
         x.set("name", t.rows[r].name);
         val cells = val::array();
         for (const std::string& c : t.rows[r].cells) cells.call<void>("push", c);
@@ -5364,6 +5572,13 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmCreate", &asmCreate);
     emscripten::function("asmRegisterPartSource", &asmRegisterPartSource);
     emscripten::function("asmLoad", &asmLoad);
+    emscripten::function("asmLoadWith", &asmLoadWith);
+    emscripten::function("asmLoadGeometry", &asmLoadGeometry);
+    emscripten::function("asmSetRepresentation", &asmSetRepresentation);
+    emscripten::function("asmRemoveRepresentation", &asmRemoveRepresentation);
+    emscripten::function("asmEvaluateRules", &asmEvaluateRules);
+    emscripten::function("asmShrinkwrap", &asmShrinkwrap);
+    emscripten::function("asmExportSupplierStep", &asmExportSupplierStep);
     emscripten::function("asmImportStep", &asmImportStep);
     emscripten::function("asmImportIges", &asmImportIges);
     emscripten::function("asmExport", &asmExport);

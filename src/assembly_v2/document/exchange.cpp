@@ -65,7 +65,7 @@ Result<kernel::AssemblyDocument> AssemblyDocument::toXcaf() const {
     kernel::AssemblyDocument out;
     std::vector<kernel::AssemblyDefinition> flexibleDefinitions;  // прототипы гибких вхождений
     for (DefinitionId id : order) {
-        const Definition& d = definitions_[id];
+        const Definition& d = geom(id);
         kernel::AssemblyDefinition x;
         x.kind = d.kind == DefinitionKind::Part ? kernel::DefinitionKind::Part : kernel::DefinitionKind::Assembly;
         x.name = d.name;

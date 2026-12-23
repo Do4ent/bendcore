@@ -210,7 +210,7 @@ Result<std::vector<AssemblyDocument::PatternMember>> AssemblyDocument::computePa
         if (!def) return def.error();
         auto toTop = placementInTopLevel(f.seedHole.path);
         if (!toTop) return toTop.error();
-        const Definition& d = definitions_[def.value()];
+        const Definition& d = geom(def.value());
         const PartFeaturePattern* pp = nullptr;
         for (const PartFeaturePattern& x : d.partPatterns)
             if (x.feature == f.partPattern) pp = &x;
@@ -236,7 +236,7 @@ Result<std::vector<AssemblyDocument::PatternMember>> AssemblyDocument::computePa
     if (!def) return def.error();
     auto toTop = placementInTopLevel(f.seedHole.path);
     if (!toTop) return toTop.error();
-    const Definition& d = definitions_[def.value()];
+    const Definition& d = geom(def.value());
 
     std::vector<Hole> holes;
     std::optional<std::size_t> seedHole;
@@ -371,7 +371,7 @@ Status AssemblyDocument::updatePatterns() {
                 if (!first) first = def.error();
                 continue;
             }
-            const Definition& d = definitions_[def.value()];
+            const Definition& d = geom(def.value());
             if (d.id != p.holeBound->definition || d.revision != p.holeBound->revision) {
                 auto b = remapSide(f.seedHole, *p.holeBound, d.id);
                 if (!b) {

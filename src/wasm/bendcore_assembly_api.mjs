@@ -517,6 +517,35 @@ export class AssemblyDocumentHandle {
     return this.#call('asmTessellate', options);
   }
 
+  /** Parses every deferred B-rep of a lightweight document. */
+  loadGeometry() {
+    return this.#call('asmLoadGeometry');
+  }
+
+  /** {id?, name, rules} - adds (no id) or changes a simplified representation; returns its id. */
+  setRepresentation(spec) {
+    return this.#call('asmSetRepresentation', spec);
+  }
+
+  removeRepresentation(id) {
+    return this.#call('asmRemoveRepresentation', id);
+  }
+
+  /** [{path, reason}] - parts excluded by {minSize, fasteners, internal, exclude, keep}. */
+  evaluateRules(rules) {
+    return this.#call('asmEvaluateRules', rules);
+  }
+
+  /** Envelope of a top-level occurrence ({rules, minFeature, removeInvisible}); the original is suppressed. */
+  shrinkwrap(occurrence, options = {}) {
+    return this.#call('asmShrinkwrap', occurrence, options);
+  }
+
+  /** {step, parts, definitions, featuresRemoved, excluded} - STEP without excluded parts and small features. */
+  exportSupplierStep(options = {}) {
+    return this.#call('asmExportSupplierStep', options);
+  }
+
   /** World placements of all placed parts ({ view, progress } for an exploded view). */
   placements(options = {}) {
     return this.#call('asmPlacements', options);
@@ -852,9 +881,9 @@ export class AssemblyKernel {
   }
 
   /** Loads an assembly file; returns { document, report }. */
-  loadDocument(json) {
+  loadDocument(json, options = {}) {
     if (typeof json !== 'string') throw new KernelError('InvalidInput', 'loadDocument expects a JSON string');
-    const loaded = unwrap(this.#module.asmLoad(json));
+    const loaded = unwrap(this.#module.asmLoadWith(json, options));
     return { document: new AssemblyDocumentHandle(this.#module, loaded.handle), report: loaded.report };
   }
 
