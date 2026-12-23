@@ -175,6 +175,12 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_mechanical.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_mechanical PROPERTIES TIMEOUT 300)
+  # Exchange of level 2 (plan D3, docs/assembly/EXCHANGE.md): pack and unpack, references, instanced
+  # glTF, STEP with external references and by display state.
+  add_test(NAME wasm_assembly_exchange_level2
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_exchange_level2.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_exchange_level2 PROPERTIES TIMEOUT 300)
 endif()
 
 # The JS API files are copied by the POST_BUILD step above, which runs only when the module
