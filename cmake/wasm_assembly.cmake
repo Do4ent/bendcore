@@ -25,7 +25,7 @@ set(BENDCORE_WASM_ASSEMBLY_OUT "${CMAKE_BINARY_DIR}/wasm_assembly")
 set(BENDCORE_WASM_ASSEMBLY_OPT "Oz" CACHE STRING "Optimisation level of bendcore_assembly_wasm (O2, O3, Os, Oz)")
 
 add_executable(bendcore_assembly_wasm ${BENDCORE_WASM_ASSEMBLY_ROOT}/src/wasm/assembly_bindings.cpp)
-target_link_libraries(bendcore_assembly_wasm PRIVATE bendcore_generators bendcore_fasteners bendcore_kernel_analysis)  # IGES/3MF, mass, docs/ui/DATA_EXCHANGE.md
+target_link_libraries(bendcore_assembly_wasm PRIVATE bendcore_piping bendcore_generators bendcore_fasteners bendcore_kernel_analysis)  # IGES/3MF, mass, docs/ui/DATA_EXCHANGE.md
 target_compile_options(bendcore_assembly_wasm PRIVATE -${BENDCORE_WASM_ASSEMBLY_OPT})
 set_target_properties(bendcore_assembly_wasm PROPERTIES
   OUTPUT_NAME bendcore_assembly
@@ -163,6 +163,11 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_generators.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_generators PROPERTIES TIMEOUT 600)
+  # Pipelines (plan E1, docs/assembly/PIPING.md): lengths, masses, LRA table, format v28.
+  add_test(NAME wasm_assembly_piping
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_piping.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_piping PROPERTIES TIMEOUT 600)
   # Level-2 mates (plan A1a): limit distance / angle with the active set, symmetry, width,
   # oriented angle, rotation lock, format version 6.
   add_test(NAME wasm_assembly_mates_level2

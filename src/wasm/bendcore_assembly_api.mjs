@@ -301,6 +301,23 @@ export class AssemblyDocumentHandle {
     return this.#call('asmGeneratorReport', id);
   }
 
+  // ---- pipelines (docs/assembly/PIPING.md)
+
+  /** { params: JSON text of the route, name? } -> { route, state }. */
+  createPipeRoute(spec) {
+    return this.#call('asmPipeCreate', spec);
+  }
+
+  /** { route, params? } -> { state }: rebuilds the pipeline (without params: with the stored ones). */
+  updatePipeRoute(spec) {
+    return this.#call('asmPipeUpdate', spec);
+  }
+
+  /** Lengths, specification and bending table of a stored route. */
+  pipeReport(id) {
+    return this.#call('asmPipeReport', id);
+  }
+
   // ---- skeleton, published geometry and layout sketch (docs/assembly/SKELETON.md)
 
   /** { name, document: part document text } -> { definition, occurrence, state }. */
@@ -959,6 +976,11 @@ export class AssemblyKernel {
   /** Fastener standards: { id, designation, kind, gost, counterpart, sizes, verified, source, verification } */
   fastenerCatalog() {
     return unwrap(this.#module.fastenerCatalog());
+  }
+
+  /** Pipe standards with their sizes. */
+  pipeCatalog() {
+    return unwrap(this.#module.pipeCatalog());
   }
 
   /** Engineering generators: { kind, title, fields: { key, type, label, unit, default, options } }. */

@@ -1117,6 +1117,42 @@ export interface HoleSeriesInfo extends Required<HoleSeriesSpec> {
   fastener: (Required<SeriesFastenerSpec> & { length: number; occurrences: number[] }) | null;
 }
 
+/** Pipelines (docs/assembly/PIPING.md, format v28). */
+export interface PipeSizeInfo {
+  key: string;
+  outer: number;
+  wall: number;
+  dn: number;
+  massPerMetre: number;
+  /** Bend radius of the GOST 17375 elbow, null: no elbow of this diameter. */
+  elbowRadius: number | null;
+}
+export interface PipeStandardInfo {
+  id: 'gost3262' | 'gost8732' | 'gost10704';
+  name: string;
+  verified: boolean;
+  sizes: PipeSizeInfo[];
+}
+export interface PipeRouteInfo {
+  id: number;
+  name: string;
+  occurrence: number;
+  /** JSON text of the route. */
+  params: string;
+}
+export interface PipeReport {
+  mode: 'fittings' | 'bent';
+  axisLength: number;
+  pipeLength: number;
+  mass: number;
+  trace: [number, number, number][];
+  rows: { name: string; quantity: number; length: number; mass: number }[];
+  lra: { bend: number; L: number; R: number; A: number; radius: number; end: boolean }[];
+  notes: LocalizedText[];
+  csvExport: LocalizedText;
+  lraExport: LocalizedText;
+}
+
 export type GeneratorKind = 'shaft' | 'vbelt' | 'chain' | 'spring' | 'boltedJoint';
 
 export interface LocalizedText {
@@ -1169,6 +1205,8 @@ export interface GeneratorReport {
 export interface AssemblyState {
   /** Engineering generators of the document (format v25). */
   generators: GeneratorRecordInfo[];
+  /** Pipeline routes (format v28). */
+  pipeRoutes: PipeRouteInfo[];
   /** Lightweight mode: parts whose B-rep is not parsed yet. */
   pendingGeometry: number;
   representations: AssemblyRepresentation[];
@@ -1809,6 +1847,9 @@ export class AssemblyDocumentHandle {
   };
   createGenerator(spec: { kind: GeneratorKind; params: string; name?: string }): { generator: number; state: AssemblyState };
   updateGenerator(spec: { generator: number; params: string }): { state: AssemblyState };
+  createPipeRoute(spec: { params: string; name?: string }): { route: number; state: AssemblyState };
+  updatePipeRoute(spec: { route: number; params?: string }): { state: AssemblyState };
+  pipeReport(id: number): PipeReport;
   generatorReport(id: number): GeneratorReport;
   addSkeleton(spec: { name: string; document: string }): { definition: number; occurrence: number; state: AssemblyState };
   publications(occurrence: number): PublicationsInfo;
@@ -2049,6 +2090,7 @@ export class AssemblyKernel {
   fastenerCatalog(): FastenerStandardInfo[];
   standardPartCatalog(): StandardFamilyInfo[];
   describeStandardPart(spec: StandardPartSpec): StandardPartDescription;
+  pipeCatalog(): { standards: PipeStandardInfo[] };
   generatorCatalog(): GeneratorInfo[];
   calculateGenerator(spec: { kind: GeneratorKind; params: string }): GeneratorReport;
   /** Built-in material library of the kernel (the list of the part page). */
