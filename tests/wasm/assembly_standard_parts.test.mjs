@@ -8,6 +8,7 @@
 // Run for the single-threaded module and for the -mt module; registered in ctest as
 // wasm_assembly_standard_parts (cmake/wasm_assembly.cmake).
 
+import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
@@ -46,7 +47,10 @@ describe('standard parts', () => {
       const d = kernel.describeStandardPart({ family: f.id, designation: f.designations[0] });
       assert.ok(d.mass > 0 && d.volume > 0, f.id);
       near(d.mass, d.volume * 1e-9 * d.density);
-      assert.ok(d.mateReferences.includes('Ось'), f.id);
+      // A spring has no cylindrical or planar face for an axis (compression: the ground end).
+      if (f.id === 'spring-compression') assert.deepEqual(d.mateReferences, ['Упор']);
+      else if (f.id === 'spring-extension') assert.deepEqual(d.mateReferences, []);
+      else assert.ok(d.mateReferences.includes('Ось'), f.id);
     }
   });
 
@@ -82,6 +86,52 @@ describe('standard parts', () => {
     assert.throws(() => doc.insertStandardPart({ family: 'nope', designation: '1' }), (e) => e.code === 'InvalidInput');
     assert.throws(() => doc.insertStandardPart({ family: 'lip-seal', designation: '1x2x3' }), (e) => e.code === 'Unsupported');
     assert.equal(doc.state().occurrences.length, 0);
+    doc.dispose();
+  });
+
+  test('lengths: the series of the catalogue, the default, a chosen length and a wrong one', () => {
+    const catalog = kernel.standardPartCatalog();
+    const rivets = catalog.find((f) => f.id === 'rivet-round');
+    assert.ok(rivets.lengths['5'].includes(16));
+    assert.ok(rivets.lengths['5'].includes(rivets.defaultLengths['5']));
+    assert.deepEqual(catalog.find((f) => f.id === 'castle-nut').lengths, {});
+    const d = kernel.describeStandardPart({ family: 'rivet-round', designation: '5', length: 16 });
+    assert.equal(d.designation, 'Заклёпка 5×16 ГОСТ 10299-80');
+    // Shank plus the spherical head D 8.8, H 3.
+    const R = (4.4 ** 2 + 9) / 6;
+    near(d.volume, Math.PI * 6.25 * 16 + (Math.PI * 9 * (3 * R - 3)) / 3);
+    assert.throws(() => kernel.describeStandardPart({ family: 'rivet-round', designation: '5', length: 17 }),
+      (e) => e.code === 'Unsupported');
+    assert.throws(() => kernel.describeStandardPart({ family: 'castle-nut', designation: '6', length: 10 }),
+      (e) => e.code === 'InvalidInput');
+  });
+
+  test('a part with configurations and mate references is a library part and is inserted by size', () => {
+    const fixtures = path.join(repo, 'tests/assembly-fixtures');
+    const text = fs.readFileSync(path.join(fixtures, 'library_block.json'), 'utf8');
+    const info = kernel.describeLibraryPart(text);
+    assert.deepEqual(info.mateReferences, ['Ось', 'Упор']);
+    assert.deepEqual(info.configurations.map((c) => c.designation), ['РЦ.080.00.010', '-01', '-02']);
+    const noReferences = fs.readFileSync(path.join(fixtures, 'configured_block.json'), 'utf8');
+    assert.throws(() => kernel.describeLibraryPart(noReferences), /mate reference/);
+    assert.throws(() => kernel.describeLibraryPart(fs.readFileSync(path.join(fixtures, 'plate.json'), 'utf8')), /configuration table/);
+
+    kernel.registerPartSource('library/Брусок.part.json', text);
+    const doc = kernel.createDocument('Library');
+    const first = doc.insertPart({ name: 'Брусок', data: text, source: 'library/Брусок.part.json', configuration: '-01', fixed: true });
+    const second = doc.insertPart({ name: 'Брусок', data: text, source: 'library/Брусок.part.json', configuration: '-01', beside: true, matchReferences: true });
+    assert.equal(second.definition, first.definition);
+    assert.equal(second.referenceMates.mates.length, 2);
+    // Configuration -01: 80 x 50 x 30 aluminium with the hole; -02 is a different definition.
+    const third = doc.insertPart({ name: 'Брусок', data: text, source: 'library/Брусок.part.json', configuration: '-02', beside: true });
+    assert.notEqual(third.definition, first.definition);
+    const volumes = doc.bom().rows.map((r) => r.unitVolume).sort((x, y) => x - y);
+    assert.ok(volumes[1] > volumes[0], `${volumes}`);
+    const saved = doc.save();
+    const loaded = kernel.loadDocument(saved).document;
+    assert.equal(loaded.state().occurrences.length, 3);
+    near(loaded.bom().totalMass, doc.bom().totalMass);
+    loaded.dispose();
     doc.dispose();
   });
 });

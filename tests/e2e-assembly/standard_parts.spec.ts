@@ -3,6 +3,7 @@
 // DIN 471 once; the BOM shows the quantities.
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import path from 'path';
 
 async function pageState(page: Page) {
   return page.evaluate(async () => {
@@ -34,4 +35,39 @@ test('standard parts are inserted from the library panel and counted in the BOM'
   expect(s.state!.definitions.filter((d) => d.kind === 'part')).toHaveLength(2);
   await page.getByTestId('tab-bom').click();
   await expect(page.getByTestId('bom-table')).toContainText('Подшипник NA4905 ISO 1206');
+});
+
+test('a rivet of a chosen length, a spring and a library part with a chosen size', async ({ page }) => {
+  await page.goto('/');
+  await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
+  await page.getByTestId('tab-standard').click();
+  await page.getByTestId('standard-family').selectOption('rivet-round');
+  await page.getByTestId('standard-size').selectOption('5');
+  await page.getByTestId('standard-length').selectOption('16');
+  await expect(page.getByTestId('standard-description')).toContainText('5×16 ГОСТ 10299-80');
+  await page.getByTestId('standard-insert').click();
+  await expect.poll(async () => (await pageState(page)).state?.occurrences.length).toBe(1);
+  await page.getByTestId('standard-family').selectOption('spring-compression');
+  await page.getByTestId('standard-size').selectOption('2x20x6');
+  await expect(page.getByTestId('standard-description')).toContainText('Пружина сжатия');
+  await page.getByTestId('standard-insert').click();
+  await expect.poll(async () => (await pageState(page)).state?.occurrences.length).toBe(2);
+
+  const fixtures = path.resolve(__dirname, '../assembly-fixtures');
+  await page.getByTestId('library-file').setInputFiles(path.join(fixtures, 'configured_block.json'));
+  await expect(page.getByTestId('library-error')).toContainText('ссылка сопряжения');
+  await page.getByTestId('library-file').setInputFiles(path.join(fixtures, 'library_block.json'));
+  await expect(page.getByTestId('library-item')).toContainText('Брусок');
+  await page.getByTestId('library-size').selectOption('-01');
+  await page.getByTestId('library-insert').click();
+  await expect.poll(async () => (await pageState(page)).state?.occurrences.length).toBe(3);
+  expect((await pageState(page)).error).toBeFalsy();
+  await page.getByTestId('tab-bom').click();
+  await expect(page.getByTestId('bom-table')).toContainText('РЦ.080.00.010-01');
+
+  // The library stays in the browser after a reload of the page.
+  await page.reload();
+  await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
+  await page.getByTestId('tab-standard').click();
+  await expect(page.getByTestId('library-item')).toContainText('Брусок');
 });
