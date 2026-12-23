@@ -136,6 +136,12 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_insert_determinism.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_insert_determinism PROPERTIES TIMEOUT 600)
+  # Standard parts (plan D1a, docs/assembly/FASTENERS.md, sections 10-13): bearings, retaining
+  # rings, seals — catalogue, insertion, mass and BOM, mate references, save / load.
+  add_test(NAME wasm_assembly_standard_parts
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_standard_parts.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_standard_parts PROPERTIES TIMEOUT 600)
   # Level-2 mates (plan A1a): limit distance / angle with the active set, symmetry, width,
   # oriented angle, rotation lock, format version 6.
   add_test(NAME wasm_assembly_mates_level2

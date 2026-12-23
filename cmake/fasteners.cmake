@@ -18,6 +18,7 @@ add_library(bendcore_fasteners STATIC
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/placement.cpp
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/bearings.cpp
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/roller_bearings.cpp
+  ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/standard_parts.cpp
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/keys.cpp)
 target_compile_features(bendcore_fasteners PUBLIC cxx_std_20)
 target_include_directories(bendcore_fasteners PUBLIC "${BENDCORE_FASTENERS_ROOT}/include")
@@ -42,3 +43,15 @@ bendcore_add_test(fasteners_standard_parts test_standard_parts)
 add_executable(test_roller_bearings ${BENDCORE_FASTENERS_ROOT}/tests/assembly_v2/test_roller_bearings.cpp)
 target_link_libraries(test_roller_bearings PRIVATE bendcore_fasteners GTest::gtest GTest::gtest_main)
 bendcore_add_test(fasteners_roller_bearings test_roller_bearings)
+
+add_executable(test_standard_parts_level2 ${BENDCORE_FASTENERS_ROOT}/tests/assembly_v2/test_standard_parts_level2.cpp)
+target_link_libraries(test_standard_parts_level2 PRIVATE bendcore_fasteners GTest::gtest GTest::gtest_main)
+bendcore_add_test(fasteners_standard_parts_level2 test_standard_parts_level2)
+
+# Чек-лист сверки таблиц (docs/qa/STANDARD_TABLES_CHECKLIST.md) и проверка, что он соответствует коду.
+add_executable(bendcore_standard_checklist ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/checklist_tool.cpp)
+target_link_libraries(bendcore_standard_checklist PRIVATE bendcore_fasteners)
+add_test(NAME fasteners_checklist_current
+  COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:bendcore_standard_checklist>
+          -DDOC=${BENDCORE_FASTENERS_ROOT}/docs/qa/STANDARD_TABLES_CHECKLIST.md
+          -P ${BENDCORE_FASTENERS_ROOT}/scripts/check_standard_checklist.cmake)

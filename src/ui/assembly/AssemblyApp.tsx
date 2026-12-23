@@ -47,7 +47,8 @@ import type {
   SolveReport,
   VisualizationReport,
 } from '../../wasm/bendcore_assembly_api.mjs';
-import { BomPanel, ExplodePanel, FastenerPanel, InterferencePanel, MatePanel, MirrorPanel, PatternPanel, PropertiesPanel } from './AssemblyPanels';
+import { BomPanel, ExplodePanel, FastenerPanel,
+  StandardPartPanel, InterferencePanel, MatePanel, MirrorPanel, PatternPanel, PropertiesPanel } from './AssemblyPanels';
 import { ClearancePanel, CoaxialityPanel, MassPanel } from './AnalysisPanels';
 import { ComparePanel, SensorsPanel, VisualizationPanel } from './LevelTwoPanels';
 import { MotionPanel } from './MotionPanel';
@@ -131,6 +132,7 @@ const MESH_PARAMS = { linearDeflection: 0.05, angularDeflection: 0.25 };
 type PanelId =
   | 'mate'
   | 'fasteners'
+  | 'standard'
   | 'interference'
   | 'clearance'
   | 'coaxiality'
@@ -2227,6 +2229,12 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
                     }),
                   ).then((ok) => ok && setHole(null));
               }}
+            />
+          )}
+          {panel === 'standard' && kernel && (
+            <StandardPartPanel
+              kernel={kernel.root}
+              onInsert={(spec) => void run((d) => d.insertStandardPart({ ...spec, beside: true }))}
             />
           )}
           {panel === 'interference' && state && (

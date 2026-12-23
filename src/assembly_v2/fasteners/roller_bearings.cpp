@@ -78,9 +78,34 @@ std::string two(int code) {
     return buf;
 }
 
+// ГОСТ 3189: тип по конструкции (цифры перед серией) ↔ обозначение ISO.
+struct CylCodes {
+    const char* gost;
+    const char* iso;
+};
+const CylCodes& cylindricalCodes(RollerBearingType type) {
+    static const CylCodes n{"2", "N"}, nu{"32", "NU"}, nf{"12", "NF"}, nj{"42", "NJ"}, nup{"92", "NUP"};
+    switch (type) {
+        case RollerBearingType::CylindricalNU: return nu;
+        case RollerBearingType::CylindricalNF: return nf;
+        case RollerBearingType::CylindricalNJ: return nj;
+        case RollerBearingType::CylindricalNUP: return nup;
+        default: return n;
+    }
+}
+
+// Борта: наружного кольца два у NU, NJ, NUP, один у NF; внутреннего два у N, NF, NUP, один у NJ.
+bool outerTwoRibs(RollerBearingType t) {
+    return t == RollerBearingType::CylindricalNU || t == RollerBearingType::CylindricalNJ || t == RollerBearingType::CylindricalNUP;
+}
+bool innerTwoRibs(RollerBearingType t) {
+    return t == RollerBearingType::CylindricalN || t == RollerBearingType::CylindricalNF;
+}
+
 std::vector<RollerBearingRow> allRows() {
     std::vector<RollerBearingRow> out;
-    for (RollerBearingType type : {RollerBearingType::CylindricalN, RollerBearingType::CylindricalNU})
+    using RT = RollerBearingType;
+    for (RollerBearingType type : {RT::CylindricalN, RT::CylindricalNU, RT::CylindricalNF, RT::CylindricalNJ, RT::CylindricalNUP})
         for (int series : {2, 3})
             for (int code = kFirstCode; code <= kLastCode; ++code) {
                 // Размеры ISO 15 серий 02/03 общие для радиальных подшипников (как 62xx/63xx).
@@ -90,8 +115,9 @@ std::vector<RollerBearingRow> allRows() {
                 r.type = type;
                 r.series = series;
                 const std::string tail = std::to_string(series) + two(code);
-                r.number = (type == RollerBearingType::CylindricalNU ? "32" : "2") + tail;
-                r.iso = (type == RollerBearingType::CylindricalNU ? "NU" : "N") + tail;
+                const auto& codes = cylindricalCodes(type);
+                r.number = codes.gost + tail;
+                r.iso = codes.iso + tail;
                 r.d = ball.value().d;
                 r.D = ball.value().D;
                 r.B = r.C = r.T = ball.value().B;
@@ -131,6 +157,9 @@ const char* typeOf(const RollerBearingRow& row) {
         case RollerBearingType::CylindricalN: return "cylindrical-roller-n";
         case RollerBearingType::CylindricalNU: return "cylindrical-roller-nu";
         case RollerBearingType::Tapered: return "tapered-roller";
+        case RollerBearingType::CylindricalNF: return "cylindrical-roller-nf";
+        case RollerBearingType::CylindricalNJ: return "cylindrical-roller-nj";
+        case RollerBearingType::CylindricalNUP: return "cylindrical-roller-nup";
     }
     return "";
 }
@@ -150,6 +179,7 @@ constexpr double kTapSmallRib = 0.2;       // малого
 constexpr double kTapSpacing = 1.1;        // зазор между большими торцами соседних роликов
 constexpr double kClearance = 0.02;        // радиальный зазор, мм (сумма по двум дорожкам)
 constexpr double kAxialGap = 0.05;         // зазор торец ролика — борт, мм
+constexpr double kLooseRingGap = 0.01;     // зазор внутреннее кольцо — упорное кольцо NUP, мм
 
 bool near(double a, double b) { return std::abs(a - b) <= 1e-6 * std::max(1.0, std::abs(b)); }
 
@@ -159,22 +189,45 @@ double polarAngle(const gp_Pnt& p) {
     return a;
 }
 
-// Наружное кольцо цилиндрического: r ∈ [дорожка (или борта NU), D/2], скругления наружных кромок.
+// Наружное кольцо цилиндрического: r ∈ [дорожка (или борта), D/2], скругления наружных кромок.
+// Два борта (NU, NJ, NUP), один борт у торца z = 0 (NF) или без бортов (N).
 TopoDS_Shape cylOuterRing(const RollerBearingRow& R, const RollerBearingInternals& I) {
     const double A = R.D / 2, ro = I.outerRaceway / 2, B = R.B, r = R.r;
+    const double z1 = B / 2 - I.Lw / 2 - I.axialGap, z2 = B / 2 + I.Lw / 2 + I.axialGap;
     if (R.type == RollerBearingType::CylindricalN)
         return revolveProfile({{ro, 0}, {A, 0, r}, {A, B, r}, {ro, B}}, "bearing outer ring");
-    const double rr = I.ribDiameter / 2, z1 = B / 2 - I.Lw / 2 - I.axialGap, z2 = B / 2 + I.Lw / 2 + I.axialGap;
+    if (R.type == RollerBearingType::CylindricalNF) {
+        const double rr = I.secondRibDiameter / 2;
+        return revolveProfile({{rr, 0}, {A, 0, r}, {A, B, r}, {ro, B}, {ro, z1}, {rr, z1}}, "bearing outer ring");
+    }
+    const double rr = I.ribDiameter / 2;
     return revolveProfile({{rr, 0}, {A, 0, r}, {A, B, r}, {rr, B}, {rr, z2}, {ro, z2}, {ro, z1}, {rr, z1}}, "bearing outer ring");
 }
 
-// Внутреннее кольцо цилиндрического: r ∈ [d/2, дорожка (или борта N)], скругления кромок отверстия.
+// Внутреннее кольцо цилиндрического: r ∈ [d/2, дорожка (или борта)], скругления кромок отверстия.
+// Два борта (N, NF), один борт у z = 0 (NJ), без бортов (NU); NUP — кольцо с одним бортом,
+// укороченное до торца упорного кольца (cylLooseRing).
 TopoDS_Shape cylInnerRing(const RollerBearingRow& R, const RollerBearingInternals& I) {
     const double a = R.d / 2, ri = I.innerRaceway / 2, B = R.B, r = R.r;
+    const double z1 = B / 2 - I.Lw / 2 - I.axialGap, z2 = B / 2 + I.Lw / 2 + I.axialGap;
     if (R.type == RollerBearingType::CylindricalNU)
         return revolveProfile({{a, 0, r}, {ri, 0}, {ri, B}, {a, B, r}}, "bearing inner ring");
-    const double rr = I.ribDiameter / 2, z1 = B / 2 - I.Lw / 2 - I.axialGap, z2 = B / 2 + I.Lw / 2 + I.axialGap;
+    if (R.type == RollerBearingType::CylindricalNJ) {
+        const double rr = I.secondRibDiameter / 2;
+        return revolveProfile({{a, 0, r}, {rr, 0}, {rr, z1}, {ri, z1}, {ri, B}, {a, B, r}}, "bearing inner ring");
+    }
+    if (R.type == RollerBearingType::CylindricalNUP) {
+        const double rr = I.secondRibDiameter / 2, zs = z2 - I.looseRingGap;
+        return revolveProfile({{a, 0, r}, {rr, 0}, {rr, z1}, {ri, z1}, {ri, zs}, {a, zs}}, "bearing inner ring");
+    }
+    const double rr = I.ribDiameter / 2;
     return revolveProfile({{a, 0, r}, {rr, 0}, {rr, z1}, {ri, z1}, {ri, z2}, {rr, z2}, {rr, B}, {a, B, r}}, "bearing inner ring");
+}
+
+// Приставное упорное кольцо NUP: z ∈ [z2, B].
+TopoDS_Shape cylLooseRing(const RollerBearingRow& R, const RollerBearingInternals& I) {
+    const double a = R.d / 2, rr = I.secondRibDiameter / 2, z2 = R.B / 2 + I.Lw / 2 + I.axialGap;
+    return revolveProfile({{a, z2}, {rr, z2}, {rr, R.B}, {a, R.B, R.r}}, "bearing thrust collar");
 }
 
 // Радиус конуса с вершиной (0, apexZ) и половиной угла alpha на высоте z.
@@ -274,7 +327,12 @@ kernel::Result<RollerBearingInternals> rollerBearingInternals(const RollerBearin
         I.Z = static_cast<int>(std::floor(std::numbers::pi * I.Dpw / (kCylSpacing * I.Dw)));
         I.innerRaceway = I.Dpw - I.Dw - I.clearance;
         I.outerRaceway = I.Dpw + I.Dw + I.clearance;
-        I.ribDiameter = row.type == RollerBearingType::CylindricalN ? I.Dpw - 2 * kCylRib * I.Dw : I.Dpw + 2 * kCylRib * I.Dw;
+        const double innerRib = I.Dpw - 2 * kCylRib * I.Dw, outerRib = I.Dpw + 2 * kCylRib * I.Dw;
+        using RT = RollerBearingType;
+        I.ribDiameter = innerTwoRibs(row.type) && row.type != RT::CylindricalNUP ? innerRib : outerRib;
+        if (row.type == RT::CylindricalNF) I.secondRibDiameter = outerRib;
+        if (row.type == RT::CylindricalNJ || row.type == RT::CylindricalNUP) I.secondRibDiameter = innerRib;
+        if (row.type == RT::CylindricalNUP) I.looseRingGap = kLooseRingGap;
         const double rib = (row.B - I.Lw) / 2 - I.axialGap;  // ширина борта
         if (!(I.innerRaceway / 2 - row.d / 2 > row.r) || !(row.D / 2 - I.outerRaceway / 2 > row.r) || !(rib > 0.1 * row.B) || I.Z < 3)
             return thin(row);
@@ -328,6 +386,9 @@ kernel::Result<RollerBearing> makeRollerBearing(const std::string& designation) 
         builder.MakeCompound(c);
         builder.Add(c, tap ? cupRing(R, I) : cylOuterRing(R, I));
         builder.Add(c, tap ? coneRing(R, I) : cylInnerRing(R, I));
+        const bool loose = R.type == RollerBearingType::CylindricalNUP;
+        const int rings = loose ? 3 : 2;  // тела 0, 1 (и 2 — упорное кольцо NUP), далее ролики
+        if (loose) builder.Add(c, cylLooseRing(R, I));
         for (int k = 0; k < I.Z; ++k) {
             const double phi = 2 * std::numbers::pi * k / I.Z;
             builder.Add(c, tap ? taperedRoller(I, phi) : cylRoller(R, I, phi));
@@ -355,29 +416,34 @@ kernel::Result<RollerBearing> makeRollerBearing(const std::string& designation) 
                                           "OuterFace1",         "OuterFace2",                  bearing_roles::kInnerRaceway,
                                           bearing_roles::kOuterRaceway, "BoreRound1", "BoreRound2", "OuterRound1",
                                           "OuterRound2",        "Roller1", "Roller" + std::to_string(I.Z)};
-        if (tap || R.type == RollerBearingType::CylindricalN) {
-            required.insert(required.end(), {"InnerShoulder1", "InnerShoulder2", "InnerRibFace1", "InnerRibFace2"});
-        } else {
-            required.insert(required.end(), {"OuterShoulder1", "OuterShoulder2", "OuterRibFace1", "OuterRibFace2"});
-        }
+        using RT = RollerBearingType;
+        const bool innerRib = tap || R.type != RT::CylindricalNU;
+        const bool outerRib = !tap && R.type != RT::CylindricalN;
+        if (innerRib) required.insert(required.end(), {"InnerShoulder1", "InnerRibFace1"});
+        if (tap || innerTwoRibs(R.type) || loose) required.insert(required.end(), {"InnerShoulder2", "InnerRibFace2"});
+        if (outerRib) required.insert(required.end(), {"OuterShoulder1", "OuterRibFace1"});
+        if (outerRib && outerTwoRibs(R.type)) required.insert(required.end(), {"OuterShoulder2", "OuterRibFace2"});
+        if (loose) required.push_back("LooseRibBore");
+        const double zSplit = R.B / 2 + I.Lw / 2 + I.axialGap - I.looseRingGap;
         b.elementMap = namePartFaces(
             b.shape, bearing_roles::kFeature,
             [&](const PartFace& g) -> FaceRole {
-                if (g.body >= 2) {  // ролики: 0 — наружное кольцо, 1 — внутреннее
+                if (g.body >= rings) {  // ролики
                     if (g.type == GeomAbs_Cylinder || g.type == GeomAbs_Cone) return {bearing_roles::kRoller, true, polarAngle(g.centroid)};
                     return {};
                 }
-                const bool inner = g.body == 1;
+                const bool inner = g.body >= 1;
                 switch (g.type) {
                     case GeomAbs_Plane: {
                         if (std::abs(g.normal.Z()) < 1 - 1e-9) return {};
                         const double z = g.centroid.Z();
                         if (inner && (near(z, zFace1) || near(z, zFace2))) return {bearing_roles::kInnerFace, true, z};
                         if (!inner && (near(z, zOuter1) || near(z, zOuter2))) return {bearing_roles::kOuterFace, true, z};
+                        if (loose && g.body == 1 && near(z, zSplit)) return {};  // стык с упорным кольцом
                         return {inner ? bearing_roles::kInnerRibFace : bearing_roles::kOuterRibFace, true, z};
                     }
                     case GeomAbs_Cylinder:
-                        if (near(g.radius, R.d / 2)) return {bearing_roles::kBore};
+                        if (near(g.radius, R.d / 2)) return {g.body == 2 ? "LooseRibBore" : bearing_roles::kBore};
                         if (near(g.radius, R.D / 2)) return {bearing_roles::kOuter};
                         if (!tap && near(g.radius, I.innerRaceway / 2)) return {bearing_roles::kInnerRaceway};
                         if (!tap && near(g.radius, I.outerRaceway / 2)) return {bearing_roles::kOuterRaceway};

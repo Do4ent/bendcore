@@ -25,6 +25,7 @@
 #include <bendcore/assembly_v2/bom.hpp>
 #include <bendcore/assembly_v2/collision.hpp>
 #include <bendcore/assembly_v2/fasteners.hpp>
+#include <bendcore/assembly_v2/standard_parts.hpp>
 #include <bendcore/assembly_v2/history.hpp>
 #include <bendcore/assembly_v2/interference.hpp>
 #include <bendcore/assembly_v2/motion.hpp>
@@ -1741,6 +1742,56 @@ val fastenerCatalog() {
             list.call<void>("push", x);
         }
         return success(list);
+    });
+}
+
+// ---- standard parts: bearings, retaining rings, seals (standard_parts.hpp)
+
+// {family, designation} → the catalogue model.
+f::StandardPart standardPartFromJs(const val& spec) {
+    if (!isObject(spec)) throw InputError("spec must be an object");
+    const std::string id = optionalString(spec, "family", "", "spec");
+    const auto family = f::standardFamilyFromId(id);
+    if (!family) throw InputError("unknown standard part family '" + id + "'");
+    return take(f::makeStandardPart(*family, optionalString(spec, "designation", "", "spec")));
+}
+
+val standardPartCatalog() {
+    return guarded([&] {
+        val list = val::array();
+        for (const f::StandardFamilyInfo& info : f::standardFamilies()) {
+            val x = val::object();
+            x.set("id", info.id);
+            x.set("standard", info.standard);
+            x.set("source", info.source);
+            x.set("verification", info.verification);
+            x.set("verified", info.verified);
+            val designations = val::array();
+            for (const std::string& d : f::standardDesignations(info.family)) designations.call<void>("push", d);
+            x.set("designations", designations);
+            list.call<void>("push", x);
+        }
+        return success(list);
+    });
+}
+
+val standardPartDescribe(val spec) {
+    return guarded([&] {
+        const f::StandardPart part = standardPartFromJs(spec);
+        val out = val::object();
+        out.set("designation", part.properties.designation);
+        out.set("equivalentDesignation", part.properties.equivalentDesignation);
+        out.set("material", part.properties.material);
+        out.set("density", part.properties.density);
+        out.set("volume", part.properties.volume);
+        out.set("mass", part.properties.mass);
+        val dims = val::object();
+        for (const auto& [key, value] : part.dimensions) dims.set(key, value);
+        out.set("dimensions", dims);
+        val refs = val::array();
+        for (const a::PartMateReference& r : part.mateReferences) refs.call<void>("push", r.name);
+        out.set("mateReferences", refs);
+        return success(out);
     });
 }
 
@@ -5029,6 +5080,39 @@ val holeSiteToJs(const f::HoleSite& site) {
     return x;
 }
 
+// {family, designation, placement?, fixed?, beside?, matchReferences?}: one component of a
+// standard part (the definition is shared by the designation).
+val asmInsertStandardPart(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        const f::StandardPart part = standardPartFromJs(spec);
+        const a::Transform placement = transformFromJs(spec["placement"], "spec.placement");
+        const bool fixed = optionalBool(spec, "fixed", false, "spec");
+        const bool beside = optionalBool(spec, "beside", false, "spec");
+        const bool matchReferences = optionalBool(spec, "matchReferences", false, "spec");
+        if (matchReferences && fixed) throw InputError("occurrence.matchReferences applies to a free top-level component");
+        a::DefinitionId def = 0;
+        a::OccurrenceId occ = 0;
+        a::ReferenceMateReport report;
+        edit(s, "Insert " + part.properties.designation, [&](a::AssemblyDocument& d) {
+            std::optional<a::DefinitionId> existing;
+            for (const a::Definition& x : d.definitions())
+                if (x.kind == a::DefinitionKind::Part && x.name == part.properties.designation &&
+                    x.properties.name == part.properties.designation)
+                    existing = x.id;
+            def = existing ? *existing : take(f::addStandardPart(d, part));
+            occ = take(d.addOccurrence(def, placement));
+            if (beside) placeBeside(d, occ);
+            if (fixed) check(d.setFixed(occ, true));
+            if (matchReferences) report = take(d.mateByReferences(occ));
+        });
+        val out = val::object();
+        out.set("definition", static_cast<double>(def));
+        out.set("occurrence", static_cast<double>(occ));
+        if (matchReferences) out.set("referenceMates", referenceMatesToJs(report));
+        return success(out);
+    });
+}
+
 // {part: path, insertion: [x, y, z] (world, head → tip), radius, tolerance}
 val asmFindHoles(std::uint32_t handle, val spec) {
     return withSession(handle, [&](Session& s) {
@@ -5629,6 +5713,8 @@ val asmExternalLinks(std::uint32_t handle) {
 EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("assemblyInfo", &assemblyInfo);
     emscripten::function("fastenerCatalog", &fastenerCatalog);
+    emscripten::function("standardPartCatalog", &standardPartCatalog);
+    emscripten::function("standardPartDescribe", &standardPartDescribe);
     emscripten::function("asmMaterialLibrary", &asmMaterialLibrary);
     emscripten::function("fastenerDescribe", &fastenerDescribe);
     emscripten::function("asmRegisterSource", &asmRegisterSource);
@@ -5779,4 +5865,5 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmConfigurationBom", &asmConfigurationBom);
     emscripten::function("asmFindHoles", &asmFindHoles);
     emscripten::function("asmInsertFasteners", &asmInsertFasteners);
+    emscripten::function("asmInsertStandardPart", &asmInsertStandardPart);
 }

@@ -28,6 +28,7 @@
 #include <cmath>
 #include <numbers>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using namespace bendcore::assembly_v2;
@@ -127,16 +128,38 @@ double formulaVolume(const RollerBearing& b) {
     const double a = R.d / 2, A = R.D / 2, r = R.r;
     double v = 0;
     if (R.type != RollerBearingType::Tapered) {
-        const double B = R.B, ri = I.innerRaceway / 2, ro = I.outerRaceway / 2, rr = I.ribDiameter / 2;
+        const double B = R.B, ri = I.innerRaceway / 2, ro = I.outerRaceway / 2;
         const double z1 = B / 2 - I.Lw / 2 - I.axialGap, z2 = B / 2 + I.Lw / 2 + I.axialGap;
-        // Кольцо с бортами = прямоугольник до бортов ± выступ дорожки между бортами.
-        if (R.type == RollerBearingType::CylindricalNU) {
-            v += revolvedVolume({{a, 0, r}, {ri, 0}, {ri, B}, {a, B, r}});
-            v += revolvedVolume({{rr, 0}, {A, 0, r}, {A, B, r}, {rr, B}}) - kPi * (ro * ro - rr * rr) * (z2 - z1);
-        } else {
-            v += revolvedVolume({{a, 0, r}, {rr, 0}, {rr, B}, {a, B, r}}) - kPi * (rr * rr - ri * ri) * (z2 - z1);
-            v += revolvedVolume({{ro, 0}, {A, 0, r}, {A, B, r}, {ro, B}});
+        // Кольца по профилям: внутреннее — прямоугольник до борта минус выточка дорожки;
+        // наружное — аналогично. N: наружное гладкое, внутреннее с двумя бортами; NF: у
+        // наружного один борт; NU: внутреннее гладкое; NJ: у внутреннего один борт; NUP: тот
+        // же борт и приставное упорное кольцо.
+        using RT = RollerBearingType;
+        const double irr = (R.type == RT::CylindricalN || R.type == RT::CylindricalNF) ? I.Dpw / 2 - 0.25 * I.Dw
+                                                                                      : I.Dpw / 2 - 0.25 * I.Dw;
+        const double orr = I.Dpw / 2 + 0.25 * I.Dw;
+        const double len = z2 - z1;  // длина дорожки между бортами
+        // Внутреннее кольцо.
+        switch (R.type) {
+            case RT::CylindricalNU: v += revolvedVolume({{a, 0, r}, {ri, 0}, {ri, B}, {a, B, r}}); break;
+            case RT::CylindricalN:
+            case RT::CylindricalNF: v += revolvedVolume({{a, 0, r}, {irr, 0}, {irr, B}, {a, B, r}}) - kPi * (irr * irr - ri * ri) * len; break;
+            case RT::CylindricalNJ: v += revolvedVolume({{a, 0, r}, {irr, 0}, {irr, z1}, {ri, z1}, {ri, B}, {a, B, r}}); break;
+            case RT::CylindricalNUP: {
+                const double zs = z2 - 0.01;  // торец внутреннего кольца перед упорным
+                v += revolvedVolume({{a, 0, r}, {irr, 0}, {irr, z1}, {ri, z1}, {ri, zs}, {a, zs}});
+                v += revolvedVolume({{a, z2}, {irr, z2}, {irr, B}, {a, B, r}});
+                break;
+            }
+            default: break;
         }
+        // Наружное кольцо.
+        if (R.type == RT::CylindricalN)
+            v += revolvedVolume({{ro, 0}, {A, 0, r}, {A, B, r}, {ro, B}});
+        else if (R.type == RT::CylindricalNF)
+            v += revolvedVolume({{orr, 0}, {A, 0, r}, {A, B, r}, {ro, B}, {ro, z1}, {orr, z1}});
+        else
+            v += revolvedVolume({{orr, 0}, {A, 0, r}, {A, B, r}, {orr, B}}) - kPi * (ro * ro - orr * orr) * len;
         v += I.Z * kPi * I.Dw * I.Dw / 4 * I.Lw;
         return v;
     }
@@ -156,6 +179,9 @@ double formulaVolume(const RollerBearing& b) {
     return v;
 }
 
+// Тел колец: у NUP — три (с упорным кольцом).
+int rings(const RollerBearing& m) { return m.row.type == RollerBearingType::CylindricalNUP ? 3 : 2; }
+
 std::string gostOf(RollerBearingType type, int series, int code) {
     char buf[16];
     std::snprintf(buf, sizeof buf, "%s%d%02d", type == RollerBearingType::CylindricalNU ? "32" : "2", series, code);
@@ -167,13 +193,18 @@ std::string gostOf(RollerBearingType type, int series, int code) {
 // ---------------------------------------------------------------- каталог
 
 TEST(RollerBearingCatalogue, CylindricalRowsMatchIso15) {
+    // ГОСТ 8328 (ГОСТ 3189): 2000 — N, 12000 — NF, 32000 — NU, 42000 — NJ, 92000 — NUP.
+    const std::vector<std::tuple<RollerBearingType, std::string, std::string>> types{
+        {RollerBearingType::CylindricalN, "2", "N"},       {RollerBearingType::CylindricalNU, "32", "NU"},
+        {RollerBearingType::CylindricalNF, "12", "NF"},    {RollerBearingType::CylindricalNJ, "42", "NJ"},
+        {RollerBearingType::CylindricalNUP, "92", "NUP"}};
     int n = 0;
-    for (RollerBearingType type : {RollerBearingType::CylindricalN, RollerBearingType::CylindricalNU})
+    for (const auto& [type, prefix, isoPrefix] : types)
         for (int series : {2, 3})
             for (const Iso15& t : series == 2 ? kSeries02 : kSeries03) {
-                const std::string gost = gostOf(type, series, t.code);
-                char iso[16];
-                std::snprintf(iso, sizeof iso, "%s%d%02d", type == RollerBearingType::CylindricalNU ? "NU" : "N", series, t.code);
+                char tail[8];
+                std::snprintf(tail, sizeof tail, "%d%02d", series, t.code);
+                const std::string gost = prefix + tail, iso = isoPrefix + tail;
                 auto r = rollerBearingRow(gost);
                 ASSERT_TRUE(r.ok()) << gost;
                 EXPECT_EQ(r.value().iso, iso);
@@ -189,7 +220,7 @@ TEST(RollerBearingCatalogue, CylindricalRowsMatchIso15) {
                 EXPECT_EQ(byIso.value().number, gost);
                 ++n;
             }
-    EXPECT_EQ(n, 36);
+    EXPECT_EQ(n, 90);
     EXPECT_FALSE(rollerBearingTableInfo(RollerBearingType::CylindricalNU).verified);
 }
 
@@ -213,7 +244,7 @@ TEST(RollerBearingCatalogue, TaperedRowsMatchIso355) {
     }
     // Латинская «A» — то же обозначение.
     EXPECT_EQ(rollerBearingRow("7205A").value().iso, "30205");
-    EXPECT_EQ(rollerBearingNumbers().size(), 36u + kIso355.size());
+    EXPECT_EQ(rollerBearingNumbers().size(), 90u + kIso355.size());
     for (const char* bad : {"7205", "32213", "NU203", "30213", "6205", ""}) {
         auto r = rollerBearingRow(bad);
         ASSERT_FALSE(r.ok()) << bad;
@@ -250,7 +281,7 @@ TEST(RollerBearingModel, VolumeValidityAndBoundsForTheWholeCatalogue) {
         ASSERT_TRUE(b.ok()) << n << ": " << b.error().message;
         const RollerBearing& m = b.value();
         EXPECT_TRUE(BRepCheck_Analyzer(m.shape).IsValid()) << n;
-        EXPECT_EQ(bodies(m.shape).size(), static_cast<std::size_t>(2 + m.internals.Z)) << n;
+        EXPECT_EQ(bodies(m.shape).size(), static_cast<std::size_t>(rings(m) + m.internals.Z)) << n;
         const double f = formulaVolume(m);
         EXPECT_NEAR(volume(m.shape), f, 1e-7 * f) << n;
         EXPECT_NEAR(m.properties.volume, f, 1e-7 * f) << n;
@@ -272,20 +303,24 @@ TEST(RollerBearingModel, VolumeValidityAndBoundsForTheWholeCatalogue) {
 // Тела внутри подшипника не пересекаются (булево пересечение колец с каждым роликом пусто) —
 // для крайних типоразмеров каждой серии и исполнения.
 TEST(RollerBearingModel, BodiesDoNotIntersect) {
-    for (const char* n : {"2204", "2312", "32204", "32312", "7204А", "7312А", "7504А", "7512А"}) {
+    for (const char* n : {"2204", "2312", "32204", "32312", "12204", "12312", "42204", "42312", "92204", "92312", "7204А", "7312А", "7504А", "7512А"}) {
         const RollerBearing b = makeRollerBearing(n).value();
         const auto s = bodies(b.shape);
         ASSERT_GE(s.size(), 5u);
-        for (std::size_t ring : {0u, 1u})
-            for (std::size_t k = 2; k < s.size(); ++k) {
+        const std::size_t first = static_cast<std::size_t>(rings(b));
+        for (std::size_t ring = 0; ring < first; ++ring)
+            for (std::size_t k = first; k < s.size(); ++k) {
                 BRepAlgoAPI_Common common(s[ring], s[k]);
                 ASSERT_TRUE(common.IsDone()) << n;
                 EXPECT_LT(volume(common.Shape()), 1e-9) << n << " ring " << ring << " roller " << k;
             }
-        BRepAlgoAPI_Common rings(s[0], s[1]);
-        EXPECT_LT(volume(rings.Shape()), 1e-9) << n;
+        for (std::size_t i = 0; i < first; ++i)
+            for (std::size_t j = i + 1; j < first; ++j) {
+                BRepAlgoAPI_Common common(s[i], s[j]);
+                EXPECT_LT(volume(common.Shape()), 1e-9) << n << " rings " << i << j;
+            }
         // Соседние ролики.
-        BRepAlgoAPI_Common rollers(s[2], s[3]);
+        BRepAlgoAPI_Common rollers(s[first], s[first + 1]);
         EXPECT_LT(volume(rollers.Shape()), 1e-9) << n;
     }
 }
@@ -318,6 +353,21 @@ TEST(RollerBearingModel, NamedFacesAndAttributes) {
     EXPECT_EQ(n.properties.designation, "Подшипник 2306 ГОСТ 8328-75");
     EXPECT_NEAR(face(n, "InnerShoulder2").Cylinder().Radius(), (51 - 0.5 * 10.5) / 2, 1e-9);
     EXPECT_EQ(bearingOf(*n.elementMap)->type, "cylindrical-roller-n");
+
+    // NJ206, NUP206, NF206: борта и приставное кольцо — по измерению граней.
+    const RollerBearing nj = makeRollerBearing("NJ206").value();
+    EXPECT_NEAR(face(nj, "InnerShoulder1").Cylinder().Radius(), (46 - 0.5 * 8) / 2, 1e-9);
+    EXPECT_NEAR(face(nj, "InnerRibFace1").Plane().Location().Z(), 8 - 0.6 * 16 / 2 - 0.05, 1e-9);
+    EXPECT_FALSE(nj.elementMap->find(bendcore::modeling::ElementKind::Face, bearingFaceName("InnerShoulder2")).has_value());
+    const RollerBearing nup = makeRollerBearing("92206").value();
+    EXPECT_EQ(nup.properties.equivalentDesignation, "Подшипник NUP206 ISO 15");
+    EXPECT_NEAR(face(nup, "InnerRibFace2").Plane().Location().Z(), 8 + 0.6 * 16 / 2 + 0.05, 1e-9);
+    EXPECT_NEAR(face(nup, "LooseRibBore").Cylinder().Radius(), 15, 1e-9);
+    EXPECT_NEAR(face(nup, "InnerFace2").Plane().Location().Z(), 16, 1e-9);
+    EXPECT_EQ(bearingOf(*nup.elementMap)->type, "cylindrical-roller-nup");
+    const RollerBearing nf = makeRollerBearing("NF206").value();
+    EXPECT_NEAR(face(nf, "OuterShoulder1").Cylinder().Radius(), (46 + 0.5 * 8) / 2, 1e-9);
+    EXPECT_FALSE(nf.elementMap->find(bendcore::modeling::ElementKind::Face, bearingFaceName("OuterShoulder2")).has_value());
 
     const RollerBearing tp = makeRollerBearing("30206").value();
     EXPECT_EQ(tp.properties.designation, "Подшипник 7206А ГОСТ 27365-87");
