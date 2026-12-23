@@ -21,7 +21,7 @@ export interface RouteForm {
   points: string;
   from: RoutePort | null;
   to: RoutePort | null;
-  stub: string;
+  lead: string;
   sketchComponent: string;
   sketchFeature: string;
   start: EndKind;
@@ -37,13 +37,13 @@ export const emptyRouteForm: RouteForm = {
   standard: 'gost10704',
   size: '57x3.5',
   bendRadius: '150',
-  material: 'Сталь 20',
+  material: '',
   pressure: '16',
   source: 'points',
   points: '0 0 0\n1000 0 0\n1000 500 0',
   from: null,
   to: null,
-  stub: '100',
+  lead: '100',
   sketchComponent: '',
   sketchFeature: '',
   start: 'none',
@@ -53,7 +53,7 @@ export const emptyRouteForm: RouteForm = {
 };
 
 /** The field (and the line) that cannot be read. */
-export type RouteFormError = { field: 'points' | 'branches' | 'reducers' | 'bendRadius' | 'stub' | 'ports' | 'sketch'; line?: number };
+export type RouteFormError = { field: 'points' | 'branches' | 'reducers' | 'bendRadius' | 'lead' | 'ports' | 'sketch'; line?: number };
 
 const number = (text: string): number | null => {
   const value = Number(text.trim().replace(',', '.'));
@@ -75,11 +75,11 @@ export function paramsFromRouteForm(form: RouteForm): { params: string } | { inv
   let source: Record<string, unknown>;
   if (form.source === 'points') source = { type: 'points', points };
   else if (form.source === 'ports') {
-    const stub = number(form.stub);
-    if (stub === null) return { invalid: { field: 'stub' } };
+    const lead = number(form.lead);
+    if (lead === null) return { invalid: { field: 'lead' } };
     if (!form.from || !form.to) return { invalid: { field: 'ports' } };
     const port = (p: RoutePort) => ({ component: p.component, face: p.face });
-    source = { type: 'ports', from: port(form.from), to: port(form.to), stub, via: points };
+    source = { type: 'ports', from: port(form.from), to: port(form.to), lead, via: points };
   } else {
     const component = number(form.sketchComponent);
     if (component === null || form.sketchFeature.trim() === '') return { invalid: { field: 'sketch' } };
@@ -108,7 +108,8 @@ export function paramsFromRouteForm(form: RouteForm): { params: string } | { inv
       mode: form.mode,
       pipe: { standard: form.standard, size: form.size },
       bendRadius: bendRadius ?? 0,
-      material: form.material,
+      // Without a material the module takes its default steel.
+      ...(form.material.trim() === '' ? {} : { material: form.material.trim() }),
       pressure: Number(form.pressure),
       source,
       start: form.start,
@@ -132,7 +133,7 @@ export function routeFormFromParams(params: string): RouteForm {
     bendRadius: number;
     material: string;
     pressure: number;
-    source: { type: RouteSource; points?: number[][]; via?: number[][]; from?: StoredPort; to?: StoredPort; stub?: number; component?: number[]; feature?: string };
+    source: { type: RouteSource; points?: number[][]; via?: number[][]; from?: StoredPort; to?: StoredPort; lead?: number; component?: number[]; feature?: string };
     start: EndKind;
     end: EndKind;
     branches: { segment: number; at: number; direction: number[]; length: number; size?: string; end: EndKind }[];
@@ -146,13 +147,13 @@ export function routeFormFromParams(params: string): RouteForm {
     standard: p.pipe.standard,
     size: p.pipe.size,
     bendRadius: String(p.bendRadius),
-    material: p.material,
+    material: p.material ?? '',
     pressure: String(p.pressure),
     source: p.source.type,
     points: (p.source.points ?? p.source.via ?? []).map((q) => q.join(' ')).join('\n'),
     from: port(p.source.from),
     to: port(p.source.to),
-    stub: String(p.source.stub ?? emptyRouteForm.stub),
+    lead: String(p.source.lead ?? emptyRouteForm.lead),
     sketchComponent: p.source.component ? String(p.source.component[0]) : '',
     sketchFeature: p.source.feature ?? '',
     start: p.start,

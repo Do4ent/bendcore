@@ -23,11 +23,9 @@ namespace {
 constexpr double kPi = std::numbers::pi;
 constexpr double kLen = 1e-6;  // mm
 
-struct Failed {
-    Error error;
-};
-[[noreturn]] void bad(const std::string& message) { throw Failed{{ErrorCode::InvalidInput, message}}; }
-[[noreturn]] void unsupported(const std::string& message) { throw Failed{{ErrorCode::Unsupported, message}}; }
+// Thrown inside the module and returned at its public functions.
+Error bad(const std::string& message) { return Error{ErrorCode::InvalidInput, message}; }
+Error unsupported(const std::string& message) { return Error{ErrorCode::Unsupported, message}; }
 
 // Number for names: at most one decimal, decimal comma.
 std::string num(double v) {
@@ -46,50 +44,50 @@ std::string sizeName(const PipeSize& p, PipeStandard st) {
 // ---- JSON
 
 double number(const json& j, const char* what) {
-    if (!j.is_number() || !std::isfinite(j.get<double>())) bad(std::string(what) + " must be a finite number");
+    if (!j.is_number() || !std::isfinite(j.get<double>())) throw bad(std::string(what) + " must be a finite number");
     return j.get<double>();
 }
 Vec3 vector(const json& j, const char* what) {
-    if (!j.is_array() || j.size() != 3) bad(std::string(what) + " must be an array of 3 numbers");
+    if (!j.is_array() || j.size() != 3) throw bad(std::string(what) + " must be an array of 3 numbers");
     return {number(j[0], what), number(j[1], what), number(j[2], what)};
 }
 json vec(const Vec3& v) { return json::array({v.x(), v.y(), v.z()}); }
 std::string str(const json& j, const char* what) {
-    if (!j.is_string()) bad(std::string(what) + " must be a string");
+    if (!j.is_string()) throw bad(std::string(what) + " must be a string");
     return j.get<std::string>();
 }
 OccurrencePath path(const json& j, const char* what) {
     OccurrencePath out;
-    if (!j.is_array() || j.empty()) bad(std::string(what) + " must be a non-empty array of component ids");
+    if (!j.is_array() || j.empty()) throw bad(std::string(what) + " must be a non-empty array of component ids");
     for (const json& x : j) {
-        if (!x.is_number_unsigned()) bad(std::string(what) + " must hold component ids");
+        if (!x.is_number_unsigned()) throw bad(std::string(what) + " must hold component ids");
         out.push_back(x.get<OccurrenceId>());
     }
     return out;
 }
 void onlyKeys(const json& j, const char* what, std::initializer_list<const char*> keys) {
-    if (!j.is_object()) bad(std::string(what) + " must be an object");
+    if (!j.is_object()) throw bad(std::string(what) + " must be an object");
     for (const auto& [key, value] : j.items())
         if (std::none_of(keys.begin(), keys.end(), [&](const char* k) { return key == k; }))
-            bad("unknown key '" + key + "' in " + what);
+            throw bad("unknown key '" + key + "' in " + what);
 }
 constexpr const char* kEnds[] = {"none", "flange", "cap"};
 EndKind endFrom(const json& j) {
     const std::string s = str(j, "end");
     for (int i = 0; i < 3; ++i)
         if (s == kEnds[i]) return static_cast<EndKind>(i);
-    bad("an end must be none, flange or cap");
+    throw bad("an end must be none, flange or cap");
 }
 PortSpec portFrom(const json& j, const char* what) {
     onlyKeys(j, what, {"point", "direction", "component", "face"});
     PortSpec p;
     if (j.contains("component")) {
         p.component = path(j.at("component"), "port component");
-        if (!j.contains("face")) bad("a port on a component needs a face");
+        if (!j.contains("face")) throw bad("a port on a component needs a face");
         if (j.at("face").is_number_unsigned()) p.face = j.at("face").get<std::uint32_t>();
         else p.faceName = str(j.at("face"), "port face");
     } else {
-        if (!j.contains("point") || !j.contains("direction")) bad("a port needs a point and a direction or a component face");
+        if (!j.contains("point") || !j.contains("direction")) throw bad("a port needs a point and a direction or a component face");
         p.point = vector(j.at("point"), "port point");
         p.direction = vector(j.at("direction"), "port direction");
     }
@@ -108,18 +106,18 @@ RouteSpec parse(const json& j) {
     RouteSpec r;
     if (j.contains("mode")) {
         const std::string mode = str(j.at("mode"), "mode");
-        if (mode != "fittings" && mode != "bent") bad("mode must be fittings or bent");
+        if (mode != "fittings" && mode != "bent") throw bad("mode must be fittings or bent");
         r.mode = mode == "bent" ? RouteMode::Bent : RouteMode::Fittings;
     }
-    if (!j.contains("pipe")) bad("the route needs a pipe");
+    if (!j.contains("pipe")) throw bad("the route needs a pipe");
     onlyKeys(j.at("pipe"), "pipe", {"standard", "size"});
     const auto standard = pipeStandardFromString(str(j.at("pipe").value("standard", json()), "pipe standard"));
-    if (!standard) bad("unknown pipe standard");
+    if (!standard) throw bad("unknown pipe standard");
     r.pipe = {*standard, str(j.at("pipe").value("size", json()), "pipe size")};
     if (j.contains("bendRadius")) r.bendRadius = number(j.at("bendRadius"), "bendRadius");
     if (j.contains("material")) r.material = str(j.at("material"), "material");
     if (j.contains("pressure")) r.pressure = static_cast<int>(number(j.at("pressure"), "pressure"));
-    if (!j.contains("source")) bad("the route needs a source");
+    if (!j.contains("source")) throw bad("the route needs a source");
     const json& s = j.at("source");
     const std::string type = str(s.is_object() ? s.value("type", json()) : json(), "source type");
     auto points = [&](const char* key) {
@@ -128,16 +126,16 @@ RouteSpec parse(const json& j) {
     if (type == "points") {
         onlyKeys(s, "source", {"type", "points"});
         r.source = SourceKind::Points;
-        if (!s.contains("points") || !s.at("points").is_array()) bad("the trace needs points");
+        if (!s.contains("points") || !s.at("points").is_array()) throw bad("the trace needs points");
         points("points");
     } else if (type == "ports") {
-        onlyKeys(s, "source", {"type", "from", "to", "stub", "via"});
+        onlyKeys(s, "source", {"type", "from", "to", "lead", "via"});
         r.source = SourceKind::Ports;
-        if (!s.contains("from") || !s.contains("to")) bad("a route by ports needs from and to");
+        if (!s.contains("from") || !s.contains("to")) throw bad("a route by ports needs from and to");
         r.from = portFrom(s.at("from"), "from");
         r.to = portFrom(s.at("to"), "to");
-        if (s.contains("stub")) r.stub = number(s.at("stub"), "stub");
-        if (r.stub <= 0) bad("the straight length at a port must be positive");
+        if (s.contains("lead")) r.lead = number(s.at("lead"), "lead");
+        if (r.lead <= 0) throw bad("the straight length at a port must be positive");
         if (s.contains("via")) points("via");
     } else if (type == "sketch3d") {
         onlyKeys(s, "source", {"type", "component", "feature"});
@@ -145,7 +143,7 @@ RouteSpec parse(const json& j) {
         r.sketchComponent = path(s.value("component", json()), "sketch component");
         r.sketchFeature = str(s.value("feature", json()), "sketch feature");
     } else {
-        bad("source type must be points, ports or sketch3d");
+        throw bad("source type must be points, ports or sketch3d");
     }
     if (j.contains("start")) r.start = endFrom(j.at("start"));
     if (j.contains("end")) r.end = endFrom(j.at("end"));
@@ -187,7 +185,7 @@ struct Planner {
 
     PipeSize size(const std::string& key) const {
         const auto s = findPipeSize(spec.pipe.standard, key);
-        if (!s) bad("no size '" + key + "' in " + standardName(spec.pipe.standard));
+        if (!s) throw bad("no size '" + key + "' in " + standardName(spec.pipe.standard));
         return *s;
     }
 
@@ -197,7 +195,7 @@ struct Planner {
     }
 
     void straight(const PipeSize& p, const Vec3& from, const Vec3& dir, double length) {
-        if (length < -kLen) bad("the fittings do not fit into the segment: " + num(-length) + " mm short");
+        if (length < -kLen) throw bad("the fittings do not fit into the segment: " + num(-length) + " mm short");
         if (length <= kLen) return;  // fittings welded to each other
         RouteItem item;
         item.kind = ItemKind::Pipe;
@@ -213,7 +211,7 @@ struct Planner {
 
     void flange(const PipeSize& p, const Vec3& end, const Vec3& outward) {
         const auto row = flangeFor(p.dn, spec.pressure);
-        if (!row) unsupported("GOST 33259 table has no flange DN " + std::to_string(p.dn) + " PN " + std::to_string(spec.pressure));
+        if (!row) throw unsupported("GOST 33259 table has no flange DN " + std::to_string(p.dn) + " PN " + std::to_string(spec.pressure));
         RouteItem item;
         item.kind = ItemKind::Flange;
         item.name = "Фланец " + std::to_string(row->dn) + "-" + std::to_string(row->pn) + "-01-1 ГОСТ 33259-2015";
@@ -230,7 +228,7 @@ struct Planner {
     // Places the cap so that its crown is at `end`; returns the length it takes from the pipe.
     double cap(const PipeSize& p, const Vec3& end, const Vec3& outward) {
         const auto row = capFor(p.D);
-        if (!row) unsupported("GOST 17379 has no cap for the diameter " + num(p.D));
+        if (!row) throw unsupported("GOST 17379 has no cap for the diameter " + num(p.D));
         RouteItem item;
         item.kind = ItemKind::Cap;
         item.name = "Заглушка " + sizeName(p, spec.pipe.standard) + " ГОСТ 17379-2001";
@@ -257,14 +255,14 @@ std::vector<Vec3> simplify(const std::vector<Vec3>& points) {
         if (out.size() >= 2) {
             const Vec3 a = (out.back() - out[out.size() - 2]).normalized(), b = (p - out.back()).normalized();
             if (a.cross(b).norm() < 1e-9) {
-                if (a.dot(b) < 0) bad("the trace turns back on itself");
+                if (a.dot(b) < 0) throw bad("the trace turns back on itself");
                 out.back() = p;
                 continue;
             }
         }
         out.push_back(p);
     }
-    if (out.size() < 2) bad("the trace needs at least two different points");
+    if (out.size() < 2) throw bad("the trace needs at least two different points");
     return out;
 }
 
@@ -289,17 +287,17 @@ Vec3 turnNormal(const Vec3& a, const Vec3& b) { return (b - a * a.dot(b)).normal
 void bentPlan(Planner& g, const std::vector<Vec3>& t) {
     const RouteSpec& spec = g.spec;
     if (!spec.branches.empty() || !spec.reducers.empty())
-        unsupported("tees and reducers are not possible on a bent tube: use the fittings mode");
+        throw unsupported("tees and reducers are not possible on a bent tube: use the fittings mode");
     const PipeSize p = g.size(spec.pipe.size);
     const double R = spec.bendRadius;
-    if (!(R > p.D / 2)) bad("the bend radius must be larger than half of the outer diameter " + num(p.D));
+    if (!(R > p.D / 2)) throw bad("the bend radius must be larger than half of the outer diameter " + num(p.D));
     if (t.size() > 2 && R < 1.5 * p.D)
         g.plan.notes.push_back({"Радиус гиба меньше 1,5·D: проверьте возможности трубогиба",
                                 "The bend radius is below 1.5 D: check the bender"});
     const std::vector<Corner> c = corners(t, R);
     for (std::size_t i = 0; i + 1 < t.size(); ++i) {
         const double straight = (t[i + 1] - t[i]).norm() - c[i].tangent - c[i + 1].tangent;
-        if (straight < -kLen) bad("bend radius " + num(R) + " does not fit into segment " + std::to_string(i + 1));
+        if (straight < -kLen) throw bad("bend radius " + num(R) + " does not fit into segment " + std::to_string(i + 1));
     }
     std::vector<Vec3> trace = t;
     const Vec3 first = (t[1] - t[0]).normalized(), last = (t.back() - t[t.size() - 2]).normalized();
@@ -308,7 +306,7 @@ void bentPlan(Planner& g, const std::vector<Vec3>& t) {
     const std::size_t n = t.size();
     const double headFree = (t[1] - t[0]).norm() - c[1].tangent - cutA - (n == 2 ? cutB : 0.0);
     const double tailFree = (t[n - 1] - t[n - 2]).norm() - c[n - 2].tangent - cutB - (n == 2 ? cutA : 0.0);
-    if (headFree <= kLen || tailFree <= kLen) bad("an end fitting does not fit into the end segment");
+    if (headFree <= kLen || tailFree <= kLen) throw bad("an end fitting does not fit into the end segment");
     trace.front() += first * cutA;
     trace.back() -= last * cutB;
 
@@ -322,7 +320,7 @@ void bentPlan(Planner& g, const std::vector<Vec3>& t) {
     try {
         table.rows = output::lra_from_polyline(poly);
     } catch (const output::OutputError& e) {
-        bad(e.what());
+        throw bad(e.what());
     }
     double length = 0.0;
     for (const output::LraRow& row : table.rows) length += row.L + row.radius * row.angle * kPi / 180.0;
@@ -353,7 +351,7 @@ void fittingsPlan(Planner& g, const std::vector<Vec3>& t) {
     const std::size_t segments = t.size() - 1;
     auto check = [&](int segment) {
         if (segment < 0 || static_cast<std::size_t>(segment) >= segments)
-            bad("there is no segment " + std::to_string(segment) + " in the trace");
+            throw bad("there is no segment " + std::to_string(segment) + " in the trace");
     };
     for (const BranchSpec& b : spec.branches) check(b.segment);
     for (const ReducerSpec& r : spec.reducers) check(r.segment);
@@ -381,12 +379,12 @@ void fittingsPlan(Planner& g, const std::vector<Vec3>& t) {
             if (f.branch) {
                 const BranchSpec& b = *f.branch;
                 const auto row = teeFor(p.D);
-                if (!row) unsupported("GOST 17376 has no tee for the diameter " + num(p.D));
-                if (!(b.direction.norm() > kLen)) bad("the branch direction is zero");
+                if (!row) throw unsupported("GOST 17376 has no tee for the diameter " + num(p.D));
+                if (!(b.direction.norm() > kLen)) throw bad("the branch direction is zero");
                 const Vec3 side = b.direction.normalized();
-                if (std::abs(side.dot(dir)) > 1e-6) bad("a tee branch must be perpendicular to the run");
+                if (std::abs(side.dot(dir)) > 1e-6) throw bad("a tee branch must be perpendicular to the run");
                 const PipeSize q = b.size.empty() ? p : g.size(b.size);
-                if (q.D > p.D + kLen) bad("the branch of a tee cannot be larger than the run");
+                if (q.D > p.D + kLen) throw bad("the branch of a tee cannot be larger than the run");
                 const Vec3 centre = t[i] + dir * b.at;
                 g.straight(p, t[i] + dir * pos, dir, b.at - row->C - pos);
                 RouteItem tee;
@@ -408,7 +406,7 @@ void fittingsPlan(Planner& g, const std::vector<Vec3>& t) {
                 // Branch: straight pipe from the tee to the branch end.
                 const Vec3 end = centre + side * b.length;
                 const double cut = g.endFitting(b.end, q, end, side);
-                if (b.length <= row->M + cut + kLen) bad("the branch is shorter than its fittings");
+                if (b.length <= row->M + cut + kLen) throw bad("the branch is shorter than its fittings");
                 g.straight(q, centre + side * row->M, side, b.length - row->M - cut);
                 g.plan.axisLength += b.length;
             } else {
@@ -416,10 +414,10 @@ void fittingsPlan(Planner& g, const std::vector<Vec3>& t) {
                 const PipeSize q = g.size(r.size);
                 const PipeSize& large = q.D > p.D ? q : p;
                 const PipeSize& small = q.D > p.D ? p : q;
-                if (large.D - small.D < kLen) bad("a reducer needs a different diameter");
-                if (small.D < 0.45 * large.D) unsupported("GOST 17378 has no reducer " + num(large.D) + " - " + num(small.D));
+                if (large.D - small.D < kLen) throw bad("a reducer needs a different diameter");
+                if (small.D < 0.45 * large.D) throw unsupported("GOST 17378 has no reducer " + num(large.D) + " - " + num(small.D));
                 const auto row = reducerFor(large.D);
-                if (!row) unsupported("GOST 17378 has no reducer for the diameter " + num(large.D));
+                if (!row) throw unsupported("GOST 17378 has no reducer for the diameter " + num(large.D));
                 g.straight(p, t[i] + dir * pos, dir, r.at - pos);
                 RouteItem item;
                 item.kind = ItemKind::Reducer;
@@ -444,9 +442,9 @@ void fittingsPlan(Planner& g, const std::vector<Vec3>& t) {
             const Vec3 next = (t[i + 2] - t[i + 1]).normalized();
             const double angle = std::atan2(dir.cross(next).norm(), dir.dot(next));
             const double degrees = angle * 180 / kPi;
-            if (degrees > 90 + 1e-6) unsupported("a turn of " + num(degrees) + " degrees needs more than one elbow: add a trace point");
+            if (degrees > 90 + 1e-6) throw unsupported("a turn of " + num(degrees) + " degrees needs more than one elbow: add a trace point");
             const auto row = elbowFor(p.D);
-            if (!row) unsupported("GOST 17375 has no elbow for the diameter " + num(p.D) + ": use the bent mode");
+            if (!row) throw unsupported("GOST 17375 has no elbow for the diameter " + num(p.D) + ": use the bent mode");
             const double tangent = row->R * std::tan(angle / 2);
             g.straight(p, t[i] + dir * pos, dir, length - tangent - pos);
             double standard = 0.0;
@@ -487,8 +485,8 @@ Result<RouteSpec> parseRoute(const std::string& text) {
     if (j.is_discarded()) return Error{ErrorCode::InvalidInput, "route parameters must be a JSON object"};
     try {
         return parse(j);
-    } catch (const Failed& e) {
-        return e.error;
+    } catch (const Error& e) {
+        return e;
     } catch (const json::exception& e) {
         return Error{ErrorCode::InvalidInput, std::string("route parameters: ") + e.what()};
     }
@@ -505,7 +503,7 @@ std::string routeToJson(const RouteSpec& r) {
     for (const Vec3& p : r.points) points.push_back(vec(p));
     if (r.source == SourceKind::Points) j["source"] = {{"type", "points"}, {"points", points}};
     else if (r.source == SourceKind::Ports)
-        j["source"] = {{"type", "ports"}, {"from", portJson(r.from)}, {"to", portJson(r.to)}, {"stub", r.stub}, {"via", points}};
+        j["source"] = {{"type", "ports"}, {"from", portJson(r.from)}, {"to", portJson(r.to)}, {"lead", r.lead}, {"via", points}};
     else
         j["source"] = {{"type", "sketch3d"}, {"component", r.sketchComponent}, {"feature", r.sketchFeature}};
     j["start"] = kEnds[static_cast<int>(r.start)];
@@ -523,9 +521,9 @@ std::string routeToJson(const RouteSpec& r) {
     return j.dump();
 }
 
-std::vector<Vec3> routeBetweenPorts(const Vec3& a, const Vec3& dirA, const Vec3& b, const Vec3& dirB, double stub,
+std::vector<Vec3> routeBetweenPorts(const Vec3& a, const Vec3& dirA, const Vec3& b, const Vec3& dirB, double lead,
                                     const std::vector<Vec3>& via) {
-    const Vec3 p = a + dirA.normalized() * stub, q = b + dirB.normalized() * stub;
+    const Vec3 p = a + dirA.normalized() * lead, q = b + dirB.normalized() * lead;
     std::vector<Vec3> out{a, p};
     if (via.empty()) {
         Vec3 c = p;
@@ -550,8 +548,8 @@ Result<RoutePlan> planRoute(const RouteSpec& spec, const std::vector<Vec3>& trac
         if (spec.mode == RouteMode::Bent) bentPlan(g, t);
         else fittingsPlan(g, t);
         return std::move(g.plan);
-    } catch (const Failed& e) {
-        return e.error;
+    } catch (const Error& e) {
+        return e;
     }
 }
 

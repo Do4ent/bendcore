@@ -204,6 +204,8 @@ TEST(PipingDocument, MassSpecificationUpdateAndFile) {
     // A rejected update leaves the document as it was.
     json wrong = j;
     wrong["source"]["points"][1] = {50, 0, 0};
+    wrong["source"]["points"][2] = {50, 500, 0};
+    wrong["source"]["points"][3] = {50, 500, 800};
     EXPECT_FALSE(p::updateRoute(doc, id.value(), wrong.dump()));
     EXPECT_NEAR(bomMass(doc), mass(57, 3.5, 2200) + elbows, 1e-6);
 
@@ -271,7 +273,7 @@ TEST(PipingDocument, RouteBetweenPortsOfComponents) {
     j["source"] = {{"type", "ports"},
                    {"from", {{"component", {a.value()}}, {"face", top}}},
                    {"to", {{"component", {b.value()}}, {"face", top}}},
-                   {"stub", 200}};
+                   {"lead", 200}};
     const auto id = p::createRoute(doc, j.dump());
     ASSERT_TRUE(id) << id.error().message;
     const auto report = p::routeReport(doc, id.value());

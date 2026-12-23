@@ -107,7 +107,7 @@ struct RouteSpec {
     SourceKind source = SourceKind::Points;
     std::vector<Vec3> points;           // Points: the trace; Ports: intermediate points
     PortSpec from, to;                  // Ports
-    double stub = 100.0;                // Ports: straight length at a port, mm
+    double lead = 100.0;                // Ports: straight length at a port, mm
     OccurrencePath sketchComponent;     // Sketch3D
     std::string sketchFeature;
     EndKind start = EndKind::None, end = EndKind::None;
@@ -119,9 +119,9 @@ struct RouteSpec {
 kernel::Result<RouteSpec> parseRoute(const std::string& json);
 std::string routeToJson(const RouteSpec& spec);
 
-// Trace through two ports: leave each port along its direction by `stub`, then axis-parallel
-// steps (X, then Y, then Z) between the stub ends unless intermediate points are given.
-std::vector<Vec3> routeBetweenPorts(const Vec3& a, const Vec3& dirA, const Vec3& b, const Vec3& dirB, double stub,
+// Trace through two ports: leave each port along its direction by `lead`, then axis-parallel
+// steps (X, then Y, then Z) between the lead ends unless intermediate points are given.
+std::vector<Vec3> routeBetweenPorts(const Vec3& a, const Vec3& dirA, const Vec3& b, const Vec3& dirB, double lead,
                                     const std::vector<Vec3>& via);
 
 enum class ItemKind { Pipe, BentPipe, Elbow, Tee, Reducer, Cap, Flange };

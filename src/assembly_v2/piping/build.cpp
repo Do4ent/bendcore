@@ -45,17 +45,15 @@ namespace {
 
 constexpr double kPi = std::numbers::pi;
 
-struct Failed {
-    Error error;
-};
-[[noreturn]] void bad(const std::string& message) { throw Failed{{ErrorCode::InvalidInput, message}}; }
+// Thrown inside the module and returned at its public functions.
+Error bad(const std::string& message) { return Error{ErrorCode::InvalidInput, message}; }
 template <class T>
 T take(Result<T> r) {
-    if (!r) throw Failed{r.error()};
+    if (!r) throw r.error();
     return std::move(r).value();
 }
 void check(const Status& s) {
-    if (!s) throw Failed{s.error()};
+    if (!s) throw s.error();
 }
 
 gp_Pnt pnt(const Vec3& v) { return {v.x(), v.y(), v.z()}; }
@@ -137,7 +135,7 @@ TopoDS_Shape reducerModel(const RouteItem& t) {
 // Elliptical cap: a short collar and a dome of depth min(H, D/4), crown at z = H.
 TopoDS_Shape capModel(const RouteItem& t) {
     const double R = t.D / 2, H = t.length, depth = std::min(H, t.D / 4), h0 = H - depth, s = t.s;
-    if (depth <= s) bad("the cap is shallower than its wall");
+    if (depth <= s) throw bad("the cap is shallower than its wall");
     BRepBuilderAPI_MakeWire wire;
     auto line = [&](double r1, double z1, double r2, double z2) {
         if (std::hypot(r2 - r1, z2 - z1) > 1e-7)
@@ -187,10 +185,10 @@ TopoDS_Shape model(const RouteItem& item) {
             case ItemKind::Flange: shape = flangeModel(item); break;
         }
     } catch (const Standard_Failure& e) {
-        throw Failed{{ErrorCode::OperationFailed, "'" + item.name + "' does not build: " + e.what()}};
+        throw Error{ErrorCode::OperationFailed, "'" + item.name + "' does not build: " + e.what()};
     }
     if (shape.IsNull() || !BRepCheck_Analyzer(shape).IsValid())
-        throw Failed{{ErrorCode::OperationFailed, "'" + item.name + "' does not build"}};
+        throw Error{ErrorCode::OperationFailed, "'" + item.name + "' does not build"};
     return shape;
 }
 
@@ -206,6 +204,8 @@ Transform placement(const RouteItem& item) {
 std::string definitionKey(const RouteItem& item) {
     // A bent tube is unique; other items with one name and diameter are identical.
     if (item.kind == ItemKind::BentPipe) return item.role + ": " + item.name;
+    // The designation of a flange does not name the pipe, but its bore depends on the pipe diameter.
+    if (item.kind == ItemKind::Flange) return item.name + " (труба " + std::to_string(std::lround(item.D * 10)) + "/10)";
     return item.name;
 }
 
@@ -249,7 +249,7 @@ PipelineSpec specificationOf(const RoutePlan& plan) {
 // World point and outward direction of a connection port.
 std::pair<Vec3, Vec3> resolvePort(const AssemblyDocument& document, const PortSpec& port) {
     if (port.component.empty()) {
-        if (!(port.direction->norm() > 1e-9)) bad("the direction of a port is zero");
+        if (!(port.direction->norm() > 1e-9)) throw bad("the direction of a port is zero");
         return {*port.point, port.direction->normalized()};
     }
     const Transform world = take(document.worldPlacement(port.component));
@@ -260,16 +260,16 @@ std::pair<Vec3, Vec3> resolvePort(const AssemblyDocument& document, const PortSp
         for (const Occurrence& child : parent.occurrences)
             if (child.id == port.component[i]) o = &child;
     }
-    if (!o) bad("the component of a port does not exist");
+    if (!o) throw bad("the component of a port does not exist");
     const Definition& def = document.definition(o->definition);
-    if (def.kind != DefinitionKind::Part || !def.topology) bad("a port needs a face of a part with loaded geometry");
+    if (def.kind != DefinitionKind::Part || !def.topology) throw bad("a port needs a face of a part with loaded geometry");
     std::optional<std::size_t> index;
     if (port.face) index = *port.face;
     else if (def.elementMap) index = def.elementMap->find(ElementKind::Face, port.faceName);
-    if (!index || *index >= def.topology->faces().size()) bad("the face of a port does not exist");
+    if (!index || *index >= def.topology->faces().size()) throw bad("the face of a port does not exist");
     const TopoDS_Face& face = def.topology->faces()[*index].face;
     const BRepAdaptor_Surface surface(face);
-    if (surface.GetType() != GeomAbs_Plane) bad("a port needs a planar face");
+    if (surface.GetType() != GeomAbs_Plane) throw bad("a port needs a planar face");
     gp_Dir normal = surface.Plane().Axis().Direction();
     if (!surface.Plane().Position().Direct()) normal.Reverse();
     if (face.Orientation() == TopAbs_REVERSED) normal.Reverse();
@@ -282,32 +282,32 @@ std::pair<Vec3, Vec3> resolvePort(const AssemblyDocument& document, const PortSp
 // The points of a 3D sketch of a component: its lines must form one open chain.
 std::vector<Vec3> resolveSketch(const AssemblyDocument& document, const RouteSpec& spec) {
     const Transform world = take(document.worldPlacement(spec.sketchComponent));
-    if (spec.sketchComponent.size() != 1) bad("the 3D sketch must belong to a component of the top level");
+    if (spec.sketchComponent.size() != 1) throw bad("the 3D sketch must belong to a component of the top level");
     const Occurrence* o = document.findOccurrence(spec.sketchComponent.front());
-    if (!o) bad("the component of the 3D sketch does not exist");
+    if (!o) throw bad("the component of the 3D sketch does not exist");
     const Definition& def = document.definition(o->definition);
-    if (def.kind != DefinitionKind::Part || !def.partDocument) bad("the component has no part document with a 3D sketch");
+    if (def.kind != DefinitionKind::Part || !def.partDocument) throw bad("the component has no part document with a 3D sketch");
     auto part = take(modeling::PartDocument::fromJson(*def.partDocument, modeling::partRegistry()));
     part.rebuild();
     const auto info = take(part.feature(spec.sketchFeature));
     if (!info.sketch3d || !info.curve || !info.curve->sketch3d)
-        bad("'" + spec.sketchFeature + "' is not a solved 3D sketch");
+        throw bad("'" + spec.sketchFeature + "' is not a solved 3D sketch");
     const auto& points = info.curve->sketch3d->points;
     std::map<int, std::vector<int>> next;
     std::size_t lines = 0;
     for (const modeling::Sketch3DGeometryDef& g : info.sketch3d->geometry) {
         if (g.construction) continue;
-        if (g.type != "line" || g.points.size() != 2) bad("a pipeline route takes a 3D sketch of straight lines only");
+        if (g.type != "line" || g.points.size() != 2) throw bad("a pipeline route takes a 3D sketch of straight lines only");
         next[g.points[0]].push_back(g.points[1]);
         next[g.points[1]].push_back(g.points[0]);
         ++lines;
     }
     int start = -1;
     for (const auto& [point, others] : next) {
-        if (others.size() > 2) bad("the lines of the 3D sketch branch: add branches as tees of the route");
+        if (others.size() > 2) throw bad("the lines of the 3D sketch branch: add branches as tees of the route");
         if (others.size() == 1 && start < 0) start = point;
     }
-    if (start < 0) bad("the lines of the 3D sketch must form an open chain");
+    if (start < 0) throw bad("the lines of the 3D sketch must form an open chain");
     std::vector<Vec3> out;
     int previous = -1, current = start;
     while (current >= 0) {
@@ -318,9 +318,9 @@ std::vector<Vec3> resolveSketch(const AssemblyDocument& document, const RouteSpe
             if (other != previous) following = other;
         previous = current;
         current = following;
-        if (out.size() > lines + 1) bad("the lines of the 3D sketch must form an open chain");
+        if (out.size() > lines + 1) throw bad("the lines of the 3D sketch must form an open chain");
     }
-    if (out.size() != lines + 1) bad("the lines of the 3D sketch must form one chain");
+    if (out.size() != lines + 1) throw bad("the lines of the 3D sketch must form one chain");
     return out;
 }
 
@@ -331,7 +331,7 @@ std::vector<Vec3> traceOf(const AssemblyDocument& document, const RouteSpec& spe
         default: {
             const auto [a, da] = resolvePort(document, spec.from);
             const auto [b, db] = resolvePort(document, spec.to);
-            return routeBetweenPorts(a, da, b, db, spec.stub, spec.points);
+            return routeBetweenPorts(a, da, b, db, spec.lead, spec.points);
         }
     }
 }
@@ -384,9 +384,9 @@ auto guarded(AssemblyDocument& document, F&& body) -> Result<decltype(body())> {
     AssemblyDocument backup = document;
     try {
         return body();
-    } catch (const Failed& e) {
+    } catch (const Error& e) {
         document = std::move(backup);
-        return e.error;
+        return e;
     }
 }
 
@@ -405,8 +405,8 @@ RoutePlan planOf(const AssemblyDocument& document, const RouteSpec& spec) {
 Result<std::vector<Vec3>> resolveTrace(const AssemblyDocument& document, const RouteSpec& spec) {
     try {
         return traceOf(document, spec);
-    } catch (const Failed& e) {
-        return e.error;
+    } catch (const Error& e) {
+        return e;
     }
 }
 
@@ -426,12 +426,12 @@ Result<PipeRouteId> createRoute(AssemblyDocument& document, const std::string& j
 Status updateRoute(AssemblyDocument& document, PipeRouteId id, const std::string& json) {
     auto done = guarded(document, [&]() -> bool {
         std::optional<PipeRouteRecord> record = recordOf(document, id);
-        if (!record) bad("unknown pipeline route " + std::to_string(id));
+        if (!record) throw bad("unknown pipeline route " + std::to_string(id));
         const RouteSpec spec = take(parseRoute(json.empty() ? record->params : json));
         const RoutePlan plan = planOf(document, spec);
         const Occurrence* o = document.findOccurrence(record->occurrence);
         if (document.definition(o->definition).kind != DefinitionKind::Assembly)
-            bad("the pipeline component is not a subassembly any more");
+            throw bad("the pipeline component is not a subassembly any more");
         apply(document, o->definition, plan, spec.material);
         record->params = routeToJson(spec);
         take(document.setPipeRoute(*record));
@@ -444,14 +444,14 @@ Status updateRoute(AssemblyDocument& document, PipeRouteId id, const std::string
 Result<RouteBuildResult> routeReport(const AssemblyDocument& document, PipeRouteId id) {
     try {
         const auto record = recordOf(document, id);
-        if (!record) bad("unknown pipeline route " + std::to_string(id));
+        if (!record) throw bad("unknown pipeline route " + std::to_string(id));
         const RouteSpec spec = take(parseRoute(record->params));
         RouteBuildResult out;
         out.plan = planOf(document, spec);
         out.specification = specificationOf(out.plan);
         return out;
-    } catch (const Failed& e) {
-        return e.error;
+    } catch (const Error& e) {
+        return e;
     }
 }
 

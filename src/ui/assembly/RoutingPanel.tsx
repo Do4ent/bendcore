@@ -90,7 +90,7 @@ export const RoutingPanel: React.FC<RoutingPanelProps> = ({ kernel, records, com
       </select>
     </label>
   );
-  const text = (key: 'bendRadius' | 'stub' | 'sketchFeature' | 'material') => (
+  const text = (key: 'bendRadius' | 'lead' | 'sketchFeature' | 'material') => (
     <label className="as-field">
       <span>{t(`assembly.routing.${key}`)}</span>
       <input data-testid={`routing-${key}`} value={form[key]} onChange={(e) => set(key, e.target.value)} />
@@ -137,7 +137,7 @@ export const RoutingPanel: React.FC<RoutingPanelProps> = ({ kernel, records, com
         <>
           {port('from')}
           {port('to')}
-          {text('stub')}
+          {text('lead')}
         </>
       )}
       {form.source === 'sketch3d' ? (
