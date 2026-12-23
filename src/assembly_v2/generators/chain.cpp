@@ -40,9 +40,9 @@ ChainResult calculateChain(const Params& p) {
     auto pitchDiameter = [&](int z) { return t / std::sin(kPi / z); };
     auto outer = [&](int z) { return t * (0.5 + 1.0 / std::tan(kPi / z)); };
     for (const auto& [z, bore] : {std::pair{c.z1, c.bore1}, std::pair{c.z2, c.bore2}})
-        if (bore >= pitchDiameter(z) - 1.2 * s.roller - 4) bad("the sprocket bore is too large for the sprocket");
+        if (bore >= pitchDiameter(z) - 1.2 * s.roller - 4) throw InputError("the sprocket bore is too large for the sprocket");
     const double minimal = 0.5 * (outer(c.z1) + outer(c.z2)) + 1.0;
-    if (desired < minimal) bad("the center distance is smaller than the sprockets need");
+    if (desired < minimal) throw InputError("the center distance is smaller than the sprockets need");
 
     const double exact = 2 * desired / t + sum + diff * diff * t / desired;
     c.links = 2 * static_cast<int>(std::llround(exact / 2.0));
@@ -52,7 +52,7 @@ ChainResult calculateChain(const Params& p) {
     };
     while (center(c.links) < minimal) c.links += 2;
     c.a = center(c.links);
-    if (c.links > 400) bad("the chain needs more than 400 links: reduce the center distance");
+    if (c.links > 400) throw InputError("the chain needs more than 400 links: reduce the center distance");
 
     const double v = c.z1 * speed * t / 60000.0;
     const double force = power * 1000 / v;
@@ -93,7 +93,7 @@ ChainResult calculateChain(const Params& p) {
     if (c.a < 30 * t || c.a > 50 * t)
         b.warn("Межосевое расстояние вне рекомендуемых 30…50 шагов", "The center distance is outside the recommended 30 to 50 pitches");
     b.review("Таблица цепей ПР требует сверки с ГОСТ 13568; толщина пластин принята приближённо; профиль зуба упрощён (ГОСТ 591 не воспроизведён)",
-             "The chain table needs a check against GOST 13568; the plate thickness is approximate; the tooth profile is simplified (not GOST 591)");
+             "The chain table needs a check against GOST 13568; the plate thickness is approximate; the tooth profile is approximate (not GOST 591)");
     b.review("Звенья модели расставлены по окружностям длиной z·t; центры шарниров отличаются от точной многоугольной посадки на доли миллиметра",
              "Model links follow circles of circumference z·t; joint centres differ from the exact polygon seating by fractions of a millimetre");
     out.report = std::move(b.report);

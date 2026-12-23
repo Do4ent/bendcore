@@ -11,6 +11,10 @@
 if(NOT EMSCRIPTEN)
   return()
 endif()
+if(NOT TARGET bendcore_generators)
+  message(WARNING "cmake/wasm_assembly.cmake: bendcore_generators is not defined - bendcore_assembly_wasm skipped")
+  return()
+endif()
 if(NOT TARGET bendcore_fasteners)
   message(WARNING "cmake/wasm_assembly.cmake: bendcore_fasteners is not defined - bendcore_assembly_wasm skipped")
   return()
@@ -21,7 +25,7 @@ set(BENDCORE_WASM_ASSEMBLY_OUT "${CMAKE_BINARY_DIR}/wasm_assembly")
 set(BENDCORE_WASM_ASSEMBLY_OPT "Oz" CACHE STRING "Optimisation level of bendcore_assembly_wasm (O2, O3, Os, Oz)")
 
 add_executable(bendcore_assembly_wasm ${BENDCORE_WASM_ASSEMBLY_ROOT}/src/wasm/assembly_bindings.cpp)
-target_link_libraries(bendcore_assembly_wasm PRIVATE bendcore_fasteners bendcore_kernel_analysis)  # IGES/3MF, mass, docs/ui/DATA_EXCHANGE.md
+target_link_libraries(bendcore_assembly_wasm PRIVATE bendcore_generators bendcore_fasteners bendcore_kernel_analysis)  # IGES/3MF, mass, docs/ui/DATA_EXCHANGE.md
 target_compile_options(bendcore_assembly_wasm PRIVATE -${BENDCORE_WASM_ASSEMBLY_OPT})
 set_target_properties(bendcore_assembly_wasm PROPERTIES
   OUTPUT_NAME bendcore_assembly
@@ -148,6 +152,12 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_standard_parts.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_standard_parts PROPERTIES TIMEOUT 600)
+  # Engineering generators (plan D2a, docs/assembly/GENERATORS.md): calculations against formulas,
+  # parts, mates and degrees of freedom, rebuild on a parameter change, format v25.
+  add_test(NAME wasm_assembly_generators
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_generators.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_generators PROPERTIES TIMEOUT 600)
   # Level-2 mates (plan A1a): limit distance / angle with the active set, symmetry, width,
   # oriented angle, rotation lock, format version 6.
   add_test(NAME wasm_assembly_mates_level2

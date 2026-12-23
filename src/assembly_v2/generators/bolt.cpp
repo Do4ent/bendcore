@@ -23,7 +23,7 @@ double yieldStrength(const std::string& cls, int d) {
     if (cls == "9.8") return 720;
     if (cls == "10.9") return 940;
     if (cls == "12.9") return 1100;
-    bad("unknown strength class '" + cls + "'");
+    throw InputError("unknown strength class '" + cls + "'");
 }
 
 }  // namespace
@@ -38,7 +38,7 @@ BoltResult calculateBolt(const Params& p) {
     const auto bolt = f::hexBoltRow(boltStandard, j.d);
     const auto washer = f::washerRow(j.gost ? f::FastenerStandard::Gost11371 : f::FastenerStandard::Iso7089, j.d);
     const auto nut = f::hexNutRow(j.gost ? f::FastenerStandard::Gost5915 : f::FastenerStandard::Iso4032, j.d);
-    if (!bolt || !washer || !nut) bad("no fasteners of this size in the tables");
+    if (!bolt || !washer || !nut) throw InputError("no fasteners of this size in the tables");
     const double pitch = bolt.value().pitch;
     const double d = j.d;
     j.t1 = p.positive("t1");
@@ -51,18 +51,18 @@ BoltResult calculateBolt(const Params& p) {
     j.plateSize = p.positive("plateSize");
     const double da = j.plateSize;
     const double dw = bolt.value().s;  // bearing diameter under the head
-    if (da < washer.value().d2 + 2) bad("the plates are narrower than the washer");
+    if (da < washer.value().d2 + 2) throw InputError("the plates are narrower than the washer");
     const double clamp = j.t1 + j.t2 + 2 * j.washer;
     j.length = std::ceil((clamp + j.nut + 2 * pitch) / 5.0) * 5.0;
-    if (j.length > 300) bad("the clamped parts are too thick");
+    if (j.length > 300) throw InputError("the clamped parts are too thick");
 
     const double fa = p.nonNegative("axial"), fq = p.nonNegative("transverse");
     const double muJ = p.positive("muJoint"), muG = p.positive("muThread"), muK = p.positive("muHead");
     const double alpha = p.num("tightening");
-    if (alpha < 1) bad("the tightening factor must be >= 1");
+    if (alpha < 1) throw InputError("the tightening factor must be >= 1");
     const double fz = p.nonNegative("embedding") / 1000.0;
     const double n = p.num("loadFactor");
-    if (n < 0 || n > 1) bad("the load introduction factor must be from 0 to 1");
+    if (n < 0 || n > 1) throw InputError("the load introduction factor must be from 0 to 1");
     const double required = p.positive("safety"), pressureLimit = p.positive("bearingPressure");
 
     const double d2 = d - 0.649519 * pitch, d3 = d - 1.226869 * pitch;
@@ -129,9 +129,9 @@ BoltResult calculateBolt(const Params& p) {
                 break;
             }
         }
-        if (ordered.empty()) bad("no strength classes for this bolt");
+        if (ordered.empty()) throw InputError("no strength classes for this bolt");
     } else if (std::find(classes.begin(), classes.end(), chosen) == classes.end()) {
-        bad("this bolt has no strength class '" + chosen + "'");
+        throw InputError("this bolt has no strength class '" + chosen + "'");
     }
     const Check c = check(chosen);
     j.strengthClass = chosen;

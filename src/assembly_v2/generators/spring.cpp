@@ -16,14 +16,14 @@ SpringResult calculateSpring(const Params& p) {
     const double g = p.positive("shearModulus"), rm = p.positive("sigmaB");
     p.positive("washer");
     const double index = s.mean / s.wire;
-    if (index < 3 || index > 20) bad("the spring index D/d must be from 3 to 20");
-    if (s.coils < 2 || s.coils > 60) bad("the number of working coils must be from 2 to 60");
-    if (s1 > s2) bad("the preload deflection exceeds the working one");
+    if (index < 3 || index > 20) throw InputError("the spring index D/d must be from 3 to 20");
+    if (s.coils < 2 || s.coils > 60) throw InputError("the number of working coils must be from 2 to 60");
+    if (s1 > s2) throw InputError("the preload deflection exceeds the working one");
     const double total = s.coils + support;
     const double solid = (total - 0.5) * s.wire;  // GOST 13765: H3 = (n1 + 1 - n3) d, n3 = 1.5 ground coils
-    if (h0 <= solid) bad("the free length is not larger than the solid length");
+    if (h0 <= solid) throw InputError("the free length is not larger than the solid length");
     const double s3 = h0 - solid;
-    if (s2 >= s3) bad("the working deflection closes the coils: increase the free length");
+    if (s2 >= s3) throw InputError("the working deflection closes the coils: increase the free length");
 
     const double rate = g * std::pow(s.wire, 4) / (8 * std::pow(s.mean, 3) * s.coils);
     const double wahl = (4 * index - 1) / (4 * index - 4) + 0.615 / index;
@@ -34,7 +34,7 @@ SpringResult calculateSpring(const Params& p) {
 
     const std::string state = p.str("state");
     s.modelLength = state == "free" ? h0 : state == "preload" ? h0 - s1 : h0 - s2;
-    if ((s.modelLength - s.wire) / s.coils <= s.wire) bad("the coils of the model would touch: choose a smaller deflection");
+    if ((s.modelLength - s.wire) / s.coils <= s.wire) throw InputError("the coils of the model would touch: choose a smaller deflection");
 
     Builder b;
     b.report.titleRu = "Расчёт пружины сжатия";

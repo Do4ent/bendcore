@@ -639,7 +639,7 @@ Plan planFor(GeneratorKind kind, const detail::Params& p) {
         case GeneratorKind::Spring: return springPlan(detail::calculateSpring(p).spring, p.positive("washer"));
         case GeneratorKind::BoltedJoint: return boltPlan(detail::calculateBolt(p).joint);
     }
-    detail::bad("unknown generator");
+    throw detail::InputError("unknown generator");
 }
 
 // ---------------------------------------------------------------- applying a plan
@@ -736,7 +736,7 @@ auto guarded(AssemblyDocument& document, F&& body) -> Result<decltype(body())> {
     AssemblyDocument backup = document;
     try {
         return body();
-    } catch (const detail::BadInput& e) {
+    } catch (const detail::InputError& e) {
         document = std::move(backup);
         return Error{ErrorCode::InvalidInput, e.message};
     } catch (const Failed& e) {
@@ -776,14 +776,14 @@ Result<GeneratorId> createGenerator(AssemblyDocument& document, GeneratorKind ki
 Status updateGenerator(AssemblyDocument& document, GeneratorId id, const std::string& paramsJson) {
     auto done = guarded(document, [&]() -> bool {
         std::optional<GeneratorRecord> record = recordOf(document, id);
-        if (!record) detail::bad("unknown generator " + std::to_string(id));
+        if (!record) throw detail::InputError("unknown generator " + std::to_string(id));
         const auto kind = kindFromString(record->kind);
-        if (!kind) detail::bad("unknown generator kind '" + record->kind + "'");
+        if (!kind) throw detail::InputError("unknown generator kind '" + record->kind + "'");
         const detail::Params params(*kind, paramsJson);
         Plan plan = planFor(*kind, params);
         const Occurrence* o = document.findOccurrence(record->occurrence);
         if (document.definition(o->definition).kind != DefinitionKind::Assembly)
-            detail::bad("the generator component is not a subassembly any more");
+            throw detail::InputError("the generator component is not a subassembly any more");
         apply(document, o->definition, plan);
         record->params = params.canonical();
         take(document.setGenerator(*record));

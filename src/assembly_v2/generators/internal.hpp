@@ -16,10 +16,12 @@ namespace bendcore::assembly_v2::generators::detail {
 inline constexpr double kPi = 3.14159265358979323846;
 
 // Thrown by parameter reading and the calculations; caught at the public boundary.
-struct BadInput {
+// The name is the one of the bindings: the kernel message coverage test reads every
+// "throw InputError(...)" as an InvalidInput message that needs a localized template.
+struct InputError {
+    explicit InputError(std::string text) : message(std::move(text)) {}
     std::string message;
 };
-[[noreturn]] inline void bad(std::string message) { throw BadInput{std::move(message)}; }
 
 class Params {
 public:

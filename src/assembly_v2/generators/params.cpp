@@ -140,7 +140,7 @@ namespace detail {
 
 Params::Params(GeneratorKind kind, const std::string& textValue) {
     json given = textValue.empty() ? json::object() : json::parse(textValue, nullptr, false);
-    if (given.is_discarded() || !given.is_object()) bad("generator parameters must be a JSON object");
+    if (given.is_discarded() || !given.is_object()) throw InputError("generator parameters must be a JSON object");
     const std::vector<Field> schema = fields(kind);
     values_ = json::object();
     for (const Field& f : schema) {
@@ -148,41 +148,41 @@ Params::Params(GeneratorKind kind, const std::string& textValue) {
         if (f.type == FieldType::Number) {
             double v = f.number;
             if (present) {
-                if (!given[f.key].is_number()) bad("generator parameter '" + f.key + "' must be a number");
+                if (!given[f.key].is_number()) throw InputError("generator parameter '" + f.key + "' must be a number");
                 v = given[f.key].get<double>();
-                if (!std::isfinite(v)) bad("generator parameter '" + f.key + "' must be a number");
+                if (!std::isfinite(v)) throw InputError("generator parameter '" + f.key + "' must be a number");
             }
             values_[f.key] = v;
         } else {
             std::string v = f.text;
             if (present) {
-                if (!given[f.key].is_string()) bad("generator parameter '" + f.key + "' must be a string");
+                if (!given[f.key].is_string()) throw InputError("generator parameter '" + f.key + "' must be a string");
                 v = given[f.key].get<std::string>();
             }
             if (f.type == FieldType::Choice && std::find(f.options.begin(), f.options.end(), v) == f.options.end())
-                bad("generator parameter '" + f.key + "' has no option '" + v + "'");
+                throw InputError("generator parameter '" + f.key + "' has no option '" + v + "'");
             values_[f.key] = v;
         }
     }
     for (const auto& [key, value] : given.items())
-        if (!values_.contains(key)) bad("unknown generator parameter '" + key + "'");
+        if (!values_.contains(key)) throw InputError("unknown generator parameter '" + key + "'");
 }
 
 double Params::num(const std::string& key) const { return values_.at(key).get<double>(); }
 double Params::positive(const std::string& key) const {
     const double v = num(key);
-    if (!(v > 0.0)) bad("generator parameter '" + key + "' must be > 0");
+    if (!(v > 0.0)) throw InputError("generator parameter '" + key + "' must be > 0");
     return v;
 }
 double Params::nonNegative(const std::string& key) const {
     const double v = num(key);
-    if (v < 0.0) bad("generator parameter '" + key + "' must be >= 0");
+    if (v < 0.0) throw InputError("generator parameter '" + key + "' must be >= 0");
     return v;
 }
 int Params::integer(const std::string& key, int min, int max) const {
     const double v = num(key);
     if (v != std::floor(v) || v < min || v > max)
-        bad("generator parameter '" + key + "' must be a whole number from " + std::to_string(min) + " to " + std::to_string(max));
+        throw InputError("generator parameter '" + key + "' must be a whole number from " + std::to_string(min) + " to " + std::to_string(max));
     return static_cast<int>(v);
 }
 std::string Params::str(const std::string& key) const { return values_.at(key).get<std::string>(); }
@@ -208,13 +208,13 @@ std::vector<std::vector<double>> parseRows(const std::string& textValue, const s
             try {
                 v = std::stod(item, &used);
             } catch (const std::exception&) {
-                bad("cannot read a number in " + what);
+                throw InputError("cannot read a number in " + what);
             }
             if (item.find_first_not_of(" \t\r\n", used) != std::string::npos || !std::isfinite(v))
-                bad("cannot read a number in " + what);
+                throw InputError("cannot read a number in " + what);
             row.push_back(v);
         }
-        if (row.size() < min || row.size() > max) bad("wrong number of values in a row of " + what);
+        if (row.size() < min || row.size() > max) throw InputError("wrong number of values in a row of " + what);
         rows.push_back(std::move(row));
     }
     return rows;
@@ -232,7 +232,7 @@ std::string formatNumber(double value) {
 Result<std::string> normalizeParams(GeneratorKind kind, const std::string& textValue) {
     try {
         return detail::Params(kind, textValue).canonical();
-    } catch (const detail::BadInput& e) {
+    } catch (const detail::InputError& e) {
         return Error{ErrorCode::InvalidInput, e.message};
     }
 }
@@ -301,7 +301,7 @@ Result<Report> calculate(GeneratorKind kind, const std::string& paramsJson) {
             case GeneratorKind::BoltedJoint: return detail::calculateBolt(p).report;
         }
         return Error{ErrorCode::InvalidInput, "unknown generator"};
-    } catch (const detail::BadInput& e) {
+    } catch (const detail::InputError& e) {
         return Error{ErrorCode::InvalidInput, e.message};
     }
 }

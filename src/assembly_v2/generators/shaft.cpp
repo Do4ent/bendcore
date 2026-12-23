@@ -78,39 +78,39 @@ ShaftResult calculateShaft(const Params& p) {
     ShaftResult out;
     Shaft& s = out.shaft;
     for (const auto& row : parseRows(p.str("steps"), "the list of steps", 2, 2)) {
-        if (!(row[0] > 0.0 && row[1] > 0.0)) bad("a shaft step needs a diameter and a length > 0");
+        if (!(row[0] > 0.0 && row[1] > 0.0)) throw InputError("a shaft step needs a diameter and a length > 0");
         s.steps.push_back({row[0], row[1]});
         s.length += row[1];
     }
-    if (s.steps.empty() || s.steps.size() > 20) bad("the shaft needs from 1 to 20 steps");
+    if (s.steps.empty() || s.steps.size() > 20) throw InputError("the shaft needs from 1 to 20 steps");
     s.chamfer = p.nonNegative("chamfer");
     if (s.chamfer >= 0.25 * std::min(s.steps.front().d, s.steps.back().d) ||
         s.chamfer >= 0.5 * std::min(s.steps.front().length, s.steps.back().length))
-        bad("the end chamfer is too large");
+        throw InputError("the end chamfer is too large");
     const auto supports = parseRows(p.str("supports"), "the supports", 1, 2);
     std::vector<double> sup;
     for (const auto& r : supports) sup.insert(sup.end(), r.begin(), r.end());
-    if (sup.size() != 2) bad("the shaft needs exactly two supports");
+    if (sup.size() != 2) throw InputError("the shaft needs exactly two supports");
     s.supportA = std::min(sup[0], sup[1]);
     s.supportB = std::max(sup[0], sup[1]);
-    if (s.supportA < 0 || s.supportB > s.length || s.supportB - s.supportA < 1e-3) bad("the supports must be two different points of the shaft");
+    if (s.supportA < 0 || s.supportB > s.length || s.supportB - s.supportA < 1e-3) throw InputError("the supports must be two different points of the shaft");
 
     for (const auto& r : parseRows(p.str("grooves"), "the list of grooves", 3, 3)) {
         const ShaftGroove g{r[0], r[1], r[2]};
         if (!(g.width > 0 && g.depth > 0) || g.x <= s.chamfer || g.x + g.width >= s.length - s.chamfer)
-            bad("a groove must lie inside the shaft");
+            throw InputError("a groove must lie inside the shaft");
         double start = 0.0;
         bool inside = false;
         for (const ShaftStep& st : s.steps) {
             if (g.x > start && g.x + g.width < start + st.length) inside = 2 * g.depth < st.d;
             start += st.length;
         }
-        if (!inside) bad("a groove must lie within one step and be shallower than its radius");
+        if (!inside) throw InputError("a groove must lie within one step and be shallower than its radius");
         s.grooves.push_back(g);
     }
     std::sort(s.grooves.begin(), s.grooves.end(), [](const ShaftGroove& a, const ShaftGroove& b) { return a.x < b.x; });
     for (std::size_t i = 1; i < s.grooves.size(); ++i)
-        if (s.grooves[i].x <= s.grooves[i - 1].x + s.grooves[i - 1].width) bad("grooves overlap");
+        if (s.grooves[i].x <= s.grooves[i - 1].x + s.grooves[i - 1].width) throw InputError("grooves overlap");
 
     for (const auto& r : parseRows(p.str("keyways"), "the list of keyways", 2, 2)) {
         ShaftKeyway k;
@@ -121,22 +121,22 @@ ShaftResult calculateShaft(const Params& p) {
             if (k.x >= start && k.x + k.length <= start + st.length) d = st.d;
             start += st.length;
         }
-        if (d == 0.0) bad("a keyway must lie within one step");
+        if (d == 0.0) throw InputError("a keyway must lie within one step");
         const auto row = fasteners::keyRowForShaft(d);
-        if (!row) bad("no parallel key for a shaft diameter outside 6 to 110 mm");
+        if (!row) throw InputError("no parallel key for a shaft diameter outside 6 to 110 mm");
         k.b = row.value().b;
         k.h = row.value().h;
         k.t1 = row.value().t1;
         const auto& series = fasteners::keyLengthSeries();
         if (std::find(series.begin(), series.end(), k.length) == series.end() || k.length < row.value().lMin ||
             k.length > row.value().lMax)
-            bad("the keyway length must be a key length of GOST 23360 for this diameter");
+            throw InputError("the keyway length must be a key length of GOST 23360 for this diameter");
         s.keyways.push_back(k);
     }
     for (std::size_t i = 0; i < s.keyways.size(); ++i)
         for (std::size_t j = 0; j < i; ++j)
             if (s.keyways[i].x < s.keyways[j].x + s.keyways[j].length && s.keyways[j].x < s.keyways[i].x + s.keyways[i].length)
-                bad("keyways overlap");
+                throw InputError("keyways overlap");
 
     const double e = p.positive("elasticity");
     const double sigmaB = p.positive("sigmaB");
@@ -144,14 +144,14 @@ ShaftResult calculateShaft(const Params& p) {
     const double torque = p.num("torque");
     const double t1 = std::min(p.num("torqueFrom"), p.num("torqueTo"));
     const double t2 = std::max(p.num("torqueFrom"), p.num("torqueTo"));
-    if (torque != 0.0 && (t1 < 0 || t2 > s.length)) bad("the torque section must lie on the shaft");
+    if (torque != 0.0 && (t1 < 0 || t2 > s.length)) throw InputError("the torque section must lie on the shaft");
 
     std::vector<PointLoad> loads;
     double sumY = 0, sumZ = 0, mY = 0, mZ = 0;
     const double span = s.supportB - s.supportA;
     for (const auto& r : parseRows(p.str("forces"), "the list of forces", 2, 3)) {
         const PointLoad f{r[0], r[1], r.size() > 2 ? r[2] : 0.0};
-        if (f.x < 0 || f.x > s.length) bad("a force must act on the shaft");
+        if (f.x < 0 || f.x > s.length) throw InputError("a force must act on the shaft");
         loads.push_back(f);
         sumY += f.fy;
         sumZ += f.fz;

@@ -1934,6 +1934,7 @@ public:
     // v21 — адаптивные детали и встроенный несохранённый документ детали: у детали с источником "pendingPartDocument" — текст
     // документа детали, правленного в контексте и ещё не сохранённого в файл источника (раздел 11).
     // v22 - B2: skeleton definitions ("skeleton": true) and the layout sketch ("layout").
+    // v25 - D2a: engineering generators "generators" and "next"."generator" (docs/assembly/GENERATORS.md).
     static constexpr int kFormatVersion = 25;
 
     // ---- деталь в контексте сборки (B1a, docs/assembly/IN_CONTEXT.md)

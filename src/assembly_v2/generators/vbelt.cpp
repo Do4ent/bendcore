@@ -59,8 +59,8 @@ VBeltResult calculateVBelt(const Params& p) {
     v.bore1 = p.positive("bore1");
     v.bore2 = p.positive("bore2");
     for (const auto& [d, bore] : {std::pair{v.d1, v.bore1}, std::pair{v.d2, v.bore2}}) {
-        if (d < 2 * s.grooveH + 10 || d > 3000) bad("the pulley diameter is out of range for this belt section");
-        if (bore >= d - 2 * s.grooveH - 4) bad("the pulley bore is too large for the pulley");
+        if (d < 2 * s.grooveH + 10 || d > 3000) throw InputError("the pulley diameter is out of range for this belt section");
+        if (bore >= d - 2 * s.grooveH - 4) throw InputError("the pulley bore is too large for the pulley");
     }
     const double desired = p.positive("centerDistance");
     const double power = p.positive("power"), speed = p.positive("speed"), cp = p.positive("serviceFactor");
@@ -79,7 +79,7 @@ VBeltResult calculateVBelt(const Params& p) {
         if (a <= clear + 1.0) continue;
         if (best == 0 || std::abs(l - required) < std::abs(best - required)) best = l, bestA = a;
     }
-    if (best == 0) bad("no belt length of the row fits these pulleys");
+    if (best == 0) throw InputError("no belt length of the row fits these pulleys");
     v.length = best;
     v.a = bestA;
     v.angle1 = grooveAngle(name, v.d1);
@@ -92,7 +92,7 @@ VBeltResult calculateVBelt(const Params& p) {
     double p0 = manualP0;
     // Estimate: useful force = permissible force - bending part - centrifugal part (q v^2).
     if (p0 == 0) p0 = speedV * (s.p0Force - s.p0Bend / dmin - s.massPerMetre * speedV * speedV) / 1000.0;
-    if (!(p0 > 0)) bad("the belt cannot transmit power at this speed and diameter");
+    if (!(p0 > 0)) throw InputError("the belt cannot transmit power at this speed and diameter");
     const double ca = wrapFactor(wrapDegrees);
     const double baseLength = std::sqrt(s.minL * s.maxL);
     const double cl = std::pow(v.length / baseLength, 1.0 / 6.0);
@@ -101,7 +101,7 @@ VBeltResult calculateVBelt(const Params& p) {
     for (;; ++z) {
         cz = z == 1 ? 1.0 : z <= 3 ? 0.95 : z <= 6 ? 0.9 : 0.85;
         if (z * p0 * ca * cl * cz >= power * cp - 1e-12) break;
-        if (z >= 12) bad("more than 12 belts are needed: choose a larger section or larger pulleys");
+        if (z >= 12) throw InputError("more than 12 belts are needed: choose a larger section or larger pulleys");
     }
     v.belts = z;
 
