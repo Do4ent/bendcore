@@ -64,7 +64,10 @@ Result<kernel::AssemblyDocument> AssemblyDocument::toXcaf() const {
     visit(root());
     kernel::AssemblyDocument out;
     std::vector<kernel::AssemblyDefinition> flexibleDefinitions;  // прототипы гибких вхождений
+    // For the assembly features: the occurrence path (relative to the definition) of every component.
+    std::vector<std::vector<OccurrencePath>> componentPaths, flexiblePaths;
     for (DefinitionId id : order) {
+        std::vector<OccurrencePath> paths;
         const Definition& d = geom(id);
         kernel::AssemblyDefinition x;
         x.kind = d.kind == DefinitionKind::Part ? kernel::DefinitionKind::Part : kernel::DefinitionKind::Assembly;
@@ -98,6 +101,7 @@ Result<kernel::AssemblyDocument> AssemblyDocument::toXcaf() const {
                 if (!definitions_[o.definition].properties.designation.empty())
                     flat.productId = definitions_[o.definition].properties.designation;
                 flat.description = definitions_[o.definition].properties.name;
+                std::vector<OccurrencePath> flatPaths;
                 for (const auto& [path, pose] : comps.value()) {
                     const Occurrence* leaf = findOccurrence(path.back());
                     if (definitions_[leaf->definition].skeleton) continue;
@@ -108,18 +112,75 @@ Result<kernel::AssemblyDocument> AssemblyDocument::toXcaf() const {
                     lc.location = toLocation(pose.placement);
                     lc.color = leaf->color;
                     flat.components.push_back(std::move(lc));
+                    // The path of a flexible component starts with the occurrence itself.
+                    flatPaths.push_back(OccurrencePath(path.begin() + 1, path.end()));
                 }
+                flexiblePaths.push_back(std::move(flatPaths));
                 c.definition = order.size() + flexibleDefinitions.size();
                 flexibleDefinitions.push_back(std::move(flat));
             }
             c.location = toLocation(o.placement);
             c.color = o.color;
             x.components.push_back(std::move(c));
+            paths.push_back({o.id});
         }
         out.definitions.push_back(std::move(x));
+        componentPaths.push_back(std::move(paths));
     }
     for (kernel::AssemblyDefinition& f : flexibleDefinitions) out.definitions.push_back(std::move(f));
+    for (std::vector<OccurrencePath>& f : flexiblePaths) componentPaths.push_back(std::move(f));
     out.roots = {0};
+    // Assembly features: a machined component gets its own prototypes along its path.
+    auto machined = machinedParts();
+    if (!machined) return machined.error();
+    if (!machined.value().empty()) {
+        std::map<OccurrencePath, const MachinedPart*> byPath;
+        for (const MachinedPart& m : machined.value()) byPath[m.path] = &m;
+        std::function<std::size_t(std::size_t, const OccurrencePath&)> own = [&](std::size_t index, const OccurrencePath& prefix) {
+            if (out.definitions[index].kind == kernel::DefinitionKind::Part) {
+                const auto it = byPath.find(prefix);
+                if (it == byPath.end()) return index;
+                kernel::AssemblyDefinition copy = out.definitions[index];
+                copy.shape = kernel::Shape(it->second->shape);
+                copy.faceColors.clear();  // the faces of the machined body are not those of the part
+                out.definitions.push_back(std::move(copy));
+                return out.definitions.size() - 1;
+            }
+            kernel::AssemblyDefinition copy = out.definitions[index];
+            const std::vector<OccurrencePath> relative = componentPaths.at(index);
+            bool changed = false;
+            for (std::size_t k = 0; k < copy.components.size(); ++k) {
+                OccurrencePath path = prefix;
+                path.insert(path.end(), relative[k].begin(), relative[k].end());
+                const std::size_t child = own(copy.components[k].definition, path);
+                changed = changed || child != copy.components[k].definition;
+                copy.components[k].definition = child;
+            }
+            if (!changed) return index;
+            out.definitions.push_back(std::move(copy));
+            componentPaths.resize(out.definitions.size());
+            componentPaths.back() = relative;
+            return out.definitions.size() - 1;
+        };
+        const std::size_t top = own(0, {});
+        // Drop the prototypes that nothing uses now (every instance has its own machined copy).
+        std::vector<std::size_t> index(out.definitions.size(), out.definitions.size());
+        std::vector<kernel::AssemblyDefinition> used;
+        std::function<std::size_t(std::size_t)> keep = [&](std::size_t i) {
+            if (index[i] != out.definitions.size()) return index[i];
+            const std::size_t at = used.size();
+            index[i] = at;
+            used.push_back(out.definitions[i]);
+            for (std::size_t k = 0; k < out.definitions[i].components.size(); ++k) {
+                const std::size_t child = keep(out.definitions[i].components[k].definition);
+                used[at].components[k].definition = child;
+            }
+            return at;
+        };
+        keep(top);
+        out.definitions = std::move(used);
+        out.roots = {0};
+    }
     return out;
 }
 

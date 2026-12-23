@@ -28,6 +28,76 @@ class BomBuilder {
 public:
     explicit BomBuilder(const AssemblyDocument& doc) : doc_(doc) {}
 
+    // Assembly features (B3): change of the volume and mass of every machined part.
+    struct Change {
+        double volume = 0.0;
+        double mass = 0.0;
+    };
+    Status collectMachining() {
+        if (doc_.assemblyFeatures().empty()) return std::monostate{};
+        auto machined = doc_.machinedParts();
+        if (!machined) return machined.error();
+        for (const MachinedPart& m : machined.value()) {
+            const Definition& d = doc_.definitionInfo(m.definition);
+            Change c;
+            c.volume = m.volume - m.originalVolume;
+            // A part with a given mass loses the same share of it as of its volume.
+            if (d.properties.massOverride && m.originalVolume > 0.0) c.mass = *d.properties.massOverride * c.volume / m.originalVolume;
+            else if (d.properties.density) c.mass = c.volume * kMm3ToM3 * *d.properties.density;
+            changes_[m.path] = c;
+        }
+        return std::monostate{};
+    }
+
+    // Average change of one instance of the definition chain (the root occurrences first): a row of the
+    // BOM stands for all instances, so its unit values are the mean and its totals are exact.
+    Change change(const std::vector<DefinitionId>& chain) const {
+        Change sum;
+        if (changes_.empty()) return sum;
+        const std::vector<OccurrencePath> instances = instancesOf(chain);
+        for (const OccurrencePath& prefix : instances)
+            for (const auto& [path, c] : changes_)
+                if (prefix.size() <= path.size() && std::equal(prefix.begin(), prefix.end(), path.begin())) {
+                    sum.volume += c.volume;
+                    sum.mass += c.mass;
+                }
+        if (!instances.empty()) {
+            sum.volume /= static_cast<double>(instances.size());
+            sum.mass /= static_cast<double>(instances.size());
+        }
+        return sum;
+    }
+
+    Change changeOfDefinition(DefinitionId id) const {
+        Change sum;
+        for (const auto& [path, c] : changes_) {
+            const Occurrence* o = doc_.findOccurrence(path.back());
+            if (o && o->definition == id) {
+                sum.volume += c.volume;
+                sum.mass += c.mass;
+            }
+        }
+        return sum;
+    }
+
+    std::vector<OccurrencePath> instancesOf(const std::vector<DefinitionId>& chain) const {
+        std::vector<OccurrencePath> out{OccurrencePath{}};
+        DefinitionId parent = doc_.root();
+        for (DefinitionId child : chain) {
+            std::vector<OccurrencePath> next;
+            for (const Occurrence& o : doc_.definitionInfo(parent).occurrences) {
+                if (o.suppressed || o.definition != child) continue;
+                for (OccurrencePath p : out) {
+                    p.push_back(o.id);
+                    next.push_back(std::move(p));
+                }
+            }
+            out = std::move(next);
+            parent = child;
+        }
+        return out;
+    }
+
     // Объём и масса одного экземпляра определения (сборка — сумма по составу).
     Result<Unit> unit(DefinitionId id) {
         if (auto it = cache_.find(id); it != cache_.end()) return it->second;
@@ -105,17 +175,24 @@ public:
         return std::monostate{};
     }
 
-    Result<std::vector<BomRow>> levelRows(DefinitionId id, int level, const std::string& prefix) {
+    Result<std::vector<BomRow>> levelRows(DefinitionId id, int level, const std::string& prefix,
+                                          const std::vector<DefinitionId>& chain = {}) {
         std::vector<BomRow> rows;
         int pos = 0;
         for (const auto& [child, n] : groups(doc_.definitionInfo(id))) {
             auto u = unit(child);
             if (!u) return u.error();
-            BomRow r = row(child, n, level, u.value());
+            std::vector<DefinitionId> here = chain;
+            here.push_back(child);
+            const Change c = change(here);
+            Unit machined = u.value();
+            machined.volume += c.volume;
+            if (machined.mass) *machined.mass += c.mass;
+            BomRow r = row(child, n, level, machined);
             r.position = ++pos;
             r.positionPath = prefix.empty() ? std::to_string(pos) : prefix + "." + std::to_string(pos);
             if (r.kind == DefinitionKind::Assembly) {
-                auto c = levelRows(child, level + 1, r.positionPath);
+                auto c = levelRows(child, level + 1, r.positionPath, here);
                 if (!c) return c;
                 r.children = std::move(c).value();
             }
@@ -127,15 +204,17 @@ public:
 private:
     const AssemblyDocument& doc_;
     std::map<DefinitionId, Unit> cache_;
+    std::map<OccurrencePath, Change> changes_;
 };
 
 void totals(Bom& bom, const std::vector<std::pair<DefinitionId, int>>& parts, BomBuilder& b) {
     bom.totalMass = 0.0;
     for (const auto& [id, n] : parts) {
         const Unit u = b.unit(id).value();
-        bom.totalVolume += u.volume * n;
+        const BomBuilder::Change c = b.changeOfDefinition(id);
+        bom.totalVolume += u.volume * n + c.volume;
         bom.totalParts += n;
-        if (bom.totalMass && u.mass) *bom.totalMass += *u.mass * n;
+        if (bom.totalMass && u.mass) *bom.totalMass += *u.mass * n + c.mass;
         else bom.totalMass.reset();
     }
 }
@@ -144,6 +223,7 @@ void totals(Bom& bom, const std::vector<std::pair<DefinitionId, int>>& parts, Bo
 
 Result<Bom> flatBom(const AssemblyDocument& document) {
     BomBuilder b(document);
+    if (auto s = b.collectMachining(); !s) return s.error();
     std::vector<std::pair<DefinitionId, int>> parts;
     if (auto s = b.countParts(document.root(), 1, parts); !s) return s.error();
     Bom bom;
@@ -151,7 +231,11 @@ Result<Bom> flatBom(const AssemblyDocument& document) {
     for (const auto& [id, n] : parts) {
         auto u = b.unit(id);
         if (!u) return u.error();
-        BomRow r = b.row(id, n, 0, u.value());
+        const BomBuilder::Change c = b.changeOfDefinition(id);
+        Unit machined = u.value();
+        machined.volume += c.volume / n;
+        if (machined.mass) *machined.mass += c.mass / n;
+        BomRow r = b.row(id, n, 0, machined);
         r.position = ++pos;
         r.positionPath = std::to_string(pos);
         bom.rows.push_back(std::move(r));
@@ -162,6 +246,7 @@ Result<Bom> flatBom(const AssemblyDocument& document) {
 
 Result<Bom> structuredBom(const AssemblyDocument& document) {
     BomBuilder b(document);
+    if (auto s = b.collectMachining(); !s) return s.error();
     std::vector<std::pair<DefinitionId, int>> parts;
     if (auto s = b.countParts(document.root(), 1, parts); !s) return s.error();
     for (const auto& [id, n] : parts)

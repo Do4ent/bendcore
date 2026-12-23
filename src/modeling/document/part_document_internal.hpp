@@ -135,6 +135,7 @@ struct PartDocument::State {
     std::vector<SavedMateReference> mateReferences;
     std::vector<SavedExternalReference> externalReferences;
     std::vector<SavedPublication> publications;
+    std::vector<SavedSeriesLink> seriesLinks;
     std::vector<std::string> hiddenSurfaces;
     std::vector<SavedAnalysis> analyses;
     std::vector<MeasureVariable> measureVariables;

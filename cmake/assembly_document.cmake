@@ -46,7 +46,9 @@ add_library(bendcore_assembly_document STATIC
   ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/motion.cpp
   ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/geometry_cache.cpp
   ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/visibility.cpp
-  ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/simplify.cpp)
+  ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/simplify.cpp
+  ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/assembly_features.cpp
+  ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/hole_series.cpp)
 target_compile_features(bendcore_assembly_document PUBLIC cxx_std_20)
 target_include_directories(bendcore_assembly_document PUBLIC "${BENDCORE_ASSEMBLY_DOC_ROOT}/include")
 # nlohmann/json — только для собственного формата документа (serialization.cpp).
@@ -64,7 +66,7 @@ if(NOT GTest_FOUND)
   return()
 endif()
 
-foreach(_t mates_level2 mate_assist patterns interference bom exchange io history configurations assembly_configurations reference_mesh part_properties pattern_mates patterns_level2 saved_views flexible analysis analysis_performance compare sensors visualization subassembly_edit mates_mechanical collision collision_performance component_ops in_context explode motion adaptive skeleton lightweight simplify large_performance)
+foreach(_t mates_level2 mate_assist patterns interference bom exchange io history configurations assembly_configurations reference_mesh part_properties pattern_mates patterns_level2 saved_views flexible analysis analysis_performance compare sensors visualization subassembly_edit mates_mechanical collision collision_performance component_ops in_context explode motion adaptive skeleton lightweight simplify large_performance features)
   add_executable(test_assembly_document_${_t}
     ${BENDCORE_ASSEMBLY_DOC_ROOT}/tests/assembly_v2/test_assembly_document_${_t}.cpp)
   target_link_libraries(test_assembly_document_${_t} PRIVATE bendcore_assembly_document GTest::gtest GTest::gtest_main)

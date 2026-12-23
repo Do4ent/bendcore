@@ -19,7 +19,8 @@ add_library(bendcore_fasteners STATIC
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/bearings.cpp
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/roller_bearings.cpp
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/standard_parts.cpp
-  ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/keys.cpp)
+  ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/keys.cpp
+  ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/smart.cpp)
 target_compile_features(bendcore_fasteners PUBLIC cxx_std_20)
 target_include_directories(bendcore_fasteners PUBLIC "${BENDCORE_FASTENERS_ROOT}/include")
 target_link_libraries(bendcore_fasteners PUBLIC bendcore_assembly_document)
@@ -30,7 +31,7 @@ if(NOT GTest_FOUND)
   return()
 endif()
 
-foreach(_t models placement mirror)
+foreach(_t models placement mirror smart)
   add_executable(test_fasteners_${_t} ${BENDCORE_FASTENERS_ROOT}/tests/assembly_v2/test_fasteners_${_t}.cpp)
   target_link_libraries(test_fasteners_${_t} PRIVATE bendcore_fasteners GTest::gtest GTest::gtest_main)
   bendcore_add_test(fasteners_${_t} test_fasteners_${_t})

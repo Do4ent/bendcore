@@ -1270,6 +1270,83 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
             }
             doc["sensors"] = std::move(arr);
         }
+        if (!features_.empty() || !series_.empty()) {
+            auto encode = [&](const OccurrencePath& path) {
+                json out = json::array();
+                for (std::size_t k = 0; k < path.size(); ++k) out.push_back(k == 0 ? path[0] : localId(path[k]));
+                return out;
+            };
+            auto encodeList = [&](const std::vector<OccurrencePath>& paths) {
+                json out = json::array();
+                for (const OccurrencePath& path : paths) out.push_back(encode(path));
+                return out;
+            };
+            auto placementOf = [&](const FeaturePlacement& pl) {
+                json out{{"u", pl.u}, {"v", pl.v}, {"origin", vec(pl.origin)}, {"normal", vec(pl.normal)}, {"x", vec(pl.xAxis)}};
+                if (pl.face) out["face"] = refJson(*pl.face);
+                return out;
+            };
+            json features = json::array();
+            for (const AssemblyFeature& f : features_) {
+                json edges = json::array();
+                for (const GeometryRef& e : f.edges) edges.push_back(refJson(e));
+                features.push_back({{"id", f.id},
+                                    {"name", f.name},
+                                    {"kind", toString(f.kind)},
+                                    {"suppressed", f.suppressed},
+                                    {"targets", encodeList(f.targets)},
+                                    {"placement", placementOf(f.placement)},
+                                    {"profile", f.profile == CutProfile::Circle ? "circle" : "rectangle"},
+                                    {"width", f.width},
+                                    {"height", f.height},
+                                    {"diameter", f.diameter},
+                                    {"depth", f.depth},
+                                    {"holeType", f.holeType == AssemblyHoleType::Counterbore   ? "counterbore"
+                                                 : f.holeType == AssemblyHoleType::Countersink ? "countersink"
+                                                                                               : "simple"},
+                                    {"headDiameter", f.headDiameter},
+                                    {"headDepth", f.headDepth},
+                                    {"headAngle", f.headAngle},
+                                    {"edges", std::move(edges)},
+                                    {"radius", f.radius},
+                                    {"distance", f.distance}});
+            }
+            if (!features_.empty()) doc["assemblyFeatures"] = std::move(features);
+            json series = json::array();
+            for (const HoleSeries& h : series_) {
+                json members = json::array();
+                for (const HoleSeriesMember& m : h.members)
+                    members.push_back({{"path", encode(m.path)},
+                                       {"role", m.role == SeriesHoleRole::Tapped ? "tapped" : "clearance"},
+                                       {"feature", m.featureId},
+                                       {"stamp", m.stamp}});
+                json o{{"id", h.id},
+                       {"name", h.spec.name},
+                       {"thread", h.spec.thread},
+                       {"pitch", h.spec.pitch},
+                       {"standard", h.spec.standard},
+                       {"row", h.spec.row},
+                       {"tappedLast", h.spec.tappedLast},
+                       {"threadDepth", h.spec.threadDepth},
+                       {"start", placementOf(h.spec.start)},
+                       {"parts", encodeList(h.spec.parts)},
+                       {"members", std::move(members)}};
+                if (h.fastener) {
+                    const SeriesFastener& x = *h.fastener;
+                    o["fastener"] = {{"screw", x.screwStandard},
+                                     {"nut", x.nutStandard},
+                                     {"headWasher", x.headWasherStandard},
+                                     {"nutWasher", x.nutWasherStandard},
+                                     {"protrusionPitches", x.protrusionPitches},
+                                     {"engagement", x.engagement},
+                                     {"strengthClass", x.strengthClass},
+                                     {"length", x.length},
+                                     {"occurrences", x.occurrences}};
+                }
+                series.push_back(std::move(o));
+            }
+            if (!series_.empty()) doc["holeSeries"] = std::move(series);
+        }
         if (layout_) {
             auto sketch = modeling::sketchDataToJson(layout_->data);
             json layout{{"sketch", json::parse(sketch)}, {"thickness", layout_->thickness}};
@@ -1421,6 +1498,7 @@ public:
             readLayout(j);
             readConfigurations(j);
             readRepresentations(j);
+            readAssemblyFeatures(j);
             finish();
             return out;
         } catch (const FormatError& e) {
@@ -2660,6 +2738,100 @@ private:
     }
 
     // Перепроверка сопряжений, затронутых изменёнными/отсутствующими источниками, и отчёт.
+    void readAssemblyFeatures(const json& j) {
+        std::string ignored;
+        auto paths = [&](const json& a) {
+            if (!a.is_array()) bad("component paths must be an array");
+            std::vector<OccurrencePath> out;
+            for (const json& p : a) out.push_back(decodePath(p, ignored));
+            return out;
+        };
+        auto placementFromJson = [&](const json& a) {
+            FeaturePlacement out;
+            out.u = number(a, "u");
+            out.v = number(a, "v");
+            out.origin = vecFrom(field(a, "origin"));
+            out.normal = vecFrom(field(a, "normal"));
+            out.xAxis = vecFrom(field(a, "x"));
+            if (a.contains("face")) out.face = readRef(a.at("face"), ignored);
+            return out;
+        };
+        if (j.contains("assemblyFeatures")) {
+            if (version_ < 24) bad("assembly features need format version 24");
+            if (!j.at("assemblyFeatures").is_array()) bad("assemblyFeatures must be an array");
+            for (const json& a : j.at("assemblyFeatures")) {
+                AssemblyFeature f;
+                f.id = text(a, "id");
+                f.name = text(a, "name");
+                const auto kind = assemblyFeatureKindFromString(text(a, "kind"));
+                if (f.id.empty() || !kind) bad("invalid assembly feature");
+                f.kind = *kind;
+                f.suppressed = flag(a, "suppressed");
+                f.targets = paths(field(a, "targets"));
+                f.placement = placementFromJson(field(a, "placement"));
+                f.profile = text(a, "profile") == "circle" ? CutProfile::Circle : CutProfile::Rectangle;
+                f.width = number(a, "width");
+                f.height = number(a, "height");
+                f.diameter = number(a, "diameter");
+                f.depth = number(a, "depth");
+                const std::string hole = text(a, "holeType");
+                f.holeType = hole == "counterbore"   ? AssemblyHoleType::Counterbore
+                             : hole == "countersink" ? AssemblyHoleType::Countersink
+                                                     : AssemblyHoleType::Simple;
+                f.headDiameter = number(a, "headDiameter");
+                f.headDepth = number(a, "headDepth");
+                f.headAngle = number(a, "headAngle");
+                for (const json& e : field(a, "edges")) f.edges.push_back(readRef(e, ignored));
+                f.radius = number(a, "radius");
+                f.distance = number(a, "distance");
+                for (const AssemblyFeature& other : doc_->features_)
+                    if (other.id == f.id) bad("duplicate assembly feature " + f.id);
+                doc_->features_.push_back(std::move(f));
+            }
+        }
+        if (!j.contains("holeSeries")) return;
+        if (version_ < 24) bad("hole series need format version 24");
+        if (!j.at("holeSeries").is_array()) bad("holeSeries must be an array");
+        for (const json& a : j.at("holeSeries")) {
+            HoleSeries h;
+            h.id = text(a, "id");
+            if (h.id.empty() || doc_->findHoleSeries(h.id)) bad("invalid hole series id");
+            h.spec.name = text(a, "name");
+            h.spec.thread = static_cast<int>(uid(field(a, "thread"), "thread size"));
+            h.spec.pitch = number(a, "pitch");
+            h.spec.standard = text(a, "standard");
+            h.spec.row = static_cast<int>(uid(field(a, "row"), "clearance row"));
+            h.spec.tappedLast = flag(a, "tappedLast");
+            h.spec.threadDepth = number(a, "threadDepth");
+            h.spec.start = placementFromJson(field(a, "start"));
+            h.spec.parts = paths(field(a, "parts"));
+            for (const json& m : field(a, "members")) {
+                HoleSeriesMember member;
+                member.path = decodePath(field(m, "path"), ignored);
+                member.role = text(m, "role") == "tapped" ? SeriesHoleRole::Tapped : SeriesHoleRole::Clearance;
+                member.featureId = text(m, "feature");
+                member.stamp = text(m, "stamp");
+                if (auto def = doc_->terminalDefinition(member.path)) member.definition = def.value();
+                h.members.push_back(std::move(member));
+            }
+            if (a.contains("fastener")) {
+                const json& x = a.at("fastener");
+                SeriesFastener f;
+                f.screwStandard = text(x, "screw");
+                f.nutStandard = text(x, "nut");
+                f.headWasherStandard = text(x, "headWasher");
+                f.nutWasherStandard = text(x, "nutWasher");
+                f.protrusionPitches = number(x, "protrusionPitches");
+                f.engagement = number(x, "engagement");
+                f.strengthClass = text(x, "strengthClass");
+                f.length = number(x, "length");
+                for (const json& id : field(x, "occurrences")) f.occurrences.push_back(uid(id, "occurrence id"));
+                h.fastener = std::move(f);
+            }
+            doc_->series_.push_back(std::move(h));
+        }
+    }
+
     void readRepresentations(const json& j) {
         if (!j.contains("representations")) return;
         if (version_ < 23) bad("representations need format version 23");

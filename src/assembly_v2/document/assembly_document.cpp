@@ -1705,6 +1705,8 @@ Result<std::vector<PlacedOccurrence>> AssemblyDocument::placedParts(
         return Error{ErrorCode::OperationFailed, std::string("OCCT exception while placing parts: ") + e.what()};
     }
     if (!includeSkeletons) std::erase_if(out, [](const PlacedOccurrence& p) { return p.skeleton; });
+    if (geometry == PlacedGeometry::Shapes && !features_.empty())
+        if (auto st = machine(out, nullptr, nullptr); !st) return st.error();
     return out;
 }
 
