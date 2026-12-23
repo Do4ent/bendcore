@@ -51,6 +51,10 @@ add_executable(test_standard_parts_level2 ${BENDCORE_FASTENERS_ROOT}/tests/assem
 target_link_libraries(test_standard_parts_level2 PRIVATE bendcore_fasteners GTest::gtest GTest::gtest_main)
 bendcore_add_test(fasteners_standard_parts_level2 test_standard_parts_level2)
 
+add_executable(test_standard_parts_d1b ${BENDCORE_FASTENERS_ROOT}/tests/assembly_v2/test_standard_parts_d1b.cpp)
+target_link_libraries(test_standard_parts_d1b PRIVATE bendcore_fasteners GTest::gtest GTest::gtest_main)
+bendcore_add_test(fasteners_standard_parts_d1b test_standard_parts_d1b)
+
 # Чек-лист сверки таблиц (docs/qa/STANDARD_TABLES_CHECKLIST.md) и проверка, что он соответствует коду.
 add_executable(bendcore_standard_checklist ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/checklist_tool.cpp)
 target_link_libraries(bendcore_standard_checklist PRIVATE bendcore_fasteners)

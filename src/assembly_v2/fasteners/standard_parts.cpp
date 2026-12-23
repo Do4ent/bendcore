@@ -7,6 +7,8 @@
 #include "families_internal.hpp"
 #include "part_model.hpp"
 
+#include <bendcore/kernel/shape.hpp>
+
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
@@ -59,7 +61,10 @@ void finishPart(StandardPart& p, const std::string& name, const std::string& des
     p.properties.equivalentDesignation = equivalent;
     p.properties.material = material;
     p.properties.density = density;
-    p.properties.volume = shapeVolume(p.shape);
+    // The same integration as the assembly uses (adaptive on freeform solids: springs, splines).
+    const auto measured = kernel::Shape(p.shape).volumeProperties();
+    if (!measured) partFail(measured.error().code, "standard part volume: " + measured.error().message);
+    p.properties.volume = std::abs(measured.value().volume);
     p.properties.mass = p.properties.volume * 1e-9 * density;
 }
 

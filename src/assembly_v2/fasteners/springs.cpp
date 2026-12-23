@@ -1,13 +1,13 @@
 // Stage D1b springs (GOST 13765-86): compression springs with closed ground ends and extension
-// springs with German loops. The wire is a circle swept along a helix (the screw sweep of stage
-// B2 of the part plan, modeling/curves.hpp). The d x D1 sizes come from the preferred series; the
+// springs with German loops. The wire is a circle swept along a helix (the extension spring takes
+// the exact helix of stage B2 of the part plan, modeling::helixEdge; the compression spring has a
+// varying pitch and builds its own curve on the cylinder). The d x D1 sizes come from the preferred series; the
 // positions of the parameter tables GOST 13766-13776 are not entered, the force values are
 // computed by the formulas below. Everything requires checking (docs/assembly/FASTENERS.md, 15).
 
 #include "families_geometry.hpp"
 
 #include <bendcore/modeling/curves.hpp>
-#include <bendcore/modeling/modeled_thread.hpp>
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAlgoAPI_Common.hxx>
@@ -105,6 +105,18 @@ TopoDS_Wire wireSection(const gp_Pnt& at, const gp_Vec& tangent, double radius) 
     return BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(at, gp_Dir(tangent)), radius)).Edge()).Wire();
 }
 
+// Circle of the wire swept along the centre line (corrected Frenet frame).
+TopoDS_Shape sweepWire(const TopoDS_Wire& spine, const TopoDS_Wire& section) {
+    BRepOffsetAPI_MakePipeShell pipe(spine);
+    pipe.SetMode(false);
+    pipe.Add(section);
+    pipe.Build();
+    if (!pipe.IsDone() || !pipe.MakeSolid()) partFail(ErrorCode::OperationFailed, "spring sweep failed");
+    TopoDS_Shape out = pipe.Shape();
+    if (shapeVolume(out) < 0) out.Reverse();
+    return out;
+}
+
 void nameSpring(StandardPart& p, const std::string& designation, const Dims& dims, double seatZ, bool ground) {
     p.elementMap = namePartFaces(
         p.shape, "Spring",
@@ -153,12 +165,13 @@ void buildCompression(StandardPart& p, const std::string& key, double) {
     gp_Pnt start;
     gp_Vec tangent;
     curve.D1(curve.FirstParameter(), start, tangent);
-    auto sweep = modeling::screwSweep(edge.Edge(), wireSection(start, tangent, rw), gp::DZ(), {"Wire"});
-    if (!sweep) partFail(sweep.error().code, "spring: " + sweep.error().message);
+    // The pitch varies, so the section follows the curve (a fixed binormal, as in the constant pitch
+    // spring of stage B2, would squash it on the working turns).
+    const TopoDS_Shape wound = sweepWire(BRepBuilderAPI_MakeWire(edge.Edge()).Wire(), wireSection(start, tangent, rw));
 
     // Grinding: flat ends a quarter wire above the first coil centre, the free length l0 apart.
     const double z0 = d / 4;
-    BRepAlgoAPI_Common common(sweep.value().solid, cylinderShape(R + d, z0, l0));
+    BRepAlgoAPI_Common common(wound, cylinderShape(R + d, z0, l0));
     if (!common.IsDone()) partFail(ErrorCode::OperationFailed, "spring end grinding failed");
     p.shape = singleSolid(common.Shape(), "spring");
     gp_Trsf down;
@@ -216,13 +229,7 @@ void buildExtension(StandardPart& p, const std::string& key, double) {
     gp_Pnt start;
     gp_Vec tangent;
     c.D1(c.FirstParameter(), start, tangent);
-    BRepOffsetAPI_MakePipeShell pipe(spine.Wire());
-    pipe.SetMode(false);  // corrected Frenet; the section is a circle
-    pipe.Add(wireSection(start, tangent, d / 2));
-    pipe.Build();
-    if (!pipe.IsDone() || !pipe.MakeSolid()) partFail(ErrorCode::OperationFailed, "spring sweep failed");
-    p.shape = pipe.Shape();
-    if (shapeVolume(p.shape) < 0) p.shape.Reverse();
+    p.shape = sweepWire(spine.Wire(), wireSection(start, tangent, d / 2));
 
     const std::string designation = "Пружина растяжения " + gostNumber(row.d) + "\xC3\x97" + gostNumber(row.D1) +
                                     "\xC3\x97" + std::to_string(row.n) + " ГОСТ 13765-86";
