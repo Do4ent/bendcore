@@ -353,6 +353,7 @@ Status PartDocument::removeVariable(const std::string& name) {
     if (it == variables_.end()) return fail(ErrorCode::InvalidInput, "no variable '" + name + "'");
     State before = captureState();
     variables_.erase(it);
+    std::erase_if(adaptive_, [&](const AdaptiveParameter& a) { return a.variable == name; });
     removeColumns(ConfigurationColumnKind::Variable, name);
     recordEdit("remove variable " + name, std::move(before));
     return std::monostate{};

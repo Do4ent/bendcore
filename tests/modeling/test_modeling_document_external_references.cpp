@@ -113,16 +113,28 @@ TEST(PartExternalReferences, StateStaleLostFrozenBroken) {
     EXPECT_NEAR(volume(doc.finalShape().shape()), before, 1e-9);
 }
 
-TEST(PartExternalReferences, LockProtectsTheLinkButItStillUpdates) {
+TEST(PartExternalReferences, LockHoldsTheLastGeometryLikeAFreezeAndCannotBeUndoneWithoutUnlocking) {
     std::string id;
     PartDocument doc = blockUpTo(30.0, &id);
     ASSERT_TRUE(doc.lockExternalReference(id, true).ok());
     EXPECT_FALSE(doc.freezeExternalReference(id, true).ok());
+    EXPECT_FALSE(doc.freezeExternalReference(id, false).ok());
     EXPECT_FALSE(doc.breakExternalReference(id).ok());
     EXPECT_FALSE(doc.removeExternalReference(id).ok());
     EXPECT_FALSE(doc.renameExternalReference(id, "other").ok());
-    EXPECT_TRUE(doc.updateExternalReference(id, planeFaceAt(31.0), "z=31").value());
+    // The source moves: a locked link keeps the geometry it has and is shown as held (frozen).
+    auto held = doc.updateExternalReference(id, planeFaceAt(31.0), "z=31");
+    ASSERT_TRUE(held.ok());
+    EXPECT_FALSE(held.value());
+    EXPECT_TRUE(doc.rebuild().failed.empty());
+    EXPECT_NEAR(volume(doc.finalShape().shape()), 200.0 * 30.0, 1e-6);
+    EXPECT_EQ(doc.externalReferences().at(0).state, ExternalLinkState::Frozen);
+    EXPECT_TRUE(doc.externalReferences().at(0).saved.locked);
+    // Unlocking returns the link to normal: it updates again and can be renamed.
     ASSERT_TRUE(doc.lockExternalReference(id, false).ok());
+    EXPECT_TRUE(doc.updateExternalReference(id, planeFaceAt(31.0), "z=31").value());
+    EXPECT_TRUE(doc.rebuild().failed.empty());
+    EXPECT_NEAR(volume(doc.finalShape().shape()), 200.0 * 31.0, 1e-6);
     EXPECT_TRUE(doc.renameExternalReference(id, "Cover").ok());
     EXPECT_EQ(doc.externalReferences().at(0).saved.name, "Cover");
 }
@@ -299,4 +311,42 @@ TEST(PartExternalReferences, NewerVersionIsRefused) {
     auto r = PartDocument::fromJson(j.dump(), partRegistry());
     ASSERT_FALSE(r.ok());
     EXPECT_EQ(r.error().code, ErrorCode::Unsupported);
+}
+
+// ---- adaptive parameters (B1b, format version 29)
+
+TEST(PartAdaptiveParameters, MarkUndoSaveAndRemoveWithTheVariable) {
+    PartDocument doc(partRegistry());
+    EXPECT_FALSE(doc.usesAdaptiveParameters());
+    EXPECT_FALSE(doc.setAdaptiveParameter("L", true).ok());  // no such variable
+    ASSERT_TRUE(doc.setVariable("L", "30").ok());
+    EXPECT_FALSE(doc.setAdaptiveParameter("L", true, 10.0, 5.0).ok());  // min > max
+    ASSERT_TRUE(doc.setAdaptiveParameter("L", true, 5.0, 200.0).ok());
+    ASSERT_EQ(doc.adaptiveParameters().size(), 1u);
+    EXPECT_EQ(doc.adaptiveParameters()[0].min, std::optional<double>(5.0));
+    EXPECT_TRUE(doc.usesAdaptiveParameters());
+
+    // Written from version 29 and read back with the bounds.
+    const json j = json::parse(doc.toJson().value());
+    EXPECT_EQ(j.at("version").get<int>(), 29);
+    EXPECT_GE(PartDocument::kFormatVersion, 29);
+    auto back = PartDocument::fromJson(doc.toJson().value(), partRegistry());
+    ASSERT_TRUE(back.ok()) << back.error().message;
+    ASSERT_EQ(back.value().adaptiveParameters().size(), 1u);
+    EXPECT_EQ(back.value().adaptiveParameters()[0], (AdaptiveParameter{"L", 5.0, 200.0}));
+
+    // Undo takes the mark back, redo returns it.
+    ASSERT_TRUE(doc.undo().ok());
+    EXPECT_FALSE(doc.usesAdaptiveParameters());
+    ASSERT_TRUE(doc.redo().ok());
+    EXPECT_TRUE(doc.usesAdaptiveParameters());
+
+    // Removing the variable removes the mark; without marks the file is below version 29.
+    ASSERT_TRUE(doc.removeVariable("L").ok());
+    EXPECT_FALSE(doc.usesAdaptiveParameters());
+    EXPECT_LT(json::parse(doc.toJson().value()).at("version").get<int>(), 29);
+    ASSERT_TRUE(doc.setVariable("W", "4").ok());
+    ASSERT_TRUE(doc.setAdaptiveParameter("W", true).ok());
+    ASSERT_TRUE(doc.setAdaptiveParameter("W", false).ok());
+    EXPECT_FALSE(doc.usesAdaptiveParameters());
 }

@@ -505,7 +505,7 @@ struct SavedExternalReference {
     std::string brep;                       // geometry in the coordinates of this part (BRep text)
     std::string stamp;                      // state of the source that `brep` was built from
     bool frozen = false;
-    bool locked = false;  // protected: cannot be frozen, broken, removed or renamed until unlocked
+    bool locked = false;  // protected: holds its last geometry like a frozen link and cannot be unfrozen, broken, removed or renamed until unlocked
     bool broken = false;
     bool lost = false;
     std::string lostReason;
@@ -524,6 +524,15 @@ struct ExternalReferenceSpec {
     std::vector<TopoReference> elements;
     TopoDS_Shape shape;  // geometry in the coordinates of this part
     std::string stamp;
+};
+
+// A variable of the part that the assembly may drive (adaptive part, B1b): the assembly solver treats its value as an
+// unknown and the part is rebuilt with the value found. The bounds keep the value in a range the part builds in.
+struct AdaptiveParameter {
+    std::string variable;  // name of a variable of the document (not a measure or project variable)
+    std::optional<double> min;
+    std::optional<double> max;
+    bool operator==(const AdaptiveParameter&) const = default;
 };
 
 struct ExternalReferenceInfo {
@@ -879,6 +888,15 @@ public:
     // true: some node uses the external references and the file needs format version 28.
     bool usesExternalReferences() const;
 
+    // ---- adaptive parameters (B1b, format version 29): variables the assembly drives. Not in the feature tree, recorded for
+    // undo. `adaptive` false removes the mark. InvalidInput: no such local variable, a bound that is not finite, min > max.
+    Status setAdaptiveParameter(const std::string& variable, bool adaptive, std::optional<double> min = std::nullopt,
+                                std::optional<double> max = std::nullopt);
+    // Marked variables that still exist, in marking order.
+    std::vector<AdaptiveParameter> adaptiveParameters() const;
+    // true: the document marks a variable as adaptive and the file needs format version 29.
+    bool usesAdaptiveParameters() const;
+
     // ---- saved geometry analyses (B6; docs/modeling/ANALYSIS_LEVEL2.md), format version 19. Not part
     // of the tree: they change nothing, no rebuild; recorded for undo. Empty id: Analysis001...; empty
     // name: the id. InvalidInput: unknown parameter or kind, a value that is not finite, duplicate id.
@@ -1006,7 +1024,8 @@ public:
     // Version 27 adds the mate references (A1b: "mateReferences").
     // Version 28 adds the external references (B1a: "externalReferences" and the options "limitExternal",
     // "external", "externalRefs" of Extrude, DatumPlane and Sketch).
-    static constexpr int kFormatVersion = 28;
+    // Version 29 adds the adaptive parameters (B1b: "adaptiveParameters", docs/assembly/IN_CONTEXT.md).
+    static constexpr int kFormatVersion = 29;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).
@@ -1071,6 +1090,7 @@ private:
     std::vector<SavedAnalysis> analyses_;
     std::vector<MeasureVariable> measureVariables_;
     std::vector<ParameterRule> rules_;
+    std::vector<AdaptiveParameter> adaptive_;
     std::optional<ProjectVariablesLink> project_;
     std::map<std::string, std::string> measureErrors_;    // last rebuild: measure variable -> why it has no value
     std::map<std::string, std::string> measureAfter_;     // last rebuild: measure variable -> feature measured

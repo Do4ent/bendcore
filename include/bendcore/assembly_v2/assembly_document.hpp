@@ -726,6 +726,7 @@ struct ExternalLinkSummary {
     OccurrencePath sourcePath;  // вхождение-источник
     OccurrencePath hostPath;    // вхождение, в контексте которого правится деталь
     std::string sourceName;
+    std::vector<std::string> elementNames;  // имена элементов источника (для цепочки цикла)
     std::string stamp;      // состояние источника, по которому построена геометрия ссылки
     bool frozen = false;
     bool locked = false;
@@ -737,6 +738,19 @@ struct ExternalLinkSummary {
 
 // Сводки ссылок из текста документа детали (пусто — ссылок нет или текст не разбирается).
 std::vector<ExternalLinkSummary> externalLinkSummaries(std::string_view partDocumentText);
+
+// Адаптивный параметр документа детали (B1a/B1b, docs/assembly/IN_CONTEXT.md, раздел 9): сводка записи
+// "adaptiveParameters" и значения переменной — чтобы показать значок и значение в дереве без разбора документа.
+struct AdaptiveSummary {
+    std::string variable;
+    std::optional<double> value;  // числовое значение переменной (нет — выражение не число)
+    std::optional<double> min;
+    std::optional<double> max;
+    bool operator==(const AdaptiveSummary&) const = default;
+};
+
+// Сводки адаптивных параметров из текста документа детали (пусто — их нет или текст не разбирается).
+std::vector<AdaptiveSummary> adaptiveSummaries(std::string_view partDocumentText);
 
 struct Definition {
     DefinitionId id = 0;
@@ -755,6 +769,8 @@ struct Definition {
     std::shared_ptr<const std::string> partDocument;  // PartData::document (у детали без источника пишется в файл, v15)
     // Внешние ссылки документа детали (сводка partDocument), B1a.
     std::vector<ExternalLinkSummary> externalLinks;
+    // Адаптивные параметры документа детали (сводка partDocument), B1b.
+    std::vector<AdaptiveSummary> adaptive;
     std::optional<kernel::AssemblyColor> color;
     std::vector<kernel::FaceColor> faceColors;
     // Сборка:
@@ -1118,10 +1134,56 @@ struct ExternalRefreshReport {
     bool changed = false;  // геометрия хотя бы одной ссылки изменилась
 };
 
+// Значение адаптивного параметра, найденное решателем.
+struct AdaptiveParameterResult {
+    DefinitionId definition = 0;
+    std::string definitionName;
+    std::string variable;
+    double before = 0.0;
+    double value = 0.0;
+    bool changed = false;  // значение записано в деталь
+    bool atBound = false;  // значение упёрлось в границу min/max
+};
+
+struct AdaptiveSolveReport {
+    std::vector<AdaptiveParameterResult> parameters;
+    DocumentSolveReport solve;      // решение сопряжений с найденными значениями
+    int iterations = 0;             // шагов Ньютона по параметрам
+    int evaluations = 0;            // решений сопряжений с пробными значениями
+    double residualNorm = 0.0;      // норма невязки сопряжений в решении
+    bool converged = false;         // невязка не больше допуска (adaptiveTolerance)
+    bool anyChanged() const {
+        for (const AdaptiveParameterResult& p : parameters)
+            if (p.changed) return true;
+        return false;
+    }
+};
+
 struct ContextRebuildReport {
     std::vector<DefinitionId> rebuilt;  // определения, форма которых записана
     std::vector<ExternalRefreshEntry> entries;
     std::size_t passes = 0;
+    std::vector<AdaptiveParameterResult> adaptive;  // адаптивные параметры, значения которых изменились
+};
+
+// Ребро графа зависимостей определений: `dependent` строится по геометрии или положению `provider`.
+struct DependencyEdge {
+    DefinitionId provider = 0;
+    DefinitionId dependent = 0;
+    enum class Kind { ExternalReference, Adaptive } kind = Kind::ExternalReference;
+    std::string reference;    // ExternalReference: "ExtRef001"; Adaptive: переменная детали dependent
+    std::string description;  // человекочитаемое описание ребра (компоненты и элементы)
+};
+
+// Граф зависимостей «сборка → деталь → сборка» (docs/assembly/IN_CONTEXT.md, раздел 10). Узлы — определения деталей;
+// рёбра — внешние ссылки (источник → деталь со ссылкой) и адаптивность (соседний по сопряжению компонент → адаптивная
+// деталь). Замороженные, заблокированные, разорванные и потерянные ссылки рёбер не дают.
+struct DependencyGraph {
+    std::vector<DependencyEdge> edges;
+    std::vector<DefinitionId> order;  // порядок построения: поставщики раньше зависимых (пусто при цикле)
+    std::vector<DependencyEdge> cycle;  // цепочка рёбер цикла: каждое следующее ребро выходит из зависимого предыдущего
+    std::string cycleMessage;           // пусто — цикла нет
+    bool acyclic() const { return cycle.empty(); }
 };
 
 struct ExternalLinkStatus {
@@ -1518,7 +1580,9 @@ public:
     // (v1–v3 читаются).
     // v17 — деталь в контексте сборки: у определения детали без источника "partDocument" — текст документа детали
     // (с внешними ссылками, формат детали 28; раздел 10.5, docs/assembly/IN_CONTEXT.md).
-    static constexpr int kFormatVersion = 17;
+    // v18 — адаптивные детали и встроенный несохранённый документ детали: у детали с источником "pendingPartDocument" — текст
+    // документа детали, правленного в контексте и ещё не сохранённого в файл источника (раздел 10.6).
+    static constexpr int kFormatVersion = 18;
 
     // ---- деталь в контексте сборки (B1a, docs/assembly/IN_CONTEXT.md)
     // Новая деталь в сборке: плоская грань `face` компонента задаёт плоскость эскиза, деталь ставится на месте
@@ -1545,6 +1609,22 @@ public:
     // пока ссылки не перестанут меняться. `only` — только эти определения (пусто — все). Ошибка OperationFailed —
     // ссылки не успокаиваются (цепочка зависимостей замкнута).
     kernel::Result<ContextRebuildReport> rebuildInContext(const std::vector<DefinitionId>& only = {});
+    // ---- адаптивные детали и граф зависимостей (B1b, docs/assembly/IN_CONTEXT.md, разделы 9-10)
+    // Допуск невязки адаптивного решения (норма невязки сопряжений).
+    static constexpr double kAdaptiveTolerance = 1e-7;
+    // Наибольшее число адаптивных параметров одного решения (метод Ньютона по ним строит гессиан конечными разностями).
+    static constexpr std::size_t kMaxAdaptiveParameters = 6;
+    // Решает сопряжения, считая адаптивные параметры деталей неизвестными: параметры подбираются так, чтобы невязка
+    // сопряжений стала нулевой (метод Ньютона с демпфированием по невязке после решения положений), деталь
+    // перестраивается по найденному значению (commitPartInContext), положения решаются заново. Деталь без изменения
+    // значения не перестраивается. Без адаптивных параметров — обычное solve. Ошибки: InvalidInput (параметр не
+    // найден, документ детали не строится, больше kMaxAdaptiveParameters параметров), OperationFailed (граф
+    // зависимостей замкнут — цепочка в сообщении). Не сошлось — результат с converged = false, значения лучшие
+    // найденные; документ меняется только если невязка уменьшилась.
+    kernel::Result<AdaptiveSolveReport> solveAdaptive(const SolverOptions& options = {});
+    // Граф зависимостей определений; при цикле — цепочка и сообщение.
+    DependencyGraph dependencyGraph() const;
+
     // Состояние внешних ссылок всех деталей: Current, Stale (источник изменился), Frozen, Broken, Lost.
     std::vector<ExternalLinkStatus> externalLinks() const;
     // Состояние одной ссылки (по сводке) — значок в дереве.
@@ -1584,6 +1664,11 @@ private:
     // Состояние источника без построения геометрии (штамп): определение, его ревизия, положение относительно host.
     kernel::Result<std::string> contextStamp(const Transform& hostWorld, const OccurrencePath& source) const;
     void updateLinkSummary(Definition& d);
+    // Сообщение о цикле графа `edges`, проходящем через определение `id` (пусто — такого цикла нет).
+    std::string cycleMessageThrough(DefinitionId id, const std::vector<DependencyEdge>& edges) const;
+    std::string cycleText(const std::vector<DependencyEdge>& cycle) const;
+    // Рёбра графа зависимостей; `overrideId` != 0 — вместо сводки ссылок этого определения берутся `links`.
+    std::vector<DependencyEdge> dependencyEdges(DefinitionId overrideId = 0, const std::vector<ExternalLinkSummary>* links = nullptr) const;
     // Грань или ребро направляющей кулачка/паза/пути в СК компонента решателя.
     kernel::Result<TopoDS_Shape> guideShape(const GeometryRef& ref, const BoundElement& bound) const;
     bool sameComponent(const GeometryRef& a, const GeometryRef& b) const;

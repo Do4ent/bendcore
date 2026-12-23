@@ -888,7 +888,7 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         bool weldments = false;
         for (const auto& n : nodes_) weldments = weldments || usesWeldments(*n);
         json doc{{"format", kFormatName},
-                 {"version", usesExternalReferences() ? 28 : usesMateReferences(mateReferences_) ? 27 : meshBodies ? 26 : mold ? 25 : weldments ? 24 : frames ? 23 : textWrap ? 22 : directEdit ? 21 : surfaces2b ? 20 : usesAnalysisLevel2(analyses_) ? 19 : surfaces2 ? 18 : sketch3d ? 17 : loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
+                 {"version", usesAdaptiveParameters() ? 29 : usesExternalReferences() ? 28 : usesMateReferences(mateReferences_) ? 27 : meshBodies ? 26 : mold ? 25 : weldments ? 24 : frames ? 23 : textWrap ? 22 : directEdit ? 21 : surfaces2b ? 20 : usesAnalysisLevel2(analyses_) ? 19 : surfaces2 ? 18 : sketch3d ? 17 : loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
         json vars = json::array();
         for (const auto& [name, expr] : variables_) vars.push_back(json{{"name", name}, {"expression", expr}});
         doc["variables"] = vars;
@@ -1023,6 +1023,16 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
                 arr.push_back(std::move(o));
             }
             doc["externalReferences"] = std::move(arr);
+        }
+        if (const auto adaptive = adaptiveParameters(); !adaptive.empty()) {
+            json arr = json::array();
+            for (const AdaptiveParameter& a : adaptive) {
+                json o{{"variable", a.variable}};
+                if (a.min) o["min"] = *a.min;
+                if (a.max) o["max"] = *a.max;
+                arr.push_back(std::move(o));
+            }
+            doc["adaptiveParameters"] = std::move(arr);
         }
         if (usesMateReferences(mateReferences_)) {
             json arr = json::array();
@@ -1331,6 +1341,17 @@ Result<PartDocument> PartDocument::fromJson(std::string_view text, std::shared_p
                 if (e.shape.IsNull()) return R::failure(ErrorCode::ParseError, "external reference '" + e.id + "': no geometry");
                 e.liveStamp = e.stamp;
                 part.externalReferences_.push_back(std::move(e));
+            }
+        }
+        if (doc.contains("adaptiveParameters")) {
+            for (const auto& j : doc.at("adaptiveParameters")) {
+                AdaptiveParameter a;
+                a.variable = j.at("variable").get<std::string>();
+                if (j.contains("min")) a.min = j.at("min").get<double>();
+                if (j.contains("max")) a.max = j.at("max").get<double>();
+                if ((a.min && !std::isfinite(*a.min)) || (a.max && !std::isfinite(*a.max)) || (a.min && a.max && *a.min > *a.max))
+                    return R::failure(ErrorCode::ParseError, "adaptive parameter '" + a.variable + "': invalid bounds");
+                part.adaptive_.push_back(std::move(a));
             }
         }
         if (doc.contains("mateReferences")) {

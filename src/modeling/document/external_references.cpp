@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <sstream>
 
 namespace bendcore::modeling {
@@ -107,7 +108,7 @@ std::string checkGeometry(ExternalGeometryKind kind, const TopoDS_Shape& shape) 
 
 ExternalLinkState stateOf(const SavedExternalReference& r) {
     if (r.broken) return ExternalLinkState::Broken;
-    if (r.frozen) return ExternalLinkState::Frozen;
+    if (r.frozen || r.locked) return ExternalLinkState::Frozen;  // a locked link holds its geometry like a frozen one
     if (r.lost) return ExternalLinkState::Lost;
     if (!r.liveStamp.empty() && r.liveStamp != r.stamp) return ExternalLinkState::Stale;
     return ExternalLinkState::Current;
@@ -166,7 +167,7 @@ Result<bool> PartDocument::updateExternalReference(const std::string& id, TopoDS
     auto it = std::find_if(externalReferences_.begin(), externalReferences_.end(), [&](const SavedExternalReference& r) { return r.id == id; });
     if (it == externalReferences_.end()) return R::failure(ErrorCode::InvalidInput, "no external reference '" + id + "'");
     if (const std::string why = checkGeometry(it->kind, shape); !why.empty()) return R::failure(ErrorCode::InvalidInput, why);
-    if (it->frozen || it->broken) return false;
+    if (it->frozen || it->locked || it->broken) return false;
     std::string text = externalBrepText(shape);
     const bool same = text == it->brep && stamp == it->stamp && !it->lost && (elements.empty() || elements.size() == it->elements.size());
     it->liveStamp = stamp;
@@ -325,5 +326,42 @@ Result<std::vector<std::size_t>> PartDocument::projectExternalEdges(const std::s
     }
     return created;
 }
+
+}  // namespace bendcore::modeling
+
+namespace bendcore::modeling {
+
+Status PartDocument::setAdaptiveParameter(const std::string& variable, bool adaptive, std::optional<double> min, std::optional<double> max) {
+    auto at = std::find_if(adaptive_.begin(), adaptive_.end(), [&](const AdaptiveParameter& a) { return a.variable == variable; });
+    if (!adaptive) {
+        if (at == adaptive_.end()) return std::monostate{};
+        State before = captureState();
+        adaptive_.erase(at);
+        recordEdit("clear adaptive parameter " + variable, std::move(before));
+        return std::monostate{};
+    }
+    const bool local = std::any_of(variables_.begin(), variables_.end(), [&](const auto& v) { return v.first == variable; });
+    if (!local) return Status::failure(ErrorCode::InvalidInput, "no variable '" + variable + "' to make adaptive");
+    if ((min && !std::isfinite(*min)) || (max && !std::isfinite(*max)))
+        return Status::failure(ErrorCode::InvalidInput, "the bounds of the adaptive parameter '" + variable + "' must be finite");
+    if (min && max && *min > *max)
+        return Status::failure(ErrorCode::InvalidInput, "the lower bound of the adaptive parameter '" + variable + "' exceeds the upper one");
+    AdaptiveParameter next{variable, min, max};
+    if (at != adaptive_.end() && *at == next) return std::monostate{};
+    State before = captureState();
+    if (at != adaptive_.end()) *at = std::move(next);
+    else adaptive_.push_back(std::move(next));
+    recordEdit("set adaptive parameter " + variable, std::move(before));
+    return std::monostate{};
+}
+
+std::vector<AdaptiveParameter> PartDocument::adaptiveParameters() const {
+    std::vector<AdaptiveParameter> out;
+    for (const AdaptiveParameter& a : adaptive_)
+        if (std::any_of(variables_.begin(), variables_.end(), [&](const auto& v) { return v.first == a.variable; })) out.push_back(a);
+    return out;
+}
+
+bool PartDocument::usesAdaptiveParameters() const { return !adaptiveParameters().empty(); }
 
 }  // namespace bendcore::modeling
