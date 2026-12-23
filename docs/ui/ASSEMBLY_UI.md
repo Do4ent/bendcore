@@ -379,7 +379,7 @@ components»: вал в отверстии — угол между верхни�
   `video-export`, `video-progress`, `video-cancel`. Файл скачивается как `<имя сборки>.webm|mp4`. Без `MediaRecorder` —
   сообщение `video-unsupported`.
 - **Тесты.** Jest `motion.test.ts`, `videoExport.test.ts`; Playwright `tests/e2e-assembly/motion.spec.ts`
-  (порт `PART_MODELER_PORT=3255`).
+  (порт `ASSEMBLY_PAGE_PORT=3255`, конфигурация `web/assembly/playwright.config.ts`).
 
 ## Сохранённые сечения и измерения
 
