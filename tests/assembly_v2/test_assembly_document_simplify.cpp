@@ -5,7 +5,9 @@
 #include "assembly_document_helpers.hpp"
 
 #include <bendcore/assembly_v2/fasteners.hpp>
+#include <bendcore/assembly_v2/bom.hpp>
 #include <bendcore/assembly_v2/simplify.hpp>
+#include <bendcore/modeling/part_features.hpp>
 #include <bendcore/kernel/tessellation.hpp>
 
 #include <BRepAlgoAPI_Fuse.hxx>
@@ -212,6 +214,51 @@ TEST(AssemblySimplify, ShrinkwrapRemovesSmallHolesAndNeverLosesVolume) {
     EXPECT_EQ(d.lost, 0u);
     o.minFeature = -1.0;
     EXPECT_FALSE(shrinkwrap(doc, 0, o).ok());
+}
+
+// A skeleton (reference geometry, B2) is not part of a representation, envelope or supplier file,
+// and a lightweight reopen neither defers it nor parses a part for the BOM.
+TEST(AssemblySimplify, SkeletonIsNotPartOfRepresentations) {
+    namespace m = bendcore::modeling;
+    m::PartDocument part(m::partRegistry());
+    m::FeatureSpec plane;
+    plane.type = "DatumPlane";
+    plane.id = "Top";
+    plane.options = {{"method", "offset"}, {"base", "XY"}};
+    plane.parameters = {{"offset", "50"}};
+    ASSERT_TRUE(part.addFeature(plane).ok());
+    part.rebuild();
+    AssemblyDocument doc("Skeleton");
+    const auto skeleton = doc.addSkeleton("Frame", part);
+    ASSERT_TRUE(skeleton.ok()) << skeleton.error().message;
+    add(doc, "Block", box(0, 0, 0, 10, 20, 30));
+
+    SimplifyRules rules;
+    rules.minSize = 1e6;
+    const auto excluded = evaluateRules(doc, rules);
+    ASSERT_TRUE(excluded.ok()) << excluded.error().message;
+    EXPECT_EQ(excluded.value().size(), 1u);
+    const auto envelope = shrinkwrap(doc, 0, {});
+    ASSERT_TRUE(envelope.ok()) << envelope.error().message;
+    EXPECT_NEAR(envelope.value().volume, 6000.0, 1e-6);
+    const auto supplier = exportSupplierStep(doc, {});
+    ASSERT_TRUE(supplier.ok()) << supplier.error().message;
+    EXPECT_EQ(supplier.value().parts, 1u);
+
+    SaveOptions save;
+    save.geometryCache = true;
+    const auto text = doc.toJson(save);
+    ASSERT_TRUE(text.ok()) << text.error().message;
+    LoadOptions load;
+    load.lightweight = true;
+    auto light = AssemblyDocument::fromJson(text.value(), load);
+    ASSERT_TRUE(light.ok()) << light.error().message;
+    EXPECT_EQ(light.value().document.pendingGeometry(), 1u);
+    const auto bom = flatBom(light.value().document);
+    ASSERT_TRUE(bom.ok()) << bom.error().message;
+    EXPECT_EQ(bom.value().rows.size(), 1u);
+    EXPECT_EQ(bom.value().totalParts, 1);
+    EXPECT_EQ(light.value().document.pendingGeometry(), 1u);
 }
 
 TEST(AssemblySimplify, ReplaceSubassemblyWithEnvelope) {

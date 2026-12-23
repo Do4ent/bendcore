@@ -502,6 +502,7 @@ struct SavedExternalReference {
     std::vector<std::uint32_t> hostPath;    // occurrence path of the component that holds the part (the context)
     std::string sourceName;                 // name of the source component, for the list
     std::vector<TopoReference> elements;    // elements of the source part: one face, or one or more edges
+    std::string publication;                // id of the source publication (B2); "" - direct element reference
     std::string brep;                       // geometry in the coordinates of this part (BRep text)
     std::string stamp;                      // state of the source that `brep` was built from
     bool frozen = false;
@@ -515,8 +516,35 @@ struct SavedExternalReference {
     std::string liveStamp;
 };
 
+// ---- published geometry (B2, docs/assembly/SKELETON.md), format version 30. A part declares the elements that
+// consumers may refer to: a face or an edge of the final shape, or a datum plane, datum axis or sketch of the
+// tree. A consumer stores the publication id, so renaming the publication or redefining it (another element)
+// does not break the link, and neither does a rebuild that renames elements (names resolve through history).
+enum class PublicationKind { Face, Edge, Plane, Axis, Sketch };
+
+const char* toString(PublicationKind kind) noexcept;
+std::optional<PublicationKind> publicationKindFromString(std::string_view text) noexcept;
+
+struct SavedPublication {
+    std::string id;    // "Pub001"
+    std::string name;  // unique in the part, shown to consumers
+    PublicationKind kind = PublicationKind::Face;
+    TopoReference element;  // Face, Edge: element of the final shape
+    std::string feature;    // Plane, Axis, Sketch: id of the datum or sketch node
+};
+
+struct PublicationInfo {
+    SavedPublication saved;
+    bool dangling = false;  // the element or the node is gone or not built
+    std::string reason;
+    TopoDS_Shape shape;      // face (Face, Plane), edge (Edge, Axis) or compound of edges (Sketch)
+    TopoDS_Shape plane;      // Sketch: planar face of the sketch plane (empty otherwise)
+    TopoReference element;   // Face, Edge: the element as it resolves now
+};
+
 struct ExternalReferenceSpec {
     std::string name;
+    std::string publication;  // id of the source publication ("" - direct element reference)
     ExternalGeometryKind kind = ExternalGeometryKind::Face;
     std::vector<std::uint32_t> sourcePath;
     std::vector<std::uint32_t> hostPath;
@@ -885,6 +913,28 @@ public:
     // numbers (1-based); edges that project to a point are skipped. InvalidInput: no such sketch or reference, the
     // reference is not of edges.
     Result<std::vector<std::size_t>> projectExternalEdges(const std::string& sketchId, const std::string& id, bool construction = true);
+    // ---- published geometry (B2), format version 30. Not part of the tree; recorded for undo.
+    // publishElement: a face or edge of the final shape (element index of TopologyIndex); publishFeature: a datum
+    // plane, datum axis or sketch node. InvalidInput: empty or duplicate name (at most 128 characters), no such
+    // element or node, a node that is not built. Returns the id "Pub001".
+    Result<std::string> publishElement(std::string name, ElementKind kind, std::size_t index);
+    Result<std::string> publishFeature(std::string name, const std::string& featureId);
+    Status redefinePublication(const std::string& id, ElementKind kind, std::size_t index);
+    Status redefinePublication(const std::string& id, const std::string& featureId);
+    Status renamePublication(const std::string& id, std::string name);
+    Status removePublication(const std::string& id);
+    std::vector<PublicationInfo> publications() const;
+    std::optional<PublicationInfo> publication(const std::string& id) const;
+    // Skeleton part (B2): a tree of sketches and datum planes, axes, points and coordinate systems only. Returns
+    // the reference geometry as a named shape: a 100 x 100 mm planar face per datum plane ("<id>:plane"), a
+    // 100 mm edge per datum axis ("<id>:axis") and the curves of every sketch ("<sketch>:E<entity>"), so that
+    // components can be mated to it by element name. InvalidInput: not a skeleton (a feature that builds a body,
+    // a node that is not built, or no plane, axis or sketch).
+    Result<NamedShape> referenceGeometry() const;
+    bool isSkeleton() const;
+    // true: the part publishes geometry, takes a reference through a publication or uses an external datum axis.
+    bool usesPublishedGeometry() const;
+
     // true: some node uses the external references and the file needs format version 28.
     bool usesExternalReferences() const;
 
@@ -1025,7 +1075,7 @@ public:
     // Version 28 adds the external references (B1a: "externalReferences" and the options "limitExternal",
     // "external", "externalRefs" of Extrude, DatumPlane and Sketch).
     // Version 29 adds the adaptive parameters (B1b: "adaptiveParameters", docs/assembly/IN_CONTEXT.md).
-    static constexpr int kFormatVersion = 29;
+    static constexpr int kFormatVersion = 30;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).
@@ -1086,6 +1136,7 @@ private:
     std::vector<SavedMeasurement> measurements_;
     std::vector<SavedMateReference> mateReferences_;
     std::vector<SavedExternalReference> externalReferences_;
+    std::vector<SavedPublication> publications_;
     std::vector<std::string> hiddenSurfaces_;  // names of the hidden surface bodies
     std::vector<SavedAnalysis> analyses_;
     std::vector<MeasureVariable> measureVariables_;

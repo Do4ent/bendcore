@@ -174,6 +174,8 @@ const HIGHLIGHT_COLORS: Record<PartHighlight, number> = {
   changed: 0x4a7fd6,
 };
 const BACKGROUND = 0xf3f5f8;
+/** Planes of a skeleton are large reference faces: see-through, so that the parts stay visible. */
+const SKELETON_OPACITY = 0.18;
 const GHOST_OPACITY = 0.28;
 const CLICK_TOLERANCE = 4;
 const EDGE_TOLERANCE = 6;
@@ -184,6 +186,8 @@ interface Instance {
   key: string;
   path: number[];
   meshKey: string;
+  /** Reference geometry of a skeleton (drawn see-through). */
+  skeleton: boolean;
   group: THREE.Group;
   faces: THREE.Mesh;
   baseMaterial: THREE.MeshPhongMaterial;
@@ -304,6 +308,7 @@ function createInstance(state: SceneState, part: PlacedPart, mesh: KernelMesh): 
     key,
     path: part.path,
     meshKey,
+    skeleton: part.skeleton === true,
     group,
     faces,
     baseMaterial,
@@ -947,7 +952,7 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
     for (const part of parts) {
       if (!part.mesh || !meshes[part.mesh]) continue;
       const key = pathKey(part.path);
-      if (batching && !own.has(key)) {
+      if (batching && !own.has(key) && part.skeleton !== true) {
         state.batched.set(key, part);
         const shownState = display?.[key];
         if (shownState && !shownState.visible) continue;
@@ -1017,7 +1022,8 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
       const ghost = activeOccurrence !== null && activeOccurrence !== undefined && inst.path[0] !== activeOccurrence;
       // Display state: opacity, wireframe and "hidden lines visible" make the faces see-through.
       const style = shownState?.style ?? 'shaded';
-      const opacity = Math.min(ghost ? GHOST_OPACITY : 1, shownState?.opacity ?? 1) * (style === 'hiddenLinesVisible' ? 0.2 : 1);
+      const opacity =
+        Math.min(ghost ? GHOST_OPACITY : 1, shownState?.opacity ?? 1) * (style === 'hiddenLinesVisible' ? 0.2 : 1) * (inst.skeleton ? SKELETON_OPACITY : 1);
       const see = opacity < 1;
       if (inst.baseMaterial.transparent !== see || inst.baseMaterial.opacity !== opacity) {
         inst.baseMaterial.transparent = see;

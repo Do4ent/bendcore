@@ -9,6 +9,7 @@
 
 #include "part_document_internal.hpp"
 
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
@@ -1238,7 +1239,8 @@ public:
         return {{"face", ElementKind::Face, false, true}, {"edge", ElementKind::Edge, false, true}};
     }
     std::vector<OptionSpec> optionSpecs() const override {
-        return {{"method", {"X", "Y", "Z", "face", "edge", "planes"}}};
+        // Method "external": id of an external reference (one straight edge of another component: an axis, B2).
+        return {{"method", {"X", "Y", "Z", "face", "edge", "planes", "external"}}, {"external", {""}, true}};
     }
     std::vector<LinkSlot> linkSlots() const override {
         return {{"plane", {"DatumPlane"}, true}, {"plane2", {"DatumPlane"}, true}};
@@ -1247,7 +1249,20 @@ public:
     Result<FeatureOutput> execute(const FeatureContext& ctx) const override {
         const std::string& method = ctx.option("method");
         Result<gp_Ax1> axis = Error{ErrorCode::InvalidInput, "no axis"};
-        if (method == "planes") {
+        if (method == "external") {
+            const auto& ext = ctx.externalShapes();
+            if (ext.size() != 1) return fail(ErrorCode::InvalidInput, "an external axis needs the option 'external': an external edge reference");
+            TopoDS_Edge edge;
+            int count = 0;
+            for (TopExp_Explorer ex(ext.front(), TopAbs_EDGE); ex.More(); ex.Next(), ++count) edge = TopoDS::Edge(ex.Current());
+            if (count != 1) return fail(ErrorCode::InvalidInput, "the external reference must be one edge");
+            BRepAdaptor_Curve curve(edge);
+            if (curve.GetType() != GeomAbs_Line)
+                return fail(ErrorCode::Unsupported, "the external edge is not straight: a datum axis needs a line");
+            gp_Lin line = curve.Line();
+            const gp_Pnt mid = curve.Value(0.5 * (curve.FirstParameter() + curve.LastParameter()));
+            axis = gp_Ax1(mid, line.Direction());
+        } else if (method == "planes") {
             const LinkedFeature* a = ctx.link("plane");
             const LinkedFeature* b = ctx.link("plane2");
             if (!a || !b || !a->datum || !b->datum || !a->datum->plane || !b->datum->plane) {

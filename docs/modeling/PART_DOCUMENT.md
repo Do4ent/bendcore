@@ -702,6 +702,15 @@ doc.usesAdaptiveParameters();   // нужен формат 29
   `min > max` — `ParseError`; более новый файл — `Unsupported`. Значение переменной хранится как обычно в `"variables"`;
   сборка записывает в неё найденное число.
 
+## Опубликованная геометрия (формат 30)
+
+Необязательный массив `"publications"` вне дерева построения: `{"id": "Pub001", "name", "kind": "face" | "edge" |
+"plane" | "axis" | "sketch", "element" (грань, ребро) или "feature" (узел)}`; у внешней ссылки, взятой через
+публикацию, — поле `"publication"`. Методы: `publishElement`, `publishFeature`, `redefinePublication`,
+`renamePublication`, `removePublication`; правила — `docs/assembly/SKELETON.md`. Вспомогательная ось получает метод
+`external` (прямое ребро внешней ссылки). Версия 30 пишется, когда деталь этим пользуется
+(`usesPublishedGeometry`), иначе — прежняя наименьшая.
+
 ## Сохранённые сечения и измерения
 
 Две необязательные части документа вне дерева построения (как справочные сетки): без перестроения,

@@ -91,7 +91,7 @@ TEST(AssemblyLightweight, OpensWithoutParsingAndResavesByteForByte) {
     ASSERT_TRUE(light.definitionInfo(s.shaft).cache);
     EXPECT_NEAR(light.definitionInfo(s.shaft).cache->properties.volume, kPi * 100 * 50, 1e-6);
     // Placements of every part without a shape.
-    const auto placed = light.placedParts(nullptr, nullptr, PlacedGeometry::Placements);
+    const auto placed = light.placedParts(nullptr, nullptr, false, PlacedGeometry::Placements);
     ASSERT_TRUE(placed.ok());
     ASSERT_EQ(placed.value().size(), 3u);
     EXPECT_TRUE(placed.value()[0].shape.IsNull());

@@ -5,6 +5,7 @@
 #include "external_sources.hpp"
 #include "patterns_internal.hpp"
 
+#include <bendcore/modeling/part_sketch.hpp>
 #include <bendcore/assembly_v2/assembly_document.hpp>
 #include <bendcore/assembly_v2/motion.hpp>
 
@@ -1055,6 +1056,7 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
             if (!d.source.empty()) j["source"] = d.source;
             if (d.kind == DefinitionKind::Part) {
                 j["revision"] = d.revision;
+                if (d.skeleton) j["skeleton"] = true;
                 if (d.mirror) {
                     j["mirror"] = {{"source", d.mirror->source}, {"plane", d.mirror->plane}};
                     if (!d.mirror->document.empty()) j["mirror"]["document"] = d.mirror->document;
@@ -1268,6 +1270,18 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
             }
             doc["sensors"] = std::move(arr);
         }
+        if (layout_) {
+            auto sketch = modeling::sketchDataToJson(layout_->data);
+            json layout{{"sketch", json::parse(sketch)}, {"thickness", layout_->thickness}};
+            json parts = json::array();
+            for (const LayoutBlockPart& p : layout_->parts) parts.push_back({{"block", p.block}, {"definition", p.definition}});
+            json bindings = json::array();
+            for (const LayoutBinding& b : layout_->bindings)
+                bindings.push_back({{"instance", b.instance}, {"occurrence", b.occurrence}, {"level", b.level}});
+            layout["parts"] = std::move(parts);
+            layout["bindings"] = std::move(bindings);
+            doc["layout"] = std::move(layout);
+        }
         if (!(visualization_ == VisualizationSettings{})) {
             doc["visualization"] = {{"mode", toString(visualization_.mode)},
                                     {"property", visualization_.property},
@@ -1404,6 +1418,7 @@ public:
             readAnalysis(j);
             readSensors(j);
             readMotion(j);
+            readLayout(j);
             readConfigurations(j);
             readRepresentations(j);
             finish();
@@ -1473,6 +1488,11 @@ private:
                 bad("part '" + def.name + "': mirror plane must be YZ, XZ or XY");
             def.mirror = std::move(link);
         }
+        if (d.contains("skeleton")) {
+            if (version_ < 22) bad("part '" + def.name + "': skeleton needs format version 22");
+            if (!d.at("skeleton").is_boolean()) bad("part '" + def.name + "': skeleton must be a boolean");
+            def.skeleton = d.at("skeleton").get<bool>();
+        }
         std::shared_ptr<GeometryCache> cache;
         if (d.contains("cache")) {
             if (version_ < 23) bad("part '" + def.name + "': cache needs format version 23");
@@ -1480,7 +1500,8 @@ private:
             if (!c) report_->warnings.push_back("part '" + def.name + "': " + c.error().message + " (cache ignored)");
             else cache = std::move(c).value();
         }
-        if (options_.lightweight && cache && d.contains("brep") && !d.contains("pendingPartDocument")) {
+        if (options_.lightweight && cache && d.contains("brep") && !d.contains("pendingPartDocument") &&
+            !def.skeleton) {
             def.deferred = std::make_shared<const DeferredGeometry>(
                 text(d, "brep"), d.contains("elementMap") ? d.at("elementMap").dump() : std::string(),
                 d.contains("fingerprint") ? d.at("fingerprint").dump() : std::string());
@@ -1546,6 +1567,7 @@ private:
                 def.partPatterns = data.value().patterns;
                 def.mateReferences = data.value().mateReferences;
                 def.partDocument = data.value().document;
+                def.skeleton = data.value().skeleton;
                 def.topology = topologyOf(def.shape);
                 const json now = fingerprintJson(def);
                 const std::string diff = d.contains("fingerprint") ? fingerprintDifference(d.at("fingerprint"), now) : "";
@@ -2565,6 +2587,35 @@ private:
         doc_->configurationBase_ = std::move(st.base);
         // Без base (файл записан не этой программой): базовые значения — состояние в файле.
         doc_->captureConfiguration();
+    }
+
+    void readLayout(const json& j) {
+        if (!j.contains("layout")) return;
+        if (version_ < 22) bad("layout needs format version 22");
+        const json& l = j.at("layout");
+        if (!l.is_object() || !l.contains("sketch")) bad("layout needs a sketch");
+        auto sketch = modeling::sketchDataFromJson(l.at("sketch").dump());
+        if (!sketch) bad(sketch.error().code, "layout sketch: " + sketch.error().message);
+        LayoutSketch layout;
+        layout.data = std::move(sketch).value();
+        const json& t = field(l, "thickness");
+        if (!t.is_number() || !(t.get<double>() > 0.0)) bad("layout: thickness must be > 0");
+        layout.thickness = t.get<double>();
+        for (const json& p : field(l, "parts")) {
+            const DefinitionId definition = mapDefinition(field(p, "definition"));
+            if (definition == 0) bad("layout: a part cannot be the root assembly");
+            layout.parts.push_back({text(p, "block"), definition});
+        }
+        for (const json& b : field(l, "bindings")) {
+            LayoutBinding binding;
+            binding.instance = uid(field(b, "instance"), "layout instance");
+            binding.occurrence = uid(field(b, "occurrence"), "layout occurrence");
+            const json& level = field(b, "level");
+            if (!level.is_number_integer()) bad("layout: level must be an integer");
+            binding.level = level.get<int>();
+            layout.bindings.push_back(binding);
+        }
+        doc_->layout_ = std::move(layout);
     }
 
     // Данные определений встроенных подсборок: сопряжения и массивы (v7/v12), исполнения (v12).

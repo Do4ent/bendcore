@@ -30,6 +30,7 @@ PartDocument::State PartDocument::captureState() const {
     s.measurements = measurements_;
     s.mateReferences = mateReferences_;
     s.externalReferences = externalReferences_;
+    s.publications = publications_;
     s.hiddenSurfaces = hiddenSurfaces_;
     s.analyses = analyses_;
     s.measureVariables = measureVariables_;
@@ -69,6 +70,7 @@ void PartDocument::restoreState(State state) {
     measurements_ = std::move(state.measurements);
     mateReferences_ = std::move(state.mateReferences);
     externalReferences_ = std::move(state.externalReferences);
+    publications_ = std::move(state.publications);
     hiddenSurfaces_ = std::move(state.hiddenSurfaces);
     analyses_ = std::move(state.analyses);
     measureVariables_ = std::move(state.measureVariables);

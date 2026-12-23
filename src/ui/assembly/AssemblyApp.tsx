@@ -21,6 +21,8 @@ import type {
   AssemblyState,
   MirrorReport,
   NewPartInContextSpec,
+  LayoutSweepResult,
+  PublicationsInfo,
   CopyComponentsReport,
   DissolveReport,
   FormSubassemblyReport,
@@ -59,6 +61,7 @@ import { DEFAULT_COLLISION, collisionMarks, collisionStatus, createBeeper, hasNe
 import type { Beeper } from './collision';
 import AssemblyTree, { refLabel } from './AssemblyTree';
 import { ContextPanel } from './ContextPanel';
+import { SkeletonPanel } from './SkeletonPanel';
 import type { ContextPicks, ContextTarget } from './ContextPanel';
 import AssemblyConfigurationPanel from './AssemblyConfigurationPanel';
 import { assemblyTableInput } from './configurationTable';
@@ -143,6 +146,7 @@ type PanelId =
   | 'pattern'
   | 'mirror'
   | 'context'
+  | 'skeleton'
   | 'components'
   | 'properties'
   | 'configurations'
@@ -366,6 +370,9 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   /** Part in context (docs/assembly/IN_CONTEXT.md): what the next click fills and the faces picked so far. */
   const [ctxTarget, setCtxTarget] = useState<ContextTarget>('base');
   const [ctxPicks, setCtxPicks] = useState<ContextPicks>({});
+  const [skelPick, setSkelPick] = useState<{ path: number[]; kind: 'face' | 'edge'; index: number; label: string } | null>(null);
+  const [published, setPublished] = useState<PublicationsInfo | null>(null);
+  const [layoutSweep, setLayoutSweep] = useState<LayoutSweepResult | null>(null);
   const [selectedComponent, setSelectedComponent] = useState<number | null>(null);
   /** Nested occurrence picked in the tree (path of two or more ids), for exploded-view steps. */
   const [selectedNested, setSelectedNested] = useState<number[] | null>(null);
@@ -1272,6 +1279,9 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     else if (panel === 'context' && pick.kind === 'face') {
       setCtxPicks((c) => ({ ...c, [ctxTarget]: { path: pick.path, index: pick.index, label: element.label } }));
     }
+    else if (panel === 'skeleton' && (pick.kind === 'face' || pick.kind === 'edge')) {
+      setSkelPick({ path: pick.path, kind: pick.kind, index: pick.index, label: element.label });
+    }
     else if (panel === 'components') setMateSlots((s) => nextMateSlots(s, element, 2));
   };
 
@@ -1762,6 +1772,24 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   );
 
   const selectedOccurrence = state && selectedComponent !== null ? findOccurrence(state.occurrences, selectedComponent) : null;
+
+  // Publications of the selected component, read again after every document change.
+  const publicationKey = panel === 'skeleton' && selectedOccurrence?.kind === 'part' ? selectedOccurrence.id : null;
+  useEffect(() => {
+    const doc = docRef.current;
+    if (publicationKey === null || !doc) {
+      setPublished(null);
+      return undefined;
+    }
+    let current = true;
+    void doc.publications(publicationKey).then(
+      (p) => current && setPublished(p),
+      () => current && setPublished(null),
+    );
+    return () => {
+      current = false;
+    };
+  }, [publicationKey, state]);
   const selectedDefinition =
     state && selectedOccurrence ? state.definitions.find((d) => d.id === selectedOccurrence.definition) ?? null : null;
 
@@ -2550,6 +2578,60 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
                   await d.contextProjectEdges(sketch, reference, true);
                 })
               }
+            />
+          )}
+          {panel === 'skeleton' && state && (
+            <SkeletonPanel
+              state={state}
+              occurrence={selectedOccurrence}
+              published={published}
+              pick={skelPick && skelPick.path[0] === selectedComponent ? skelPick : null}
+              sweep={layoutSweep}
+              onInsertSkeleton={(file) =>
+                void file.text().then((text) =>
+                  run((d) => d.addSkeleton({ name: baseName(file.name), document: text })).then((ok) => ok && setFrameKey((k) => k + 1)),
+                )
+              }
+              onPublishFeature={(name, feature) => void run((d) => d.publish({ occurrence: selectedComponent!, name, feature }))}
+              onPublishElement={(name, element) =>
+                void run((d) => d.publish({ occurrence: selectedComponent!, name, element: { kind: element.kind, index: element.index } }))
+              }
+              onRename={(publication, name) => void run((d) => d.editPublication(published!.definition, publication, 'rename', name))}
+              onRemove={(publication) => void run((d) => d.editPublication(published!.definition, publication, 'remove'))}
+              onNewPart={(spec) =>
+                void run(async (d) => {
+                  if ((await d.state()).context) await d.contextClose(true);
+                  await d.partFromSkeleton(spec);
+                })
+              }
+              onCopy={(source, ids, linked) =>
+                contextStep(async (d) => {
+                  await d.contextCopyGeometry(source, ids, linked);
+                })
+              }
+              onRebuild={() => {
+                let rebuilt = 0;
+                void run(async (d) => {
+                  if ((await d.state()).context) await d.contextClose(true);
+                  rebuilt = (await d.rebuildInContext()).rebuilt.length;
+                }).then((ok) => ok && setNotice(t('assembly.context.rebuilt', { n: rebuilt })));
+              }}
+              onLoadLayout={(file) => {
+                setLayoutSweep(null);
+                void file.text().then((text) => run((d) => d.setLayout(text)));
+              }}
+              onDrive={(constraint, value) => void run((d) => d.driveLayout(constraint, value))}
+              onSweep={(constraint, from, to, steps) => {
+                let found: LayoutSweepResult | null = null;
+                void run(async (d) => {
+                  found = await d.sweepLayout(constraint, from, to, steps);
+                }).then((ok) => ok && setLayoutSweep(found));
+              }}
+              onLayoutParts={(thickness) => void run((d) => d.layoutParts(thickness)).then((ok) => ok && setFrameKey((k) => k + 1))}
+              onRemoveLayout={() => {
+                setLayoutSweep(null);
+                void run((d) => d.removeLayout());
+              }}
             />
           )}
           {panel === 'mirror' && (

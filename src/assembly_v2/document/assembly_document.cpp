@@ -277,6 +277,7 @@ Result<DefinitionId> AssemblyDocument::addPart(std::string name, PartData data, 
     d.partPatterns = std::move(data.patterns);
     d.mateReferences = std::move(data.mateReferences);
     d.partDocument = std::move(data.document);
+    d.skeleton = data.skeleton;
     updateLinkSummary(d);
     d.topology = topo.value();
     definitions_.push_back(std::move(d));
@@ -1602,6 +1603,7 @@ Result<ReplaceReport> AssemblyDocument::replacePartGeometry(DefinitionId id, Par
     d.partPatterns = std::move(data.patterns);
     d.mateReferences = std::move(data.mateReferences);
     if (data.document) d.partDocument = std::move(data.document);
+    d.skeleton = data.skeleton;
     updateLinkSummary(d);
     d.topology = topo.value();
     d.faceColors.clear();
@@ -1671,6 +1673,7 @@ void AssemblyDocument::collectPlaced(DefinitionId def, const Transform& world, O
             PlacedOccurrence p;
             p.path = path;
             p.definition = d.id;
+            p.skeleton = d.skeleton;
             p.pathName = name;
             p.world = w;
             if (!d.shape.IsNull()) p.shape = d.shape.Moved(toLocation(w));
@@ -1692,7 +1695,7 @@ void AssemblyDocument::collectPlaced(DefinitionId def, const Transform& world, O
 
 Result<std::vector<PlacedOccurrence>> AssemblyDocument::placedParts(
     const std::map<OccurrenceId, Transform>* overrides, const std::map<OccurrencePath, Transform>* nestedOffsets,
-    PlacedGeometry geometry) const {
+    bool includeSkeletons, PlacedGeometry geometry) const {
     std::vector<PlacedOccurrence> out;
     OccurrencePath path;
     try {
@@ -1701,6 +1704,7 @@ Result<std::vector<PlacedOccurrence>> AssemblyDocument::placedParts(
     } catch (const Standard_Failure& e) {
         return Error{ErrorCode::OperationFailed, std::string("OCCT exception while placing parts: ") + e.what()};
     }
+    if (!includeSkeletons) std::erase_if(out, [](const PlacedOccurrence& p) { return p.skeleton; });
     return out;
 }
 

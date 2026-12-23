@@ -311,7 +311,7 @@ Result<std::size_t> defeature(TopoDS_Shape& shape, double minFeature, bool remov
 // Parts below a top-level occurrence (0: all), placed in the frame of that occurrence.
 Result<std::vector<PlacedOccurrence>> partsUnder(const AssemblyDocument& doc, OccurrenceId occurrence,
                                                  PlacedGeometry geometry) {
-    auto placed = doc.placedParts(nullptr, nullptr, geometry);
+    auto placed = doc.placedParts(nullptr, nullptr, false, geometry);
     if (!placed) return placed.error();
     if (occurrence == 0) return placed;
     const Occurrence* o = doc.findOccurrence(occurrence);
@@ -338,7 +338,7 @@ TopoDS_Shape located(const TopoDS_Shape& shape, const Transform& t) {
 }  // namespace
 
 Result<std::vector<Exclusion>> evaluateRules(const AssemblyDocument& document, const SimplifyRules& rules) {
-    auto placed = document.placedParts(nullptr, nullptr, PlacedGeometry::Placements);
+    auto placed = document.placedParts(nullptr, nullptr, false, PlacedGeometry::Placements);
     if (!placed) return placed.error();
     return evaluate(document, placed.value(), rules);
 }

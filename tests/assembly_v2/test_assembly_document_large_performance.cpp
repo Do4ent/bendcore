@@ -101,7 +101,7 @@ TEST(LargeAssemblyPerformance, TenThousandOccurrencesFiveHundredParts) {
     auto opened = AssemblyDocument::fromJson(text, light);
     ASSERT_TRUE(opened.ok()) << opened.error().message;
     AssemblyDocument& doc = opened.value().document;
-    const auto placed = doc.placedParts(nullptr, nullptr, PlacedGeometry::Placements);
+    const auto placed = doc.placedParts(nullptr, nullptr, false, PlacedGeometry::Placements);
     ASSERT_TRUE(placed.ok());
     const double lightSeconds = seconds(t0);
     std::cout << "[large] lightweight open with placements " << lightSeconds << " s, pending " << doc.pendingGeometry()
@@ -113,7 +113,7 @@ TEST(LargeAssemblyPerformance, TenThousandOccurrencesFiveHundredParts) {
         AssemblyDocument copy = doc;
         t0 = std::chrono::steady_clock::now();
         ASSERT_TRUE(copy.drag(shaft, Vec3::Zero(), Vec3(80, 0, 20.0 + pass)).ok());
-        const auto moved = copy.placedParts(nullptr, nullptr, PlacedGeometry::Placements);
+        const auto moved = copy.placedParts(nullptr, nullptr, false, PlacedGeometry::Placements);
         ASSERT_TRUE(moved.ok());
         std::cout << "[large] drag solve with placements " << seconds(t0) << " s (pass " << pass << "), pending "
                   << copy.pendingGeometry() << "\n";
