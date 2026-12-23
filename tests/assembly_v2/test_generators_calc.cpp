@@ -154,3 +154,66 @@ TEST(GeneratorsCalc, BoltedJoint) {
     const g::Report heavy = run(GeneratorKind::BoltedJoint, {{"axial", 80000}, {"transverse", 20000}});
     EXPECT_TRUE(heavy.hasWarnings());
 }
+
+TEST(GeneratorsCalc, SpurPair) {
+    const g::Report r = run(GeneratorKind::SpurGear, {{"module", 3}, {"z1", 20}, {"z2", 60}});
+    EXPECT_NEAR(r.value("d1"), 60, 1e-9);
+    EXPECT_NEAR(r.value("d2"), 180, 1e-9);
+    EXPECT_NEAR(r.value("aw"), 120, 1e-9);
+    EXPECT_NEAR(r.value("da1"), 66, 1e-9);
+    EXPECT_NEAR(r.value("df1"), 52.5, 1e-9);
+    // Contact ratio from the tip pressure angles (GOST 16532 form).
+    const double alpha = 20 * kPi / 180;
+    const double a1 = std::acos(60 * std::cos(alpha) / 66), a2 = std::acos(180 * std::cos(alpha) / 186);
+    const double eps = (20 * (std::tan(a1) - std::tan(alpha)) + 60 * (std::tan(a2) - std::tan(alpha))) / (2 * kPi);
+    EXPECT_NEAR(r.value("epsAlpha"), eps, 1e-9);
+    EXPECT_NEAR(r.value("epsBeta"), 0, 1e-12);
+    // Force and contact stress: sigmaH = ZE ZH Zeps sqrt(Ft KH (u + 1) / (b d1 u)).
+    const double torque = 9550.0 * 5 / 960, ft = 2000 * torque / 60;
+    EXPECT_NEAR(r.value("ft"), ft, 1e-6);
+    const double zh = std::sqrt(2 / (std::sin(alpha) * std::cos(alpha))), ze = std::sqrt((4 - eps) / 3);
+    const double sigma = 190 * zh * ze * std::sqrt(ft * 1.21 * 4 / (30 * 60 * 3));
+    EXPECT_NEAR(r.value("sigmaH"), sigma, 1e-6);
+    EXPECT_NEAR(r.value("SH1"), 1000 / sigma, 1e-9);
+    EXPECT_NEAR(r.value("sigmaF1"), ft * 1.38 / (30 * 3) * (3.47 + 13.2 / 20), 1e-6);
+}
+
+TEST(GeneratorsCalc, HelicalAndShifted) {
+    const g::Report r = run(GeneratorKind::SpurGear, {{"module", 2.5}, {"z1", 19}, {"z2", 47}, {"helix", 12}});
+    const double cb = std::cos(12 * kPi / 180);
+    EXPECT_NEAR(r.value("d1"), 2.5 * 19 / cb, 1e-9);
+    EXPECT_NEAR(r.value("aw"), 2.5 * (19 + 47) / (2 * cb), 1e-9);
+    EXPECT_NEAR(r.value("epsBeta"), 30 * std::sin(12 * kPi / 180) / (kPi * 2.5), 1e-9);
+    const g::Report x = run(GeneratorKind::SpurGear, {{"module", 4}, {"z1", 14}, {"z2", 40}, {"x1", 0.4}, {"x2", 0.2}});
+    const double alpha = 20 * kPi / 180, atw = x.value("alphaTw") * kPi / 180;
+    const auto inv = [](double a) { return std::tan(a) - a; };
+    EXPECT_NEAR(inv(atw), inv(alpha) + 2 * 0.6 * std::tan(alpha) / 54, 1e-12);
+    EXPECT_NEAR(x.value("aw") * std::cos(atw), 108 * std::cos(alpha), 1e-9);
+    EXPECT_NEAR(x.value("dw1") / x.value("dw2"), 14.0 / 40, 1e-12);
+    // Radial clearance c = aw - (da1 + df2) / 2 = 0.25 m.
+    EXPECT_NEAR(x.value("aw") - (x.value("da1") + x.value("df2")) / 2, 1.0, 1e-9);
+    EXPECT_NE(refusal(GeneratorKind::SpurGear, {{"bore1", 58}}).find("bore"), std::string::npos);
+}
+
+TEST(GeneratorsCalc, BevelPair) {
+    const g::Report r = run(GeneratorKind::BevelGear, {{"module", 4}, {"z1", 18}, {"z2", 36}});
+    EXPECT_NEAR(std::tan(r.value("delta1") * kPi / 180), 0.5, 1e-12);
+    EXPECT_NEAR(r.value("delta1") + r.value("delta2"), 90, 1e-9);
+    EXPECT_NEAR(r.value("re"), 2 * std::sqrt(18.0 * 18 + 36.0 * 36), 1e-9);
+    EXPECT_NEAR(r.value("dae1"), 72 + 2 * 4 * std::cos(std::atan(0.5)), 1e-9);
+    // Clearance: the tip angle of one gear follows the root angle of the other.
+    EXPECT_NEAR(r.value("deltaA1") - r.value("delta1"), r.value("delta2") - r.value("deltaF2"), 1e-9);
+    EXPECT_NE(refusal(GeneratorKind::BevelGear, {{"width", 60}}).find("width"), std::string::npos);
+}
+
+TEST(GeneratorsCalc, WormDrive) {
+    const g::Report r = run(GeneratorKind::WormGear, {{"module", 4}, {"q", 10}, {"z1", "2"}, {"z2", 30}});
+    EXPECT_NEAR(r.value("aw"), 0.5 * 4 * (10 + 30), 1e-9);
+    EXPECT_NEAR(std::tan(r.value("gamma") * kPi / 180), 0.2, 1e-12);
+    EXPECT_NEAR(r.value("d1"), 40, 1e-9);
+    EXPECT_NEAR(r.value("d2"), 120, 1e-9);
+    EXPECT_NEAR(r.value("da2"), 128, 1e-9);
+    EXPECT_NEAR(r.value("lead"), 2 * kPi * 4, 1e-9);
+    EXPECT_NEAR(r.value("ratio"), 15, 1e-12);
+    EXPECT_NE(refusal(GeneratorKind::WormGear, {{"q", 6}, {"z1", "4"}}).find("lead angle"), std::string::npos);
+}

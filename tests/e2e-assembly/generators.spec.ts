@@ -74,3 +74,34 @@ test('spring and shaft generators: report, parts, rebuild and export', async ({ 
   const file = await (await download).path();
   expect(fs.readFileSync(file, 'utf8')).toContain('deflectionForce1');
 });
+
+// Toothed gear pairs (stage D2b). References: d = m z, aw = m (z1 + z2) / 2, aw = 0.5 m (q + z2).
+test('gear pair and worm generators: report and subassembly with a gear mate', async ({ page }) => {
+  await page.goto('/');
+  await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
+  await page.getByTestId('tab-generators').click();
+
+  await page.getByTestId('generator-kind').selectOption('spurGear');
+  await page.getByTestId('generator-field-module').fill('2');
+  await page.getByTestId('generator-field-z1').fill('20');
+  await page.getByTestId('generator-field-z2').fill('40');
+  await page.getByTestId('generator-field-bore1').fill('12');
+  await page.getByTestId('generator-field-bore2').fill('20');
+  await page.getByTestId('generator-create').click();
+  await expect.poll(async () => (await pageState(page)).generators.length, { timeout: 120_000 }).toBe(1);
+  let s = await pageState(page);
+  expect(s.error).toBeNull();
+  expect(s.occurrences[0].children).toHaveLength(4);
+  expect(await rowValue(page, 'd1')).toBeCloseTo(40, 3);
+  expect(await rowValue(page, 'aw')).toBeCloseTo(60, 3);
+  await expect(page.getByTestId('generator-note-review').first()).toBeVisible();
+
+  await page.getByTestId('generator-record').selectOption('');
+  await page.getByTestId('generator-kind').selectOption('wormGear');
+  await page.getByTestId('generator-field-z1').selectOption('2');
+  await page.getByTestId('generator-create').click();
+  await expect.poll(async () => (await pageState(page)).generators.length, { timeout: 240_000 }).toBe(2);
+  s = await pageState(page);
+  expect(s.error).toBeNull();
+  expect(await rowValue(page, 'aw')).toBeCloseTo(0.5 * 4 * (10 + 30), 3);
+});

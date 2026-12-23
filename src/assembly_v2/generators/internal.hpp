@@ -141,4 +141,45 @@ struct BoltResult {
 };
 BoltResult calculateBolt(const Params& p);
 
+// ---------------------------------------------------------------- toothed gears (gears.cpp)
+
+struct SpurPair {
+    double module = 0, width = 0, helix = 0;  // helix in radians
+    bool rightHand = true;                    // hand of the pinion; the wheel has the opposite one
+    int z1 = 0, z2 = 0;
+    double x1 = 0, x2 = 0, aw = 0, da1 = 0, da2 = 0, df1 = 0, df2 = 0, bore1 = 0, bore2 = 0;
+};
+struct SpurResult {
+    SpurPair pair;
+    Report report;
+};
+SpurResult calculateSpur(const Params& p);
+
+// Orthogonal straight bevel pair (shaft angle 90 degrees).
+struct BevelWheel {
+    int z = 0;
+    double x = 0, delta = 0, ha = 0, hf = 0, thetaA = 0, deltaA = 0, deltaF = 0, dae = 0, bore = 0;
+};
+struct BevelPair {
+    double module = 0, width = 0, re = 0;
+    BevelWheel w1, w2;
+};
+struct BevelResult {
+    BevelPair pair;
+    Report report;
+};
+BevelResult calculateBevel(const Params& p);
+
+struct WormPair {
+    double module = 0, q = 0, x = 0, gamma = 0, aw = 0, width = 0, length = 0;
+    int z1 = 0, z2 = 0;
+    bool rightHand = true;
+    double d1 = 0, da1 = 0, df1 = 0, d2 = 0, da2 = 0, df2 = 0, daM2 = 0, bore1 = 0, bore2 = 0;
+};
+struct WormResult {
+    WormPair pair;
+    Report report;
+};
+WormResult calculateWorm(const Params& p);
+
 }  // namespace bendcore::assembly_v2::generators::detail

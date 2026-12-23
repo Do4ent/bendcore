@@ -1,4 +1,4 @@
-// Node check of the engineering generators (stage D2a; docs/assembly/GENERATORS.md). Independent references: the
+// Node check of the engineering generators (stages D2a, D2b; docs/assembly/GENERATORS.md). Independent references: the
 // deflection of a shaft under a force F a^2 b^2 / (3 E I L), the belt length 2a + pi (d1 + d2) / 2 + (d2 - d1)^2 / (4a),
 // the number of chain links, the spring force G d^4 s / (8 D^3 n).
 //
@@ -46,9 +46,9 @@ function withDoc(body) {
 const calculate = (kind, params) => assembly.calculateGenerator({ kind, params: json(params) });
 
 describe('engineering generators', () => {
-  test('the catalogue lists five generators with bilingual fields', () => {
+  test('the catalogue lists eight generators with bilingual fields', () => {
     const catalog = assembly.generatorCatalog();
-    assert.deepEqual(catalog.map((g) => g.kind), ['shaft', 'vbelt', 'chain', 'spring', 'boltedJoint']);
+    assert.deepEqual(catalog.map((g) => g.kind), ['shaft', 'vbelt', 'chain', 'spring', 'boltedJoint', 'spurGear', 'bevelGear', 'wormGear']);
     for (const g of catalog)
       for (const f of g.fields) assert.ok(f.label.ru && f.label.en, `${g.kind}.${f.key}`);
   });
@@ -66,6 +66,14 @@ describe('engineering generators', () => {
     assert.ok(near(value(spring, 'f2'), (78500 * 4 ** 4 * 30) / (8 * 32 ** 3 * 8), 1e-9));
     assert.ok(spring.textExport.ru.includes('Расчёт пружины сжатия'));
     assert.ok(spring.csvExport.en.startsWith('Section;Key;Quantity;Value;Unit'));
+    const spur = calculate('spurGear', { module: 3, z1: 20, z2: 60 });
+    assert.ok(near(value(spur, 'd1'), 60) && near(value(spur, 'aw'), 120));
+    const helical = calculate('spurGear', { module: 2, z1: 20, z2: 40, helix: 15 });
+    assert.ok(near(value(helical, 'aw'), (2 * 60) / (2 * Math.cos((15 * Math.PI) / 180)), 1e-9));
+    const bevel = calculate('bevelGear', { z1: 18, z2: 36 });
+    assert.ok(near(Math.tan((value(bevel, 'delta1') * Math.PI) / 180), 0.5, 1e-9));
+    const worm = calculate('wormGear', { module: 4, q: 10, z2: 30 });
+    assert.ok(near(value(worm, 'aw'), 80) && worm.textExport.en.startsWith('Worm gear drive calculation'));
     assert.throws(() => calculate('vbelt', { d1: 20 }), /diameter/);
     assert.throws(() => calculate('gearbox', {}), /unknown generator kind/);
   });
@@ -76,6 +84,9 @@ describe('engineering generators', () => {
     ['chain', (n) => n > 20, { centerDistance: 520 }],
     ['spring', (n) => n === 3, { state: 'free' }],
     ['boltedJoint', (n) => n === 6, { size: '16' }],
+    ['spurGear', (n) => n === 4, { module: 2, bore1: 14, bore2: 30 }],
+    ['bevelGear', (n) => n === 4, { z2: 30 }],
+    ['wormGear', (n) => n === 4, { z2: 36 }],
   ]) {
     test(`${kind}: a subassembly of parts, rebuild on a change, undo and file`, () => {
       withDoc((doc) => {

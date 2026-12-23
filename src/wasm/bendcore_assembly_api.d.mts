@@ -1117,7 +1117,7 @@ export interface HoleSeriesInfo extends Required<HoleSeriesSpec> {
   fastener: (Required<SeriesFastenerSpec> & { length: number; occurrences: number[] }) | null;
 }
 
-export type GeneratorKind = 'shaft' | 'vbelt' | 'chain' | 'spring' | 'boltedJoint';
+export type GeneratorKind = 'shaft' | 'vbelt' | 'chain' | 'spring' | 'boltedJoint' | 'spurGear' | 'bevelGear' | 'wormGear';
 
 export interface LocalizedText {
   ru: string;

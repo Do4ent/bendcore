@@ -1,5 +1,5 @@
 # Engineering generators of the assembly (docs/assembly/GENERATORS.md): shaft, V-belt and chain
-# drives, spring, bolted joint. Included from the root CMakeLists.txt after cmake/fasteners.cmake.
+# drives, spring, bolted joint, gear pairs. Included from the root CMakeLists.txt after cmake/fasteners.cmake.
 
 if(NOT TARGET bendcore_fasteners)
   message(WARNING "bendcore_generators: bendcore_fasteners is not defined - module skipped")
@@ -15,6 +15,7 @@ add_library(bendcore_generators STATIC
   ${BENDCORE_GENERATORS_ROOT}/src/assembly_v2/generators/chain.cpp
   ${BENDCORE_GENERATORS_ROOT}/src/assembly_v2/generators/spring.cpp
   ${BENDCORE_GENERATORS_ROOT}/src/assembly_v2/generators/bolt.cpp
+  ${BENDCORE_GENERATORS_ROOT}/src/assembly_v2/generators/gears.cpp
   ${BENDCORE_GENERATORS_ROOT}/src/assembly_v2/generators/build.cpp)
 target_compile_features(bendcore_generators PUBLIC cxx_std_20)
 target_include_directories(bendcore_generators PUBLIC "${BENDCORE_GENERATORS_ROOT}/include")

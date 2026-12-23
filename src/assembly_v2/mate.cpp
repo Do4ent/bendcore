@@ -811,14 +811,31 @@ struct CenterLine {
     bool ok = false;
 };
 
-// c = w/|w|, w = Δ − da(da·Δ), Δ = pb − pa.
+// c = w/|w|, w = Δ − da(da·Δ), Δ = pb − pa. When the axes intersect (bevel gears) w vanishes or runs
+// along the axis of b, where the angle of b would be undefined: then c is the common perpendicular
+// da × db.
 CenterLine centerLine(const WorldEntity& A, const WorldEntity& B) {
     CenterLine out;
     const Vec3 delta = B.p - A.p;
     const double axial = A.d.dot(delta);
     const Vec3 w = delta - A.d * axial;
     const double len = w.norm();
-    if (len < 1e-12 * std::max(1.0, delta.norm())) return out;
+    const bool vanishes = len < 1e-12 * std::max(1.0, delta.norm());
+    if (vanishes || B.d.cross(w / len).norm() < 1e-6) {
+        const Vec3 n = A.d.cross(B.d);
+        const double size = n.norm();
+        if (size < 1e-9) return out;  // coaxial
+        out.c = n / size;
+        Mat312 dDa, dDb;
+        dDa << A.D, Mat36::Zero();
+        dDb << Mat36::Zero(), B.D;
+        Mat3 crossA, crossB;
+        crossA << 0, -A.d.z(), A.d.y(), A.d.z(), 0, -A.d.x(), -A.d.y(), A.d.x(), 0;
+        crossB << 0, -B.d.z(), B.d.y(), B.d.z(), 0, -B.d.x(), -B.d.y(), B.d.x(), 0;
+        out.C = (Mat3::Identity() - out.c * out.c.transpose()) / size * (crossA * dDb - crossB * dDa);
+        out.ok = true;
+        return out;
+    }
     out.c = w / len;
     Mat312 dDelta, dDa;
     dDelta << -A.P, B.P;

@@ -5,6 +5,10 @@
 
 #include "assembly_document_helpers.hpp"
 
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
+#include <gp_Quaternion.hxx>
+#include <gp_Trsf.hxx>
 #include <nlohmann/json.hpp>
 
 #include <chrono>
@@ -254,4 +258,99 @@ TEST(GeneratorsModels, ParametersAreStoredInTheFile) {
     ASSERT_TRUE(doc.removeOccurrence(doc.generators()[0].occurrence).ok());
     EXPECT_TRUE(doc.generators().empty());
     EXPECT_FALSE(json::parse(doc.toJson().value()).contains("generators"));
+}
+
+namespace {
+
+// Shape of a part placed in the subassembly, with an extra turn of `angle` about its own Z axis.
+TopoDS_Shape placed(const Made& m, const std::string& role, double angle = 0.0) {
+    const a::Occurrence* o = m.part(role);
+    const a::Quat q = o->placement.rotation * a::Quat(Eigen::AngleAxisd(angle, a::Vec3::UnitZ()));
+    gp_Trsf t;
+    t.SetRotation(gp_Quaternion(q.x(), q.y(), q.z(), q.w()));
+    t.SetTranslationPart(gp_Vec(o->placement.position.x(), o->placement.position.y(), o->placement.position.z()));
+    return BRepBuilderAPI_Transform(m.definitionOf(role).shape, t, true).Shape();
+}
+
+double overlap(const Made& m, const std::string& first, double angle1, const std::string& second, double angle2) {
+    const TopoDS_Shape common = BRepAlgoAPI_Common(placed(m, first, angle1), placed(m, second, angle2)).Shape();
+    return common.IsNull() ? 0.0 : volumeOf(common);
+}
+
+double extent(const Bnd_Box& b, int axis) {
+    double lo[3], hi[3];
+    b.Get(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+    return hi[axis] - lo[axis];
+}
+
+// The mates hold as built, one rotation is left, and the drive turns without the teeth running into each other.
+void expectDrive(const Made& m, const std::string& first, const std::string& second, double ratio, double sense, double limit) {
+    const auto report = m.solve();
+    EXPECT_LT(report.residualNorm, 1e-6);
+    EXPECT_EQ(report.totalDof, 1);
+    const int teeth = 7;
+    for (int i = 0; i < teeth; ++i) {
+        const double turn = 0.05 * i;
+        const double v = overlap(m, first, turn, second, sense * turn / ratio);
+        std::cout << "overlap at " << turn << ": " << v << " mm3\n";
+        EXPECT_LT(v, limit) << "turn " << turn;
+    }
+    EXPECT_GT(overlap(m, first, 0.2, second, -sense * 0.2 / ratio), 10 * limit) << "the wrong sense must collide";
+}
+
+// Width of a gear across two opposite teeth: the part turned so that the tooth at `phase` lies on +X.
+double tipWidth(const Made& m, const std::string& role, double phase) {
+    gp_Trsf t;
+    t.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), -phase);
+    Bnd_Box b;
+    BRepBndLib::AddOptimal(BRepBuilderAPI_Transform(m.definitionOf(role).shape, t, true).Shape(), b, false, false);
+    return extent(b, 0);
+}
+
+}  // namespace
+
+TEST(GeneratorsModels, SpurPair) {
+    Made m = make(GeneratorKind::SpurGear);
+    ASSERT_NE(m.id, 0u);
+    EXPECT_NEAR(extent(m.box("Шестерня"), 0), 66, 1e-4);
+    EXPECT_NEAR(tipWidth(m, "Колесо", kPi + kPi / 60), 186, 1e-4);
+    EXPECT_NEAR(extent(m.box("Шестерня"), 2), 30, 1e-6);
+    EXPECT_NEAR(m.part("Колесо")->placement.position.x(), 120, 1e-9);
+    expectDrive(m, "Шестерня", "Колесо", 3, -1, 2.0);
+}
+
+TEST(GeneratorsModels, HelicalPairWithShiftAndRebuild) {
+    Made m = make(GeneratorKind::SpurGear, {{"helix", 15}, {"z2", 33}, {"x1", 0.3}, {"x2", 0.2}});
+    ASSERT_NE(m.id, 0u);
+    auto rep = g::generatorReport(m.doc, m.id);
+    ASSERT_TRUE(rep.ok());
+    EXPECT_NEAR(extent(m.box("Шестерня"), 0), rep.value().value("da1"), 1e-3);
+    expectDrive(m, "Шестерня", "Колесо", 33.0 / 20, -1, 3.0);
+    const a::OccurrenceId pinion = m.part("Шестерня")->id;
+    const auto updated = g::updateGenerator(m.doc, m.id, json{{"module", 2}, {"bore1", 12}, {"bore2", 20}}.dump());
+    ASSERT_TRUE(updated.ok()) << (updated.ok() ? "" : updated.error().message);
+    EXPECT_EQ(m.part("Шестерня")->id, pinion);
+    EXPECT_NEAR(extent(m.box("Шестерня"), 0), 44, 1e-4);
+    EXPECT_EQ(m.solve().totalDof, 1);
+}
+
+TEST(GeneratorsModels, BevelPair) {
+    Made m = make(GeneratorKind::BevelGear);
+    ASSERT_NE(m.id, 0u);
+    const double delta = std::atan(0.5);
+    EXPECT_NEAR(extent(m.box("Шестерня коническая"), 0), 72 + 8 * std::cos(delta), 1e-4);
+    EXPECT_NEAR(tipWidth(m, "Колесо коническое", kPi + kPi / 36), 144 + 8 * std::sin(delta), 1e-4);
+    expectDrive(m, "Шестерня коническая", "Колесо коническое", 2, -1, 5.0);
+}
+
+TEST(GeneratorsModels, WormDrive) {
+    for (const char* hand : {"right", "left"}) {
+        SCOPED_TRACE(hand);
+        Made m = make(GeneratorKind::WormGear, {{"hand", hand}});
+        ASSERT_NE(m.id, 0u);
+        EXPECT_NEAR(extent(m.box("Червяк"), 0), 48, 1e-2);
+        EXPECT_NEAR(extent(m.box("Червяк"), 2), 4 * std::ceil(11 + 0.06 * 30), 1e-4);
+        EXPECT_NEAR(extent(m.box("Колесо червячное"), 0), 128, 1e-3);
+        expectDrive(m, "Червяк", "Колесо червячное", 15, std::string(hand) == "right" ? 1 : -1, 25.0);
+    }
 }

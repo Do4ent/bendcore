@@ -10,6 +10,18 @@
 #include <bendcore/modeling/part_document.hpp>
 #include <bendcore/modeling/part_features.hpp>
 
+#include <bendcore/kernel/brep_io.hpp>
+
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepBuilderAPI_MakeSolid.hxx>
+#include <BRepBuilderAPI_Sewing.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepLib.hxx>
+#include <BRepPrimAPI_MakeRevol.hxx>
+#include <NCollection_List.hxx>
+#include <TopExp_Explorer.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRep_Tool.hxx>
@@ -19,6 +31,7 @@
 #include <gp_Pln.hxx>
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <functional>
 #include <map>
@@ -86,6 +99,19 @@ public:
     m::SketchBuilder builder;
 };
 
+std::string base64(const std::string& data) {
+    static const char* table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((data.size() + 2) / 3 * 4);
+    for (std::size_t i = 0; i < data.size(); i += 3) {
+        unsigned v = 0;
+        const std::size_t n = std::min<std::size_t>(3, data.size() - i);
+        for (std::size_t k = 0; k < 3; ++k) v = (v << 8) | (k < n ? static_cast<unsigned char>(data[i + k]) : 0u);
+        for (std::size_t k = 0; k < 4; ++k) out += k <= n ? table[(v >> (18 - 6 * k)) & 63] : '=';
+    }
+    return out;
+}
+
 class PartMaker {
 public:
     PartMaker() : part_(m::partRegistry()) {}
@@ -120,6 +146,41 @@ public:
         f.type = "Sweep";
         f.options = {{"mode", "newBody"}, {"path", "sketch"}, {"orientation", "binormal"}, {"binormal", "Z"}};
         f.links = {{"sketch", profile}, {"pathSketch", path}};
+        take(part_.addFeature(std::move(f)));
+    }
+    void gearTeeth(int teeth, double module, double shift, double helixDeg, bool right, double offset, double width, double angleDeg) {
+        m::FeatureSpec f;
+        f.type = "GearTeeth";
+        f.options = {{"mode", "boss"}, {"axis", "Z"}, {"hand", right ? "right" : "left"}};
+        f.parameters = {{"module", num(module)}, {"teeth", num(teeth)}, {"shift", num(shift)}, {"width", num(width)},
+                        {"helix", num(helixDeg)}, {"offset", num(offset)}, {"angle", num(angleDeg)}, {"chamfer", "0"}};
+        take(part_.addFeature(std::move(f)));
+    }
+    void importBody(const TopoDS_Shape& solid, const std::string& name) {
+        m::FeatureSpec f;
+        f.type = "ImportBody";
+        f.options = {{"format", "brep"}, {"data", base64(take(kernel::writeBrepText(kernel::Shape(solid))))}, {"name", name}};
+        take(part_.addFeature(std::move(f)));
+    }
+    void revolveCut(const std::string& sketchId) {
+        m::FeatureSpec f;
+        f.type = "Revolve";
+        f.options = {{"axis", "Z"}, {"extent", "full"}, {"mode", "cut"}};
+        f.links = {{"sketch", sketchId}};
+        take(part_.addFeature(std::move(f)));
+    }
+    std::string helix(double radius, double pitch, int turns, bool right) {
+        m::FeatureSpec f;
+        f.type = "Helix";
+        f.options = {{"definition", "pitchTurns"}, {"hand", right ? "right" : "left"}, {"axis", "Z"}};
+        f.parameters = {{"radius", num(radius)}, {"pitch", num(pitch)}, {"turns", num(turns)}};
+        return take(part_.addFeature(std::move(f)));
+    }
+    void sweepAlong(const std::string& profile, const std::string& curve) {
+        m::FeatureSpec f;
+        f.type = "Sweep";
+        f.options = {{"mode", "boss"}, {"path", "curve"}, {"orientation", "binormal"}, {"binormal", "axis"}};
+        f.links = {{"sketch", profile}, {"pathCurve", curve}};
         take(part_.addFeature(std::move(f)));
     }
     PartData finish(const std::string& what) {
@@ -222,6 +283,7 @@ struct MatePlan {
     Side a, b;
     double value = 0.0;
     bool lockRotation = false;
+    bool internal = false;  // Gear: the wheel turns the same way as the pinion about its own axis
 };
 
 struct PatternPlan {
@@ -620,6 +682,286 @@ Plan boltPlan(const detail::BoltJoint& j) {
     return plan;
 }
 
+// ---- toothed gear pairs
+// Every gear turns on a fixed support washer behind its back face (concentric + coincident: one rotation
+// left); the pair is coupled by the gear mate, so the drive keeps one degree of freedom.
+
+constexpr double kSupport = 5.0;  // thickness of a support washer
+
+PartData supportRing(double hole) { return washerRing(hole + 12, hole, kSupport); }
+
+// Cylindrical gear: a blank with the bore, teeth cut by the feature GearTeeth. The blank carries the tip
+// diameter (GOST 16532 with the shortening coefficient), the rack profile carries everything else.
+struct GearBlank {
+    double module, shift, helix /*rad*/, width, tip, bore, start /*z of the start face*/, angle /*rad*/;
+    int teeth;
+    bool right;
+};
+
+PartData cylindricalGear(const GearBlank& g, const std::string& title) {
+    PartMaker maker;
+    // The rim is built directly (a swept profile needs no boolean), then bored; the tips are trimmed
+    // only when the shortening coefficient makes the tip diameter smaller than that of the rack.
+    maker.gearTeeth(g.teeth, g.module, g.shift, g.helix * 180 / kPi, g.right, g.start, g.width, g.angle * 180 / kPi);
+    Outline bore;
+    bore.circle({0, 0}, g.bore / 2);
+    maker.extrude(maker.sketch(bore, "XY", g.start), g.width, true);
+    const double rackTip = g.teeth * g.module / std::cos(g.helix) + 2 * (1 + g.shift) * g.module;
+    if (rackTip - g.tip > 1e-6) {
+        Outline ring;
+        const double z0 = g.start - 1, z1 = g.start + g.width + 1;
+        ring.polygon({{g.tip / 2, z0}, {rackTip / 2 + 1, z0}, {rackTip / 2 + 1, z1}, {g.tip / 2, z1}});
+        maker.revolveCut(maker.sketch(ring, "XZ"));
+    }
+    return maker.finish(title);
+}
+
+void addSupported(Plan& plan, const std::string& supportRole, double hole, const Transform& supportPose,
+                  const Side& face, const Side& axis) {
+    plan.parts.push_back({supportRole, "support" + detail::formatNumber(hole), [hole]() { return supportRing(hole); },
+                          properties("Опора " + detail::formatNumber(hole)), supportPose, true});
+    plan.mates.push_back({MateType::Coincident, {supportRole, plane(Vec3::UnitZ(), kSupport)}, face});
+    plan.mates.push_back({MateType::Concentric, {supportRole, cylinder(hole / 2, Vec3::Zero(), Vec3::UnitZ())}, axis});
+}
+
+Plan spurPlan(const detail::SpurPair& g) {
+    Plan plan;
+    const std::array<GearBlank, 2> blanks = {
+        GearBlank{g.module, g.x1, g.helix, g.width, g.da1, g.bore1, 0.0, 0.0, g.z1, g.rightHand},
+        GearBlank{g.module, g.x2, g.helix, g.width, g.da2, g.bore2, 0.0, kPi + kPi / g.z2, g.z2, !g.rightHand}};
+    const std::array<std::string, 2> roles = {"Шестерня", "Колесо"};
+    for (std::size_t i = 0; i < 2; ++i) {
+        const GearBlank blank = blanks[i];
+        const std::string role = roles[i];
+        const Transform at = translation(i == 0 ? 0.0 : g.aw, 0, 0);
+        plan.parts.push_back({role, i == 0 ? "pinion" : "wheel", [blank, role]() { return cylindricalGear(blank, role); },
+                              properties(role + " m" + detail::formatNumber(g.module) + " z" + std::to_string(blank.teeth), "Сталь 40Х"), at, false});
+        addSupported(plan, "Опора " + std::to_string(i + 1), blank.bore, translation(i == 0 ? 0.0 : g.aw, 0, -kSupport),
+                     {role, plane(-Vec3::UnitZ(), 0)}, {role, cylinder(blank.bore / 2, Vec3::Zero(), Vec3::UnitZ())});
+    }
+    plan.mates.push_back({MateType::Gear, {"Шестерня", cylinder(g.bore1 / 2, Vec3::Zero(), Vec3::UnitZ())},
+                          {"Колесо", cylinder(g.bore2 / 2, Vec3::Zero(), Vec3::UnitZ())}, static_cast<double>(g.z2) / g.z1});
+    return plan;
+}
+
+// ---- bevel pair
+// The apex is the origin of the part, the axis is +Z. A tooth surface of a straight bevel gear is made of
+// lines through the apex, so a ruled loft between two scaled plane sections is exact. The profile is the
+// Tredgold approximation: the spur gear of the back cone (virtual tooth number z / cos delta).
+
+struct BevelBody {
+    detail::BevelWheel wheel;
+    double module, width, re, phase /*azimuth of tooth 1*/;
+    // Back face plane: a little beyond the outer root point, so that a flat hub face remains.
+    double back() const { return re * std::cos(wheel.delta) + wheel.hf * std::sin(wheel.delta) + 0.3 * module; }
+};
+
+std::vector<Point> bevelSection(const BevelBody& g, double height) {
+    constexpr double alpha = 20.0 * kPi / 180.0;
+    const detail::BevelWheel& w = g.wheel;
+    const double rv = g.re * std::tan(w.delta), rb = rv * std::cos(alpha), ra = rv + w.ha, rf = rv - w.hf;
+    const double s = g.module * (kPi / 2 + 2 * w.x * std::tan(alpha));
+    auto inv = [](double a) { return std::tan(a) - a; };
+    auto half = [&](double rho) { return s / (2 * rv) + inv(alpha) - inv(rho > rb ? std::acos(rb / rho) : 0.0); };
+    const double pitch = 2 * kPi / w.z, c = std::cos(w.delta);
+    auto at = [&](double rho, double azimuth) {
+        const double r = height * std::tan(w.delta + std::atan((rho - rv) / g.re));
+        return Point{r * std::cos(azimuth), r * std::sin(azimuth)};
+    };
+    constexpr int n = 4;
+    const double start = std::max(rf, rb);
+    const double rootHalf = std::min(half(start) / c, 0.48 * pitch);
+    std::vector<Point> p;
+    for (int k = 0; k < w.z; ++k) {
+        const double mid = g.phase + k * pitch;
+        if (rf < rb) p.push_back(at(rf, mid - rootHalf));
+        for (int i = 0; i <= n; ++i) {
+            const double rho = start + (ra - start) * i / n;
+            p.push_back(at(rho, mid - std::min(half(rho) / c, rootHalf)));
+        }
+        p.push_back(at(ra, mid));
+        for (int i = n; i >= 0; --i) {
+            const double rho = start + (ra - start) * i / n;
+            p.push_back(at(rho, mid + std::min(half(rho) / c, rootHalf)));
+        }
+        if (rf < rb) p.push_back(at(rf, mid + rootHalf));
+        p.push_back(at(rf, mid + pitch / 2));
+    }
+    return p;
+}
+
+TopoDS_Face planarFace(const std::vector<gp_Pnt>& corners) {
+    BRepBuilderAPI_MakePolygon polygon;
+    for (const gp_Pnt& p : corners) polygon.Add(p);
+    polygon.Close();
+    BRepBuilderAPI_MakeFace face(polygon.Wire(), true);
+    if (!face.IsDone()) throw Failed{{ErrorCode::OperationFailed, "the generator cannot make a tooth face"}};
+    return face.Face();
+}
+
+// Ruled body between two sections that are central projections of each other: every side face is a
+// plane through the apex, so the faces are built directly (booleans on planes are much faster than on
+// the spline faces of a general loft).
+TopoDS_Shape conicalBody(const std::vector<Point>& low, double zLow, const std::vector<Point>& high, double zHigh) {
+    const std::size_t n = low.size();
+    auto at = [](const Point& p, double z) { return gp_Pnt(p.u, p.v, z); };
+    BRepBuilderAPI_Sewing sewing(1e-6);
+    std::vector<gp_Pnt> bottom, top;
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::size_t j = (i + 1) % n;
+        sewing.Add(planarFace({at(low[i], zLow), at(low[j], zLow), at(high[j], zHigh), at(high[i], zHigh)}));
+        bottom.push_back(at(low[i], zLow));
+        top.push_back(at(high[i], zHigh));
+    }
+    sewing.Add(planarFace(bottom));
+    sewing.Add(planarFace(top));
+    sewing.Perform();
+    TopExp_Explorer shell(sewing.SewedShape(), TopAbs_SHELL);
+    if (!shell.More()) throw Failed{{ErrorCode::OperationFailed, "the generator cannot close the gear body"}};
+    TopoDS_Solid solid = BRepBuilderAPI_MakeSolid(TopoDS::Shell(shell.Current())).Solid();
+    BRepLib::OrientClosedSolid(solid);
+    return solid;
+}
+
+PartData bevelGear(const BevelBody& g, const std::string& title) {
+    const detail::BevelWheel& w = g.wheel;
+    const double sd = std::sin(w.delta), cd = std::cos(w.delta);
+    const double zHigh = g.back();
+    const double zLow = (g.re - g.width) * cd - w.ha * sd - 1.0;
+    if (!(zLow > 0.0)) throw detail::InputError("the bevel face width is too large for this pair");
+    const double big = 2 * g.re + 10;
+    const TopoDS_Shape body = conicalBody(bevelSection(g, zLow), zLow, bevelSection(g, zHigh), zHigh);
+    // Trims: (r, z) profiles revolved about Z, cut in one boolean.
+    NCollection_List<TopoDS_Shape> arguments, tools;
+    arguments.Append(body);
+    auto cut = [&](const std::vector<Point>& profile) {
+        std::vector<gp_Pnt> corners;
+        for (const Point& p : profile) corners.emplace_back(p.u, 0.0, p.v);
+        tools.Append(BRepPrimAPI_MakeRevol(planarFace(corners), gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1))).Shape());
+    };
+    // Back cone: outside the cone through the outer pitch point, normal to the pitch cone.
+    const double top = std::max(g.re / cd, zHigh) + 5;
+    cut({{0, g.re / cd}, {big, (g.re - big * sd) / cd}, {big, top}, {0, top}});
+    // Front cone at the cone distance re - b; a hub around the bore is kept in front of it.
+    const double inner = g.re - g.width, bottom = std::min((inner - big * sd) / cd, 0.0) - 5;
+    const double innerRoot = inner * sd - w.hf * cd * inner / g.re;
+    const double hub = std::min(w.bore / 2 + 5, innerRoot - 0.5);
+    cut({{hub, (inner - hub * sd) / cd}, {big, (inner - big * sd) / cd}, {big, bottom}, {hub, bottom}});
+    // Tip cone with the radial clearance of the standard: through the outer tip circle at the angle delta a.
+    const double rae = w.dae / 2, zae = g.re * cd - w.ha * sd, sa = std::sin(w.deltaA), ca = std::cos(w.deltaA);
+    const double reach = 0.98 * rae / sa;
+    cut({{rae + sa, zae + ca}, {rae - reach * sa, zae - reach * ca}, {big, zae - reach * ca}, {big, zae + ca}});
+    cut({{0, 0}, {w.bore / 2, 0}, {w.bore / 2, top}, {0, top}});
+    BRepAlgoAPI_Cut trim;
+    trim.SetArguments(arguments);
+    trim.SetTools(tools);
+    trim.Build();
+    if (!trim.IsDone() || !BRepCheck_Analyzer(trim.Shape()).IsValid())
+        throw Failed{{ErrorCode::OperationFailed, "the generator cannot trim the bevel gear body"}};
+    PartMaker maker;
+    maker.importBody(trim.Shape(), title);
+    return maker.finish(title);
+}
+
+Plan bevelPlan(const detail::BevelPair& g) {
+    Plan plan;
+    const std::array<BevelBody, 2> bodies = {BevelBody{g.w1, g.module, g.width, g.re, 0.0},
+                                             BevelBody{g.w2, g.module, g.width, g.re, kPi + kPi / g.w2.z}};
+    const Transform turn = Transform::fromAxisAngle(Vec3::UnitY(), kPi / 2, Vec3::Zero());
+    const std::array<std::string, 2> roles = {"Шестерня коническая", "Колесо коническое"};
+    for (std::size_t i = 0; i < 2; ++i) {
+        const BevelBody body = bodies[i];
+        const std::string role = roles[i];
+        const Transform pose = i == 0 ? Transform::identity() : turn;
+        plan.parts.push_back({role, i == 0 ? "pinion" : "wheel", [body, role]() { return bevelGear(body, role); },
+                              properties(role + " m" + detail::formatNumber(g.module) + " z" + std::to_string(body.wheel.z), "Сталь 40Х"), pose, false});
+        // The support sits on the flat back face, farther from the apex.
+        const double back = body.back();
+        const std::string support = "Опора " + std::to_string(i + 1);
+        const double hole = body.wheel.bore;
+        plan.parts.push_back({support, "support" + detail::formatNumber(hole), [hole]() { return supportRing(hole); },
+                              properties("Опора " + detail::formatNumber(hole)),
+                              Transform(pose.position + pose.rotation * Vec3(0, 0, back), pose.rotation), true});
+        plan.mates.push_back({MateType::Coincident, {support, plane(-Vec3::UnitZ(), 0)}, {role, plane(Vec3::UnitZ(), back)}});
+        plan.mates.push_back({MateType::Concentric, {support, cylinder(hole / 2, Vec3::Zero(), Vec3::UnitZ())},
+                              {role, cylinder(hole / 2, Vec3::Zero(), Vec3::UnitZ())}});
+    }
+    plan.mates.push_back({MateType::Gear, {roles[0], cylinder(g.w1.bore / 2, Vec3::Zero(), Vec3::UnitZ())},
+                          {roles[1], cylinder(g.w2.bore / 2, Vec3::Zero(), Vec3::UnitZ())}, static_cast<double>(g.w2.z) / g.w1.z});
+    return plan;
+}
+
+// ---- worm drive
+// The wheel is in the plane z = 0 with its axis +Z; the worm axis is parallel to X at y = aw. A right-hand
+// worm turning about its axis turns the wheel the same way about its own (gear mate with "internal").
+
+// Axial position of a thread centre of the first start at azimuth 0 (part frame of the worm), the thread
+// facing the wheel (azimuth -90 deg) being at the middle of the length.
+double wormThreadStart(const detail::WormPair& g) {
+    const double lead = kPi * g.module * g.z1, pitch = kPi * g.module;
+    double z = g.length / 2 + (g.rightHand ? lead : -lead) / 4;
+    while (z > -pitch) z -= pitch;
+    while (z <= -2 * pitch) z += pitch;
+    return z;
+}
+
+PartData worm(const detail::WormPair& g) {
+    constexpr double alpha = 20.0 * kPi / 180.0;
+    const double m = g.module, pitch = kPi * m, lead = pitch * g.z1;
+    const double root = g.df1 / 2, tip = g.da1 / 2, base = root - 0.1 * m;
+    PartMaker maker;
+    Outline core;
+    core.polygon({{0, 0}, {root, 0}, {root, g.length}, {0, g.length}});
+    maker.revolve(maker.sketch(core, "XZ"));
+    const int turns = static_cast<int>(std::ceil((g.length + 3 * pitch) / lead)) + 1;
+    const std::string path = maker.helix(g.d1 / 2, lead, turns, g.rightHand);
+    auto half = [&](double r) { return pitch / 4 - (r - g.d1 / 2) * std::tan(alpha); };
+    for (int i = 0; i < g.z1; ++i) {
+        const double z = wormThreadStart(g) + i * pitch;
+        Outline thread;
+        thread.polygon({{base, z - half(base)}, {tip, z - half(tip)}, {tip, z + half(tip)}, {base, z + half(base)}});
+        maker.sweepAlong(maker.sketch(thread, "XZ"), path);
+    }
+    const double out = tip + 1, far = (turns + 3) * lead;
+    Outline below, above;
+    below.polygon({{0, -far}, {out, -far}, {out, 0}, {0, 0}});
+    above.polygon({{0, g.length}, {out, g.length}, {out, far}, {0, far}});
+    maker.revolveCut(maker.sketch(below, "XZ"));
+    maker.revolveCut(maker.sketch(above, "XZ"));
+    if (g.bore1 > 0) {
+        Outline bore;
+        bore.polygon({{0, -1}, {g.bore1 / 2, -1}, {g.bore1 / 2, g.length + 1}, {0, g.length + 1}});
+        maker.revolveCut(maker.sketch(bore, "XZ"));
+    }
+    return maker.finish("Червяк");
+}
+
+Plan wormPlan(const detail::WormPair& g) {
+    Plan plan;
+    const double mn = g.module * std::cos(g.gamma);
+    // Twist of the wheel profile over the width (about the reference cylinder).
+    const double twist = (g.rightHand ? 1.0 : -1.0) * 2 * g.width * std::tan(g.gamma) / g.d2;
+    const GearBlank blank{mn, (g.x + 1) * g.module / mn - 1, g.gamma, g.width, g.da2, g.bore2, -g.width / 2,
+                          kPi / 2 + kPi / g.z2 - twist / 2, g.z2, g.rightHand};
+    const std::string wheel = "Колесо червячное", screw = "Червяк";
+    plan.parts.push_back({wheel, "wheel", [blank, wheel]() { return cylindricalGear(blank, wheel); },
+                          properties(wheel + " m" + detail::formatNumber(g.module) + " z" + std::to_string(g.z2), "Бронза БрО10Ф1", 8800),
+                          Transform::identity(), false});
+    const Quat along(Eigen::AngleAxisd(kPi / 2, Vec3::UnitY()));  // part +Z -> world +X
+    const Transform pose(Vec3(-g.length / 2, g.aw, 0), along);
+    plan.parts.push_back({screw, "worm", [g]() { return worm(g); },
+                          properties(screw + " m" + detail::formatNumber(g.module) + " q" + detail::formatNumber(g.q), "Сталь 40Х"), pose, false});
+    addSupported(plan, "Опора колеса", g.bore2, translation(0, 0, -g.width / 2 - kSupport), {wheel, plane(-Vec3::UnitZ(), g.width / 2)},
+                 {wheel, cylinder(g.bore2 / 2, Vec3::Zero(), Vec3::UnitZ())});
+    const double hole = g.bore1 > 0 ? g.bore1 : g.df1 / 2;
+    addSupported(plan, "Опора червяка", hole, Transform(pose.position + along * Vec3(0, 0, -kSupport), along),
+                 {screw, plane(-Vec3::UnitZ(), 0)}, {screw, cylinder(g.df1 / 2, Vec3::Zero(), Vec3::UnitZ())});
+    plan.mates.push_back({MateType::Gear, {screw, cylinder(g.df1 / 2, Vec3::Zero(), Vec3::UnitZ())},
+                          {wheel, cylinder(g.bore2 / 2, Vec3::Zero(), Vec3::UnitZ())}, static_cast<double>(g.z2) / g.z1, false,
+                          g.rightHand});
+    return plan;
+}
+
 Plan planFor(GeneratorKind kind, const detail::Params& p) {
     switch (kind) {
         case GeneratorKind::Shaft: return shaftPlan(detail::calculateShaft(p).shaft);
@@ -627,6 +969,9 @@ Plan planFor(GeneratorKind kind, const detail::Params& p) {
         case GeneratorKind::Chain: return chainPlan(detail::calculateChain(p).drive);
         case GeneratorKind::Spring: return springPlan(detail::calculateSpring(p).spring, p.positive("washer"));
         case GeneratorKind::BoltedJoint: return boltPlan(detail::calculateBolt(p).joint);
+        case GeneratorKind::SpurGear: return spurPlan(detail::calculateSpur(p).pair);
+        case GeneratorKind::BevelGear: return bevelPlan(detail::calculateBevel(p).pair);
+        case GeneratorKind::WormGear: return wormPlan(detail::calculateWorm(p).pair);
     }
     throw detail::InputError("unknown generator");
 }
@@ -706,6 +1051,7 @@ void apply(AssemblyDocument& document, DefinitionId subassembly, Plan& plan) {
         spec.b = reference(plan2.b);
         spec.value = plan2.value;
         spec.lockRotation = plan2.lockRotation;
+        spec.internalTangency = plan2.internal;
         take(sub.addMate(std::move(spec)));
     }
     for (const PatternPlan& p : plan.patterns) {
