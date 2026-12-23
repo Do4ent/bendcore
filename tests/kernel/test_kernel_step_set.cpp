@@ -96,4 +96,44 @@ TEST(StepSet, RejectsPathsAndUnknownMainFile) {
     EXPECT_FALSE(readStepAssemblySet({{"a.stp", "x"}}, "b.stp"));
 }
 
+// Two different assemblies with the same part at the same place: every occurrence keeps its NAUO.
+TEST(StepSet, SharedComponentOfTwoAssemblies) {
+    AssemblyDocument d = sample();
+    AssemblyDefinition other = d.definitions[2];
+    other.name = "other";
+    other.components = {{"pin:1", 1, moved(0, 0, 0)}, {"box:9", 0, moved(0, 0, 0)}};
+    AssemblyDefinition top = d.definitions[3];
+    top.components[2].definition = 3;
+    d.definitions[3] = other;
+    d.definitions.push_back(top);
+    d.roots = {4};
+    auto step = writeStepAssembly(d);
+    ASSERT_TRUE(step) << step.error().message;
+    auto back = readStepAssembly(step.value());
+    ASSERT_TRUE(back) << back.error().message;
+    EXPECT_EQ(flattenAssembly(back.value()).value().size(), 5u);
+}
+
+// Two assemblies share a component with one and the same location object (and one at identity).
+TEST(StepSet, ComponentsSharingALocationObject) {
+    const AssemblyDocument base = sample();
+    AssemblyDocument d;
+    AssemblyDefinition first, second, top;
+    first.name = "first";
+    second.name = "second";
+    top.name = "top";
+    first.kind = second.kind = top.kind = DefinitionKind::Assembly;
+    const TopLoc_Location shared = moved(30, 0, 0);
+    first.components = {{"a", 0, TopLoc_Location()}, {"b", 1, shared}};
+    second.components = {{"a", 0, TopLoc_Location()}, {"b", 1, shared}, {"c", 1, moved(60, 0, 0)}};
+    top.components = {{"first", 2, moved(100, 0, 0)}, {"second", 3, moved(0, 100, 0)}};
+    d.definitions = {base.definitions[0], base.definitions[1], first, second, top};
+    d.roots = {4};
+    auto step = writeStepAssembly(d);
+    ASSERT_TRUE(step) << step.error().message;
+    auto back = readStepAssembly(step.value());
+    ASSERT_TRUE(back) << back.error().message;
+    EXPECT_EQ(flattenAssembly(back.value()).value().size(), 5u);
+}
+
 }  // namespace

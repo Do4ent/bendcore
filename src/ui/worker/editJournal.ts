@@ -83,7 +83,7 @@ export const READ_ONLY_METHODS = {
     'meshRegionTriangles', 'meshRegionArea', 'meshPointDistance', 'meshDistance', 'weldList',
   ]),
   assembly: new Set([
-    'state', 'save', 'exportStep', 'exportFile', 'massProperties', 'tessellate', 'placements', 'element', 'pendingSources', 'externalChanges',
+    'state', 'save', 'exportStep', 'exportStepSet', 'exportFile', 'massProperties', 'tessellate', 'placements', 'element', 'pendingSources', 'externalChanges',
     'measure', 'section', 'meshGeometry', 'meshSection', 'interference', 'clearance', 'minimumDistance', 'coaxiality', 'bom',
     'configurationTable', 'compare', 'visualization', 'sensors', 'collisions',
     'configurationsToCsv', 'configurationBom', 'findHoles', 'externalLinks',

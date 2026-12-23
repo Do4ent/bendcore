@@ -6,6 +6,7 @@
 
 #include <bendcore/kernel/mesh_export.hpp>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstring>
@@ -323,10 +324,14 @@ Result<std::string> writeZip(const std::vector<ZipEntry>& entries, ZipMethod met
         if (e.data.size() > 0xFFFFFFFEull || packed.size() > 0xFFFFFFFEull)
             return Result<std::string>::failure(ErrorCode::Unsupported, "zip: entry " + e.name + " needs ZIP64");
         const std::uint32_t crc = crc32(e.data);
+        // General purpose bit 11: the name is UTF-8 (APPNOTE 4.4.4); set only for names that
+        // need it, so that archives with ASCII names stay as before.
+        const bool ascii = std::all_of(e.name.begin(), e.name.end(), [](char c) { return static_cast<unsigned char>(c) < 0x80; });
+        const std::uint16_t flags = ascii ? 0 : 0x0800;
         const auto offset = static_cast<std::uint32_t>(out.size());
         appendLe32(out, 0x04034b50);
         appendLe16(out, version);
-        appendLe16(out, 0);  // flags
+        appendLe16(out, flags);
         appendLe16(out, methodCode);
         appendLe16(out, kDosTime);
         appendLe16(out, kDosDate);
@@ -341,7 +346,7 @@ Result<std::string> writeZip(const std::vector<ZipEntry>& entries, ZipMethod met
         appendLe32(central, 0x02014b50);
         appendLe16(central, 20);  // made by: MS-DOS / FAT, 2.0
         appendLe16(central, version);
-        appendLe16(central, 0);
+        appendLe16(central, flags);
         appendLe16(central, methodCode);
         appendLe16(central, kDosTime);
         appendLe16(central, kDosDate);

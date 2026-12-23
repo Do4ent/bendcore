@@ -37,6 +37,7 @@
 #include <IGESData_IGESModel.hxx>
 #include <Interface_Static.hxx>
 #include <ShapeFix_Solid.hxx>
+#include <TopLoc_Datum3D.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Iterator.hxx>
@@ -853,7 +854,11 @@ private:
             }
             label = shapes_->NewShape();
             for (const AssemblyComponent& c : d.components) {
-                const TDF_Label comp = shapes_->AddComponent(label, labels_[c.definition], c.location);
+                // The STEP writer keys an occurrence by its located shape: two assemblies that hold
+                // one prototype with one location object (or both at identity) would get one NAUO.
+                // Every component therefore has a location object of its own.
+                const TopLoc_Location own(new TopLoc_Datum3D(c.location.Transformation()));
+                const TDF_Label comp = shapes_->AddComponent(label, labels_[c.definition], own);
                 if (comp.IsNull()) {
                     return R::failure(ErrorCode::OperationFailed,
                                       defLabel(doc_, i) + ": XCAF rejected component '" + c.name + "'");

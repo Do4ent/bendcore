@@ -50,7 +50,7 @@ Result<Transform> fromLocation(const TopLoc_Location& location) {
 
 // ---------------------------------------------------------------- XCAF
 
-Result<kernel::AssemblyDocument> AssemblyDocument::toXcaf() const {
+Result<kernel::AssemblyDocument> AssemblyDocument::toXcaf(std::vector<std::vector<OccurrencePath>>* pathsOut) const {
     // Только достижимые от корня определения, в порядке обхода в глубину.
     std::map<DefinitionId, std::size_t> index;
     std::vector<DefinitionId> order;
@@ -180,7 +180,13 @@ Result<kernel::AssemblyDocument> AssemblyDocument::toXcaf() const {
         keep(top);
         out.definitions = std::move(used);
         out.roots = {0};
+        std::vector<std::vector<OccurrencePath>> kept(out.definitions.size());
+        for (std::size_t i = 0; i < index.size(); ++i) {
+            if (index[i] < kept.size() && i < componentPaths.size()) kept[index[i]] = componentPaths[i];
+        }
+        componentPaths = std::move(kept);
     }
+    if (pathsOut) *pathsOut = std::move(componentPaths);
     return out;
 }
 

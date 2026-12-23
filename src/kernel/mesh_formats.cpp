@@ -1,5 +1,7 @@
 #include <bendcore/kernel/mesh_formats.hpp>
 
+#include <nlohmann/json.hpp>
+
 #include "occt_failure.hpp"
 #include "scratch_directory.hpp"
 #include "temp_xcaf_document.hpp"
@@ -10,6 +12,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <random>
@@ -17,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include <BRepBuilderAPI_Copy.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRep_Tool.hxx>
 #include <NCollection_IndexedDataMap.hxx>
@@ -172,6 +176,133 @@ Result<bool> buildMeshDocument(const AssemblyDocument& document, const MeshExpor
     return true;
 }
 
+// The XCAF document with the structure of the assembly: one label per definition (a part is
+// tessellated once), one component per occurrence with its placement, name and colour.
+Result<bool> buildTreeDocument(const AssemblyDocument& document, const MeshExportParams& mesh, MeshDocument& out) {
+    using R = Result<bool>;
+    // The structure (indices, cycles) is checked by the flattening.
+    auto placed = flattenAssembly(document);
+    if (!placed) return R(placed.error());
+    if (placed.value().empty()) return R::failure(ErrorCode::InvalidInput, "the document has no parts to export");
+    const auto shapes = out.xcaf.shapes();
+    const auto colors = out.xcaf.colors();
+    std::vector<TDF_Label> labels(document.definitions.size());
+    std::function<R(std::size_t)> make = [&](std::size_t i) -> R {
+        if (!labels[i].IsNull()) return true;
+        const AssemblyDefinition& d = document.definitions[i];
+        TDF_Label label;
+        if (d.kind == DefinitionKind::Part) {
+            BRepMesh_IncrementalMesh mesher(d.shape.occt(), mesh.linearDeflection, mesh.relative, mesh.angularDeflection,
+                                            /*isInParallel=*/false);
+            auto topology = TopologyIndex::build(d.shape);
+            if (!topology) return R(topology.error());
+            for (std::size_t f = 0; f < topology.value().faces().size(); ++f) {
+                TopLoc_Location location;
+                if (BRep_Tool::Triangulation(topology.value().faces()[f].face, location).IsNull()) {
+                    return R::failure(ErrorCode::OperationFailed,
+                                      "part '" + d.name + "': face " + std::to_string(f) + " has no triangulation");
+                }
+            }
+            // Two definitions with one shape must stay two prototypes: XCAF finds a known shape.
+            TopoDS_Shape shape = d.shape.occt();
+            TDF_Label known;
+            if (shapes->FindShape(shape, known, false)) shape = BRepBuilderAPI_Copy(shape, true, true).Shape();
+            label = shapes->AddShape(shape, /*makeAssembly=*/false);
+            if (label.IsNull()) return R::failure(ErrorCode::OperationFailed, "XCAF rejected part '" + d.name + "'");
+            auto added = TopologyIndex::build(Shape(shape));
+            if (!added) return R(added.error());
+            for (const FaceColor& fc : d.faceColors) {
+                if (fc.faceIndex >= added.value().faces().size()) {
+                    return R::failure(ErrorCode::InvalidInput, "part '" + d.name + "': face colour index out of range");
+                }
+                const TDF_Label sub = shapes->AddSubShape(label, added.value().faces()[fc.faceIndex].face);
+                if (sub.IsNull()) return R::failure(ErrorCode::OperationFailed, "XCAF rejected a face of '" + d.name + "'");
+                colors->SetColor(sub, toOcct(fc.color), XCAFDoc_ColorSurf);
+                out.hasColor = true;
+            }
+            ++out.parts;
+        } else {
+            for (const AssemblyComponent& c : d.components) {
+                if (auto child = make(c.definition); !child) return child;
+            }
+            label = shapes->NewShape();
+            for (const AssemblyComponent& c : d.components) {
+                const TDF_Label comp = shapes->AddComponent(label, labels[c.definition], c.location);
+                if (comp.IsNull()) return R::failure(ErrorCode::OperationFailed, "XCAF rejected component '" + c.name + "'");
+                TDataStd_Name::Set(comp, TCollection_ExtendedString(c.name.c_str(), true));
+                if (c.color) {
+                    colors->SetColor(comp, toOcct(*c.color), XCAFDoc_ColorSurf);
+                    out.hasColor = true;
+                }
+            }
+        }
+        TDataStd_Name::Set(label, TCollection_ExtendedString(d.name.c_str(), true));
+        if (d.color) {
+            colors->SetColor(label, toOcct(*d.color), XCAFDoc_ColorSurf);
+            out.hasColor = true;
+        }
+        labels[i] = label;
+        return true;
+    };
+    for (std::size_t r : document.roots) {
+        if (auto made = make(r); !made) return made;
+    }
+    shapes->UpdateAssemblies();
+    return true;
+}
+
+// RWGltf_CafWriter gives every node of a shared prototype its own mesh entry over the same
+// accessors. Entries with the same primitives (geometry and material) become one mesh that the
+// nodes instance. Returns false when the JSON cannot be read.
+bool shareMeshes(std::string& jsonText) {
+    nlohmann::json g = nlohmann::json::parse(jsonText, nullptr, /*allow_exceptions=*/false);
+    if (!g.is_object() || !g.contains("meshes") || !g.contains("nodes")) return false;
+    std::map<std::string, std::size_t> known;
+    std::vector<std::size_t> index;
+    nlohmann::json meshes = nlohmann::json::array();
+    for (const nlohmann::json& mesh : g["meshes"]) {
+        const auto [it, added] = known.emplace(mesh.value("primitives", nlohmann::json::array()).dump(), meshes.size());
+        if (added) meshes.push_back(mesh);
+        index.push_back(it->second);
+    }
+    for (nlohmann::json& node : g["nodes"]) {
+        if (!node.contains("mesh")) continue;
+        const std::size_t old = node["mesh"].get<std::size_t>();
+        if (old >= index.size()) return false;
+        node["mesh"] = index[old];
+    }
+    g["meshes"] = std::move(meshes);
+    jsonText = g.dump();
+    return true;
+}
+
+// The same for a binary glTF: the JSON chunk is replaced, the binary chunk stays.
+bool shareMeshesGlb(std::string& glb) {
+    auto read32 = [&](std::size_t at) {
+        std::uint32_t v = 0;
+        for (int i = 3; i >= 0; --i) v = (v << 8) | static_cast<std::uint8_t>(glb[at + static_cast<std::size_t>(i)]);
+        return v;
+    };
+    auto put32 = [](std::string& out, std::uint32_t v) {
+        for (int i = 0; i < 4; ++i) out += static_cast<char>((v >> (8 * i)) & 0xFFu);
+    };
+    if (glb.size() < 20 || glb.compare(0, 4, "glTF") != 0 || glb.compare(16, 4, "JSON") != 0) return false;
+    const std::size_t length = read32(12);
+    if (20 + length > glb.size()) return false;
+    std::string text = glb.substr(20, length);
+    if (!shareMeshes(text)) return false;
+    while (text.size() % 4 != 0) text += ' ';
+    const std::string rest = glb.substr(20 + length);
+    std::string out = glb.substr(0, 8);
+    put32(out, static_cast<std::uint32_t>(20 + text.size() + rest.size()));
+    put32(out, static_cast<std::uint32_t>(text.size()));
+    out += "JSON";
+    out += text;
+    out += rest;
+    glb = std::move(out);
+    return true;
+}
+
 NCollection_IndexedDataMap<TCollection_AsciiString, TCollection_AsciiString> fileInfo(const std::string& name) {
     NCollection_IndexedDataMap<TCollection_AsciiString, TCollection_AsciiString> info;
     info.Add("Generator", "bendcore");
@@ -186,7 +317,9 @@ Result<std::string> exportGltf(const AssemblyDocument& document, const GltfExpor
     try {
         if (auto ok = checkParams(options.mesh); !ok) return R(ok.error());
         MeshDocument md;
-        if (auto built = buildMeshDocument(document, options.mesh, md); !built) return R(built.error());
+        const auto built = options.hierarchy ? buildTreeDocument(document, options.mesh, md)
+                                             : buildMeshDocument(document, options.mesh, md);
+        if (!built) return R(built.error());
         ScratchDirectory dir;
         if (!dir.ok()) return R::failure(ErrorCode::IoError, dir.error());
         const std::string stem = safeBaseName(options.name);
@@ -208,7 +341,11 @@ Result<std::string> exportGltf(const AssemblyDocument& document, const GltfExpor
         if (!readFile(dir.file(fileName), text) || text.empty()) {
             return R::failure(ErrorCode::IoError, "the glTF file written by OCCT cannot be read back");
         }
-        if (options.binary) return text;
+        const char* kBadJson = "the glTF written by OCCT has no readable node and mesh lists";
+        if (options.binary) {
+            if (options.hierarchy && !shareMeshesGlb(text)) return R::failure(ErrorCode::OperationFailed, kBadJson);
+            return text;
+        }
 
         std::string bin;
         if (!readFile(dir.file(binName), bin)) {
@@ -220,6 +357,7 @@ Result<std::string> exportGltf(const AssemblyDocument& document, const GltfExpor
             return R::failure(ErrorCode::OperationFailed, "glTF buffer reference not found in the OCCT output");
         }
         text.replace(at, reference.size(), "\"uri\":\"data:application/octet-stream;base64," + base64(bin) + "\"");
+        if (options.hierarchy && !shareMeshes(text)) return R::failure(ErrorCode::OperationFailed, kBadJson);
         return text;
     } catch (const Standard_Failure& failure) {
         return R::failure(ErrorCode::OperationFailed, failureText(failure));

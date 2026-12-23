@@ -17,6 +17,7 @@
 // shape, i.e. the indices of ElementRef::face / ElementRef::edge in mates.
 
 #include <bendcore/modeling/part_sketch.hpp>
+#include <bendcore/assembly_v2/project.hpp>
 #include <bendcore/assembly_v2/analysis.hpp>
 #include <bendcore/assembly_v2/compare.hpp>
 #include <bendcore/assembly_v2/sensors.hpp>
@@ -53,6 +54,7 @@
 #include <TopoDS_TShape.hxx>
 
 #include <algorithm>
+#include <cstring>
 #include <cmath>
 #include <cstdint>
 #include <exception>
@@ -3430,8 +3432,175 @@ val asmExportStep(std::uint32_t handle, val options) {
             const std::string schema = optionalString(options, "schema", "AP214", "options");
             if (schema == "AP242") o.schema = k::StepSchema::AP242;
             else if (schema != "AP214") throw InputError("options.schema must be AP214 or AP242");
+            // {displayState, stateLayers, omitHidden}: the appearance of a display state (D3).
+            const val state = options["displayState"];
+            if (present(state)) {
+                a::DisplayExportOptions d;
+                d.state = requireString(state, "options.displayState");
+                d.stateLayers = optionalBool(options, "stateLayers", false, "options");
+                d.omitHidden = optionalBool(options, "omitHidden", true, "options");
+                return success(val(take(s.history.document().exportStepDisplay(d, o))));
+            }
         }
         return success(val(take(s.history.document().exportStep(o))));
+    });
+}
+
+// ---------------------------------------------------------------- exchange of level 2 (D3)
+
+namespace pj = a::project;
+
+// [{path, data: string | Uint8Array}] of JS.
+std::vector<pj::ProjectFile> projectFilesFromJs(const val& list) {
+    if (!list.isArray()) throw InputError("files must be an array of {path, data}");
+    std::vector<pj::ProjectFile> files;
+    const auto n = list["length"].as<std::size_t>();
+    for (std::size_t i = 0; i < n; ++i) {
+        const val f = list[i];
+        if (!isObject(f)) throw InputError("files must be an array of {path, data}");
+        files.push_back({requireString(f["path"], "file.path"),
+                         withOptions([&] { return ex::bytesFromJs(f["data"], "file.data"); })});
+    }
+    return files;
+}
+
+// Text files come back as strings, everything else as bytes.
+val projectDataToJs(const std::string& path, const std::string& data) {
+    for (const char* ext : {".json", ".step", ".stp", ".iges", ".igs"}) {
+        const std::size_t n = std::strlen(ext);
+        if (path.size() >= n && path.compare(path.size() - n, n, ext) == 0) return val(data);
+    }
+    return ex::bytesToJs(data);
+}
+
+val projectFilesToJs(const std::vector<pj::ProjectFile>& files) {
+    val list = val::array();
+    for (const pj::ProjectFile& f : files) {
+        val x = val::object();
+        x.set("path", f.path);
+        x.set("data", projectDataToJs(f.path, f.data));
+        list.call<void>("push", x);
+    }
+    return list;
+}
+
+val projectChangeToJs(const pj::Change& change) {
+    val out = val::object();
+    out.set("files", projectFilesToJs(change.files));
+    val changed = val::array();
+    for (const std::string& c : change.changed) changed.call<void>("push", c);
+    out.set("changed", changed);
+    return out;
+}
+
+// {files: [{path, kind}], references: [...]}
+val asmProjectInspect(val list) {
+    return guarded([&] {
+        const std::vector<pj::ProjectFile> files = projectFilesFromJs(list);
+        const std::vector<pj::Reference> refs = take(pj::references(files));
+        val kinds = val::array();
+        for (const pj::ProjectFile& f : files) {
+            val x = val::object();
+            x.set("path", f.path);
+            x.set("kind", std::string(pj::toString(pj::fileKind(f))));
+            kinds.call<void>("push", x);
+        }
+        val references = val::array();
+        for (const pj::Reference& r : refs) {
+            val x = val::object();
+            x.set("from", r.from);
+            x.set("kind", r.kind);
+            x.set("reference", r.reference);
+            x.set("target", r.target);
+            x.set("name", r.name);
+            x.set("definition", static_cast<double>(r.definition));
+            x.set("missing", r.missing);
+            references.call<void>("push", x);
+        }
+        val out = val::object();
+        out.set("files", kinds);
+        out.set("references", references);
+        return success(out);
+    });
+}
+
+val asmProjectRename(val list, std::string from, std::string to) {
+    return guarded([&] {
+        return success(projectChangeToJs(take(pj::renameFiles(projectFilesFromJs(list), {{from, to}}))));
+    });
+}
+
+val asmProjectRetarget(val list, std::string oldTarget, std::string newTarget) {
+    return guarded([&] {
+        return success(projectChangeToJs(take(pj::retarget(projectFilesFromJs(list), oldTarget, newTarget))));
+    });
+}
+
+// options: {prefix, suffix, drawings, allowMissing, bindings: [{assembly, definition, file}]} → Uint8Array.
+val asmProjectPack(val list, std::string root, val options) {
+    return guarded([&] {
+        std::vector<pj::ProjectFile> files = projectFilesFromJs(list);
+        pj::PackOptions o;
+        if (present(options)) {
+            o.prefix = optionalString(options, "prefix", "", "options");
+            o.suffix = optionalString(options, "suffix", "", "options");
+            o.drawings = optionalBool(options, "drawings", true, "options");
+            o.allowMissing = optionalBool(options, "allowMissing", false, "options");
+            const val bindings = options["bindings"];
+            if (present(bindings)) {
+                std::vector<pj::Binding> bound;
+                const auto n = bindings["length"].as<std::size_t>();
+                for (std::size_t i = 0; i < n; ++i) {
+                    const val b = bindings[i];
+                    bound.push_back({requireString(b["assembly"], "binding.assembly"),
+                                     static_cast<std::uint32_t>(requireId(b["definition"], "binding.definition")),
+                                     requireString(b["file"], "binding.file")});
+                }
+                files = take(pj::bindSources(files, bound)).files;
+            }
+        }
+        return success(ex::bytesToJs(take(pj::pack(files, root, o))));
+    });
+}
+
+val asmProjectUnpack(val bytes) {
+    return guarded([&] {
+        const pj::Package package = take(pj::unpack(withOptions([&] { return ex::bytesFromJs(bytes, "archive"); })));
+        val out = val::object();
+        out.set("root", package.root);
+        out.set("files", projectFilesToJs(package.files));
+        return success(out);
+    });
+}
+
+// STEP file set: {stem, schema} → [{name, data}], the main file first.
+val asmExportStepSet(std::uint32_t handle, val options) {
+    return withSession(handle, [&](Session& s) {
+        k::AssemblyWriteOptions o;
+        o.schema = k::StepSchema::AP242;
+        std::string stem = "assembly";
+        if (present(options)) {
+            stem = optionalString(options, "stem", stem, "options");
+            const std::string schema = optionalString(options, "schema", "AP242", "options");
+            if (schema == "AP214") o.schema = k::StepSchema::AP214;
+            else if (schema != "AP242") throw InputError("options.schema must be AP214 or AP242");
+        }
+        val list = val::array();
+        for (const k::StepFile& f : take(s.history.document().exportStepSet(stem, o))) {
+            val x = val::object();
+            x.set("name", f.name);
+            x.set("data", f.data);
+            list.call<void>("push", x);
+        }
+        return success(list);
+    });
+}
+
+val asmImportStepSet(val list, std::string mainName) {
+    return guarded([&] {
+        std::vector<k::StepFile> files;
+        for (const pj::ProjectFile& f : projectFilesFromJs(list)) files.push_back({f.path, f.data});
+        return success(val(addSession(take(a::AssemblyDocument::importStepSet(files, mainName)))));
     });
 }
 
@@ -6535,6 +6704,13 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmState", &asmState);
     emscripten::function("asmSave", &asmSave);
     emscripten::function("asmExportStep", &asmExportStep);
+    emscripten::function("asmExportStepSet", &asmExportStepSet);
+    emscripten::function("asmImportStepSet", &asmImportStepSet);
+    emscripten::function("asmProjectInspect", &asmProjectInspect);
+    emscripten::function("asmProjectRename", &asmProjectRename);
+    emscripten::function("asmProjectRetarget", &asmProjectRetarget);
+    emscripten::function("asmProjectPack", &asmProjectPack);
+    emscripten::function("asmProjectUnpack", &asmProjectUnpack);
     emscripten::function("asmInsertPart", &asmInsertPart);
     emscripten::function("asmInsertOccurrence", &asmInsertOccurrence);
     emscripten::function("asmInsertSubassembly", &asmInsertSubassembly);

@@ -159,6 +159,8 @@ inline k::Result<std::string> exportDocument(const k::AssemblyDocument& doc, con
             g.mesh = meshOptions(options);
             g.binary = parseFormat(format) == ExportFormat::Glb;
             g.name = docName;
+            // An assembly keeps its tree and instances; a single part is one node either way.
+            g.hierarchy = !doc.roots.empty() && doc.definitions[doc.roots.front()].kind == k::DefinitionKind::Assembly;
             return k::exportGltf(doc, g);
         }
         case ExportFormat::Obj:

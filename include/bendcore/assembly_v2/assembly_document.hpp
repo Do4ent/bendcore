@@ -1154,6 +1154,14 @@ struct DisplayEntry {
     }
 };
 
+// STEP export by display states.
+struct DisplayExportOptions {
+    std::string state;       // colours and visibility of this state; empty: the active one
+    bool omitHidden = true;  // components hidden in the state are not written
+    // One STEP layer per display state: it lists the parts visible in that state.
+    bool stateLayers = false;
+};
+
 struct DisplayState {
     std::string name;
     std::vector<DisplayEntry> entries;
@@ -2074,10 +2082,23 @@ public:
     Status setSeriesFastener(const std::string& id, std::optional<SeriesFastener> fastener);
 
     // ---- обмен STEP (структура, имена, цвета, положения; сопряжения в STEP не пишутся)
-    kernel::Result<kernel::AssemblyDocument> toXcaf() const;
+    // `componentPaths` (optional): for every definition of the result, for every component, the
+    // occurrence path of that component relative to the definition.
+    kernel::Result<kernel::AssemblyDocument> toXcaf(std::vector<std::vector<OccurrencePath>>* componentPaths = nullptr) const;
     static kernel::Result<AssemblyDocument> fromXcaf(const kernel::AssemblyDocument& xcaf);
     kernel::Result<std::string> exportStep(const kernel::AssemblyWriteOptions& options = {}) const;
     static kernel::Result<AssemblyDocument> importStep(std::string_view step);
+    // ---- exchange of level 2 (D3, ASSEMBLY_DOCUMENT.md, section "Exchange of level 2")
+    // STEP with the appearance of a display state (colours, transparency, hidden components) and
+    // layers named after display states.
+    kernel::Result<std::string> exportStepDisplay(const DisplayExportOptions& display,
+                                                  const kernel::AssemblyWriteOptions& options = {}) const;
+    kernel::Result<kernel::AssemblyDocument> toXcafDisplay(const DisplayExportOptions& display) const;
+    // STEP as a set of files with external references (the main file is the first), and back.
+    kernel::Result<std::vector<kernel::StepFile>> exportStepSet(const std::string& stem,
+                                                                const kernel::AssemblyWriteOptions& options = {}) const;
+    static kernel::Result<AssemblyDocument> importStepSet(const std::vector<kernel::StepFile>& files,
+                                                          const std::string& mainName);
 
 private:
     friend class JsonLoader;

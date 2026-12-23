@@ -15,6 +15,8 @@ add_library(bendcore_kernel_xcaf STATIC
   ${BENDCORE_KERNEL_XCAF_ROOT}/src/kernel/xcaf_io.cpp
   ${BENDCORE_KERNEL_XCAF_ROOT}/src/kernel/mesh_formats.cpp)
 target_compile_features(bendcore_kernel_xcaf PUBLIC cxx_std_20)
+# nlohmann/json (MIT): mesh_formats.cpp shares the meshes of glTF instances.
+target_include_directories(bendcore_kernel_xcaf SYSTEM PRIVATE "${BENDCORE_KERNEL_XCAF_ROOT}/third_party")
 target_include_directories(bendcore_kernel_xcaf PUBLIC "${BENDCORE_KERNEL_XCAF_ROOT}/include")
 target_include_directories(bendcore_kernel_xcaf SYSTEM PUBLIC "${BENDCORE_OCCT_DIR}/include/opencascade")
 # TKXCAF needs TKVCAF/TKV3d/TKService at link time (docs/kernel/OCCT_BUILD.md); all are in
