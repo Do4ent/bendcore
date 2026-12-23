@@ -19,6 +19,9 @@ add_library(bendcore_fasteners STATIC
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/bearings.cpp
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/roller_bearings.cpp
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/standard_parts.cpp
+  ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/hardware.cpp
+  ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/springs.cpp
+  ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/shaft_connections.cpp
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/keys.cpp)
 target_compile_features(bendcore_fasteners PUBLIC cxx_std_20)
 target_include_directories(bendcore_fasteners PUBLIC "${BENDCORE_FASTENERS_ROOT}/include")

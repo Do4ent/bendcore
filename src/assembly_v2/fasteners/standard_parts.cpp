@@ -4,6 +4,7 @@
 
 #include <bendcore/assembly_v2/standard_parts.hpp>
 
+#include "families_internal.hpp"
 #include "part_model.hpp"
 
 #include <BRepAdaptor_Curve.hxx>
@@ -18,6 +19,7 @@
 #include <gp_Ax2.hxx>
 #include <gp_Circ.hxx>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <numbers>
@@ -27,9 +29,60 @@ namespace bendcore::assembly_v2::fasteners {
 using kernel::ErrorCode;
 using namespace detail;
 
+namespace detail {
+
+std::string numberKey(double v) {
+    std::ostringstream os;
+    os << std::setprecision(6) << v;
+    return os.str();
+}
+PartMateReference faceReference(const modeling::NamedShape& map, const std::string& name, const std::string& face) {
+    const auto index = map.find(modeling::ElementKind::Face, face);
+    if (!index) partFail(ErrorCode::OperationFailed, "standard part face role '" + face + "' not found");
+    PartMateReference r;
+    r.name = name;
+    r.kind = ElementKind::Face;
+    r.index = static_cast<std::uint32_t>(*index);
+    return r;
+}
+
+modeling::ElementAttributes partAttributes(const std::string& family, const std::string& designation, const Dims& dims) {
+    modeling::ElementAttributes out{{"standard.family", family}, {"standard.designation", designation}};
+    for (const auto& [k, v] : dims) out.emplace_back("standard." + k, partNum(v));
+    return out;
+}
+
+void finishPart(StandardPart& p, const std::string& name, const std::string& designation, const std::string& equivalent,
+                const std::string& material, double density) {
+    p.properties.name = name;
+    p.properties.designation = designation;
+    p.properties.equivalentDesignation = equivalent;
+    p.properties.material = material;
+    p.properties.density = density;
+    p.properties.volume = shapeVolume(p.shape);
+    p.properties.mass = p.properties.volume * 1e-9 * density;
+}
+
+}  // namespace detail
+
 namespace {
 
-using Dims = std::vector<std::pair<std::string, double>>;
+using detail::Dims;
+using detail::faceReference;
+using detail::partAttributes;
+inline std::string numKey(double v) { return detail::numberKey(v); }
+inline void finish(StandardPart& p, const std::string& name, const std::string& designation, const std::string& equivalent,
+                   const std::string& material, double density) {
+    detail::finishPart(p, name, designation, equivalent, material, density);
+}
+
+const detail::FamilyModel* extraModel(StandardFamily family) {
+    for (const auto* list : {&detail::hardwareFamilies(), &detail::springFamilies(), &detail::shaftConnectionFamilies()})
+        for (const detail::FamilyModel& m : *list)
+            if (m.family == family) return &m;
+    return nullptr;
+}
+
 constexpr double kPi = std::numbers::pi;
 constexpr double kClearance = 0.02;  // радиальный зазор тел качения, мм
 constexpr double kAxialGap = 0.05;   // торец ролика — борт, мм
@@ -146,11 +199,6 @@ const std::vector<LipRow>& lipSeals() {
     return t;
 }
 
-std::string numKey(double v) {
-    std::ostringstream os;
-    os << std::setprecision(6) << v;
-    return os.str();
-}
 std::string oRingKey(const ORingRow& r) { return numKey(r.d1) + "x" + numKey(r.d2); }
 std::string lipKey(const LipRow& r) { return numKey(r.d) + "x" + numKey(r.D) + "x" + numKey(r.h); }
 
@@ -170,16 +218,6 @@ std::string join(const std::vector<std::string>& v) {
     return s;
 }
 
-PartMateReference faceReference(const modeling::NamedShape& map, const std::string& name, const std::string& face) {
-    const auto index = map.find(modeling::ElementKind::Face, face);
-    if (!index) partFail(ErrorCode::OperationFailed, "standard part face role '" + face + "' not found");
-    PartMateReference r;
-    r.name = name;
-    r.kind = ElementKind::Face;
-    r.index = static_cast<std::uint32_t>(*index);
-    return r;
-}
-
 TopoDS_Compound compoundOf(const std::vector<TopoDS_Shape>& parts) {
     BRep_Builder builder;
     TopoDS_Compound c;
@@ -194,17 +232,6 @@ double angleOf(const gp_Pnt& p) {
     double a = std::atan2(p.Y(), p.X());
     if (a < -1e-9) a += 2 * kPi;
     return a;
-}
-
-void finish(StandardPart& p, const std::string& name, const std::string& designation, const std::string& equivalent,
-            const std::string& material, double density) {
-    p.properties.name = name;
-    p.properties.designation = designation;
-    p.properties.equivalentDesignation = equivalent;
-    p.properties.material = material;
-    p.properties.density = density;
-    p.properties.volume = shapeVolume(p.shape);
-    p.properties.mass = p.properties.volume * 1e-9 * density;
 }
 
 // ---------------------------------------------------------------- подшипники
@@ -452,12 +479,6 @@ void buildThrust(StandardPart& p, const ThrustRow& R) {
 
 // ---------------------------------------------------------------- кольца, уплотнения
 
-modeling::ElementAttributes partAttributes(const std::string& family, const std::string& designation, const Dims& dims) {
-    modeling::ElementAttributes out{{"standard.family", family}, {"standard.designation", designation}};
-    for (const auto& [k, v] : dims) out.emplace_back("standard." + k, partNum(v));
-    return out;
-}
-
 TopoDS_Edge lineEdge(const gp_Pnt& a, const gp_Pnt& b) {
     BRepBuilderAPI_MakeEdge e(a, b);
     if (!e.IsDone()) partFail(ErrorCode::OperationFailed, "circlip: profile edge failed");
@@ -654,8 +675,28 @@ std::vector<StandardFamilyInfo> standardFamilies() {
         {F::CirclipShaftGost, "circlip-shaft-gost", "ГОСТ 13942-86", memory + "; размеры приняты по DIN 471", check},
         {F::CirclipBoreDin, "circlip-bore-din", "DIN 472", memory, check},
         {F::CirclipBoreGost, "circlip-bore-gost", "ГОСТ 13943-86", memory + "; размеры приняты по DIN 472", check},
-        {F::ORing, "o-ring", "ISO 3601-1", memory + "; ряд ГОСТ 9833 не внесён", check},
+        {F::ORing, "o-ring", "ISO 3601-1", memory + "; ряд ГОСТ 9833 — отдельное семейство", check},
         {F::LipSeal, "lip-seal", "ГОСТ 8752-79", memory, check},
+        {F::ORingGost, "o-ring-gost", "ГОСТ 9833-73", memory + "; выборка ряда d×D, диаметры сечения по обозначениям 19…58", check},
+        {F::SplitPinGost, "split-pin-gost", "ГОСТ 397-79", memory + "; размеры приняты по ISO 1234", check},
+        {F::SplitPinIso, "split-pin-iso", "ISO 1234", memory, check},
+        {F::RivetRoundHead, "rivet-round", "ГОСТ 10299-80", memory, check},
+        {F::RivetCountersunk, "rivet-countersunk", "ГОСТ 10300-80", memory, check},
+        {F::LockWasherTab, "lock-washer-tab", "ГОСТ 13463-77", memory, check},
+        {F::SetScrewCone, "set-screw-cone", "ГОСТ 1476-93", memory, check},
+        {F::SetScrewFlat, "set-screw-flat", "ГОСТ 1477-93", memory, check},
+        {F::SetScrewDog, "set-screw-dog", "ГОСТ 1478-93", memory, check},
+        {F::SetScrewCup, "set-screw-cup", "ГОСТ 1479-93", memory, check},
+        {F::CastleNut, "castle-nut", "ГОСТ 5918-73", memory, check},
+        {F::CompressionSpring, "spring-compression", "ГОСТ 13765-86",
+         memory + "; d и D1 из предпочтительных рядов, позиции таблиц ГОСТ 13766–13776 не внесены", check},
+        {F::ExtensionSpring, "spring-extension", "ГОСТ 13765-86",
+         memory + "; d и D1 из предпочтительных рядов, позиции таблиц ГОСТ 13766–13776 не внесены", check},
+        {F::SplineShaftStraight, "spline-straight-shaft", "ГОСТ 1139-80", memory, check},
+        {F::SplineHubStraight, "spline-straight-hub", "ГОСТ 1139-80", memory, check},
+        {F::SplineShaftInvolute, "spline-involute-shaft", "ГОСТ 6033-80", memory + "; выборка D×m", check},
+        {F::SplineHubInvolute, "spline-involute-hub", "ГОСТ 6033-80", memory + "; выборка D×m", check},
+        {F::WoodruffKey, "woodruff-key", "ГОСТ 24071-97", memory, check},
     };
 }
 
@@ -707,6 +748,9 @@ std::vector<std::string> standardDesignations(StandardFamily family) {
             break;
         case F::LipSeal:
             for (const auto& r : lipSeals()) out.push_back(lipKey(r));
+            break;
+        default:
+            if (const detail::FamilyModel* m = extraModel(family)) out = m->designations();
             break;
     }
     return out;
@@ -770,17 +814,48 @@ kernel::Result<std::vector<std::pair<std::string, double>>> standardDimensions(S
             if (!r) break;
             return Dims{{"d", r->d}, {"D", r->D}, {"h", r->h}};
         }
+        default:
+            if (const detail::FamilyModel* m = extraModel(family)) {
+                Dims dims = m->dimensions(key);
+                if (!dims.empty()) return dims;
+            }
+            break;
     }
     return notFound<std::vector<std::pair<std::string, double>>>(family, designation);
 }
 
 std::optional<double> StandardPart::dimension(const std::string& k) const { return findDimension(dimensions, k); }
 
-kernel::Result<StandardPart> makeStandardPart(StandardFamily family, const std::string& designation) {
+std::vector<double> standardLengths(StandardFamily family, const std::string& designation) {
+    const detail::FamilyModel* m = extraModel(family);
+    const std::string key = normalized(designation);
+    if (!m || !m->lengths || m->dimensions(key).empty()) return {};
+    return m->lengths(key);
+}
+
+double standardDefaultLength(StandardFamily family, const std::string& designation) {
+    const std::string key = normalized(designation);
+    if (standardLengths(family, key).empty()) return 0.0;
+    return extraModel(family)->defaultLength(key);
+}
+
+kernel::Result<StandardPart> makeStandardPart(StandardFamily family, const std::string& designation,
+                                              std::optional<double> length) {
     using F = StandardFamily;
     auto known = standardDimensions(family, designation);
     if (!known) return known.error();
     const std::string key = normalized(designation);
+    const std::vector<double> lengths = standardLengths(family, key);
+    if (length && lengths.empty())
+        return kernel::Result<StandardPart>::failure(ErrorCode::InvalidInput, "standard part " + standardFamilyInfo(family).id +
+                                                                                  " has no length parameter");
+    const double chosen = lengths.empty() ? 0.0 : length.value_or(standardDefaultLength(family, key));
+    if (!lengths.empty() && std::none_of(lengths.begin(), lengths.end(), [&](double l) { return nearValue(chosen, l); })) {
+        std::vector<std::string> list;
+        for (double l : lengths) list.push_back(numKey(l));
+        return kernel::Result<StandardPart>::failure(ErrorCode::Unsupported, "standard part length " + numKey(chosen) +
+                                                                                 " is not in the series (" + join(list) + ")");
+    }
     try {
         if (family == F::BallRadial) {
             auto b = makeBallBearing(*ballNumber(key));
@@ -826,7 +901,7 @@ kernel::Result<StandardPart> makeStandardPart(StandardFamily family, const std::
             case F::LipSeal:
                 buildLipSeal(p, *findRow<LipRow>(lipSeals(), [&](const LipRow& x) { return lipKey(x) == key; }));
                 break;
-            default: break;
+            default: extraModel(family)->build(p, key, chosen); break;
         }
         requireValid(p.shape, p.key);
         return p;
