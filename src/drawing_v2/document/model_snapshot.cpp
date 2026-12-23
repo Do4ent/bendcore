@@ -309,8 +309,33 @@ Result<std::vector<ModelMeasurement>> assemblyMeasurements(const assembly_v2::As
 }  // namespace
 
 Result<ModelSnapshot> snapshotAssembly(std::shared_ptr<const assembly_v2::AssemblyDocument> document) {
+    return snapshotAssembly(std::move(document), AssemblySnapshotOptions{});
+}
+
+Result<ModelSnapshot> snapshotAssembly(std::shared_ptr<const assembly_v2::AssemblyDocument> document,
+                                       const AssemblySnapshotOptions& options) {
     if (!document) return invalid("drawing model: null assembly document");
-    auto placed = document->placedParts();
+    std::optional<std::map<assembly_v2::OccurrenceId, assembly_v2::Transform>> top;
+    std::optional<std::map<assembly_v2::OccurrencePath, assembly_v2::Transform>> nested;
+    std::vector<assembly_v2::ExplodeLine> explode;
+    if (options.explodedView) {
+        if (*options.explodedView >= document->explodedViews().size())
+            return invalid("drawing model: no exploded view " + std::to_string(*options.explodedView));
+        const assembly_v2::ExplodedView& view = document->explodedViews()[*options.explodedView];
+        const double progress = options.progress < 0.0 ? view.fullProgress() : options.progress;
+        auto t = assembly_v2::explodedPlacements(*document, view, progress);
+        if (!t) return t.error();
+        auto n = assembly_v2::explodedNestedMotions(*document, view, progress);
+        if (!n) return n.error();
+        top = std::move(t).value();
+        nested = std::move(n).value();
+        if (view.showLines) {
+            auto lines = assembly_v2::explodeLines(*document, view, progress);
+            if (!lines) return lines.error();
+            explode = std::move(lines).value();
+        }
+    }
+    auto placed = document->placedParts(top ? &*top : nullptr, nested ? &*nested : nullptr);
     if (!placed) return placed.error();
     if (placed.value().empty()) return invalid("drawing model: the assembly has no parts");
     BRep_Builder builder;
@@ -375,6 +400,7 @@ Result<ModelSnapshot> snapshotAssembly(std::shared_ptr<const assembly_v2::Assemb
     s.gears = std::move(allGears);
     s.gearChild = std::move(gearChild);
     s.bearings = std::move(bearings);
+    s.explodeLines = std::move(explode);
     s.childOwner = std::move(childOwner);
     s.childChain = std::move(childChain);
     s.kind = ModelKind::Assembly;

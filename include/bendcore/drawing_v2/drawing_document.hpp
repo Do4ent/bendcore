@@ -158,6 +158,10 @@ struct ModelSnapshot {
     // Сборка: подшипники качения (annotations::recognizeBearing — по телам качения в геометрии
     // или по наименованию «Подшипник …»), изображаются условно по ГОСТ 2.420.
     std::vector<annotations::BearingInfo> bearings;
+    // Сборка в разнесённом виде (AssemblySnapshotOptions): траектории разнесения компонентов в
+    // мировой СК (assembly_v2::explodeLines). Рисуются на всех видах (кроме развёртки) тонкой
+    // штрихпунктирной линией ГОСТ 2.303; пусто — вид не выбран или линии скрыты.
+    std::vector<assembly_v2::ExplodeLine> explodeLines;
     // Групповой чертёж (snapshotPartConfigurations): исполнения по порядку таблицы параметров
     // (первое — базовое; сам снимок — базовое исполнение) и операции столбцов подавления
     // таблицы (id, подпись).
@@ -195,6 +199,17 @@ Result<ModelSnapshot> snapshotPartConfigurations(const modeling::PartDocument& d
 // Снимок документа сборки: компаунд деталей (подавленные вхождения не входят), свойства
 // корневого определения, масса — по BOM (если известна плотность всех деталей).
 Result<ModelSnapshot> snapshotAssembly(std::shared_ptr<const assembly_v2::AssemblyDocument> document);
+
+// Разнесённый вид сборки в чертеже: компоненты стоят в положениях вида explodedView на ходе
+// progress (assembly_v2::explodedPlacements и explodedNestedMotions), траектории — в
+// ModelSnapshot::explodeLines, если вид показывает линии (ExplodedView::showLines).
+struct AssemblySnapshotOptions {
+    std::optional<std::uint32_t> explodedView;  // индекс в AssemblyDocument::explodedViews(); nullopt — собранная
+    double progress = -1.0;                     // < 0 — полный ход вида (ExplodedView::fullProgress)
+};
+// Ошибки: InvalidInput — нет вида с таким индексом; ошибки вида (ссылки, радиальный шаг на оси).
+Result<ModelSnapshot> snapshotAssembly(std::shared_ptr<const assembly_v2::AssemblyDocument> document,
+                                       const AssemblySnapshotOptions& options);
 
 using ModelLoader = std::function<Result<ModelSnapshot>(const ModelLink&)>;
 
@@ -535,6 +550,8 @@ struct ComputedView {
     std::vector<annotations::GearImage> gears;      // зубчатые венцы ГОСТ 2.402 на виде
     std::vector<annotations::GearMesh> gearMeshes;  // зацепления на виде (сборка)
     std::vector<annotations::BearingImage> bearings;  // подшипники ГОСТ 2.420 в разрезе
+    // Траектории разнесения (ModelSnapshot::explodeLines) в координатах вида, ГОСТ 2.303 (тонкая штрихпунктирная).
+    std::vector<std::vector<Point2>> explodeLines;
     std::vector<annotations::FlatBendLine> bendLines;  // Flat: линии сгиба в координатах вида
     // Обозначение материала фигур сечения по номеру детали области (SectionView::regionOwner;
     // деталь — один элемент). Нет элемента — металл.

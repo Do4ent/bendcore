@@ -436,13 +436,63 @@ export class AssemblyDocumentHandle {
     return this.#call('asmAlignComponent', spec);
   }
 
-  /** { name, steps: [{ occurrences, nested?, direction, distance }] } → view index. nested: paths of nested occurrences. */
+  /**
+   * { name, sequential?, showLines?, animation?: { duration, easing }, steps: [{ kind?: 'linear' | 'rotate' | 'radial',
+   * occurrences, nested?, direction (linear), pivot + axis (rotate, radial), angle in degrees (rotate), distance }] }
+   * → view index. nested: paths of nested occurrences.
+   */
   addExplodedView(view) {
     return this.#call('asmAddExplodedView', view);
   }
 
   removeExplodedView(index) {
     this.#call('asmRemoveExplodedView', index);
+  }
+
+  /** Replaces the exploded view `index` (the fields of addExplodedView). */
+  setExplodedView(index, view) {
+    this.#call('asmSetExplodedView', index, view);
+  }
+
+  /**
+   * Explode by the mates ({ mode: 'mates' | 'radial', gap, minDistance, pivot, axis, distance, name }) → the view;
+   * it is not added: pass it to addExplodedView.
+   */
+  autoExplodedView(options = {}) {
+    return this.#call('asmAutoExplodedView', options);
+  }
+
+  /** Explode lines (trajectories, ГОСТ 2.303 thin dash-dot): { view, progress?, extension?, arcSegments? } → lines. */
+  explodeLines(options) {
+    return this.#call('asmExplodeLines', options);
+  }
+
+  /** Progress of every frame of the explode or assembly animation: { view, fps?, assemble? } → { frames, duration, easing }. */
+  explodeAnimation(options) {
+    return this.#call('asmExplodeAnimation', options);
+  }
+
+  /** Display states (visibility, colour, opacity, style by component path), independent of the configurations. */
+  addDisplayState(state) {
+    this.#call('asmAddDisplayState', state);
+  }
+
+  setDisplayState(name, state) {
+    this.#call('asmSetDisplayState', name, state);
+  }
+
+  removeDisplayState(name) {
+    this.#call('asmRemoveDisplayState', name);
+  }
+
+  /** '' — no state. */
+  activateDisplayState(name) {
+    this.#call('asmActivateDisplayState', name);
+  }
+
+  /** How every part is shown under the state `name` (default — the active one). */
+  resolveDisplay(name = '') {
+    return this.#call('asmResolveDisplay', name);
   }
 
   /** { meshes: { key: KernelMesh }, occurrences } — meshes in part coordinates, world matrices per occurrence. */
@@ -698,6 +748,16 @@ export class AssemblyDocumentHandle {
     const csv = this.#call('asmConfigurationsToCsv', options);
     const bom = !options || options.bom === undefined || options.bom === null ? true : Boolean(options.bom);
     return bom && typeof csv === 'string' && !csv.startsWith('\uFEFF') ? `\uFEFF${csv}` : csv;
+  }
+
+  /** XLSX file of the table (Uint8Array): one sheet, the same headers as the CSV. */
+  configurationsToXlsx() {
+    return this.#call('asmConfigurationsToXlsx');
+  }
+
+  /** XLSX bytes (Uint8Array) → table (not applied; pass it to setConfigurationTable). */
+  configurationsFromXlsx(bytes) {
+    return this.#call('asmConfigurationsFromXlsx', bytes);
   }
 
   /** CSV text → table (not applied; pass it to setConfigurationTable). */

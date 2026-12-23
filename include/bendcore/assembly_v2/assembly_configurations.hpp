@@ -9,6 +9,14 @@
 //   Configuration — исполнение детали или внешней подсборки у вхождения: обозначение
 //                   исполнения её документа («-01»); «#» — компонент как сохранён (без «#…»);
 //   MateValue     — значение сопряжения Distance (мм), Angle (градусы) или Gear (отношение zb/za).
+// Уровень 2 (формат v20):
+//   Fixed         — вхождение верхнего уровня закреплено («1») или свободно («0»);
+//   Placement     — положение вхождения верхнего уровня: «x y z rx ry rz» (мм и градусы, Эйлер XYZ:
+//                   R = Rz·Ry·Rx), числа через пробел;
+//   Color         — цвет вхождения: «#RRGGBB» (sRGB; «#» не даёт Excel счесть код числом) или «none» —
+//                   цвет определения;
+//   PatternCount  — число экземпляров массива (цель — PatternId): «n» у линейного (вместе с
+//                   исходным), «n×m» («nxm») у двумерного линейного, «n» у круговых, по кривой, по цепочке.
 // Пустая ячейка — базовое значение (состояние документа без активного исполнения).
 // Переменных у документа сборки нет: параметры состава — значения сопряжений.
 
@@ -21,14 +29,15 @@
 
 namespace bendcore::assembly_v2 {
 
-enum class AssemblyColumnKind { Suppression, Configuration, MateValue };
+enum class AssemblyColumnKind { Suppression, Configuration, MateValue, Fixed, Placement, Color, PatternCount };
 
 const char* toString(AssemblyColumnKind kind) noexcept;
 std::optional<AssemblyColumnKind> assemblyColumnKindFromString(std::string_view text) noexcept;
 
 struct AssemblyConfigurationColumn {
     AssemblyColumnKind kind = AssemblyColumnKind::Suppression;
-    // Suppression, Configuration — ID вхождения (OccurrenceId); MateValue — ID сопряжения (MateId).
+    // Suppression, Configuration, Fixed, Placement, Color — ID вхождения (OccurrenceId);
+    // MateValue — ID сопряжения (MateId); PatternCount — ID массива (PatternId).
     std::uint32_t target = 0;
     bool operator==(const AssemblyConfigurationColumn&) const = default;
 };

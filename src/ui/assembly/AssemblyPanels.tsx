@@ -729,6 +729,18 @@ export const BomPanel: React.FC<{ bom: Bom | null; mode: 'flat' | 'structured'; 
 
 // ------------------------------------------------------------------ exploded view
 
+/** A step of a new exploded view as the panel builds it (angles in degrees). */
+export interface ExplodeStepDraft {
+  occurrences: number[];
+  nested?: number[][];
+  kind?: 'linear' | 'rotate' | 'radial';
+  direction?: V3;
+  pivot?: V3;
+  axis?: V3;
+  angle?: number;
+  distance: number;
+}
+
 export interface ExplodePanelProps {
   state: AssemblyState;
   view: number | null;
@@ -736,13 +748,17 @@ export interface ExplodePanelProps {
   selectedComponent: number | null;
   /** Nested occurrence picked in the tree (path of two or more ids). */
   selectedNested?: number[] | null;
+  /** The animation runs: 'explode' or 'assemble'. */
+  playing?: 'explode' | 'assemble' | null;
   onSelectView: (index: number | null) => void;
   onProgress: (p: number) => void;
-  onAddView: (view: {
-    name: string;
-    steps: { occurrences: number[]; nested?: number[][]; direction: V3; distance: number }[];
-  }) => void;
+  onAddView: (view: { name: string; sequential: boolean; steps: ExplodeStepDraft[] }) => void;
   onRemoveView: (index: number) => void;
+  /** Explode by the mates or radially from the Z axis through the pivot. */
+  onAutoView?: (options: { mode: 'mates' | 'radial'; gap: number; distance: number; pivot: V3 }) => void;
+  onPlay?: (mode: 'explode' | 'assemble' | null) => void;
+  onShowLines?: (index: number, show: boolean) => void;
+  onAnimation?: (index: number, animation: { duration: number; easing: 'linear' | 'easeInOut' }) => void;
 }
 
 const DIRECTIONS: Record<string, V3> = {
@@ -760,17 +776,29 @@ export const ExplodePanel: React.FC<ExplodePanelProps> = ({
   progress,
   selectedComponent,
   selectedNested = null,
+  playing = null,
   onSelectView,
   onProgress,
   onAddView,
   onRemoveView,
+  onAutoView,
+  onPlay,
+  onShowLines,
+  onAnimation,
 }) => {
   const { t } = useI18n();
-  const [steps, setSteps] = useState<{ occurrences: number[]; nested?: number[][]; direction: V3; distance: number }[]>([]);
+  const [steps, setSteps] = useState<ExplodeStepDraft[]>([]);
+  const [kind, setKind] = useState<'linear' | 'rotate' | 'radial'>('linear');
   const [direction, setDirection] = useState('+Z');
   const [distance, setDistance] = useState('50');
+  const [angle, setAngle] = useState('90');
+  const [pivot, setPivot] = useState<[string, string, string]>(['0', '0', '0']);
+  const [sequential, setSequential] = useState(true);
+  const [gap, setGap] = useState('10');
+  const [duration, setDuration] = useState('4');
   const [name, setName] = useState(() => t('assembly.explode.defaultName'));
   const current = view !== null ? state.explodedViews[view] : null;
+  const full = current ? current.fullProgress ?? current.steps.length : 0;
   const nameOf = (id: number) => state.occurrences.find((o) => o.id === id)?.name ?? String(id);
   // Name of a nested occurrence by its path (parent / ... / occurrence).
   const nestedName = (path: number[]) => {
@@ -783,6 +811,20 @@ export const ExplodePanel: React.FC<ExplodePanelProps> = ({
       list = o.children ?? [];
     }
     return names.join(' / ');
+  };
+  const pivotV3 = (): V3 => [num(pivot[0]), num(pivot[1]), num(pivot[2])];
+  const draft = (extra: { occurrences: number[]; nested?: number[][] }): ExplodeStepDraft =>
+    kind === 'linear'
+      ? { ...extra, kind, direction: DIRECTIONS[direction], distance: num(distance) }
+      : kind === 'rotate'
+        ? { ...extra, kind, pivot: pivotV3(), axis: DIRECTIONS[direction], angle: num(angle), distance: num(distance) }
+        : { ...extra, kind, pivot: pivotV3(), axis: DIRECTIONS[direction], distance: num(distance) };
+  const describe = (s: ExplodeStepDraft) => {
+    const names = [...s.occurrences.map(nameOf), ...(s.nested ?? []).map(nestedName)].join(', ');
+    if (s.kind === 'rotate')
+      return t('assembly.explode.stepRotate', { names, angle: s.angle ?? 0, distance: s.distance, axis: (s.axis ?? []).join(', ') });
+    if (s.kind === 'radial') return t('assembly.explode.stepRadial', { names, distance: s.distance, axis: (s.axis ?? []).join(', ') });
+    return t('assembly.explode.step', { names, distance: s.distance, direction: (s.direction ?? []).join(', ') });
   };
   return (
     <div className="as-panel" data-testid="explode-panel">
@@ -802,18 +844,80 @@ export const ExplodePanel: React.FC<ExplodePanelProps> = ({
         ))}
       </ul>
       {current && (
-        <label className="as-field">
-          {t('assembly.explode.progress', { progress: progress.toFixed(2), count: current.steps.length })}
-          <input
-            type="range"
-            min={0}
-            max={current.steps.length}
-            step={0.05}
-            value={progress}
-            onChange={(e) => onProgress(Number(e.target.value))}
-            data-testid="explode-slider"
-          />
-        </label>
+        <>
+          <label className="as-field">
+            {current.sequential === false
+              ? t('assembly.explode.progressTogether', { progress: progress.toFixed(2) })
+              : t('assembly.explode.progress', { progress: progress.toFixed(2), count: current.steps.length })}
+            <input
+              type="range"
+              min={0}
+              max={full}
+              step={0.05}
+              value={progress}
+              onChange={(e) => onProgress(Number(e.target.value))}
+              data-testid="explode-slider"
+            />
+          </label>
+          {onPlay && (
+            <div className="as-actions">
+              <button type="button" data-testid="explode-play" disabled={playing !== null} onClick={() => onPlay('explode')}>
+                {t('assembly.explode.playExplode')}
+              </button>
+              <button type="button" data-testid="explode-play-assemble" disabled={playing !== null} onClick={() => onPlay('assemble')}>
+                {t('assembly.explode.playAssemble')}
+              </button>
+              <button type="button" data-testid="explode-stop" disabled={playing === null} onClick={() => onPlay(null)}>
+                {t('assembly.explode.stop')}
+              </button>
+            </div>
+          )}
+          {onAnimation && (
+            <label className="as-field">
+              {t('assembly.explode.duration')}
+              <input
+                value={duration}
+                onChange={(e) => setDuration(e.target.value)}
+                onBlur={() => num(duration) > 0 && onAnimation(view as number, { duration: num(duration), easing: current.animation?.easing ?? 'easeInOut' })}
+                data-testid="explode-duration"
+              />
+            </label>
+          )}
+          {onShowLines && (
+            <label className="as-field">
+              <input
+                type="checkbox"
+                checked={current.showLines !== false}
+                onChange={(e) => onShowLines(view as number, e.target.checked)}
+                data-testid="explode-lines"
+              />
+              {t('assembly.explode.lines')}
+            </label>
+          )}
+        </>
+      )}
+      {onAutoView && (
+        <>
+          <h2>{t('assembly.explode.auto')}</h2>
+          <label className="as-field">
+            {t('assembly.explode.gap')}
+            <input value={gap} onChange={(e) => setGap(e.target.value)} data-testid="explode-gap" />
+          </label>
+          <button
+            type="button"
+            data-testid="explode-auto-mates"
+            onClick={() => onAutoView({ mode: 'mates', gap: num(gap), distance: num(distance), pivot: pivotV3() })}
+          >
+            {t('assembly.explode.autoMates')}
+          </button>
+          <button
+            type="button"
+            data-testid="explode-auto-radial"
+            onClick={() => onAutoView({ mode: 'radial', gap: num(gap), distance: num(distance), pivot: pivotV3() })}
+          >
+            {t('assembly.explode.autoRadial')}
+          </button>
+        </>
       )}
       <h2>{t('assembly.explode.newView')}</h2>
       <label className="as-field">
@@ -821,24 +925,55 @@ export const ExplodePanel: React.FC<ExplodePanelProps> = ({
         <input value={name} onChange={(e) => setName(e.target.value)} />
       </label>
       <label className="as-field">
-        {t('assembly.explode.direction')}
+        {t('assembly.explode.kind')}
+        <select value={kind} onChange={(e) => setKind(e.target.value as 'linear' | 'rotate' | 'radial')} data-testid="explode-kind">
+          <option value="linear">{t('assembly.explode.kindLinear')}</option>
+          <option value="rotate">{t('assembly.explode.kindRotate')}</option>
+          <option value="radial">{t('assembly.explode.kindRadial')}</option>
+        </select>
+      </label>
+      <label className="as-field">
+        {kind === 'linear' ? t('assembly.explode.direction') : t('assembly.explode.axis')}
         <select value={direction} onChange={(e) => setDirection(e.target.value)} data-testid="explode-direction">
           {Object.keys(DIRECTIONS).map((d) => (
             <option key={d}>{d}</option>
           ))}
         </select>
       </label>
+      {kind !== 'linear' && (
+        <label className="as-field">
+          {t('assembly.explode.pivot')}
+          <span>
+            {[0, 1, 2].map((k) => (
+              <input
+                key={k}
+                size={5}
+                value={pivot[k]}
+                data-testid={`explode-pivot-${'xyz'[k]}`}
+                onChange={(e) => setPivot(pivot.map((v, j) => (j === k ? e.target.value : v)) as [string, string, string])}
+              />
+            ))}
+          </span>
+        </label>
+      )}
+      {kind === 'rotate' && (
+        <label className="as-field">
+          {t('assembly.explode.angle')}
+          <input value={angle} onChange={(e) => setAngle(e.target.value)} data-testid="explode-angle" />
+        </label>
+      )}
       <label className="as-field">
-        {t('assembly.explode.distance')}
+        {kind === 'rotate' ? t('assembly.explode.travel') : t('assembly.explode.distance')}
         <input value={distance} onChange={(e) => setDistance(e.target.value)} data-testid="explode-distance" />
+      </label>
+      <label className="as-field">
+        <input type="checkbox" checked={sequential} onChange={(e) => setSequential(e.target.checked)} data-testid="explode-sequential" />
+        {t('assembly.explode.sequential')}
       </label>
       <button
         type="button"
         disabled={selectedComponent === null || selectedNested !== null}
-        onClick={() =>
-          selectedComponent !== null &&
-          setSteps([...steps, { occurrences: [selectedComponent], direction: DIRECTIONS[direction], distance: num(distance) }])
-        }
+        onClick={() => selectedComponent !== null && setSteps([...steps, draft({ occurrences: [selectedComponent] })])}
         data-testid="explode-add-step"
       >
         {t('assembly.explode.addStep')}
@@ -846,23 +981,14 @@ export const ExplodePanel: React.FC<ExplodePanelProps> = ({
       <button
         type="button"
         disabled={selectedNested === null}
-        onClick={() =>
-          selectedNested !== null &&
-          setSteps([...steps, { occurrences: [], nested: [selectedNested], direction: DIRECTIONS[direction], distance: num(distance) }])
-        }
+        onClick={() => selectedNested !== null && setSteps([...steps, draft({ occurrences: [], nested: [selectedNested] })])}
         data-testid="explode-add-nested-step"
       >
         {t('assembly.explode.addNestedStep')}
       </button>
       <ol className="as-list">
         {steps.map((s, i) => (
-          <li key={i}>
-            {t('assembly.explode.step', {
-              names: [...s.occurrences.map(nameOf), ...(s.nested ?? []).map(nestedName)].join(', '),
-              distance: s.distance,
-              direction: s.direction.join(', '),
-            })}
-          </li>
+          <li key={i}>{describe(s)}</li>
         ))}
       </ol>
       <button
@@ -870,7 +996,7 @@ export const ExplodePanel: React.FC<ExplodePanelProps> = ({
         className="as-primary"
         disabled={steps.length === 0}
         onClick={() => {
-          onAddView({ name, steps });
+          onAddView({ name, sequential, steps });
           setSteps([]);
         }}
         data-testid="explode-create"

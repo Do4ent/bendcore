@@ -465,7 +465,7 @@ TEST(AssemblyDocumentFlexible, ExplodedViewMovesNestedOccurrences) {
         m.doc.addExplodedView(view);
         const auto base = m.doc.placedParts().value();
         for (double progress : {0.0, 0.5, 1.0, 2.0}) {
-            auto nested = explodedNestedOffsets(m.doc, view, progress);
+            auto nested = explodedNestedMotions(m.doc, view, progress);
             ASSERT_TRUE(nested.ok());
             auto top = explodedPlacements(m.doc, view, progress);
             ASSERT_TRUE(top.ok());
@@ -489,7 +489,7 @@ TEST(AssemblyDocumentFlexible, ExplodedViewMovesNestedOccurrences) {
         EXPECT_EQ(loaded.value().document.toJson().value(), text);
         // Шаг с несуществующим вложенным путём отклоняется.
         view.steps[0].nested = {{m.sub}};
-        EXPECT_FALSE(explodedNestedOffsets(m.doc, view, 1.0).ok());
+        EXPECT_FALSE(explodedNestedMotions(m.doc, view, 1.0).ok());
     }
 }
 

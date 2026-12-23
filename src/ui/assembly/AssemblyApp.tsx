@@ -111,7 +111,9 @@ import type { ImportFormat } from '../exchange/exchange';
 import { handOver } from '../worker/protocol';
 import { dofText } from './labels';
 import { allowedMateTypes, emptySlots, nextMateSlots } from './mateRules';
-import type { MateType } from '../../wasm/bendcore_assembly_api.mjs';
+import type { MateType, ResolvedDisplay } from '../../wasm/bendcore_assembly_api.mjs';
+import { DisplayStatesPanel } from './DisplayStatesPanel';
+import type { PartDisplay } from './AssemblyViewport';
 import Ribbon from '../app/Ribbon';
 import { Icon } from '../icons';
 import { assemblyRibbon } from './assemblyRibbon';
@@ -140,6 +142,7 @@ type PanelId =
   | 'configurations'
   | 'compare'
   | 'visualization'
+  | 'display'
   | 'sensors'
   | 'motion';
 
@@ -175,6 +178,8 @@ export interface AssemblyPageState {
   clearance: ClearanceReport | null;
   coaxiality: CoaxialityReport | null;
   explode: { view: number | null; progress: number };
+  /** The configuration table of the panel (loaded while the panel is open). */
+  configTable: AssemblyConfigurationTableInfo | null;
   /** Level-2 analysis (docs/assembly/ANALYSIS.md, sections 8-10): refreshed with every state. */
   sensors: SensorReport | null;
   visualization: VisualizationReport | null;
@@ -374,6 +379,11 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   const [selectedCoaxial, setSelectedCoaxial] = useState<number | null>(null);
   const [massSelection, setMassSelection] = useState<number[] | null>(null);
   const [explode, setExplode] = useState<{ view: number | null; progress: number }>({ view: null, progress: 0 });
+  /** Explode lines of the shown view (flat xyz lists) and the resolved display state of the parts. */
+  const [explodeLines, setExplodeLines] = useState<Float32Array[]>([]);
+  const [resolvedDisplay, setResolvedDisplay] = useState<ResolvedDisplay[]>([]);
+  const [playing, setPlaying] = useState<'explode' | 'assemble' | null>(null);
+  const playToken = useRef(0);
   const [dragSolve, setDragSolve] = useState<SolveReport | null>(null);
   const [dragCollision, setDragCollision] = useState<CollisionMoveInfo | null>(null);
   const [dragGrabbed, setDragGrabbed] = useState<V3 | null>(null);
@@ -526,6 +536,15 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       meshesRef.current = next;
       setMeshes(next);
       setParts(tess.occurrences);
+      // Explode lines follow the shown view; the display state follows the document.
+      if (view !== null && st.explodedViews[view].showLines !== false) {
+        const lines = await doc.explodeLines({ view, progress: ex.progress });
+        if (docRef.current !== doc) return;
+        setExplodeLines(lines.map((l) => Float32Array.from(l.points.flat())));
+      } else {
+        setExplodeLines([]);
+      }
+      setResolvedDisplay(st.activeDisplayState ? await doc.resolveDisplay(st.activeDisplayState) : []);
       if ((opts.panel ?? panel) === 'bom') setBom(await doc.bom(opts.bomMode ?? bomMode));
       if ((opts.panel ?? panel) === 'configurations') setConfigTable(await doc.configurationTable());
       // Level-2 analysis follows every rebuild: sensors (a new alert is a warning), colouring, comparison.
@@ -1528,6 +1547,11 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     if (p === 'configurations') {
       docRef.current?.configurationTable().then(setConfigTable, (e: unknown) => !isCancelled(e) && fail(e));
     }
+    // The explode animation of the view belongs to its panel: it must not run under the motion playback.
+    if (p !== 'explode') {
+      playToken.current += 1;
+      setPlaying(null);
+    }
     if (p !== 'motion' && (motion.playing || motion.run !== null)) {
       void motion.stop();
       motion.setHidden(new Set());
@@ -1540,10 +1564,60 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   };
 
   const onExplode = (view: number | null, progress: number) => {
-    const ex = { view, progress: view === null ? 0 : clampProgress(progress, state?.explodedViews[view]?.steps.length ?? 0) };
+    const v = view === null ? undefined : state?.explodedViews[view];
+    const ex = { view, progress: view === null ? 0 : clampProgress(progress, v?.fullProgress ?? v?.steps.length ?? 0) };
+    playToken.current += 1;
+    setPlaying(null);
     setExplode(ex);
     refresh({ explode: ex }).catch((e: unknown) => !isCancelled(e) && fail(e));
   };
+
+  /** Animation of the view: explode (0 to full) or assemble (full to 0) frame by frame, stoppable. */
+  const onPlay = (mode: 'explode' | 'assemble' | null) => {
+    playToken.current += 1;
+    if (mode === null || explode.view === null) {
+      setPlaying(null);
+      return;
+    }
+    const token = playToken.current;
+    const view = explode.view;
+    setPlaying(mode);
+    void (async () => {
+      try {
+        const doc = docRef.current;
+        if (!doc) return;
+        const anim = await doc.explodeAnimation({ view, fps: 10, assemble: mode === 'assemble' });
+        const delay = anim.frames.length > 1 ? (anim.duration * 1000) / (anim.frames.length - 1) : 0;
+        for (const progress of anim.frames) {
+          if (playToken.current !== token) return;
+          const started = performance.now();
+          const ex = { view, progress };
+          setExplode(ex);
+          await refresh({ explode: ex });
+          const rest = delay - (performance.now() - started);
+          if (rest > 0) await new Promise((r) => setTimeout(r, rest));
+        }
+      } catch (e) {
+        if (!isCancelled(e)) fail(e);
+      } finally {
+        if (playToken.current === token) setPlaying(null);
+      }
+    })();
+  };
+
+  const displayMap = useMemo(() => {
+    const out: Record<string, PartDisplay> = {};
+    for (const r of resolvedDisplay) {
+      const c = r.color;
+      out[pathKey(r.path)] = {
+        visible: r.visible,
+        color: c ? (Math.round(c[0] * 255) << 16) | (Math.round(c[1] * 255) << 8) | Math.round(c[2] * 255) : null,
+        opacity: r.opacity,
+        style: r.style,
+      };
+    }
+    return out;
+  }, [resolvedDisplay]);
 
   const highlights = useMemo(() => {
     const h: Record<string, PartHighlight> = {};
@@ -1688,6 +1762,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     clearance,
     coaxiality,
     explode,
+    configTable,
     sensors: sensorReport,
     visualization: vizReport,
     comparison,
@@ -2061,6 +2136,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
           onBoxSelect={onBoxSelect}
           clip={tools.viewport.clip}
           sectionLines={tools.viewport.sectionLines}
+          display={displayMap}
+          explodeLines={explodeLines}
           onDragStart={onDragStart}
           onDragMove={onDragMove}
           onDragEnd={onDragEnd}
@@ -2287,8 +2364,30 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               progress={explode.progress}
               selectedComponent={selectedComponent}
               selectedNested={selectedNested}
+              playing={playing}
               onSelectView={(v) => onExplode(v, 0)}
               onProgress={(p) => onExplode(explode.view, p)}
+              onPlay={onPlay}
+              onShowLines={(i, show) => {
+                const v = state.explodedViews[i];
+                void run((d) => d.setExplodedView(i, { ...v, showLines: show }));
+              }}
+              onAnimation={(i, animation) => {
+                const v = state.explodedViews[i];
+                void run((d) => d.setExplodedView(i, { ...v, animation }));
+              }}
+              onAutoView={(options) => {
+                let index = -1;
+                void run(async (d) => {
+                  const auto = await d.autoExplodedView({
+                    mode: options.mode,
+                    gap: options.gap,
+                    distance: options.distance,
+                    ...(options.mode === 'radial' ? { pivot: options.pivot } : {}),
+                  });
+                  index = await d.addExplodedView(auto);
+                }).then((ok) => ok && onExplode(index, 0));
+              }}
               onAddView={(view) => {
                 let index = -1;
                 void run(async (d) => {
@@ -2300,6 +2399,17 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
                 setExplode(ex);
                 void run((d) => d.removeExplodedView(i));
               }}
+            />
+          )}
+          {panel === 'display' && state && (
+            <DisplayStatesPanel
+              state={state}
+              selectedPath={selectedNested ?? (selectedComponent !== null ? [selectedComponent] : null)}
+              disabled={state.dragging !== null}
+              onAdd={(name) => void run((d) => d.addDisplayState({ name, entries: [] }))}
+              onSet={(name, st) => void run((d) => d.setDisplayState(name, st))}
+              onRemove={(name) => void run((d) => d.removeDisplayState(name))}
+              onActivate={(name) => void run((d) => d.activateDisplayState(name))}
             />
           )}
           {panel === 'pattern' && (
@@ -2429,6 +2539,22 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
                 void run(async (d) => {
                   const csv = await d.configurationsToCsv({ decimal });
                   downloadText(`${state.name || 'assembly'}.configurations.csv`, csv, 'text/csv');
+                })
+              }
+              onImportXlsx={(bytes) => {
+                setActivation(null);
+                void run(async (d) => {
+                  await d.setConfigurationTable(assemblyTableInput(await d.configurationsFromXlsx(bytes)));
+                });
+              }}
+              onExportXlsx={() =>
+                void run(async (d) => {
+                  const bytes = await d.configurationsToXlsx();
+                  downloadText(
+                    `${state.name || 'assembly'}.configurations.xlsx`,
+                    bytes,
+                    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                  );
                 })
               }
             />

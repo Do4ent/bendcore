@@ -329,6 +329,8 @@ struct ComponentOps {
             rewriteAbsolute(m.a.path, r);
             if (m.b) rewriteAbsolute(m.b->path, r);
         }
+        for (DisplayState& st : d.displayStates_)
+            for (DisplayEntry& e : st.entries) rewriteAbsolute(e.path, r);
         for (ExplodedView& v : d.views_)
             for (ExplodeStep& s : v.steps) {
                 if (r.oldPath.size() == 1) {
