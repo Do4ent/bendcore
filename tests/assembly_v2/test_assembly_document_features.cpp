@@ -173,14 +173,16 @@ TEST(AssemblyFeatures, InterferenceAndStepSeeTheMachinedBodies) {
     // A cut in A over the whole overlap.
     AssemblyFeature f = cutAt(a, Vec3(15, 0, 10), 10, 60, 0);
     ASSERT_TRUE(doc.addAssemblyFeature(f).ok());
-    for (const auto& pair : checkInterference(doc).value().pairs) EXPECT_NEAR(pair.volume, 0.0, 1e-6);
+    const InterferenceReport after = checkInterference(doc).value();
+    for (const auto& pair : after.pairs) EXPECT_NEAR(pair.volume, 0.0, 1e-6);
     EXPECT_NEAR(placedVolume(doc, b), 16000, 1e-6);
 
     const auto step = doc.exportStep();
     ASSERT_TRUE(step.ok()) << step.error().message;
     const AssemblyDocument back = AssemblyDocument::importStep(step.value()).value();
     double total = 0;
-    for (const PlacedOccurrence& p : back.placedParts().value()) total += volume(p.shape);
+    const auto placed = back.placedParts().value();
+    for (const PlacedOccurrence& p : placed) total += volume(p.shape);
     EXPECT_NEAR(total, 2 * 16000 - 10 * 40 * 10, 1e-3);
 }
 
