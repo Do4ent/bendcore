@@ -124,6 +124,15 @@ void fasteners() {
     item("ряд длин", "l", joined(lengths));
 }
 
+// Families whose standards publish unit (or per 1000 pieces) masses of steel parts.
+bool hasMassTable(StandardFamily family) {
+    using F = StandardFamily;
+    return family == F::SplitPinGost || family == F::SplitPinIso || family == F::RivetRoundHead ||
+           family == F::RivetCountersunk || family == F::LockWasherTab || family == F::SetScrewCone ||
+           family == F::SetScrewFlat || family == F::SetScrewDog || family == F::SetScrewCup ||
+           family == F::CastleNut || family == F::WoodruffKey;
+}
+
 void standardParts() {
     for (const StandardFamilyInfo& info : standardFamilies()) {
         section("Стандартные изделия: " + info.id + " (" + info.standard + ")", info.standard, "Источник значений: " + info.source + ".");
@@ -135,6 +144,25 @@ void standardParts() {
             }
             item(key, "обозначение типоразмера", key);
             for (const auto& [field, value] : dims.value()) item(key, field, value);
+            if (info.family < StandardFamily::ORingGost) continue;
+            std::vector<std::string> lengths;
+            for (double l : standardLengths(info.family, key)) lengths.push_back(number(l));
+            if (!lengths.empty()) item(key, "ряд длин", joined(lengths));
+            if (!hasMassTable(info.family)) continue;
+            const auto part = makeStandardPart(info.family, key);
+            if (!part) {
+                std::cerr << "no model for " << info.id << " " << key << ": " << part.error().message << "\n";
+                std::exit(1);
+            }
+            std::ostringstream grams;
+            grams.precision(4);
+            grams << part.value().properties.mass * 1000;
+            std::string field = "масса 1 шт. по модели, г (сверить с таблицей массы, допуск 2 %)";
+            if (part.value().dimension("l")) field += ", l = " + number(*part.value().dimension("l"));
+            std::string shown = grams.str();
+            for (char& c : shown)
+                if (c == '.') c = ',';
+            item(key, field, shown);
         }
     }
 }

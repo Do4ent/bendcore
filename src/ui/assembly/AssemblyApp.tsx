@@ -48,7 +48,7 @@ import type {
   VisualizationReport,
 } from '../../wasm/bendcore_assembly_api.mjs';
 import { BomPanel, ExplodePanel, FastenerPanel,
-  StandardPartPanel, InterferencePanel, MatePanel, MirrorPanel, PatternPanel, PropertiesPanel } from './AssemblyPanels';
+  StandardPartPanel, LibraryPanel, InterferencePanel, MatePanel, MirrorPanel, PatternPanel, PropertiesPanel } from './AssemblyPanels';
 import { ClearancePanel, CoaxialityPanel, MassPanel } from './AnalysisPanels';
 import { ComparePanel, SensorsPanel, VisualizationPanel } from './LevelTwoPanels';
 import { MotionPanel } from './MotionPanel';
@@ -86,6 +86,7 @@ import type { AssemblyBoxResult, AssemblyPick, AssemblyPickMode, AssemblyViewpor
 import { clampProgress, eulerToQuaternion, insertionDirection, quaternionToEuler } from './assemblyMath';
 import type { V3 } from './assemblyMath';
 import { defaultAssemblyBaseUrl, loadAssemblyFrom } from './assemblyLoader';
+import { addToLibrary, browserStorage, libraryItem, readLibrary, removeFromLibrary, type LibraryItem } from './userLibrary';
 import type { MateSuggestion, MatePreview } from '../../wasm/bendcore_assembly_api.mjs';
 import type { DragAssist, DragStart } from './AssemblyViewport';
 import { movedWorld } from './mateAssist';
@@ -348,6 +349,13 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   const compareTolRef = useRef(compareTol);
   compareTolRef.current = compareTol;
   const [libraryChoice, setLibraryChoice] = useState('');
+  const [userLibrary, setUserLibrary] = useState<LibraryItem[]>(() => readLibrary(browserStorage()));
+  const userLibraryRef = useRef(userLibrary);
+  userLibraryRef.current = userLibrary;
+  /** Library parts are sources of the module: registered before any document is loaded. */
+  const registerLibrary = async (root: Remote<AssemblyKernel>) => {
+    for (const item of userLibraryRef.current) await root.registerPartSource(item.source, item.text);
+  };
   const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [error, setError] = useState<{ code: string; message: string } | null>(null);
   const [state, setState] = useState<AssemblyState | null>(null);
@@ -692,6 +700,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
         client.dispose();
         return;
       }
+      await registerLibrary(client.root);
       let doc: AssemblyDoc;
       let restored: { record: JournalRecord | null; outcome: RecoveryOutcome } | null = null;
       const stored = !importFile && initial?.journal ? unpackJournal(initial.journal, initial.text) : null;
@@ -754,6 +763,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     start,
     load: async (client, text) => {
       for (const p of partsRef.current) await client.root.registerSource(p.name, p.text);
+      await registerLibrary(client.root);
       const loaded = await client.root.loadDocument(text, loadOptionsOf(text));
       loadReportRef.current = loaded.report;
       return loaded.document;
@@ -858,6 +868,34 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       if (matched > 0) setAssistNote(t('assembly.auto.referenceMates', { count: matched }));
     });
 
+  const addLibraryPart = async (fileName: string, text: string) => {
+    if (!kernel) return;
+    const description = await kernel.root.describeLibraryPart(text);
+    const item = libraryItem(fileName, text, description);
+    const next = addToLibrary(browserStorage(), userLibraryRef.current, item);
+    await kernel.root.registerPartSource(item.source, item.text);
+    setUserLibrary(next);
+  };
+
+  /** A size of a library part: beside the assembly, mated by references like a part file. */
+  const insertLibraryPart = (item: LibraryItem, configuration: string) =>
+    void run(async (doc) => {
+      const first = (await doc.state()).occurrences.length === 0;
+      const r = await doc.insertPart({
+        name: item.title,
+        format: 'part-json',
+        data: item.text,
+        source: item.source,
+        configuration,
+        fixed: first,
+        beside: !first,
+        matchReferences: !first,
+      });
+      partsRef.current = [...partsRef.current.filter((p) => p.definition !== r.definition), { definition: r.definition, name: item.title, text: item.text }];
+      const matched = r.referenceMates?.mates.length ?? 0;
+      if (matched > 0) setAssistNote(t('assembly.auto.referenceMates', { count: matched }));
+    });
+
   /** "Open component part": the part JSON the selected component was inserted from. */
   const openComponentPart = () => {
     const occ = state && selectedComponent !== null ? findOccurrence(state.occurrences, selectedComponent) : null;
@@ -896,6 +934,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     e.target.value = '';
     if (!kernel || files.length === 0) return;
     try {
+      await registerLibrary(kernel.root);
       // Every chosen file is available as a subassembly source; the first one is opened.
       for (const f of files) if (!f.bytes) await registerSource(kernel.root, f.name, f.text);
       const opened = files[0].file;
@@ -2257,10 +2296,19 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
             />
           )}
           {panel === 'standard' && kernel && (
-            <StandardPartPanel
-              kernel={kernel.root}
-              onInsert={(spec) => void run((d) => d.insertStandardPart({ ...spec, beside: true }))}
-            />
+            <>
+              <StandardPartPanel
+                kernel={kernel.root}
+                onInsert={(spec) => void run((d) => d.insertStandardPart({ ...spec, beside: true }))}
+              />
+              <LibraryPanel
+                items={userLibrary}
+                openParts={partLibrary ?? []}
+                onAdd={addLibraryPart}
+                onRemove={(source) => setUserLibrary(removeFromLibrary(browserStorage(), userLibraryRef.current, source))}
+                onInsert={insertLibraryPart}
+              />
+            </>
           )}
           {panel === 'interference' && state && (
             <InterferencePanel
