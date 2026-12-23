@@ -32,6 +32,9 @@ step() {
 native_build() { cmake --build build-occt -j2 >/dev/null; }
 native_tests() { ctest --test-dir build-occt -E 'wasm|performance|stress|fuzz' -j2 --output-on-failure | tail -3; }
 stress_tests() { ctest --test-dir build-occt -j1 -R 'performance|stress|fuzz' --output-on-failure | tail -3; }
+# Все node-тесты WASM, зарегистрированные в cmake/wasm_*.cmake (tests/wasm/*.test.mjs), — в st и mt.
+# Шаги «node …» ниже выводят числа по отдельным наборам; этот шаг ловит наборы, не перечисленные там.
+wasm_ctest() { ctest --test-dir "$1" -R '^wasm_' -E 'performance|stress|fuzz' -j2 --output-on-failure | tail -3; }
 no_stubs() { bash scripts/check_no_stubs.sh | tail -1; }
 
 wasm_build() {
@@ -93,6 +96,8 @@ step "node saved views" node_test tests/wasm/saved_views.test.mjs --modeling $W/
   --assembly $W/wasm_assembly
 step "node mate references" node_test tests/wasm/mate_references.test.mjs --modeling $W/wasm_modeling \
   --assembly $W/wasm_assembly
+step "wasm ctest st" wasm_ctest build-wasm-all
+step "wasm ctest mt" wasm_ctest build-wasm-mt
 step "tsc" npx tsc --noEmit -p .
 step "jest" bash -c 'npx jest 2>&1 | grep -E "^Tests:"; exit ${PIPESTATUS[0]}'
 
