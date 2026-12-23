@@ -9,6 +9,7 @@
 #include <bendcore/assembly_v2/motion.hpp>
 
 #include <bendcore/kernel/brep_io.hpp>
+#include <bendcore/modeling/part_features.hpp>
 
 #include <Standard_Failure.hxx>
 #include <TopExp.hxx>
@@ -1006,6 +1007,12 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                 }
                 // v17: the document of a part made in the assembly (no source file) with its external references.
                 if (d.source.empty() && d.partDocument) j["partDocument"] = *d.partDocument;
+                // v21: the document of a part with a file that was edited in the context and is not saved to its file yet.
+                if (!d.source.empty() && d.partDocument && splitConfigurationSource(d.source).second.empty()) {
+                    const auto pending = pendingSources_.find(d.source);
+                    if (pending != pendingSources_.end() && pending->second && (pending->second == d.partDocument || *pending->second == *d.partDocument))
+                        j["pendingPartDocument"] = *d.partDocument;
+                }
                 if (!d.partPatterns.empty()) {
                     json pp = json::array();
                     for (const PartFeaturePattern& p : d.partPatterns) {
@@ -1399,6 +1406,19 @@ private:
         if (!def.source.empty()) {
             Result<PartData> data = options_.parts ? options_.parts(def.source)
                                                    : Result<PartData>(Error{ErrorCode::InvalidInput, "no part resolver"});
+            if (d.contains("pendingPartDocument")) {
+                // The unsaved document of the part (edited in the context): it replaces the file of the source.
+                if (version_ < 21) bad("part '" + def.name + "': pendingPartDocument needs format version 21");
+                if (!d.at("pendingPartDocument").is_string()) bad("part '" + def.name + "': pendingPartDocument must be a string");
+                const std::string pendingText = d.at("pendingPartDocument").get<std::string>();
+                auto parsed = modeling::PartDocument::fromJson(pendingText, modeling::partRegistry());
+                if (!parsed) bad(parsed.error().code, "part '" + def.name + "': pendingPartDocument: " + parsed.error().message);
+                auto built = partDataFromDocument(static_cast<const modeling::PartDocument&>(parsed.value()));
+                if (!built) bad(built.error().code, "part '" + def.name + "': pendingPartDocument: " + built.error().message);
+                built.value().document = std::make_shared<const std::string>(pendingText);
+                doc_->pendingSources_[def.source] = built.value().document;
+                data = std::move(built);
+            }
             if (data && checkShape(data.value())) {
                 def.shape = data.value().shape;
                 def.elementMap = data.value().elementMap;

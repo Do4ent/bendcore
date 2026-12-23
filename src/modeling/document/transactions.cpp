@@ -34,6 +34,7 @@ PartDocument::State PartDocument::captureState() const {
     s.analyses = analyses_;
     s.measureVariables = measureVariables_;
     s.rules = rules_;
+    s.adaptive = adaptive_;
     s.project = project_;
     s.nodes.reserve(nodes_.size());
     for (const auto& n : nodes_) s.nodes.push_back(static_cast<const NodeDefinition&>(*n));
@@ -72,6 +73,7 @@ void PartDocument::restoreState(State state) {
     analyses_ = std::move(state.analyses);
     measureVariables_ = std::move(state.measureVariables);
     rules_ = std::move(state.rules);
+    adaptive_ = std::move(state.adaptive);
     project_ = std::move(state.project);
 }
 

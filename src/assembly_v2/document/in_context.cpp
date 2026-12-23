@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <set>
 
 namespace bendcore::assembly_v2 {
 
@@ -88,6 +89,9 @@ std::vector<ExternalLinkSummary> externalLinkSummaries(std::string_view text) {
         s.sourcePath = pathOf(j, "sourcePath");
         s.hostPath = pathOf(j, "hostPath");
         s.sourceName = j.value("sourceName", std::string());
+        if (j.contains("elements") && j.at("elements").is_array())
+            for (const json& e : j.at("elements"))
+                if (e.is_object() && e.contains("name") && e.at("name").is_string()) s.elementNames.push_back(e.at("name").get<std::string>());
         s.stamp = j.value("stamp", std::string());
         s.frozen = j.value("frozen", false);
         s.locked = j.value("locked", false);
@@ -101,6 +105,7 @@ std::vector<ExternalLinkSummary> externalLinkSummaries(std::string_view text) {
 
 void AssemblyDocument::updateLinkSummary(Definition& d) {
     d.externalLinks = d.partDocument ? externalLinkSummaries(*d.partDocument) : std::vector<ExternalLinkSummary>{};
+    d.adaptive = d.partDocument ? adaptiveSummaries(*d.partDocument) : std::vector<AdaptiveSummary>{};
 }
 
 // ---------------------------------------------------------------- stamps and geometry
@@ -191,6 +196,28 @@ Result<modeling::ExternalReferenceSpec> AssemblyDocument::externalReferenceSpec(
                                                                                 const std::vector<ElementRef>& elements) const {
     auto hostWorld = worldPlacement(host);
     if (!hostWorld) return hostWorld.error();
+    // A reference of the part of `host` to the part of `source` must not close a cycle with the existing dependencies.
+    {
+        auto hostDef = terminalDefinition(host);
+        auto sourceDef = terminalDefinition(source);
+        if (!hostDef) return hostDef.error();
+        if (!sourceDef) return sourceDef.error();
+        std::vector<DependencyEdge> edges = dependencyEdges();
+        DependencyEdge added;
+        added.provider = sourceDef.value();
+        added.dependent = hostDef.value();
+        added.reference = "(new reference)";
+        auto nameOf = [&](const OccurrencePath& path) {
+            const Occurrence* o = path.empty() ? nullptr : findOccurrence(path.back());
+            return o ? o->name : std::string("?");
+        };
+        added.description = "component '" + nameOf(host) + "' (part '" + definitions_[hostDef.value()].name +
+                            "') would take a new external reference from component '" + nameOf(source) + "' (part '" +
+                            definitions_[sourceDef.value()].name + "')";
+        edges.push_back(std::move(added));
+        if (const std::string cycle = cycleMessageThrough(hostDef.value(), edges); !cycle.empty())
+            return Error{ErrorCode::InvalidInput, "dependency cycle: " + cycle};
+    }
     auto g = contextGeometry(hostWorld.value(), source, kind, {}, elements);
     if (!g) return g.error();
     modeling::ExternalReferenceSpec spec;
@@ -242,12 +269,13 @@ Result<ExternalRefreshReport> AssemblyDocument::refreshExternalReferences(modeli
             why = "the source component is gone: " + s.error().message;
         } else {
             stamp = s.value();
-            if (apply && !r.frozen) {
+            if (apply && !r.frozen && !r.locked) {
                 auto g = contextGeometry(hostWorld.value(), r.sourcePath, r.kind, r.elements, {});
                 if (!g) why = g.error().message;
                 else geometry = std::move(g).value();
             }
         }
+        if (r.frozen || r.locked) entry.message = r.locked ? "the link is locked" : "the link is frozen";
         if (!why.empty()) {
             if (auto st = part.setExternalReferenceLive(r.id, r.stamp, why); !st) return st.error();
             entry.message = why;
@@ -280,8 +308,9 @@ ExternalLinkStatus AssemblyDocument::externalLinkStatus(DefinitionId definition,
         s.message = "the link is broken: the last geometry is kept";
         return s;
     }
-    if (link.frozen) {
+    if (link.frozen || link.locked) {
         s.state = modeling::ExternalLinkState::Frozen;
+        if (link.locked) s.message = "the link is locked: the last geometry is kept until it is unlocked";
         return s;
     }
     if (link.lost) {
@@ -321,6 +350,14 @@ Result<ReplaceReport> AssemblyDocument::commitPartInContext(DefinitionId id, mod
     const Definition& d = definitions_[id];
     if (!d.source.empty() && !splitConfigurationSource(d.source).second.empty())
         return Error{ErrorCode::InvalidInput, "part '" + d.name + "' is a configuration of a part document: edit the part itself"};
+    // The links of the new document must not close a dependency cycle (docs/assembly/IN_CONTEXT.md, section 10).
+    {
+        auto text = part.toJson();
+        if (!text) return text.error();
+        const std::vector<ExternalLinkSummary> links = externalLinkSummaries(text.value());
+        if (const std::string cycle = cycleMessageThrough(id, dependencyEdges(id, &links)); !cycle.empty())
+            return Error{ErrorCode::InvalidInput, "dependency cycle: " + cycle};
+    }
     const modeling::RebuildReport rebuilt = part.rebuild();
     if (!rebuilt.failed.empty()) {
         std::string why;
@@ -345,17 +382,22 @@ Result<ReplaceReport> AssemblyDocument::commitPartInContext(DefinitionId id, mod
 
 Result<ContextRebuildReport> AssemblyDocument::rebuildInContext(const std::vector<DefinitionId>& only) {
     ContextRebuildReport out;
+    // The dependency graph orders the work (providers first) and refuses a cycle with its chain. The limit of passes
+    // stays as insurance against a dependency that the graph does not see.
+    const DependencyGraph graph = dependencyGraph();
+    if (!graph.acyclic()) return Error{ErrorCode::OperationFailed, "dependency cycle: " + graph.cycleDetail};
     const std::size_t limit = definitions_.size() + 2;
     for (std::size_t pass = 1; pass <= limit; ++pass) {
         out.passes = pass;
         bool any = false;
-        for (std::size_t i = 1; i < definitions_.size(); ++i) {
-            const Definition& d = definitions_[i];
+        for (DefinitionId id : graph.order) {
+            if (!hasDefinition(id)) continue;
+            const Definition& d = definitions_[id];
             if (d.kind != DefinitionKind::Part || d.externalLinks.empty()) continue;
             if (!only.empty() && std::find(only.begin(), only.end(), d.id) == only.end()) continue;
             bool stale = false;
             for (const ExternalLinkSummary& link : d.externalLinks) {
-                if (link.broken || link.frozen) continue;
+                if (link.broken || link.frozen || link.locked) continue;
                 const ExternalLinkStatus st = externalLinkStatus(d.id, link);
                 stale = stale || st.state == modeling::ExternalLinkState::Stale;
             }
@@ -373,9 +415,30 @@ Result<ContextRebuildReport> AssemblyDocument::rebuildInContext(const std::vecto
             out.rebuilt.push_back(d.id);
             any = true;
         }
+        // Adaptive parts: the values follow the mates; a part whose value changed is a new source for the links to it.
+        const bool hasAdaptive = std::any_of(definitions_.begin(), definitions_.end(), [&](const Definition& d) {
+            return !d.adaptive.empty() && (only.empty() || std::find(only.begin(), only.end(), d.id) != only.end());
+        });
+        if (hasAdaptive) {
+            auto adaptive = solveAdaptive();
+            if (!adaptive) return adaptive.error();
+            for (const AdaptiveParameterResult& r : adaptive.value().parameters) {
+                if (!r.changed) continue;
+                auto known = std::find_if(out.adaptive.begin(), out.adaptive.end(), [&](const AdaptiveParameterResult& k) {
+                    return k.definition == r.definition && k.variable == r.variable;
+                });
+                if (known == out.adaptive.end()) out.adaptive.push_back(r);
+                else {
+                    known->value = r.value;
+                    known->changed = true;
+                }
+                if (std::find(out.rebuilt.begin(), out.rebuilt.end(), r.definition) == out.rebuilt.end()) out.rebuilt.push_back(r.definition);
+                any = true;
+            }
+        }
         if (!any) return out;
     }
-    return Error{ErrorCode::OperationFailed, "the external references do not settle after " + std::to_string(limit) +
+    return Error{ErrorCode::OperationFailed, "the external references and adaptive parameters do not settle after " + std::to_string(limit) +
                                                  " passes: the parts depend on each other in a cycle"};
 }
 

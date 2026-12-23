@@ -1044,6 +1044,45 @@ val externalLinksToJs(const a::AssemblyDocument& doc) {
     return list;
 }
 
+// The dependency graph of the parts: null without a cycle, else the message and the chain of the edges (names for the
+// tree and the message of the page).
+val dependencyCycleToJs(const a::AssemblyDocument& doc) {
+    const a::DependencyGraph graph = doc.dependencyGraph();
+    if (graph.acyclic()) return val::null();
+    val out = val::object();
+    out.set("message", graph.cycleMessage);
+    val chain = val::array();
+    for (const a::DependencyEdge& e : graph.cycle) {
+        val x = val::object();
+        x.set("provider", static_cast<double>(e.provider));
+        x.set("providerName", doc.definition(e.provider).name);
+        x.set("dependent", static_cast<double>(e.dependent));
+        x.set("dependentName", doc.definition(e.dependent).name);
+        x.set("kind", std::string(e.kind == a::DependencyEdge::Kind::Adaptive ? "adaptive" : "externalReference"));
+        x.set("reference", e.reference);
+        x.set("description", e.description);
+        chain.call<void>("push", x);
+    }
+    out.set("chain", chain);
+    return out;
+}
+
+val adaptiveResultsToJs(const std::vector<a::AdaptiveParameterResult>& list) {
+    val out = val::array();
+    for (const a::AdaptiveParameterResult& r : list) {
+        val x = val::object();
+        x.set("definition", static_cast<double>(r.definition));
+        x.set("definitionName", r.definitionName);
+        x.set("variable", r.variable);
+        x.set("before", r.before);
+        x.set("value", r.value);
+        x.set("changed", r.changed);
+        x.set("atBound", r.atBound);
+        out.call<void>("push", x);
+    }
+    return out;
+}
+
 // The part being edited in context: features, links (with the count of edges), the volume.
 val contextToJs(const Session& s) {
     if (!s.context) return val::null();
@@ -1098,6 +1137,22 @@ val contextToJs(const Session& s) {
         links.call<void>("push", x);
     }
     out.set("links", links);
+    // Variables of the part and the adaptive mark of each (docs/assembly/IN_CONTEXT.md, section 9).
+    val variables = val::array();
+    const std::vector<m::AdaptiveParameter> marked = c.part.adaptiveParameters();
+    for (const auto& [name, expression] : c.part.variables()) {
+        val x = val::object();
+        x.set("name", name);
+        x.set("expression", expression);
+        auto value = c.part.variableValue(name);
+        x.set("value", value ? val(value.value()) : val::null());
+        const auto at = std::find_if(marked.begin(), marked.end(), [&](const m::AdaptiveParameter& a) { return a.variable == name; });
+        x.set("adaptive", at != marked.end());
+        x.set("min", at != marked.end() && at->min ? val(*at->min) : val::null());
+        x.set("max", at != marked.end() && at->max ? val(*at->max) : val::null());
+        variables.call<void>("push", x);
+    }
+    out.set("variables", variables);
     const m::NamedShape shape = c.part.finalShape();
     double volume = 0.0;
     if (!shape.isNull()) {
@@ -1134,6 +1189,19 @@ val stateToJs(const Session& s) {
             x.set("mirror", mr);
         }
         x.set("hasPartDocument", d.partDocument != nullptr);
+        {
+            // Adaptive parameters of the part document (the tree shows an icon and the value).
+            val adaptive = val::array();
+            for (const a::AdaptiveSummary& ad : d.adaptive) {
+                val y = val::object();
+                y.set("variable", ad.variable);
+                y.set("value", ad.value ? val(*ad.value) : val::null());
+                y.set("min", ad.min ? val(*ad.min) : val::null());
+                y.set("max", ad.max ? val(*ad.max) : val::null());
+                adaptive.call<void>("push", y);
+            }
+            x.set("adaptive", adaptive);
+        }
         val mateRefs = val::array();
         for (const a::PartMateReference& r : d.mateReferences) {
             val y = val::object();
@@ -1308,6 +1376,7 @@ val stateToJs(const Session& s) {
     out.set("edit", editToJs(s));
     out.set("context", contextToJs(s));
     out.set("externalLinks", externalLinksToJs(doc));
+    out.set("dependencyCycle", dependencyCycleToJs(doc));
     out.set("externalChanges", externalChangesToJs(doc));
     out.set("dragging", s.drag ? val(static_cast<double>(s.dragOccurrence)) : val::null());
     val cfg = val::object();
@@ -5217,6 +5286,7 @@ val asmRebuildInContext(std::uint32_t handle, val only) {
         edit(s, "Rebuild in context", [&](a::AssemblyDocument& d) { r = take(d.rebuildInContext(ids)); });
         val out = val::object();
         out.set("rebuilt", idArray(r.rebuilt));
+        out.set("adaptive", adaptiveResultsToJs(r.adaptive));
         out.set("passes", static_cast<double>(r.passes));
         val entries = val::array();
         for (const a::ExternalRefreshEntry& e : r.entries) {
@@ -5230,6 +5300,52 @@ val asmRebuildInContext(std::uint32_t handle, val only) {
             entries.call<void>("push", x);
         }
         out.set("entries", entries);
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
+// Marks a variable of the part being edited in context as adaptive (the assembly drives it) or clears the mark:
+// spec = {min?, max?} bounds of the value. Returns the state.
+val asmContextAdaptive(std::uint32_t handle, std::string variable, bool adaptive, val spec) {
+    return withSession(handle, [&](Session& s) {
+        ContextEdit& c = requireContext(s);
+        std::optional<double> lo, hi;
+        if (present(spec)) {
+            if (!isObject(spec)) throw InputError("spec must be an object");
+            if (present(spec["min"])) lo = optionalNumber(spec, "min", 0.0, "spec");
+            if (present(spec["max"])) hi = optionalNumber(spec, "max", 0.0, "spec");
+        }
+        check(c.part.setAdaptiveParameter(variable, adaptive, lo, hi));
+        rebuildContext(c);
+        return success(stateToJs(s));
+    });
+}
+
+// A variable of the part being edited in context: expression "" removes it. Returns the state.
+val asmContextVariable(std::uint32_t handle, std::string name, std::string expression) {
+    return withSession(handle, [&](Session& s) {
+        ContextEdit& c = requireContext(s);
+        if (expression.empty()) check(c.part.removeVariable(name));
+        else check(c.part.setVariable(name, expression));
+        rebuildContext(c);
+        return success(stateToJs(s));
+    });
+}
+
+// Solves the mates with the adaptive parameters of the parts as unknowns (one history step): the parts are rebuilt with
+// the values found. Returns {parameters, converged, residualNorm, iterations, evaluations, state}.
+val asmSolveAdaptive(std::uint32_t handle) {
+    return withSession(handle, [&](Session& s) {
+        if (s.context) throw InputError("finish editing the part in context first (asmContextClose)");
+        a::AdaptiveSolveReport r;
+        edit(s, "Solve adaptive parameters", [&](a::AssemblyDocument& d) { r = take(d.solveAdaptive()); });
+        val out = val::object();
+        out.set("parameters", adaptiveResultsToJs(r.parameters));
+        out.set("converged", r.converged);
+        out.set("residualNorm", r.residualNorm);
+        out.set("iterations", static_cast<double>(r.iterations));
+        out.set("evaluations", static_cast<double>(r.evaluations));
         out.set("state", stateToJs(s));
         return success(out);
     });
@@ -5288,6 +5404,9 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmContextProjectEdges", &asmContextProjectEdges);
     emscripten::function("asmContextUndo", &asmContextUndo);
     emscripten::function("asmRebuildInContext", &asmRebuildInContext);
+    emscripten::function("asmContextAdaptive", &asmContextAdaptive);
+    emscripten::function("asmContextVariable", &asmContextVariable);
+    emscripten::function("asmSolveAdaptive", &asmSolveAdaptive);
     emscripten::function("asmExternalLinks", &asmExternalLinks);
     emscripten::function("asmRetargetMate", &asmRetargetMate);
     emscripten::function("asmMatesOf", &asmMatesOf);

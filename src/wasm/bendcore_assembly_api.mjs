@@ -284,6 +284,23 @@ export class AssemblyDocumentHandle {
     return this.#call('asmRebuildInContext', only ?? null);
   }
 
+  /** Marks a variable of the part being edited in context as adaptive (the assembly drives its value) or clears the mark;
+   * bounds = { min?, max? } → state. */
+  contextAdaptive(variable, adaptive, bounds) {
+    return this.#call('asmContextAdaptive', variable, adaptive, bounds ?? null);
+  }
+
+  /** Sets a variable of the part being edited in context (an expression); an empty expression removes it → state. */
+  contextVariable(name, expression) {
+    return this.#call('asmContextVariable', name, expression);
+  }
+
+  /** Solves the mates with the adaptive parameters as unknowns and rebuilds the parts (one undo step)
+   * → { parameters, converged, residualNorm, iterations, evaluations, state }. */
+  solveAdaptive() {
+    return this.#call('asmSolveAdaptive');
+  }
+
   /** Links of all parts with their state: current, stale, frozen, broken, lost. */
   externalLinks() {
     return this.#call('asmExternalLinks');

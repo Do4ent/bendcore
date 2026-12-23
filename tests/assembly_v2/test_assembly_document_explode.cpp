@@ -341,7 +341,9 @@ TEST(AssemblyExplode, FileFormatV20KeepsViewsAndDisplayStates) {
     ASSERT_TRUE(m.doc.activateDisplayState("Gray").ok());
 
     const std::string text = m.doc.toJson().value();
-    EXPECT_NE(text.find("\"version\": 20"), std::string::npos);
+    const std::string current = "\"version\": " + std::to_string(AssemblyDocument::kFormatVersion);
+    EXPECT_GE(AssemblyDocument::kFormatVersion, 20);
+    EXPECT_NE(text.find(current), std::string::npos);
     auto loaded = AssemblyDocument::fromJson(text, {});
     ASSERT_TRUE(loaded.ok()) << loaded.error().message;
     const AssemblyDocument& d = loaded.value().document;
@@ -361,19 +363,19 @@ TEST(AssemblyExplode, FileFormatV20KeepsViewsAndDisplayStates) {
 
     // The same file with an older version number loads without the new fields, but not with them.
     std::string old = text;
-    old.replace(old.find("\"version\": 20"), 13, "\"version\": 17");
+    old.replace(old.find(current), current.size(), "\"version\": 17");
     EXPECT_FALSE(AssemblyDocument::fromJson(old, {}).ok());
     AssemblyDocument plain("Plain");
     plain.addPart("P", {box(0, 0, 0, 1, 1, 1), nullptr});
     std::string oldPlain = plain.toJson().value();
-    oldPlain.replace(oldPlain.find("\"version\": 20"), 13, "\"version\": 17");
+    oldPlain.replace(oldPlain.find(current), current.size(), "\"version\": 17");
     auto migrated = AssemblyDocument::fromJson(oldPlain, {});
     ASSERT_TRUE(migrated.ok()) << migrated.error().message;
     EXPECT_TRUE(migrated.value().report.migrated);
     EXPECT_TRUE(migrated.value().document.displayStates().empty());
     // A newer file is refused.
     std::string newer = text;
-    newer.replace(newer.find("\"version\": 20"), 13, "\"version\": " + std::to_string(AssemblyDocument::kFormatVersion + 1));
+    newer.replace(newer.find(current), current.size(), "\"version\": " + std::to_string(AssemblyDocument::kFormatVersion + 1));
     EXPECT_EQ(AssemblyDocument::fromJson(newer, {}).error().code, ErrorCode::Unsupported);
 }
 
@@ -591,8 +593,9 @@ TEST(AssemblyExplode, ConfigurationColumnsOfLevelTwo) {
     ASSERT_TRUE(loaded.ok()) << loaded.error().message;
     EXPECT_EQ(loaded.value().document.configurationTable().columns, doc.configurationTable().columns);
     EXPECT_EQ(loaded.value().document.toJson().value(), text);
+    const std::string current = "\"version\": " + std::to_string(AssemblyDocument::kFormatVersion);
     std::string old = text;
-    old.replace(old.find("\"version\": 20"), 13, "\"version\": 17");
+    old.replace(old.find(current), current.size(), "\"version\": 17");
     EXPECT_FALSE(AssemblyDocument::fromJson(old, {}).ok());
 
     // The position of a placement column wins over the position the configuration had when it was left.

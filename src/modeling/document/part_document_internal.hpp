@@ -138,6 +138,7 @@ struct PartDocument::State {
     std::vector<SavedAnalysis> analyses;
     std::vector<MeasureVariable> measureVariables;
     std::vector<ParameterRule> rules;
+    std::vector<AdaptiveParameter> adaptive;
     std::optional<ProjectVariablesLink> project;
 };
 

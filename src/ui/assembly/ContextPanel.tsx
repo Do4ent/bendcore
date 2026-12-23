@@ -10,9 +10,13 @@ import React, { useState } from 'react';
 import type { AssemblyState, ContextState, NewPartInContextSpec, OccurrenceInfo } from '../../wasm/bendcore_assembly_api.mjs';
 import { useI18n } from '../app/i18n';
 import type { MessageKey } from '../app/i18n';
-import { LINK_ICONS } from './AssemblyTree';
+import { ADAPTIVE_ICON, LINK_ICONS } from './AssemblyTree';
 import {
   DEFAULT_NEW_PART,
+  adaptiveBounds,
+  adaptiveParts,
+  adaptiveText,
+  cycleText,
   edgeLinks,
   faceLinks,
   linkActions,
@@ -43,6 +47,14 @@ export interface ContextPanelProps {
   onOpen: (occurrence: number) => void;
   onClose: (commit: boolean) => void;
   onRebuild: () => void;
+  /** Solves the mates with the adaptive parameters as unknowns. */
+  onSolveAdaptive: () => void;
+  /** Marks a variable of the part being edited as adaptive (or clears the mark) with the bounds of its value. */
+  onAdaptive: (variable: string, adaptive: boolean, bounds: { min?: number; max?: number }) => void;
+  /** Sets (expression) or removes (empty) a variable of the part being edited. */
+  onVariable: (name: string, expression: string) => void;
+  /** Binds the length of an extrusion of the part to a variable. */
+  onBindLength: (extrude: string, variable: string) => void;
   onRefresh: () => void;
   onAddLink: (kind: 'face' | 'edges') => void;
   onLink: (reference: string, op: 'freeze' | 'unfreeze' | 'lock' | 'unlock' | 'break' | 'remove') => void;
@@ -76,6 +88,91 @@ const Pick: React.FC<{
   );
 };
 
+/** The cycle of the dependency graph with its chain (assembly -> part -> assembly). */
+const CycleNotice: React.FC<{ state: AssemblyState }> = ({ state }) => {
+  const { t } = useI18n();
+  const cycle = state.dependencyCycle;
+  if (!cycle) return null;
+  return (
+    <div className="as-error" role="alert" data-testid="context-cycle" data-chain={cycleText(cycle)}>
+      <strong>{t('assembly.cycle.title', { chain: cycleText(cycle) })}</strong>
+      <ol className="as-list">
+        {cycle.chain.map((e, i) => (
+          <li key={i} data-testid={`context-cycle-step-${i}`} data-kind={e.kind}>
+            {t(`assembly.cycle.step.${e.kind}`, { from: e.providerName, to: e.dependentName, ref: e.reference })}
+          </li>
+        ))}
+      </ol>
+      <p className="as-muted">{t('assembly.cycle.hint')}</p>
+    </div>
+  );
+};
+
+/** One variable of the part: the flag "adaptive" and the bounds of the value found by the assembly. */
+const VariableRow: React.FC<{
+  variable: ContextState['variables'][number];
+  extrude: string | undefined;
+  onAdaptive: ContextPanelProps['onAdaptive'];
+  onBindLength: ContextPanelProps['onBindLength'];
+  onVariable: ContextPanelProps['onVariable'];
+}> = ({ variable, extrude, onAdaptive, onBindLength, onVariable }) => {
+  const { t } = useI18n();
+  const [min, setMin] = useState(variable.min === null ? '' : String(variable.min));
+  const [max, setMax] = useState(variable.max === null ? '' : String(variable.max));
+  const bounds = adaptiveBounds(min, max);
+  return (
+    <li data-testid={`context-variable-${variable.name}`} data-adaptive={variable.adaptive ? 'true' : 'false'}>
+      <label>
+        <input
+          type="checkbox"
+          checked={variable.adaptive}
+          disabled={!variable.adaptive && bounds === null}
+          data-testid={`context-adaptive-${variable.name}`}
+          onChange={(e) => bounds && onAdaptive(variable.name, e.target.checked, bounds)}
+        />{' '}
+        {variable.name} = {variable.expression} <span className="as-muted">{t('assembly.adaptive.flag')}</span>
+      </label>
+      {variable.adaptive && (
+        <span className="as-actions">
+          <input
+            aria-label={t('assembly.adaptive.min')}
+            placeholder={t('assembly.adaptive.min')}
+            value={min}
+            size={6}
+            data-testid={`context-adaptive-min-${variable.name}`}
+            onChange={(e) => setMin(e.target.value)}
+            onBlur={() => bounds && onAdaptive(variable.name, true, bounds)}
+          />
+          <input
+            aria-label={t('assembly.adaptive.max')}
+            placeholder={t('assembly.adaptive.max')}
+            value={max}
+            size={6}
+            data-testid={`context-adaptive-max-${variable.name}`}
+            onChange={(e) => setMax(e.target.value)}
+            onBlur={() => bounds && onAdaptive(variable.name, true, bounds)}
+          />
+        </span>
+      )}
+      <span className="as-actions">
+        <button
+          type="button"
+          disabled={!extrude}
+          title={t('assembly.adaptive.bindHint')}
+          data-testid={`context-var-bind-${variable.name}`}
+          onClick={() => extrude && onBindLength(extrude, variable.name)}
+        >
+          {t('assembly.adaptive.bind')}
+        </button>
+        <button type="button" data-testid={`context-var-remove-${variable.name}`} onClick={() => onVariable(variable.name, '')}>
+          ✕
+        </button>
+      </span>
+      {bounds === null && <span className="as-error"> {t('assembly.adaptive.badBounds')}</span>}
+    </li>
+  );
+};
+
 const ContextEditor: React.FC<ContextPanelProps & { context: ContextState }> = (p) => {
   const { t } = useI18n();
   const { context } = p;
@@ -88,6 +185,8 @@ const ContextEditor: React.FC<ContextPanelProps & { context: ContextState }> = (
   const [extrude, setExtrude] = useState('');
   const [sketch, setSketch] = useState('');
   const [offset, setOffset] = useState('0');
+  const [varName, setVarName] = useState('');
+  const [varValue, setVarValue] = useState('');
   const chosenFace = faces.find((l) => l.reference === link) ?? faces[0];
   const chosenEdges = edges.find((l) => l.reference === link) ?? edges[0];
   return (
@@ -105,6 +204,55 @@ const ContextEditor: React.FC<ContextPanelProps & { context: ContextState }> = (
           </li>
         ))}
       </ul>
+      <h3>{t('assembly.adaptive.title')}</h3>
+      <p className="pm-hint">{t('assembly.adaptive.hint')}</p>
+      {context.variables.length === 0 ? (
+        <p className="pm-hint">{t('assembly.adaptive.noVariables')}</p>
+      ) : (
+        <ul className="as-list" data-testid="context-variables">
+          {context.variables.map((v) => (
+            <VariableRow
+              key={`${v.name}:${v.adaptive}:${v.min}:${v.max}`}
+              variable={v}
+              extrude={extrudes[0]?.id}
+              onAdaptive={p.onAdaptive}
+              onBindLength={p.onBindLength}
+              onVariable={p.onVariable}
+            />
+          ))}
+        </ul>
+      )}
+      <div className="as-field">
+        <input
+          aria-label={t('assembly.adaptive.varName')}
+          placeholder={t('assembly.adaptive.varName')}
+          value={varName}
+          size={8}
+          data-testid="context-var-name"
+          onChange={(e) => setVarName(e.target.value)}
+        />{' '}
+        <input
+          aria-label={t('assembly.adaptive.varValue')}
+          placeholder={t('assembly.adaptive.varValue')}
+          value={varValue}
+          size={8}
+          data-testid="context-var-value"
+          onChange={(e) => setVarValue(e.target.value)}
+        />{' '}
+        <button
+          type="button"
+          disabled={!/^[A-Za-z_][A-Za-z0-9_]*$/.test(varName) || varValue.trim() === ''}
+          data-testid="context-var-add"
+          onClick={() => {
+            p.onVariable(varName, varValue.trim());
+            setVarName('');
+            setVarValue('');
+          }}
+        >
+          {t('assembly.adaptive.addVariable')}
+        </button>
+      </div>
+      <CycleNotice state={p.state} />
       <h3>{t('assembly.context.links')}</h3>
       {links.length === 0 && <p className="pm-hint">{t('assembly.context.noLinks')}</p>}
       <ul className="as-list" data-testid="context-links">
@@ -223,6 +371,7 @@ export const ContextPanel: React.FC<ContextPanelProps> = (p) => {
   const set = <K extends keyof NewPartForm>(k: K, v: NewPartForm[K]) => setForm((f) => ({ ...f, [k]: v }));
   const built = newPartSpec(form, p.picks.base ?? null, p.picks.limit ?? null);
   const stale = staleDefinitions(p.state);
+  const adaptive = adaptiveParts(p.state);
   const all = sortedLinks(p.state.externalLinks ?? []);
   const editable = p.occurrence && p.occurrence.kind === 'part' && p.state.definitions.find((d) => d.id === p.occurrence!.definition)?.hasPartDocument;
   return (
@@ -293,9 +442,30 @@ export const ContextPanel: React.FC<ContextPanelProps> = (p) => {
           </li>
         ))}
       </ul>
-      <button type="button" disabled={stale.length === 0} data-testid="context-rebuild" onClick={p.onRebuild}>
-        {t('assembly.context.rebuild', { n: stale.length })}
-      </button>
+      <h2>{t('assembly.adaptive.parts')}</h2>
+      {adaptive.length === 0 && <p className="pm-hint">{t('assembly.adaptive.none')}</p>}
+      <ul className="as-list" data-testid="context-adaptive-parts">
+        {adaptive.map((a) => (
+          <li key={a.definition} data-testid={`adaptive-part-${a.definition}`}>
+            <span className="as-link as-link-adaptive">{ADAPTIVE_ICON}</span> {a.name}{' '}
+            <span className="as-muted">{adaptiveText(a.parameters)}</span>
+          </li>
+        ))}
+      </ul>
+      <CycleNotice state={p.state} />
+      <div className="as-actions">
+        <button type="button" disabled={adaptive.length === 0} data-testid="context-solve-adaptive" onClick={p.onSolveAdaptive}>
+          {t('assembly.adaptive.solve')}
+        </button>
+        <button
+          type="button"
+          disabled={stale.length === 0 && adaptive.length === 0}
+          data-testid="context-rebuild"
+          onClick={p.onRebuild}
+        >
+          {t('assembly.context.rebuild', { n: stale.length + adaptive.length })}
+        </button>
+      </div>
     </div>
   );
 };

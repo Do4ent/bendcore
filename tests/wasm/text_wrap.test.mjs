@@ -222,7 +222,7 @@ describe('text in the sketch, wrap and emboss through the WASM API', () => {
       } finally {
         doc2.dispose();
       }
-      j.version = 23;
+      j.version = 1000; // newer than any format of this build
       assert.throws(() => modeling.loadDocument(JSON.stringify(j)), /version|newer/i);
     });
   });
