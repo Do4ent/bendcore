@@ -351,6 +351,8 @@ struct Session {
     // Views in parallel with pthreads (bendcore::wasm::viewCacheThreads, wasm_threads.hpp).
     std::unique_ptr<vw::ViewCache> cache = std::make_unique<vw::ViewCache>(64, bendcore::wasm::viewCacheThreads());
     std::optional<dd::ModelSnapshot> shown;  // the model state the drawing shows (last update)
+    // Assembly drawn exploded (setAssemblyExplode): the view and progress of the snapshot; not part of the drawing file.
+    dd::AssemblySnapshotOptions explode;
     dd::UpdateReport lastReport;
     dd::DrawingHistory history{100};  // undo/redo of the drawing edits (transactions)
     // Changes of the model that the history carries next to the drawing edits (see ModelStep).
@@ -388,7 +390,7 @@ dd::ModelSnapshot currentSnapshot(Session& s) {
             raise({k::ErrorCode::OperationFailed, "part rebuild failed: feature '" + rep.failed.front() + "'"});
         return partSnapshot(s);
     }
-    return take(dd::snapshotAssembly(s.assembly));
+    return take(dd::snapshotAssembly(s.assembly, s.explode));
 }
 
 // Updates the drawing against snapshot; the specification document of an assembly first.
@@ -1120,6 +1122,37 @@ std::string checkModel(std::uint32_t handle) {
     return guarded([&]() -> json {
         Session& s = session(handle);
         return stalenessJson(s.doc.checkModel(currentSnapshot(s)));
+    });
+}
+
+// Draws the assembly exploded: {view: index | null, progress?: number} (null: assembled; progress omitted: the
+// full course). The views show the explode lines (GOST 2.303 thin dash-dot) when the view has them on.
+std::string setAssemblyExplode(std::uint32_t handle, std::string text) {
+    return guarded([&]() -> json {
+        Session& s = session(handle);
+        if (s.kind != dd::ModelKind::Assembly) raise({k::ErrorCode::Unsupported, "an exploded view belongs to an assembly drawing"});
+        const json j = parseArg(text, "options");
+        dd::AssemblySnapshotOptions options;
+        if (j.contains("view") && !j.at("view").is_null()) {
+            if (!j.at("view").is_number_unsigned()) throw InputError("options.view must be a view index or null");
+            options.explodedView = j.at("view").get<std::uint32_t>();
+        }
+        if (j.contains("progress")) {
+            if (!j.at("progress").is_number()) throw InputError("options.progress must be a number");
+            options.progress = j.at("progress").get<double>();
+        }
+        const dd::AssemblySnapshotOptions backup = s.explode;
+        dd::DrawingEditState before = dd::captureEditState(s.doc);
+        try {
+            s.explode = options;
+            const dd::ModelSnapshot snap = currentSnapshot(s);
+            json rep = updateReportJson(runUpdate(s, snap));
+            s.history.record(std::move(before), "setAssemblyExplode");
+            return rep;
+        } catch (...) {
+            s.explode = backup;
+            throw;
+        }
     });
 }
 
@@ -2653,6 +2686,7 @@ EMSCRIPTEN_BINDINGS(bendcore_drawing) {
     emscripten::function("modelSetConfigurationCell", &modelSetConfigurationCell);
     emscripten::function("setModelProperties", &setModelProperties);
     emscripten::function("checkModel", &checkModel);
+    emscripten::function("setAssemblyExplode", &setAssemblyExplode);
     emscripten::function("updateFromModel", &updateFromModel);
     emscripten::function("addSheet", &addSheet);
     emscripten::function("removeSheet", &removeSheet);

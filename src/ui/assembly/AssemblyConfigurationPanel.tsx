@@ -39,6 +39,8 @@ export interface AssemblyConfigurationPanelProps {
   onUndo(): void;
   onImportCsv(text: string): void;
   onExportCsv(decimal: '.' | ','): void;
+  onImportXlsx?(bytes: Uint8Array): void;
+  onExportXlsx?(): void;
 }
 
 const AssemblyConfigurationPanel: React.FC<AssemblyConfigurationPanelProps> = ({
@@ -51,6 +53,8 @@ const AssemblyConfigurationPanel: React.FC<AssemblyConfigurationPanelProps> = ({
   onUndo,
   onImportCsv,
   onExportCsv,
+  onImportXlsx,
+  onExportXlsx,
 }) => {
   const { t } = useI18n();
   const [newColumn, setNewColumn] = useState('');
@@ -67,6 +71,10 @@ const AssemblyConfigurationPanel: React.FC<AssemblyConfigurationPanelProps> = ({
   const label = (c: AssemblyConfigurationColumn) => {
     if (c.kind === 'suppression') return t('assembly.config.include', { component: occurrenceName(c.target) });
     if (c.kind === 'configuration') return t('assembly.config.componentConfiguration', { component: occurrenceName(c.target) });
+    if (c.kind === 'fixed') return t('assembly.config.fixed', { component: occurrenceName(c.target) });
+    if (c.kind === 'placement') return t('assembly.config.placement', { component: occurrenceName(c.target) });
+    if (c.kind === 'color') return t('assembly.config.color', { component: occurrenceName(c.target) });
+    if (c.kind === 'patternCount') return t('assembly.config.patternCount', { pattern: `#${c.target}` });
     return t('assembly.config.mateValue', { mate: mateName(c.target) });
   };
   const unitOf = (k: number) => {
@@ -79,6 +87,8 @@ const AssemblyConfigurationPanel: React.FC<AssemblyConfigurationPanelProps> = ({
     if (!c) return v;
     if (c.kind === 'suppression') return v === '1' ? t('assembly.config.excluded') : t('assembly.config.included');
     if (c.kind === 'configuration') return v === '#' ? t('assembly.config.asSaved') : v;
+    if (c.kind === 'fixed') return v === '1' ? t('assembly.config.fixedYes') : t('assembly.config.fixedNo');
+    if (c.kind === 'placement' || c.kind === 'color' || c.kind === 'patternCount') return v;
     return `${v} ${unitOf(k)}`.trim();
   };
   const history = state.history;
@@ -180,6 +190,17 @@ const AssemblyConfigurationPanel: React.FC<AssemblyConfigurationPanelProps> = ({
                           <option value="">{t('assembly.config.inherit')}</option>
                           <option value="0">{t('assembly.config.included')}</option>
                           <option value="1">{t('assembly.config.excluded')}</option>
+                        </select>
+                      </td>
+                    );
+                  }
+                  if (c.kind === 'fixed') {
+                    return (
+                      <td key={assemblyColumnKey(c)}>
+                        <select value={value} disabled={disabled} data-testid={testid} onChange={(e) => change(e.target.value)}>
+                          <option value="">{t('assembly.config.inherit')}</option>
+                          <option value="1">{t('assembly.config.fixedYes')}</option>
+                          <option value="0">{t('assembly.config.fixedNo')}</option>
                         </select>
                       </td>
                     );
@@ -298,6 +319,27 @@ const AssemblyConfigurationPanel: React.FC<AssemblyConfigurationPanelProps> = ({
           <option value=",">{t('assembly.config.decimalComma')}</option>
           <option value=".">{t('assembly.config.decimalPoint')}</option>
         </select>
+        {onImportXlsx && (
+          <label className="pm-file-button">
+            <input
+              type="file"
+              accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              data-testid="asm-config-import-xlsx"
+              disabled={disabled}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) void file.arrayBuffer().then((b) => onImportXlsx(new Uint8Array(b)));
+              }}
+            />
+            {t('assembly.config.importXlsx')}
+          </label>
+        )}
+        {onExportXlsx && (
+          <button type="button" data-testid="asm-config-export-xlsx" disabled={disabled} onClick={onExportXlsx}>
+            {t('assembly.config.exportXlsx')}
+          </button>
+        )}
       </div>
       {activation && (
         <div className="as-hint" data-testid="asm-config-report">

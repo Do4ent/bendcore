@@ -78,6 +78,13 @@ export interface DragAssist {
   target: { path: number[]; index: number };
 }
 
+export interface PartDisplay {
+  visible: boolean;
+  color: number | null;
+  opacity: number;
+  style: 'shaded' | 'shadedWithEdges' | 'wireframe' | 'hiddenLinesRemoved' | 'hiddenLinesVisible';
+}
+
 export interface AssemblyViewportProps {
   meshes: Record<string, KernelMesh>;
   parts: PlacedPart[];
@@ -125,6 +132,10 @@ export interface AssemblyViewportProps {
   clip?: ClipPlane | null;
   /** Section contours (world xyz triples) drawn over the cut. */
   sectionLines?: readonly Float32Array[];
+  /** Display state (docs/assembly/EXPLODE.md): visibility, colour, opacity and style per part, by path key. */
+  display?: Record<string, PartDisplay>;
+  /** Explode lines (trajectories of the moved components), world coordinates; thin dash-dot. */
+  explodeLines?: readonly Float32Array[];
 }
 
 const SECTION_COLOR = 0xd62828;
@@ -132,6 +143,8 @@ const HOVER_COLOR = 0xffd166;
 const BASE_COLOR = 0xb8c4d6;
 const SELECTED_COLOR = 0xff8c1a;
 const EDGE_COLOR = 0x1d2733;
+const EXPLODE_LINE_COLOR = 0x1b6ec2;
+
 const HIGHLIGHT_COLORS: Record<PartHighlight, number> = {
   interference: 0xe53935,
   touching: 0xf2c14e,
@@ -178,6 +191,8 @@ interface SceneState {
   refMeshes: THREE.Group;
   /** section contours */
   section: THREE.Group;
+  /** explode lines */
+  explode: THREE.Group;
   clip: THREE.Plane | null;
   label: { anchor: THREE.Vector3; element: HTMLDivElement } | null;
   framed: boolean;
@@ -281,6 +296,8 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
   onBoxSelect,
   clip = null,
   sectionLines,
+  display,
+  explodeLines,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const stateRef = useRef<SceneState | null>(null);
@@ -317,6 +334,8 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
     scene.add(refMeshesGroup);
     const sectionGroup = new THREE.Group();
     scene.add(sectionGroup);
+    const explodeGroup = new THREE.Group();
+    scene.add(explodeGroup);
     const render = () => {
       renderer.render(scene, camera);
       const label = stateRef.current?.label;
@@ -340,6 +359,7 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
       tools: toolsGroup,
       refMeshes: refMeshesGroup,
       section: sectionGroup,
+      explode: explodeGroup,
       clip: null,
       label: null,
       framed: false,
@@ -371,7 +391,7 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
       return raycaster;
     };
     const faceHit = (raycaster: THREE.Raycaster, skip?: (path: number[]) => boolean) => {
-      const objects = [...state.instances.values()].filter((i) => !skip || !skip(i.path)).map((i) => i.faces);
+      const objects = [...state.instances.values()].filter((i) => i.group.visible && (!skip || !skip(i.path))).map((i) => i.faces);
       const hit = raycaster.intersectObjects(objects, false).find((h) => !state.clip || state.clip.distanceToPoint(h.point) >= 0);
       if (!hit || hit.faceIndex === undefined) return null;
       const inst = state.instances.get(hit.object.userData.instance as string);
@@ -749,6 +769,7 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
       disposeObject(toolsGroup);
       disposeObject(refMeshesGroup);
       disposeObject(sectionGroup);
+      disposeObject(explodeGroup);
       state.label?.element.remove();
       for (const g of state.geometries.values()) g.dispose();
       renderer.dispose();
@@ -813,7 +834,9 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
         ]);
         faces.userData.instance = key;
         group.add(faces);
-        group.add(edgeLines(state.edgeBuffers.get(part.mesh)!, EDGE_COLOR));
+        const edges = edgeLines(state.edgeBuffers.get(part.mesh)!, EDGE_COLOR);
+        edges.name = 'part-edges';
+        group.add(edges);
         const highlight = new THREE.Group();
         group.add(highlight);
         const hover = new THREE.Group();
@@ -869,6 +892,7 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
     .map(([k, v]) => `${k}=${v}`)
     .join(',');
   const ghostKey = activeOccurrence ?? '';
+  const displayKey = JSON.stringify(display ?? {});
   const colorKey = Object.entries(partColors ?? {})
     .map(([k, v]) => `${k}=${v}`)
     .join(',');
@@ -876,20 +900,31 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
     const state = stateRef.current;
     if (!state) return;
     const shown: Record<string, string> = {};
+    const hidden: string[] = [];
     for (const inst of state.instances.values()) {
       const mesh = meshes[inst.meshKey];
       const h = highlights[inst.key];
-      const visual = partColors?.[inst.key];
+      const shownState = display?.[inst.key];
+      const visual = partColors?.[inst.key] ?? (shownState?.color ?? undefined);
       const hex = h ? HIGHLIGHT_COLORS[h] : visual ?? (inst.baseMaterial.userData.partColor as number) ?? BASE_COLOR;
       inst.baseMaterial.color.setHex(hex);
       // The components other than the one edited in context are transparent (still hit by the picking ray).
       const ghost = activeOccurrence !== null && activeOccurrence !== undefined && inst.path[0] !== activeOccurrence;
-      if (inst.baseMaterial.transparent !== ghost) {
-        inst.baseMaterial.transparent = ghost;
-        inst.baseMaterial.opacity = ghost ? GHOST_OPACITY : 1;
-        inst.baseMaterial.depthWrite = !ghost;
+      // Display state: opacity, wireframe and "hidden lines visible" make the faces see-through.
+      const style = shownState?.style ?? 'shaded';
+      const opacity = Math.min(ghost ? GHOST_OPACITY : 1, shownState?.opacity ?? 1) * (style === 'hiddenLinesVisible' ? 0.2 : 1);
+      const see = opacity < 1;
+      if (inst.baseMaterial.transparent !== see || inst.baseMaterial.opacity !== opacity) {
+        inst.baseMaterial.transparent = see;
+        inst.baseMaterial.opacity = opacity;
+        inst.baseMaterial.depthWrite = !see;
         inst.baseMaterial.needsUpdate = true;
       }
+      inst.group.visible = shownState?.visible ?? true;
+      if (!inst.group.visible) hidden.push(inst.key);
+      inst.faces.visible = style !== 'wireframe';
+      const edgeLine = inst.group.getObjectByName('part-edges');
+      if (edgeLine) edgeLine.visible = style !== 'shaded' || shownState === undefined;
       if (h || visual !== undefined) shown[inst.key] = `#${hex.toString(16).padStart(6, '0')}`;
       const faceSet = new Set<number>();
       const edgeSet = new Set<number>();
@@ -907,13 +942,19 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
         inst.highlight.add(edgeLines(packEdgePolylines(chosen), SELECTED_COLOR));
       }
     }
+    // The parts a display state hides and the styles it sets, for end-to-end tests.
+    state.renderer.domElement.parentElement?.setAttribute('data-display-hidden', hidden.sort().join(','));
+    state.renderer.domElement.parentElement?.setAttribute(
+      'data-display-styles',
+      JSON.stringify(Object.fromEntries(Object.entries(display ?? {}).map(([k, v]) => [k, v.style]))),
+    );
     // The colours that differ from the model's own, for end-to-end tests.
     state.renderer.domElement.parentElement?.setAttribute('data-part-colors', JSON.stringify(shown));
     state.renderer.domElement.parentElement?.setAttribute('data-context-active', activeOccurrence === null || activeOccurrence === undefined ? '' : String(activeOccurrence));
     state.render();
     // selectionKey, highlightKey and colorKey stand for the arrays.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [meshes, parts, selectionKey, highlightKey, colorKey, ghostKey]);
+  }, [meshes, parts, selectionKey, highlightKey, colorKey, ghostKey, displayKey]);
 
   // Box selection: the left button drags a rectangle, so it no longer orbits.
   useEffect(() => {
@@ -960,6 +1001,26 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
     state.renderer.domElement.parentElement?.setAttribute('data-section-lines', String(sectionLines?.length ?? 0));
     state.render();
   }, [sectionLines]);
+
+  // Explode lines: thin dash-dot trajectories (GOST 2.303 in the drawing; a dashed line here).
+  useEffect(() => {
+    const state = stateRef.current;
+    if (!state) return;
+    disposeObject(state.explode);
+    state.explode.clear();
+    for (const line of explodeLines ?? []) {
+      if (line.length < 6) continue;
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(line), 3));
+      const obj = new THREE.Line(geometry, new THREE.LineDashedMaterial({ color: EXPLODE_LINE_COLOR, dashSize: 4, gapSize: 1.5, depthTest: false }));
+      obj.computeLineDistances();
+      obj.renderOrder = 9;
+      obj.name = 'assembly-explode-line';
+      state.explode.add(obj);
+    }
+    state.renderer.domElement.parentElement?.setAttribute('data-explode-lines', String(explodeLines?.length ?? 0));
+    state.render();
+  }, [explodeLines]);
 
   // Measurement: lines and a label over the projection of its anchor.
   useEffect(() => {

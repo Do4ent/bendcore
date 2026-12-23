@@ -28,6 +28,7 @@ export type AssemblyPanel =
   | 'configurations'
   | 'compare'
   | 'visualization'
+  | 'display'
   | 'sensors';
 
 export const PANEL_ICONS: Record<AssemblyPanel, string> = {
@@ -47,6 +48,7 @@ export const PANEL_ICONS: Record<AssemblyPanel, string> = {
   configurations: 'configurations',
   compare: 'assembly-compare',
   visualization: 'assembly-visualize',
+  display: 'assembly-visualize',
   sensors: 'sensor',
 };
 
@@ -339,7 +341,7 @@ export function assemblyRibbon(
       label: t('ribbon.tab.analysis'),
       groups: [
         { id: 'check', label: t('ribbon.group.check'), items: [panel('interference'), panel('clearance'), panel('coaxiality'), panel('mass'), panel('bom'), panel('compare')] },
-        { id: 'presentation', label: t('ribbon.group.presentation'), items: [panel('explode'), panel('visualization')] },
+        { id: 'presentation', label: t('ribbon.group.presentation'), items: [panel('explode'), panel('display'), panel('visualization')] },
         { id: 'sensors', label: t('ribbon.group.sensors'), items: [panel('sensors')] },
         {
           id: 'measure',

@@ -63,6 +63,12 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_subassembly_edit.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_subassembly_edit PROPERTIES TIMEOUT 300)
+  # Exploded views of level 2 (rotation, radial, automatic, lines, animation), display states and
+  # the configuration columns fixation/position/colour with CSV and XLSX (docs/assembly/EXPLODE.md).
+  add_test(NAME wasm_assembly_explode
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_explode.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_explode PROPERTIES TIMEOUT 300)
   # Component configurations: two components of different configurations of one part document,
   # BOM and mass by configuration (docs/assembly/ASSEMBLY_DOCUMENT.md, "Исполнения деталей").
   add_test(NAME wasm_assembly_configurations
