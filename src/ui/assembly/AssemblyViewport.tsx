@@ -71,6 +71,22 @@ export interface AssemblyViewportHandle {
   faceClientPoint(path: number[], faceIndex: number): { x: number; y: number } | null;
   /** Unit view direction (camera → target), world. */
   viewDirection(): V3;
+  /** The camera of the view (animation keyframes, docs/assembly/MOTION.md). */
+  getCamera(): ViewCamera;
+  /** Moves the camera; redraws at once. */
+  setCamera(camera: ViewCamera): void;
+  /** Draws the scene now (a frame of a video export). */
+  renderNow(): void;
+  /** The canvas of the view (the source of a video export). */
+  canvas(): HTMLCanvasElement;
+}
+
+/** Position, target, up and the vertical field of view (degrees) of the camera. */
+export interface ViewCamera {
+  position: V3;
+  target: V3;
+  up: V3;
+  fov: number;
 }
 
 export interface DragAssist {
@@ -750,6 +766,29 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
         const d = new THREE.Vector3();
         camera.getWorldDirection(d);
         return [d.x, d.y, d.z];
+      },
+      getCamera() {
+        return {
+          position: [camera.position.x, camera.position.y, camera.position.z],
+          target: [controls.target.x, controls.target.y, controls.target.z],
+          up: [camera.up.x, camera.up.y, camera.up.z],
+          fov: camera.fov,
+        };
+      },
+      setCamera(c) {
+        camera.position.set(...c.position);
+        controls.target.set(...c.target);
+        camera.up.set(...c.up);
+        camera.fov = c.fov;
+        camera.updateProjectionMatrix();
+        controls.update();
+        render();
+      },
+      renderNow() {
+        render();
+      },
+      canvas() {
+        return renderer.domElement;
       },
     });
 

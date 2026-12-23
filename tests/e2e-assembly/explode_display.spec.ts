@@ -41,7 +41,7 @@ test('rotation step, lines, animation, automatic explode, display state, level-2
   const p0 = positionOf(await pageState(page), second.id);
 
   // A rotation step of the second block: 90 degrees about Z through the origin, no offset along the axis.
-  await page.getByTestId(`component-${second.id}`).click();
+  await page.getByTestId(`component-${second.id}`).locator('.as-name').click();
   await page.getByTestId('tab-explode').click();
   await expect(page.getByTestId('explode-panel')).toBeVisible();
   await page.getByTestId('explode-kind').selectOption('rotate');
@@ -108,7 +108,7 @@ test('rotation step, lines, animation, automatic explode, display state, level-2
   await page.getByTestId('display-style').selectOption('wireframe');
   await page.getByTestId('display-apply').click();
   await expect.poll(async () => (await pageState(page)).state?.displayStates[0].entries.length).toBe(1);
-  await page.getByTestId(`component-${second.id}`).click();
+  await page.getByTestId(`component-${second.id}`).locator('.as-name').click();
   await page.getByTestId('display-visible').selectOption('hide');
   await page.getByTestId('display-apply').click();
   await expect.poll(async () => (await pageState(page)).state?.displayStates[0].entries.length).toBe(2);

@@ -412,9 +412,11 @@ kernel::Result<Mate> prepareMate(Mate m) {
             if (!ea.hasDirection() || !eb.hasDirection()) {
                 return fail(ErrorCode::InvalidInput, m, "both entities need a direction, got " + pairName(m));
             }
-            if (!(m.value > 1e-6 && m.value < std::numbers::pi - 1e-6)) {
+            // The oriented angle is a signed angle about the reference direction: any finite value is valid
+            // (a motor of the motion study turns it through full revolutions, docs/assembly/MOTION.md).
+            if (m.c ? !std::isfinite(m.value) : !(m.value > 1e-6 && m.value < std::numbers::pi - 1e-6)) {
                 return fail(ErrorCode::InvalidInput, m,
-                            "angle must lie in (0, pi); use Parallel for 0 or pi");
+                            m.c ? "oriented angle must be finite" : "angle must lie in (0, pi); use Parallel for 0 or pi");
             }
             if (m.c) {
                 if (!m.c->entity.hasDirection()) {

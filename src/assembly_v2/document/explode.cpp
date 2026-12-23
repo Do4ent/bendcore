@@ -3,6 +3,7 @@
 // (docs/assembly/EXPLODE.md; раздел 7 docs/assembly/ASSEMBLY_DOCUMENT.md).
 
 #include <bendcore/assembly_v2/assembly_document.hpp>
+#include <bendcore/assembly_v2/motion.hpp>
 
 #include <BRepBndLib.hxx>
 #include <Bnd_Box.hxx>
@@ -372,7 +373,7 @@ Result<std::vector<ExplodeLine>> explodeLines(const AssemblyDocument& document, 
 double explodeProgressAt(const ExplodedView& view, double t, bool assemble) {
     const double duration = view.animation.duration > 0.0 ? view.animation.duration : 1.0;
     double u = std::isfinite(t) ? std::clamp(t / duration, 0.0, 1.0) : 0.0;
-    if (view.animation.easing == ExplodeEasing::EaseInOut) u = u * u * (3.0 - 2.0 * u);
+    if (view.animation.easing == ExplodeEasing::EaseInOut) u = easeSmooth(u);  // the same curve as the keyframes
     return view.fullProgress() * (assemble ? 1.0 - u : u);
 }
 

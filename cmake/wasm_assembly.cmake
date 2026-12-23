@@ -93,6 +93,12 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_collision.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_collision PROPERTIES TIMEOUT 300)
+  # Motion study: motors, laws, samples with velocity and acceleration, collisions along the motion, trajectory
+  # as a sketch curve, keyframe animation, format v19 (docs/assembly/MOTION.md).
+  add_test(NAME wasm_assembly_motion
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_motion.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_motion PROPERTIES TIMEOUT 600)
   # Assembly configurations: composition, BOM, DOF, switching, CSV, undo, nested subassembly
   # (docs/assembly/ASSEMBLY_DOCUMENT.md, section 8.2).
   add_test(NAME wasm_assembly_design_table
