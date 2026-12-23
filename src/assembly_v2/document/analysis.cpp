@@ -58,24 +58,29 @@ struct LocalMass {
     double area = 0.0;
 };
 
-Result<LocalMass> localMass(const Definition& d) {
+// `machined`: the shape after the assembly features (with the volume before them), else null.
+Result<LocalMass> localMass(const Definition& d, const MachinedPart* machined = nullptr) {
     LocalMass out;
     const PartProperties& pr = d.properties;
     const std::string label = "part '" + d.name + "': ";
     if (pr.density && !(*pr.density >= 0.0)) return Error{ErrorCode::InvalidInput, label + "negative density"};
     // Geometry at a density of 1000 kg/m^3 (the scale does not matter: mass and tensor are rescaled).
     const bool useDensity = !pr.massOverride && pr.density && *pr.density > 0.0;
-    auto base = kernel::computeMassProperties(kernel::Shape(d.shape), useDensity ? *pr.density : 1000.0);
+    auto base = kernel::computeMassProperties(kernel::Shape(machined ? machined->shape : d.shape), useDensity ? *pr.density : 1000.0);
     if (!base) return Error{base.error().code, label + base.error().message};
     out.props = base.value();
     out.volume = out.props.volume;
     out.area = out.props.area;
     if (pr.massOverride) {
-        const double k = *pr.massOverride / out.props.mass;
-        out.props.mass = *pr.massOverride;
+        // A machined purchased part loses the same share of its mass as of its volume.
+        const double mass = machined && machined->originalVolume > 0.0
+                                ? *pr.massOverride * machined->volume / machined->originalVolume
+                                : *pr.massOverride;
+        const double k = mass / out.props.mass;
+        out.props.mass = mass;
         for (auto& row : out.props.inertiaAtCenter)
             for (double& v : row) v *= k;
-        if (pr.centerOfMassOverride) out.props.centerOfMass = *pr.centerOfMassOverride;
+        if (pr.centerOfMassOverride && !machined) out.props.centerOfMass = *pr.centerOfMassOverride;
         auto axes = kernel::principalAxes(out.props.inertiaAtCenter);
         if (!axes) return Error{axes.error().code, label + axes.error().message};
         out.props.principal = axes.value();
@@ -94,6 +99,10 @@ Result<AssemblyMassReport> computeAssemblyMass(const AssemblyDocument& document)
     if (!placed) return placed.error();
     AssemblyMassReport rep;
     std::map<DefinitionId, LocalMass> cache;
+    auto machined = document.machinedParts();
+    if (!machined) return machined.error();
+    std::map<OccurrencePath, const MachinedPart*> machinedByPath;
+    for (const MachinedPart& m : machined.value()) machinedByPath[m.path] = &m;
     struct Accum {
         std::vector<kernel::MassProperties> known;
         double volume = 0.0;
@@ -111,7 +120,13 @@ Result<AssemblyMassReport> computeAssemblyMass(const AssemblyDocument& document)
                 if (!lm) return lm.error();
                 it = cache.emplace(p.definition, std::move(lm).value()).first;
             }
-            const LocalMass& lm = it->second;
+            std::optional<LocalMass> own;
+            if (const auto m = machinedByPath.find(p.path); m != machinedByPath.end()) {
+                auto value = localMass(document.definition(p.definition), m->second);
+                if (!value) return value.error();
+                own = std::move(value).value();
+            }
+            const LocalMass& lm = own ? *own : it->second;
             std::optional<kernel::MassProperties> world;
             if (lm.known) {
                 auto w = kernel::transformed(lm.props, toLocation(p.world).Transformation());

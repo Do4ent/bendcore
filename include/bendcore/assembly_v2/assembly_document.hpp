@@ -21,6 +21,7 @@
 #include <bendcore/modeling/saved_views.hpp>
 
 #include <TopLoc_Location.hxx>
+#include <BRepTools_History.hxx>
 #include <TopoDS_Shape.hxx>
 
 #include <array>
@@ -431,6 +432,11 @@ struct GeometryRef {
     // с пустым path даёт path = {вхождение экземпляра}.
     std::optional<PatternInstanceRef> instance;
 };
+
+}  // namespace bendcore::assembly_v2
+#define BENDCORE_ASSEMBLY_FEATURES_AFTER_GEOMETRY_REF
+#include <bendcore/assembly_v2/assembly_features.hpp>
+namespace bendcore::assembly_v2 {
 
 struct MateSpec {
     MateType type = MateType::Coincident;
@@ -1065,6 +1071,17 @@ struct PlacedOccurrence {
     // (fasteners.hpp, модель крепежа с осью Z). Нужно фильтру «крепёж в отверстиях».
     bool fastener = false;
     bool skeleton = false;  // reference geometry of a skeleton (listed only on request)
+    bool machined = false;  // shape changed by assembly features (B3)
+};
+
+// Shape of a component after the assembly features, in the frame of its definition.
+struct MachinedPart {
+    OccurrencePath path;
+    DefinitionId definition = 0;
+    TopoDS_Shape shape;
+    opencascade::handle<BRepTools_History> history;  // definition elements -> elements of `shape`
+    double volume = 0.0;          // mm^3
+    double originalVolume = 0.0;  // mm^3
 };
 
 // ---- разнесённый вид
@@ -1934,6 +1951,7 @@ public:
     // v21 — адаптивные детали и встроенный несохранённый документ детали: у детали с источником "pendingPartDocument" — текст
     // документа детали, правленного в контексте и ещё не сохранённого в файл источника (раздел 11).
     // v22 - B2: skeleton definitions ("skeleton": true) and the layout sketch ("layout").
+    // v24 - B3: assembly features "assemblyFeatures" and hole series "holeSeries".
     // v25 - D2a: engineering generators "generators" and "next"."generator" (docs/assembly/GENERATORS.md).
     static constexpr int kFormatVersion = 25;
 
@@ -2025,6 +2043,36 @@ public:
     kernel::Result<LayoutPartsReport> updateLayoutParts(std::optional<double> thickness = std::nullopt,
                                                         const std::map<modeling::SketchEntityId, int>& levels = {});
 
+    // ---- assembly features (B3, format v24, docs/assembly/ASSEMBLY_FEATURES.md). They change the shapes
+    // of the components in this assembly only (placedParts, BOM, mass, interference, STEP, drawings), never
+    // the part documents. InvalidInput: bad sizes, no target, no edge, the feature changes nothing.
+    const std::vector<AssemblyFeature>& assemblyFeatures() const noexcept { return features_; }
+    kernel::Result<std::string> addAssemblyFeature(AssemblyFeature feature);
+    Status editAssemblyFeature(const std::string& id, AssemblyFeature feature);
+    Status removeAssemblyFeature(const std::string& id);
+    Status setAssemblyFeatureSuppressed(const std::string& id, bool suppressed);
+    // Problems and the number of changed parts of every feature at the current positions.
+    kernel::Result<std::vector<AssemblyFeatureStatus>> assemblyFeatureStatus() const;
+    // Parts changed by the features at the current positions (empty: no features).
+    kernel::Result<std::vector<MachinedPart>> machinedParts() const;
+
+    // ---- hole series (B3): a hole through a stack of parts, written into every part document and linked.
+    const std::vector<HoleSeries>& holeSeries() const noexcept { return series_; }
+    const HoleSeries* findHoleSeries(const std::string& id) const;
+    // InvalidInput: parts (at least one, no repeats, each with a part document), size or row not in the
+    // table, the axis does not cross a part, a coaxial hole of another diameter. No change on error.
+    kernel::Result<std::string> addHoleSeries(const HoleSeriesSpec& spec);
+    // New parameters or new positions: the linked operations are updated, those of parts that left the
+    // series removed. The fasteners of the series are removed (fasteners::updateSeries puts them back).
+    Status updateHoleSeries(const std::string& id, const HoleSeriesSpec& spec);
+    // Removes the operations of the series from the part documents and its fasteners.
+    Status removeHoleSeries(const std::string& id);
+    // True: the components moved, the linked holes are at their old positions.
+    kernel::Result<bool> holeSeriesStale(const std::string& id) const;
+    // Measured stack of the series at the current positions. InvalidInput: a part has no coaxial hole.
+    kernel::Result<SeriesStack> holeSeriesStack(const std::string& id) const;
+    Status setSeriesFastener(const std::string& id, std::optional<SeriesFastener> fastener);
+
     // ---- обмен STEP (структура, имена, цвета, положения; сопряжения в STEP не пишутся)
     kernel::Result<kernel::AssemblyDocument> toXcaf() const;
     static kernel::Result<AssemblyDocument> fromXcaf(const kernel::AssemblyDocument& xcaf);
@@ -2112,6 +2160,23 @@ private:
     kernel::Result<SolverModel> buildSolverModelWith(const std::set<OccurrenceId>& extraInstances) const;
     kernel::Result<PatternId> addPattern(PatternKind kind, OccurrenceId seed, std::optional<OccurrenceId> reference,
                                          PatternSpec spec);
+    // Applies the features to the placed parts (shape and `machined`), collecting the machined shapes.
+    Status machine(std::vector<PlacedOccurrence>& parts, std::vector<MachinedPart>* machined,
+                   std::map<std::string, AssemblyFeatureStatus>* status) const;
+    Status checkAssemblyFeature(const AssemblyFeature& feature) const;
+    // Replaces the index of a stored face or edge reference by its persistent name: the holes of a series
+    // renumber the elements of the part they are written into.
+    void storeByName(GeometryRef& ref) const;
+    // InvalidInput: the face of the placement is gone or not planar, the direction is zero.
+    kernel::Result<PlacementFrame> resolvePlacement(const FeaturePlacement& placement) const;
+    // Writes (or updates) the hole operations of a series; `old` are the members of the previous state.
+    Status writeSeries(HoleSeries& series, const std::vector<HoleSeriesMember>& old);
+    // Removes the operations of `members` that are not used by `keep`.
+    Status removeSeriesOperations(const std::vector<HoleSeriesMember>& members, const std::vector<HoleSeriesMember>& keep);
+    std::vector<AssemblyFeature> features_;
+    std::vector<HoleSeries> series_;
+    mutable std::map<std::string, std::shared_ptr<const MachinedPart>> machiningCache_;
+    mutable std::map<std::string, std::vector<std::pair<std::string, std::string>>> machiningNotes_;
     void collectPlaced(DefinitionId def, const Transform& world, OccurrencePath& path, const std::string& prefix,
                        const std::map<OccurrenceId, Transform>* overrides,
                        const std::map<OccurrencePath, Transform>* nested, const Transform& carry,

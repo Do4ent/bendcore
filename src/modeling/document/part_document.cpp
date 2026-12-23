@@ -741,7 +741,19 @@ Status PartDocument::removeFeature(const std::string& id) {
     nodes_.erase(nodes_.begin() + static_cast<std::ptrdiff_t>(*idx));
     if (rollback_ && *idx < *rollback_) --*rollback_;
     removeColumns(ConfigurationColumnKind::Suppression, id);
+    std::erase_if(seriesLinks_, [&](const SavedSeriesLink& l) { return l.feature == id; });
     recordEdit("remove " + id, std::move(before));
+    return std::monostate{};
+}
+
+Status PartDocument::setSeriesLink(const std::string& feature, const std::string& series, const std::string& role) {
+    if (!indexOf(feature)) return fail(ErrorCode::InvalidInput, "no feature '" + feature + "'");
+    if (series.empty() || (role != "clearance" && role != "tapped"))
+        return fail(ErrorCode::InvalidInput, "a hole series link needs a series id and the role clearance or tapped");
+    State before = captureState();
+    std::erase_if(seriesLinks_, [&](const SavedSeriesLink& l) { return l.feature == feature; });
+    seriesLinks_.push_back({feature, series, role});
+    recordEdit("link " + feature + " to " + series, std::move(before));
     return std::monostate{};
 }
 

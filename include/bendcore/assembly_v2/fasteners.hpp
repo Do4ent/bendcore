@@ -302,4 +302,31 @@ kernel::Result<std::vector<StackPlacement>> insertFastenerStacks(AssemblyDocumen
                                                                  const FastenerStack& stack,
                                                                  const std::vector<HoleSite>& sites);
 
+// ---- smart fasteners of a hole series (B3, docs/assembly/ASSEMBLY_FEATURES.md)
+
+// Row of nominal lengths of the bolts and screws of a standard, mm, ascending (empty for other
+// kinds). Entered by hand and not checked against the standard (verified = false).
+std::vector<double> standardLengths(FastenerStandard standard);
+// Standard by its designation ("ISO 4017"), nullopt - unknown.
+std::optional<FastenerStandard> standardFromString(const std::string& text);
+
+struct SmartFastenerReport {
+    double grip = 0.0;      // from the first entry face to the last exit face (tapped: to the tapped part), mm
+    double required = 0.0;  // shortest length that satisfies the stack, mm
+    double length = 0.0;    // chosen length of the row, mm
+    std::string screwStandard;  // ISO 4014 is replaced by ISO 4017 when the length needs the full thread
+    std::string screwDesignation;
+    std::vector<StackPlacement> placements;
+};
+
+// Puts a bolt with washers and a nut (or a screw into the tapped part) into the series, the length
+// being the first of the row not shorter than grip + washers + nut height + protrusion (in pitches);
+// for a tapped last part: clearance thickness + washer + thread engagement. The previous fasteners of
+// the series are removed. InvalidInput: no series, a nut with a tapped series or no nut with a through
+// one, unknown standard, protrusion outside 1..3 pitches, no length of the row fits. No change on error.
+kernel::Result<SmartFastenerReport> insertSmartFastener(AssemblyDocument& document, const std::string& series,
+                                                        const SeriesFastener& fastener);
+// updateHoleSeries, then the fasteners of the series are placed again (the length may change).
+Status updateSeriesWithFasteners(AssemblyDocument& document, const std::string& series, const HoleSeriesSpec& spec);
+
 }  // namespace bendcore::assembly_v2::fasteners

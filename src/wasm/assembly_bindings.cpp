@@ -1244,6 +1244,281 @@ val motorToJs(const a::AssemblyDocument& doc, const a::AssemblyMotor& e);
 val motionStudyToJs(const a::MotionStudySettings& st);
 val animationToJs(const a::AssemblyAnimation& an);
 
+// ------------------------------------------------------------------ assembly features and hole series (B3)
+
+val stateToJs(const Session& s);
+
+a::Vec3 requireVector(const val& v, const std::string& what) {
+    const auto items = arrayItems(v, what);
+    if (items.size() != 3) throw InputError(what + " must be [x, y, z]");
+    return {requireNumber(items[0], what), requireNumber(items[1], what), requireNumber(items[2], what)};
+}
+
+val vectorToJs(const a::Vec3& v) {
+    val out = val::array();
+    for (int i = 0; i < 3; ++i) out.call<void>("push", v[i]);
+    return out;
+}
+
+a::FeaturePlacement placementOfFeature(const val& v, const std::string& what) {
+    a::FeaturePlacement out;
+    if (!present(v)) return out;
+    if (present(v["face"])) out.face = refFromJs(v["face"], what + ".face");
+    out.u = optionalNumber(v, "u", 0.0, what);
+    out.v = optionalNumber(v, "v", 0.0, what);
+    if (present(v["origin"])) out.origin = requireVector(v["origin"], what + ".origin");
+    if (present(v["normal"])) out.normal = requireVector(v["normal"], what + ".normal");
+    if (present(v["x"])) out.xAxis = requireVector(v["x"], what + ".x");
+    return out;
+}
+
+val featurePlacementToJs(const a::FeaturePlacement& p) {
+    val out = val::object();
+    out.set("face", p.face ? refToJs(*p.face) : val::null());
+    out.set("u", p.u);
+    out.set("v", p.v);
+    out.set("origin", vectorToJs(p.origin));
+    out.set("normal", vectorToJs(p.normal));
+    out.set("x", vectorToJs(p.xAxis));
+    return out;
+}
+
+std::vector<a::OccurrencePath> featurePaths(const val& v, const std::string& what) {
+    std::vector<a::OccurrencePath> out;
+    if (!present(v)) return out;
+    for (const val& p : arrayItems(v, what)) out.push_back(pathFromJs(p, what + "[]"));
+    return out;
+}
+
+val featurePathsToJs(const std::vector<a::OccurrencePath>& paths) {
+    val out = val::array();
+    for (const a::OccurrencePath& p : paths) out.call<void>("push", idArray(p));
+    return out;
+}
+
+a::AssemblyFeature featureFromJs(const val& v) {
+    if (!isObject(v)) throw InputError("feature must be an object");
+    a::AssemblyFeature f;
+    const std::string kind = requireString(v["kind"], "feature.kind");
+    const auto k = a::assemblyFeatureKindFromString(kind);
+    if (!k) throw InputError("feature.kind: unknown kind '" + kind + "' (cut, hole, fillet, chamfer)");
+    f.kind = *k;
+    f.name = optionalString(v, "name", "", "feature");
+    f.targets = featurePaths(v["targets"], "feature.targets");
+    f.placement = placementOfFeature(v["placement"], "feature.placement");
+    const std::string profile = optionalString(v, "profile", "rectangle", "feature");
+    if (profile != "rectangle" && profile != "circle") throw InputError("feature.profile: rectangle or circle");
+    f.profile = profile == "circle" ? a::CutProfile::Circle : a::CutProfile::Rectangle;
+    const std::string hole = optionalString(v, "holeType", "simple", "feature");
+    if (hole != "simple" && hole != "counterbore" && hole != "countersink")
+        throw InputError("feature.holeType: simple, counterbore or countersink");
+    f.holeType = hole == "counterbore"   ? a::AssemblyHoleType::Counterbore
+                 : hole == "countersink" ? a::AssemblyHoleType::Countersink
+                                         : a::AssemblyHoleType::Simple;
+    f.width = optionalNumber(v, "width", f.width, "feature");
+    f.height = optionalNumber(v, "height", f.height, "feature");
+    f.diameter = optionalNumber(v, "diameter", f.diameter, "feature");
+    f.depth = optionalNumber(v, "depth", f.depth, "feature");
+    f.headDiameter = optionalNumber(v, "headDiameter", f.headDiameter, "feature");
+    f.headDepth = optionalNumber(v, "headDepth", f.headDepth, "feature");
+    f.headAngle = optionalNumber(v, "headAngle", f.headAngle, "feature");
+    f.radius = optionalNumber(v, "radius", f.radius, "feature");
+    f.distance = optionalNumber(v, "distance", f.distance, "feature");
+    if (present(v["edges"]))
+        for (const val& e : arrayItems(v["edges"], "feature.edges")) f.edges.push_back(refFromJs(e, "feature.edges[]"));
+    return f;
+}
+
+val assemblyFeaturesToJs(const a::AssemblyDocument& doc) {
+    val out = val::array();
+    if (doc.assemblyFeatures().empty()) return out;
+    const auto statuses = doc.assemblyFeatureStatus();
+    for (std::size_t i = 0; i < doc.assemblyFeatures().size(); ++i) {
+        const a::AssemblyFeature& f = doc.assemblyFeatures()[i];
+        val x = val::object();
+        x.set("id", f.id);
+        x.set("name", f.name);
+        x.set("kind", std::string(a::toString(f.kind)));
+        x.set("suppressed", f.suppressed);
+        x.set("targets", featurePathsToJs(f.targets));
+        x.set("placement", featurePlacementToJs(f.placement));
+        x.set("profile", std::string(f.profile == a::CutProfile::Circle ? "circle" : "rectangle"));
+        x.set("holeType", std::string(f.holeType == a::AssemblyHoleType::Counterbore   ? "counterbore"
+                                      : f.holeType == a::AssemblyHoleType::Countersink ? "countersink"
+                                                                                       : "simple"));
+        x.set("width", f.width);
+        x.set("height", f.height);
+        x.set("diameter", f.diameter);
+        x.set("depth", f.depth);
+        x.set("headDiameter", f.headDiameter);
+        x.set("headDepth", f.headDepth);
+        x.set("headAngle", f.headAngle);
+        x.set("radius", f.radius);
+        x.set("distance", f.distance);
+        val edges = val::array();
+        for (const a::GeometryRef& e : f.edges) edges.call<void>("push", refToJs(e));
+        x.set("edges", edges);
+        val messages = val::array();
+        int machined = 0;
+        if (statuses) {
+            for (const std::string& m : statuses.value()[i].messages) messages.call<void>("push", m);
+            machined = statuses.value()[i].machined;
+        }
+        x.set("messages", messages);
+        x.set("machined", machined);
+        out.call<void>("push", x);
+    }
+    return out;
+}
+
+a::HoleSeriesSpec seriesFromJs(const val& v) {
+    if (!isObject(v)) throw InputError("series must be an object");
+    a::HoleSeriesSpec s;
+    s.name = optionalString(v, "name", "", "series");
+    s.thread = static_cast<int>(optionalNumber(v, "thread", s.thread, "series"));
+    s.pitch = optionalNumber(v, "pitch", 0.0, "series");
+    s.standard = optionalString(v, "standard", s.standard, "series");
+    s.row = static_cast<int>(optionalNumber(v, "row", s.row, "series"));
+    s.tappedLast = optionalBool(v, "tappedLast", true, "series");
+    s.threadDepth = optionalNumber(v, "threadDepth", 0.0, "series");
+    s.start = placementOfFeature(v["start"], "series.start");
+    s.parts = featurePaths(v["parts"], "series.parts");
+    return s;
+}
+
+val holeSeriesToJs(const a::AssemblyDocument& doc) {
+    val out = val::array();
+    for (const a::HoleSeries& h : doc.holeSeries()) {
+        val x = val::object();
+        x.set("id", h.id);
+        x.set("name", h.spec.name);
+        x.set("thread", h.spec.thread);
+        x.set("pitch", h.spec.pitch);
+        x.set("standard", h.spec.standard);
+        x.set("row", h.spec.row);
+        x.set("tappedLast", h.spec.tappedLast);
+        x.set("threadDepth", h.spec.threadDepth);
+        x.set("start", featurePlacementToJs(h.spec.start));
+        x.set("parts", featurePathsToJs(h.spec.parts));
+        val members = val::array();
+        for (const a::HoleSeriesMember& m : h.members) {
+            val y = val::object();
+            y.set("path", idArray(m.path));
+            y.set("role", std::string(m.role == a::SeriesHoleRole::Tapped ? "tapped" : "clearance"));
+            y.set("feature", m.featureId);
+            members.call<void>("push", y);
+        }
+        x.set("members", members);
+        const auto stale = doc.holeSeriesStale(h.id);
+        x.set("stale", stale && stale.value());
+        if (h.fastener) {
+            val y = val::object();
+            y.set("screw", h.fastener->screwStandard);
+            y.set("nut", h.fastener->nutStandard);
+            y.set("headWasher", h.fastener->headWasherStandard);
+            y.set("nutWasher", h.fastener->nutWasherStandard);
+            y.set("protrusionPitches", h.fastener->protrusionPitches);
+            y.set("engagement", h.fastener->engagement);
+            y.set("strengthClass", h.fastener->strengthClass);
+            y.set("length", h.fastener->length);
+            val ids = val::array();
+            for (const a::OccurrenceId id : h.fastener->occurrences) ids.call<void>("push", static_cast<double>(id));
+            y.set("occurrences", ids);
+            x.set("fastener", y);
+        } else {
+            x.set("fastener", val::null());
+        }
+        out.call<void>("push", x);
+    }
+    return out;
+}
+
+val asmAddAssemblyFeature(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        const a::AssemblyFeature f = featureFromJs(spec);
+        std::string id;
+        edit(s, "Assembly feature", [&](a::AssemblyDocument& d) { id = take(d.addAssemblyFeature(f)); }, false);
+        val out = val::object();
+        out.set("id", id);
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
+val asmEditAssemblyFeature(std::uint32_t handle, std::string id, val spec) {
+    return withSession(handle, [&](Session& s) {
+        const a::AssemblyFeature f = featureFromJs(spec);
+        edit(s, "Edit assembly feature", [&](a::AssemblyDocument& d) { check(d.editAssemblyFeature(id, f)); }, false);
+        return success(stateToJs(s));
+    });
+}
+
+val asmRemoveAssemblyFeature(std::uint32_t handle, std::string id) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, "Remove assembly feature", [&](a::AssemblyDocument& d) { check(d.removeAssemblyFeature(id)); }, false);
+        return success(stateToJs(s));
+    });
+}
+
+val asmSuppressAssemblyFeature(std::uint32_t handle, std::string id, bool suppressed) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, "Suppress assembly feature",
+             [&](a::AssemblyDocument& d) { check(d.setAssemblyFeatureSuppressed(id, suppressed)); }, false);
+        return success(stateToJs(s));
+    });
+}
+
+val asmAddHoleSeries(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        const a::HoleSeriesSpec h = seriesFromJs(spec);
+        std::string id;
+        edit(s, "Hole series", [&](a::AssemblyDocument& d) { id = take(d.addHoleSeries(h)); });
+        val out = val::object();
+        out.set("id", id);
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
+val asmUpdateHoleSeries(std::uint32_t handle, std::string id, val spec) {
+    return withSession(handle, [&](Session& s) {
+        const a::HoleSeriesSpec h = seriesFromJs(spec);
+        edit(s, "Edit hole series", [&](a::AssemblyDocument& d) { check(a::fasteners::updateSeriesWithFasteners(d, id, h)); });
+        return success(stateToJs(s));
+    });
+}
+
+val asmRemoveHoleSeries(std::uint32_t handle, std::string id) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, "Remove hole series", [&](a::AssemblyDocument& d) { check(d.removeHoleSeries(id)); });
+        return success(stateToJs(s));
+    });
+}
+
+val asmSmartFastener(std::uint32_t handle, std::string id, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("fastener must be an object");
+        a::SeriesFastener f;
+        f.screwStandard = optionalString(spec, "screw", f.screwStandard, "fastener");
+        f.nutStandard = optionalString(spec, "nut", "", "fastener");
+        f.headWasherStandard = optionalString(spec, "headWasher", "", "fastener");
+        f.nutWasherStandard = optionalString(spec, "nutWasher", "", "fastener");
+        f.protrusionPitches = optionalNumber(spec, "protrusionPitches", f.protrusionPitches, "fastener");
+        f.engagement = optionalNumber(spec, "engagement", f.engagement, "fastener");
+        f.strengthClass = optionalString(spec, "strengthClass", "", "fastener");
+        a::fasteners::SmartFastenerReport r;
+        edit(s, "Smart fastener", [&](a::AssemblyDocument& d) { r = take(a::fasteners::insertSmartFastener(d, id, f)); });
+        val out = val::object();
+        out.set("length", r.length);
+        out.set("required", r.required);
+        out.set("grip", r.grip);
+        out.set("screw", r.screwStandard);
+        out.set("designation", r.screwDesignation);
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
 val stateToJs(const Session& s) {
     const a::AssemblyDocument& doc = s.active();
     const a::DocumentSolveReport report = currentReport(doc);
@@ -1489,6 +1764,8 @@ val stateToJs(const Session& s) {
     out.set("context", contextToJs(s));
     out.set("externalLinks", externalLinksToJs(doc));
     out.set("layout", layoutToJs(doc));
+    out.set("assemblyFeatures", assemblyFeaturesToJs(doc));
+    out.set("holeSeries", holeSeriesToJs(doc));
     out.set("dependencyCycle", dependencyCycleToJs(doc));
     out.set("externalChanges", externalChangesToJs(doc));
     out.set("dragging", s.drag ? val(static_cast<double>(s.dragOccurrence)) : val::null());
@@ -1673,8 +1950,16 @@ std::string meshKeyOfDefinition(const a::Definition& def) {
     return def.shape.IsNull() ? std::string() : meshKeyOf(def.shape);
 }
 
+// Components changed by the assembly features, keyed by path.
+std::map<a::OccurrencePath, a::MachinedPart> machinedByPath(const a::AssemblyDocument& doc) {
+    std::map<a::OccurrencePath, a::MachinedPart> out;
+    for (a::MachinedPart& m : take(doc.machinedParts())) out.emplace(m.path, std::move(m));
+    return out;
+}
+
 val placedToJs(const a::AssemblyDocument& doc, const std::vector<a::PlacedOccurrence>& placed) {
     val list = val::array();
+    const auto machined = machinedByPath(doc);
     for (const a::PlacedOccurrence& p : placed) {
         const a::Definition& def = doc.definitionInfo(p.definition);
         val x = val::object();
@@ -1682,7 +1967,8 @@ val placedToJs(const a::AssemblyDocument& doc, const std::vector<a::PlacedOccurr
         x.set("pathName", p.pathName);
         x.set("definition", static_cast<double>(p.definition));
         x.set("skeleton", p.skeleton);
-        const std::string mesh = meshKeyOfDefinition(def);
+        const auto own = machined.find(p.path);
+        const std::string mesh = own != machined.end() ? meshKeyOf(own->second.shape) : meshKeyOfDefinition(def);
         x.set("mesh", mesh.empty() ? val::null() : val(mesh));
         x.set("world", transformToJs(p.world));
         std::optional<k::AssemblyColor> color = def.color;
@@ -2638,6 +2924,9 @@ val asmDispose(std::uint32_t handle) {
     for (const auto& [h, s] : sessions())
         for (const a::Definition& d : s->history.document().definitions())
             if (!d.shape.IsNull()) used.insert(d.shape.TShape().get());
+    for (const auto& [h, s] : sessions())
+        if (const auto machined = s->history.document().machinedParts())
+            for (const a::MachinedPart& part : machined.value()) used.insert(part.shape.TShape().get());
     for (auto it = meshKeys().begin(); it != meshKeys().end();) {
         if (!used.count(it->first)) it = meshKeys().erase(it);
         else ++it;
@@ -4626,6 +4915,53 @@ val cachedMeshToJs(const a::GeometryCache& cache, std::size_t level) {
     return mesh;
 }
 
+// Mesh of a machined component. Face and edge numbers are those of the definition (the history of
+// the features), so picks keep working for mates; faces and edges made by the features get numbers
+// past the end of the definition, which no reference accepts.
+val machinedMeshToJs(const a::Definition& def, const a::MachinedPart& part, const k::TessellationParams& p) {
+    k::Mesh mesh = take(k::tessellate(k::Shape(part.shape), p));
+    const k::TopologyIndex own = take(k::TopologyIndex::build(k::Shape(part.shape)));
+    std::vector<std::int64_t> faces(own.faces().size(), -1), edges(own.edges().size(), -1);
+    auto mapElements = [&](m::ElementKind kind, std::size_t count, std::vector<std::int64_t>& into) {
+        for (std::size_t i = 0; i < count; ++i) {
+            const TopoDS_Shape element = a::elementAt(*def.topology, kind, static_cast<std::uint32_t>(i));
+            if (part.history->IsRemoved(element)) continue;
+            const auto& images = part.history->Modified(element);
+            std::vector<TopoDS_Shape> targets;
+            if (images.IsEmpty()) targets.push_back(element);
+            for (const TopoDS_Shape& image : images) targets.push_back(image);
+            for (const TopoDS_Shape& t : targets) {
+                const auto index = kind == m::ElementKind::Face ? own.faceIndex(t) : own.edgeIndex(t);
+                if (index && into[*index] < 0) into[*index] = static_cast<std::int64_t>(i);
+            }
+        }
+    };
+    if (def.topology) {
+        mapElements(m::ElementKind::Face, def.topology->faces().size(), faces);
+        mapElements(m::ElementKind::Edge, def.topology->edges().size(), edges);
+    }
+    std::int64_t nextFace = def.topology ? static_cast<std::int64_t>(def.topology->faces().size()) : 0;
+    std::int64_t nextEdge = def.topology ? static_cast<std::int64_t>(def.topology->edges().size()) : 0;
+    for (std::int64_t& f : faces)
+        if (f < 0) f = nextFace++;
+    for (std::int64_t& e : edges)
+        if (e < 0) e = nextEdge++;
+    for (k::FaceSpan& s : mesh.faceSpans)
+        s.faceIndex = static_cast<decltype(s.faceIndex)>(faces.at(static_cast<std::size_t>(s.faceIndex)));
+    for (k::EdgePolyline& poly : mesh.edgePolylines)
+        poly.edgeIndex = static_cast<decltype(poly.edgeIndex)>(edges.at(static_cast<std::size_t>(poly.edgeIndex)));
+    val out = meshToJs(mesh);
+    // Geometry types for the selection filters, by the numbers of the mesh.
+    val faceTypes = val::array(), edgeTypes = val::array();
+    for (std::size_t i = 0; i < own.faces().size(); ++i)
+        faceTypes.set(static_cast<double>(faces[i]), std::string(k::toString(own.faces()[i].surface)));
+    for (std::size_t i = 0; i < own.edges().size(); ++i)
+        edgeTypes.set(static_cast<double>(edges[i]), std::string(k::toString(own.edges()[i].curve)));
+    out.set("faceTypes", faceTypes);
+    out.set("edgeTypes", edgeTypes);
+    return out;
+}
+
 val asmTessellate(std::uint32_t handle, val options) {
     return withSession(handle, [&](Session& s) {
         const a::AssemblyDocument& doc = s.active();
@@ -4652,7 +4988,14 @@ val asmTessellate(std::uint32_t handle, val options) {
         auto placed = take(placedWith(doc, overridesFromJs(doc, options)));
         val meshes = val::object();
         std::set<a::DefinitionId> done;
+        const auto machined = machinedByPath(doc);
         for (const a::PlacedOccurrence& pl : placed) {
+            if (const auto own = machined.find(pl.path); own != machined.end()) {
+                const std::string key = meshKeyOf(own->second.shape);
+                if (!skip.count(key) && !meshes[key].as<bool>())
+                    meshes.set(key, machinedMeshToJs(doc.definition(pl.definition), own->second, p));
+                continue;
+            }
             if (!done.insert(pl.definition).second) continue;
             if (lod) doc.geometryCache(pl.definition);
             const a::Definition& info = doc.definitionInfo(pl.definition);
@@ -6235,6 +6578,14 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmPartFromSkeleton", &asmPartFromSkeleton);
     emscripten::function("asmContextCopyGeometry", &asmContextCopyGeometry);
     emscripten::function("asmLayoutSet", &asmLayoutSet);
+    emscripten::function("asmAddAssemblyFeature", &asmAddAssemblyFeature);
+    emscripten::function("asmEditAssemblyFeature", &asmEditAssemblyFeature);
+    emscripten::function("asmRemoveAssemblyFeature", &asmRemoveAssemblyFeature);
+    emscripten::function("asmSuppressAssemblyFeature", &asmSuppressAssemblyFeature);
+    emscripten::function("asmAddHoleSeries", &asmAddHoleSeries);
+    emscripten::function("asmUpdateHoleSeries", &asmUpdateHoleSeries);
+    emscripten::function("asmRemoveHoleSeries", &asmRemoveHoleSeries);
+    emscripten::function("asmSmartFastener", &asmSmartFastener);
     emscripten::function("asmLayoutRemove", &asmLayoutRemove);
     emscripten::function("asmLayoutDrive", &asmLayoutDrive);
     emscripten::function("asmLayoutSweep", &asmLayoutSweep);

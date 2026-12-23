@@ -2,6 +2,7 @@
 // сборка (компаунд деталей развёртки с принадлежностью рёбер определениям), загрузка по пути.
 // docs/drawing/DRAWING_DOCUMENT.md, раздел «Модель».
 
+#include <bendcore/assembly_v2/occt_entities.hpp>
 #include <bendcore/assembly_v2/bom.hpp>
 #include <bendcore/drawing_v2/drawing_document.hpp>
 #include <bendcore/kernel/material.hpp>
@@ -244,6 +245,30 @@ Result<std::uint32_t> definitionIndex(const assembly_v2::AssemblyDocument& doc, 
     return invalid("name '" + ref.element.name + "' is not found in '" + d.name + "'");
 }
 
+// Element of the definition of a machined component (assembly features) in the drawing model: the
+// element itself or its first image, placed like the component.
+std::optional<std::uint32_t> machinedIndex(const assembly_v2::AssemblyDocument& doc, const assembly_v2::PlacedOccurrence& child,
+                                           modeling::ElementKind kind, std::uint32_t index,
+                                           const kernel::TopologyIndex& topo) {
+    auto machined = doc.machinedParts();
+    if (!machined) return std::nullopt;
+    const assembly_v2::Definition& d = doc.definition(child.definition);
+    if (!d.topology) return std::nullopt;
+    const TopoDS_Shape element = assembly_v2::elementAt(*d.topology, kind, index);
+    if (element.IsNull()) return std::nullopt;
+    for (const assembly_v2::MachinedPart& m : machined.value()) {
+        if (m.path != child.path) continue;
+        if (m.history->IsRemoved(element)) return std::nullopt;
+        const auto& images = m.history->Modified(element);
+        const TopoDS_Shape image = images.IsEmpty() ? element : images.First();
+        const TopoDS_Shape placed = image.Moved(assembly_v2::toLocation(child.world));
+        if (kind == modeling::ElementKind::Face) return topo.faceIndex(placed);
+        if (kind == modeling::ElementKind::Edge) return topo.edgeIndex(placed);
+        return topo.vertexIndex(placed);
+    }
+    return std::nullopt;
+}
+
 // Измерения сборки: элемент ссылки (путь вхождений + элемент детали) — та же подформа в
 // компаунде снимка: форма вхождения из развёртки (placed, порядок дочерних форм компаунда) имеет
 // ту же топологию, что и определение, поэтому индекс элемента в ней — индекс в определении.
@@ -288,7 +313,13 @@ Result<std::vector<ModelMeasurement>> assemblyMeasurements(const assembly_v2::As
                 const kernel::TopologyIndex& ct = it->second;
                 const std::uint32_t li = local.value();
                 std::optional<std::uint32_t> global;
-                if (ref->element.kind == modeling::ElementKind::Face && li < ct.faces().size()) global = topo.faceIndex(ct.faces()[li].face);
+                if (children[c]->machined) {
+                    global = machinedIndex(doc, *children[c], ref->element.kind, li, topo);
+                    if (!global) {
+                        m.unresolved = "the element was changed by an assembly feature";
+                        break;
+                    }
+                } else if (ref->element.kind == modeling::ElementKind::Face && li < ct.faces().size()) global = topo.faceIndex(ct.faces()[li].face);
                 else if (ref->element.kind == modeling::ElementKind::Edge && li < ct.edges().size()) global = topo.edgeIndex(ct.edges()[li].edge);
                 else if (ref->element.kind == modeling::ElementKind::Vertex && li < ct.vertices().size())
                     global = topo.vertexIndex(ct.vertices()[li].vertex);
@@ -355,7 +386,9 @@ Result<ModelSnapshot> snapshotAssembly(std::shared_ptr<const assembly_v2::Assemb
         bool replaced = false;
         const assembly_v2::Definition& def = document->definition(p.definition);
         const std::size_t childIndex = childOwner.size();
-        if (def.elementMap && !def.shape.IsNull()) {
+        // A machined component (assembly features, B3) keeps its machined body: the condensed gear
+        // form of the definition would lose the machining.
+        if (def.elementMap && !def.shape.IsNull() && !p.machined) {
             auto it = conventional.find(p.definition);
             if (it == conventional.end()) {
                 TopoDS_Shape conv;

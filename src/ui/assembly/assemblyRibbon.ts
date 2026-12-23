@@ -26,6 +26,8 @@ export type AssemblyPanel =
   | 'mirror'
   | 'context'
   | 'skeleton'
+  | 'features'
+  | 'series'
   | 'components'
   | 'properties'
   | 'configurations'
@@ -52,6 +54,8 @@ export const PANEL_ICONS: Record<AssemblyPanel, string> = {
   mirror: 'mirror',
   context: 'open-component',
   skeleton: 'open-component',
+  features: 'component-operations',
+  series: 'component-operations',
   components: 'component-operations',
   properties: 'component-properties',
   configurations: 'configurations',
@@ -223,7 +227,7 @@ export function assemblyRibbon(
       label: t('ribbon.tab.components'),
       groups: [
         { id: 'insert', label: t('ribbon.group.insert'), items: insert },
-        { id: 'components', label: t('ribbon.group.components'), items: [panel('pattern'), panel('mirror'), panel('components'), panel('context'), panel('skeleton'), panel('fasteners'), panel('standard'), panel('generators'), panel('properties')] },
+        { id: 'components', label: t('ribbon.group.components'), items: [panel('pattern'), panel('mirror'), panel('components'), panel('context'), panel('skeleton'), panel('features'), panel('series'), panel('fasteners'), panel('standard'), panel('generators'), panel('properties')] },
         {
           id: 'exchange',
           label: t('ribbon.group.exchange'),

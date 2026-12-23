@@ -542,6 +542,16 @@ struct PublicationInfo {
     TopoReference element;   // Face, Edge: the element as it resolves now
 };
 
+// ---- hole series of an assembly (B3), format version 31. The operation `feature` was written by the hole series
+// `series` of an assembly (docs/assembly/ASSEMBLY_FEATURES.md): the assembly updates its parameters when the series or
+// the positions change. Not part of the tree: recorded for undo; removing the operation removes the link.
+struct SavedSeriesLink {
+    std::string feature;
+    std::string series;  // id of the series in the assembly ("HoleSeries001")
+    std::string role;    // "clearance" or "tapped"
+    bool operator==(const SavedSeriesLink&) const = default;
+};
+
 struct ExternalReferenceSpec {
     std::string name;
     std::string publication;  // id of the source publication ("" - direct element reference)
@@ -889,6 +899,11 @@ public:
     // addExternalReference: InvalidInput: no geometry, a face reference without exactly one face, an edge reference
     // without an edge. The id is ExtRef001...
     Result<std::string> addExternalReference(ExternalReferenceSpec spec);
+
+    // ---- hole series links (B3). InvalidInput: no such feature, empty series id or unknown role.
+    Status setSeriesLink(const std::string& feature, const std::string& series, const std::string& role);
+    const std::vector<SavedSeriesLink>& seriesLinks() const noexcept { return seriesLinks_; }
+    bool usesSeriesLinks() const noexcept { return !seriesLinks_.empty(); }
     // New geometry from the source. true: applied (the node rebuilds at the next rebuild()); false: not applied
     // because the link is frozen or broken. The reference is current afterwards (not lost). InvalidInput: no such
     // reference, no geometry.
@@ -1075,7 +1090,7 @@ public:
     // Version 28 adds the external references (B1a: "externalReferences" and the options "limitExternal",
     // "external", "externalRefs" of Extrude, DatumPlane and Sketch).
     // Version 29 adds the adaptive parameters (B1b: "adaptiveParameters", docs/assembly/IN_CONTEXT.md).
-    static constexpr int kFormatVersion = 30;
+    static constexpr int kFormatVersion = 31;
     Result<std::string> toJson(const SaveOptions& options = {}) const;
     // Loads, migrates older versions and rebuilds. Errors: ParseError (not JSON, missing
     // fields), Unsupported (newer version, unknown feature type).
@@ -1137,6 +1152,7 @@ private:
     std::vector<SavedMateReference> mateReferences_;
     std::vector<SavedExternalReference> externalReferences_;
     std::vector<SavedPublication> publications_;
+    std::vector<SavedSeriesLink> seriesLinks_;
     std::vector<std::string> hiddenSurfaces_;  // names of the hidden surface bodies
     std::vector<SavedAnalysis> analyses_;
     std::vector<MeasureVariable> measureVariables_;
