@@ -208,3 +208,36 @@ TEST(AssemblyFeatures, SavedAndUndoable) {
     ASSERT_TRUE(history.undo().ok());
     EXPECT_EQ(history.document().assemblyFeatures().size(), 1u);
 }
+
+// The anchor of a face placement is the middle of the outer boundary, so a hole made in that very face (by the
+// series) neither moves the other features anchored there nor makes the series stale.
+TEST(AssemblyFeatures, FaceAnchorDoesNotMoveWithHolesInTheFace) {
+    AssemblyDocument doc("Anchor");
+    const auto baseDef = addPlate(doc, "Base", 60, 40, 12);
+    const auto coverDef = addPlate(doc, "Cover", 60, 40, 6);
+    const OccurrenceId base = place(doc, baseDef, 0, 0, 0);
+    const OccurrenceId cover = place(doc, coverDef, 0, 0, 12);
+    const GeometryRef top = faceRef(cover, horizontalFace(doc.definition(coverDef).shape, 6.0, 1.0));
+    AssemblyFeature cut;
+    cut.kind = AssemblyFeatureKind::Cut;
+    cut.targets = {{cover}};
+    cut.placement.face = top;
+    cut.width = cut.height = 10.0;
+    cut.depth = 3.0;
+    ASSERT_TRUE(doc.addAssemblyFeature(cut));
+    HoleSeriesSpec spec;
+    spec.tappedLast = false;
+    spec.start.face = top;
+    spec.start.u = 15.0;
+    spec.start.v = 10.0;
+    spec.parts = {{cover}, {base}};
+    const auto id = doc.addHoleSeries(spec);
+    ASSERT_TRUE(id) << id.error().message;
+    EXPECT_FALSE(doc.holeSeriesStale(id.value()).value());
+    // 9 mm holes (GOST 11284, row 2) through 6 + 12 mm; the pocket takes 10 x 10 x 3 more from the cover.
+    const double hole = 3.14159265358979323846 * 4.5 * 4.5;
+    const auto parts = doc.machinedParts();
+    ASSERT_TRUE(parts);
+    ASSERT_EQ(parts.value().size(), 1u);
+    EXPECT_NEAR(parts.value()[0].volume, 60 * 40 * 6 - 300 - hole * 6, 1e-3);
+}

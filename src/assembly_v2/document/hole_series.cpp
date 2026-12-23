@@ -268,6 +268,7 @@ Result<std::string> AssemblyDocument::addHoleSeries(const HoleSeriesSpec& spec) 
         }
     }
     series.spec = spec;
+    if (series.spec.start.face) storeByName(*series.spec.start.face);
     AssemblyDocument backup = *this;
     Status st = std::monostate{};
     try {
@@ -290,6 +291,7 @@ Status AssemblyDocument::updateHoleSeries(const std::string& id, const HoleSerie
     AssemblyDocument backup = *this;
     const std::vector<HoleSeriesMember> old = series.members;
     series.spec = spec;
+    if (series.spec.start.face) storeByName(*series.spec.start.face);
     Status st = std::monostate{};
     try {
         if (series.fastener) {

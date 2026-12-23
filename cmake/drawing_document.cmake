@@ -67,6 +67,7 @@ add_executable(test_drawing_document
   tests/drawing_v2/test_drawing_document_materials_zones.cpp
   tests/drawing_v2/test_drawing_document_reference_dims.cpp
   tests/drawing_v2/test_drawing_document_underlay.cpp
+  tests/drawing_v2/test_drawing_assembly_features.cpp
 )
 target_include_directories(test_drawing_document PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/drawing_v2
                            ${CMAKE_CURRENT_SOURCE_DIR}/third_party)

@@ -2145,6 +2145,9 @@ private:
     Status machine(std::vector<PlacedOccurrence>& parts, std::vector<MachinedPart>* machined,
                    std::map<std::string, AssemblyFeatureStatus>* status) const;
     Status checkAssemblyFeature(const AssemblyFeature& feature) const;
+    // Replaces the index of a stored face or edge reference by its persistent name: the holes of a series
+    // renumber the elements of the part they are written into.
+    void storeByName(GeometryRef& ref) const;
     // InvalidInput: the face of the placement is gone or not planar, the direction is zero.
     kernel::Result<PlacementFrame> resolvePlacement(const FeaturePlacement& placement) const;
     // Writes (or updates) the hole operations of a series; `old` are the members of the previous state.

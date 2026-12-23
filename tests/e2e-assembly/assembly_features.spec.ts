@@ -1,0 +1,101 @@
+// Assembly features, hole series and smart fastener in the page (stage B3; docs/assembly/ASSEMBLY_FEATURES.md).
+// Plates 60 x 40 x 12 (z 0..12) and 60 x 40 x 6 (z 12..18). A cut 10 x 10 of depth 3 made in the assembly lowers the
+// mass of the cover by 300 mm^3 * rho and leaves the part as it was. A hole series M8 (GOST 11284 row 2: 9 mm) goes
+// through both plates, picked on the already machined face; the smart bolt needs 18 + 1.6 + 1.6 + 6.8 + 2 * 1.25 =
+// 30.5 mm, so the length of the ISO 4017 row is 35.
+import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import path from 'path';
+
+const root = path.resolve(__dirname, '../..');
+const fixture = (name: string) => path.join(root, 'tests/assembly-fixtures', name);
+const RHO = 7850;
+
+async function pageState(page: Page) {
+  return page.evaluate(async () => {
+    await window.bendcoreAssembly!.idle();
+    const s = window.bendcoreAssembly!.getState();
+    return { status: s.status, error: s.error, state: s.state };
+  });
+}
+
+async function clickTopFace(page: Page, occurrence: number) {
+  const face = await page.evaluate(async (id) => {
+    const faces = await window.bendcoreAssembly!.faces([id]);
+    return faces.filter((f) => {
+      const e = f.entity as { type: string; direction?: number[] } | null;
+      return e?.type === 'plane' && (e.direction?.[2] ?? 0) > 0.999;
+    })[0].index;
+  }, occurrence);
+  await expect
+    .poll(() => page.evaluate(([o, f]) => window.bendcoreAssembly!.faceClientPoint([o], f), [occurrence, face]))
+    .not.toBeNull();
+  const point = await page.evaluate(([o, f]) => window.bendcoreAssembly!.faceClientPoint([o], f), [occurrence, face]);
+  await page.mouse.click(point!.x, point!.y);
+}
+
+async function coverMass(page: Page) {
+  await page.getByTestId('tab-mass').click();
+  const node = page.getByTestId('mass-nodes').locator('tbody tr').nth(1);
+  return Number(await node.getAttribute('data-mass'));
+}
+
+test('a cut in the assembly, a hole series on the machined face and a smart fastener', async ({ page }) => {
+  await page.goto('/');
+  await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
+  await page.getByTestId('insert-part-input').setInputFiles(fixture('series_base.json'));
+  await expect.poll(async () => (await pageState(page)).state?.occurrences.length).toBe(1);
+  await page.getByTestId('insert-part-input').setInputFiles(fixture('series_cover.json'));
+  await expect.poll(async () => (await pageState(page)).state?.occurrences.length).toBe(2);
+  const [base, cover] = (await pageState(page)).state!.occurrences.map((o) => o.id);
+  await page.evaluate(async (id) => {
+    await window.bendcoreAssembly!.moveComponent(id, [0, 0, 12]);
+    await window.bendcoreAssembly!.fixComponent(id);
+  }, cover);
+
+  await page.getByTestId('tab-properties').click();
+  await page.getByTestId(`component-${cover}`).locator('.as-name').click();
+  await page.getByTestId('prop-density').fill(String(RHO));
+  await page.getByTestId('prop-apply').click();
+  await expect.poll(async () => (await coverMass(page)) / (60 * 40 * 6 * 1e-9 * RHO)).toBeCloseTo(1, 6);
+
+  await page.getByTestId('tab-features').click();
+  await expect(page.getByTestId('features-panel')).toBeVisible();
+  await page.getByTestId(`feature-target-${cover}`).check();
+  await clickTopFace(page, cover);
+  await page.getByTestId('feature-use-face').click();
+  await page.getByTestId('feature-depth').fill('3');
+  await page.getByTestId('feature-add').click();
+  await expect(page.getByTestId('feature-row-AsmFeature001')).toBeVisible();
+  await expect(page.getByTestId('tree-feature-AsmFeature001')).toBeVisible();
+  await expect.poll(async () => (await coverMass(page)) / ((60 * 40 * 6 - 300) * 1e-9 * RHO)).toBeCloseTo(1, 6);
+
+  await page.getByTestId('tab-series').click();
+  await clickTopFace(page, cover);
+  await page.getByTestId('series-use-face').click();
+  await page.getByTestId('series-u').fill('15');
+  await page.getByTestId('series-v').fill('10');
+  await page.getByTestId('series-tapped').uncheck();
+  for (const id of [cover, base]) {
+    await page.getByTestId('series-part').selectOption(String(id));
+    await page.getByTestId('series-part-add').click();
+  }
+  await page.getByTestId('series-add').click();
+  await expect(page.getByTestId('series-row-HoleSeries001')).toBeVisible();
+  await expect(page.getByTestId('tree-series-HoleSeries001')).toBeVisible();
+  expect((await pageState(page)).error).toBeNull();
+  const holed = 60 * 40 * 6 - 300 - Math.PI * 4.5 * 4.5 * 6;
+  await expect.poll(async () => (await coverMass(page)) / (holed * 1e-9 * RHO)).toBeCloseTo(1, 5);
+
+  await page.getByTestId('tab-series').click();
+  await page.getByTestId('smart-add').click();
+  await expect(page.getByTestId('smart-length')).toContainText('35');
+  await expect.poll(async () => (await pageState(page)).state?.occurrences.length).toBe(6);
+  expect((await pageState(page)).error).toBeNull();
+
+  await page.getByTestId('series-remove-HoleSeries001').click();
+  await expect.poll(async () => (await pageState(page)).state?.occurrences.length).toBe(2);
+  await page.getByTestId('tab-features').click();
+  await page.getByTestId('feature-remove-AsmFeature001').click();
+  await expect.poll(async () => (await coverMass(page)) / (60 * 40 * 6 * 1e-9 * RHO)).toBeCloseTo(1, 6);
+});

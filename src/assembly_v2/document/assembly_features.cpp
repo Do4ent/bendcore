@@ -7,6 +7,7 @@
 #include <bendcore/kernel/shape.hpp>
 #include <bendcore/modeling/features.hpp>
 
+#include <BRepTools.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBndLib.hxx>
@@ -186,9 +187,11 @@ Result<PlacementFrame> AssemblyDocument::resolvePlacement(const FeaturePlacement
             return Error{ErrorCode::InvalidInput, "assembly feature: the placement face must be planar"};
         gp_Dir n = surface.Plane().Axis().Direction();
         if (face.Orientation() == TopAbs_REVERSED) n.Reverse();
-        GProp_GProps props;
-        BRepGProp::SurfaceProperties(face, props);
-        const gp_Pnt c = props.CentreOfMass();
+        // The anchor is the middle of the outer boundary in the parameters of the plane, not the centroid:
+        // holes and pockets inside the face (the series writes one into this very face) must not move it.
+        double umin = 0.0, umax = 0.0, vmin = 0.0, vmax = 0.0;
+        BRepTools::UVBounds(face, BRepTools::OuterWire(face), umin, umax, vmin, vmax);
+        const gp_Pnt c = surface.Value(0.5 * (umin + umax), 0.5 * (vmin + vmax));
         const gp_Dir xd = surface.Plane().XAxis().Direction();
         const Transform& w = world.value();
         frame.normal = w.applyToDirection(Vec3(n.X(), n.Y(), n.Z()));
@@ -427,8 +430,21 @@ Status AssemblyDocument::checkAssemblyFeature(const AssemblyFeature& f) const {
     return std::monostate{};
 }
 
+void AssemblyDocument::storeByName(GeometryRef& ref) const {
+    if (!ref.element.index) return;
+    const auto def = terminalDefinition(ref.path);
+    const auto index = resolveIndex(ref);
+    if (!def || !index) return;
+    const Definition& d = geom(def.value());
+    if (!d.elementMap) return;
+    ref.element.name = d.elementMap->record(ref.element.kind, index.value()).name;
+    if (!ref.element.name.empty()) ref.element.index.reset();
+}
+
 Result<std::string> AssemblyDocument::addAssemblyFeature(AssemblyFeature feature) {
     if (auto st = checkAssemblyFeature(feature); !st) return st.error();
+    if (feature.placement.face) storeByName(*feature.placement.face);
+    for (GeometryRef& e : feature.edges) storeByName(e);
     for (int n = 1;; ++n) {
         char id[32];
         std::snprintf(id, sizeof id, "AsmFeature%03d", n);
@@ -457,6 +473,8 @@ Status AssemblyDocument::editAssemblyFeature(const std::string& id, AssemblyFeat
     const auto it = std::find_if(features_.begin(), features_.end(), [&](const AssemblyFeature& f) { return f.id == id; });
     if (it == features_.end()) return Status::failure(ErrorCode::InvalidInput, "no assembly feature " + id);
     if (auto st = checkAssemblyFeature(feature); !st) return st;
+    if (feature.placement.face) storeByName(*feature.placement.face);
+    for (GeometryRef& e : feature.edges) storeByName(e);
     feature.id = id;
     const std::size_t k = static_cast<std::size_t>(it - features_.begin());
     const AssemblyFeature old = features_[k];
