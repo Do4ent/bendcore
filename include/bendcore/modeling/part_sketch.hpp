@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace bendcore::modeling {
@@ -306,5 +307,10 @@ struct DatumResult {
     std::optional<gp_Pnt> point;
     std::optional<gp_Ax3> csys;
 };
+
+// The sketch data as the JSON object of a sketch node (docs/modeling/PART_DOCUMENT.md), for documents that
+// hold a sketch outside a part (the layout sketch of an assembly).
+std::string sketchDataToJson(const SketchData& data);
+Result<SketchData> sketchDataFromJson(std::string_view text);
 
 }  // namespace bendcore::modeling

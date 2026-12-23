@@ -6,6 +6,7 @@
 // компонента с переносом сопряжений, массивы компонентов (линейный, круговой, по отверстиям
 // детали), импорт и экспорт STEP через bendcore_kernel_xcaf.
 
+#include <bendcore/assembly_v2/layout.hpp>
 #include <bendcore/assembly_v2/assembly_configurations.hpp>
 #include <bendcore/assembly_v2/occt_entities.hpp>
 #include <bendcore/assembly_v2/solver.hpp>
@@ -273,6 +274,8 @@ struct PartData {
     // для новой зеркальной детали через производную деталь (MirrorMode::NewPart). Не пишется в файл
     // сборки (в файле остаётся форма и, у зеркальной детали, текст производной детали).
     std::shared_ptr<const std::string> document;
+    // Skeleton part (B2): the shape is the reference geometry of the document (planes, axes, sketches), no solid.
+    bool skeleton = false;
 };
 
 // Загрузка детали по пути или ID документа детали.
@@ -827,11 +830,21 @@ struct ExternalLinkSummary {
     bool broken = false;
     bool lost = false;
     std::string lostReason;
+    std::string publication;  // id of the source publication ("" - direct element reference), B2
     bool operator==(const ExternalLinkSummary&) const = default;
 };
 
 // Сводки ссылок из текста документа детали (пусто — ссылок нет или текст не разбирается).
 std::vector<ExternalLinkSummary> externalLinkSummaries(std::string_view partDocumentText);
+
+// Published geometry of a part document (B2, docs/assembly/SKELETON.md): the list shown to consumers.
+struct PublicationSummary {
+    std::string id;    // "Pub001"
+    std::string name;
+    std::string kind;  // "face" | "edge" | "plane" | "axis" | "sketch"
+    bool operator==(const PublicationSummary&) const = default;
+};
+std::vector<PublicationSummary> publicationSummaries(std::string_view partDocumentText);
 
 // Адаптивный параметр документа детали (B1a/B1b, docs/assembly/IN_CONTEXT.md, раздел 9): сводка записи
 // "adaptiveParameters" и значения переменной — чтобы показать значок и значение в дереве без разбора документа.
@@ -865,6 +878,10 @@ struct Definition {
     std::vector<ExternalLinkSummary> externalLinks;
     // Адаптивные параметры документа детали (сводка partDocument), B1b.
     std::vector<AdaptiveSummary> adaptive;
+    // Published geometry of the part document (summary of partDocument), B2.
+    std::vector<PublicationSummary> publications;
+    // Skeleton (B2): reference geometry only; not in the BOM, mass, interference, collision and STEP export.
+    bool skeleton = false;
     std::optional<kernel::AssemblyColor> color;
     std::vector<kernel::FaceColor> faceColors;
     // Сборка:
@@ -1026,6 +1043,7 @@ struct PlacedOccurrence {
     // Стандартное изделие: хотя бы одна грань карты элементов детали названа «Fastener:<роль>»
     // (fasteners.hpp, модель крепежа с осью Z). Нужно фильтру «крепёж в отверстиях».
     bool fastener = false;
+    bool skeleton = false;  // reference geometry of a skeleton (listed only on request)
 };
 
 // ---- разнесённый вид
@@ -1179,6 +1197,76 @@ struct LoadReport {
 
 class AssemblyDocument;
 struct LoadedAssembly;
+
+// ---- skeleton, publications and layout (B2, docs/assembly/SKELETON.md)
+
+struct SkeletonResult {
+    DefinitionId definition = 0;
+    OccurrenceId occurrence = 0;
+};
+
+// What a publication of a source part looks like to a consumer.
+struct SourcePublication {
+    std::string id;
+    std::string name;
+    std::string kind;
+    bool dangling = false;
+    std::string reason;
+};
+
+struct CopiedGeometry {
+    std::string publication;
+    std::vector<std::string> references;  // external reference ids added to the part
+    std::vector<std::string> features;    // ids of the added features (datum plane, axis, sketch)
+};
+
+struct CopyGeometryResult {
+    std::vector<CopiedGeometry> items;
+};
+
+// A new part built from the skeleton: the published sketch is copied into it and extruded.
+struct NewPartFromSkeleton {
+    std::string name;
+    OccurrencePath skeleton;            // component of the skeleton
+    std::string sketchPublication;      // publication of kind "sketch"
+    std::string upToPublication;        // publication of kind "plane" or "face": extrude up to it (else distance)
+    double distance = 10.0;             // mm, used without upToPublication
+    bool linked = true;                 // false: the geometry is copied without a link
+};
+
+struct NewPartFromSkeletonResult {
+    DefinitionId definition = 0;
+    OccurrenceId occurrence = 0;
+    std::string sketch;
+    std::string extrude;
+};
+
+// Component of a layout block instance.
+struct LayoutBinding {
+    modeling::SketchEntityId instance = 0;
+    OccurrenceId occurrence = 0;
+    int level = 0;  // the part stands at z = level * thickness
+};
+
+struct LayoutBlockPart {
+    std::string block;  // name of the sketch block
+    DefinitionId definition = 0;
+};
+
+struct LayoutSketch {
+    modeling::SketchData data;
+    double thickness = 5.0;  // extrusion of the block parts, mm
+    std::vector<LayoutBlockPart> parts;
+    std::vector<LayoutBinding> bindings;
+};
+
+struct LayoutPartsReport {
+    std::vector<DefinitionId> created;   // new part definitions (one per block)
+    std::vector<DefinitionId> rebuilt;   // parts whose block or thickness changed
+    std::vector<OccurrenceId> added;     // new components
+    std::vector<OccurrenceId> moved;     // components whose pose changed
+    std::vector<OccurrenceId> removed;   // components of instances that are gone
+};
 
 // ---- правка подсборки на месте и внешние источники (раздел 17)
 
@@ -1687,9 +1775,10 @@ public:
     // overrides — мировые положения вхождений верхнего уровня вместо текущих (разнесённый вид).
     // nestedMotions — движения (мировая СК, применяются после положения детали) вложенных вхождений
     // вместе с их составом (explodedNestedMotions): по префиксам пути сначала внешнее, затем внутреннее.
+    // includeSkeletons: also list the reference geometry of skeleton components (the viewport draws it).
     kernel::Result<std::vector<PlacedOccurrence>> placedParts(
         const std::map<OccurrenceId, Transform>* overrides = nullptr,
-        const std::map<OccurrencePath, Transform>* nestedMotions = nullptr) const;
+        const std::map<OccurrencePath, Transform>* nestedMotions = nullptr, bool includeSkeletons = false) const;
 
     // ---- разнесённые виды
     // addExplodedView не проверяет вид (ссылки проверяют explodedPlacements и explodedNestedMotions);
@@ -1788,7 +1877,8 @@ public:
     // patternCount, положения гибких подсборок внутри встроенных подсборок (docs/assembly/EXPLODE.md).
     // v21 — адаптивные детали и встроенный несохранённый документ детали: у детали с источником "pendingPartDocument" — текст
     // документа детали, правленного в контексте и ещё не сохранённого в файл источника (раздел 11).
-    static constexpr int kFormatVersion = 21;
+    // v22 - B2: skeleton definitions ("skeleton": true) and the layout sketch ("layout").
+    static constexpr int kFormatVersion = 22;
 
     // ---- деталь в контексте сборки (B1a, docs/assembly/IN_CONTEXT.md)
     // Новая деталь в сборке: плоская грань `face` компонента задаёт плоскость эскиза, деталь ставится на месте
@@ -1836,6 +1926,48 @@ public:
     // Состояние одной ссылки (по сводке) — значок в дереве.
     ExternalLinkStatus externalLinkStatus(DefinitionId definition, const ExternalLinkSummary& link) const;
 
+    // ---- skeleton, published geometry, copy of geometry (B2, docs/assembly/SKELETON.md)
+    // Adds the skeleton part (a document of sketches and datums only) as a fixed component at the origin.
+    // InvalidInput: the document is not a skeleton or does not build.
+    kernel::Result<SkeletonResult> addSkeleton(const std::string& name, const modeling::PartDocument& document);
+    // Publications of the part of the component `path` (a part with a document). Empty: nothing is published.
+    kernel::Result<std::vector<SourcePublication>> publicationsOf(const OccurrencePath& path) const;
+    // Publishing operations of a part definition: each edits the part document and commits it (commitPartInContext).
+    kernel::Result<std::string> publishElement(DefinitionId id, const std::string& name, const ElementRef& element);
+    kernel::Result<std::string> publishFeature(DefinitionId id, const std::string& name, const std::string& featureId);
+    Status renamePublication(DefinitionId id, const std::string& publication, const std::string& name);
+    Status removePublication(DefinitionId id, const std::string& publication);
+    // Reference of the part of `host` to a publication of the part of `source`. kind Face takes a published face or
+    // plane (for a sketch: its plane), Edges takes a published edge, axis or sketch.
+    kernel::Result<modeling::ExternalReferenceSpec> publicationReferenceSpec(const OccurrencePath& host, const OccurrencePath& source,
+                                                                             const std::string& publication,
+                                                                             modeling::ExternalGeometryKind kind) const;
+    // Copies the published geometry into the document of the part of `host`: a datum plane (plane, face), a datum
+    // axis (axis, straight edge) or a datum plane with a sketch of projected curves (sketch). linked = false breaks
+    // the references after copying, so the geometry stays as it is. The caller commits the part.
+    kernel::Result<CopyGeometryResult> copyGeometry(modeling::PartDocument& part, const OccurrencePath& host,
+                                                    const OccurrencePath& source, const std::vector<std::string>& publications,
+                                                    bool linked) const;
+    // A new part from a published skeleton sketch (and plane), placed like the skeleton and fixed.
+    kernel::Result<NewPartFromSkeletonResult> createPartFromSkeleton(const NewPartFromSkeleton& spec);
+
+    // ---- layout sketch (B2)
+    const std::optional<LayoutSketch>& layout() const noexcept { return layout_; }
+    // Sets (or replaces) the layout sketch data; the block parts and components are updated by updateLayoutParts.
+    // InvalidInput: the layout does not solve (no block instance, unsupported constraint).
+    kernel::Result<LayoutSolution> setLayout(modeling::SketchData data);
+    Status removeLayout();
+    kernel::Result<LayoutSolution> solveLayout() const;
+    // Sets the value of a dimension constraint, solves and stores the positions (the mechanism moves); the bound
+    // components follow. OperationFailed: the mechanism does not assemble at the value (nothing changes).
+    kernel::Result<LayoutSolution> driveLayout(int constraint, double value);
+    kernel::Result<LayoutSweep> sweepLayout(int constraint, double from, double to, int steps) const;
+    // Creates a part per block and a component per instance (first call), then keeps them in step with the layout:
+    // rebuilds changed blocks, moves components, adds components for new instances and removes those of deleted
+    // ones. InvalidInput: no layout, thickness <= 0, a block with no closed profile, a scaled instance.
+    kernel::Result<LayoutPartsReport> updateLayoutParts(std::optional<double> thickness = std::nullopt,
+                                                        const std::map<modeling::SketchEntityId, int>& levels = {});
+
     // ---- обмен STEP (структура, имена, цвета, положения; сопряжения в STEP не пишутся)
     kernel::Result<kernel::AssemblyDocument> toXcaf() const;
     static kernel::Result<AssemblyDocument> fromXcaf(const kernel::AssemblyDocument& xcaf);
@@ -1863,6 +1995,21 @@ private:
         std::string stamp;
         std::vector<modeling::TopoReference> elements;
     };
+    // Geometry of a publication of the source part in the coordinates of the host component (B2).
+    kernel::Result<ContextGeometry> publicationGeometry(const Transform& hostWorld, const OccurrencePath& source,
+                                                        const std::string& publication,
+                                                        modeling::ExternalGeometryKind kind) const;
+    // Stores a document edit that leaves the geometry as it is (publications): text, summaries, pending file.
+    Status storePartDocument(DefinitionId id, const modeling::PartDocument& part);
+    // InvalidInput when a reference of the part of `host` to the part of `source` would close a dependency cycle.
+    Status checkReferenceCycle(const OccurrencePath& host, const OccurrencePath& source) const;
+    // copyGeometry for a host that may not exist yet (its world placement and path are given).
+    kernel::Result<CopyGeometryResult> copyInto(modeling::PartDocument& part, const Transform& hostWorld, const OccurrencePath& hostPath,
+                                                const OccurrencePath& source, const std::vector<std::string>& publications,
+                                                bool linked) const;
+    // "" when the source part publishes nothing; else the id of the one publication that covers all elements.
+    // InvalidInput: the elements are not published.
+    kernel::Result<std::string> publicationOfElements(const OccurrencePath& source, const std::vector<ElementRef>& elements) const;
     kernel::Result<ContextGeometry> contextGeometry(const Transform& hostWorld, const OccurrencePath& source,
                                                     modeling::ExternalGeometryKind kind,
                                                     const std::vector<modeling::TopoReference>& stored,
@@ -1945,6 +2092,7 @@ private:
     std::optional<OccurrencePath> remapPathInto(const OccurrencePath& path, DefinitionId newDefinition) const;
 
     std::vector<Definition> definitions_;
+    std::optional<LayoutSketch> layout_;
     std::vector<DocumentMate> mates_;
     std::vector<MateFolder> mateFolders_;
     MateFolderId nextMateFolder_ = 1;

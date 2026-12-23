@@ -48,7 +48,7 @@ public:
         } else {
             u.mass = 0.0;
             for (const Occurrence& o : d.occurrences) {
-                if (o.suppressed) continue;
+                if (o.suppressed || doc_.definition(o.definition).skeleton) continue;
                 auto c = unit(o.definition);
                 if (!c) return c;
                 u.volume += c.value().volume;
@@ -77,10 +77,10 @@ public:
     }
 
     // Группы вхождений определения по определению, в порядке первого появления.
-    static std::vector<std::pair<DefinitionId, int>> groups(const Definition& d) {
+    std::vector<std::pair<DefinitionId, int>> groups(const Definition& d) const {
         std::vector<std::pair<DefinitionId, int>> out;
         for (const Occurrence& o : d.occurrences) {
-            if (o.suppressed) continue;
+            if (o.suppressed || doc_.definition(o.definition).skeleton) continue;
             auto it = std::find_if(out.begin(), out.end(), [&](const auto& g) { return g.first == o.definition; });
             if (it == out.end()) out.emplace_back(o.definition, 1);
             else ++it->second;

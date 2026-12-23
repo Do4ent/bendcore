@@ -150,6 +150,7 @@ Result<std::string> PartDocument::addExternalReference(ExternalReferenceSpec spe
     ref.hostPath = std::move(spec.hostPath);
     ref.sourceName = std::move(spec.sourceName);
     ref.elements = std::move(spec.elements);
+    ref.publication = std::move(spec.publication);
     ref.shape = spec.shape;
     ref.brep = externalBrepText(spec.shape);
     ref.stamp = std::move(spec.stamp);
@@ -229,6 +230,7 @@ Status PartDocument::breakExternalReference(const std::string& id) {
     it->sourcePath.clear();
     it->hostPath.clear();
     it->elements.clear();
+    it->publication.clear();
     recordEdit("break external reference " + id, std::move(before));
     return std::monostate{};
 }

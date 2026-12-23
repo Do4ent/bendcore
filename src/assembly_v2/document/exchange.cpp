@@ -222,8 +222,15 @@ std::optional<PartProperties> documentProperties(const modeling::PartDocument& d
 
 Result<PartData> partDataFromDocument(const modeling::PartDocument& document) {
     modeling::NamedShape named = document.finalShape();
-    if (named.isNull()) return Error{ErrorCode::InvalidInput, "part document has no valid shape"};
+    bool skeleton = false;
+    if (named.isNull()) {
+        auto reference = document.referenceGeometry();
+        if (!reference) return Error{ErrorCode::InvalidInput, "part document has no valid shape"};
+        named = std::move(reference).value();
+        skeleton = true;
+    }
     PartData data;
+    data.skeleton = skeleton;
     data.shape = named.shape();
     data.elementMap = std::make_shared<const modeling::NamedShape>(std::move(named));
     data.properties = documentProperties(document);
@@ -237,6 +244,12 @@ Result<PartData> partDataFromDocument(const modeling::PartDocument& document) {
                   : r.saved.use == modeling::MateReferenceUse::Point ? EntityUse::Point
                                                                      : EntityUse::Auto;
         data.mateReferences.push_back(std::move(ref));
+    }
+    if (skeleton) {
+        // A skeleton has no other source of geometry: the document travels with the data.
+        auto text = document.toJson();
+        if (!text) return text.error();
+        data.document = std::make_shared<const std::string>(text.value());
     }
     // Массивы операций: построенные узлы с копиями (FeatureInfo::copies) — для массивов
     // компонентов «по массиву детали» (docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 5).
