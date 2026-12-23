@@ -137,9 +137,10 @@ std::string parameterKey(const AssemblyFeature& f) {
     return key;
 }
 
+Error bad(const std::string& what) { return Error{ErrorCode::InvalidInput, what}; }
+
 Status checkSizes(const AssemblyFeature& f) {
     auto positive = [](double v) { return std::isfinite(v) && v > 0.0; };
-    const auto bad = [](const char* what) { return Status::failure(ErrorCode::InvalidInput, what); };
     if (!std::isfinite(f.depth) || f.depth < 0.0) return bad("assembly feature: the depth must be >= 0 (0 - through all)");
     switch (f.kind) {
         case AssemblyFeatureKind::Cut:

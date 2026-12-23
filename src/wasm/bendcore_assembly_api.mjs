@@ -316,6 +316,39 @@ export class AssemblyDocumentHandle {
     return this.#call('asmContextCopyGeometry', source, publications, linked);
   }
 
+  // Assembly features and hole series (B3).
+  addAssemblyFeature(spec) {
+    return this.#call('asmAddAssemblyFeature', spec);
+  }
+
+  editAssemblyFeature(id, spec) {
+    return this.#call('asmEditAssemblyFeature', id, spec);
+  }
+
+  removeAssemblyFeature(id) {
+    return this.#call('asmRemoveAssemblyFeature', id);
+  }
+
+  suppressAssemblyFeature(id, suppressed) {
+    return this.#call('asmSuppressAssemblyFeature', id, suppressed);
+  }
+
+  addHoleSeries(spec) {
+    return this.#call('asmAddHoleSeries', spec);
+  }
+
+  updateHoleSeries(id, spec) {
+    return this.#call('asmUpdateHoleSeries', id, spec);
+  }
+
+  removeHoleSeries(id) {
+    return this.#call('asmRemoveHoleSeries', id);
+  }
+
+  smartFastener(id, spec) {
+    return this.#call('asmSmartFastener', id, spec);
+  }
+
   /** The layout sketch as the JSON text of a sketch -> state. */
   setLayout(text) {
     return this.#call('asmLayoutSet', text);

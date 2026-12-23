@@ -1049,6 +1049,74 @@ export interface ContextRefreshEntry {
   message: string;
 }
 
+// Assembly features and hole series (B3, docs/assembly/ASSEMBLY_FEATURES.md).
+export type AssemblyFeatureKind = 'cut' | 'hole' | 'fillet' | 'chamfer';
+
+export interface FeaturePlacement {
+  face?: GeometryRef | null;
+  u?: number;
+  v?: number;
+  origin?: [number, number, number];
+  normal?: [number, number, number];
+  x?: [number, number, number];
+}
+
+export interface AssemblyFeatureSpec {
+  kind: AssemblyFeatureKind;
+  name?: string;
+  targets?: number[][];
+  placement?: FeaturePlacement;
+  profile?: 'rectangle' | 'circle';
+  width?: number;
+  height?: number;
+  diameter?: number;
+  depth?: number;
+  holeType?: 'simple' | 'counterbore' | 'countersink';
+  headDiameter?: number;
+  headDepth?: number;
+  headAngle?: number;
+  radius?: number;
+  distance?: number;
+  edges?: GeometryRef[];
+}
+
+export interface AssemblyFeatureInfo extends Required<Omit<AssemblyFeatureSpec, 'placement'>> {
+  id: string;
+  placement: FeaturePlacement;
+  suppressed: boolean;
+  messages: string[];
+  machined: number;
+}
+
+export interface HoleSeriesSpec {
+  name?: string;
+  thread: number;
+  pitch?: number;
+  standard?: string;
+  row?: number;
+  tappedLast?: boolean;
+  threadDepth?: number;
+  start: FeaturePlacement;
+  parts: number[][];
+}
+
+export interface SeriesFastenerSpec {
+  screw: string;
+  nut?: string;
+  headWasher?: string;
+  nutWasher?: string;
+  protrusionPitches?: number;
+  engagement?: number;
+  strengthClass?: string;
+}
+
+export interface HoleSeriesInfo extends Required<HoleSeriesSpec> {
+  id: string;
+  members: { path: number[]; role: 'clearance' | 'tapped'; feature: string }[];
+  stale: boolean;
+  fastener: (Required<SeriesFastenerSpec> & { length: number; occurrences: number[] }) | null;
+}
+
 export interface AssemblyState {
   /** Lightweight mode: parts whose B-rep is not parsed yet. */
   pendingGeometry: number;
@@ -1074,6 +1142,8 @@ export interface AssemblyState {
   /** External links of all parts with their state (the stale icon of the tree). */
   externalLinks: ExternalLinkInfo[];
   layout: LayoutInfo | null;
+  assemblyFeatures: AssemblyFeatureInfo[];
+  holeSeries: HoleSeriesInfo[];
   /** A cycle of the dependency graph with its chain, null without one. */
   dependencyCycle: DependencyCycleInfo | null;
   /** External subassemblies whose registered file changed or that have edits not saved to their file. */
@@ -1683,6 +1753,21 @@ export class AssemblyDocumentHandle {
   partFromSkeleton(spec: PartFromSkeletonSpec): { definition: number; occurrence: number; state: AssemblyState };
   contextCopyGeometry(source: number, publications: string[], linked?: boolean): { features: string[]; state: AssemblyState };
   setLayout(text: string): AssemblyState;
+  addAssemblyFeature(spec: AssemblyFeatureSpec): { id: string; state: AssemblyState };
+  editAssemblyFeature(id: string, spec: AssemblyFeatureSpec): AssemblyState;
+  removeAssemblyFeature(id: string): AssemblyState;
+  suppressAssemblyFeature(id: string, suppressed: boolean): AssemblyState;
+  addHoleSeries(spec: HoleSeriesSpec): { id: string; state: AssemblyState };
+  updateHoleSeries(id: string, spec: HoleSeriesSpec): AssemblyState;
+  removeHoleSeries(id: string): AssemblyState;
+  smartFastener(id: string, spec: SeriesFastenerSpec): {
+    length: number;
+    required: number;
+    grip: number;
+    screw: string;
+    designation: string;
+    state: AssemblyState;
+  };
   removeLayout(): AssemblyState;
   driveLayout(constraint: number, value: number): AssemblyState;
   sweepLayout(constraint: number, from: number, to: number, steps: number): LayoutSweepResult;

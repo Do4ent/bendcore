@@ -119,7 +119,7 @@ std::uint32_t topologyIndex(const Definition& d, std::uint32_t mapIndex, bool& o
     return 0;
 }
 
-Status invalid(const std::string& what) { return Status::failure(ErrorCode::InvalidInput, what); }
+Error invalid(const std::string& what) { return Error{ErrorCode::InvalidInput, what}; }
 
 }  // namespace
 

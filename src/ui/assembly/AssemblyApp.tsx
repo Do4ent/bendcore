@@ -61,6 +61,8 @@ import { DEFAULT_COLLISION, collisionMarks, collisionStatus, createBeeper, hasNe
 import type { Beeper } from './collision';
 import AssemblyTree, { refLabel } from './AssemblyTree';
 import { ContextPanel } from './ContextPanel';
+import { AssemblyFeaturesPanel, HoleSeriesPanel } from './AssemblyFeaturesPanel';
+import type { OpsPick } from './asmFeatures';
 import { SkeletonPanel } from './SkeletonPanel';
 import type { ContextPicks, ContextTarget } from './ContextPanel';
 import AssemblyConfigurationPanel from './AssemblyConfigurationPanel';
@@ -147,6 +149,8 @@ type PanelId =
   | 'mirror'
   | 'context'
   | 'skeleton'
+  | 'features'
+  | 'series'
   | 'components'
   | 'properties'
   | 'configurations'
@@ -370,6 +374,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   /** Part in context (docs/assembly/IN_CONTEXT.md): what the next click fills and the faces picked so far. */
   const [ctxTarget, setCtxTarget] = useState<ContextTarget>('base');
   const [ctxPicks, setCtxPicks] = useState<ContextPicks>({});
+  const [opsPick, setOpsPick] = useState<OpsPick | null>(null);
+  const [smartReport, setSmartReport] = useState<{ designation: string; length: number; required: number } | null>(null);
   const [skelPick, setSkelPick] = useState<{ path: number[]; kind: 'face' | 'edge'; index: number; label: string } | null>(null);
   const [published, setPublished] = useState<PublicationsInfo | null>(null);
   const [layoutSweep, setLayoutSweep] = useState<LayoutSweepResult | null>(null);
@@ -1282,6 +1288,9 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     else if (panel === 'skeleton' && (pick.kind === 'face' || pick.kind === 'edge')) {
       setSkelPick({ path: pick.path, kind: pick.kind, index: pick.index, label: element.label });
     }
+    else if ((panel === 'features' || panel === 'series') && (pick.kind === 'face' || pick.kind === 'edge')) {
+      setOpsPick({ path: pick.path, kind: pick.kind, index: pick.index, label: element.label });
+    }
     else if (panel === 'components') setMateSlots((s) => nextMateSlots(s, element, 2));
   };
 
@@ -2080,6 +2089,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
           {state && (
             <AssemblyTree
               state={state}
+              onOpenFeatures={setPanel}
               selectedComponent={selectedComponent}
               onSelectComponent={(id) => {
                 setSelComponents([]);
@@ -2576,6 +2586,34 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               onProject={(sketch, reference) =>
                 contextStep(async (d) => {
                   await d.contextProjectEdges(sketch, reference, true);
+                })
+              }
+            />
+          )}
+          {panel === 'features' && state && (
+            <AssemblyFeaturesPanel
+              state={state}
+              pick={opsPick}
+              onAdd={(spec) => void run((d) => d.addAssemblyFeature(spec))}
+              onSuppress={(id, suppressed) => void run((d) => d.suppressAssemblyFeature(id, suppressed))}
+              onRemove={(id) => void run((d) => d.removeAssemblyFeature(id))}
+            />
+          )}
+          {panel === 'series' && state && (
+            <HoleSeriesPanel
+              state={state}
+              pick={opsPick}
+              report={smartReport}
+              onAdd={(spec) => void run((d) => d.addHoleSeries(spec))}
+              onUpdate={(id, spec) => void run((d) => d.updateHoleSeries(id, spec))}
+              onRemove={(id) => {
+                setSmartReport(null);
+                void run((d) => d.removeHoleSeries(id));
+              }}
+              onFastener={(id, spec) =>
+                void run(async (d) => {
+                  const r = await d.smartFastener(id, spec);
+                  setSmartReport({ designation: r.designation, length: r.length, required: r.required });
                 })
               }
             />

@@ -38,7 +38,7 @@ std::optional<FastenerStandard> standardFromString(const std::string& text) {
 
 namespace {
 
-Result<SmartFastenerReport> invalid(const std::string& what) { return Error{ErrorCode::InvalidInput, "smart fastener: " + what}; }
+Error invalid(const std::string& what) { return Error{ErrorCode::InvalidInput, "smart fastener: " + what}; }
 
 std::string mm(double v) {
     char buf[32];

@@ -52,6 +52,8 @@ export interface AssemblyTreeProps {
   /** Evaluated sensors (state.sensors holds their definitions); null — none yet. */
   sensors?: SensorReport | null;
   onSelectSensors?: () => void;
+  /** Assembly features and hole series (docs/assembly/ASSEMBLY_FEATURES.md): a click opens the panel. */
+  onOpenFeatures?: (panel: 'features' | 'series') => void;
 }
 
 /** The mark of an adaptive part in the tree (the assembly drives a parameter of the part). */
@@ -122,6 +124,7 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
   onExplodePattern,
   sensors = null,
   onSelectSensors,
+  onOpenFeatures,
 }) => {
   const { t } = useI18n();
   const rows = flattenOccurrences(state.occurrences);
@@ -507,6 +510,36 @@ const AssemblyTree: React.FC<AssemblyTreeProps> = ({
                     );
                   })}
                 </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {(state.assemblyFeatures?.length ?? 0) > 0 && (
+        <>
+          <h2>{t('assembly.features.title')}</h2>
+          <ul data-testid="tree-features">
+            {state.assemblyFeatures.map((f) => (
+              <li key={f.id} data-testid={`tree-feature-${f.id}`} className={f.suppressed ? 'as-suppressed' : undefined}>
+                <button type="button" onClick={() => onOpenFeatures?.('features')}>
+                  {f.name}
+                </button>
+                {f.messages.length > 0 && <span className="as-error" title={f.messages.join('; ')}>!</span>}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {(state.holeSeries?.length ?? 0) > 0 && (
+        <>
+          <h2>{t('assembly.series.list')}</h2>
+          <ul data-testid="tree-series">
+            {state.holeSeries.map((h) => (
+              <li key={h.id} data-testid={`tree-series-${h.id}`}>
+                <button type="button" onClick={() => onOpenFeatures?.('series')}>
+                  {`${h.name} M${h.thread}`}
+                </button>
+                {h.stale && <span className="as-error" title={t('assembly.series.stale')}>!</span>}
               </li>
             ))}
           </ul>

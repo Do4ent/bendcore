@@ -130,6 +130,11 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_adaptive.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_adaptive PROPERTIES TIMEOUT 600)
+  # Assembly features, hole series and smart fasteners (B3, docs/assembly/ASSEMBLY_FEATURES.md).
+  add_test(NAME wasm_assembly_features
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_features.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_features PROPERTIES TIMEOUT 600)
   # Skeleton, published geometry, part from the skeleton and layout sketch (B2, docs/assembly/SKELETON.md).
   add_test(NAME wasm_assembly_skeleton
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_skeleton.test.mjs"
