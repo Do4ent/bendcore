@@ -14,6 +14,7 @@ import type { CollisionSettings, MateType } from '../../wasm/bendcore_assembly_a
 export type AssemblyPanel =
   | 'mate'
   | 'fasteners'
+  | 'standard'
   | 'interference'
   | 'clearance'
   | 'coaxiality'
@@ -35,6 +36,7 @@ export type AssemblyPanel =
 export const PANEL_ICONS: Record<AssemblyPanel, string> = {
   mate: 'mate',
   fasteners: 'fastener',
+  standard: 'fastener',
   interference: 'interference',
   clearance: 'measure',
   coaxiality: 'hole',
@@ -215,7 +217,7 @@ export function assemblyRibbon(
       label: t('ribbon.tab.components'),
       groups: [
         { id: 'insert', label: t('ribbon.group.insert'), items: insert },
-        { id: 'components', label: t('ribbon.group.components'), items: [panel('pattern'), panel('mirror'), panel('components'), panel('context'), panel('fasteners'), panel('properties')] },
+        { id: 'components', label: t('ribbon.group.components'), items: [panel('pattern'), panel('mirror'), panel('components'), panel('context'), panel('fasteners'), panel('standard'), panel('properties')] },
         {
           id: 'exchange',
           label: t('ribbon.group.exchange'),

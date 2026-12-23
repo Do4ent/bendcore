@@ -1,0 +1,154 @@
+// Чек-лист сверки таблиц стандартных изделий (docs/qa/STANDARD_TABLES_CHECKLIST.md): печатает
+// в stdout каждую строку и поле таблиц, заложенных в код библиотеки, — сверяющий человек
+// сравнивает значение с официальным изданием. Значения берутся через те же функции, что строят
+// модели; чек-лист не хранит своих чисел. Запуск — scripts/gen_standard_checklist.sh.
+
+#include <bendcore/assembly_v2/keys.hpp>
+#include <bendcore/assembly_v2/standard_parts.hpp>
+
+#include <iostream>
+#include <sstream>
+#include <string>
+
+using namespace bendcore::assembly_v2::fasteners;
+
+namespace {
+
+std::string number(double v) {
+    std::ostringstream os;
+    os.precision(10);
+    os << v;
+    std::string s = os.str();
+    for (char& c : s)
+        if (c == '.') c = ',';
+    return s;
+}
+
+int counter = 0;
+std::string standard;  // стандарт текущего раздела
+
+void section(const std::string& title, const std::string& std_, const std::string& note = "") {
+    standard = std_;
+    std::cout << "\n## " << title << "\n\n";
+    if (!note.empty()) std::cout << note << "\n\n";
+    std::cout << "| № | Строка таблицы | Поле | Значение | Пункт стандарта | Сверено |\n|---|---|---|---|---|---|\n";
+}
+
+void item(const std::string& row, const std::string& field, const std::string& value) {
+    std::cout << "| " << ++counter << " | " << row << " | " << field << " | " << value << " | " << standard
+              << ", табл. размеров (п. ___) | [ ] |\n";
+}
+void item(const std::string& row, const std::string& field, double value) { item(row, field, number(value)); }
+
+std::string joined(const std::vector<std::string>& v) {
+    std::string s;
+    for (const auto& x : v) s += (s.empty() ? "" : "; ") + x;
+    return s;
+}
+
+void fasteners() {
+    section("Шаг резьбы и классы прочности", "ISO 261 / ГОСТ 8724");
+    for (int d = 1; d <= 64; ++d)
+        if (auto p = coarsePitch(d)) {
+            item("М" + std::to_string(d), "крупный шаг P", *p);
+            std::vector<std::string> fine;
+            for (double f : finePitches(d)) fine.push_back(number(f));
+            if (!fine.empty()) item("М" + std::to_string(d), "мелкие шаги", joined(fine));
+        }
+    for (FastenerStandard s : allStandards()) {
+        const TableInfo info = tableInfo(s);
+        const std::string name = toString(s);
+        section(name, name);
+        for (int d : info.sizes) {
+            const std::string row = "d = " + std::to_string(d);
+            switch (kindOf(s)) {
+                case FastenerKind::HexBolt: {
+                    const HexBoltRow r = hexBoltRow(s, d).value();
+                    item(row, "P", r.pitch);
+                    item(row, "s", r.s);
+                    item(row, "k", r.k);
+                    if (r.eMin) item(row, "e min", *r.eMin);
+                    break;
+                }
+                case FastenerKind::SocketHeadScrew: {
+                    const SocketScrewRow r = socketScrewRow(s, d).value();
+                    item(row, "P", r.pitch);
+                    item(row, "dk", r.dk);
+                    item(row, "k", r.k);
+                    item(row, "s", r.s);
+                    item(row, "t", r.t);
+                    break;
+                }
+                case FastenerKind::HexNut: {
+                    const HexNutRow r = hexNutRow(s, d).value();
+                    item(row, "P", r.pitch);
+                    item(row, "s", r.s);
+                    item(row, "m", r.m);
+                    if (r.eMin) item(row, "e min", *r.eMin);
+                    break;
+                }
+                case FastenerKind::PlainWasher: {
+                    const WasherRow r = washerRow(s, d).value();
+                    item(row, "d1", r.d1);
+                    item(row, "d2", r.d2);
+                    item(row, "h", r.h);
+                    break;
+                }
+                case FastenerKind::SpringWasher: {
+                    const SpringWasherRow r = springWasherRow(s, d).value();
+                    item(row, "d1", r.d1);
+                    item(row, "s", r.s);
+                    item(row, "b", r.b);
+                    break;
+                }
+                case FastenerKind::ParallelPin: item(row, "c", pinRow(s, d).value().c); break;
+            }
+            const auto classes = strengthClasses(s, d);
+            if (!classes.empty()) item(row, "классы прочности", joined(classes));
+        }
+    }
+    section("Шпонки призматические", "ГОСТ 23360-78");
+    for (const KeyRow& r : keyTable()) {
+        const std::string row = "b×h = " + number(r.b) + "×" + number(r.h);
+        item(row, "вал d свыше", r.dOver);
+        item(row, "вал d до", r.dUpTo);
+        item(row, "t1", r.t1);
+        item(row, "t2", r.t2);
+        item(row, "s min", r.sMin);
+        item(row, "s max", r.sMax);
+        item(row, "l min", r.lMin);
+        item(row, "l max", r.lMax);
+    }
+    std::vector<std::string> lengths;
+    for (double l : keyLengthSeries()) lengths.push_back(number(l));
+    item("ряд длин", "l", joined(lengths));
+}
+
+void standardParts() {
+    for (const StandardFamilyInfo& info : standardFamilies()) {
+        section("Стандартные изделия: " + info.id + " (" + info.standard + ")", info.standard, "Источник значений: " + info.source + ".");
+        for (const std::string& key : standardDesignations(info.family)) {
+            const auto dims = standardDimensions(info.family, key);
+            if (!dims) {
+                std::cerr << "no dimensions for " << info.id << " " << key << "\n";
+                std::exit(1);
+            }
+            item(key, "обозначение типоразмера", key);
+            for (const auto& [field, value] : dims.value()) item(key, field, value);
+        }
+    }
+}
+
+}  // namespace
+
+int main() {
+    std::cout << "# Чек-лист сверки таблиц стандартных изделий\n\n"
+                 "Файл создан `scripts/gen_standard_checklist.sh` из таблиц в коде — вручную не править. Все значения\n"
+                 "записаны по памяти без доступа к текстам стандартов (`verified = false`). Сверяющий сравнивает\n"
+                 "значение с действующей редакцией стандарта, вписывает номер пункта (таблицы) и ставит отметку.\n"
+                 "Расхождения исправляются в `src/assembly_v2/fasteners/`, затем чек-лист создаётся заново.\n";
+    fasteners();
+    standardParts();
+    std::cout << "\nВсего значений: " << counter << ".\n";
+    return 0;
+}
