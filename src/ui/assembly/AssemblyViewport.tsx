@@ -24,6 +24,8 @@ import { closestPointOnSegmentToRay, edgeCandidates } from '../kernel/edgePick';
 import { rayPlane } from './assemblyMath';
 import type { MeasureOverlay } from '../kernel/KernelViewport';
 import { shouldReframeInstances } from '../kernel/autoFrame';
+import { InstanceBatches } from './batches';
+import { shouldBatch } from './lod';
 import { buildReferenceMesh, referenceMeshHit } from '../kernel/referenceMeshObject';
 import type { MeshPick, ReferenceMeshDisplay } from '../kernel/referenceMeshObject';
 import type { V3 } from './assemblyMath';
@@ -205,6 +207,10 @@ interface SceneState {
   instances: Map<string, Instance>;
   edgeBuffers: Map<string, EdgeBuffers>;
   geometries: Map<string, THREE.BufferGeometry>;
+  /** instanced parts of a large assembly; parts needing their own state are `instances` */
+  batches: InstanceBatches;
+  /** items of the batches by path key */
+  batched: Map<string, PlacedPart>;
   /** measurement lines (not pickable) and label */
   tools: THREE.Group;
   /** reference meshes (pickable for measurements only) */
@@ -267,9 +273,58 @@ function edgeLines(buffers: EdgeBuffers, color: number): THREE.LineSegments {
   return new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color }));
 }
 
+/** The own objects of one occurrence: faces with draw groups, edges, highlight and hover. */
+function createInstance(state: SceneState, part: PlacedPart, mesh: KernelMesh): Instance {
+  const meshKey = part.mesh as string;
+  const key = pathKey(part.path);
+  if (!state.geometries.has(meshKey)) {
+    state.geometries.set(meshKey, sharedGeometry(mesh));
+    state.edgeBuffers.set(meshKey, packEdgePolylines(mesh.edges));
+  }
+  const group = new THREE.Group();
+  group.matrixAutoUpdate = false;
+  const offset = { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 };
+  const baseMaterial = new THREE.MeshPhongMaterial({ color: BASE_COLOR, shininess: 40, ...offset });
+  const faces = new THREE.Mesh(instanceGeometry(state.geometries.get(meshKey)!, mesh), [
+    baseMaterial,
+    new THREE.MeshPhongMaterial({ color: SELECTED_COLOR, shininess: 40, ...offset }),
+    new THREE.MeshPhongMaterial({ color: HOVER_COLOR, shininess: 40, ...offset }),
+  ]);
+  faces.userData.instance = key;
+  group.add(faces);
+  const edges = edgeLines(state.edgeBuffers.get(meshKey)!, EDGE_COLOR);
+  edges.name = 'part-edges';
+  group.add(edges);
+  const highlight = new THREE.Group();
+  group.add(highlight);
+  const hover = new THREE.Group();
+  group.add(hover);
+  setMatrix(group, part.world.matrix);
+  const c = part.color;
+  baseMaterial.userData.partColor = c ? new THREE.Color(c[0], c[1], c[2]).getHex() : BASE_COLOR;
+  if (c) baseMaterial.color.setHex(baseMaterial.userData.partColor as number);
+  state.root.add(group);
+  const inst: Instance = {
+    key,
+    path: part.path,
+    meshKey,
+    skeleton: part.skeleton === true,
+    group,
+    faces,
+    baseMaterial,
+    highlight,
+    hover,
+    selectedFaces: new Set(),
+    hoverFaces: new Set(),
+  };
+  state.instances.set(key, inst);
+  return inst;
+}
+
 function frame(state: SceneState): boolean {
   const box = new THREE.Box3();
   for (const inst of state.instances.values()) box.expandByObject(inst.faces);
+  box.union(state.batches.bounds());
   for (const m of state.refMeshes.children) box.expandByObject(m);
   if (box.isEmpty()) return false;
   state.frames += 1;
@@ -356,8 +411,18 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
     scene.add(sectionGroup);
     const explodeGroup = new THREE.Group();
     scene.add(explodeGroup);
+    const batches = new InstanceBatches();
+    scene.add(batches.group);
     const render = () => {
+      const started = performance.now();
+      if (batches.update(camera, renderer.domElement.clientHeight)) {
+        const st = batches.stats;
+        renderer.domElement.parentElement?.setAttribute('data-batches', `${st.items},${st.drawn},${st.culled}`);
+        renderer.domElement.parentElement?.setAttribute('data-lod', st.levels.join(','));
+      }
       renderer.render(scene, camera);
+      // Time of the last frame on the page thread (distribution of the batches and draw calls).
+      renderer.domElement.parentElement?.setAttribute('data-render-ms', (performance.now() - started).toFixed(1));
       const label = stateRef.current?.label;
       if (label) {
         const p = label.anchor.clone().project(camera);
@@ -376,6 +441,8 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
       instances: new Map(),
       edgeBuffers: new Map(),
       geometries: new Map(),
+      batches,
+      batched: new Map(),
       tools: toolsGroup,
       refMeshes: refMeshesGroup,
       section: sectionGroup,
@@ -412,7 +479,13 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
     };
     const faceHit = (raycaster: THREE.Raycaster, skip?: (path: number[]) => boolean) => {
       const objects = [...state.instances.values()].filter((i) => i.group.visible && (!skip || !skip(i.path))).map((i) => i.faces);
-      const hit = raycaster.intersectObjects(objects, false).find((h) => !state.clip || state.clip.distanceToPoint(h.point) >= 0);
+      let hit = raycaster.intersectObjects(objects, false).find((h) => !state.clip || state.clip.distanceToPoint(h.point) >= 0);
+      // A nearer instanced part gets its own objects, so that selection and drag work on it.
+      const batch = state.batches.raycast(raycaster, (p) => !state.clip || state.clip.distanceToPoint(p) >= 0);
+      if (batch && (!hit || batch.distance < hit.distance) && (!skip || !skip(batch.item.path))) {
+        const inst = materialise(batch.item.key);
+        if (inst) hit = raycaster.intersectObject(inst.faces, false).find((h) => !state.clip || state.clip.distanceToPoint(h.point) >= 0);
+      }
       if (!hit || hit.faceIndex === undefined) return null;
       const inst = state.instances.get(hit.object.userData.instance as string);
       const mesh = inst ? meshesRef.current[inst.meshKey] : undefined;
@@ -420,6 +493,16 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
       const face = faceOfTriangle(mesh.faceSpans, hit.faceIndex);
       if (face < 0) return null;
       return { inst, face, hit };
+    };
+    const materialise = (key: string): Instance | null => {
+      const part = state.batched.get(key);
+      const mesh = part?.mesh ? meshesRef.current[part.mesh] : undefined;
+      if (!part || !mesh) return state.instances.get(key) ?? null;
+      state.batched.delete(key);
+      state.batches.remove(key);
+      const inst = createInstance(state, part, mesh);
+      inst.group.updateMatrixWorld(true);
+      return inst;
     };
     const project = (world: THREE.Vector3) => {
       const rect = renderer.domElement.getBoundingClientRect();
@@ -642,6 +725,8 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
       const kind = boxKind(start, { x: e.clientX });
       const rect = normalizeRect(start, { x: e.clientX, y: e.clientY });
       const result: AssemblyBoxResult = { faces: [], edges: [], components: [] };
+      // The box test needs the parts themselves, also the instanced ones.
+      for (const key of [...state.batched.keys()]) materialise(key);
       for (const inst of state.instances.values()) {
         const mesh = meshesRef.current[inst.meshKey];
         if (!mesh) continue;
@@ -734,7 +819,7 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
         return { x: p.x, y: p.y };
       },
       faceClientPoint(path, faceIndex) {
-        const inst = state.instances.get(pathKey(path));
+        const inst = materialise(pathKey(path));
         const mesh = inst ? meshesRef.current[inst.meshKey] : undefined;
         if (!inst || !mesh) return null;
         let span = -1;
@@ -815,6 +900,7 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
       disposeObject(explodeGroup);
       state.label?.element.remove();
       for (const g of state.geometries.values()) g.dispose();
+      state.batches.dispose();
       renderer.dispose();
       container.removeChild(renderer.domElement);
       stateRef.current = null;
@@ -840,22 +926,41 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
     state.render();
   }, [referenceMeshes]);
 
+  // Keys of the props given as arrays and records.
+  const selectionKey = selected.map((r) => `${pathKey(r.path)}:${r.kind}:${r.index}`).join(',');
+  const highlightKey = Object.entries(highlights)
+    .map(([k, v]) => `${k}=${v}`)
+    .join(',');
+  const ghostKey = activeOccurrence ?? '';
+  const displayKey = JSON.stringify(display ?? {});
+  const colorKey = Object.entries(partColors ?? {})
+    .map(([k, v]) => `${k}=${v}`)
+    .join(',');
   // Instances: create/remove by occurrence path; update world matrices in place.
   useEffect(() => {
     const state = stateRef.current;
     if (!state) return;
-    // Shared geometry and edge buffers per mesh key.
-    for (const [key, mesh] of Object.entries(meshes)) {
-      if (!state.geometries.has(key)) {
-        state.geometries.set(key, sharedGeometry(mesh));
-        state.edgeBuffers.set(key, packEdgePolylines(mesh.edges));
-      }
-    }
+    // Large assemblies: parts without a state of their own are drawn instanced.
+    const batching = (activeOccurrence === null || activeOccurrence === undefined) && shouldBatch(parts.map((p) => p.mesh));
+    const own = new Set<string>(selected.map((r) => pathKey(r.path)));
+    for (const k of Object.keys(highlights)) own.add(k);
+    for (const [k, v] of Object.entries(display ?? {})) if (v.opacity < 1 || v.style !== 'shaded') own.add(k);
+    const items = [];
+    state.batched.clear();
     const wanted = new Set<string>();
     const added: Instance[] = [];
     for (const part of parts) {
       if (!part.mesh || !meshes[part.mesh]) continue;
       const key = pathKey(part.path);
+      if (batching && !own.has(key) && part.skeleton !== true) {
+        state.batched.set(key, part);
+        const shownState = display?.[key];
+        if (shownState && !shownState.visible) continue;
+        const c = part.color;
+        const base = c ? new THREE.Color(c[0], c[1], c[2]).getHex() : BASE_COLOR;
+        items.push({ key, path: part.path, meshKey: part.mesh, matrix: part.world.matrix, color: partColors?.[key] ?? shownState?.color ?? base });
+        continue;
+      }
       wanted.add(key);
       let inst = state.instances.get(key);
       if (inst && inst.meshKey !== part.mesh) {
@@ -865,40 +970,7 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
         inst = undefined;
       }
       if (!inst) {
-        const mesh = meshes[part.mesh];
-        const group = new THREE.Group();
-        group.matrixAutoUpdate = false;
-        const offset = { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 };
-        const baseMaterial = new THREE.MeshPhongMaterial({ color: BASE_COLOR, shininess: 40, ...offset });
-        const faces = new THREE.Mesh(instanceGeometry(state.geometries.get(part.mesh)!, mesh), [
-          baseMaterial,
-          new THREE.MeshPhongMaterial({ color: SELECTED_COLOR, shininess: 40, ...offset }),
-          new THREE.MeshPhongMaterial({ color: HOVER_COLOR, shininess: 40, ...offset }),
-        ]);
-        faces.userData.instance = key;
-        group.add(faces);
-        const edges = edgeLines(state.edgeBuffers.get(part.mesh)!, EDGE_COLOR);
-        edges.name = 'part-edges';
-        group.add(edges);
-        const highlight = new THREE.Group();
-        group.add(highlight);
-        const hover = new THREE.Group();
-        group.add(hover);
-        state.root.add(group);
-        inst = {
-          key,
-          path: part.path,
-          meshKey: part.mesh,
-          skeleton: part.skeleton === true,
-          group,
-          faces,
-          baseMaterial,
-          highlight,
-          hover,
-          selectedFaces: new Set(),
-          hoverFaces: new Set(),
-        };
-        state.instances.set(key, inst);
+        inst = createInstance(state, part, meshes[part.mesh]);
         added.push(inst);
       }
       setMatrix(inst.group, part.world.matrix);
@@ -918,7 +990,8 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
         state.edgeBuffers.delete(key);
       }
     }
-    if (!state.framed && state.instances.size > 0) state.framed = frame(state);
+    state.batches.set(items, meshes);
+    if (!state.framed && (state.instances.size > 0 || items.length > 0)) state.framed = frame(state);
     else if (state.framed && added.length > 0) {
       // An operation added instances (a pattern, fasteners) the camera does not show: show all.
       const boxes = added.map((inst) => {
@@ -928,18 +1001,11 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
       if (shouldReframeInstances(boxes, state.camera)) frame(state);
     }
     state.render();
-  }, [meshes, parts]);
+    // The keys stand for the arrays and records that decide which parts are instanced.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meshes, parts, selectionKey, highlightKey, colorKey, displayKey, ghostKey]);
 
   // Highlights: part colour, selected faces (material 1), selected edges (overlay lines).
-  const selectionKey = selected.map((r) => `${pathKey(r.path)}:${r.kind}:${r.index}`).join(',');
-  const highlightKey = Object.entries(highlights)
-    .map(([k, v]) => `${k}=${v}`)
-    .join(',');
-  const ghostKey = activeOccurrence ?? '';
-  const displayKey = JSON.stringify(display ?? {});
-  const colorKey = Object.entries(partColors ?? {})
-    .map(([k, v]) => `${k}=${v}`)
-    .join(',');
   useEffect(() => {
     const state = stateRef.current;
     if (!state) return;

@@ -8,6 +8,8 @@
 
 #include <bendcore/assembly_v2/layout.hpp>
 #include <bendcore/assembly_v2/assembly_configurations.hpp>
+#include <bendcore/assembly_v2/geometry_cache.hpp>
+#include <bendcore/assembly_v2/representations.hpp>
 #include <bendcore/assembly_v2/occt_entities.hpp>
 #include <bendcore/assembly_v2/solver.hpp>
 #include <bendcore/kernel/reference_mesh.hpp>
@@ -868,6 +870,10 @@ struct Definition {
     TopoDS_Shape shape;
     std::shared_ptr<const modeling::NamedShape> elementMap;  // может отсутствовать
     std::shared_ptr<const kernel::TopologyIndex> topology;
+    // Lightweight mode (format v23): `deferred` holds the B-rep while shape is null; `cache` holds
+    // tessellations and properties of the revision it was built from.
+    std::shared_ptr<const DeferredGeometry> deferred;
+    std::shared_ptr<const GeometryCache> cache;
     std::string source;     // путь/ID документа детали; пусто — форма задана напрямую
     std::uint32_t revision = 0;  // растёт при каждой замене геометрии
     std::vector<PartFeaturePattern> partPatterns;  // part feature patterns (PartData::patterns)
@@ -1034,6 +1040,10 @@ std::optional<Vec3> snapToCoordinateAxis(const Vec3& v, double toleranceRadians)
 
 // ---- развёртка
 
+// Shapes: every part is hydrated and PlacedOccurrence::shape is set. Placements: nothing is
+// parsed, shape may be null (lightweight documents).
+enum class PlacedGeometry { Shapes, Placements };
+
 struct PlacedOccurrence {
     OccurrencePath path;
     DefinitionId definition = 0;
@@ -1140,6 +1150,9 @@ struct SaveOptions {
     // ссылкой на источник, встраиваются лишь детали без источника (крепёж библиотеки, импорт).
     // Файл меньше; детали с источником перестраиваются из своих документов при загрузке.
     bool embedSourcedGeometry = true;
+    // Write the geometry cache (tessellations of the levels of detail and properties, format v23)
+    // for every part, computing the missing ones. A cache the document already holds is always kept.
+    bool geometryCache = false;
 };
 
 // Текст документа внешней подсборки по её пути (относительно документа).
@@ -1148,6 +1161,9 @@ using AssemblySourceReader = std::function<kernel::Result<std::string>(const std
 struct LoadOptions {
     PartResolver parts;               // детали с source; пусто — источники не загружаются
     AssemblySourceReader assemblies;  // внешние подсборки
+    // Lightweight open (format v23): a part with a cache and an embedded B-rep is not parsed (its
+    // source is not read); the B-rep is parsed on demand (docs/assembly/LARGE_ASSEMBLIES.md).
+    bool lightweight = false;
 };
 
 // Загрузка из файлов: детали — filePartResolver(registry, baseDirectory), подсборки — чтение
@@ -1461,7 +1477,28 @@ public:
     Status setProperties(DefinitionId id, PartProperties properties);
     Status setDefinitionColor(DefinitionId id, std::optional<kernel::AssemblyColor> color);
 
-    const Definition& definition(DefinitionId id) const { return definitions_.at(id); }
+    // definition() parses the deferred B-rep of a lightweight part; definitionInfo() does not
+    // (names, properties, cache). definitions() never parses.
+    const Definition& definition(DefinitionId id) const {
+        hydrate(id);
+        return definitions_.at(id);
+    }
+    const Definition& definitionInfo(DefinitionId id) const { return definitions_.at(id); }
+    // Lightweight mode: parts whose B-rep is not parsed yet.
+    std::size_t pendingGeometry() const;
+    // Parses every deferred B-rep (errors go to Definition::loadError and are returned).
+    Status loadGeometry() const;
+    Status loadGeometry(DefinitionId id) const;
+    // Builds the missing geometry caches of the parts (levels of detail and properties).
+    Status buildCaches(const std::vector<LodSetting>& settings = defaultLodSettings(), bool parallel = false) const;
+    // Cache of a part valid for its current revision, building it if necessary; null without geometry.
+    std::shared_ptr<const GeometryCache> geometryCache(DefinitionId id) const;
+
+    // ---- simplified representations (format v23)
+    const std::vector<SimplifiedRepresentation>& representations() const { return representations_; }
+    kernel::Result<std::uint32_t> addRepresentation(SimplifiedRepresentation representation);
+    Status updateRepresentation(const SimplifiedRepresentation& representation);
+    Status removeRepresentation(std::uint32_t id);
     const std::vector<Definition>& definitions() const { return definitions_; }
     bool hasDefinition(DefinitionId id) const { return id < definitions_.size(); }
 
@@ -1778,7 +1815,8 @@ public:
     // includeSkeletons: also list the reference geometry of skeleton components (the viewport draws it).
     kernel::Result<std::vector<PlacedOccurrence>> placedParts(
         const std::map<OccurrenceId, Transform>* overrides = nullptr,
-        const std::map<OccurrencePath, Transform>* nestedMotions = nullptr, bool includeSkeletons = false) const;
+        const std::map<OccurrencePath, Transform>* nestedMotions = nullptr, bool includeSkeletons = false,
+        PlacedGeometry geometry = PlacedGeometry::Shapes) const;
 
     // ---- разнесённые виды
     // addExplodedView не проверяет вид (ссылки проверяют explodedPlacements и explodedNestedMotions);
@@ -1878,7 +1916,7 @@ public:
     // v21 — адаптивные детали и встроенный несохранённый документ детали: у детали с источником "pendingPartDocument" — текст
     // документа детали, правленного в контексте и ещё не сохранённого в файл источника (раздел 11).
     // v22 - B2: skeleton definitions ("skeleton": true) and the layout sketch ("layout").
-    static constexpr int kFormatVersion = 22;
+    static constexpr int kFormatVersion = 23;
 
     // ---- деталь в контексте сборки (B1a, docs/assembly/IN_CONTEXT.md)
     // Новая деталь в сборке: плоская грань `face` компонента задаёт плоскость эскиза, деталь ставится на месте
@@ -2059,7 +2097,7 @@ private:
                        const std::map<OccurrenceId, Transform>* overrides,
                        const std::map<OccurrencePath, Transform>* nested, const Transform& carry,
                        const Occurrence* flexible, const Transform& flexibleWorld, std::size_t flexibleDepth,
-                       std::vector<PlacedOccurrence>& out) const;
+                       PlacedGeometry geometry, std::vector<PlacedOccurrence>& out) const;
     kernel::Result<std::uint32_t> resolveIndex(const GeometryRef& ref) const;
     // Элемент детали в мировых координатах и его индекс; ошибка — причина висячей ссылки.
     kernel::Result<TopoDS_Shape> worldElementOf(const GeometryRef& ref) const;
@@ -2091,7 +2129,16 @@ private:
                                                                const ActivationOptions& activation);
     std::optional<OccurrencePath> remapPathInto(const OccurrencePath& path, DefinitionId newDefinition) const;
 
-    std::vector<Definition> definitions_;
+    void hydrate(DefinitionId id) const;
+    // definitions_[id] with its B-rep parsed.
+    const Definition& geom(DefinitionId id) const {
+        hydrate(id);
+        return definitions_[id];
+    }
+
+    mutable std::vector<Definition> definitions_;  // hydration and caches fill them lazily
+    std::vector<SimplifiedRepresentation> representations_;
+    std::uint32_t nextRepresentation_ = 1;
     std::optional<LayoutSketch> layout_;
     std::vector<DocumentMate> mates_;
     std::vector<MateFolder> mateFolders_;

@@ -83,7 +83,7 @@ Result<SkeletonResult> AssemblyDocument::addSkeleton(const std::string& name, co
 Result<std::vector<SourcePublication>> AssemblyDocument::publicationsOf(const OccurrencePath& path) const {
     auto def = terminalDefinition(path);
     if (!def) return def.error();
-    const Definition& d = definitions_[def.value()];
+    const Definition& d = geom(def.value());
     std::vector<SourcePublication> out;
     if (d.publications.empty()) return out;
     auto part = partDocumentOf(d.id);
@@ -106,7 +106,7 @@ Status AssemblyDocument::storePartDocument(DefinitionId id, const modeling::Part
 Result<std::string> AssemblyDocument::publishElement(DefinitionId id, const std::string& name, const ElementRef& element) {
     auto part = partDocumentOf(id);
     if (!part) return part.error();
-    const Definition& d = definitions_[id];
+    const Definition& d = geom(id);
     if (d.skeleton) return Error{ErrorCode::InvalidInput, "a skeleton publishes its planes, axes and sketches"};
     std::size_t index = 0;
     if (element.index) {
@@ -150,7 +150,7 @@ Result<AssemblyDocument::ContextGeometry> AssemblyDocument::publicationGeometry(
                                                                                 modeling::ExternalGeometryKind kind) const {
     auto def = terminalDefinition(source);
     if (!def) return def.error();
-    const Definition& d = definitions_[def.value()];
+    const Definition& d = geom(def.value());
     if (!publishes(d, publication))
         return Error{ErrorCode::InvalidInput, "the part '" + d.name + "' has no publication '" + publication + "'"};
     auto part = partDocumentOf(d.id);
@@ -201,7 +201,7 @@ Result<AssemblyDocument::ContextGeometry> AssemblyDocument::publicationGeometry(
 Result<std::string> AssemblyDocument::publicationOfElements(const OccurrencePath& source, const std::vector<ElementRef>& elements) const {
     auto def = terminalDefinition(source);
     if (!def) return def.error();
-    const Definition& d = definitions_[def.value()];
+    const Definition& d = geom(def.value());
     if (d.publications.empty()) return std::string();
     auto part = partDocumentOf(d.id);
     if (!part) return part.error();
@@ -266,7 +266,7 @@ Result<CopyGeometryResult> AssemblyDocument::copyInto(modeling::PartDocument& pa
                                                       const std::vector<std::string>& publications, bool linked) const {
     auto def = terminalDefinition(source);
     if (!def) return def.error();
-    const Definition& d = definitions_[def.value()];
+    const Definition& d = geom(def.value());
     if (publications.empty()) return Error{ErrorCode::InvalidInput, "choose at least one publication to copy"};
     const Occurrence* occ = findOccurrence(source.back());
     const std::string sourceName = occ ? occ->name : std::string();
@@ -376,7 +376,7 @@ Result<NewPartFromSkeletonResult> AssemblyDocument::createPartFromSkeleton(const
     if (!skeletonWorld) return skeletonWorld.error();
     auto def = terminalDefinition(spec.skeleton);
     if (!def) return def.error();
-    const Definition& source = definitions_[def.value()];
+    const Definition& source = geom(def.value());
     const auto sketch = std::find_if(source.publications.begin(), source.publications.end(),
                                      [&](const PublicationSummary& p) { return p.id == spec.sketchPublication; });
     if (sketch == source.publications.end() || sketch->kind != "sketch")

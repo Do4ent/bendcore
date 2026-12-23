@@ -1050,6 +1050,9 @@ export interface ContextRefreshEntry {
 }
 
 export interface AssemblyState {
+  /** Lightweight mode: parts whose B-rep is not parsed yet. */
+  pendingGeometry: number;
+  representations: AssemblyRepresentation[];
   name: string;
   definitions: DefinitionInfo[];
   occurrences: OccurrenceInfo[];
@@ -1282,8 +1285,15 @@ export interface AssemblySectionResult {
   parts: number;
 }
 
+export interface AssemblyMesh extends KernelMesh {
+  /** Coarser levels of detail (lod: true or a lightweight part), finest first. */
+  lods?: KernelMesh[];
+  /** Box of the part: min x, y, z, max x, y, z. */
+  box?: number[];
+}
+
 export interface AssemblyTessellation {
-  meshes: Record<string, KernelMesh>;
+  meshes: Record<string, AssemblyMesh>;
   occurrences: PlacedPart[];
 }
 
@@ -1295,6 +1305,8 @@ export interface ExplodeOptions {
 }
 
 export interface TessellateOptions extends ExplodeOptions {
+  /** Cached meshes with every level of detail (mesh.lods, coarser) and the box of the part. */
+  lod?: boolean;
   params?: { linearDeflection?: number; angularDeflection?: number; relative?: boolean };
   /** Mesh keys the caller already holds: not sent again. */
   skip?: string[];
@@ -1502,12 +1514,60 @@ export interface InsertPartSpec {
   matchReferences?: boolean;
 }
 
+export interface SimplifyRules {
+  /** Parts whose bounding box diagonal is smaller (mm) are excluded; 0: off. */
+  minSize?: number;
+  fasteners?: boolean;
+  internal?: boolean;
+  exclude?: number[][];
+  keep?: number[][];
+}
+
+export interface Exclusion {
+  path: number[];
+  reason: 'small' | 'fastener' | 'internal' | 'listed';
+}
+
+export interface ShrinkwrapInfo {
+  occurrence: number;
+  volume: number;
+  bodies: number;
+  solids: number;
+  facesBefore: number;
+  facesAfter: number;
+  featuresRemoved: number;
+  excluded: Exclusion[];
+}
+
+export interface SupplierExportInfo {
+  step: string;
+  parts: number;
+  definitions: number;
+  featuresRemoved: number;
+  excluded: Exclusion[];
+}
+
+export interface AssemblyRepresentation {
+  id: number;
+  name: string;
+  rules: Required<SimplifyRules>;
+}
+
 export class AssemblyDocumentHandle {
   readonly handle: number;
   readonly disposed: boolean;
   dispose(): void;
   state(): AssemblyState;
-  save(options?: { embedGeometry?: boolean; indent?: number }): string;
+  save(options?: { embedGeometry?: boolean; indent?: number; geometryCache?: boolean }): string;
+  /** Lightweight mode: parts whose B-rep is not parsed yet. */
+  pendingGeometry(): number;
+  /** Lightweight mode: parses every deferred B-rep. */
+  loadGeometry(): boolean;
+  setRepresentation(spec: { id?: number; name?: string; rules: SimplifyRules }): number;
+  removeRepresentation(id: number): boolean;
+  evaluateRules(rules: SimplifyRules): Exclusion[];
+  shrinkwrap(occurrence: number, options?: { rules?: SimplifyRules; minFeature?: number; removeInvisible?: boolean }): ShrinkwrapInfo;
+  exportSupplierStep(options?: { rules?: SimplifyRules; minFeature?: number }): SupplierExportInfo;
   exportStep(options?: { schema?: 'AP214' | 'AP242' }): string;
   exportFile(format: ExportFormat, options?: ExportOptions): Uint8Array;
   massProperties(): AssemblyMassProperties;
@@ -1655,7 +1715,7 @@ export class AssemblyDocumentHandle {
   redo(): void;
   dragBegin(occurrence: number, point: Vec3): { localPoint: Vec3 };
   dragBeginComponent(path: number[], point: Vec3): { localPoint: Vec3 };
-  dragMove(target: Vec3): {
+  dragMove(target: Vec3, options?: { changedOnly?: boolean }): {
     solve: SolveReport;
     placement: Placement;
     grabbed: Vec3;
@@ -1846,7 +1906,7 @@ export class AssemblyKernel {
   /** Part document whose configurations components may use. */
   registerPartSource(name: string, text: string): { configurations: PartConfigurationInfo[] };
   createDocument(name?: string): AssemblyDocumentHandle;
-  loadDocument(json: string): { document: AssemblyDocumentHandle; report: LoadReport };
+  loadDocument(json: string, options?: { lightweight?: boolean }): { document: AssemblyDocumentHandle; report: LoadReport };
   /** STEP text or file bytes; bytes are read without a copy of the file in module memory. */
   importStep(input: string | Uint8Array): AssemblyDocumentHandle;
   /** IGES text or file bytes; bytes are read without a copy of the file in module memory. */

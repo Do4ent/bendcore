@@ -92,6 +92,7 @@ import { movedWorld } from './mateAssist';
 import type { Remote, WasmClient } from '../worker/wasmClient';
 import { isCancelled, isModuleFault } from '../worker/wasmClient';
 import { EditJournal, READ_ONLY_METHODS, packJournal, unpackJournal } from '../worker/editJournal';
+import { LargeAssemblyPanel } from './LargeAssemblyPanel';
 import { documentFromFileText, saveDocument } from '../app/documentFile';
 import type { JournalRecord } from '../worker/editJournal';
 import { recoverDocument } from '../worker/recovery';
@@ -115,7 +116,7 @@ import type { ImportFormat } from '../exchange/exchange';
 import { handOver } from '../worker/protocol';
 import { dofText } from './labels';
 import { allowedMateTypes, emptySlots, nextMateSlots } from './mateRules';
-import type { MateType, ResolvedDisplay } from '../../wasm/bendcore_assembly_api.mjs';
+import type { Exclusion, MateType, ResolvedDisplay } from '../../wasm/bendcore_assembly_api.mjs';
 import { DisplayStatesPanel } from './DisplayStatesPanel';
 import type { PartDisplay } from './AssemblyViewport';
 import Ribbon from '../app/Ribbon';
@@ -128,6 +129,9 @@ import './Assembly.css';
 import { KernelMessageText } from '../app/KernelMessageText';
 
 const MESH_PARAMS = { linearDeflection: 0.05, angularDeflection: 0.25 };
+
+/** A file with a geometry cache is opened lightweight (docs/assembly/LARGE_ASSEMBLIES.md). */
+const loadOptionsOf = (text: string) => ({ lightweight: text.includes('"cache":') });
 
 type PanelId =
   | 'mate'
@@ -150,7 +154,8 @@ type PanelId =
   | 'visualization'
   | 'display'
   | 'sensors'
-  | 'motion';
+  | 'motion'
+  | 'large';
 
 /** Icons of the pick modes in the ribbon's selection group. */
 const PICK_MODE_ICONS = { face: 'pick-face', edge: 'pick-edge', component: 'pick-component', drag: 'drag' } as const;
@@ -395,6 +400,11 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   /** Explode lines of the shown view (flat xyz lists) and the resolved display state of the parts. */
   const [explodeLines, setExplodeLines] = useState<Float32Array[]>([]);
   const [resolvedDisplay, setResolvedDisplay] = useState<ResolvedDisplay[]>([]);
+  // Large assemblies: parts hidden by the previewed rules, and the use of the geometry cache.
+  const [excluded, setExcluded] = useState<Exclusion[] | null>(null);
+  const [largeCache, setLargeCache] = useState(() => !!initial?.text.includes('"cache":'));
+  const largeCacheRef = useRef(largeCache);
+  largeCacheRef.current = largeCache;
   const [playing, setPlaying] = useState<'explode' | 'assemble' | null>(null);
   const playToken = useRef(0);
   const [dragSolve, setDragSolve] = useState<SolveReport | null>(null);
@@ -540,6 +550,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       const view = ex.view !== null && ex.view < st.explodedViews.length ? ex.view : null;
       const tess = await doc.tessellate({
         params: MESH_PARAMS,
+        // Cached meshes with levels of detail: lightweight documents and the panel's choice.
+        lod: largeCacheRef.current || st.pendingGeometry > 0,
         skip: Object.keys(meshesRef.current),
         ...(view !== null ? { view, progress: ex.progress } : {}),
       });
@@ -698,7 +710,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
         restored = { record: r.outcome.kind === 'history' ? stored : null, outcome: r.outcome };
         hostRef.current.onFile?.(initial);
       } else if (initial) {
-        doc = (await client.root.loadDocument(initial.text)).document;
+        doc = (await client.root.loadDocument(initial.text, loadOptionsOf(initial.text))).document;
         hostRef.current.onFile?.(initial);
       } else {
         doc = await client.root.createDocument(t('assembly.defaultName'));
@@ -742,7 +754,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     start,
     load: async (client, text) => {
       for (const p of partsRef.current) await client.root.registerSource(p.name, p.text);
-      const loaded = await client.root.loadDocument(text);
+      const loaded = await client.root.loadDocument(text, loadOptionsOf(text));
       loadReportRef.current = loaded.report;
       return loaded.document;
     },
@@ -904,9 +916,11 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
         restored = { record: r.outcome.kind === 'history' ? stored : null, outcome: r.outcome };
         if (r.client !== kernel) setKernel(r.client);
         // The report of loading the base (sources that are missing); a snapshot load replaced it.
-        report = loadReportRef.current ?? (await r.client.root.loadDocument(opened.text)).report;
+        report = loadReportRef.current ?? (await r.client.root.loadDocument(opened.text, loadOptionsOf(opened.text))).report;
       } else {
-        const loaded = await kernel.root.loadDocument(opened.text);
+        const loaded = await kernel.root.loadDocument(opened.text, loadOptionsOf(opened.text));
+        setLargeCache(loadOptionsOf(opened.text).lightweight);
+        setExcluded(null);
         doc = loaded.document;
         report = loaded.report;
       }
@@ -1063,7 +1077,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     const doc = docRef.current;
     if (!doc) return;
     try {
-      const text = await doc.save();
+      const text = await doc.save({ geometryCache: largeCacheRef.current });
       const st = await doc.state();
       const name = `${(st.edit.depth > 0 ? st.edit.root : st.name) || 'assembly'}.json`;
       // Files of external subassemblies edited in place are saved with the assembly (section 17).
@@ -1202,6 +1216,11 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       if (!doc || !state) return null;
       try {
         const info = await doc.element({ path: pick.path, kind: pick.kind, index: pick.index });
+        if (state.pendingGeometry > 0) {
+          // The pick parsed the part: only the counter is refreshed (a full state is slow on large assemblies).
+          const pending = await doc.pendingGeometry();
+          setState((s) => (s ? { ...s, pendingGeometry: pending } : s));
+        }
         return {
           ref: { path: pick.path, kind: pick.kind, index: pick.index },
           geometry: info.geometry,
@@ -1488,8 +1507,10 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     if (!doc) return;
     dragRunner.schedule(async () => {
       try {
-        const r = await doc.dragMove(target);
-        setParts(r.placements);
+        // Only the parts that moved come back: merged into the list by path.
+        const r = await doc.dragMove(target, { changedOnly: true });
+        const moved = new Map(r.placements.map((p) => [p.path.join('/'), p]));
+        if (moved.size > 0) setParts((list) => list.map((p) => moved.get(p.path.join('/')) ?? p));
         setDragSolve(r.solve);
         setDragCollision(r.collision);
         setDragGrabbed(r.grabbed as V3);
@@ -1632,8 +1653,12 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
         style: r.style,
       };
     }
+    for (const e of excluded ?? []) {
+      const k = pathKey(e.path);
+      out[k] = { ...(out[k] ?? { color: null, opacity: 1, style: 'shaded' as const }), visible: false };
+    }
     return out;
-  }, [resolvedDisplay]);
+  }, [resolvedDisplay, excluded]);
 
   const highlights = useMemo(() => {
     const h: Record<string, PartHighlight> = {};
@@ -2456,6 +2481,34 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               onSet={(name, st) => void run((d) => d.setDisplayState(name, st))}
               onRemove={(name) => void run((d) => d.removeDisplayState(name))}
               onActivate={(name) => void run((d) => d.activateDisplayState(name))}
+            />
+          )}
+          {panel === 'large' && state && (
+            <LargeAssemblyPanel
+              state={state}
+              selected={selectedComponent}
+              disabled={state.dragging !== null}
+              cache={largeCache}
+              excluded={excluded}
+              onCache={(on) => {
+                setLargeCache(on);
+                largeCacheRef.current = on;
+                void run(() => undefined);
+              }}
+              onPreview={(rules) => {
+                if (rules === null) setExcluded(null);
+                else void run(async (d) => setExcluded(await d.evaluateRules(rules)));
+              }}
+              onResolveAll={() => void run((d) => d.loadGeometry())}
+              onSaveRepresentation={(name, rules) => void run((d) => d.setRepresentation({ name, rules }))}
+              onRemoveRepresentation={(id) => void run((d) => d.removeRepresentation(id))}
+              onShrinkwrap={(occurrence, rules, minFeature) => void run((d) => d.shrinkwrap(occurrence, { rules, minFeature }))}
+              onExportSupplier={(rules, minFeature) =>
+                void run(async (d) => {
+                  const r = await d.exportSupplierStep({ rules, minFeature });
+                  download(`${state.name || 'assembly'}.supplier.step`, r.step, 'application/step');
+                })
+              }
             />
           )}
           {panel === 'pattern' && (

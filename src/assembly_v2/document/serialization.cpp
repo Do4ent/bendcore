@@ -413,6 +413,48 @@ Result<std::vector<std::uint8_t>> canonicalBrep(const TopoDS_Shape& shape) {
     return kernel::writeBrepBinary(kernel::Shape(shape));
 }
 
+// ---- geometry cache (format v23, docs/assembly/LARGE_ASSEMBLIES.md)
+
+json cacheJson(const GeometryCache& c) {
+    const CachedProperties& p = c.properties;
+    json lods = json::array();
+    for (const kernel::Mesh& m : c.lods) lods.push_back(encodeMesh(m));
+    return {{"properties",
+             {{"volume", p.volume}, {"area", p.area}, {"centroid", p.centroid}, {"min", p.min}, {"max", p.max},
+              {"faces", p.faces}, {"edges", p.edges}, {"vertices", p.vertices}, {"fastener", p.fastener}}},
+            {"faceTypes", c.faceTypes},
+            {"edgeTypes", c.edgeTypes},
+            {"lods", std::move(lods)}};
+}
+
+Result<std::shared_ptr<GeometryCache>> cacheFrom(const json& j) {
+    auto c = std::make_shared<GeometryCache>();
+    try {
+        const json& p = j.at("properties");
+        CachedProperties& out = c->properties;
+        out.volume = p.at("volume").get<double>();
+        out.area = p.at("area").get<double>();
+        out.centroid = p.at("centroid").get<std::array<double, 3>>();
+        out.min = p.at("min").get<std::array<double, 3>>();
+        out.max = p.at("max").get<std::array<double, 3>>();
+        out.faces = p.at("faces").get<std::uint32_t>();
+        out.edges = p.at("edges").get<std::uint32_t>();
+        out.vertices = p.at("vertices").get<std::uint32_t>();
+        out.fastener = p.at("fastener").get<bool>();
+        c->faceTypes = j.at("faceTypes").get<std::vector<std::string>>();
+        c->edgeTypes = j.at("edgeTypes").get<std::vector<std::string>>();
+        for (const json& l : j.at("lods")) {
+            auto mesh = decodeMesh(l.get<std::string>());
+            if (!mesh) return mesh.error();
+            c->lods.push_back(std::move(mesh).value());
+        }
+    } catch (const json::exception& e) {
+        return Error{ErrorCode::ParseError, std::string("geometry cache: ") + e.what()};
+    }
+    if (c->lods.empty()) return Error{ErrorCode::ParseError, "geometry cache: no levels of detail"};
+    return c;
+}
+
 json fingerprintJson(const Definition& d) {
     json j;
     j["faces"] = d.topology->faces().size();
@@ -544,6 +586,25 @@ using detail::directoryOf;
 using detail::joinSource;
 using detail::loadExternal;
 using detail::nestedOptions;
+
+Result<std::shared_ptr<const DeferredGeometry::Parsed>> DeferredGeometry::parse() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (parsed_) return parsed_;
+    try {
+        auto shape = kernel::readBrepBinary(base64Decode(brep_));
+        if (!shape) return Error{shape.error().code, "embedded BRep: " + shape.error().message};
+        auto parsed = std::make_shared<Parsed>();
+        parsed->shape = shape.value().occt();
+        if (!elementMap_.empty()) {
+            auto map = elementMapFrom(json::parse(elementMap_), parsed->shape);
+            if (map) parsed->elementMap = std::make_shared<const modeling::NamedShape>(std::move(map).value());
+        }
+        parsed_ = std::move(parsed);
+        return parsed_;
+    } catch (const std::exception& e) {
+        return Error{ErrorCode::ParseError, std::string("embedded BRep: ") + e.what()};
+    }
+}
 
 std::uint64_t sourceTextHash(std::string_view text) noexcept {
     std::uint64_t h = 1469598103934665603ull;
@@ -1028,6 +1089,19 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                 json fc = json::array();
                 for (const kernel::FaceColor& f : d.faceColors) fc.push_back({{"face", f.faceIndex}, {"color", colorJson(f.color)}});
                 j["faceColors"] = std::move(fc);
+                if (d.deferred) {
+                    // Lightweight mode: the text of the file as it was read.
+                    if (!d.deferred->fingerprintJson().empty()) j["fingerprint"] = json::parse(d.deferred->fingerprintJson());
+                    if (options.embedGeometry && (options.embedSourcedGeometry || d.source.empty())) {
+                        j["brep"] = d.deferred->brep();
+                        if (!d.deferred->elementMapJson().empty()) j["elementMap"] = json::parse(d.deferred->elementMapJson());
+                    }
+                }
+                if (options.geometryCache && !d.shape.IsNull()) geometryCache(d.id);
+                if (d.cache && d.cache->revision == d.revision) j["cache"] = cacheJson(*d.cache);
+                else if (options.geometryCache && d.deferred) {
+                    if (auto c = geometryCache(d.id)) j["cache"] = cacheJson(*c);
+                }
                 if (!d.shape.IsNull()) {
                     j["fingerprint"] = fingerprintJson(d);
                     if (options.embedGeometry && (options.embedSourcedGeometry || d.source.empty())) {
@@ -1064,6 +1138,20 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
         json top = json::array();
         for (const Occurrence& o : topLevel()) top.push_back(occurrenceJson(o));
         doc["occurrences"] = std::move(top);
+
+        if (!representations_.empty()) {
+            json list = json::array();
+            for (const SimplifiedRepresentation& r : representations_)
+                list.push_back({{"id", r.id},
+                                {"name", r.name},
+                                {"rules",
+                                 {{"minSize", r.rules.minSize},
+                                  {"fasteners", r.rules.excludeFasteners},
+                                  {"internal", r.rules.excludeInternal},
+                                  {"exclude", r.rules.exclude},
+                                  {"keep", r.rules.keep}}}});
+            doc["representations"] = std::move(list);
+        }
 
         json mates = json::array();
         for (const DocumentMate& m : mates_) mates.push_back(mateJson(m));
@@ -1332,6 +1420,7 @@ public:
             readMotion(j);
             readLayout(j);
             readConfigurations(j);
+            readRepresentations(j);
             finish();
             return out;
         } catch (const FormatError& e) {
@@ -1403,6 +1492,39 @@ private:
             if (version_ < 22) bad("part '" + def.name + "': skeleton needs format version 22");
             if (!d.at("skeleton").is_boolean()) bad("part '" + def.name + "': skeleton must be a boolean");
             def.skeleton = d.at("skeleton").get<bool>();
+        }
+        std::shared_ptr<GeometryCache> cache;
+        if (d.contains("cache")) {
+            if (version_ < 23) bad("part '" + def.name + "': cache needs format version 23");
+            auto c = cacheFrom(d.at("cache"));
+            if (!c) report_->warnings.push_back("part '" + def.name + "': " + c.error().message + " (cache ignored)");
+            else cache = std::move(c).value();
+        }
+        if (options_.lightweight && cache && d.contains("brep") && !d.contains("pendingPartDocument") &&
+            !def.skeleton) {
+            def.deferred = std::make_shared<const DeferredGeometry>(
+                text(d, "brep"), d.contains("elementMap") ? d.at("elementMap").dump() : std::string(),
+                d.contains("fingerprint") ? d.at("fingerprint").dump() : std::string());
+            cache->revision = savedRevision;
+            def.revision = savedRevision;
+            savedRevision_[def.id] = savedRevision;
+            if (d.contains("faceColors")) {
+                for (const json& f : d.at("faceColors")) {
+                    const std::uint32_t face = uid(field(f, "face"), "face index");
+                    auto c = colorFrom(field(f, "color"));
+                    if (!c || face >= cache->properties.faces) bad("part '" + def.name + "': invalid face colour");
+                    def.faceColors.push_back({face, *c});
+                }
+            }
+            def.cache = std::move(cache);
+            SourceDiagnostic lazy;
+            lazy.definition = def.id;
+            lazy.name = def.name;
+            lazy.source = def.source;
+            lazy.status = SourceStatus::Embedded;
+            lazy.message = "lightweight: cached geometry, B-rep on demand";
+            report_->sources.push_back(std::move(lazy));
+            return;
         }
         TopoDS_Shape embedded;
         std::shared_ptr<const modeling::NamedShape> embeddedMap;
@@ -1485,6 +1607,10 @@ private:
         }
         def.revision = savedRevision + (changed ? 1u : 0u);
         savedRevision_[def.id] = savedRevision;
+        if (cache && !changed) {
+            cache->revision = def.revision;
+            def.cache = std::move(cache);
+        }
         if (diag.status != SourceStatus::Embedded && diag.status != SourceStatus::Loaded) affected_.insert(def.id);
         if (d.contains("faceColors") && !changed) {
             for (const json& f : d.at("faceColors")) {
@@ -2534,6 +2660,40 @@ private:
     }
 
     // Перепроверка сопряжений, затронутых изменёнными/отсутствующими источниками, и отчёт.
+    void readRepresentations(const json& j) {
+        if (!j.contains("representations")) return;
+        if (version_ < 23) bad("representations need format version 23");
+        const json& list = j.at("representations");
+        if (!list.is_array()) bad("representations must be an array");
+        auto paths = [&](const json& a, const char* what) {
+            std::vector<std::vector<std::uint32_t>> out;
+            if (!a.is_array()) bad(std::string(what) + " must be an array of occurrence paths");
+            for (const json& p : a) {
+                if (!p.is_array() || p.empty()) bad(std::string(what) + ": an occurrence path is a non-empty array");
+                std::vector<std::uint32_t> path;
+                for (const json& id : p) path.push_back(uid(id, "occurrence id"));
+                out.push_back(std::move(path));
+            }
+            return out;
+        };
+        for (const json& r : list) {
+            SimplifiedRepresentation x;
+            x.id = uid(field(r, "id"), "representation id");
+            x.name = text(r, "name");
+            const json& rules = field(r, "rules");
+            x.rules.minSize = number(rules, "minSize");
+            x.rules.excludeFasteners = flag(rules, "fasteners");
+            x.rules.excludeInternal = flag(rules, "internal");
+            x.rules.exclude = paths(field(rules, "exclude"), "exclude");
+            x.rules.keep = paths(field(rules, "keep"), "keep");
+            if (x.id == 0 || x.rules.minSize < 0.0) bad("invalid representation");
+            for (const SimplifiedRepresentation& other : doc_->representations_)
+                if (other.id == x.id) bad("duplicate representation id " + std::to_string(x.id));
+            doc_->nextRepresentation_ = std::max(doc_->nextRepresentation_, x.id + 1);
+            doc_->representations_.push_back(std::move(x));
+        }
+    }
+
     void finish() {
         for (Definition& def : doc_->definitions_)
             if (def.kind == DefinitionKind::Part) doc_->updateLinkSummary(def);
@@ -2574,7 +2734,9 @@ private:
             }
             report_->mates.push_back(std::move(diag));
         }
-        if (auto u = doc_->updatePatterns(); !u) report_->warnings.push_back(u.error().message);
+        // Lightweight load with nothing changed: the pattern instances are the saved ones.
+        if (doc_->pendingGeometry() == 0 || !affected_.empty())
+            if (auto u = doc_->updatePatterns(); !u) report_->warnings.push_back(u.error().message);
     }
 
     const LoadOptions& options_;

@@ -566,7 +566,7 @@ Result<Transform> AssemblyDocument::worldPlacement(const OccurrencePath& path) c
 Result<std::uint32_t> AssemblyDocument::resolveIndex(const GeometryRef& ref) const {
     auto def = terminalDefinition(ref.path);
     if (!def) return def.error();
-    const Definition& d = definitions_[def.value()];
+    const Definition& d = geom(def.value());
     if (d.kind != DefinitionKind::Part)
         return Error{ErrorCode::InvalidInput, "path ends at assembly '" + d.name + "', not at a part"};
     if (!d.topology)
@@ -597,7 +597,7 @@ Result<std::uint32_t> AssemblyDocument::resolveIndex(const GeometryRef& ref) con
 Result<Entity> AssemblyDocument::entityForBound(const GeometryRef& ref, const BoundElement& bound) const {
     auto def = terminalDefinition(ref.path);
     if (!def) return def.error();
-    const Definition& d = definitions_[def.value()];
+    const Definition& d = geom(def.value());
     if (d.kind != DefinitionKind::Part)
         return Error{ErrorCode::InvalidInput, "path ends at assembly '" + d.name + "', not at a part"};
     if (!d.topology)
@@ -612,7 +612,7 @@ Result<Entity> AssemblyDocument::entityForBound(const GeometryRef& ref, const Bo
 Result<Entity> AssemblyDocument::localEntityForBound(const GeometryRef& ref, const BoundElement& bound) const {
     auto def = terminalDefinition(ref.path);
     if (!def) return def.error();
-    const Definition& d = definitions_[def.value()];
+    const Definition& d = geom(def.value());
     if (d.kind != DefinitionKind::Part)
         return Error{ErrorCode::InvalidInput, "path ends at assembly '" + d.name + "', not at a part"};
     if (!d.topology)
@@ -623,7 +623,7 @@ Result<Entity> AssemblyDocument::localEntityForBound(const GeometryRef& ref, con
 Result<TopoDS_Shape> AssemblyDocument::guideShape(const GeometryRef& ref, const BoundElement& bound) const {
     auto def = terminalDefinition(ref.path);
     if (!def) return def.error();
-    const Definition& d = definitions_[def.value()];
+    const Definition& d = geom(def.value());
     if (d.kind != DefinitionKind::Part)
         return Error{ErrorCode::InvalidInput, "path ends at assembly '" + d.name + "', not at a part"};
     if (!d.topology)
@@ -664,7 +664,7 @@ Status AssemblyDocument::bindSide(const GeometryRef& ref, BoundElement& bound, b
     }
     auto idx = resolveIndex(ref);
     if (!idx) return idx.error();
-    const Definition& d = definitions_[def.value()];
+    const Definition& d = geom(def.value());
     bound.index = idx.value();
     bound.definition = d.id;
     bound.revision = d.revision;
@@ -1383,7 +1383,7 @@ Result<DocumentSolveReport> AssemblyDocument::dragComponent(const OccurrencePath
 
 Result<BoundElement> AssemblyDocument::remapSide(const GeometryRef& ref, const BoundElement& old,
                                                  DefinitionId newDefinition) const {
-    const Definition& d = definitions_[newDefinition];
+    const Definition& d = geom(newDefinition);
     if (d.kind != DefinitionKind::Part)
         return Error{ErrorCode::InvalidInput, "path ends at assembly '" + d.name + "', not at a part"};
     if (!d.topology)
@@ -1633,7 +1633,7 @@ void AssemblyDocument::collectPlaced(DefinitionId def, const Transform& world, O
                                      const std::string& prefix, const std::map<OccurrenceId, Transform>* overrides,
                                      const std::map<OccurrencePath, Transform>* nested, const Transform& carry,
                                      const Occurrence* flexible, const Transform& flexibleWorld, std::size_t flexibleDepth,
-                                     std::vector<PlacedOccurrence>& out) const {
+                                     PlacedGeometry geometry, std::vector<PlacedOccurrence>& out) const {
     for (const Occurrence& o : definitions_[def].occurrences) {
         if (o.suppressed) continue;
         Transform w = world * o.placement;
@@ -1648,6 +1648,8 @@ void AssemblyDocument::collectPlaced(DefinitionId def, const Transform& world, O
         if (nested && path.size() > 1)
             if (auto it = nested->find(path); it != nested->end()) c = it->second * carry;
         const std::string name = prefix.empty() ? o.name : prefix + "/" + o.name;
+        if (geometry == PlacedGeometry::Shapes && definitions_[o.definition].kind == DefinitionKind::Part)
+            hydrate(o.definition);
         const Definition& d = definitions_[o.definition];
         const Occurrence* fl = flexible;
         Transform flw = flexibleWorld;
@@ -1661,7 +1663,7 @@ void AssemblyDocument::collectPlaced(DefinitionId def, const Transform& world, O
             flDepth = path.size();
         }
         if (d.kind == DefinitionKind::Part) {
-            if (d.shape.IsNull()) {  // источник не загрузился (Definition::loadError)
+            if (d.shape.IsNull() && !d.deferred) {  // источник не загрузился (Definition::loadError)
                 path.pop_back();
                 continue;
             }
@@ -1674,7 +1676,8 @@ void AssemblyDocument::collectPlaced(DefinitionId def, const Transform& world, O
             p.skeleton = d.skeleton;
             p.pathName = name;
             p.world = w;
-            p.shape = d.shape.Moved(toLocation(w));
+            if (!d.shape.IsNull()) p.shape = d.shape.Moved(toLocation(w));
+            if (!d.elementMap && d.cache) p.fastener = d.cache->properties.fastener;
             if (d.elementMap) {
                 for (const modeling::ElementRecord& r : d.elementMap->records(ElementKind::Face))
                     if (r.name.rfind("Fastener:", 0) == 0) {
@@ -1684,7 +1687,7 @@ void AssemblyDocument::collectPlaced(DefinitionId def, const Transform& world, O
             }
             out.push_back(std::move(p));
         } else {
-            collectPlaced(d.id, w, path, name, overrides, nested, c, fl, flw, flDepth, out);
+            collectPlaced(d.id, w, path, name, overrides, nested, c, fl, flw, flDepth, geometry, out);
         }
         path.pop_back();
     }
@@ -1692,12 +1695,12 @@ void AssemblyDocument::collectPlaced(DefinitionId def, const Transform& world, O
 
 Result<std::vector<PlacedOccurrence>> AssemblyDocument::placedParts(
     const std::map<OccurrenceId, Transform>* overrides, const std::map<OccurrencePath, Transform>* nestedOffsets,
-    bool includeSkeletons) const {
+    bool includeSkeletons, PlacedGeometry geometry) const {
     std::vector<PlacedOccurrence> out;
     OccurrencePath path;
     try {
         collectPlaced(root(), Transform::identity(), path, {}, overrides, nestedOffsets, Transform::identity(), nullptr,
-                      Transform::identity(), 0, out);
+                      Transform::identity(), 0, geometry, out);
     } catch (const Standard_Failure& e) {
         return Error{ErrorCode::OperationFailed, std::string("OCCT exception while placing parts: ") + e.what()};
     }

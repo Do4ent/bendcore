@@ -39,7 +39,7 @@ Result<TopoDS_Shape> AssemblyDocument::worldElementOf(const GeometryRef& ref) co
     const Occurrence* leaf = findOccurrence(ref.path.back());
     if (!leaf) return Error{ErrorCode::InvalidInput, "occurrence " + std::to_string(ref.path.back()) + " no longer exists"};
     if (leaf->suppressed) return Error{ErrorCode::InvalidInput, "component '" + leaf->name + "' is suppressed"};
-    const Definition& d = definitions_[leaf->definition];
+    const Definition& d = geom(leaf->definition);
     TopoDS_Shape shape;
     if (ref.element.kind == modeling::ElementKind::Face) shape = d.topology->faces()[index.value()].face;
     else if (ref.element.kind == modeling::ElementKind::Edge) shape = d.topology->edges()[index.value()].edge;
@@ -104,7 +104,7 @@ Result<std::string> AssemblyDocument::addMeasurement(modeling::MeasurementType t
         auto index = resolveIndex(ref);
         if (!index) return index.error();
         auto def = terminalDefinition(ref.path);
-        const Definition& d = definitions_[def.value()];
+        const Definition& d = geom(def.value());
         if (d.elementMap && index.value() < d.elementMap->count(ref.element.kind)) {
             ref.element.name = d.elementMap->record(ref.element.kind, index.value()).name;
             ref.element.index.reset();

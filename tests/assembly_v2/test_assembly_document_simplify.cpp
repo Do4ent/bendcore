@@ -1,0 +1,309 @@
+// Exclusion rules, shrinkwrap and the supplier export (docs/assembly/LARGE_ASSEMBLIES.md).
+// References: analytic volumes of boxes and cylinders, the union of the bodies computed here, and
+// the silhouettes of the parts along 26 directions rasterized here.
+
+#include "assembly_document_helpers.hpp"
+
+#include <bendcore/assembly_v2/fasteners.hpp>
+#include <bendcore/assembly_v2/bom.hpp>
+#include <bendcore/assembly_v2/simplify.hpp>
+#include <bendcore/modeling/part_features.hpp>
+#include <bendcore/kernel/tessellation.hpp>
+
+#include <BRepAlgoAPI_Fuse.hxx>
+
+#include <algorithm>
+#include <set>
+
+using namespace bendcore::assembly_v2;
+using namespace bendcore::assembly_v2::testing;
+
+namespace {
+
+OccurrenceId add(AssemblyDocument& doc, const std::string& name, const TopoDS_Shape& s,
+                 const Vec3& at = Vec3::Zero()) {
+    const DefinitionId d = doc.addPart(name, {s, nullptr}).value();
+    return doc.addOccurrence(d, Transform::fromTranslation(at), name).value();
+}
+
+// Box 100 x 80 x 60 with a closed cavity 60 x 40 x 30; `window`: a 20 x 20 opening through the +x wall.
+TopoDS_Shape housing(bool window) {
+    TopoDS_Shape s = cut(box(0, 0, 0, 100, 80, 60), box(20, 20, 15, 60, 40, 30));
+    if (window) s = cut(s, box(70, 30, 20, 40, 20, 20));
+    return s;
+}
+
+std::set<ExclusionReason> reasonsOf(const std::vector<Exclusion>& e, OccurrenceId o) {
+    std::set<ExclusionReason> out;
+    for (const Exclusion& x : e)
+        if (x.path == OccurrencePath{o}) out.insert(x.reason);
+    return out;
+}
+
+// ---- silhouettes
+
+struct Tri2 {
+    double x[3], y[3];
+};
+
+std::vector<std::array<Vec3, 3>> triangles(const std::vector<TopoDS_Shape>& shapes) {
+    std::vector<std::array<Vec3, 3>> out;
+    for (const TopoDS_Shape& s : shapes) {
+        bendcore::kernel::TessellationParams p;
+        p.linearDeflection = 0.02;
+        p.angularDeflection = 0.1;
+        const auto m = bendcore::kernel::tessellate(bendcore::kernel::Shape(s), p);
+        EXPECT_TRUE(m.ok());
+        auto v = [&](std::uint32_t i) {
+            const auto& q = m.value().positions;
+            return Vec3(q[i * 3], q[i * 3 + 1], q[i * 3 + 2]);
+        };
+        const auto& idx = m.value().indices;
+        for (std::size_t i = 0; i < idx.size(); i += 3) out.push_back({v(idx[i]), v(idx[i + 1]), v(idx[i + 2])});
+    }
+    return out;
+}
+
+constexpr int kGrid = 240;
+
+std::vector<char> raster(const std::vector<std::array<Vec3, 3>>& tris, const Vec3& u, const Vec3& v, double u0, double v0,
+                         double step) {
+    std::vector<char> mask(kGrid * kGrid, 0);
+    for (const auto& t : tris) {
+        Tri2 p;
+        for (int k = 0; k < 3; ++k) {
+            p.x[k] = (t[k].dot(u) - u0) / step;
+            p.y[k] = (t[k].dot(v) - v0) / step;
+        }
+        const double area = (p.x[1] - p.x[0]) * (p.y[2] - p.y[0]) - (p.x[2] - p.x[0]) * (p.y[1] - p.y[0]);
+        if (std::abs(area) < 1e-12) continue;
+        const int i0 = std::max(0, static_cast<int>(std::floor(std::min({p.x[0], p.x[1], p.x[2]}))));
+        const int i1 = std::min(kGrid - 1, static_cast<int>(std::ceil(std::max({p.x[0], p.x[1], p.x[2]}))));
+        const int j0 = std::max(0, static_cast<int>(std::floor(std::min({p.y[0], p.y[1], p.y[2]}))));
+        const int j1 = std::min(kGrid - 1, static_cast<int>(std::ceil(std::max({p.y[0], p.y[1], p.y[2]}))));
+        for (int i = i0; i <= i1; ++i)
+            for (int j = j0; j <= j1; ++j) {
+                const double cx = i + 0.5, cy = j + 0.5;
+                bool inside = true;
+                for (int k = 0; k < 3 && inside; ++k) {
+                    const int n = (k + 1) % 3;
+                    inside = ((p.x[n] - p.x[k]) * (cy - p.y[k]) - (p.y[n] - p.y[k]) * (cx - p.x[k])) * area >= -1e-9;
+                }
+                if (inside) mask[i * kGrid + j] = 1;
+            }
+    }
+    return mask;
+}
+
+struct Difference {
+    std::size_t lost = 0, added = 0, total = 0;
+};
+
+// Pixels of the silhouettes of `before` lost in `after` and added by it, over the 26 directions.
+Difference silhouettes(const std::vector<TopoDS_Shape>& before, const TopoDS_Shape& after) {
+    const auto a = triangles(before), b = triangles({after});
+    Difference out;
+    for (int x = -1; x <= 1; ++x)
+        for (int y = -1; y <= 1; ++y)
+            for (int z = -1; z <= 1; ++z) {
+                if (!x && !y && !z) continue;
+                const Vec3 d = Vec3(x, y, z).normalized();
+                const Vec3 u = d.cross(std::abs(d.z()) < 0.9 ? Vec3::UnitZ() : Vec3::UnitX()).normalized();
+                const Vec3 v = d.cross(u);
+                double u0 = 1e30, u1 = -1e30, v0 = 1e30, v1 = -1e30;
+                for (const auto* list : {&a, &b})
+                    for (const auto& t : *list)
+                        for (const Vec3& q : t) {
+                            u0 = std::min(u0, q.dot(u));
+                            u1 = std::max(u1, q.dot(u));
+                            v0 = std::min(v0, q.dot(v));
+                            v1 = std::max(v1, q.dot(v));
+                        }
+                const double step = std::max(u1 - u0, v1 - v0) / (kGrid - 2);
+                const auto ma = raster(a, u, v, u0 - step, v0 - step, step);
+                const auto mb = raster(b, u, v, u0 - step, v0 - step, step);
+                for (std::size_t i = 0; i < ma.size(); ++i) {
+                    out.total += ma[i] ? 1 : 0;
+                    out.lost += ma[i] && !mb[i] ? 1 : 0;
+                    out.added += !ma[i] && mb[i] ? 1 : 0;
+                }
+            }
+    return out;
+}
+
+double unionVolume(const std::vector<TopoDS_Shape>& shapes) {
+    TopoDS_Shape u = shapes.front();
+    for (std::size_t i = 1; i < shapes.size(); ++i) u = fuse(u, shapes[i]);
+    return volumeOf(u);
+}
+
+}  // namespace
+
+TEST(AssemblySimplify, RulesBySizeFastenerAndVisibility) {
+    for (const bool window : {false, true}) {
+        AssemblyDocument doc("Rules");
+        const OccurrenceId body = add(doc, "Housing", housing(window));
+        const OccurrenceId inner = add(doc, "Inner", box(40, 35, 25, 10, 10, 10));
+        const OccurrenceId tiny = add(doc, "Tiny", box(120, 0, 0, 1, 1, 1));
+        fasteners::FastenerSpec spec;
+        spec.standard = fasteners::FastenerStandard::Iso4014;
+        spec.size = 8;
+        spec.length = 30;
+        const auto bolt = fasteners::makeFastener(spec);
+        ASSERT_TRUE(bolt.ok()) << bolt.error().message;
+        const DefinitionId bd = doc.addPart("Bolt", fasteners::toPartData(bolt.value())).value();
+        const OccurrenceId screw = doc.addOccurrence(bd, Transform::fromTranslation(Vec3(150, 0, 0)), "Bolt").value();
+        SimplifyRules rules;
+        rules.minSize = 5.0;  // the diagonal of the 1 mm cube is 1.73
+        rules.excludeFasteners = true;
+        rules.excludeInternal = true;
+        const auto e = evaluateRules(doc, rules);
+        ASSERT_TRUE(e.ok()) << e.error().message;
+        EXPECT_EQ(reasonsOf(e.value(), tiny), std::set<ExclusionReason>{ExclusionReason::Small});
+        EXPECT_EQ(reasonsOf(e.value(), screw), std::set<ExclusionReason>{ExclusionReason::Fastener});
+        EXPECT_TRUE(reasonsOf(e.value(), body).empty());
+        // A closed cavity hides the inner cube; through the window it is seen.
+        EXPECT_EQ(reasonsOf(e.value(), inner).count(ExclusionReason::Internal), window ? 0u : 1u) << window;
+        rules.keep = {{tiny}};
+        rules.exclude = {{body}};
+        const auto kept = evaluateRules(doc, rules);
+        ASSERT_TRUE(kept.ok());
+        EXPECT_TRUE(reasonsOf(kept.value(), tiny).empty());
+        EXPECT_EQ(reasonsOf(kept.value(), body), std::set<ExclusionReason>{ExclusionReason::Listed});
+    }
+}
+
+TEST(AssemblySimplify, ShrinkwrapFillsVoidsAndKeepsSilhouettes) {
+    AssemblyDocument doc("Wrap");
+    const TopoDS_Shape shell = housing(false), ball = box(40, 35, 25, 10, 10, 10);
+    const TopoDS_Shape post = cylinder(50, 40, 60, 12, 25);  // on the top face
+    add(doc, "Housing", shell);
+    add(doc, "Inner", ball);
+    add(doc, "Post", post);
+    const auto r = shrinkwrap(doc, 0);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_EQ(r.value().bodies, 3u);
+    EXPECT_EQ(r.value().solids, 1u);
+    const double expected = 100 * 80 * 60 + kPi * 144 * 25;
+    EXPECT_NEAR(r.value().volume, expected, 1e-6 * expected);
+    EXPECT_NEAR(volumeOf(r.value().shape), expected, 1e-6 * expected);
+    EXPECT_GE(r.value().volume, unionVolume({shell, ball, post}) - 1e-6);
+    EXPECT_LT(r.value().facesAfter, r.value().facesBefore + 1);
+    const Difference d = silhouettes({shell, ball, post}, r.value().shape);
+    EXPECT_LE(d.lost, d.total / 1000) << d.lost << " of " << d.total;
+    EXPECT_LE(d.added, d.total / 1000) << d.added << " of " << d.total;
+}
+
+TEST(AssemblySimplify, ShrinkwrapRemovesSmallHolesAndNeverLosesVolume) {
+    AssemblyDocument doc("Holes");
+    TopoDS_Shape plate = box(0, 0, 0, 100, 60, 10);
+    for (int i = 0; i < 3; ++i) plate = cut(plate, cylinder(20 + 30 * i, 30, -1, 3, 12));  // diagonal 13.1
+    add(doc, "Plate", plate);
+    ShrinkwrapOptions keep;
+    const auto untouched = shrinkwrap(doc, 0, keep);
+    ASSERT_TRUE(untouched.ok()) << untouched.error().message;
+    EXPECT_NEAR(untouched.value().volume, volumeOf(plate), 1e-6 * volumeOf(plate));
+    ShrinkwrapOptions o;
+    o.minFeature = 20.0;
+    const auto r = shrinkwrap(doc, 0, o);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_EQ(r.value().featuresRemoved, 3u);
+    EXPECT_NEAR(r.value().volume, 100 * 60 * 10, 1e-6);
+    EXPECT_GE(r.value().volume, volumeOf(plate));
+    const Difference d = silhouettes({plate}, r.value().shape);
+    EXPECT_EQ(d.lost, 0u);
+    o.minFeature = -1.0;
+    EXPECT_FALSE(shrinkwrap(doc, 0, o).ok());
+}
+
+// A skeleton (reference geometry, B2) is not part of a representation, envelope or supplier file,
+// and a lightweight reopen neither defers it nor parses a part for the BOM.
+TEST(AssemblySimplify, SkeletonIsNotPartOfRepresentations) {
+    namespace m = bendcore::modeling;
+    m::PartDocument part(m::partRegistry());
+    m::FeatureSpec plane;
+    plane.type = "DatumPlane";
+    plane.id = "Top";
+    plane.options = {{"method", "offset"}, {"base", "XY"}};
+    plane.parameters = {{"offset", "50"}};
+    ASSERT_TRUE(part.addFeature(plane).ok());
+    part.rebuild();
+    AssemblyDocument doc("Skeleton");
+    const auto skeleton = doc.addSkeleton("Frame", part);
+    ASSERT_TRUE(skeleton.ok()) << skeleton.error().message;
+    add(doc, "Block", box(0, 0, 0, 10, 20, 30));
+
+    SimplifyRules rules;
+    rules.minSize = 1e6;
+    const auto excluded = evaluateRules(doc, rules);
+    ASSERT_TRUE(excluded.ok()) << excluded.error().message;
+    EXPECT_EQ(excluded.value().size(), 1u);
+    const auto envelope = shrinkwrap(doc, 0, {});
+    ASSERT_TRUE(envelope.ok()) << envelope.error().message;
+    EXPECT_NEAR(envelope.value().volume, 6000.0, 1e-6);
+    const auto supplier = exportSupplierStep(doc, {});
+    ASSERT_TRUE(supplier.ok()) << supplier.error().message;
+    EXPECT_EQ(supplier.value().parts, 1u);
+
+    SaveOptions save;
+    save.geometryCache = true;
+    const auto text = doc.toJson(save);
+    ASSERT_TRUE(text.ok()) << text.error().message;
+    LoadOptions load;
+    load.lightweight = true;
+    auto light = AssemblyDocument::fromJson(text.value(), load);
+    ASSERT_TRUE(light.ok()) << light.error().message;
+    EXPECT_EQ(light.value().document.pendingGeometry(), 1u);
+    const auto bom = flatBom(light.value().document);
+    ASSERT_TRUE(bom.ok()) << bom.error().message;
+    EXPECT_EQ(bom.value().rows.size(), 1u);
+    EXPECT_EQ(bom.value().totalParts, 1);
+    EXPECT_EQ(light.value().document.pendingGeometry(), 1u);
+}
+
+TEST(AssemblySimplify, ReplaceSubassemblyWithEnvelope) {
+    AssemblyDocument doc("Replace");
+    const DefinitionId sub = doc.addSubassembly("Unit").value();
+    const DefinitionId a = doc.addPart("A", {box(0, 0, 0, 10, 10, 10), nullptr}).value();
+    ASSERT_TRUE(doc.addOccurrence(a, Transform::identity(), "a1", sub).ok());
+    ASSERT_TRUE(doc.addOccurrence(a, Transform::fromTranslation(Vec3(10, 0, 0)), "a2", sub).ok());
+    const OccurrenceId o = doc.addOccurrence(sub, Transform::fromTranslation(Vec3(0, 0, 100)), "Unit:1").value();
+    const auto r = replaceWithShrinkwrap(doc, o);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_TRUE(doc.findOccurrence(o)->suppressed);
+    const auto placed = doc.placedParts();
+    ASSERT_TRUE(placed.ok());
+    ASSERT_EQ(placed.value().size(), 1u);
+    EXPECT_NEAR(volumeOf(placed.value()[0].shape), 2000.0, 1e-6);
+    const auto b = bounds(placed.value()[0].shape);
+    EXPECT_NEAR(b[2], 100.0, 1e-5);
+    EXPECT_NEAR(b[3], 20.0, 1e-5);
+    EXPECT_FALSE(replaceWithShrinkwrap(doc, 999).ok());
+}
+
+TEST(AssemblySimplify, SupplierStepWithoutInternalPartsAndSmallHoles) {
+    AssemblyDocument doc("Supplier");
+    const TopoDS_Shape shell = housing(false);
+    add(doc, "Housing", shell);
+    add(doc, "Inner", box(40, 35, 25, 10, 10, 10));
+    TopoDS_Shape lid = cut(box(0, 0, 0, 100, 80, 5), cylinder(10, 10, -1, 2, 7));
+    add(doc, "Lid", lid, Vec3(0, 0, 60));
+    SupplierOptions o;
+    o.rules.excludeInternal = true;
+    o.minFeature = 12.0;
+    const auto r = exportSupplierStep(doc, o);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_EQ(r.value().parts, 2u);
+    EXPECT_EQ(r.value().excluded.size(), 1u);
+    EXPECT_EQ(r.value().featuresRemoved, 1u);
+    const auto back = AssemblyDocument::importStep(r.value().step);
+    ASSERT_TRUE(back.ok()) << back.error().message;
+    const auto placed = back.value().placedParts();
+    ASSERT_TRUE(placed.ok());
+    ASSERT_EQ(placed.value().size(), 2u);
+    double volume = 0.0;
+    for (const auto& p : placed.value()) volume += volumeOf(p.shape);
+    EXPECT_NEAR(volume, volumeOf(shell) + 100 * 80 * 5, 1.0);
+    // The document itself is unchanged.
+    EXPECT_EQ(doc.topLevel().size(), 3u);
+}

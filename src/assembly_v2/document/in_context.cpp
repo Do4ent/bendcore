@@ -127,7 +127,7 @@ void AssemblyDocument::updateLinkSummary(Definition& d) {
 Result<std::string> AssemblyDocument::contextStamp(const Transform& hostWorld, const OccurrencePath& source) const {
     auto def = terminalDefinition(source);
     if (!def) return def.error();
-    const Definition& d = definitions_[def.value()];
+    const Definition& d = geom(def.value());
     if (d.kind != DefinitionKind::Part) return Error{ErrorCode::InvalidInput, "the source '" + d.name + "' is not a part"};
     auto world = worldPlacement(source);
     if (!world) return world.error();
@@ -146,7 +146,7 @@ Result<AssemblyDocument::ContextGeometry> AssemblyDocument::contextGeometry(
     const std::vector<modeling::TopoReference>& stored, const std::vector<ElementRef>& fresh) const {
     auto def = terminalDefinition(source);
     if (!def) return def.error();
-    const Definition& d = definitions_[def.value()];
+    const Definition& d = geom(def.value());
     if (d.kind != DefinitionKind::Part) return Error{ErrorCode::InvalidInput, "the source '" + d.name + "' is not a part"};
     if (!d.topology) return Error{ErrorCode::InvalidInput, "the source '" + d.name + "' has no geometry: " + d.loadError};
     if (!d.elementMap)
@@ -477,7 +477,7 @@ Result<NewPartInContextResult> AssemblyDocument::createPartInContext(const NewPa
         return Error{ErrorCode::InvalidInput, "the sizes of a new part must be finite"};
     auto def = terminalDefinition(spec.face.path);
     if (!def) return def.error();
-    const Definition& src = definitions_[def.value()];
+    const Definition& src = geom(def.value());
     if (src.kind != DefinitionKind::Part || !src.topology)
         return Error{ErrorCode::InvalidInput, "the face is not on a part with geometry"};
     if (spec.face.element.kind != modeling::ElementKind::Face)

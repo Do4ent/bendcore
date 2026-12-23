@@ -31,14 +31,18 @@ public:
     // Объём и масса одного экземпляра определения (сборка — сумма по составу).
     Result<Unit> unit(DefinitionId id) {
         if (auto it = cache_.find(id); it != cache_.end()) return it->second;
-        const Definition& d = doc_.definition(id);
+        const Definition& d = doc_.definitionInfo(id);
         Unit u;
         if (d.kind == DefinitionKind::Part) {
-            if (d.shape.IsNull())
-                return Error{ErrorCode::InvalidInput, "part '" + d.name + "' has no geometry: " + d.loadError};
-            auto v = kernel::Shape(d.shape).volumeProperties();
-            if (!v) return Error{v.error().code, "part '" + d.name + "': " + v.error().message};
-            u.volume = std::abs(v.value().volume);
+            if (d.deferred && d.cache) {
+                u.volume = d.cache->properties.volume;  // lightweight: the property of the file
+            } else {
+                if (d.shape.IsNull())
+                    return Error{ErrorCode::InvalidInput, "part '" + d.name + "' has no geometry: " + d.loadError};
+                auto v = kernel::Shape(d.shape).volumeProperties();
+                if (!v) return Error{v.error().code, "part '" + d.name + "': " + v.error().message};
+                u.volume = std::abs(v.value().volume);
+            }
             if (d.properties.massOverride) {
                 u.mass = *d.properties.massOverride;  // покупное изделие: масса задана (docs/assembly/ANALYSIS.md)
             } else if (d.properties.density) {
@@ -48,7 +52,7 @@ public:
         } else {
             u.mass = 0.0;
             for (const Occurrence& o : d.occurrences) {
-                if (o.suppressed || doc_.definition(o.definition).skeleton) continue;
+                if (o.suppressed || doc_.definitionInfo(o.definition).skeleton) continue;
                 auto c = unit(o.definition);
                 if (!c) return c;
                 u.volume += c.value().volume;
@@ -61,7 +65,7 @@ public:
     }
 
     BomRow row(DefinitionId id, int quantity, int level, const Unit& u) const {
-        const Definition& d = doc_.definition(id);
+        const Definition& d = doc_.definitionInfo(id);
         BomRow r;
         r.level = level;
         r.definition = id;
@@ -80,7 +84,7 @@ public:
     std::vector<std::pair<DefinitionId, int>> groups(const Definition& d) const {
         std::vector<std::pair<DefinitionId, int>> out;
         for (const Occurrence& o : d.occurrences) {
-            if (o.suppressed || doc_.definition(o.definition).skeleton) continue;
+            if (o.suppressed || doc_.definitionInfo(o.definition).skeleton) continue;
             auto it = std::find_if(out.begin(), out.end(), [&](const auto& g) { return g.first == o.definition; });
             if (it == out.end()) out.emplace_back(o.definition, 1);
             else ++it->second;
@@ -89,8 +93,8 @@ public:
     }
 
     Status countParts(DefinitionId id, int multiplier, std::vector<std::pair<DefinitionId, int>>& out) {
-        for (const auto& [child, n] : groups(doc_.definition(id))) {
-            if (doc_.definition(child).kind == DefinitionKind::Part) {
+        for (const auto& [child, n] : groups(doc_.definitionInfo(id))) {
+            if (doc_.definitionInfo(child).kind == DefinitionKind::Part) {
                 auto it = std::find_if(out.begin(), out.end(), [&](const auto& g) { return g.first == child; });
                 if (it == out.end()) out.emplace_back(child, n * multiplier);
                 else it->second += n * multiplier;
@@ -104,7 +108,7 @@ public:
     Result<std::vector<BomRow>> levelRows(DefinitionId id, int level, const std::string& prefix) {
         std::vector<BomRow> rows;
         int pos = 0;
-        for (const auto& [child, n] : groups(doc_.definition(id))) {
+        for (const auto& [child, n] : groups(doc_.definitionInfo(id))) {
             auto u = unit(child);
             if (!u) return u.error();
             BomRow r = row(child, n, level, u.value());
