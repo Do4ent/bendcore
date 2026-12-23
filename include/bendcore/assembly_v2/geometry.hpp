@@ -34,6 +34,7 @@ struct Transform {
     Transform inverse() const;
     // (this * other)(x) = this(other(x)).
     Transform operator*(const Transform& other) const;
+    bool operator==(const Transform& other) const { return position == other.position && rotation.coeffs() == other.rotation.coeffs(); }
 };
 
 // Кватернион поворота exp(ω): поворот на |ω| вокруг ω/|ω|. Без особенностей при |ω| → 0.

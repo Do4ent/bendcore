@@ -21,6 +21,13 @@ import { KernelError, faceOfTriangle } from './bendcore_kernel_api.mjs';
 
 export { KernelError, faceOfTriangle };
 
+/** Typed arrays of points and times become plain arrays (the module reads arrays). */
+function traceSpec(spec) {
+  if (spec === null || typeof spec !== 'object') return spec;
+  const plain = (v) => (ArrayBuffer.isView(v) ? Array.from(v) : v);
+  return { ...spec, points: plain(spec.points), times: plain(spec.times) };
+}
+
 function unwrap(result) {
   if (!result.ok) throw new KernelError(result.code, result.message);
   return result.value;
@@ -617,6 +624,49 @@ export class AssemblyDocumentHandle {
     return this.#call('asmCollisions', options ?? null);
   }
 
+  /** Adds a motor (docs/assembly/MOTION.md) { mate, law: { kind, start, speed, table, smooth, expression }, name?, enabled? } -> its ID; one history step. */
+  addMotor(spec) {
+    return this.#call('asmAddMotor', spec);
+  }
+
+  editMotor(id, changes) {
+    return this.#call('asmEditMotor', id, changes);
+  }
+
+  removeMotor(id) {
+    return this.#call('asmRemoveMotor', id);
+  }
+
+  /** The current value of the driven quantity of a mate (angle in degrees, distance in mm): { value, kind }. */
+  measureMate(mate) {
+    return this.#call('asmMeasureMate', mate);
+  }
+
+  /** Duration, steps and probes of the motion study { duration?, steps?, probes? } (format v19); one history step. */
+  setMotionStudy(changes) {
+    return this.#call('asmSetMotionStudy', changes);
+  }
+
+  /** Keyframe animation { fps?, keyframes? } (format v19); one history step. */
+  setAnimation(spec) {
+    return this.#call('asmSetAnimation', spec);
+  }
+
+  /** States of the animation at the times (seconds): [{ time, placements, visibility, camera, explode }]. */
+  sampleAnimation(times) {
+    return this.#call('asmSampleAnimation', times);
+  }
+
+  /** Runs the motion study on a copy of the document (the document is not changed): typed arrays per sample. */
+  runMotion(options) {
+    return this.#call('asmRunMotion', options ?? null);
+  }
+
+  /** A trajectory as a sketch curve (the same as AssemblyKernel.traceSketch; here for the page, which holds a document). */
+  traceSketch(spec) {
+    return unwrap(this.#module.asmTraceSketch(traceSpec(spec)));
+  }
+
   /** Sensors (section 9): { sensors: [{ id, name, kind, condition, status, value, unit, ... }], alerts, newAlerts }. */
   sensors() {
     return this.#call('asmSensors');
@@ -730,6 +780,11 @@ export class AssemblyKernel {
       throw new KernelError('InvalidInput', 'registerPartSource expects (name, text) strings');
     }
     return unwrap(this.#module.asmRegisterPartSource(name, text));
+  }
+
+  /** A trajectory as a sketch curve: { points, times?, origin?, xAxis?, normal?, tolerance? } -> { points, sketch, ... }. */
+  traceSketch(spec) {
+    return unwrap(this.#module.asmTraceSketch(traceSpec(spec)));
   }
 
   createDocument(name = 'Assembly') {

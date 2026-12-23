@@ -48,6 +48,9 @@ import type {
 import { BomPanel, ExplodePanel, FastenerPanel, InterferencePanel, MatePanel, MirrorPanel, PatternPanel, PropertiesPanel } from './AssemblyPanels';
 import { ClearancePanel, CoaxialityPanel, MassPanel } from './AnalysisPanels';
 import { ComparePanel, SensorsPanel, VisualizationPanel } from './LevelTwoPanels';
+import { MotionPanel } from './MotionPanel';
+import { useMotionStudy } from './useMotionStudy';
+import { browserVideoFormats } from './videoExport';
 import { ComponentOpsPanel } from './ComponentOpsPanel';
 import type { PendingCopy } from './ComponentOpsPanel';
 import { comparisonCsv, comparisonMarks, visualizationColors } from './levelTwo';
@@ -137,7 +140,8 @@ type PanelId =
   | 'configurations'
   | 'compare'
   | 'visualization'
-  | 'sensors';
+  | 'sensors'
+  | 'motion';
 
 /** Icons of the pick modes in the ribbon's selection group. */
 const PICK_MODE_ICONS = { face: 'pick-face', edge: 'pick-edge', component: 'pick-component', drag: 'drag' } as const;
@@ -1067,6 +1071,41 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     [selectedComponent, selComponents],
   );
 
+  /** Motion study, playback and keyframes (docs/assembly/MOTION.md). */
+  const motion = useMotionStudy({
+    docRef,
+    queueRef,
+    viewportRef,
+    state,
+    parts,
+    setParts,
+    restore: async () => {
+      await refreshRef.current().catch((e: unknown) => !isCancelled(e) && fail(e));
+    },
+    exec: (action) => run((d) => action(d)),
+    explode,
+    setExplode: (view, progress) => {
+      const ex = { view, progress };
+      setExplode(ex);
+      refreshRef.current({ explode: ex }).catch((e: unknown) => !isCancelled(e) && fail(e));
+    },
+    fail,
+  });
+  const videoFormats = useMemo(() => browserVideoFormats(), []);
+  const exportVideo = async (format: { mime: string; extension: 'webm' | 'mp4' }) => {
+    const blob = await motion.exportVideo(format, state?.animation.fps ?? 30);
+    await motion.stop();
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${state?.name || 'assembly'}.${format.extension}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   const recompare = async () => {
     await queueRef.current;
     const doc = docRef.current;
@@ -1493,7 +1532,11 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     if (p === 'configurations') {
       docRef.current?.configurationTable().then(setConfigTable, (e: unknown) => !isCancelled(e) && fail(e));
     }
-    if (explode.view !== null && p !== 'explode') {
+    if (p !== 'motion' && (motion.playing || motion.run !== null)) {
+      void motion.stop();
+      motion.setHidden(new Set());
+    }
+    if (explode.view !== null && p !== 'explode' && p !== 'motion') {
       const ex = { view: null, progress: 0 };
       setExplode(ex);
       refresh({ explode: ex, panel: p }).catch((e: unknown) => !isCancelled(e) && fail(e));
@@ -2014,7 +2057,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
           referenceMeshes={referenceMeshes}
           onPickMesh={tools.capturing && tools.meshPickable ? onPickMesh : null}
           meshes={meshes}
-          parts={parts}
+          parts={motion.visible(parts)}
           pickMode={tools.capturing ? tools.pickMode : pickMode}
           selected={selectedRefs}
           measure={tools.viewport.measure}
@@ -2212,6 +2255,29 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               onAdd={(spec) => void run((d) => d.addSensor(spec))}
               onEdit={(id, changes) => void run((d) => d.editSensor(id, changes))}
               onRemove={(id) => void run((d) => d.removeSensor(id))}
+            />
+          )}
+          {panel === 'motion' && state && (
+            <MotionPanel
+              state={state}
+              motion={motion}
+              selection={sensorSelection}
+              videoFormats={videoFormats}
+              onAddMotor={(spec) => void run((d) => d.addMotor(spec))}
+              onEditMotor={(id, changes) => void run((d) => d.editMotor(id, changes))}
+              onRemoveMotor={(id) => void run((d) => d.removeMotor(id))}
+              onStudy={(changes) => void run((d) => d.setMotionStudy(changes))}
+              onMeasure={async (mate) => {
+                try {
+                  await queueRef.current;
+                  return (await docRef.current?.measureMate(mate))?.value ?? null;
+                } catch (e) {
+                  if (!isCancelled(e)) fail(e);
+                  return null;
+                }
+              }}
+              onDownload={download}
+              onVideo={(format) => void exportVideo(format)}
             />
           )}
           {panel === 'bom' && (
