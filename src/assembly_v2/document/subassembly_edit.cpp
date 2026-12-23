@@ -335,8 +335,13 @@ Result<SubassemblyCommitReport> AssemblyDocument::commitSubassembly(DefinitionId
         auto remapOccurrences = [&](std::vector<Occurrence> occs) {
             for (Occurrence& o : occs) {
                 o.definition = toParent.at(o.definition);
-                o.flexible = false;
-                o.flexComponents.clear();
+                // A flexible occurrence of the edited composition keeps its flag and the poses of its parts: they
+                // are stored in the definition (and in its configurations) and shown wherever it is inserted.
+                // The IDs of the occurrences are the same in the edit document and here.
+                if (o.flexible && definitions_[o.definition].kind != DefinitionKind::Assembly) {
+                    o.flexible = false;
+                    o.flexComponents.clear();
+                }
             }
             return occs;
         };

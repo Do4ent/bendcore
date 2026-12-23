@@ -7,6 +7,7 @@
 #include <bendcore/modeling/configuration_table.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -48,6 +49,107 @@ std::optional<double> parseNumber(std::string text) {
 
 bool sameNumber(double a, double b) { return std::abs(a - b) <= 1e-12 * std::max(1.0, std::abs(b)); }
 
+std::string formatClean(double v) { return formatNumber(v == 0.0 ? 0.0 : v); }
+
+// Placement cell «x y z rx ry rz» (mm, degrees; R = Rz·Ry·Rx).
+std::string formatPlacement(const Transform& t) {
+    const Mat3 m = t.rotation.normalized().toRotationMatrix();
+    double a = 0.0;
+    double b = 0.0;
+    double c = 0.0;
+    const double s = std::clamp(-m(2, 0), -1.0, 1.0);
+    b = std::asin(s);
+    if (std::abs(s) < 1.0 - 1e-12) {
+        a = std::atan2(m(2, 1), m(2, 2));
+        c = std::atan2(m(1, 0), m(0, 0));
+    } else {
+        c = std::atan2(-m(0, 1), m(1, 1));
+    }
+    const double k = 180.0 / kPi;
+    return formatClean(t.position.x()) + " " + formatClean(t.position.y()) + " " + formatClean(t.position.z()) + " " +
+           formatClean(a * k) + " " + formatClean(b * k) + " " + formatClean(c * k);
+}
+
+std::optional<Transform> parsePlacement(const std::string& text) {
+    std::vector<double> v;
+    std::size_t i = 0;
+    while (i < text.size()) {
+        while (i < text.size() && (text[i] == ' ' || text[i] == '\t')) ++i;
+        std::size_t j = i;
+        while (j < text.size() && text[j] != ' ' && text[j] != '\t') ++j;
+        if (j > i) {
+            const auto n = parseNumber(text.substr(i, j - i));
+            if (!n) return std::nullopt;
+            v.push_back(*n);
+        }
+        i = j;
+    }
+    if (v.size() != 6) return std::nullopt;
+    const double k = kPi / 180.0;
+    Transform t;
+    t.position = Vec3(v[0], v[1], v[2]);
+    t.rotation = Eigen::AngleAxisd(v[5] * k, Vec3::UnitZ()) * Eigen::AngleAxisd(v[4] * k, Vec3::UnitY()) *
+                 Eigen::AngleAxisd(v[3] * k, Vec3::UnitX());
+    t.rotation.normalize();
+    return t;
+}
+
+bool samePlacement(const Transform& a, const Transform& b) {
+    return (a.position - b.position).norm() <= 1e-9 * std::max(1.0, b.position.norm()) &&
+           a.rotation.normalized().angularDistance(b.rotation.normalized()) <= 1e-9;
+}
+
+// Colour cell: «RRGGBB» / «#RRGGBB»; «none» — no colour of the occurrence.
+std::string formatColor(const std::optional<kernel::AssemblyColor>& c) {
+    if (!c) return "none";
+    char buf[16];
+    const auto byte = [](double x) { return static_cast<int>(std::lround(std::clamp(x, 0.0, 1.0) * 255.0)); };
+    std::snprintf(buf, sizeof buf, "#%02X%02X%02X", byte(c->r), byte(c->g), byte(c->b));
+    return buf;
+}
+
+// Result: nullopt — invalid text; value nullopt inside — «none».
+std::optional<std::optional<std::array<int, 3>>> parseColor(std::string text) {
+    while (!text.empty() && text.front() == ' ') text.erase(0, 1);
+    while (!text.empty() && text.back() == ' ') text.pop_back();
+    if (text == "none" || text == "None" || text == "-") return std::optional<std::array<int, 3>>{};
+    if (!text.empty() && text.front() == '#') text.erase(0, 1);
+    if (text.size() != 6) return std::nullopt;
+    std::array<int, 3> rgb{};
+    for (int k = 0; k < 3; ++k) {
+        int v = 0;
+        for (int d = 0; d < 2; ++d) {
+            const char ch = text[static_cast<std::size_t>(2 * k + d)];
+            int x;
+            if (ch >= '0' && ch <= '9') x = ch - '0';
+            else if (ch >= 'a' && ch <= 'f') x = ch - 'a' + 10;
+            else if (ch >= 'A' && ch <= 'F') x = ch - 'A' + 10;
+            else return std::nullopt;
+            v = v * 16 + x;
+        }
+        rgb[static_cast<std::size_t>(k)] = v;
+    }
+    return std::optional<std::array<int, 3>>(rgb);
+}
+
+// Pattern count cell: «n» or «nxm» (also «n×m»).
+bool parseCounts(std::string text, int& n, int& m) {
+    for (std::size_t p; (p = text.find("\xC3\x97")) != std::string::npos;) text.replace(p, 2, "x");
+    for (char& ch : text)
+        if (ch == 'X') ch = 'x';
+    text.erase(std::remove(text.begin(), text.end(), ' '), text.end());
+    const std::size_t x = text.find('x');
+    const std::string a = text.substr(0, x);
+    const std::string b = x == std::string::npos ? std::string() : text.substr(x + 1);
+    const auto digits = [](const std::string& t) {
+        return !t.empty() && t.size() <= 6 && std::all_of(t.begin(), t.end(), [](char ch) { return ch >= '0' && ch <= '9'; });
+    };
+    if (!digits(a) || (x != std::string::npos && !digits(b))) return false;
+    n = std::atoi(a.c_str());
+    m = x == std::string::npos ? 0 : std::atoi(b.c_str());
+    return n >= 1 && (x == std::string::npos || m >= 1);
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------- таблица
@@ -57,12 +159,18 @@ const char* toString(AssemblyColumnKind kind) noexcept {
         case AssemblyColumnKind::Suppression: return "suppression";
         case AssemblyColumnKind::Configuration: return "configuration";
         case AssemblyColumnKind::MateValue: return "mateValue";
+        case AssemblyColumnKind::Fixed: return "fixed";
+        case AssemblyColumnKind::Placement: return "placement";
+        case AssemblyColumnKind::Color: return "color";
+        case AssemblyColumnKind::PatternCount: return "patternCount";
     }
     return "suppression";
 }
 
 std::optional<AssemblyColumnKind> assemblyColumnKindFromString(std::string_view text) noexcept {
-    for (auto k : {AssemblyColumnKind::Suppression, AssemblyColumnKind::Configuration, AssemblyColumnKind::MateValue})
+    for (auto k : {AssemblyColumnKind::Suppression, AssemblyColumnKind::Configuration, AssemblyColumnKind::MateValue,
+                   AssemblyColumnKind::Fixed, AssemblyColumnKind::Placement, AssemblyColumnKind::Color,
+                   AssemblyColumnKind::PatternCount})
         if (text == toString(k)) return k;
     return std::nullopt;
 }
@@ -112,6 +220,34 @@ Result<std::string> AssemblyDocument::columnValue(const AssemblyConfigurationCol
             const double v = m->spec.type == MateType::Angle ? m->spec.value * 180.0 / kPi : m->spec.value;
             return formatNumber(v);
         }
+        case AssemblyColumnKind::Fixed: {
+            const Occurrence* o = findOccurrence(c.target);
+            if (!o) return Error{ErrorCode::InvalidInput, "unknown occurrence " + std::to_string(c.target)};
+            return std::string(o->fixed ? "1" : "0");
+        }
+        case AssemblyColumnKind::Placement: {
+            const Occurrence* o = findOccurrence(c.target);
+            if (!o) return Error{ErrorCode::InvalidInput, "unknown occurrence " + std::to_string(c.target)};
+            return formatPlacement(o->placement);
+        }
+        case AssemblyColumnKind::Color: {
+            const Occurrence* o = findOccurrence(c.target);
+            if (!o) return Error{ErrorCode::InvalidInput, "unknown occurrence " + std::to_string(c.target)};
+            return formatColor(o->color);
+        }
+        case AssemblyColumnKind::PatternCount: {
+            for (const ComponentPattern& p : patterns_) {
+                if (p.id != c.target) continue;
+                if (const auto* l = std::get_if<LinearPatternSpec>(&p.spec))
+                    return l->count2 > 1 ? std::to_string(l->count) + "x" + std::to_string(l->count2) : std::to_string(l->count);
+                if (const auto* ci = std::get_if<CircularPatternSpec>(&p.spec)) return std::to_string(ci->count);
+                if (const auto* cu = std::get_if<CurvePatternSpec>(&p.spec)) return std::to_string(cu->count);
+                if (const auto* ch = std::get_if<ChainPatternSpec>(&p.spec)) return std::to_string(ch->count);
+                return Error{ErrorCode::InvalidInput, "pattern " + std::to_string(c.target) + " (" + toString(p.kind) +
+                                                          ") has no instance count"};
+            }
+            return Error{ErrorCode::InvalidInput, "unknown pattern " + std::to_string(c.target)};
+        }
     }
     return Error{ErrorCode::InvalidInput, "unknown column kind"};
 }
@@ -122,6 +258,10 @@ Status AssemblyDocument::checkConfigurationTable(const AssemblyConfigurationTabl
         const std::string col = std::to_string(k + 1);
         for (std::size_t j = 0; j < k; ++j)
             if (t.columns[j] == c) return fail(ErrorCode::InvalidInput, "repeated column '" + configurationColumnTitle(*this, c) + "'");
+        if (c.kind == AssemblyColumnKind::PatternCount) {
+            if (auto v = columnValue(c); !v) return fail(ErrorCode::InvalidInput, "column " + col + ": " + v.error().message);
+            continue;
+        }
         if (c.kind == AssemblyColumnKind::MateValue) {
             const DocumentMate* m = findMate(c.target);
             if (!m) return fail(ErrorCode::InvalidInput, "column " + col + ": unknown mate " + std::to_string(c.target));
@@ -138,6 +278,10 @@ Status AssemblyDocument::checkConfigurationTable(const AssemblyConfigurationTabl
         if (o->pattern)
             return fail(ErrorCode::InvalidInput, "column " + col + ": occurrence '" + o->name +
                                                      "' is a pattern instance; it follows the pattern seed");
+        if (c.kind == AssemblyColumnKind::Fixed || c.kind == AssemblyColumnKind::Placement) {
+            if (parentOf(c.target) != std::optional<DefinitionId>(root()))
+                return fail(ErrorCode::InvalidInput, "column " + col + ": occurrence '" + o->name + "' is not a top-level occurrence");
+        }
         if (c.kind == AssemblyColumnKind::Configuration) {
             const Definition& d = definitions_[o->definition];
             if (d.source.empty() || (d.kind == DefinitionKind::Assembly && d.external))
@@ -163,6 +307,22 @@ Status AssemblyDocument::checkConfigurationTable(const AssemblyConfigurationTabl
             const std::string title = configurationColumnTitle(*this, c);
             if (c.kind == AssemblyColumnKind::Suppression && !modeling::parseSuppressionCell(cell))
                 return fail(ErrorCode::InvalidInput, "configuration '" + r.designation + "', column '" + title + "': invalid value '" + cell + "' (expected 1 or 0)");
+            const auto bad = [&](const std::string& what) {
+                return fail(ErrorCode::InvalidInput, "configuration '" + r.designation + "', column '" + title + "': invalid value '" + cell + "': " + what);
+            };
+            if (c.kind == AssemblyColumnKind::Fixed && !modeling::parseSuppressionCell(cell)) return bad("expected 1 or 0");
+            if (c.kind == AssemblyColumnKind::Placement && !parsePlacement(cell)) return bad("expected 'x y z rx ry rz'");
+            if (c.kind == AssemblyColumnKind::Color && !parseColor(cell)) return bad("expected RRGGBB or none");
+            if (c.kind == AssemblyColumnKind::PatternCount) {
+                int n = 0;
+                int m = 0;
+                if (!parseCounts(cell, n, m)) return bad("expected n or nxm");
+                const auto base = columnValue(c);
+                if (m > 0 && base && base.value().find('x') == std::string::npos) {
+                    for (const ComponentPattern& p : patterns_)
+                        if (p.id == c.target && p.kind != PatternKind::Linear) return bad("only a linear pattern has two counts");
+                }
+            }
             if (c.kind == AssemblyColumnKind::MateValue) {
                 const auto v = parseNumber(cell);
                 if (!v) return fail(ErrorCode::InvalidInput, "configuration '" + r.designation + "', column '" + title + "': invalid value '" + cell + "': expected a number");
@@ -206,6 +366,50 @@ Status AssemblyDocument::writeColumnValue(const AssemblyConfigurationColumn& c, 
                 }
             return fail(ErrorCode::InvalidInput, "unknown mate " + std::to_string(c.target));
         }
+        case AssemblyColumnKind::Fixed: {
+            const auto v = modeling::parseSuppressionCell(value);
+            if (!v) return fail(ErrorCode::InvalidInput, "invalid fixation value '" + value + "'");
+            return setFixed(c.target, *v);
+        }
+        case AssemblyColumnKind::Placement: {
+            const auto t = parsePlacement(value);
+            if (!t) return fail(ErrorCode::InvalidInput, "invalid placement '" + value + "'");
+            return setPlacement(c.target, *t);
+        }
+        case AssemblyColumnKind::Color: {
+            const auto rgb = parseColor(value);
+            if (!rgb) return fail(ErrorCode::InvalidInput, "invalid colour '" + value + "'");
+            if (!*rgb) return setOccurrenceColor(c.target, std::nullopt);
+            kernel::AssemblyColor color;
+            color.r = (**rgb)[0] / 255.0;
+            color.g = (**rgb)[1] / 255.0;
+            color.b = (**rgb)[2] / 255.0;
+            if (const Occurrence* o = findOccurrence(c.target); o && o->color) color.alpha = o->color->alpha;
+            return setOccurrenceColor(c.target, color);
+        }
+        case AssemblyColumnKind::PatternCount: {
+            int n = 0;
+            int m = 0;
+            if (!parseCounts(value, n, m)) return fail(ErrorCode::InvalidInput, "invalid instance count '" + value + "'");
+            for (const ComponentPattern& p : patterns_) {
+                if (p.id != c.target) continue;
+                PatternSpec next = p.spec;
+                if (auto* l = std::get_if<LinearPatternSpec>(&next)) {
+                    l->count = n;
+                    l->count2 = m > 0 ? m : 1;
+                } else if (auto* ci = std::get_if<CircularPatternSpec>(&next)) {
+                    ci->count = n;
+                } else if (auto* cu = std::get_if<CurvePatternSpec>(&next)) {
+                    cu->count = n;
+                } else if (auto* ch = std::get_if<ChainPatternSpec>(&next)) {
+                    ch->count = n;
+                } else {
+                    return fail(ErrorCode::InvalidInput, "pattern " + std::to_string(c.target) + " has no instance count");
+                }
+                return editPattern(c.target, std::move(next));
+            }
+            return fail(ErrorCode::InvalidInput, "unknown pattern " + std::to_string(c.target));
+        }
     }
     return fail(ErrorCode::InvalidInput, "unknown column kind");
 }
@@ -227,6 +431,19 @@ void AssemblyDocument::captureInto(AssemblyConfigurationTable& table, std::vecto
         bool same = *slot == now.value();
         if (!same && c.kind == AssemblyColumnKind::Suppression) {
             same = modeling::parseSuppressionCell(*slot) == modeling::parseSuppressionCell(now.value());
+        } else if (!same && c.kind == AssemblyColumnKind::Fixed) {
+            same = modeling::parseSuppressionCell(*slot) == modeling::parseSuppressionCell(now.value());
+        } else if (!same && c.kind == AssemblyColumnKind::Placement) {
+            const auto a = parsePlacement(*slot);
+            const auto b = parsePlacement(now.value());
+            same = a && b && samePlacement(*a, *b);
+        } else if (!same && c.kind == AssemblyColumnKind::Color) {
+            const auto a = parseColor(*slot);
+            const auto b = parseColor(now.value());
+            same = a && b && *a == *b;
+        } else if (!same && c.kind == AssemblyColumnKind::PatternCount) {
+            int an = 0, am = 0, bn = 0, bm = 0;
+            same = parseCounts(*slot, an, am) && parseCounts(now.value(), bn, bm) && an == bn && std::max(am, 1) == std::max(bm, 1);
         } else if (!same && c.kind == AssemblyColumnKind::MateValue) {
             const auto a = parseNumber(*slot);
             const auto b = parseNumber(now.value());
@@ -239,8 +456,12 @@ void AssemblyDocument::captureInto(AssemblyConfigurationTable& table, std::vecto
 void AssemblyDocument::pruneConfigurationColumns() {
     for (std::size_t k = configurations_.columns.size(); k-- > 0;) {
         const AssemblyConfigurationColumn& c = configurations_.columns[k];
-        const bool exists = c.kind == AssemblyColumnKind::MateValue ? findMate(c.target) != nullptr
-                                                                    : findOccurrence(c.target) != nullptr;
+        const bool exists =
+            c.kind == AssemblyColumnKind::MateValue
+                ? findMate(c.target) != nullptr
+                : c.kind == AssemblyColumnKind::PatternCount
+                      ? std::any_of(patterns_.begin(), patterns_.end(), [&](const ComponentPattern& p) { return p.id == c.target; })
+                      : findOccurrence(c.target) != nullptr;
         if (exists) continue;
         configurations_.columns.erase(configurations_.columns.begin() + static_cast<std::ptrdiff_t>(k));
         for (AssemblyConfiguration& r : configurations_.rows)
@@ -248,6 +469,7 @@ void AssemblyDocument::pruneConfigurationColumns() {
         if (k < configurationBase_.size())
             configurationBase_.erase(configurationBase_.begin() + static_cast<std::ptrdiff_t>(k));
     }
+    pruneDisplayStates();  // the same removals leave the display entries of vanished occurrences
 }
 
 AssemblyConfigurationTable AssemblyDocument::configurationTable() const {
@@ -311,6 +533,8 @@ Result<ConfigurationActivation> AssemblyDocument::applyConfiguration(const std::
     configurations_.active = designation;
     if (auto it = configurationPlacements_.find(designation); it != configurationPlacements_.end()) {
         for (const auto& [id, placement] : it->second) {
+            // The position set by a placement column is the value of the configuration table.
+            if (configurations_.columnOf({AssemblyColumnKind::Placement, id})) continue;
             Occurrence* o = findOccurrenceMutable(id);
             if (o && !o->pattern && parentOf(id) == std::optional<DefinitionId>(root())) o->placement = placement;
         }
@@ -436,6 +660,10 @@ const char* kindPrefix(AssemblyColumnKind kind) {
         case AssemblyColumnKind::Suppression: return "suppress:";
         case AssemblyColumnKind::Configuration: return "configuration:";
         case AssemblyColumnKind::MateValue: return "mate:";
+        case AssemblyColumnKind::Fixed: return "fixed:";
+        case AssemblyColumnKind::Placement: return "placement:";
+        case AssemblyColumnKind::Color: return "color:";
+        case AssemblyColumnKind::PatternCount: return "count:";
     }
     return "suppress:";
 }
@@ -454,6 +682,7 @@ std::vector<const Occurrence*> editableOccurrences(const AssemblyDocument& doc) 
 
 std::string targetName(const AssemblyDocument& doc, const AssemblyConfigurationColumn& c) {
     const std::string byId = "#" + std::to_string(c.target);
+    if (c.kind == AssemblyColumnKind::PatternCount) return byId;
     if (c.kind == AssemblyColumnKind::MateValue) {
         const DocumentMate* m = doc.findMate(c.target);
         if (!m || m->spec.name.empty() || startsWith(m->spec.name, "#")) return byId;
@@ -470,6 +699,16 @@ std::string targetName(const AssemblyDocument& doc, const AssemblyConfigurationC
 
 Result<std::uint32_t> resolveTarget(const AssemblyDocument& doc, AssemblyColumnKind kind, const std::string& name,
                                     const std::string& title) {
+    if (kind == AssemblyColumnKind::PatternCount) {
+        if (name.size() > 1 && name.front() == '#' &&
+            std::all_of(name.begin() + 1, name.end(), [](char ch) { return ch >= '0' && ch <= '9'; })) {
+            const auto id = static_cast<std::uint32_t>(std::strtoul(name.c_str() + 1, nullptr, 10));
+            for (const ComponentPattern& p : doc.patterns())
+                if (p.id == id) return id;
+            return Error{ErrorCode::ParseError, "CSV column '" + title + "': no such pattern"};
+        }
+        return Error{ErrorCode::ParseError, "CSV column '" + title + "': a pattern is named '#<id>'"};
+    }
     if (name.size() > 1 && name.front() == '#' &&
         std::all_of(name.begin() + 1, name.end(), [](char ch) { return ch >= '0' && ch <= '9'; })) {
         const auto id = static_cast<std::uint32_t>(std::strtoul(name.c_str() + 1, nullptr, 10));
@@ -553,7 +792,19 @@ Result<AssemblyConfigurationTable> configurationTableFromCsv(const AssemblyDocum
                   {"Исполнение:", AssemblyColumnKind::Configuration},
                   {"mate:", AssemblyColumnKind::MateValue},
                   {"сопряжение:", AssemblyColumnKind::MateValue},
-                  {"Сопряжение:", AssemblyColumnKind::MateValue}}) {
+                  {"Сопряжение:", AssemblyColumnKind::MateValue},
+                  {"fixed:", AssemblyColumnKind::Fixed},
+                  {"фиксация:", AssemblyColumnKind::Fixed},
+                  {"Фиксация:", AssemblyColumnKind::Fixed},
+                  {"placement:", AssemblyColumnKind::Placement},
+                  {"положение:", AssemblyColumnKind::Placement},
+                  {"Положение:", AssemblyColumnKind::Placement},
+                  {"color:", AssemblyColumnKind::Color},
+                  {"цвет:", AssemblyColumnKind::Color},
+                  {"Цвет:", AssemblyColumnKind::Color},
+                  {"count:", AssemblyColumnKind::PatternCount},
+                  {"число:", AssemblyColumnKind::PatternCount},
+                  {"Число:", AssemblyColumnKind::PatternCount}}) {
                 if (startsWith(t, prefix) && t.size() > prefix.size()) {
                     c.kind = kind;
                     name = t.substr(prefix.size());
@@ -563,8 +814,9 @@ Result<AssemblyConfigurationTable> configurationTableFromCsv(const AssemblyDocum
             }
             if (!matched)
                 return Error{ErrorCode::ParseError,
-                             "CSV column '" + t + "': expected 'suppress:<component>', 'configuration:<component>' or "
-                                                  "'mate:<mate>'"};
+                             "CSV column '" + t + "': expected 'suppress:<component>', 'configuration:<component>', "
+                                                  "'mate:<mate>', 'fixed:<component>', 'placement:<component>', "
+                                                  "'color:<component>' or 'count:#<pattern>'"};
         }
         while (!name.empty() && name.front() == ' ') name.erase(0, 1);
         while (!name.empty() && name.back() == ' ') name.pop_back();
@@ -576,6 +828,42 @@ Result<AssemblyConfigurationTable> configurationTableFromCsv(const AssemblyDocum
     }
     for (const modeling::Configuration& r : parsed.value().rows) table.rows.push_back({r.designation, r.name, r.cells});
     return table;
+}
+
+// ---------------------------------------------------------------- XLSX
+
+namespace {
+
+// Table columns of the assembly table as the columns of a part table (see configurationTableToCsv).
+modeling::ConfigurationTable partTableOf(const AssemblyDocument& document, const AssemblyConfigurationTable& table) {
+    modeling::ConfigurationTable t;
+    for (const AssemblyConfigurationColumn& c : table.columns) {
+        modeling::ConfigurationColumn mc;
+        const std::string name = targetName(document, c);
+        if (c.kind == AssemblyColumnKind::Suppression) {
+            mc.kind = modeling::ConfigurationColumnKind::Suppression;
+            mc.target = name;
+        } else {
+            mc.kind = modeling::ConfigurationColumnKind::Variable;
+            mc.target = kindPrefix(c.kind) + name;
+        }
+        t.columns.push_back(std::move(mc));
+    }
+    for (const AssemblyConfiguration& r : table.rows) t.rows.push_back({r.designation, r.name, r.cells});
+    return t;
+}
+
+}  // namespace
+
+Result<std::string> configurationTableToXlsx(const AssemblyDocument& document, const AssemblyConfigurationTable& table) {
+    return modeling::configurationTableToXlsx(partTableOf(document, table));
+}
+
+Result<AssemblyConfigurationTable> configurationTableFromXlsx(const AssemblyDocument& document, std::string_view xlsx) {
+    auto parsed = modeling::configurationTableFromXlsx(xlsx);
+    if (!parsed) return parsed.error();
+    // The same column rules as for CSV: the table is written to CSV and read back by the assembly reader.
+    return configurationTableFromCsv(document, modeling::configurationTableToCsv(parsed.value()));
 }
 
 }  // namespace bendcore::assembly_v2

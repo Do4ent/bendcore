@@ -1604,8 +1604,8 @@ Result<ReplaceReport> AssemblyDocument::reloadPart(DefinitionId id, const PartRe
 
 void AssemblyDocument::collectPlaced(DefinitionId def, const Transform& world, OccurrencePath& path,
                                      const std::string& prefix, const std::map<OccurrenceId, Transform>* overrides,
-                                     const std::map<OccurrencePath, Vec3>* nested, const Vec3& carry,
-                                     const Occurrence* flexible, const Transform& flexibleWorld,
+                                     const std::map<OccurrencePath, Transform>* nested, const Transform& carry,
+                                     const Occurrence* flexible, const Transform& flexibleWorld, std::size_t flexibleDepth,
                                      std::vector<PlacedOccurrence>& out) const {
     for (const Occurrence& o : definitions_[def].occurrences) {
         if (o.suppressed) continue;
@@ -1615,17 +1615,23 @@ void AssemblyDocument::collectPlaced(DefinitionId def, const Transform& world, O
             if (it != overrides->end()) w = it->second;
         }
         path.push_back(o.id);
-        // Смещение вложенного вхождения действует на весь его состав (разнесённый вид).
-        Vec3 c = carry;
+        // Движение вложенного вхождения действует на весь его состав (разнесённый вид): внешнее
+        // движение по префиксу пути выполняется раньше внутреннего.
+        Transform c = carry;
         if (nested && path.size() > 1)
-            if (auto it = nested->find(path); it != nested->end()) c += it->second;
+            if (auto it = nested->find(path); it != nested->end()) c = it->second * carry;
         const std::string name = prefix.empty() ? o.name : prefix + "/" + o.name;
         const Definition& d = definitions_[o.definition];
         const Occurrence* fl = flexible;
         Transform flw = flexibleWorld;
-        if (path.size() == 1 && o.flexible && d.kind == DefinitionKind::Assembly) {
+        std::size_t flDepth = flexibleDepth;
+        // Гибкое вхождение верхнего уровня решается вместе с сопряжениями; гибкое вхождение внутри
+        // встроенной подсборки (после правки подсборки на месте) только хранит положения своих
+        // деталей, и они остаются в сборке-владельце и её исполнениях.
+        if (o.flexible && d.kind == DefinitionKind::Assembly && (path.size() == 1 || !fl)) {
             fl = &o;
             flw = w;
+            flDepth = path.size();
         }
         if (d.kind == DefinitionKind::Part) {
             if (d.shape.IsNull()) {  // источник не загрузился (Definition::loadError)
@@ -1633,8 +1639,8 @@ void AssemblyDocument::collectPlaced(DefinitionId def, const Transform& world, O
                 continue;
             }
             // Деталь гибкой подсборки стоит в положении вхождения, а не определения.
-            if (fl) w = flw * flexiblePlacementOf(*fl, OccurrencePath(path.begin() + 1, path.end()));
-            w.position += c;
+            if (fl) w = flw * flexiblePlacementOf(*fl, OccurrencePath(path.begin() + static_cast<std::ptrdiff_t>(flDepth), path.end()));
+            w = c * w;
             PlacedOccurrence p;
             p.path = path;
             p.definition = d.id;
@@ -1650,84 +1656,21 @@ void AssemblyDocument::collectPlaced(DefinitionId def, const Transform& world, O
             }
             out.push_back(std::move(p));
         } else {
-            collectPlaced(d.id, w, path, name, overrides, nested, c, fl, flw, out);
+            collectPlaced(d.id, w, path, name, overrides, nested, c, fl, flw, flDepth, out);
         }
         path.pop_back();
     }
 }
 
 Result<std::vector<PlacedOccurrence>> AssemblyDocument::placedParts(
-    const std::map<OccurrenceId, Transform>* overrides, const std::map<OccurrencePath, Vec3>* nestedOffsets) const {
+    const std::map<OccurrenceId, Transform>* overrides, const std::map<OccurrencePath, Transform>* nestedOffsets) const {
     std::vector<PlacedOccurrence> out;
     OccurrencePath path;
     try {
-        collectPlaced(root(), Transform::identity(), path, {}, overrides, nestedOffsets, Vec3::Zero(), nullptr,
-                      Transform::identity(), out);
+        collectPlaced(root(), Transform::identity(), path, {}, overrides, nestedOffsets, Transform::identity(), nullptr,
+                      Transform::identity(), 0, out);
     } catch (const Standard_Failure& e) {
         return Error{ErrorCode::OperationFailed, std::string("OCCT exception while placing parts: ") + e.what()};
-    }
-    return out;
-}
-
-std::size_t AssemblyDocument::addExplodedView(ExplodedView view) {
-    views_.push_back(std::move(view));
-    return views_.size() - 1;
-}
-
-Status AssemblyDocument::removeExplodedView(std::size_t index) {
-    if (index >= views_.size()) return fail(ErrorCode::InvalidInput, "unknown exploded view " + std::to_string(index));
-    views_.erase(views_.begin() + static_cast<std::ptrdiff_t>(index));
-    return ok();
-}
-
-Result<std::map<OccurrenceId, Transform>> explodedPlacements(const AssemblyDocument& document,
-                                                             const ExplodedView& view, double progress) {
-    if (!std::isfinite(progress)) return Error{ErrorCode::InvalidInput, "progress must be finite"};
-    std::map<OccurrenceId, Transform> out;
-    for (const Occurrence& o : document.topLevel()) out[o.id] = o.placement;
-    for (std::size_t s = 0; s < view.steps.size(); ++s) {
-        const ExplodeStep& step = view.steps[s];
-        const double n = step.direction.norm();
-        if (!(n > 0.0) || !std::isfinite(n) || !std::isfinite(step.distance))
-            return Error{ErrorCode::InvalidInput, "explode step " + std::to_string(s) + " has an invalid direction or distance"};
-        const double f = std::clamp(progress - static_cast<double>(s), 0.0, 1.0);
-        const Vec3 offset = step.direction / n * (step.distance * f);
-        for (OccurrenceId id : step.occurrences) {
-            auto it = out.find(id);
-            if (it == out.end())
-                return Error{ErrorCode::InvalidInput, "explode step " + std::to_string(s) + ": " + occName(id) +
-                                                          " is not a top-level occurrence"};
-            it->second.position += offset;
-        }
-    }
-    return out;
-}
-
-Result<std::map<OccurrencePath, Vec3>> explodedNestedOffsets(const AssemblyDocument& document,
-                                                            const ExplodedView& view, double progress) {
-    if (!std::isfinite(progress)) return Error{ErrorCode::InvalidInput, "progress must be finite"};
-    std::map<OccurrencePath, Vec3> out;
-    for (std::size_t s = 0; s < view.steps.size(); ++s) {
-        const ExplodeStep& step = view.steps[s];
-        if (step.nested.empty()) continue;
-        const double n = step.direction.norm();
-        if (!(n > 0.0) || !std::isfinite(n) || !std::isfinite(step.distance))
-            return Error{ErrorCode::InvalidInput, "explode step " + std::to_string(s) + " has an invalid direction or distance"};
-        const double f = std::clamp(progress - static_cast<double>(s), 0.0, 1.0);
-        const Vec3 offset = step.direction / n * (step.distance * f);
-        for (const OccurrencePath& path : step.nested) {
-            if (path.size() < 2)
-                return Error{ErrorCode::InvalidInput, "explode step " + std::to_string(s) +
-                                                          ": a nested occurrence path has at least two elements"};
-            if (auto t = document.placementInTopLevel(path); !t)
-                return Error{ErrorCode::InvalidInput, "explode step " + std::to_string(s) + ": " + t.error().message};
-            if (document.parentOf(path[0]) != std::optional<DefinitionId>(document.root()))
-                return Error{ErrorCode::InvalidInput, "explode step " + std::to_string(s) + ": " + occName(path[0]) +
-                                                          " is not a top-level occurrence"};
-            auto it = out.find(path);
-            if (it == out.end()) out[path] = offset;
-            else it->second += offset;
-        }
     }
     return out;
 }
