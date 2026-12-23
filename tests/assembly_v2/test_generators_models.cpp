@@ -74,7 +74,7 @@ Made make(GeneratorKind kind, const json& params = json::object()) {
 }
 
 // Library parts (fasteners, keys) carry no part document.
-bool isFastener(const std::string& role) { return role == "Гайка" || role == "Болт" || role.rfind("Шайба под", 0) == 0; }
+bool isFastener(const std::string& role) { return role == "Гайка" || role == "Болт" || role.rfind("Шайба под", 0) == 0 || role == "Пружина"; }
 
 void expectValid(const Made& m) {
     for (const a::Occurrence& o : m.subassembly().occurrences) {
@@ -195,10 +195,15 @@ TEST(GeneratorsModels, Spring) {
     Made m = make(GeneratorKind::Spring, {{"state", "working"}});
     ASSERT_NE(m.id, 0u);
     expectValid(m);
-    // Helix of 8 coils, length H2 = 60: volume = wire area x helix length.
-    const double pitch = (60.0 - 4) / 8;
-    const double helix = 8 * std::hypot(kPi * 32, pitch);
-    EXPECT_NEAR(volumeOf(m.definitionOf("Пружина").shape), kPi * 4 * helix, 0.002 * kPi * 4 * helix);
+    // Library spring with closed ground ends, 8 working and 2 end coils, length H2 = 60: it spans 0..60
+    // exactly, and its volume lies between the wire over 8 and over 10 turns of the mean circle.
+    double x0, y0, z0, x1, y1, z1;
+    m.box("Пружина").Get(x0, y0, z0, x1, y1, z1);
+    EXPECT_NEAR(z0, 0.0, 1e-5);
+    EXPECT_NEAR(z1, 60.0, 1e-5);
+    const double turn = kPi * 4 * kPi * 32;  // wire area x mean circumference
+    EXPECT_GT(volumeOf(m.definitionOf("Пружина").shape), 8 * turn);
+    EXPECT_LT(volumeOf(m.definitionOf("Пружина").shape), 10 * turn);
     EXPECT_NEAR(m.part("Шайба верхняя")->placement.position.z(), 60, 1e-9);
     auto report = m.solve();
     EXPECT_LT(report.residualNorm, 1e-8);
@@ -237,7 +242,12 @@ TEST(GeneratorsModels, ParametersAreStoredInTheFile) {
     ASSERT_TRUE(loaded.ok()) << loaded.error().message;
     a::AssemblyDocument doc = std::move(loaded.value().document);
     ASSERT_EQ(doc.generators().size(), 1u);
-    EXPECT_EQ(doc.toJson().value(), text);
+    // The B-rep text of the library spring is not byte-stable across a load, everything else is.
+    auto withoutGeometry = [](json v) {
+        for (json& d : v.at("definitions")) d.erase("brep");
+        return v;
+    };
+    EXPECT_EQ(withoutGeometry(json::parse(doc.toJson().value())), withoutGeometry(j));
     ASSERT_TRUE(g::updateGenerator(doc, doc.generators()[0].id, json{{"wire", 4}}.dump()).ok());
     EXPECT_EQ(g::generatorReport(doc, doc.generators()[0].id).value().value("outerDiameter"), 36);
     // Removing the component removes the record.

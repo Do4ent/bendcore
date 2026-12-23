@@ -115,6 +115,11 @@ inline constexpr const char* kSeatReference = "Упор";
 kernel::Result<StandardPart> makeStandardPart(StandardFamily family, const std::string& designation,
                                               std::optional<double> length = std::nullopt);
 
+// Compression spring of GOST 13765 geometry (closed ground ends) with free parameters, for the
+// generator: endCoils in total, `length` between the ground faces "Spring:End1" (z = 0) and "Spring:End2".
+kernel::Result<StandardPart> makeCompressionSpring(double wire, double meanDiameter, double coils, double endCoils,
+                                                   double length);
+
 PartData toPartData(const StandardPart& part);
 // Наименование — полное обозначение (ГОСТ 2.106), материал и плотность; подшипники рассекаются
 // в разрезах сборки, кольца, уплотнения и манжеты — по общему правилу.

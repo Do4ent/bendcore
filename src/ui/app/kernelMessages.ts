@@ -1531,6 +1531,8 @@ export const KERNEL_TEMPLATES: readonly (readonly [string, string])[] = [
   ['genPulleyDiameter', 'the pulley diameter is out of range for this belt section'],
   ['genTwoSupports', 'the shaft needs exactly two supports'],
   ['genStepCount', 'the shaft needs from 1 to 20 steps'],
+  ['genEndCoils', 'the number of end coils must be from 1 to 4'],
+  ['genSpringWire', 'spring wire, diameter or coils are out of range'],
   ['genSpringIndex', 'the spring index D/d must be from 3 to 20'],
   ['genSprocketBore', 'the sprocket bore is too large for the sprocket'],
   ['genSupports', 'the supports must be two different points of the shaft'],

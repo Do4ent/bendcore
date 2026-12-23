@@ -129,10 +129,10 @@ void nameSpring(StandardPart& p, const std::string& designation, const Dims& dim
         partAttributes("spring", designation, dims));
 }
 
-void buildCompression(StandardPart& p, const std::string& key, double) {
-    const SpringRow& row = *springRow(key);
-    const Dims dims = compressionDims(key);
-    const double d = row.d, rw = d / 2, R = dimOf(dims, "D") / 2, t = dimOf(dims, "t"), l0 = dimOf(dims, "l0");
+// Helix with closed ground ends from z = 0 to z = l0 = n t + (support - 0.5) d: `support` end coils
+// in total (half at each end), n working coils of pitch t.
+TopoDS_Shape compressionShape(double d, double R, double n, double support, double t) {
+    const double rw = d / 2, l0 = n * t + (support - 0.5) * d;
     const double closed = d * kClosedPitch;
 
     // The centre line is a curve on the cylinder of the mean radius: z is the integral of the pitch
@@ -141,8 +141,9 @@ void buildCompression(StandardPart& p, const std::string& key, double) {
     struct Node {
         double turn, pitch;
     };
-    const double N = row.n + 2.0;
-    const std::vector<Node> nodes{{0, closed}, {0.75, closed}, {1.25, t}, {N - 1.25, t}, {N - 0.75, closed}, {N, closed}};
+    const double N = n + support, end = support / 2;
+    const std::vector<Node> nodes{{0, closed},        {end - 0.25, closed},     {end + 0.25, t},
+                                  {N - end - 0.25, t}, {N - end + 0.25, closed}, {N, closed}};
     Geom2dConvert_CompCurveToBSplineCurve join;
     double z = 0;
     for (std::size_t i = 0; i + 1 < nodes.size(); ++i) {
@@ -173,10 +174,18 @@ void buildCompression(StandardPart& p, const std::string& key, double) {
     const double z0 = d / 4;
     BRepAlgoAPI_Common common(wound, cylinderShape(R + d, z0, l0));
     if (!common.IsDone()) partFail(ErrorCode::OperationFailed, "spring end grinding failed");
-    p.shape = singleSolid(common.Shape(), "spring");
+    TopoDS_Shape ground = singleSolid(common.Shape(), "spring");
     gp_Trsf down;
     down.SetTranslation(gp_Vec(0, 0, -z0));
-    p.shape = BRepBuilderAPI_Transform(p.shape, down, true).Shape();
+    ground = BRepBuilderAPI_Transform(ground, down, true).Shape();
+    return ground;
+
+}
+
+void buildCompression(StandardPart& p, const std::string& key, double) {
+    const SpringRow& row = *springRow(key);
+    const Dims dims = compressionDims(key);
+    p.shape = compressionShape(row.d, dimOf(dims, "D") / 2, row.n, 2.0, dimOf(dims, "t"));
 
     const std::string designation = "Пружина сжатия " + gostNumber(row.d) + "\xC3\x97" + gostNumber(row.D1) + "\xC3\x97" +
                                     std::to_string(row.n) + " ГОСТ 13765-86";
@@ -251,3 +260,38 @@ const std::vector<FamilyModel>& springFamilies() {
 }
 
 }  // namespace bendcore::assembly_v2::fasteners::detail
+
+namespace bendcore::assembly_v2::fasteners {
+
+kernel::Result<StandardPart> makeCompressionSpring(double wire, double meanDiameter, double coils, double endCoils,
+                                                   double length) {
+    using R = kernel::Result<StandardPart>;
+    if (!(wire > 0 && meanDiameter > wire && coils >= 1))
+        return R::failure(kernel::ErrorCode::InvalidInput, "spring wire, diameter or coils are out of range");
+    if (!(endCoils >= 1 && endCoils <= 4))
+        return R::failure(kernel::ErrorCode::InvalidInput, "the number of end coils must be from 1 to 4");
+    const double pitch = (length - (endCoils - 0.5) * wire) / coils;
+    if (!(pitch > wire * detail::kClosedPitch))
+        return R::failure(kernel::ErrorCode::InvalidInput, "the coils of the model would touch: choose a smaller deflection");
+    try {
+        StandardPart p;
+        p.family = StandardFamily::CompressionSpring;
+        const std::string size = detail::gostNumber(wire) + "\xC3\x97" + detail::gostNumber(meanDiameter + wire) + "\xC3\x97" +
+                                 detail::gostNumber(coils);
+        p.key = size;
+        p.shape = detail::compressionShape(wire, meanDiameter / 2, coils, endCoils, pitch);
+        const detail::Dims dims{{"d", wire}, {"D", meanDiameter}, {"n", coils}, {"n1", coils + endCoils}, {"t", pitch}, {"l0", length}};
+        const std::string designation = "Пружина сжатия " + size;
+        detail::nameSpring(p, designation, dims, 0, true);
+        detail::finishPart(p, "Пружина", designation, "", "Сталь 65Г ГОСТ 14959-2016", kSpringSteelDensity);
+        p.mateReferences = {detail::faceReference(*p.elementMap, kSeatReference, "Spring:End1")};
+        p.dimensions = dims;
+        return p;
+    } catch (const detail::PartFailure& e) {
+        return R::failure(e.code, e.message);
+    } catch (const Standard_Failure& e) {
+        return R::failure(kernel::ErrorCode::OperationFailed, std::string("OCCT failure while building standard part: ") + (e.GetMessageString() ? e.GetMessageString() : ""));
+    }
+}
+
+}  // namespace bendcore::assembly_v2::fasteners

@@ -34,7 +34,10 @@ SpringResult calculateSpring(const Params& p) {
 
     const std::string state = p.str("state");
     s.modelLength = state == "free" ? h0 : state == "preload" ? h0 - s1 : h0 - s2;
-    if ((s.modelLength - s.wire) / s.coils <= s.wire) throw InputError("the coils of the model would touch: choose a smaller deflection");
+    s.support = support;
+    if (support < 1 || support > 4) throw InputError("the number of end coils must be from 1 to 4");
+    if ((s.modelLength - (support - 0.5) * s.wire) / s.coils <= 1.002 * s.wire)
+        throw InputError("the coils of the model would touch: choose a smaller deflection");
 
     Builder b;
     b.report.titleRu = "Расчёт пружины сжатия";
@@ -68,8 +71,8 @@ SpringResult calculateSpring(const Params& p) {
     if (index < 4 || index > 12) b.warn("Индекс пружины вне 4…12", "The spring index is outside 4 to 12");
     if (gap < 0.05 || gap > 0.25) b.warn("Инерционный зазор вне 0,05…0,25", "The relative gap is outside 0.05 to 0.25");
     if (h0 / s.mean > 3) b.warn("H0/D > 3: проверьте устойчивость пружины", "H0/D > 3: check the spring against buckling");
-    b.review("Допускаемые напряжения по классу и Rm — приближение ГОСТ 13764; сверить с ГОСТ 13764–13776; модель — спираль рабочих витков без поджатых опорных",
-             "Permissible stresses by class and Rm approximate GOST 13764; check against GOST 13764-13776; the model is a helix of the working coils only");
+    b.review("Допускаемые напряжения по классу и Rm — приближение ГОСТ 13764; сверить с ГОСТ 13764–13776; модель — пружина библиотеки с поджатыми шлифованными опорными витками",
+             "Permissible stresses by class and Rm approximate GOST 13764; check against GOST 13764-13776; the model is the library spring with closed ground end coils");
     out.report = std::move(b.report);
     return out;
 }

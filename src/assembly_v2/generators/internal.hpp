@@ -119,7 +119,7 @@ ChainResult calculateChain(const Params& p);
 // ---------------------------------------------------------------- spring
 
 struct Spring {
-    double wire = 0, mean = 0, coils = 0, modelLength = 0;
+    double wire = 0, mean = 0, coils = 0, support = 0, modelLength = 0;
 };
 struct SpringResult {
     Spring spring;

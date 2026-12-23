@@ -5,6 +5,7 @@
 #include "internal.hpp"
 
 #include <bendcore/assembly_v2/fasteners.hpp>
+#include <bendcore/assembly_v2/standard_parts.hpp>
 #include <bendcore/assembly_v2/keys.hpp>
 #include <bendcore/modeling/part_document.hpp>
 #include <bendcore/modeling/part_features.hpp>
@@ -121,14 +122,6 @@ public:
         f.links = {{"sketch", profile}, {"pathSketch", path}};
         take(part_.addFeature(std::move(f)));
     }
-    void spring(double wire, double mean, double pitch, double turns) {
-        m::FeatureSpec f;
-        f.type = "Spring";
-        f.options = {{"mode", "newBody"}, {"definition", "pitchTurns"}, {"axis", "Z"}};
-        f.parameters = {{"wireDiameter", num(wire)}, {"meanDiameter", num(mean)}, {"pitch", num(pitch)}, {"turns", num(turns)}};
-        take(part_.addFeature(std::move(f)));
-    }
-
     PartData finish(const std::string& what) {
         const m::RebuildReport report = part_.rebuild();
         if (!report.failed.empty()) {
@@ -552,15 +545,11 @@ PartData washerRing(double outer, double inner, double thickness) {
 
 Plan springPlan(const detail::Spring& s, double thickness) {
     Plan plan;
-    const double pitch = (s.modelLength - s.wire) / s.coils;
-    plan.parts.push_back({"Пружина", "spring",
-                          [s, pitch]() {
-                              PartMaker maker;
-                              maker.spring(s.wire, s.mean, pitch, s.coils);
-                              return maker.finish("Пружина");
-                          },
-                          properties("Пружина " + detail::formatNumber(s.wire) + "×" + detail::formatNumber(s.mean), "Сталь 65Г"),
-                          translation(0, 0, s.wire / 2), true});
+    // Geometry of the library compression spring (GOST 13765, closed ground ends) from z = 0 to L.
+    const fasteners::StandardPart made =
+        take(fasteners::makeCompressionSpring(s.wire, s.mean, s.coils, s.support, s.modelLength));
+    plan.parts.push_back({"Пружина", "spring", [made]() { return fasteners::toPartData(made); },
+                          fasteners::toPartProperties(made), Transform{Vec3::Zero(), Quat::Identity()}, true});
     const double outer = s.mean + s.wire + 2, inner = std::max(0.0, s.mean - s.wire - 2);
     auto ring = [outer, inner, thickness]() { return washerRing(outer, inner, thickness); };
     plan.parts.push_back({"Шайба нижняя", "washer", ring, properties("Шайба опорная"), translation(0, 0, -thickness), true});
