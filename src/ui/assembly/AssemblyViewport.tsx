@@ -172,6 +172,8 @@ const HIGHLIGHT_COLORS: Record<PartHighlight, number> = {
   changed: 0x4a7fd6,
 };
 const BACKGROUND = 0xf3f5f8;
+/** Planes of a skeleton are large reference faces: see-through, so that the parts stay visible. */
+const SKELETON_OPACITY = 0.18;
 const GHOST_OPACITY = 0.28;
 const CLICK_TOLERANCE = 4;
 const EDGE_TOLERANCE = 6;
@@ -182,6 +184,8 @@ interface Instance {
   key: string;
   path: number[];
   meshKey: string;
+  /** Reference geometry of a skeleton (drawn see-through). */
+  skeleton: boolean;
   group: THREE.Group;
   faces: THREE.Mesh;
   baseMaterial: THREE.MeshPhongMaterial;
@@ -885,6 +889,7 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
           key,
           path: part.path,
           meshKey: part.mesh,
+          skeleton: part.skeleton === true,
           group,
           faces,
           baseMaterial,
@@ -951,7 +956,8 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
       const ghost = activeOccurrence !== null && activeOccurrence !== undefined && inst.path[0] !== activeOccurrence;
       // Display state: opacity, wireframe and "hidden lines visible" make the faces see-through.
       const style = shownState?.style ?? 'shaded';
-      const opacity = Math.min(ghost ? GHOST_OPACITY : 1, shownState?.opacity ?? 1) * (style === 'hiddenLinesVisible' ? 0.2 : 1);
+      const opacity =
+        Math.min(ghost ? GHOST_OPACITY : 1, shownState?.opacity ?? 1) * (style === 'hiddenLinesVisible' ? 0.2 : 1) * (inst.skeleton ? SKELETON_OPACITY : 1);
       const see = opacity < 1;
       if (inst.baseMaterial.transparent !== see || inst.baseMaterial.opacity !== opacity) {
         inst.baseMaterial.transparent = see;

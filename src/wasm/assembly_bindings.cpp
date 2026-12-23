@@ -16,6 +16,7 @@
 // matrix. Face and edge indices of a mesh are kernel::TopologyIndex indices of the definition
 // shape, i.e. the indices of ElementRef::face / ElementRef::edge in mates.
 
+#include <bendcore/modeling/part_sketch.hpp>
 #include <bendcore/assembly_v2/analysis.hpp>
 #include <bendcore/assembly_v2/compare.hpp>
 #include <bendcore/assembly_v2/sensors.hpp>
@@ -1038,6 +1039,69 @@ val linkStatusToJs(const a::ExternalLinkStatus& l) {
 }
 
 // The external links of the parts of the assembly with their state (stale icons of the tree).
+// ------------------------------------------------------------------ skeleton and layout (docs/assembly/SKELETON.md)
+
+val layoutSolutionToJs(const a::LayoutSolution& s) {
+    val out = val::object();
+    out.set("converged", s.converged);
+    out.set("dof", s.dof);
+    out.set("redundant", s.redundant);
+    out.set("residual", s.residual);
+    val poses = val::array();
+    for (const a::LayoutPose& p : s.poses) {
+        val x = val::object();
+        x.set("instance", static_cast<double>(p.instance));
+        x.set("block", p.block);
+        x.set("x", p.x);
+        x.set("y", p.y);
+        x.set("angle", p.angle);
+        poses.call<void>("push", x);
+    }
+    out.set("poses", poses);
+    return out;
+}
+
+// The layout sketch of the state: null without one; {blocks, dimensions, thickness, bindings, solution | error}.
+val layoutToJs(const a::AssemblyDocument& doc) {
+    if (!doc.layout()) return val::null();
+    const a::LayoutSketch& l = *doc.layout();
+    val out = val::object();
+    val blocks = val::array();
+    for (const m::SketchBlockDef& b : l.data.blocks) blocks.call<void>("push", val(b.name));
+    out.set("blocks", blocks);
+    val dims = val::array();
+    for (std::size_t i = 0; i < l.data.constraints.size(); ++i) {
+        const m::SketchConstraintDef& c = l.data.constraints[i];
+        const char* type = c.type == m::SketchConstraintType::Distance    ? "distance"
+                           : c.type == m::SketchConstraintType::DistanceX ? "distanceX"
+                           : c.type == m::SketchConstraintType::DistanceY ? "distanceY"
+                           : c.type == m::SketchConstraintType::Angle     ? "angle"
+                                                                           : nullptr;
+        if (!type) continue;
+        val d = val::object();
+        d.set("constraint", static_cast<double>(i));
+        d.set("type", std::string(type));
+        d.set("value", c.value);
+        d.set("driven", c.driven);
+        dims.call<void>("push", d);
+    }
+    out.set("dimensions", dims);
+    out.set("thickness", l.thickness);
+    val bindings = val::array();
+    for (const a::LayoutBinding& b : l.bindings) {
+        val x = val::object();
+        x.set("instance", static_cast<double>(b.instance));
+        x.set("occurrence", static_cast<double>(b.occurrence));
+        x.set("level", b.level);
+        bindings.call<void>("push", x);
+    }
+    out.set("bindings", bindings);
+    auto solution = doc.solveLayout();
+    if (solution) out.set("solution", layoutSolutionToJs(solution.value()));
+    else out.set("error", solution.error().message);
+    return out;
+}
+
 val externalLinksToJs(const a::AssemblyDocument& doc) {
     val list = val::array();
     for (const a::ExternalLinkStatus& l : doc.externalLinks()) list.call<void>("push", linkStatusToJs(l));
@@ -1276,6 +1340,16 @@ val stateToJs(const Session& s) {
             x.set("configurations", cfgs);
         }
         x.set("external", d.external);
+        x.set("skeleton", d.skeleton);
+        val publications = val::array();
+        for (const a::PublicationSummary& pub : d.publications) {
+            val j = val::object();
+            j.set("id", pub.id);
+            j.set("name", pub.name);
+            j.set("kind", pub.kind);
+            publications.call<void>("push", j);
+        }
+        x.set("publications", publications);
         x.set("readOnly", d.kind == a::DefinitionKind::Assembly && doc.isReadOnlyAssembly(d.id));
         // In-place editing (section 18): the subassembly can be activated; its file has unsaved edits.
         x.set("editable", d.kind == a::DefinitionKind::Assembly && doc.canEditSubassembly(d.id));
@@ -1376,6 +1450,7 @@ val stateToJs(const Session& s) {
     out.set("edit", editToJs(s));
     out.set("context", contextToJs(s));
     out.set("externalLinks", externalLinksToJs(doc));
+    out.set("layout", layoutToJs(doc));
     out.set("dependencyCycle", dependencyCycleToJs(doc));
     out.set("externalChanges", externalChangesToJs(doc));
     out.set("dragging", s.drag ? val(static_cast<double>(s.dragOccurrence)) : val::null());
@@ -1535,7 +1610,7 @@ ExplodeOverrides overridesFromJs(const a::AssemblyDocument& doc, const val& v) {
 }
 
 k::Result<std::vector<a::PlacedOccurrence>> placedWith(const a::AssemblyDocument& doc, const ExplodeOverrides& o) {
-    return doc.placedParts(o.top ? &*o.top : nullptr, o.nested ? &*o.nested : nullptr);
+    return doc.placedParts(o.top ? &*o.top : nullptr, o.nested ? &*o.nested : nullptr, true);
 }
 
 std::string meshKeyOf(const TopoDS_Shape& shape) {
@@ -1556,6 +1631,7 @@ val placedToJs(const a::AssemblyDocument& doc, const std::vector<a::PlacedOccurr
         x.set("path", idArray(p.path));
         x.set("pathName", p.pathName);
         x.set("definition", static_cast<double>(p.definition));
+        x.set("skeleton", p.skeleton);
         x.set("mesh", def.shape.IsNull() ? val::null() : val(meshKeyOf(def.shape)));
         x.set("world", transformToJs(p.world));
         std::optional<k::AssemblyColor> color = def.color;
@@ -4497,7 +4573,7 @@ val asmSection(std::uint32_t handle, val plane, double deflection, val options) 
         std::uint32_t cut = 0;
         val lines = val::array();
         for (const a::PlacedOccurrence& pl : placed) {
-            if (pl.shape.IsNull()) continue;
+            if (pl.shape.IsNull() || pl.skeleton) continue;
             auto r = wa::sectionShape(k::Shape(pl.shape), plane, deflection);
             if (!r) return failure(r.error());
             const double a1 = r.value()["area"].as<double>();
@@ -5351,6 +5427,201 @@ val asmSolveAdaptive(std::uint32_t handle) {
     });
 }
 
+// Publications of the part of a component and the elements that can be published.
+val asmPublications(std::uint32_t handle, std::uint32_t occurrence) {
+    return withSession(handle, [&](Session& s) {
+        const a::AssemblyDocument& doc = s.active();
+        const a::Occurrence* o = doc.findOccurrence(occurrence);
+        if (!o) throw InputError("no occurrence " + std::to_string(occurrence));
+        val out = val::object();
+        out.set("definition", static_cast<double>(o->definition));
+        val list = val::array();
+        for (const a::SourcePublication& p : take(doc.publicationsOf({occurrence}))) {
+            val x = val::object();
+            x.set("id", p.id);
+            x.set("name", p.name);
+            x.set("kind", p.kind);
+            x.set("dangling", p.dangling);
+            x.set("reason", p.reason);
+            list.call<void>("push", x);
+        }
+        out.set("publications", list);
+        val features = val::array();
+        if (doc.definition(o->definition).partDocument) {
+            const m::PartDocument part = take(doc.partDocumentOf(o->definition));
+            for (const std::string& id : part.featureIds()) {
+                const auto info = take(part.feature(id));
+                if (info.type != "DatumPlane" && info.type != "DatumAxis" && info.type != "Sketch") continue;
+                val x = val::object();
+                x.set("id", id);
+                x.set("type", info.type);
+                x.set("label", info.label);
+                features.call<void>("push", x);
+            }
+        }
+        out.set("features", features);
+        return success(out);
+    });
+}
+
+// spec = {occurrence, name, feature?: id, element?: {kind: 'face'|'edge', index}} -> {publication, state}.
+val asmPublish(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const std::uint32_t occurrence = requireId(spec["occurrence"], "spec.occurrence");
+        const a::Occurrence* o = s.active().findOccurrence(occurrence);
+        if (!o) throw InputError("no occurrence " + std::to_string(occurrence));
+        const a::DefinitionId definition = o->definition;
+        const std::string name = requireString(spec["name"], "spec.name");
+        std::string publication;
+        if (present(spec["feature"])) {
+            const std::string feature = requireString(spec["feature"], "spec.feature");
+            edit(s, "Publish geometry", [&](a::AssemblyDocument& d) { publication = take(d.publishFeature(definition, name, feature)); }, false);
+        } else {
+            const val element = spec["element"];
+            if (!isObject(element)) throw InputError("spec.element or spec.feature is needed");
+            const std::string kind = requireString(element["kind"], "spec.element.kind");
+            const std::uint32_t index = requireId(element["index"], "spec.element.index");
+            if (kind != "face" && kind != "edge") throw InputError("spec.element.kind must be 'face' or 'edge'");
+            edit(s, "Publish geometry", [&](a::AssemblyDocument& d) {
+                publication = take(d.publishElement(definition, name, kind == "face" ? a::ElementRef::face(index) : a::ElementRef::edge(index)));
+            }, false);
+        }
+        val out = val::object();
+        out.set("publication", publication);
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
+// op: 'rename' (arg: the new name) | 'remove'.
+val asmPublicationEdit(std::uint32_t handle, std::uint32_t definition, std::string publication, std::string op, std::string arg) {
+    return withSession(handle, [&](Session& s) {
+        if (op != "rename" && op != "remove") throw InputError("op must be 'rename' or 'remove'");
+        edit(s, op == "rename" ? "Rename publication" : "Remove publication", [&](a::AssemblyDocument& d) {
+            check(op == "rename" ? d.renamePublication(definition, publication, arg) : d.removePublication(definition, publication));
+        }, false);
+        return success(stateToJs(s));
+    });
+}
+
+// A skeleton part from its document text: {name, document}.
+val asmAddSkeleton(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (s.context) throw InputError("finish editing the part in context first (asmContextClose)");
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const std::string name = requireString(spec["name"], "spec.name");
+        const std::string text = requireString(spec["document"], "spec.document");
+        m::PartDocument part = take(m::PartDocument::fromJson(text, m::partRegistry()));
+        a::SkeletonResult r;
+        edit(s, "Insert skeleton", [&](a::AssemblyDocument& d) { r = take(d.addSkeleton(name, part)); });
+        val out = val::object();
+        out.set("definition", static_cast<double>(r.definition));
+        out.set("occurrence", static_cast<double>(r.occurrence));
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
+// spec = {name, skeleton: occurrence, sketch: publication, upTo?: publication, distance?, linked?}.
+val asmPartFromSkeleton(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (s.context) throw InputError("finish editing the part in context first (asmContextClose)");
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        a::NewPartFromSkeleton n;
+        n.name = optionalString(spec, "name", "", "spec");
+        n.skeleton = {requireId(spec["skeleton"], "spec.skeleton")};
+        n.sketchPublication = requireString(spec["sketch"], "spec.sketch");
+        n.upToPublication = optionalString(spec, "upTo", "", "spec");
+        if (present(spec["distance"])) n.distance = requireNumber(spec["distance"], "spec.distance");
+        n.linked = optionalBool(spec, "linked", true, "spec");
+        a::NewPartFromSkeletonResult r;
+        edit(s, "New part from skeleton", [&](a::AssemblyDocument& d) { r = take(d.createPartFromSkeleton(n)); });
+        val out = val::object();
+        out.set("definition", static_cast<double>(r.definition));
+        out.set("occurrence", static_cast<double>(r.occurrence));
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
+// Copies published geometry of `source` (occurrence) into the part being edited in context.
+val asmContextCopyGeometry(std::uint32_t handle, std::uint32_t source, val publications, bool linked) {
+    return withSession(handle, [&](Session& s) {
+        ContextEdit& c = requireContext(s);
+        std::vector<std::string> ids;
+        for (const val& p : arrayItems(publications, "publications")) ids.push_back(requireString(p, "publications[]"));
+        const a::CopyGeometryResult r = take(s.active().copyGeometry(c.part, {c.occurrence}, {source}, ids, linked));
+        rebuildContext(c);
+        val out = val::object();
+        val features = val::array();
+        for (const a::CopiedGeometry& item : r.items)
+            for (const std::string& f : item.features) features.call<void>("push", val(f));
+        out.set("features", features);
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
+// The layout sketch: a sketch data object (the "sketch" of a part sketch node) as JSON text.
+val asmLayoutSet(std::uint32_t handle, std::string text) {
+    return withSession(handle, [&](Session& s) {
+        m::SketchData data = take(m::sketchDataFromJson(text));
+        edit(s, "Layout sketch", [&](a::AssemblyDocument& d) { take(d.setLayout(data)); }, false);
+        return success(stateToJs(s));
+    });
+}
+
+val asmLayoutRemove(std::uint32_t handle) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, "Remove layout", [&](a::AssemblyDocument& d) { check(d.removeLayout()); }, false);
+        return success(stateToJs(s));
+    });
+}
+
+val asmLayoutDrive(std::uint32_t handle, std::uint32_t constraint, double value) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, "Drive layout", [&](a::AssemblyDocument& d) { take(d.driveLayout(static_cast<int>(constraint), value)); });
+        return success(stateToJs(s));
+    });
+}
+
+val asmLayoutSweep(std::uint32_t handle, std::uint32_t constraint, double from, double to, std::uint32_t steps) {
+    return withSession(handle, [&](Session& s) {
+        const a::LayoutSweep sweep = take(s.active().sweepLayout(static_cast<int>(constraint), from, to, static_cast<int>(steps)));
+        val out = val::object();
+        out.set("complete", sweep.complete);
+        out.set("failedAt", sweep.failedAt ? val(*sweep.failedAt) : val::null());
+        val list = val::array();
+        for (const a::LayoutSweepStep& step : sweep.steps) {
+            val x = val::object();
+            x.set("value", step.value);
+            x.set("solution", layoutSolutionToJs(step.solution));
+            list.call<void>("push", x);
+        }
+        out.set("steps", list);
+        return success(out);
+    });
+}
+
+// Creates or updates the parts of the layout; thickness null keeps the current one.
+val asmLayoutParts(std::uint32_t handle, val thickness) {
+    return withSession(handle, [&](Session& s) {
+        std::optional<double> t;
+        if (present(thickness)) t = requireNumber(thickness, "thickness");
+        a::LayoutPartsReport r;
+        edit(s, "Layout parts", [&](a::AssemblyDocument& d) { r = take(d.updateLayoutParts(t)); });
+        val out = val::object();
+        out.set("created", idArray(r.created));
+        out.set("rebuilt", idArray(r.rebuilt));
+        out.set("added", idArray(r.added));
+        out.set("moved", idArray(r.moved));
+        out.set("removed", idArray(r.removed));
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
 val asmExternalLinks(std::uint32_t handle) {
     return withSession(handle, [&](Session& s) { return success(externalLinksToJs(s.active())); });
 }
@@ -5408,6 +5679,17 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmContextVariable", &asmContextVariable);
     emscripten::function("asmSolveAdaptive", &asmSolveAdaptive);
     emscripten::function("asmExternalLinks", &asmExternalLinks);
+    emscripten::function("asmPublications", &asmPublications);
+    emscripten::function("asmPublish", &asmPublish);
+    emscripten::function("asmPublicationEdit", &asmPublicationEdit);
+    emscripten::function("asmAddSkeleton", &asmAddSkeleton);
+    emscripten::function("asmPartFromSkeleton", &asmPartFromSkeleton);
+    emscripten::function("asmContextCopyGeometry", &asmContextCopyGeometry);
+    emscripten::function("asmLayoutSet", &asmLayoutSet);
+    emscripten::function("asmLayoutRemove", &asmLayoutRemove);
+    emscripten::function("asmLayoutDrive", &asmLayoutDrive);
+    emscripten::function("asmLayoutSweep", &asmLayoutSweep);
+    emscripten::function("asmLayoutParts", &asmLayoutParts);
     emscripten::function("asmRetargetMate", &asmRetargetMate);
     emscripten::function("asmMatesOf", &asmMatesOf);
     emscripten::function("asmAddMateFolder", &asmAddMateFolder);

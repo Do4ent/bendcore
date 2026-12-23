@@ -603,10 +603,64 @@ export interface PartConfigurationInfo {
   name: string;
 }
 
+export interface PublicationSummaryInfo {
+  id: string;
+  name: string;
+  kind: 'face' | 'edge' | 'plane' | 'axis' | 'sketch';
+}
+
+export interface PublicationsInfo {
+  definition: number;
+  publications: (PublicationSummaryInfo & { dangling: boolean; reason: string })[];
+  features: { id: string; type: string; label: string }[];
+}
+
+export interface PartFromSkeletonSpec {
+  name: string;
+  skeleton: number;
+  sketch: string;
+  upTo?: string;
+  distance?: number;
+  linked?: boolean;
+}
+
+export interface LayoutPoseInfo {
+  instance: number;
+  block: number;
+  x: number;
+  y: number;
+  angle: number;
+}
+
+export interface LayoutSolutionInfo {
+  converged: boolean;
+  dof: number;
+  redundant: number;
+  residual: number;
+  poses: LayoutPoseInfo[];
+}
+
+export interface LayoutInfo {
+  blocks: string[];
+  dimensions: { constraint: number; type: 'distance' | 'distanceX' | 'distanceY' | 'angle'; value: string; driven: boolean }[];
+  thickness: number;
+  bindings: { instance: number; occurrence: number; level: number }[];
+  solution?: LayoutSolutionInfo;
+  error?: string;
+}
+
+export interface LayoutSweepResult {
+  complete: boolean;
+  failedAt: number | null;
+  steps: { value: number; solution: LayoutSolutionInfo }[];
+}
+
 export interface DefinitionInfo {
   id: number;
   kind: 'part' | 'assembly';
   name: string;
+  skeleton: boolean;
+  publications: PublicationSummaryInfo[];
   /** Mate references of the part document (not dangling ones). */
   mateReferences: PartMateReferenceInfo[];
   properties: PartProperties;
@@ -1016,6 +1070,7 @@ export interface AssemblyState {
   context: ContextState | null;
   /** External links of all parts with their state (the stale icon of the tree). */
   externalLinks: ExternalLinkInfo[];
+  layout: LayoutInfo | null;
   /** A cycle of the dependency graph with its chain, null without one. */
   dependencyCycle: DependencyCycleInfo | null;
   /** External subassemblies whose registered file changed or that have edits not saved to their file. */
@@ -1217,6 +1272,8 @@ export interface PlacedPart {
   mesh: string | null;
   world: Placement;
   color: Color | null;
+  /** Reference geometry of a skeleton: drawn see-through. */
+  skeleton?: boolean;
 }
 
 export interface AssemblySectionResult {
@@ -1524,6 +1581,28 @@ export class AssemblyDocumentHandle {
     evaluations: number;
     state: AssemblyState;
   };
+  addSkeleton(spec: { name: string; document: string }): { definition: number; occurrence: number; state: AssemblyState };
+  publications(occurrence: number): PublicationsInfo;
+  publish(spec: { occurrence: number; name: string; feature?: string; element?: { kind: 'face' | 'edge'; index: number } }): {
+    publication: string;
+    state: AssemblyState;
+  };
+  editPublication(definition: number, publication: string, op: 'rename' | 'remove', arg?: string): AssemblyState;
+  partFromSkeleton(spec: PartFromSkeletonSpec): { definition: number; occurrence: number; state: AssemblyState };
+  contextCopyGeometry(source: number, publications: string[], linked?: boolean): { features: string[]; state: AssemblyState };
+  setLayout(text: string): AssemblyState;
+  removeLayout(): AssemblyState;
+  driveLayout(constraint: number, value: number): AssemblyState;
+  sweepLayout(constraint: number, from: number, to: number, steps: number): LayoutSweepResult;
+  layoutParts(thickness?: number): {
+    created: number[];
+    rebuilt: number[];
+    added: number[];
+    moved: number[];
+    removed: number[];
+    state: AssemblyState;
+  };
+
   rebuildInContext(only?: number[]): {
     rebuilt: number[];
     adaptive: AdaptiveResultInfo[];
