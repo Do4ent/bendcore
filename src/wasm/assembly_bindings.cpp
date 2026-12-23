@@ -25,6 +25,7 @@
 #include <bendcore/assembly_v2/bom.hpp>
 #include <bendcore/assembly_v2/collision.hpp>
 #include <bendcore/assembly_v2/fasteners.hpp>
+#include <bendcore/assembly_v2/generators.hpp>
 #include <bendcore/assembly_v2/standard_parts.hpp>
 #include <bendcore/assembly_v2/history.hpp>
 #include <bendcore/assembly_v2/interference.hpp>
@@ -1248,6 +1249,17 @@ val stateToJs(const Session& s) {
     const a::DocumentSolveReport report = currentReport(doc);
     val out = val::object();
     out.set("name", doc.name());
+    val generators = val::array();
+    for (const a::GeneratorRecord& g : doc.generators()) {
+        val x = val::object();
+        x.set("id", static_cast<double>(g.id));
+        x.set("kind", g.kind);
+        x.set("name", g.name);
+        x.set("occurrence", static_cast<double>(g.occurrence));
+        x.set("params", g.params);
+        generators.call<void>("push", x);
+    }
+    out.set("generators", generators);
     val defs = val::array();
     for (const a::Definition& d : doc.definitions()) {
         val x = val::object();
@@ -1794,6 +1806,160 @@ f::StandardPart standardPartFromJs(const val& spec) {
     std::optional<double> length;
     if (present(spec["length"])) length = requireNumber(spec["length"], "spec.length");
     return take(f::makeStandardPart(*family, optionalString(spec, "designation", "", "spec"), length));
+}
+
+// ------------------------------------------------------------------ engineering generators (docs/assembly/GENERATORS.md)
+
+namespace gen = bendcore::assembly_v2::generators;
+
+gen::GeneratorKind generatorKind(const std::string& text) {
+    const auto kind = gen::kindFromString(text);
+    if (!kind) throw InputError("unknown generator kind '" + text + "'");
+    return *kind;
+}
+
+val reportToJs(const gen::Report& report) {
+    auto pair = [](const std::string& ru, const std::string& en) {
+        val x = val::object();
+        x.set("ru", ru);
+        x.set("en", en);
+        return x;
+    };
+    auto numbers = [](const std::vector<double>& values) {
+        val list = val::array();
+        for (const double v : values) list.call<void>("push", v);
+        return list;
+    };
+    val out = val::object();
+    out.set("title", pair(report.titleRu, report.titleEn));
+    val sections = val::array();
+    for (const gen::ReportSection& s : report.sections) {
+        val x = val::object();
+        x.set("key", s.key);
+        x.set("title", pair(s.titleRu, s.titleEn));
+        val rows = val::array();
+        for (const gen::ReportRow& r : s.rows) {
+            val row = val::object();
+            row.set("key", r.key);
+            row.set("label", pair(r.labelRu, r.labelEn));
+            row.set("unit", r.unit);
+            // A value that is not finite (no load: unlimited safety) goes as null.
+            row.set("value", r.value && std::isfinite(*r.value) ? val(*r.value) : val::null());
+            row.set("text", r.text);
+            rows.call<void>("push", row);
+        }
+        x.set("rows", rows);
+        sections.call<void>("push", x);
+    }
+    out.set("sections", sections);
+    val notes = val::array();
+    for (const gen::ReportNote& n : report.notes) {
+        val x = val::object();
+        x.set("severity", n.severity);
+        x.set("text", pair(n.ru, n.en));
+        notes.call<void>("push", x);
+    }
+    out.set("notes", notes);
+    val diagrams = val::array();
+    for (const gen::Diagram& d : report.diagrams) {
+        val x = val::object();
+        x.set("key", d.key);
+        x.set("title", pair(d.titleRu, d.titleEn));
+        x.set("unit", d.unit);
+        x.set("x", numbers(d.x));
+        x.set("y", numbers(d.y));
+        diagrams.call<void>("push", x);
+    }
+    out.set("diagrams", diagrams);
+    val text = val::object(), csv = val::object();
+    for (const bool russian : {true, false}) {
+        text.set(russian ? "ru" : "en", gen::reportText(report, russian));
+        csv.set(russian ? "ru" : "en", gen::reportCsv(report, russian));
+    }
+    out.set("textExport", text);
+    out.set("csvExport", csv);
+    return out;
+}
+
+val generatorCatalog() {
+    return guarded([&] {
+        val list = val::array();
+        for (const gen::GeneratorKind kind : gen::allKinds()) {
+            val x = val::object();
+            x.set("kind", std::string(gen::toString(kind)));
+            val title = val::object();
+            title.set("ru", gen::kindTitle(kind, true));
+            title.set("en", gen::kindTitle(kind, false));
+            x.set("title", title);
+            val fields = val::array();
+            for (const gen::Field& f : gen::fields(kind)) {
+                val field = val::object();
+                field.set("key", f.key);
+                field.set("type", std::string(f.type == gen::FieldType::Number ? "number" : f.type == gen::FieldType::Text ? "text" : "choice"));
+                val label = val::object();
+                label.set("ru", f.labelRu);
+                label.set("en", f.labelEn);
+                field.set("label", label);
+                field.set("unit", f.unit);
+                field.set("default", f.type == gen::FieldType::Number ? val(f.number) : val(f.text));
+                val options = val::array();
+                for (const std::string& o : f.options) options.call<void>("push", o);
+                field.set("options", options);
+                fields.call<void>("push", field);
+            }
+            x.set("fields", fields);
+            list.call<void>("push", x);
+        }
+        return success(list);
+    });
+}
+
+// The calculation alone: {kind, params: JSON text}.
+val generatorCalculate(val spec) {
+    return guarded([&] {
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const gen::GeneratorKind kind = generatorKind(requireString(spec["kind"], "spec.kind"));
+        return success(reportToJs(take(gen::calculate(kind, requireString(spec["params"], "spec.params")))));
+    });
+}
+
+// {kind, params: JSON text, name?} -> {generator, state}.
+val asmGeneratorCreate(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (s.context) throw InputError("finish editing the part in context first (asmContextClose)");
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const gen::GeneratorKind kind = generatorKind(requireString(spec["kind"], "spec.kind"));
+        const std::string params = requireString(spec["params"], "spec.params");
+        const std::string name = optionalString(spec, "name", "", "spec");
+        a::GeneratorId id = 0;
+        edit(s, "Create generator", [&](a::AssemblyDocument& d) { id = take(gen::createGenerator(d, kind, params, name)); });
+        val out = val::object();
+        out.set("generator", static_cast<double>(id));
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
+// {generator, params: JSON text} -> {state}.
+val asmGeneratorUpdate(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (s.context) throw InputError("finish editing the part in context first (asmContextClose)");
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const a::GeneratorId id = requireId(spec["generator"], "spec.generator");
+        const std::string params = requireString(spec["params"], "spec.params");
+        edit(s, "Edit generator", [&](a::AssemblyDocument& d) {
+            if (const a::Status st = gen::updateGenerator(d, id, params); !st) throw KernelFailure{st.error()};
+        });
+        val out = val::object();
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
+val asmGeneratorReport(std::uint32_t handle, val id) {
+    return withSession(handle, [&](Session& s) {
+        return success(reportToJs(take(gen::generatorReport(s.active(), requireId(id, "generator")))));
+    });
 }
 
 val standardPartCatalog() {
@@ -6163,4 +6329,9 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmFindHoles", &asmFindHoles);
     emscripten::function("asmInsertFasteners", &asmInsertFasteners);
     emscripten::function("asmInsertStandardPart", &asmInsertStandardPart);
+    emscripten::function("generatorCatalog", &generatorCatalog);
+    emscripten::function("generatorCalculate", &generatorCalculate);
+    emscripten::function("asmGeneratorCreate", &asmGeneratorCreate);
+    emscripten::function("asmGeneratorUpdate", &asmGeneratorUpdate);
+    emscripten::function("asmGeneratorReport", &asmGeneratorReport);
 }

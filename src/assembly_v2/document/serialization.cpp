@@ -1043,6 +1043,7 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
         doc["properties"] = propertiesJson(definitions_[0].properties);
         doc["color"] = colorJson(definitions_[0].color);
         doc["next"] = {{"occurrence", nextOccurrence_}, {"mate", nextMate_}, {"pattern", nextPattern_}, {"referenceMesh", nextMesh_}};
+        if (nextGenerator_ > 1) doc["next"]["generator"] = nextGenerator_;
 
         json defs = json::array();
         for (std::size_t i = 1; i < definitions_.size(); ++i) {
@@ -1282,6 +1283,12 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
             layout["bindings"] = std::move(bindings);
             doc["layout"] = std::move(layout);
         }
+        if (const std::vector<GeneratorRecord> records = generators(); !records.empty()) {
+            json list = json::array();
+            for (const GeneratorRecord& g : records)
+                list.push_back({{"id", g.id}, {"kind", g.kind}, {"name", g.name}, {"occurrence", g.occurrence}, {"params", json::parse(g.params)}});
+            doc["generators"] = std::move(list);
+        }
         if (!(visualization_ == VisualizationSettings{})) {
             doc["visualization"] = {{"mode", toString(visualization_.mode)},
                                     {"property", visualization_.property},
@@ -1421,6 +1428,7 @@ public:
             readLayout(j);
             readConfigurations(j);
             readRepresentations(j);
+            readGenerators(j);
             finish();
             return out;
         } catch (const FormatError& e) {
@@ -2587,6 +2595,25 @@ private:
         doc_->configurationBase_ = std::move(st.base);
         // Без base (файл записан не этой программой): базовые значения — состояние в файле.
         doc_->captureConfiguration();
+    }
+
+    void readGenerators(const json& j) {
+        if (j.contains("next") && j.at("next").contains("generator")) doc_->nextGenerator_ = uid(j.at("next").at("generator"), "next");
+        if (!j.contains("generators")) return;
+        if (version_ < 25) bad("generators need format version 25");
+        for (const json& g : field(j, "generators")) {
+            GeneratorRecord r;
+            r.id = uid(field(g, "id"), "generator id");
+            r.kind = text(g, "kind");
+            r.name = text(g, "name");
+            r.occurrence = uid(field(g, "occurrence"), "generator occurrence");
+            if (!field(g, "params").is_object()) bad("generator parameters must be an object");
+            r.params = field(g, "params").dump();
+            for (const GeneratorRecord& other : doc_->generators_)
+                if (other.id == r.id) bad("repeated generator id");
+            doc_->nextGenerator_ = std::max<GeneratorId>(doc_->nextGenerator_, r.id + 1);
+            doc_->generators_.push_back(std::move(r));
+        }
     }
 
     void readLayout(const json& j) {

@@ -62,6 +62,7 @@ import type { Beeper } from './collision';
 import AssemblyTree, { refLabel } from './AssemblyTree';
 import { ContextPanel } from './ContextPanel';
 import { SkeletonPanel } from './SkeletonPanel';
+import { GeneratorsPanel } from './GeneratorsPanel';
 import type { ContextPicks, ContextTarget } from './ContextPanel';
 import AssemblyConfigurationPanel from './AssemblyConfigurationPanel';
 import { assemblyTableInput } from './configurationTable';
@@ -138,6 +139,7 @@ type PanelId =
   | 'mate'
   | 'fasteners'
   | 'standard'
+  | 'generators'
   | 'interference'
   | 'clearance'
   | 'coaxiality'
@@ -2309,6 +2311,15 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
                 onInsert={insertLibraryPart}
               />
             </>
+          )}
+          {panel === 'generators' && kernel && state && (
+            <GeneratorsPanel
+              kernel={kernel.root}
+              records={state.generators}
+              onCreate={(kind, params) => void run((d) => d.createGenerator({ kind, params })).then((ok) => ok && setFrameKey((k) => k + 1))}
+              onUpdate={(generator, params) => void run((d) => d.updateGenerator({ generator, params })).then((ok) => ok && setFrameKey((k) => k + 1))}
+              onDownload={download}
+            />
           )}
           {panel === 'interference' && state && (
             <InterferencePanel
