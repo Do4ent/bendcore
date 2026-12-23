@@ -31,6 +31,7 @@ import type {
 } from '../../wasm/bendcore_assembly_api.mjs';
 import type { PartSource } from '../app/editorHost';
 import type { LibraryItem } from './userLibrary';
+import { kernelMessageLine, localizeKernelError } from '../app/kernelMessages';
 import { bomTableRows, circleCurve, parseNumberRows } from './assemblyMath';
 import type { V3 } from './assemblyMath';
 import { massText } from './labels';
@@ -683,7 +684,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({ items, openParts, on
   const add = (fileName: string, text: string) =>
     onAdd(fileName, text).then(
       () => setError(''),
-      (e: unknown) => setError((e as Error).message),
+      (e: unknown) => setError(kernelMessageLine(localizeKernelError(t, e))),
     );
   return (
     <div className="as-panel" data-testid="library-panel">
