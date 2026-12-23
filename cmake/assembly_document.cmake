@@ -37,13 +37,17 @@ add_library(bendcore_assembly_document STATIC
   ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/compare.cpp
   ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/sensors.cpp
   ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/visualization.cpp
-  ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/collision.cpp)
+  ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/collision.cpp
+  ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/motion_document.cpp
+  ${BENDCORE_ASSEMBLY_DOC_ROOT}/src/assembly_v2/document/motion.cpp)
 target_compile_features(bendcore_assembly_document PUBLIC cxx_std_20)
 target_include_directories(bendcore_assembly_document PUBLIC "${BENDCORE_ASSEMBLY_DOC_ROOT}/include")
 # nlohmann/json — только для собственного формата документа (serialization.cpp).
 target_include_directories(bendcore_assembly_document SYSTEM PRIVATE "${BENDCORE_ASSEMBLY_DOC_ROOT}/third_party")
 target_link_libraries(bendcore_assembly_document PUBLIC
   bendcore_assembly_v2 bendcore_modeling_document bendcore_kernel_xcaf bendcore_kernel_healing bendcore_kernel)
+# Law of a motor as an expression of the time (motion study): the expression engine of the part document.
+target_link_libraries(bendcore_assembly_document PUBLIC bendcore_formula)
 # Плотность материала исполнения детали (kernel::builtInMaterials) — exchange.cpp.
 target_link_libraries(bendcore_assembly_document PUBLIC bendcore_kernel_analysis)
 
@@ -53,7 +57,7 @@ if(NOT GTest_FOUND)
   return()
 endif()
 
-foreach(_t mates mates_level2 mate_assist patterns interference bom exchange io history configurations assembly_configurations reference_mesh part_properties pattern_mates patterns_level2 saved_views flexible analysis analysis_performance compare sensors visualization subassembly_edit mates_mechanical collision collision_performance component_ops in_context)
+foreach(_t mates mates_level2 mate_assist patterns interference bom exchange io history configurations assembly_configurations reference_mesh part_properties pattern_mates patterns_level2 saved_views flexible analysis analysis_performance compare sensors visualization subassembly_edit mates_mechanical collision collision_performance component_ops in_context motion)
   add_executable(test_assembly_document_${_t}
     ${BENDCORE_ASSEMBLY_DOC_ROOT}/tests/assembly_v2/test_assembly_document_${_t}.cpp)
   target_link_libraries(test_assembly_document_${_t} PRIVATE bendcore_assembly_document GTest::gtest GTest::gtest_main)
@@ -71,3 +75,4 @@ target_include_directories(test_assembly_document_analysis SYSTEM PRIVATE "${BEN
 target_include_directories(test_assembly_document_sensors SYSTEM PRIVATE "${BENDCORE_ASSEMBLY_DOC_ROOT}/third_party")
 target_include_directories(test_assembly_document_in_context SYSTEM PRIVATE "${BENDCORE_ASSEMBLY_DOC_ROOT}/third_party")
 target_include_directories(test_assembly_document_collision SYSTEM PRIVATE "${BENDCORE_ASSEMBLY_DOC_ROOT}/third_party")
+target_include_directories(test_assembly_document_motion SYSTEM PRIVATE "${BENDCORE_ASSEMBLY_DOC_ROOT}/third_party")

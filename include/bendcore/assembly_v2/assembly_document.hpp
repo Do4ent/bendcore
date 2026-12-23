@@ -138,6 +138,100 @@ struct CollisionSettings {
     bool operator==(const CollisionSettings&) const = default;
 };
 
+// ---- Motion study (C2, format v19, docs/assembly/MOTION.md)
+
+// Law of a motor: the value of the driven quantity of the mate as a function of the time t (seconds).
+// A rotary motor drives an oriented Angle mate (degrees), a linear one a Distance mate (millimetres).
+enum class MotionLawKind { Constant, Table, Expression };
+const char* toString(MotionLawKind kind) noexcept;
+std::optional<MotionLawKind> motionLawKindFromString(const std::string& text);
+
+struct MotionTablePoint {
+    double time = 0.0;
+    double value = 0.0;
+    bool operator==(const MotionTablePoint&) const = default;
+};
+
+struct MotionLaw {
+    MotionLawKind kind = MotionLawKind::Constant;
+    // Constant: value = start + speed * t (deg or mm; deg/s or mm/s).
+    double start = 0.0;
+    double speed = 0.0;
+    // Table: points with increasing time; the value is held before the first and after the last point.
+    // smooth - cubic Hermite spline (Catmull-Rom tangents) instead of linear interpolation.
+    std::vector<MotionTablePoint> table;
+    bool smooth = false;
+    // Expression: formula of $t (seconds) in the expression engine of the part document (docs/modeling/EXPRESSIONS.md);
+    // sin and cos take degrees. The value is in deg or mm.
+    std::string expression;
+    bool operator==(const MotionLaw&) const = default;
+};
+
+enum class MotorKind { Rotary, Linear };
+const char* toString(MotorKind kind) noexcept;
+
+// A motor drives one mate of the root assembly: while the study runs the value of the mate is the law of the motor.
+struct AssemblyMotor {
+    std::string id;    // "Motor001"; empty on add - assigned
+    std::string name;  // empty - the id
+    MateId mate = 0;
+    MotionLaw law;
+    bool enabled = true;
+    bool operator==(const AssemblyMotor&) const = default;
+};
+
+// A point of a component followed by the study: positions, velocities, accelerations, the trajectory.
+struct MotionProbe {
+    std::string id;    // "Probe001"
+    std::string name;
+    OccurrencePath path;  // [occurrence] or the part of a flexible subassembly
+    Vec3 point = Vec3::Zero();  // in the frame of the component
+    bool operator==(const MotionProbe&) const = default;
+};
+
+struct MotionStudySettings {
+    double duration = 10.0;  // s
+    int steps = 100;         // intervals; duration / steps is the time step
+    std::vector<MotionProbe> probes;
+    bool operator==(const MotionStudySettings&) const = default;
+};
+
+// Keyframe animation: positions of the top-level occurrences, their visibility, the camera and the exploded view.
+struct AnimationCamera {
+    Vec3 position = Vec3(0, 0, 100);
+    Vec3 target = Vec3::Zero();
+    Vec3 up = Vec3::UnitY();
+    double fov = 45.0;  // degrees (perspective camera)
+    bool operator==(const AnimationCamera&) const = default;
+};
+
+struct AnimationExplode {
+    int view = -1;          // index of the exploded view; -1 - none
+    double progress = 0.0;  // as in ExplodeOptions
+    bool operator==(const AnimationExplode&) const = default;
+};
+
+enum class AnimationEase { Linear, Smooth };
+const char* toString(AnimationEase ease) noexcept;
+std::optional<AnimationEase> animationEaseFromString(const std::string& text);
+
+struct AnimationKeyframe {
+    double time = 0.0;  // s
+    std::string label;
+    AnimationEase ease = AnimationEase::Linear;  // of the interval that starts at the keyframe
+    std::vector<std::pair<OccurrenceId, Transform>> placements;
+    std::vector<std::pair<OccurrenceId, bool>> visibility;
+    std::optional<AnimationCamera> camera;
+    std::optional<AnimationExplode> explode;
+    bool operator==(const AnimationKeyframe&) const = default;
+};
+
+struct AssemblyAnimation {
+    double fps = 30.0;
+    std::vector<AnimationKeyframe> keyframes;  // increasing time
+    bool operator==(const AssemblyAnimation&) const = default;
+};
+
 // Массив операции детали (LinearPattern, CircularPattern, BodyLinearPattern,
 // BodyCircularPattern документа детали): преобразования копий в СК детали без исходного
 // экземпляра и устойчивые ключи копий — «i,j» у линейного (i — по первому направлению),
@@ -1349,6 +1443,25 @@ public:
     const VisualizationSettings& visualization() const { return visualization_; }
     Status setVisualization(const VisualizationSettings& settings);
 
+    // ---- motion study (format v19, docs/assembly/MOTION.md): motors, probes and keyframes; each edit is one history step.
+    // addMotor errors InvalidInput: the mate does not exist, is not a root mate of an oriented Angle (rotary) or Distance
+    // (linear) type, already has a motor, or the law is invalid (table order, expression syntax, non-finite numbers).
+    kernel::Result<std::string> addMotor(AssemblyMotor motor);
+    Status editMotor(const std::string& id, AssemblyMotor motor);
+    Status removeMotor(const std::string& id);
+    const std::vector<AssemblyMotor>& motors() const { return motors_; }
+    const MotionStudySettings& motionStudy() const { return motionStudy_; }
+    // Errors InvalidInput: duration <= 0, steps < 1 or > 100000, a probe on a component that does not exist.
+    Status setMotionStudy(MotionStudySettings settings);
+    const AssemblyAnimation& animation() const { return animation_; }
+    // Errors InvalidInput: fps outside (0, 240], keyframe times not increasing, an occurrence that does not exist.
+    Status setAnimation(AssemblyAnimation animation);
+    // Writes the value of a mate without re-binding its references (motion study). The mate must be a root mate.
+    Status setMateValue(MateId id, double value);
+    // Takes the reference angles of the gear mates at the current poses (a gear train turned through more than half
+    // a turn: the angles of a gear mate are wrapped about its reference). Only for a document that is solved.
+    Status rebaseGearPhases();
+
     // ---- collision detection and physical movement while dragging (format v16): one history step.
     const CollisionSettings& collision() const { return collision_; }
     Status setCollision(const CollisionSettings& settings);
@@ -1518,7 +1631,8 @@ public:
     // (v1–v3 читаются).
     // v17 — деталь в контексте сборки: у определения детали без источника "partDocument" — текст документа детали
     // (с внешними ссылками, формат детали 28; раздел 10.5, docs/assembly/IN_CONTEXT.md).
-    static constexpr int kFormatVersion = 17;
+    // v19 — исследование движения: приводы "motors", точки и длительность "motionStudy", ключевые кадры "animation" (docs/assembly/MOTION.md).
+    static constexpr int kFormatVersion = 19;
 
     // ---- деталь в контексте сборки (B1a, docs/assembly/IN_CONTEXT.md)
     // Новая деталь в сборке: плоская грань `face` компонента задаёт плоскость эскиза, деталь ставится на месте
@@ -1673,6 +1787,9 @@ private:
     std::vector<AssemblySensor> sensors_;
     VisualizationSettings visualization_;
     CollisionSettings collision_;
+    std::vector<AssemblyMotor> motors_;
+    MotionStudySettings motionStudy_;
+    AssemblyAnimation animation_;
     mutable SensorAlertMemory sensorAlerts_;  // последнее состояние «сработал»
     AssemblyConfigurationTable configurations_;
     std::vector<std::string> configurationBase_;  // по столбцу configurations_

@@ -121,6 +121,164 @@ export interface SensorReport {
   newAlerts: number;
 }
 
+// ---- Motion study (plan C2, docs/assembly/MOTION.md); format v19
+
+export type MotionLawKind = 'constant' | 'table' | 'expression';
+
+/** Value of the driven quantity of the mate (degrees for a rotary motor, mm for a linear one) as a function of $t (s). */
+export interface MotionLaw {
+  kind: MotionLawKind;
+  /** constant: value = start + speed * t */
+  start: number;
+  speed: number;
+  /** table: [time, value] rows with increasing time */
+  table: [number, number][];
+  smooth: boolean;
+  /** expression: formula of $t (the expression engine; sin and cos take degrees) */
+  expression: string;
+}
+
+export interface AssemblyMotor {
+  id: string;
+  name: string;
+  mate: number;
+  /** null when the mate is no longer drivable */
+  kind: 'rotary' | 'linear' | null;
+  law: MotionLaw;
+  enabled: boolean;
+}
+
+export interface MotionProbe {
+  id: string;
+  name: string;
+  path: number[];
+  point: Vec3;
+}
+
+export interface MotionStudySettings {
+  duration: number;
+  steps: number;
+  probes: MotionProbe[];
+}
+
+export interface AnimationCamera {
+  position: Vec3;
+  target: Vec3;
+  up: Vec3;
+  fov: number;
+}
+
+export interface AnimationExplode {
+  view: number;
+  progress: number;
+}
+
+export interface AnimationKeyframe {
+  time: number;
+  label: string;
+  ease: 'linear' | 'smooth';
+  placements: { occurrence: number; placement: Placement }[];
+  visibility: { occurrence: number; visible: boolean }[];
+  camera: AnimationCamera | null;
+  explode: AnimationExplode | null;
+}
+
+export interface AssemblyAnimation {
+  fps: number;
+  keyframes: AnimationKeyframe[];
+}
+
+export interface AnimationFrame {
+  time: number;
+  placements: { occurrence: number; placement: Placement }[];
+  visibility: { occurrence: number; visible: boolean }[];
+  camera: AnimationCamera | null;
+  explode: AnimationExplode | null;
+}
+
+export interface MotionOptions {
+  duration?: number;
+  steps?: number;
+  derivatives?: boolean;
+  derivativeStep?: number;
+  derivativeTolerance?: number;
+  maxAngleStep?: number;
+  maxLinearStep?: number;
+  collisions?: boolean;
+  deflection?: number;
+  clearance?: number;
+  recordPoses?: boolean;
+}
+
+export interface MotionCollisionEvent {
+  a: number[];
+  b: number[];
+  nameA: string;
+  nameB: string;
+  start: number;
+  end: number;
+  atStart: boolean;
+  open: boolean;
+}
+
+/** n = number of samples, M = motors, P = probes, Q = parts. */
+export interface MotionResult {
+  duration: number;
+  steps: number;
+  completed: boolean;
+  failedAt: number;
+  failure: string;
+  solves: number;
+  parts: number[][];
+  motors: string[];
+  probes: string[];
+  times: Float64Array;
+  /** n*M, degrees or mm */
+  motorValues: Float64Array;
+  /** n*P*3, mm; mm/s; mm/s^2 */
+  probePositions: Float64Array;
+  probeVelocities: Float64Array;
+  probeAccelerations: Float64Array;
+  /** n*P: 1 when the differentiation reached its tolerance */
+  derivativesOk: Float64Array;
+  residual: Float64Array;
+  dof: Float64Array;
+  /** n*Q*7: x, y, z, qx, qy, qz, qw of the world pose of every part (empty with recordPoses false) */
+  poses: Float64Array;
+  collisions: MotionCollisionEvent[];
+}
+
+export interface TraceSketchSpec {
+  /** [[x, y, z], ...] or a flat array of triples */
+  points: Vec3[] | number[] | Float64Array;
+  times?: number[];
+  origin?: Vec3;
+  xAxis?: Vec3;
+  normal?: Vec3;
+  /** the points that keep the curve within this distance (mm) are kept; 0 - all */
+  tolerance?: number;
+}
+
+export interface TraceSketchResult {
+  origin: Vec3;
+  xAxis: Vec3;
+  yAxis: Vec3;
+  normal: Vec3;
+  /** through points of the sketch spline in the frame (origin, xAxis, yAxis) */
+  points: [number, number][];
+  times: number[];
+  closed: boolean;
+  length: number;
+  planeDeviation: number;
+  /** the `sketch` of a Sketch feature of a part document (interpolated splines through fixed points) */
+  sketch: {
+    points: { x: string; y: string; fixed: boolean }[];
+    geometry: { type: string; poles: number[]; tangents: { index: number; angle: string; weight: string }[] }[];
+    constraints: unknown[];
+    regions: number[];
+  };
+}
+
 export type VisualizationMode = 'none' | 'mass' | 'material' | 'count' | 'property';
 
 /** Colouring and sorting of the components (section 10); format v10. */
@@ -771,6 +929,9 @@ export interface AssemblyState {
   sensors: AssemblySensor[];
   visualization: VisualizationSettings;
   collision: CollisionSettings;
+  motors: AssemblyMotor[];
+  motionStudy: MotionStudySettings;
+  animation: AssemblyAnimation;
 }
 
 export interface SavedAssemblySection {
@@ -1355,6 +1516,28 @@ export class AssemblyDocumentHandle {
   setCollision(changes: Partial<CollisionSettings>): void;
   /** Pairs of parts that collide now. */
   collisions(options?: { deflection?: number; clearance?: number }): { contacts: CollisionContact[]; parts: number };
+  /** Motors (docs/assembly/MOTION.md); one history step each. */
+  addMotor(spec: { mate: number; law?: Partial<MotionLaw>; name?: string; enabled?: boolean }): string;
+  editMotor(id: string, changes: { mate?: number; law?: Partial<MotionLaw>; name?: string; enabled?: boolean }): void;
+  removeMotor(id: string): void;
+  /** Current value of the driven quantity of a drivable mate (oriented angle, degrees; distance, mm). */
+  measureMate(mate: number): { value: number; kind: 'rotary' | 'linear' };
+  setMotionStudy(changes: { duration?: number; steps?: number; probes?: { id?: string; name?: string; path: number[]; point: Vec3 }[] }): void;
+  setAnimation(spec: {
+    fps?: number;
+    keyframes?: {
+      time: number;
+      label?: string;
+      ease?: 'linear' | 'smooth';
+      placements?: { occurrence: number; placement: PlacementInput }[];
+      visibility?: { occurrence: number; visible: boolean }[];
+      camera?: AnimationCamera | null;
+      explode?: AnimationExplode | null;
+    }[];
+  }): void;
+  sampleAnimation(times: number[]): AnimationFrame[];
+  /** Runs the motion study on a copy of the document; the document is not changed. */
+  runMotion(options?: MotionOptions): MotionResult;
   sensors(): SensorReport;
   /** One history step; returns the ID of the sensor. */
   addSensor(spec: SensorSpec): string;
@@ -1393,6 +1576,8 @@ export class AssemblyKernel {
   /** Built-in material library of the kernel (the list of the part page). */
   materials(): LibraryMaterial[];
   describeFastener(spec: FastenerSpec): FastenerDescription;
+  /** A trajectory as a sketch curve (docs/assembly/MOTION.md): interpolated splines through fixed points of the plane. */
+  traceSketch(spec: TraceSketchSpec): TraceSketchResult;
   registerSource(name: string, text: string): void;
   /** Part document whose configurations components may use. */
   registerPartSource(name: string, text: string): { configurations: PartConfigurationInfo[] };

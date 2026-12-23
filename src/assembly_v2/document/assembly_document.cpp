@@ -950,11 +950,36 @@ Result<MateId> AssemblyDocument::addMate(MateSpec spec, std::optional<Definition
     return list.back().id;
 }
 
+// The phase of every gear mate is taken again at the current poses: the angles of a gear mate are wrapped to
+// (-pi, pi] about the phase, so a train turned through more than half a turn needs the reference moved along
+// (a solved mate holds the relation of the increments, so the new reference is the same relation).
+Status AssemblyDocument::rebaseGearPhases() {
+    for (auto* list : mateLists())
+        for (DocumentMate& m : *list) {
+            if (m.spec.type != MateType::Gear || m.suppressed || m.broken()) continue;
+            const bool same = sameComponent(m.spec.a, m.spec.b);
+            const ComponentId ta = 0, tb = same ? 0 : 1;
+            auto sm = solverMate(m, ta, tb, 2);
+            if (!sm) return sm.error();
+            auto prepared = prepareMate(sm.value());
+            if (!prepared) return prepared.error();
+            auto pa = componentPose(m.spec.a.path);
+            if (!pa) return pa.error();
+            auto pb = componentPose(m.spec.b.path);
+            if (!pb) return pb.error();
+            auto phase = gearAngles(prepared.value(), pa.value(), pb.value());
+            if (!phase) return phase.error();
+            m.gearPhase = phase.value();
+        }
+    return ok();
+}
+
 Status AssemblyDocument::removeMate(MateId id) {
     const auto container = mateContainer(id);
     if (!container) return fail(ErrorCode::InvalidInput, "unknown mate " + std::to_string(id));
     if (auto c = checkMateContainer(*container); !c) return c;
     eraseMatesIf([&](const DocumentMate& m) { return m.id == id; });
+    motors_.erase(std::remove_if(motors_.begin(), motors_.end(), [&](const AssemblyMotor& e) { return e.mate == id; }), motors_.end());
     pruneConfigurationColumns();
     return ok();
 }
