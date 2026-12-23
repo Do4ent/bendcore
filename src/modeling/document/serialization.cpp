@@ -833,6 +833,17 @@ bool usesSketch3D(const NodeDefinition& n) {
 
 }  // namespace
 
+std::string sketchDataToJson(const SketchData& data) { return sketchToJson(data).dump(); }
+
+Result<SketchData> sketchDataFromJson(std::string_view text) {
+    try {
+        const json j = json::parse(text);
+        return sketchFromJson(j);
+    } catch (const std::exception& e) {
+        return Error{ErrorCode::ParseError, std::string("sketch: ") + e.what()};
+    }
+}
+
 Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
     try {
         // Without a configuration table the document is written as v3, readable by older versions.
@@ -888,7 +899,7 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
         bool weldments = false;
         for (const auto& n : nodes_) weldments = weldments || usesWeldments(*n);
         json doc{{"format", kFormatName},
-                 {"version", usesAdaptiveParameters() ? 29 : usesExternalReferences() ? 28 : usesMateReferences(mateReferences_) ? 27 : meshBodies ? 26 : mold ? 25 : weldments ? 24 : frames ? 23 : textWrap ? 22 : directEdit ? 21 : surfaces2b ? 20 : usesAnalysisLevel2(analyses_) ? 19 : surfaces2 ? 18 : sketch3d ? 17 : loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
+                 {"version", usesPublishedGeometry() ? 30 : usesAdaptiveParameters() ? 29 : usesExternalReferences() ? 28 : usesMateReferences(mateReferences_) ? 27 : meshBodies ? 26 : mold ? 25 : weldments ? 24 : frames ? 23 : textWrap ? 22 : directEdit ? 21 : surfaces2b ? 20 : usesAnalysisLevel2(analyses_) ? 19 : surfaces2 ? 18 : sketch3d ? 17 : loft2 ? 16 : curves2 ? 15 : bodies2 ? 14 : patterns2 ? 13 : parametrics ? 12 : holes2 ? 11 : baseLevel2 ? 10 : level2 ? 9 : hasSheet ? 8 : dressUp2 ? 7 : (!sections_.empty() || !measurements_.empty()) ? 6 : !meshes_.empty() ? 5 : !table_.empty() ? 4 : 3}};
         json vars = json::array();
         for (const auto& [name, expr] : variables_) vars.push_back(json{{"name", name}, {"expression", expr}});
         doc["variables"] = vars;
@@ -1013,6 +1024,7 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
                 json elements = json::array();
                 for (const TopoReference& r : e.elements) elements.push_back(referenceToJson(r));
                 if (!elements.empty()) o["elements"] = std::move(elements);
+                if (!e.publication.empty()) o["publication"] = e.publication;
                 if (e.frozen) o["frozen"] = true;
                 if (e.locked) o["locked"] = true;
                 if (e.broken) o["broken"] = true;
@@ -1023,6 +1035,16 @@ Result<std::string> PartDocument::toJson(const SaveOptions& options) const {
                 arr.push_back(std::move(o));
             }
             doc["externalReferences"] = std::move(arr);
+        }
+        if (!publications_.empty()) {
+            json arr = json::array();
+            for (const SavedPublication& e : publications_) {
+                json o{{"id", e.id}, {"name", e.name}, {"kind", toString(e.kind)}};
+                if (e.kind == PublicationKind::Face || e.kind == PublicationKind::Edge) o["element"] = referenceToJson(e.element);
+                else o["feature"] = e.feature;
+                arr.push_back(std::move(o));
+            }
+            doc["publications"] = std::move(arr);
         }
         if (const auto adaptive = adaptiveParameters(); !adaptive.empty()) {
             json arr = json::array();
@@ -1337,10 +1359,24 @@ Result<PartDocument> PartDocument::fromJson(std::string_view text, std::shared_p
                 e.broken = j.value("broken", false);
                 e.lost = j.value("lost", false);
                 e.lostReason = j.value("lostReason", std::string());
+                e.publication = j.value("publication", std::string());
                 e.shape = externalBrepShape(e.brep);
                 if (e.shape.IsNull()) return R::failure(ErrorCode::ParseError, "external reference '" + e.id + "': no geometry");
                 e.liveStamp = e.stamp;
                 part.externalReferences_.push_back(std::move(e));
+            }
+        }
+        if (doc.contains("publications")) {
+            for (const auto& j : doc.at("publications")) {
+                SavedPublication e;
+                e.id = j.at("id").get<std::string>();
+                e.name = j.at("name").get<std::string>();
+                const auto k = publicationKindFromString(j.at("kind").get<std::string>());
+                if (!k) return R::failure(ErrorCode::ParseError, "publication '" + e.id + "': unknown kind");
+                e.kind = *k;
+                if (e.kind == PublicationKind::Face || e.kind == PublicationKind::Edge) e.element = referenceFromJson(j.at("element"));
+                else e.feature = j.at("feature").get<std::string>();
+                part.publications_.push_back(std::move(e));
             }
         }
         if (doc.contains("adaptiveParameters")) {

@@ -98,12 +98,26 @@ std::vector<ExternalLinkSummary> externalLinkSummaries(std::string_view text) {
         s.broken = j.value("broken", false);
         s.lost = j.value("lost", false);
         s.lostReason = j.value("lostReason", std::string());
+        s.publication = j.value("publication", std::string());
         out.push_back(std::move(s));
     }
     return out;
 }
 
+std::vector<PublicationSummary> publicationSummaries(std::string_view text) {
+    std::vector<PublicationSummary> out;
+    if (text.find("publications") == std::string_view::npos) return out;
+    const json doc = json::parse(text, nullptr, false);
+    if (!doc.is_object() || !doc.contains("publications") || !doc.at("publications").is_array()) return out;
+    for (const json& j : doc.at("publications")) {
+        if (!j.is_object() || !j.contains("id") || !j.contains("name")) continue;
+        out.push_back({j.at("id").get<std::string>(), j.at("name").get<std::string>(), j.value("kind", std::string("face"))});
+    }
+    return out;
+}
+
 void AssemblyDocument::updateLinkSummary(Definition& d) {
+    d.publications = d.partDocument ? publicationSummaries(*d.partDocument) : std::vector<PublicationSummary>{};
     d.externalLinks = d.partDocument ? externalLinkSummaries(*d.partDocument) : std::vector<ExternalLinkSummary>{};
     d.adaptive = d.partDocument ? adaptiveSummaries(*d.partDocument) : std::vector<AdaptiveSummary>{};
 }
@@ -191,37 +205,48 @@ Result<AssemblyDocument::ContextGeometry> AssemblyDocument::contextGeometry(
     return out;
 }
 
+Status AssemblyDocument::checkReferenceCycle(const OccurrencePath& host, const OccurrencePath& source) const {
+    auto hostDef = terminalDefinition(host);
+    auto sourceDef = terminalDefinition(source);
+    if (!hostDef) return hostDef.error();
+    if (!sourceDef) return sourceDef.error();
+    std::vector<DependencyEdge> edges = dependencyEdges();
+    DependencyEdge added;
+    added.provider = sourceDef.value();
+    added.dependent = hostDef.value();
+    added.reference = "(new reference)";
+    auto nameOf = [&](const OccurrencePath& path) {
+        const Occurrence* o = path.empty() ? nullptr : findOccurrence(path.back());
+        return o ? o->name : std::string("?");
+    };
+    added.description = "component '" + nameOf(host) + "' (part '" + definitions_[hostDef.value()].name +
+                        "') would take a new external reference from component '" + nameOf(source) + "' (part '" +
+                        definitions_[sourceDef.value()].name + "')";
+    edges.push_back(std::move(added));
+    if (const std::string cycle = cycleMessageThrough(hostDef.value(), edges); !cycle.empty())
+        return Status::failure(ErrorCode::InvalidInput, "dependency cycle: " + cycle);
+    return std::monostate{};
+}
+
 Result<modeling::ExternalReferenceSpec> AssemblyDocument::externalReferenceSpec(const OccurrencePath& host, const OccurrencePath& source,
                                                                                 modeling::ExternalGeometryKind kind,
                                                                                 const std::vector<ElementRef>& elements) const {
     auto hostWorld = worldPlacement(host);
     if (!hostWorld) return hostWorld.error();
-    // A reference of the part of `host` to the part of `source` must not close a cycle with the existing dependencies.
+    if (auto st = checkReferenceCycle(host, source); !st) return st.error();
+    // A part that publishes geometry takes references to its publications only (docs/assembly/SKELETON.md).
+    std::string publication;
     {
-        auto hostDef = terminalDefinition(host);
-        auto sourceDef = terminalDefinition(source);
-        if (!hostDef) return hostDef.error();
-        if (!sourceDef) return sourceDef.error();
-        std::vector<DependencyEdge> edges = dependencyEdges();
-        DependencyEdge added;
-        added.provider = sourceDef.value();
-        added.dependent = hostDef.value();
-        added.reference = "(new reference)";
-        auto nameOf = [&](const OccurrencePath& path) {
-            const Occurrence* o = path.empty() ? nullptr : findOccurrence(path.back());
-            return o ? o->name : std::string("?");
-        };
-        added.description = "component '" + nameOf(host) + "' (part '" + definitions_[hostDef.value()].name +
-                            "') would take a new external reference from component '" + nameOf(source) + "' (part '" +
-                            definitions_[sourceDef.value()].name + "')";
-        edges.push_back(std::move(added));
-        if (const std::string cycle = cycleMessageThrough(hostDef.value(), edges); !cycle.empty())
-            return Error{ErrorCode::InvalidInput, "dependency cycle: " + cycle};
+        auto allowed = publicationOfElements(source, elements);
+        if (!allowed) return allowed.error();
+        publication = allowed.value();
     }
-    auto g = contextGeometry(hostWorld.value(), source, kind, {}, elements);
+    auto g = publication.empty() ? contextGeometry(hostWorld.value(), source, kind, {}, elements)
+                                 : publicationGeometry(hostWorld.value(), source, publication, kind);
     if (!g) return g.error();
     modeling::ExternalReferenceSpec spec;
     spec.kind = kind;
+    spec.publication = publication;
     spec.sourcePath = source;
     spec.hostPath = host;
     const Occurrence* occ = findOccurrence(source.back());
@@ -270,7 +295,8 @@ Result<ExternalRefreshReport> AssemblyDocument::refreshExternalReferences(modeli
         } else {
             stamp = s.value();
             if (apply && !r.frozen && !r.locked) {
-                auto g = contextGeometry(hostWorld.value(), r.sourcePath, r.kind, r.elements, {});
+                auto g = r.publication.empty() ? contextGeometry(hostWorld.value(), r.sourcePath, r.kind, r.elements, {})
+                                               : publicationGeometry(hostWorld.value(), r.sourcePath, r.publication, r.kind);
                 if (!g) why = g.error().message;
                 else geometry = std::move(g).value();
             }
@@ -505,9 +531,14 @@ Result<NewPartInContextResult> AssemblyDocument::createPartInContext(const NewPa
     result.occurrence = occId;
 
     auto addLink = [&](const GeometryRef& to, std::string& idOut) -> Status {
-        auto g = contextGeometry(placement, to.path, modeling::ExternalGeometryKind::Face, {}, {to.element});
+        auto publication = publicationOfElements(to.path, {to.element});
+        if (!publication) return publication.error();
+        auto g = publication.value().empty()
+                     ? contextGeometry(placement, to.path, modeling::ExternalGeometryKind::Face, {}, {to.element})
+                     : publicationGeometry(placement, to.path, publication.value(), modeling::ExternalGeometryKind::Face);
         if (!g) return g.error();
         modeling::ExternalReferenceSpec rs;
+        rs.publication = publication.value();
         rs.kind = modeling::ExternalGeometryKind::Face;
         rs.sourcePath = to.path;
         rs.hostPath = host;

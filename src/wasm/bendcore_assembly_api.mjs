@@ -284,6 +284,62 @@ export class AssemblyDocumentHandle {
     return this.#call('asmRebuildInContext', only ?? null);
   }
 
+  // ---- skeleton, published geometry and layout sketch (docs/assembly/SKELETON.md)
+
+  /** { name, document: part document text } -> { definition, occurrence, state }. */
+  addSkeleton(spec) {
+    return this.#call('asmAddSkeleton', spec);
+  }
+
+  /** -> { definition, publications: [{ id, name, kind, dangling, reason }], features: [{ id, type, label }] }. */
+  publications(occurrence) {
+    return this.#call('asmPublications', occurrence);
+  }
+
+  /** { occurrence, name, feature } or { occurrence, name, element: { kind, index } } -> { publication, state }. */
+  publish(spec) {
+    return this.#call('asmPublish', spec);
+  }
+
+  /** op: 'rename' (arg: the new name) | 'remove' -> state. */
+  editPublication(definition, publication, op, arg = '') {
+    return this.#call('asmPublicationEdit', definition, publication, op, arg);
+  }
+
+  /** { name, skeleton, sketch, upTo?, distance?, linked? } -> { definition, occurrence, state }. */
+  partFromSkeleton(spec) {
+    return this.#call('asmPartFromSkeleton', spec);
+  }
+
+  /** Copies publications of the component `source` into the part edited in context -> { features, state }. */
+  contextCopyGeometry(source, publications, linked = true) {
+    return this.#call('asmContextCopyGeometry', source, publications, linked);
+  }
+
+  /** The layout sketch as the JSON text of a sketch -> state. */
+  setLayout(text) {
+    return this.#call('asmLayoutSet', text);
+  }
+
+  removeLayout() {
+    return this.#call('asmLayoutRemove');
+  }
+
+  /** Sets a driving dimension of the layout, the components follow -> state. */
+  driveLayout(constraint, value) {
+    return this.#call('asmLayoutDrive', constraint, value);
+  }
+
+  /** -> { complete, failedAt, steps: [{ value, solution }] }. */
+  sweepLayout(constraint, from, to, steps) {
+    return this.#call('asmLayoutSweep', constraint, from, to, steps);
+  }
+
+  /** Creates or updates the block parts and components -> { created, rebuilt, added, moved, removed, state }. */
+  layoutParts(thickness) {
+    return this.#call('asmLayoutParts', thickness ?? null);
+  }
+
   /** Marks a variable of the part being edited in context as adaptive (the assembly drives its value) or clears the mark;
    * bounds = { min?, max? } → state. */
   contextAdaptive(variable, adaptive, bounds) {
