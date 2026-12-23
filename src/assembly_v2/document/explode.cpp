@@ -300,6 +300,7 @@ Result<std::vector<ExplodeLine>> explodeLines(const AssemblyDocument& document, 
                                               const ExplodeLineOptions& options) {
     if (!std::isfinite(progress)) return Error{ErrorCode::InvalidInput, "progress must be finite"};
     if (options.arcSegments < 2) return Error{ErrorCode::InvalidInput, "arcSegments must be at least 2"};
+    if (!view.showLines) return std::vector<ExplodeLine>{};
     References refs(document);
     // Items in the order of the first appearance: top-level occurrences, then nested paths.
     std::vector<OccurrencePath> items;

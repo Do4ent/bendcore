@@ -223,6 +223,11 @@ TEST(AssemblyExplode, ExplodeLinesFollowTheTrajectories) {
     ExplodeLineOptions bad;
     bad.arcSegments = 1;
     EXPECT_FALSE(explodeLines(m.doc, lin, 1.0, bad).ok());
+    // A view with the lines switched off gives none.
+    lin.showLines = false;
+    auto off = explodeLines(m.doc, lin, 1.0);
+    ASSERT_TRUE(off.ok());
+    EXPECT_TRUE(off.value().empty());
 }
 
 // Animation: the progress by the time with easing, assembly is the explode backwards.

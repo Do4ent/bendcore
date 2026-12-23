@@ -3427,7 +3427,8 @@ a::DisplayState displayStateFromJs(const val& v) {
             const std::string what = "state.entries[" + std::to_string(i++) + "]";
             if (!isObject(e)) throw InputError(what + " must be an object");
             a::DisplayEntry entry;
-            if (present(e["path"])) entry.path = pathFromJs(e["path"], what + ".path");
+            // An empty path means the whole assembly, so pathFromJs (which refuses it) is not used.
+            if (present(e["path"])) entry.path = idList(e["path"], what + ".path");
             if (present(e["visible"])) entry.visible = optionalBool(e, "visible", true, what);
             if (present(e["color"])) entry.color = colorFromJs(e["color"], what + ".color");
             if (present(e["opacity"])) entry.opacity = requireNumber(e["opacity"], what + ".opacity");
