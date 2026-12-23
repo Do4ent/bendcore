@@ -113,7 +113,7 @@ describe('moulds through the WASM API', () => {
       } finally {
         doc2.dispose();
       }
-      j.version = 26;
+      j.version = 1000; // newer than any format of this build
       assert.throws(() => modeling.loadDocument(JSON.stringify(j)), /version|newer/i);
     });
   });
