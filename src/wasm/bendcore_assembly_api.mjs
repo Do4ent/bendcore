@@ -793,6 +793,11 @@ export class AssemblyDocumentHandle {
     return this.#call('asmFindHoles', spec);
   }
 
+  /** A bearing, retaining ring or seal: { family, designation, placement?, fixed?, beside?, matchReferences? }. */
+  insertStandardPart(spec) {
+    return this.#call('asmInsertStandardPart', spec);
+  }
+
   /** Bolt/screw stack in holes: { part, insertion, radius, holes, screw, headWashers, nutWashers, nut }. */
   insertFasteners(spec) {
     return this.#call('asmInsertFasteners', spec);
@@ -814,6 +819,16 @@ export class AssemblyKernel {
   /** Fastener standards: { id, designation, kind, gost, counterpart, sizes, verified, source, verification } */
   fastenerCatalog() {
     return unwrap(this.#module.fastenerCatalog());
+  }
+
+  /** Standard part families: { id, standard, designations, verified, source, verification } */
+  standardPartCatalog() {
+    return unwrap(this.#module.standardPartCatalog());
+  }
+
+  /** Model data of one standard part { family, designation }: designation, mass, dimensions. */
+  describeStandardPart(spec) {
+    return unwrap(this.#module.standardPartDescribe(spec));
   }
 
   /** Built-in material library: [{ id, name, category, density (kg/m3), color, source, verified, ... }]. */

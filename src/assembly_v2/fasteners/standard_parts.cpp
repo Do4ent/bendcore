@@ -172,7 +172,7 @@ std::string join(const std::vector<std::string>& v) {
 
 PartMateReference faceReference(const modeling::NamedShape& map, const std::string& name, const std::string& face) {
     const auto index = map.find(modeling::ElementKind::Face, face);
-    if (!index) partFail(ErrorCode::OperationFailed, "standard part has no face '" + face + "'");
+    if (!index) partFail(ErrorCode::OperationFailed, "standard part face role '" + face + "' not found");
     PartMateReference r;
     r.name = name;
     r.kind = ElementKind::Face;
@@ -460,7 +460,7 @@ modeling::ElementAttributes partAttributes(const std::string& family, const std:
 
 TopoDS_Edge lineEdge(const gp_Pnt& a, const gp_Pnt& b) {
     BRepBuilderAPI_MakeEdge e(a, b);
-    if (!e.IsDone()) partFail(ErrorCode::OperationFailed, "ring edge failed");
+    if (!e.IsDone()) partFail(ErrorCode::OperationFailed, "circlip: profile edge failed");
     return e.Edge();
 }
 
@@ -468,9 +468,9 @@ gp_Pnt polar(double r, double a) { return gp_Pnt(r * std::cos(a), r * std::sin(a
 
 TopoDS_Edge arcEdge(double r, double a0, double a1) {
     GC_MakeArcOfCircle arc(polar(r, a0), polar(r, (a0 + a1) / 2), polar(r, a1));
-    if (!arc.IsDone()) partFail(ErrorCode::OperationFailed, "ring arc failed");
+    if (!arc.IsDone()) partFail(ErrorCode::OperationFailed, "circlip: profile arc failed");
     BRepBuilderAPI_MakeEdge e(arc.Value());
-    if (!e.IsDone()) partFail(ErrorCode::OperationFailed, "ring edge failed");
+    if (!e.IsDone()) partFail(ErrorCode::OperationFailed, "circlip: profile edge failed");
     return e.Edge();
 }
 
@@ -493,18 +493,18 @@ void buildCirclip(StandardPart& p, const CirclipRow& row, bool bore, bool gost) 
     wire.Add(arcEdge(Ra, a2, a3));
     wire.Add(lineEdge(polar(Ra, a3), polar(R, a3)));
     wire.Add(arcEdge(R, a3, a0));
-    if (!wire.IsDone()) partFail(ErrorCode::OperationFailed, "circlip wire failed");
+    if (!wire.IsDone()) partFail(ErrorCode::OperationFailed, "circlip: profile wire failed");
     BRepBuilderAPI_MakeFace face(wire.Wire(), true);
-    if (!face.IsDone()) partFail(ErrorCode::OperationFailed, "circlip face failed");
+    if (!face.IsDone()) partFail(ErrorCode::OperationFailed, "circlip: profile face failed");
     BRepPrimAPI_MakePrism prism(face.Face(), gp_Vec(0, 0, row.s));
     TopoDS_Shape solid = prism.Shape();
     for (double mid : {a0 + lug / 2, a2 + lug / 2}) {
         const gp_Pnt c = polar(rc, mid);
         BRepPrimAPI_MakeCylinder hole(gp_Ax2(gp_Pnt(c.X(), c.Y(), -1), gp::DZ()), row.d5 / 2, row.s + 2);
         BRepAlgoAPI_Cut cut(solid, hole.Shape());
-        if (!cut.IsDone()) partFail(ErrorCode::OperationFailed, "circlip hole failed");
+        if (!cut.IsDone()) partFail(ErrorCode::OperationFailed, "circlip: profile hole failed");
         TopExp_Explorer ex(cut.Shape(), TopAbs_SOLID);
-        if (!ex.More()) partFail(ErrorCode::OperationFailed, "circlip hole removed the ring");
+        if (!ex.More()) partFail(ErrorCode::OperationFailed, "circlip: profile hole failed");
         solid = ex.Current();
     }
     requireValid(solid, "circlip");
@@ -557,7 +557,7 @@ void buildORing(StandardPart& p, const ORingRow& row) {
         p.mateReferences.push_back(ref);
         break;
     }
-    if (p.mateReferences.empty()) partFail(ErrorCode::OperationFailed, "o-ring has no circular seam edge");
+    if (p.mateReferences.empty()) partFail(ErrorCode::OperationFailed, "standard part face role 'ORing:Axis' not found");
     p.dimensions = dims;
 }
 
@@ -616,9 +616,9 @@ const Row* findRow(const std::vector<Row>& rows, const std::function<bool(const 
 }
 
 template <typename T>
-kernel::Result<T> notFound(StandardFamily family, const std::string& designation) {
+kernel::Result<T> notFound(StandardFamily family, const std::string& requested) {
     return kernel::Result<T>::failure(ErrorCode::Unsupported,
-                                      "standard part " + standardFamilyInfo(family).id + " " + designation +
+                                      "standard part " + standardFamilyInfo(family).id + " " + requested +
                                           " is not in the catalogue (" + join(standardDesignations(family)) + ")");
 }
 
