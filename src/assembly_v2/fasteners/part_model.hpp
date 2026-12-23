@@ -124,6 +124,10 @@ struct ProfileVertex {
     double r = 0.0;
     double z = 0.0;
     double round = 0.0;
+    // Ребро из этой вершины в следующую — дуга через точку (viaR, viaZ); у концов дуги round = 0.
+    bool arc = false;
+    double viaR = 0.0;
+    double viaZ = 0.0;
 };
 
 // Замкнутый профиль (вершины по обходу) → тело вращения на 360° вокруг Z, проверенное
@@ -165,7 +169,15 @@ inline TopoDS_Shape revolveProfile(const std::vector<ProfileVertex>& v, const st
     BRepBuilderAPI_MakeWire w;
     for (std::size_t i = 0; i < n; ++i) {
         if (!arcs[i].IsNull()) w.Add(arcs[i]);
-        w.Add(edge(out[i], in[(i + 1) % n]));
+        if (v[i].arc) {
+            GC_MakeArcOfCircle a(out[i], gp_Pnt(v[i].viaR, 0, v[i].viaZ), in[(i + 1) % n]);
+            if (!a.IsDone()) partFail(kernel::ErrorCode::OperationFailed, what + ": profile arc failed");
+            BRepBuilderAPI_MakeEdge e(a.Value());
+            if (!e.IsDone()) partFail(kernel::ErrorCode::OperationFailed, what + ": profile arc failed");
+            w.Add(e.Edge());
+        } else {
+            w.Add(edge(out[i], in[(i + 1) % n]));
+        }
     }
     if (!w.IsDone()) partFail(kernel::ErrorCode::OperationFailed, what + ": profile wire failed");
     BRepBuilderAPI_MakeFace f(w.Wire(), true);
