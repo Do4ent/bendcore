@@ -83,7 +83,9 @@ test('adaptive rod between a housing and a plate, follows the plate, cycle chain
   await expect(page.getByTestId('context-variable-L')).toBeVisible();
   await page.getByTestId('context-var-bind-L').click();
   await expect(page.getByTestId('context-variable-L')).toBeVisible();
-  await page.getByTestId('context-adaptive-L').check();
+  // The box is controlled by the document: it changes when the worker answers, not on the click itself.
+  await page.getByTestId('context-adaptive-L').click();
+  await expect(page.getByTestId('context-adaptive-L')).toBeChecked();
   await expect(page.getByTestId('context-variable-L')).toHaveAttribute('data-adaptive', 'true');
   await page.getByTestId('context-adaptive-min-L').fill('1');
   await page.getByTestId('context-adaptive-min-L').blur();
@@ -133,6 +135,7 @@ test('adaptive rod between a housing and a plate, follows the plate, cycle chain
   await page.getByTestId('context-pick-link').click();
   await page.evaluate(([o, f]) => window.bendcoreAssembly!.pickFace([o], f), [rod.id, rodTopNow]);
   await page.getByTestId('context-add-face').click();
-  await expect.poll(async () => (await pageState(page)).error ?? '').toMatch(/dependency cycle|Цикл зависимостей/);
+  await expect.poll(async () => (await pageState(page)).error?.message ?? '').toMatch(/dependency cycle: 'plate' -> 'Rod' -> 'plate'/);
+  await expect(page.getByText(/Цикл зависимостей|[Dd]ependency cycle/).first()).toBeVisible();
   await page.getByTestId('context-finish').click();
 });
