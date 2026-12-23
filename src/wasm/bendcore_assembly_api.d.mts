@@ -2063,6 +2063,7 @@ export class AssemblyKernel {
   projectInspect(files: ProjectFile[]): ProjectInspection;
   projectRename(files: ProjectFile[], from: string, to: string): ProjectChange;
   projectRetarget(files: ProjectFile[], oldTarget: string, newTarget: string): ProjectChange;
+  projectBind(files: ProjectFile[], bindings: NonNullable<ProjectPackOptions['bindings']>): ProjectChange;
   projectPack(files: ProjectFile[], root: string, options?: ProjectPackOptions): Uint8Array;
   projectUnpack(bytes: Uint8Array): { root: string; files: ProjectFile[] };
   /** Part document whose configurations components may use. */

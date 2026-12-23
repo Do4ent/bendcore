@@ -3536,6 +3536,25 @@ val asmProjectRetarget(val list, std::string oldTarget, std::string newTarget) {
     });
 }
 
+// [{assembly, definition, file}] of JS.
+std::vector<pj::Binding> bindingsFromJs(const val& bindings) {
+    std::vector<pj::Binding> bound;
+    const auto n = bindings["length"].as<std::size_t>();
+    for (std::size_t i = 0; i < n; ++i) {
+        const val b = bindings[i];
+        bound.push_back({requireString(b["assembly"], "binding.assembly"),
+                         static_cast<std::uint32_t>(requireId(b["definition"], "binding.definition")),
+                         requireString(b["file"], "binding.file")});
+    }
+    return bound;
+}
+
+val asmProjectBind(val list, val bindings) {
+    return guarded([&] {
+        return success(projectChangeToJs(take(pj::bindSources(projectFilesFromJs(list), bindingsFromJs(bindings)))));
+    });
+}
+
 // options: {prefix, suffix, drawings, allowMissing, bindings: [{assembly, definition, file}]} → Uint8Array.
 val asmProjectPack(val list, std::string root, val options) {
     return guarded([&] {
@@ -3547,17 +3566,7 @@ val asmProjectPack(val list, std::string root, val options) {
             o.drawings = optionalBool(options, "drawings", true, "options");
             o.allowMissing = optionalBool(options, "allowMissing", false, "options");
             const val bindings = options["bindings"];
-            if (present(bindings)) {
-                std::vector<pj::Binding> bound;
-                const auto n = bindings["length"].as<std::size_t>();
-                for (std::size_t i = 0; i < n; ++i) {
-                    const val b = bindings[i];
-                    bound.push_back({requireString(b["assembly"], "binding.assembly"),
-                                     static_cast<std::uint32_t>(requireId(b["definition"], "binding.definition")),
-                                     requireString(b["file"], "binding.file")});
-                }
-                files = take(pj::bindSources(files, bound)).files;
-            }
+            if (present(bindings)) files = take(pj::bindSources(files, bindingsFromJs(bindings))).files;
         }
         return success(ex::bytesToJs(take(pj::pack(files, root, o))));
     });
@@ -6709,6 +6718,7 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmProjectInspect", &asmProjectInspect);
     emscripten::function("asmProjectRename", &asmProjectRename);
     emscripten::function("asmProjectRetarget", &asmProjectRetarget);
+    emscripten::function("asmProjectBind", &asmProjectBind);
     emscripten::function("asmProjectPack", &asmProjectPack);
     emscripten::function("asmProjectUnpack", &asmProjectUnpack);
     emscripten::function("asmInsertPart", &asmInsertPart);

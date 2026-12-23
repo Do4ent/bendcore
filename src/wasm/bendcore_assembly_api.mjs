@@ -1022,6 +1022,11 @@ export class AssemblyKernel {
     return unwrap(this.#module.asmProjectRetarget(files, oldTarget, newTarget));
   }
 
+  /** Makes definitions of an assembly refer to document files of the set → { files, changed }. */
+  projectBind(files, bindings) {
+    return unwrap(this.#module.asmProjectBind(files, bindings));
+  }
+
   /** ZIP of the assembly with its documents: { prefix, suffix, drawings, allowMissing, bindings } → Uint8Array. */
   projectPack(files, root, options = {}) {
     return unwrap(this.#module.asmProjectPack(files, root, options));
