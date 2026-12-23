@@ -108,6 +108,9 @@ try {
 | `addPattern({kind: linear \| circular \| feature \| curve \| chain \| points \| table, seed, skip?, …})`, `editPattern`, `setPatternSkip`, `explodePattern`, `removePattern` | массивы компонентов (углы — в градусах; кривая — `{segments: [{kind: line, p0, p1} \| {kind: arc, center, axis, start, sweep}], edge?, normal?}`; `state().patterns[]` дополнены `memberKeys`, `skip`, `reference`, `spec`) |
 | `mirrorComponent({occurrence, plane: {point, normal}, mode: auto \| rotated \| new, localPlane?, name?})` | зеркальное отражение компонента: повёрнутая копия или новая деталь (`MirrorReport`); определение зеркальной детали — `definitions[].mirror {source, plane, derived}` |
 | `addExplodedView({name, steps: [{occurrences, nested, direction, distance}]})`, `removeExplodedView` | разнесённые виды; `nested` — пути `[вхождение, …, вложенное]` (`ASSEMBLY_DOCUMENT.md`, раздел 7) |
+| `setExplodedView(i, view)`, `autoExplodedView({mode, gap, pivot, distance})`, `explodeLines({view, progress})`, `explodeAnimation({view, fps, assemble})` | шаги с `kind` (`linear`/`rotate`/`radial`, `pivot`, `axis`, `angle` в градусах), `sequential`, `showLines`, `animation`; автоматическое разнесение (возвращает вид, не добавляя его); линии разнесения (мировые ломаные); кадры хода анимации (`docs/assembly/EXPLODE.md`) |
+| `addDisplayState`, `setDisplayState`, `removeDisplayState`, `activateDisplayState`, `resolveDisplay(name)` | состояния отображения по имени; `resolveDisplay` — видимость, цвет, непрозрачность и стиль каждой детали |
+| `configurationsToXlsx()`, `configurationsFromXlsx(bytes)` | таблица исполнений как XLSX (рядом с CSV) |
 | `tessellate({params, skip, view, progress})` | сетка каждого определения детали в её СК (ключ — по форме OCCT, сетки повторно не передаются, если ключ в `skip`) и все вхождения с мировой матрицей; `view/progress` — положения разнесённого вида (`explodedPlacements`, документ не меняется) |
 | `placements({view, progress})` | только мировые положения (ползунок разнесённого вида) |
 | `element(ref)` | тип геометрии элемента, имя из карты элементов, сущность сопряжения в мировой СК |
@@ -697,6 +700,35 @@ Playwright `tests/e2e-assembly/in_context.spec.ts` (деталь «до гран
 `tests/e2e-assembly/adaptive.spec.ts` (порт 3254: шток на корпусе, переменная `L`, флажок, сопряжение с плитой,
 «Решить» даёт `L = 30` и объём `π·4²·30`, плита выше на 9 — «Перестроить» даёт `L = 39`, ссылка плиты на шток отвергается с
 цепочкой). Для сквозных тестов страница отдаёт `window.bendcoreAssembly.fixComponent` и `addMate`.
+
+## Разнесённые виды, состояния отображения и исполнения уровня 2 (C4)
+
+Описание модели — `docs/assembly/EXPLODE.md`. Вкладка «Анализ → Представление» содержит «Разнесённый вид» и
+«Состояния отображения».
+
+- **Панель `explode-panel`.** Список видов (щелчок включает показ), ползунок `explode-slider` (0 … полный ход вида),
+  «Разнести» / «Собрать» (`explode-play`, `explode-play-assemble`) и «Стоп» (`explode-stop`) — анимация по кадрам
+  `explodeAnimation` с сглаживанием вида, длительность — `explode-duration` (секунды, применяется при выходе из поля),
+  флажок «Линии разнесения» (`explode-lines`). «Автоматическое разнесение»: зазор `explode-gap`, кнопки «По
+  сопряжениям» (`explode-auto-mates`) и «Радиально от оси Z» (`explode-auto-radial`, точка оси — поля центра); созданный
+  вид сразу показывается. Новый вид: вид шага `explode-kind` (перенос, поворот, радиальный), ось/направление
+  `explode-direction`, точка оси `explode-pivot-x/y/z` (для поворота и радиального), угол `explode-angle` (градусы),
+  смещение `explode-distance`, флажок `explode-sequential` (шаги по очереди или вместе), «Добавить шаг для выбранного
+  компонента» и «… вложенного компонента», «Создать вид».
+- **Окно.** Линии разнесения рисуются пунктиром поверх деталей (`data-explode-lines` на контейнере — число линий);
+  при смене показываемого вида и хода они пересчитываются в ядре (`explodeLines`).
+- **Панель `display-states-panel`.** Список состояний (радио `display-state-none`, `display-state-<i>`), добавление по
+  имени (`display-state-name`, `display-state-add`), удаление. Для активного состояния — запись для выбранного
+  компонента (или всей сборки, если ничего не выбрано): видимость (`display-visible`), цвет (`display-use-color`,
+  `display-color`), непрозрачность (`display-use-opacity`, `display-opacity`), стиль (`display-style`), «Добавить запись»
+  (`display-apply`); записи перечислены в `display-entries` и удаляются по одной. Окно применяет состояние к
+  деталям: скрытые не рисуются и не выбираются, цвет и непрозрачность, каркас (без заливки), «с рёбрами» и «без рёбер»
+  у стиля заливки, «скрытые линии видны» — полупрозрачная заливка с рёбрами. Состояние не зависит от исполнений.
+- **Исполнения.** «+ Столбец» предлагает «Фиксация», «Положение» (`x y z rx ry rz`), «Цвет» (`#RRGGBB`/`none`) для
+  каждого компонента и «Число экземпляров» для каждого массива (линейный, круговой, по кривой, цепочка). Кнопки
+  «Импорт XLSX» (`asm-config-import-xlsx`) и «Экспорт XLSX» (`asm-config-export-xlsx`) рядом с CSV.
+- **Чертёж.** Разнесённый вид выбирается в чертеже сборки вызовом `setAssemblyExplode`; линии идут на все виды как
+  тонкая штрихпунктирная (ГОСТ 2.303).
 
 ## Выполнение в Web Worker (фаза 5)
 

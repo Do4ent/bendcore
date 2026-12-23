@@ -789,18 +789,73 @@ export type MoveSpec =
     }
   | { kind: 'triples'; from: [Vec3, Vec3, Vec3]; to: [Vec3, Vec3, Vec3]; solve?: boolean };
 
+export type ExplodeKind = 'linear' | 'rotate' | 'radial';
+
 export interface ExplodeStep {
   occurrences: number[];
   /** Paths [top-level occurrence, ..., nested occurrence] moved together with their parts. */
   nested?: number[][];
-  direction: Vec3;
-  /** mm */
-  distance: number;
+  /** Default 'linear'. */
+  kind?: ExplodeKind;
+  /** linear: the direction of the move. */
+  direction?: Vec3;
+  /** mm: linear — the move, rotate — the travel along the axis (screw), radial — the move away from the axis. */
+  distance?: number;
+  /** rotate, radial: a point of the axis and its direction (world, assembled state). */
+  pivot?: Vec3;
+  axis?: Vec3;
+  /** rotate: degrees. */
+  angle?: number;
+}
+
+export interface ExplodeAnimation {
+  /** s */
+  duration: number;
+  easing: 'linear' | 'easeInOut';
 }
 
 export interface ExplodedView {
   name: string;
   steps: ExplodeStep[];
+  /** true (default): the steps run one after another, progress 0..steps.length; false: together, 0..1. */
+  sequential?: boolean;
+  showLines?: boolean;
+  animation?: ExplodeAnimation;
+  /** Read-only: the progress of the fully exploded view. */
+  fullProgress?: number;
+}
+
+export interface ExplodeLine {
+  path: number[];
+  pathName: string;
+  points: Vec3[];
+  /** ГОСТ 2.303 thin dash-dot line. */
+  lineType: 'dashDotThin';
+}
+
+export type DisplayStyle = 'shaded' | 'shadedWithEdges' | 'wireframe' | 'hiddenLinesRemoved' | 'hiddenLinesVisible';
+
+export interface DisplayEntry {
+  /** Occurrence path; empty — the whole assembly. */
+  path: number[];
+  visible?: boolean | null;
+  color?: number[] | null;
+  opacity?: number | null;
+  style?: DisplayStyle | null;
+}
+
+export interface DisplayState {
+  name: string;
+  entries: DisplayEntry[];
+}
+
+export interface ResolvedDisplay {
+  path: number[];
+  pathName: string;
+  visible: boolean;
+  color: number[] | null;
+  opacity: number;
+  style: DisplayStyle;
 }
 
 export type ExternalSourceState = 'Unchanged' | 'Changed' | 'LocalEdits' | 'Conflict' | 'Missing';
@@ -951,6 +1006,8 @@ export interface AssemblyState {
   definitionMates: MateInfo[];
   patterns: PatternInfo[];
   explodedViews: ExplodedView[];
+  displayStates: DisplayState[];
+  activeDisplayState: string;
   solve: SolveReport;
   history: { canUndo: boolean; canRedo: boolean; undoLabel: string; redoLabel: string; depth: number };
   /** Subassemblies being edited in place, outermost first (section 18 of docs/assembly/ASSEMBLY_DOCUMENT.md). */
@@ -1064,11 +1121,18 @@ export interface ReferenceMeshChanges {
   opacity?: number;
 }
 
-export type AssemblyColumnKind = 'suppression' | 'configuration' | 'mateValue';
+export type AssemblyColumnKind =
+  | 'suppression'
+  | 'configuration'
+  | 'mateValue'
+  | 'fixed'
+  | 'placement'
+  | 'color'
+  | 'patternCount';
 
 export interface AssemblyConfigurationColumn {
   kind: AssemblyColumnKind;
-  /** Occurrence id (suppression, configuration) or mate id (mateValue). */
+  /** Occurrence id (suppression, configuration, fixed, placement, color), mate id (mateValue) or pattern id (patternCount). */
   target: number;
 }
 
@@ -1519,6 +1583,30 @@ export class AssemblyDocumentHandle {
   moveComponents(spec: MoveSpec & { components: number[][] }): { delta: Placement };
   alignComponent(spec: { occurrence: number; mates: MateSpec[] }): { placement: Placement };
   addExplodedView(view: ExplodedView): number;
+  setExplodedView(index: number, view: ExplodedView): void;
+  autoExplodedView(options?: {
+    mode?: 'mates' | 'radial';
+    gap?: number;
+    minDistance?: number;
+    pivot?: Vec3;
+    axis?: Vec3;
+    distance?: number;
+    name?: string;
+  }): ExplodedView;
+  explodeLines(options: { view: number; progress?: number; extension?: number; arcSegments?: number }): ExplodeLine[];
+  explodeAnimation(options: { view: number; fps?: number; assemble?: boolean }): {
+    frames: number[];
+    duration: number;
+    easing: string;
+    fullProgress: number;
+  };
+  addDisplayState(state: DisplayState): void;
+  setDisplayState(name: string, state: DisplayState): void;
+  removeDisplayState(name: string): void;
+  activateDisplayState(name: string): void;
+  resolveDisplay(name?: string): ResolvedDisplay[];
+  configurationsToXlsx(): Uint8Array;
+  configurationsFromXlsx(bytes: Uint8Array): AssemblyConfigurationTableInfo;
   removeExplodedView(index: number): void;
   tessellate(options?: TessellateOptions): AssemblyTessellation;
   placements(options?: ExplodeOptions): PlacedPart[];

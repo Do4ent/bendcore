@@ -618,6 +618,8 @@ val colorToJs(const std::optional<k::AssemblyColor>& c) {
     return out;
 }
 
+val displayStateToJs(const a::DisplayState& st);
+
 a::PartProperties propertiesFromJs(const val& v, a::PartProperties base) {
     if (!present(v)) return base;
     if (!isObject(v)) throw InputError("properties must be an object");
@@ -1342,12 +1344,27 @@ val stateToJs(const Session& s) {
             y.set("nested", nested);
             y.set("direction", jsVec(st.direction));
             y.set("distance", st.distance);
+            y.set("kind", std::string(a::toString(st.kind)));
+            y.set("pivot", jsVec(st.pivot));
+            y.set("axis", jsVec(st.axis));
+            y.set("angle", st.angle * 180.0 / kPi);  // degrees
             steps.call<void>("push", y);
         }
         x.set("steps", steps);
+        x.set("sequential", v.sequential);
+        x.set("showLines", v.showLines);
+        x.set("fullProgress", v.fullProgress());
+        val anim = val::object();
+        anim.set("duration", v.animation.duration);
+        anim.set("easing", std::string(a::toString(v.animation.easing)));
+        x.set("animation", anim);
         views.call<void>("push", x);
     }
     out.set("explodedViews", views);
+    val states = val::array();
+    for (const a::DisplayState& st : doc.displayStates()) states.call<void>("push", displayStateToJs(st));
+    out.set("displayStates", states);
+    out.set("activeDisplayState", doc.activeDisplayState());
     out.set("solve", solveReportToJs(report));
     val hist = val::object();
     hist.set("canUndo", s.history.canUndo());
@@ -1503,7 +1520,7 @@ std::uint32_t addSession(a::AssemblyDocument doc) {
 // offsets of nested occurrences (docs/assembly/ASSEMBLY_DOCUMENT.md, section 7); empty without a view.
 struct ExplodeOverrides {
     std::optional<std::map<a::OccurrenceId, a::Transform>> top;
-    std::optional<std::map<a::OccurrencePath, a::Vec3>> nested;
+    std::optional<std::map<a::OccurrencePath, a::Transform>> nested;
 };
 
 ExplodeOverrides overridesFromJs(const a::AssemblyDocument& doc, const val& v) {
@@ -1513,7 +1530,7 @@ ExplodeOverrides overridesFromJs(const a::AssemblyDocument& doc, const val& v) {
     if (index >= doc.explodedViews().size()) throw InputError("options.view: no exploded view " + std::to_string(index));
     const double progress = optionalNumber(v, "progress", 0.0, "options");
     out.top = take(a::explodedPlacements(doc, doc.explodedViews()[index], progress));
-    out.nested = take(a::explodedNestedOffsets(doc, doc.explodedViews()[index], progress));
+    out.nested = take(a::explodedNestedMotions(doc, doc.explodedViews()[index], progress));
     return out;
 }
 
@@ -3920,40 +3937,264 @@ val asmRemovePattern(std::uint32_t handle, std::uint32_t id) {
 
 // ---- exploded views
 
-val asmAddExplodedView(std::uint32_t handle, val spec) {
-    return withSession(handle, [&](Session& s) {
-        if (!isObject(spec)) throw InputError("view must be an object");
-        a::ExplodedView view;
-        view.name = optionalString(spec, "name", "Exploded", "view");
+val displayEntryToJs(const a::DisplayEntry& e) {
+    val x = val::object();
+    x.set("path", idArray(e.path));
+    x.set("visible", e.visible ? val(*e.visible) : val::null());
+    x.set("color", colorToJs(e.color));
+    x.set("opacity", e.opacity ? val(*e.opacity) : val::null());
+    x.set("style", e.style ? val(std::string(a::toString(*e.style))) : val::null());
+    return x;
+}
+
+val displayStateToJs(const a::DisplayState& st) {
+    val x = val::object();
+    x.set("name", st.name);
+    val entries = val::array();
+    for (const a::DisplayEntry& e : st.entries) entries.call<void>("push", displayEntryToJs(e));
+    x.set("entries", entries);
+    return x;
+}
+
+a::DisplayState displayStateFromJs(const val& v) {
+    if (!isObject(v)) throw InputError("display state must be an object");
+    a::DisplayState st;
+    st.name = requireString(v["name"], "state.name");
+    if (present(v["entries"])) {
         std::size_t i = 0;
-        for (const val& st : arrayItems(spec["steps"], "view.steps")) {
-            const std::string what = "view.steps[" + std::to_string(i++) + "]";
-            a::ExplodeStep step;
-            if (present(st["occurrences"])) step.occurrences = idList(st["occurrences"], what + ".occurrences");
-            // nested: paths [top-level occurrence, ..., nested occurrence] moved with their parts.
-            if (present(st["nested"])) {
-                std::size_t n = 0;
-                for (const val& np : arrayItems(st["nested"], what + ".nested"))
-                    step.nested.push_back(pathFromJs(np, what + ".nested[" + std::to_string(n++) + "]"));
+        for (const val& e : arrayItems(v["entries"], "state.entries")) {
+            const std::string what = "state.entries[" + std::to_string(i++) + "]";
+            if (!isObject(e)) throw InputError(what + " must be an object");
+            a::DisplayEntry entry;
+            // An empty path means the whole assembly, so pathFromJs (which refuses it) is not used.
+            if (present(e["path"])) entry.path = idList(e["path"], what + ".path");
+            if (present(e["visible"])) entry.visible = optionalBool(e, "visible", true, what);
+            if (present(e["color"])) entry.color = colorFromJs(e["color"], what + ".color");
+            if (present(e["opacity"])) entry.opacity = requireNumber(e["opacity"], what + ".opacity");
+            if (present(e["style"])) {
+                const std::string style = requireString(e["style"], what + ".style");
+                const auto k = a::displayStyleFromString(style);
+                if (!k) throw InputError(what + ".style: unknown style '" + style + "'");
+                entry.style = *k;
             }
+            st.entries.push_back(std::move(entry));
+        }
+    }
+    return st;
+}
+
+val asmAddDisplayState(std::uint32_t handle, val state) {
+    return withSession(handle, [&](Session& s) {
+        a::DisplayState st = displayStateFromJs(state);
+        edit(s, "Add display state", [&](a::AssemblyDocument& d) { check(d.addDisplayState(st)); }, false);
+        return success(val(true));
+    });
+}
+
+val asmSetDisplayState(std::uint32_t handle, std::string name, val state) {
+    return withSession(handle, [&](Session& s) {
+        a::DisplayState st = displayStateFromJs(state);
+        edit(s, "Edit display state", [&](a::AssemblyDocument& d) { check(d.setDisplayState(name, st)); }, false);
+        return success(val(true));
+    });
+}
+
+val asmRemoveDisplayState(std::uint32_t handle, std::string name) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, "Remove display state", [&](a::AssemblyDocument& d) { check(d.removeDisplayState(name)); }, false);
+        return success(val(true));
+    });
+}
+
+// "" — no state.
+val asmActivateDisplayState(std::uint32_t handle, std::string name) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, "Display state", [&](a::AssemblyDocument& d) { check(d.activateDisplayState(name)); }, false);
+        return success(val(true));
+    });
+}
+
+// How every part is shown under the state `name` (empty — the active one): [{path, pathName, visible, color, opacity, style}].
+val asmResolveDisplay(std::uint32_t handle, std::string name) {
+    return withSession(handle, [&](Session& s) {
+        val out = val::array();
+        for (const a::ResolvedDisplay& r : take(s.active().resolveDisplay(name))) {
+            val x = val::object();
+            x.set("path", idArray(r.path));
+            x.set("pathName", r.pathName);
+            x.set("visible", r.visible);
+            x.set("color", colorToJs(r.color));
+            x.set("opacity", r.opacity);
+            x.set("style", std::string(a::toString(r.style)));
+            out.call<void>("push", x);
+        }
+        return success(out);
+    });
+}
+
+a::ExplodedView explodedViewFromJs(const a::AssemblyDocument& doc, const val& spec) {
+    if (!isObject(spec)) throw InputError("view must be an object");
+    a::ExplodedView view;
+    view.name = optionalString(spec, "name", "Exploded", "view");
+    view.sequential = optionalBool(spec, "sequential", true, "view");
+    view.showLines = optionalBool(spec, "showLines", true, "view");
+    if (present(spec["animation"])) {
+        const val& an = spec["animation"];
+        view.animation.duration = optionalNumber(an, "duration", view.animation.duration, "view.animation");
+        const std::string easing = optionalString(an, "easing", "easeInOut", "view.animation");
+        const auto e = a::explodeEasingFromString(easing);
+        if (!e) throw InputError("view.animation.easing: unknown easing '" + easing + "' (linear, easeInOut)");
+        view.animation.easing = *e;
+    }
+    std::size_t i = 0;
+    for (const val& st : arrayItems(spec["steps"], "view.steps")) {
+        const std::string what = "view.steps[" + std::to_string(i++) + "]";
+        a::ExplodeStep step;
+        if (present(st["occurrences"])) step.occurrences = idList(st["occurrences"], what + ".occurrences");
+        // nested: paths [top-level occurrence, ..., nested occurrence] moved with their parts.
+        if (present(st["nested"])) {
+            std::size_t n = 0;
+            for (const val& np : arrayItems(st["nested"], what + ".nested"))
+                step.nested.push_back(pathFromJs(np, what + ".nested[" + std::to_string(n++) + "]"));
+        }
+        const std::string kind = optionalString(st, "kind", "linear", what);
+        const auto k = a::explodeKindFromString(kind);
+        if (!k) throw InputError(what + ".kind: unknown kind '" + kind + "' (linear, rotate, radial)");
+        step.kind = *k;
+        step.distance = optionalNumber(st, "distance", 0.0, what);
+        if (step.kind == a::ExplodeKind::Linear) {
             step.direction = vec3(st["direction"], what + ".direction");
-            step.distance = requireNumber(st["distance"], what + ".distance");
-            if (step.occurrences.empty() && step.nested.empty())
-                throw InputError(what + ".occurrences or .nested must not be empty");
-            for (const a::OccurrencePath& np : step.nested)
-                if (np.size() < 2) throw InputError(what + ".nested paths need at least two occurrences");
             if (!(step.direction.norm() > 1e-12)) throw InputError(what + ".direction must not be zero");
             step.direction.normalize();
-            for (a::OccurrenceId id : step.occurrences) {
-                if (s.history.document().parentOf(id) != s.history.document().root())
-                    throw InputError(what + ": occurrence " + std::to_string(id) + " is not a top-level component");
-            }
-            view.steps.push_back(std::move(step));
+        } else {
+            step.pivot = optionalVec3(st, "pivot", a::Vec3::Zero(), what);
+            step.axis = vec3(st["axis"], what + ".axis");
+            if (!(step.axis.norm() > 1e-12)) throw InputError(what + ".axis must not be zero");
+            step.axis.normalize();
+            if (step.kind == a::ExplodeKind::Rotate) step.angle = requireNumber(st["angle"], what + ".angle") * kPi / 180.0;
         }
-        take(a::explodedNestedOffsets(s.history.document(), view, 1.0));  // nested paths exist
+        if (step.occurrences.empty() && step.nested.empty())
+            throw InputError(what + ".occurrences or .nested must not be empty");
+        view.steps.push_back(std::move(step));
+    }
+    check(doc.checkExplodedView(view));
+    // Radial steps and the paths are checked against the geometry too.
+    take(a::explodedPlacements(doc, view, view.fullProgress()));
+    take(a::explodedNestedMotions(doc, view, view.fullProgress()));
+    return view;
+}
+
+val asmAddExplodedView(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        a::ExplodedView view = explodedViewFromJs(s.history.document(), spec);
         std::size_t index = 0;
         edit(s, "Add exploded view", [&](a::AssemblyDocument& d) { index = d.addExplodedView(view); }, false);
         return success(val(static_cast<double>(index)));
+    });
+}
+
+// Replaces the exploded view `index` (same fields as asmAddExplodedView).
+val asmSetExplodedView(std::uint32_t handle, std::uint32_t index, val spec) {
+    return withSession(handle, [&](Session& s) {
+        a::ExplodedView view = explodedViewFromJs(s.history.document(), spec);
+        edit(s, "Edit exploded view", [&](a::AssemblyDocument& d) { check(d.setExplodedView(index, view)); }, false);
+        return success(val(true));
+    });
+}
+
+val explodedViewToJs(const a::ExplodedView& v) {
+    val x = val::object();
+    x.set("name", v.name);
+    val steps = val::array();
+    for (const a::ExplodeStep& st : v.steps) {
+        val y = val::object();
+        y.set("occurrences", idArray(st.occurrences));
+        val nested = val::array();
+        for (const a::OccurrencePath& path : st.nested) nested.call<void>("push", idArray(path));
+        y.set("nested", nested);
+        y.set("kind", std::string(a::toString(st.kind)));
+        y.set("direction", jsVec(st.direction));
+        y.set("distance", st.distance);
+        y.set("pivot", jsVec(st.pivot));
+        y.set("axis", jsVec(st.axis));
+        y.set("angle", st.angle * 180.0 / kPi);
+        steps.call<void>("push", y);
+    }
+    x.set("steps", steps);
+    x.set("sequential", v.sequential);
+    x.set("showLines", v.showLines);
+    x.set("fullProgress", v.fullProgress());
+    val anim = val::object();
+    anim.set("duration", v.animation.duration);
+    anim.set("easing", std::string(a::toString(v.animation.easing)));
+    x.set("animation", anim);
+    return x;
+}
+
+// Explode by the mates: {mode?: 'mates' | 'radial', gap?, minDistance?, pivot?, axis?, distance?, name?} → the
+// view (not added: pass it to addExplodedView).
+val asmAutoExplodedView(std::uint32_t handle, val options) {
+    return withSession(handle, [&](Session& s) {
+        a::AutoExplodeOptions o;
+        if (present(options)) {
+            const std::string mode = optionalString(options, "mode", "mates", "options");
+            if (mode != "mates" && mode != "radial") throw InputError("options.mode must be 'mates' or 'radial'");
+            o.mode = mode == "radial" ? a::AutoExplodeOptions::Mode::Radial : a::AutoExplodeOptions::Mode::ByMates;
+            o.gap = optionalNumber(options, "gap", o.gap, "options");
+            o.minDistance = optionalNumber(options, "minDistance", o.minDistance, "options");
+            o.pivot = optionalVec3(options, "pivot", o.pivot, "options");
+            o.axis = optionalVec3(options, "axis", o.axis, "options");
+            o.radialDistance = optionalNumber(options, "distance", o.radialDistance, "options");
+            o.name = optionalString(options, "name", o.name, "options");
+        }
+        return success(explodedViewToJs(take(a::autoExplodedView(s.history.document(), o))));
+    });
+}
+
+// Explode lines (trajectories): {view, progress?, extension?, arcSegments?} → [{path, pathName, points, lineType}].
+val asmExplodeLines(std::uint32_t handle, val options) {
+    return withSession(handle, [&](Session& s) {
+        const a::AssemblyDocument& doc = s.active();
+        const std::uint32_t index = requireId(options["view"], "options.view");
+        if (index >= doc.explodedViews().size()) throw InputError("options.view: no exploded view " + std::to_string(index));
+        const a::ExplodedView& view = doc.explodedViews()[index];
+        a::ExplodeLineOptions lo;
+        lo.extension = optionalNumber(options, "extension", 0.0, "options");
+        lo.arcSegments = static_cast<int>(optionalNumber(options, "arcSegments", lo.arcSegments, "options"));
+        const double progress = optionalNumber(options, "progress", view.fullProgress(), "options");
+        val out = val::array();
+        for (const a::ExplodeLine& l : take(a::explodeLines(doc, view, progress, lo))) {
+            val x = val::object();
+            x.set("path", idArray(l.path));
+            x.set("pathName", l.pathName);
+            val pts = val::array();
+            for (const a::Vec3& p : l.points) pts.call<void>("push", jsVec(p));
+            x.set("points", pts);
+            x.set("lineType", std::string(a::kExplodeLineType));
+            out.call<void>("push", x);
+        }
+        return success(out);
+    });
+}
+
+// Progress per frame of the explode (or assembly) animation: {view, fps?, assemble?} → {frames, duration, easing}.
+val asmExplodeAnimation(std::uint32_t handle, val options) {
+    return withSession(handle, [&](Session& s) {
+        const a::AssemblyDocument& doc = s.active();
+        const std::uint32_t index = requireId(options["view"], "options.view");
+        if (index >= doc.explodedViews().size()) throw InputError("options.view: no exploded view " + std::to_string(index));
+        const a::ExplodedView& view = doc.explodedViews()[index];
+        const int fps = static_cast<int>(optionalNumber(options, "fps", 30.0, "options"));
+        if (fps < 1 || fps > 240) throw InputError("options.fps must be from 1 to 240");
+        val frames = val::array();
+        for (double f : a::explodeAnimationFrames(view, fps, optionalBool(options, "assemble", false, "options")))
+            frames.call<void>("push", f);
+        val out = val::object();
+        out.set("frames", frames);
+        out.set("duration", view.animation.duration);
+        out.set("easing", std::string(a::toString(view.animation.easing)));
+        out.set("fullProgress", view.fullProgress());
+        return success(out);
     });
 }
 
@@ -4438,7 +4679,7 @@ val asmBom(std::uint32_t handle, std::string mode) {
 a::AssemblyColumnKind columnKindFromJs(const val& v, const std::string& what) {
     const std::string text = requireString(v, what);
     const auto k = a::assemblyColumnKindFromString(text);
-    if (!k) throw InputError(what + ": unknown column kind '" + text + "' (suppression, configuration, mateValue)");
+    if (!k) throw InputError(what + ": unknown column kind '" + text + "' (suppression, configuration, mateValue, fixed, placement, color, patternCount)");
     return *k;
 }
 
@@ -4475,6 +4716,9 @@ val configurationTableToJs(const a::AssemblyDocument& doc, const a::AssemblyConf
                                       : mt->spec.type == a::MateType::Angle ? "deg"
                                       : mt->spec.type == a::MateType::Gear  ? "ratio"
                                                                             : "mm"));
+        } else if (c.kind == a::AssemblyColumnKind::PatternCount) {
+            x.set("label", "#" + std::to_string(c.target));
+            x.set("unit", std::string());
         } else {
             const a::Occurrence* o = doc.findOccurrence(c.target);
             x.set("label", o ? o->name : std::string());
@@ -4614,6 +4858,33 @@ val asmConfigurationsFromCsv(std::uint32_t handle, std::string csv) {
     return withSession(handle, [&](Session& s) {
         const a::AssemblyDocument& d = s.active();
         a::AssemblyConfigurationTable t = take(a::configurationTableFromCsv(d, csv));
+        t.active = d.activeConfiguration();
+        if (!t.rowOf(t.active)) t.active.clear();
+        const auto current = d.configurationTable();
+        const auto currentBase = d.configurationBase();
+        std::vector<std::string> base;
+        for (const auto& c : t.columns) {
+            const auto k = current.columnOf(c);
+            base.push_back(k ? currentBase[*k] : std::string());
+        }
+        return success(configurationTableToJs(d, t, base));
+    });
+}
+
+// XLSX of the table (Uint8Array): the same columns as the CSV.
+val asmConfigurationsToXlsx(std::uint32_t handle) {
+    return withSession(handle, [&](Session& s) {
+        const a::AssemblyDocument& d = s.active();
+        return success(ex::bytesToJs(take(a::configurationTableToXlsx(d, d.configurationTable()))));
+    });
+}
+
+// XLSX (Uint8Array) → table (not applied), as asmConfigurationsFromCsv.
+val asmConfigurationsFromXlsx(std::uint32_t handle, val bytes) {
+    return withSession(handle, [&](Session& s) {
+        const a::AssemblyDocument& d = s.active();
+        a::AssemblyConfigurationTable t =
+            take(a::configurationTableFromXlsx(d, bendcore::wasm_exchange::bytesFromJs(bytes, "XLSX bytes")));
         t.active = d.activeConfiguration();
         if (!t.rowOf(t.active)) t.active.clear();
         const auto current = d.configurationTable();
@@ -5167,6 +5438,17 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmAlignComponent", &asmAlignComponent);
     emscripten::function("asmAddExplodedView", &asmAddExplodedView);
     emscripten::function("asmRemoveExplodedView", &asmRemoveExplodedView);
+    emscripten::function("asmSetExplodedView", &asmSetExplodedView);
+    emscripten::function("asmAutoExplodedView", &asmAutoExplodedView);
+    emscripten::function("asmExplodeLines", &asmExplodeLines);
+    emscripten::function("asmExplodeAnimation", &asmExplodeAnimation);
+    emscripten::function("asmAddDisplayState", &asmAddDisplayState);
+    emscripten::function("asmSetDisplayState", &asmSetDisplayState);
+    emscripten::function("asmRemoveDisplayState", &asmRemoveDisplayState);
+    emscripten::function("asmActivateDisplayState", &asmActivateDisplayState);
+    emscripten::function("asmResolveDisplay", &asmResolveDisplay);
+    emscripten::function("asmConfigurationsToXlsx", &asmConfigurationsToXlsx);
+    emscripten::function("asmConfigurationsFromXlsx", &asmConfigurationsFromXlsx);
     emscripten::function("asmTessellate", &asmTessellate);
     emscripten::function("asmPlacements", &asmPlacements);
     emscripten::function("asmElement", &asmElement);

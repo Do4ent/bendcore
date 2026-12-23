@@ -1343,6 +1343,14 @@ Result<UpdateReport> DrawingDocument::update(const ModelSnapshot& model, ViewCac
                     });
                 }
             }
+            // Траектории разнесённого вида: полилинии через центры компонентов, в координатах вида.
+            if (!model.explodeLines.empty() && v.kind != ViewKind::Flat) {
+                for (const assembly_v2::ExplodeLine& line : model.explodeLines) {
+                    std::vector<Point2> pl;
+                    for (const auto& p : line.points) pl.push_back(cv.sheetView.view.frame.project(views::Vec3{p.x(), p.y(), p.z()}));
+                    cv.explodeLines.push_back(std::move(pl));
+                }
+            }
             if (v.threads && !threadInfos.empty() && v.kind != ViewKind::Flat) {
                 auto ti = annotations::threadImages(threadInfos, binding.topology(), cv.sheetView.view);
                 if (!ti) return Error{ti.error().code, "sheet '" + sd.id + "', view '" + v.id + "': " + ti.error().message};
@@ -2165,6 +2173,14 @@ Result<std::vector<Drawing>> DrawingDocument::render(const TrueTypeFont* font) c
             if (!cv.bearings.empty()) {
                 if (auto st = annotations::renderBearings(d, cv.sheetView, cv.bearings, ro, cv.def.bearingSymbol); !st)
                     return fail(st.error());
+            }
+            for (const std::vector<Point2>& line : cv.explodeLines) {
+                // ГОСТ 2.303: линии перемещения при разнесении — тонкая штрихпунктирная.
+                for (std::size_t k = 1; k < line.size(); ++k) {
+                    const Point2 a = cv.sheetView.toSheet(line[k - 1]), b = cv.sheetView.toSheet(line[k]);
+                    if (std::hypot(b.x - a.x, b.y - a.y) < 1e-6) continue;
+                    if (auto st = d.add(Entity{LineSeg{a, b}, ro.centerLayer, LineType::DashDotThin}); !st) return fail(st.error());
+                }
             }
             if (!cv.bendLines.empty()) {
                 auto leaders = annotations::renderBendLines(d, cv.sheetView, cv.bendLines, ro, metrics);

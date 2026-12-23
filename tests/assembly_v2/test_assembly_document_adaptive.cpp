@@ -418,8 +418,8 @@ TEST(AssemblyAdaptive, UnsavedPartDocumentSurvivesSaveAndLoad) {
     ASSERT_EQ(back.definition(backRod).adaptive.size(), 1u);
     EXPECT_EQ(back.definition(backRod).adaptive[0].value, std::optional<double>(45.0));
     EXPECT_EQ(json::parse(back.toJson().value()).at("definitions").size(), j.at("definitions").size());
-    // A version below 18 does not know the key.
+    // A version below 21 does not know the key.
     json old = j;
-    old["version"] = 17;
+    old["version"] = 20;
     EXPECT_FALSE(AssemblyDocument::fromJson(old.dump(), options).ok());
 }

@@ -125,6 +125,10 @@ declare module 'three' {
     constructor(params?: { color?: number | string; linewidth?: number; depthTest?: boolean });
   }
 
+  export class LineDashedMaterial extends Material {
+    constructor(params?: { color?: number | string; dashSize?: number; gapSize?: number; depthTest?: boolean });
+  }
+
   export class MeshPhongMaterial extends Material {
     color: Color;
     emissive: Color;
@@ -154,6 +158,7 @@ declare module 'three' {
   }
 
   export class Object3D {
+    getObjectByName(name: string): Object3D | undefined;
     name: string;
     renderOrder: number;
     visible: boolean;
@@ -206,6 +211,7 @@ declare module 'three' {
     constructor(geometry?: BufferGeometry, material?: Material);
     geometry: BufferGeometry;
     material: Material;
+    computeLineDistances(): this;
   }
 
   export class PointsMaterial extends Material {

@@ -11,7 +11,7 @@
 - Слой сборки: `include/bendcore/assembly_v2/assembly_document.hpp` (`createPartInContext`, `partDocumentOf`,
   `externalReferenceSpec`, `refreshExternalReferences`, `commitPartInContext`, `rebuildInContext`, `externalLinks`),
   `src/assembly_v2/document/in_context.cpp`; адаптивность и граф зависимостей (`solveAdaptive`, `dependencyGraph`) —
-  `src/assembly_v2/document/adaptive.cpp`; формат сборки **v17** (деталь в контексте), **v18** (B1b; `docs/assembly/ASSEMBLY_DOCUMENT.md`, 10.5).
+  `src/assembly_v2/document/adaptive.cpp`; формат сборки **v17** (деталь в контексте), **v21** (B1b; `docs/assembly/ASSEMBLY_DOCUMENT.md`, 10.5).
 - WASM: `asmCreatePartInContext`, `asmContext*` (B1b: `asmContextAdaptive`, `asmContextVariable`), `asmRebuildInContext`,
   `asmSolveAdaptive`, `asmExternalLinks`;
   страница — `docs/ui/ASSEMBLY_UI.md`, «Деталь в контексте».
@@ -145,8 +145,8 @@
   `usesAdaptiveParameters()` (есть пометка у существующей переменной; пометка исчезает вместе с переменной).
 - **Сборка v17**: определение без `source` с документом детали получает `"partDocument"` (строка). Ключ в файле версии
   ниже 17 — `ParseError`. При загрузке сводка ссылок строится заново из документа. Номера 14–16 заняты соседними этапами.
-- **Сборка v18** (B1b): определение детали **с** источником получает `"pendingPartDocument"` (строка) — документ детали,
-  правленный в контексте и ещё не сохранённый в файл (раздел 11). Ключ в файле версии ниже 18 — `ParseError`.
+- **Сборка v21** (B1b): определение детали **с** источником получает `"pendingPartDocument"` (строка) — документ детали,
+  правленный в контексте и ещё не сохранённый в файл (раздел 11). Ключ в файле версии ниже 21 — `ParseError`.
 
 ## 8. Ограничения
 
@@ -250,7 +250,7 @@ parameter 'L' to the mates with component 'Lug 2' (part 'Lug')`. Интерфе�
 
 Деталь с файлом-источником, правленная в контексте, пишет текст документа в `pendingSources_[источник]`, пока страница
 не сохранила файл детали. Раньше этот текст терялся при сохранении и загрузке сборки (при загрузке читался старый файл).
-С формата сборки v18 определение детали с источником без `#` и с ожидающим текстом пишет его в файл сборки как
+С формата сборки v21 определение детали с источником без `#` и с ожидающим текстом пишет его в файл сборки как
 `"pendingPartDocument"` (как `"partDocument"` у детали без источника). При загрузке:
 
 1. текст разбирается и строится (`PartDocument::fromJson`, `partDataFromDocument`); форма, карта имён, сводки ссылок и

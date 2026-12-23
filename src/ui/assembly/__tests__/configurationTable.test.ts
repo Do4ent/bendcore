@@ -29,6 +29,11 @@ const state = {
     { id: 5, type: 'concentric' },
     { id: 6, type: 'angle' },
   ],
+  patterns: [
+    { id: 7, kind: 'Linear' },
+    { id: 8, kind: 'Feature' },
+    { id: 9, kind: 'Circular' },
+  ],
 } as unknown as AssemblyState;
 
 const info: AssemblyConfigurationTableInfo = {
@@ -61,7 +66,28 @@ describe('assembly configuration table', () => {
       { kind: 'configuration', target: 2 },
       { kind: 'mateValue', target: 4 },
       { kind: 'mateValue', target: 6 },
+      { kind: 'fixed', target: 1 },
+      { kind: 'placement', target: 1 },
+      { kind: 'color', target: 1 },
+      { kind: 'fixed', target: 2 },
+      { kind: 'placement', target: 2 },
+      { kind: 'color', target: 2 },
+      { kind: 'patternCount', target: 7 },
+      { kind: 'patternCount', target: 9 },
     ]);
+  });
+
+  it('offers the columns of level two once and takes them back by the key', () => {
+    let t = addColumn(assemblyTableInput(info), { kind: 'placement', target: 2 });
+    t = addColumn(t, { kind: 'patternCount', target: 7 });
+    t = addColumn(t, { kind: 'fixed', target: 1 });
+    t = addColumn(t, { kind: 'color', target: 1 });
+    expect(t.columns.map((c) => c.kind)).toEqual(['suppression', 'placement', 'patternCount', 'fixed', 'color']);
+    const offered = availableAssemblyColumns(t, state);
+    expect(offered).not.toContainEqual({ kind: 'placement', target: 2 });
+    expect(offered).not.toContainEqual({ kind: 'patternCount', target: 7 });
+    expect(offered).toContainEqual({ kind: 'patternCount', target: 9 });
+    for (const c of t.columns) expect(assemblyColumnFromKey(assemblyColumnKey(c))).toEqual(c);
   });
 
   it('adds columns with base cells, sets cells, adds and removes rows and columns', () => {

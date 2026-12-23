@@ -1030,18 +1030,86 @@ struct PlacedOccurrence {
 
 // ---- разнесённый вид
 
+// Вид шага разноса (docs/assembly/EXPLODE.md): линейный перенос, поворот (с шагом вдоль оси —
+// винтовое движение), радиальный разнос от оси.
+enum class ExplodeKind { Linear, Rotate, Radial };
+const char* toString(ExplodeKind kind) noexcept;
+std::optional<ExplodeKind> explodeKindFromString(std::string_view text) noexcept;
+
 struct ExplodeStep {
     std::vector<OccurrenceId> occurrences;  // вхождения верхнего уровня
-    Vec3 direction = Vec3::UnitZ();         // мировая СК
-    double distance = 0.0;                  // мм
+    // Linear: направление переноса (мировая СК, ненулевое). Rotate, Radial: не используется.
+    Vec3 direction = Vec3::UnitZ();
+    // Linear — перенос по direction, мм; Rotate — перенос вдоль axis при повороте (винт), мм;
+    // Radial — смещение каждого вхождения от оси, мм.
+    double distance = 0.0;
     // Вложенные вхождения (полные пути длиной не меньше 2): смещаются вместе со своим составом,
     // остальные вхождения родителя остаются на месте (docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 7).
     std::vector<OccurrencePath> nested;
+    ExplodeKind kind = ExplodeKind::Linear;
+    // Rotate, Radial: ось — прямая через pivot с направлением axis (мировая СК, в собранном состоянии).
+    Vec3 pivot = Vec3::Zero();
+    Vec3 axis = Vec3::UnitZ();
+    double angle = 0.0;  // Rotate: угол поворота, рад (знак — правый винт вдоль axis)
+};
+
+enum class ExplodeEasing { Linear, EaseInOut };
+const char* toString(ExplodeEasing easing) noexcept;
+std::optional<ExplodeEasing> explodeEasingFromString(std::string_view text) noexcept;
+
+// Анимация разноса и сборки: длительность прогона от собранного состояния до разнесённого, ускорение.
+struct ExplodeAnimation {
+    double duration = 4.0;  // с, > 0
+    ExplodeEasing easing = ExplodeEasing::EaseInOut;
+    bool operator==(const ExplodeAnimation&) const = default;
 };
 
 struct ExplodedView {
     std::string name;
     std::vector<ExplodeStep> steps;
+    // true: шаги выполняются по очереди (шаг s — при прогрессе от s до s+1, прогресс 0..steps.size());
+    // false: все шаги одновременно (прогресс 0..1).
+    bool sequential = true;
+    bool showLines = true;  // линии разноса (траектории) на чертеже и во вьюпорте
+    ExplodeAnimation animation;
+    // Прогресс, при котором вид полностью разнесён.
+    double fullProgress() const { return sequential ? static_cast<double>(steps.size()) : 1.0; }
+};
+
+// ---- состояния отображения (docs/assembly/EXPLODE.md, раздел 5)
+
+enum class DisplayStyle { Shaded, ShadedWithEdges, Wireframe, HiddenLinesRemoved, HiddenLinesVisible };
+const char* toString(DisplayStyle style) noexcept;
+std::optional<DisplayStyle> displayStyleFromString(std::string_view text) noexcept;
+
+// Запись состояния отображения: непустые поля действуют на компонент path и его состав; запись глубже
+// по пути переопределяет запись выше. Пустой path — значения для всей сборки.
+struct DisplayEntry {
+    OccurrencePath path;
+    std::optional<bool> visible;
+    std::optional<kernel::AssemblyColor> color;
+    std::optional<double> opacity;  // 0..1, 1 — непрозрачно
+    std::optional<DisplayStyle> style;
+    bool operator==(const DisplayEntry& o) const {
+        const auto same = [](const std::optional<kernel::AssemblyColor>& a, const std::optional<kernel::AssemblyColor>& b) {
+            return a.has_value() == b.has_value() && (!a || (a->r == b->r && a->g == b->g && a->b == b->b && a->alpha == b->alpha));
+        };
+        return path == o.path && visible == o.visible && same(color, o.color) && opacity == o.opacity && style == o.style;
+    }
+};
+
+struct DisplayState {
+    std::string name;
+    std::vector<DisplayEntry> entries;
+};
+
+struct ResolvedDisplay {
+    OccurrencePath path;  // деталь
+    std::string pathName;
+    bool visible = true;
+    std::optional<kernel::AssemblyColor> color;  // пусто — цвет вхождения/определения
+    double opacity = 1.0;
+    DisplayStyle style = DisplayStyle::Shaded;
 };
 
 // ---- собственный формат (JSON, docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 10)
@@ -1617,16 +1685,36 @@ public:
 
     // ---- развёртка
     // overrides — мировые положения вхождений верхнего уровня вместо текущих (разнесённый вид).
-    // nestedOffsets — смещения (мировая СК) вложенных вхождений вместе с их составом
-    // (explodedNestedOffsets), складываются по префиксам пути.
+    // nestedMotions — движения (мировая СК, применяются после положения детали) вложенных вхождений
+    // вместе с их составом (explodedNestedMotions): по префиксам пути сначала внешнее, затем внутреннее.
     kernel::Result<std::vector<PlacedOccurrence>> placedParts(
         const std::map<OccurrenceId, Transform>* overrides = nullptr,
-        const std::map<OccurrencePath, Vec3>* nestedOffsets = nullptr) const;
+        const std::map<OccurrencePath, Transform>* nestedMotions = nullptr) const;
 
     // ---- разнесённые виды
+    // addExplodedView не проверяет вид (ссылки проверяют explodedPlacements и explodedNestedMotions);
+    // checkExplodedView — полная проверка полей (направления, оси, числа, пути).
     std::size_t addExplodedView(ExplodedView view);
     Status removeExplodedView(std::size_t index);
+    // Заменяет вид index проверенным видом (checkExplodedView); при ошибке не меняется.
+    Status setExplodedView(std::size_t index, ExplodedView view);
+    Status checkExplodedView(const ExplodedView& view) const;
     const std::vector<ExplodedView>& explodedViews() const { return views_; }
+
+    // ---- состояния отображения (explode.cpp, docs/assembly/EXPLODE.md, раздел 5)
+    // Состояние — имя и записи видимости, цвета, прозрачности и стиля по путям вхождений. Не зависит от
+    // исполнений: смена исполнения состояния не меняет; записи исчезнувших вхождений отбрасываются.
+    // Ошибки InvalidInput: пустое или повторное имя, непрозрачность вне 0..1, неизвестное вхождение.
+    Status addDisplayState(DisplayState state);
+    // Заменяет состояние name (и переименовывает, если state.name другое и свободно).
+    Status setDisplayState(const std::string& name, DisplayState state);
+    Status removeDisplayState(const std::string& name);
+    const std::vector<DisplayState>& displayStates() const { return displayStates_; }
+    // Активное состояние; пустое имя — без состояния (все детали видимы, цвета вхождений).
+    Status activateDisplayState(const std::string& name);
+    const std::string& activeDisplayState() const { return activeDisplay_; }
+    // Вид каждой неподавленной детали при состоянии name (пусто — активное).
+    kernel::Result<std::vector<ResolvedDisplay>> resolveDisplay(const std::string& name = {}) const;
 
     // ---- правка подсборки на месте (раздел 17)
     // Подсборку можно править на месте, если это встроенная подсборка (без источника) или внешняя
@@ -1694,10 +1782,13 @@ public:
     // (v1–v3 читаются).
     // v17 — деталь в контексте сборки: у определения детали без источника "partDocument" — текст документа детали
     // (с внешними ссылками, формат детали 28; раздел 10.5, docs/assembly/IN_CONTEXT.md).
-    // v18 — адаптивные детали и встроенный несохранённый документ детали: у детали с источником "pendingPartDocument" — текст
-    // документа детали, правленного в контексте и ещё не сохранённого в файл источника (раздел 11).
     // v19 — исследование движения: приводы "motors", точки и длительность "motionStudy", ключевые кадры "animation" (docs/assembly/MOTION.md).
-    static constexpr int kFormatVersion = 19;
+    // v20 — разнесённые виды уровня 2 (шаги "kind": rotate, radial; "sequential", "showLines", "animation"),
+    // состояния отображения "displayStates" и "activeDisplayState", столбцы исполнений fixed, placement, color,
+    // patternCount, положения гибких подсборок внутри встроенных подсборок (docs/assembly/EXPLODE.md).
+    // v21 — адаптивные детали и встроенный несохранённый документ детали: у детали с источником "pendingPartDocument" — текст
+    // документа детали, правленного в контексте и ещё не сохранённого в файл источника (раздел 11).
+    static constexpr int kFormatVersion = 21;
 
     // ---- деталь в контексте сборки (B1a, docs/assembly/IN_CONTEXT.md)
     // Новая деталь в сборке: плоская грань `face` компонента задаёт плоскость эскиза, деталь ставится на месте
@@ -1819,8 +1910,9 @@ private:
                                          PatternSpec spec);
     void collectPlaced(DefinitionId def, const Transform& world, OccurrencePath& path, const std::string& prefix,
                        const std::map<OccurrenceId, Transform>* overrides,
-                       const std::map<OccurrencePath, Vec3>* nested, const Vec3& carry, const Occurrence* flexible,
-                       const Transform& flexibleWorld, std::vector<PlacedOccurrence>& out) const;
+                       const std::map<OccurrencePath, Transform>* nested, const Transform& carry,
+                       const Occurrence* flexible, const Transform& flexibleWorld, std::size_t flexibleDepth,
+                       std::vector<PlacedOccurrence>& out) const;
     kernel::Result<std::uint32_t> resolveIndex(const GeometryRef& ref) const;
     // Элемент детали в мировых координатах и его индекс; ошибка — причина висячей ссылки.
     kernel::Result<TopoDS_Shape> worldElementOf(const GeometryRef& ref) const;
@@ -1858,6 +1950,9 @@ private:
     MateFolderId nextMateFolder_ = 1;
     std::vector<ComponentPattern> patterns_;
     std::vector<ExplodedView> views_;
+    std::vector<DisplayState> displayStates_;
+    std::string activeDisplay_;
+    void pruneDisplayStates();  // записи исчезнувших вхождений
     OccurrenceId nextOccurrence_ = 1;
     MateId nextMate_ = 1;
     // Идентификаторы сопряжений внешних подсборок (не сохраняются: файл подсборки читается
@@ -1901,14 +1996,19 @@ TopLoc_Location toLocation(const Transform& t);
 kernel::Result<Transform> fromLocation(const TopLoc_Location& location);
 
 // Мировые положения вхождений верхнего уровня в разнесённом виде: шаг s (с 0) выполнен на
-// clamp(progress − s, 0, 1); смещения шагов суммируются. Документ не меняется.
+// clamp(progress − s, 0, 1) (sequential = false — clamp(progress, 0, 1) у всех шагов); движения
+// шагов составляются в порядке шагов (Linear — перенос, Rotate — поворот вокруг оси с переносом
+// вдоль неё, Radial — перенос от оси к опорной точке вхождения: центру габаритного ящика собранного
+// вхождения). Документ не меняется. Ошибки InvalidInput: поля шага, вхождение не верхнего уровня,
+// Radial: вхождение лежит на оси или без геометрии.
 kernel::Result<std::map<OccurrenceId, Transform>> explodedPlacements(const AssemblyDocument& document,
                                                                      const ExplodedView& view, double progress);
-// Смещения вложенных вхождений (шаги ExplodeStep::nested) при том же progress: ключ — полный
-// путь, значение — смещение в мировой СК (смещения одного пути из разных шагов суммируются).
+// Движения вложенных вхождений (шаги ExplodeStep::nested) при том же progress: ключ — полный
+// путь, значение — жёсткое движение в мировой СК (движения одного пути из разных шагов
+// составляются в порядке шагов). Деталь пути получает motion * положение.
 // Ошибка InvalidInput — путь не существует или короче 2.
-kernel::Result<std::map<OccurrencePath, Vec3>> explodedNestedOffsets(const AssemblyDocument& document,
-                                                                     const ExplodedView& view, double progress);
+kernel::Result<std::map<OccurrencePath, Transform>> explodedNestedMotions(const AssemblyDocument& document,
+                                                                         const ExplodedView& view, double progress);
 
 // CSV таблицы исполнений сборки — тем же кодом, что у деталей (modeling::configurationTableToCsv,
 // configurationTableFromCsv: «;», RFC 4180, CRLF, BOM, десятичная запятая). Заголовок:
@@ -1923,5 +2023,61 @@ std::string configurationTableToCsv(const AssemblyDocument& document, const Asse
 // неизвестное или неоднозначное имя вхождения/сопряжения. Значения проверяет setConfigurationTable.
 kernel::Result<AssemblyConfigurationTable> configurationTableFromCsv(const AssemblyDocument& document,
                                                                      std::string_view csv);
+
+
+// ---- разнос по сопряжениям, линии разноса, анимация (explode.cpp, docs/assembly/EXPLODE.md)
+
+struct AutoExplodeOptions {
+    enum class Mode { ByMates, Radial };
+    Mode mode = Mode::ByMates;
+    double gap = 10.0;        // мм: зазор между соседними деталями после разноса
+    double minDistance = 0.0; // мм: наименьший перенос шага
+    // Radial: ось (прямая через pivot) и расстояние; при ByMates не используются.
+    Vec3 pivot = Vec3::Zero();
+    Vec3 axis = Vec3::UnitZ();
+    double radialDistance = 50.0;
+    std::string name = "Auto";
+};
+
+// Разнесённый вид, построенный по сопряжениям: опорное вхождение — первое закреплённое (иначе первое);
+// вхождения упорядочены обходом графа сопряжений в ширину от опорного; шаг вхождения переносит его
+// и все вхождения, подчинённые ему в обходе, вдоль оси сопряжения с родителем (Concentric и
+// Coincident/Distance по осям и цилиндрам — ось; по плоскостям — нормаль; иначе — прямая от центра
+// родителя) в сторону от родителя на величину, при которой габаритные ящики вдоль направления
+// разведены на gap. Вхождения без сопряжений с графом — радиально от центра опорного.
+// Radial: один шаг ExplodeKind::Radial для всех вхождений, кроме лежащих на оси.
+// Ошибки InvalidInput: нет неподавленных вхождений верхнего уровня / геометрии.
+kernel::Result<ExplodedView> autoExplodedView(const AssemblyDocument& document, const AutoExplodeOptions& options = {});
+
+// Линия разноса: путь опорной точки (центр габаритного ящика собранного вхождения) от собранного
+// положения до положения при progress, ломаная в мировой СК. Тип линии чертежа — ГОСТ 2.303,
+// тонкая штрихпунктирная (kExplodeLineType).
+struct ExplodeLine {
+    OccurrencePath path;  // вхождение верхнего уровня (длина 1) или вложенное
+    std::string pathName;
+    std::vector<Vec3> points;  // не меньше двух
+};
+inline constexpr const char* kExplodeLineType = "dashDotThin";
+
+struct ExplodeLineOptions {
+    double extension = 0.0;  // мм: продление прямых траекторий в обе стороны
+    int arcSegments = 32;    // сегментов на полный шаг Rotate (≥ 2)
+};
+
+// Линии всех вхождений, которые двигают шаги вида (по одной на вхождение). progress как у
+// explodedPlacements. Ошибки — как у explodedPlacements и explodedNestedMotions.
+kernel::Result<std::vector<ExplodeLine>> explodeLines(const AssemblyDocument& document, const ExplodedView& view,
+                                                      double progress, const ExplodeLineOptions& options = {});
+
+// Прогресс вида в момент t секунд анимации (0..duration): с ускорением easing; assemble = true — сборка
+// (прогресс убывает от fullProgress до 0). t вне диапазона зажимается.
+double explodeProgressAt(const ExplodedView& view, double t, bool assemble);
+// Кадры анимации: прогресс на каждом кадре, fps ≥ 1; первый кадр — начало, последний — конец.
+std::vector<double> explodeAnimationFrames(const ExplodedView& view, int fps, bool assemble);
+
+// Таблица исполнений сборки в XLSX (один лист; тем же писателем, что таблица параметров детали,
+// modeling::configurationTableToXlsx, без внешних библиотек). Столбцы — как в CSV.
+kernel::Result<std::string> configurationTableToXlsx(const AssemblyDocument& document, const AssemblyConfigurationTable& table);
+kernel::Result<AssemblyConfigurationTable> configurationTableFromXlsx(const AssemblyDocument& document, std::string_view xlsx);
 
 }  // namespace bendcore::assembly_v2

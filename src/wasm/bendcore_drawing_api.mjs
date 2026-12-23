@@ -115,6 +115,14 @@ export class DrawingHandle {
     return this.#call('checkModel');
   }
 
+  /**
+   * Draws an assembly exploded: {view: index | null, progress?} (null: assembled; no progress: the full course).
+   * The views get the explode lines, thin dash-dot (GOST 2.303), when the view has them on. Returns the update report.
+   */
+  setAssemblyExplode(options) {
+    return this.#call('setAssemblyExplode', text(options));
+  }
+
   /** Updates the drawing from the current model: report of changed and dangling dimensions. */
   updateFromModel() {
     return this.#call('updateFromModel');

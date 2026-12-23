@@ -580,6 +580,8 @@ export class DrawingHandle {
   setConfigurationCell(row: number, column: number, value: string | number): StalenessReport & { configurations: ConfigurationTableInfo };
   setModelProperties(properties: Partial<ModelProperties>): UpdateReport;
   checkModel(): StalenessReport;
+  /** Draws an assembly exploded (view index, null: assembled; progress omitted: the full course). */
+  setAssemblyExplode(options: { view: number | null; progress?: number }): UpdateReport;
   updateFromModel(): UpdateReport;
   addSheet(options?: SheetOptions): string;
   removeSheet(sheet: string): EditResult;

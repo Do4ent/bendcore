@@ -26,6 +26,8 @@ export function assemblyTableInput(t: AssemblyConfigurationTableInfo): AssemblyT
   };
 }
 
+const COLUMN_KINDS = new Set(['suppression', 'configuration', 'mateValue', 'fixed', 'placement', 'color', 'patternCount']);
+
 /** Key of a column in a <select>: "suppression:3", "configuration:2", "mateValue:7". */
 export const assemblyColumnKey = (c: AssemblyConfigurationColumn): string => `${c.kind}:${c.target}`;
 
@@ -34,10 +36,13 @@ export function assemblyColumnFromKey(key: string): AssemblyConfigurationColumn 
   if (i < 0) return null;
   const kind = key.slice(0, i);
   const target = Number(key.slice(i + 1));
-  if (kind !== 'suppression' && kind !== 'configuration' && kind !== 'mateValue') return null;
+  if (!COLUMN_KINDS.has(kind)) return null;
   if (!Number.isInteger(target) || target < 0) return null;
-  return { kind, target };
+  return { kind: kind as AssemblyConfigurationColumn['kind'], target };
 }
+
+/** Patterns that have an instance count a configuration can set. */
+const COUNTED_PATTERNS = new Set(['Linear', 'Circular', 'Curve', 'Chain']);
 
 /** Mate types with a value a configuration can set (distance mm, angle degrees, gear ratio). */
 const VALUE_MATES = new Set(['distance', 'angle', 'gear']);
@@ -65,6 +70,19 @@ export function availableAssemblyColumns(t: AssemblyTableInput, state: AssemblyS
   for (const m of state.mates) {
     if (!VALUE_MATES.has(m.type)) continue;
     const c: AssemblyConfigurationColumn = { kind: 'mateValue', target: m.id };
+    if (!has(c)) out.push(c);
+  }
+  // Level 2: fixation and position of the top-level components, colour of any component (formats v20).
+  for (const o of state.occurrences) {
+    if (o.pattern !== null) continue;
+    for (const kind of ['fixed', 'placement', 'color'] as const) {
+      const c: AssemblyConfigurationColumn = { kind, target: o.id };
+      if (!has(c)) out.push(c);
+    }
+  }
+  for (const p of state.patterns ?? []) {
+    if (!COUNTED_PATTERNS.has(p.kind)) continue;
+    const c: AssemblyConfigurationColumn = { kind: 'patternCount', target: p.id };
     if (!has(c)) out.push(c);
   }
   return out;

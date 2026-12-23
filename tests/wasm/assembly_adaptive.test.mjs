@@ -3,7 +3,7 @@
 // top face of the housing (z = 20) and is mated to the underside of a fixed plate at z = Z; the length L of the rod is
 // adaptive, so after the solve L = Z - 20 and the volume is pi 4^2 (Z - 20); the plate moves up by D and the rebuild
 // gives pi 16 (Z - 20 + D). A cycle between two parts is refused with the names of the parts in the message, an
-// unsaved part document travels in the assembly file (version 18).
+// unsaved part document travels in the assembly file (version 21).
 //
 //   node tests/wasm/assembly_adaptive.test.mjs --module <dir with bendcore_assembly.mjs>
 //
@@ -158,12 +158,12 @@ describe('adaptive parts', () => {
     });
   });
 
-  test('file version 18 keeps the adaptive mark and the value', () => {
+  test('file version 21 keeps the adaptive mark and the value', () => {
     withDoc((doc) => {
       const s = scene(doc);
       doc.solveAdaptive();
       const text = doc.save();
-      assert.ok(JSON.parse(text).version >= 18);
+      assert.ok(JSON.parse(text).version >= 21);
       const again = kernel.loadDocument(text).document;
       try {
         const def = again.state().definitions.find((d) => d.name === 'Rod');

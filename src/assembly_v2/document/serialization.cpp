@@ -662,6 +662,31 @@ Status AssemblyDocument::mergeExternalImpl(DefinitionId target, const AssemblyDo
             definitions_[map[i]].occurrences.push_back(std::move(o));
         }
     }
+    // Гибкие вхождения состава: флаг и положения их деталей переносятся (ключи — по новым ID), иначе
+    // детали вложенной гибкой подсборки вернулись бы в положения определения. Решаются такие
+    // вхождения только в документе-источнике (в этом документе они вложены), здесь положения хранятся.
+    for (std::size_t i = 0; i < sub.definitions_.size(); ++i) {
+        if (sub.definitions_[i].kind != DefinitionKind::Assembly) continue;
+        for (const Occurrence& so : sub.definitions_[i].occurrences) {
+            if (!so.flexible) continue;
+            auto self = idMap.find(so.id);
+            if (self == idMap.end()) continue;
+            Occurrence* o = findOccurrenceMutable(self->second);
+            if (!o || definitions_[o->definition].kind != DefinitionKind::Assembly) continue;
+            o->flexible = true;
+            for (const auto& [key, pose] : so.flexComponents) {
+                OccurrencePath mapped;
+                bool known = true;
+                for (OccurrenceId id : key) {
+                    auto it = idMap.find(id);
+                    if (it == idMap.end()) known = false;
+                    else mapped.push_back(it->second);
+                }
+                if (known) o->flexComponents[std::move(mapped)] = pose;
+            }
+            syncFlexible(*o);
+        }
+    }
     // Сопряжения подсборки (её файла и вложенных определений) — сопряжения определения: решаются,
     // когда вхождение подсборки гибкое. Только для чтения, в файл документа не пишутся.
     auto importMates = [&](const std::vector<DocumentMate>& from, DefinitionId into) {
@@ -982,7 +1007,7 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                 }
                 // v17: the document of a part made in the assembly (no source file) with its external references.
                 if (d.source.empty() && d.partDocument) j["partDocument"] = *d.partDocument;
-                // v18: the document of a part with a file that was edited in the context and is not saved to its file yet.
+                // v21: the document of a part with a file that was edited in the context and is not saved to its file yet.
                 if (!d.source.empty() && d.partDocument && splitConfigurationSource(d.source).second.empty()) {
                     const auto pending = pendingSources_.find(d.source);
                     if (pending != pendingSources_.end() && pending->second && (pending->second == d.partDocument || *pending->second == *d.partDocument))
@@ -1056,6 +1081,12 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
             json steps = json::array();
             for (const ExplodeStep& s : v.steps) {
                 json step = {{"occurrences", s.occurrences}, {"direction", vec(s.direction)}, {"distance", s.distance}};
+                if (s.kind != ExplodeKind::Linear) {
+                    step["kind"] = toString(s.kind);
+                    step["pivot"] = vec(s.pivot);
+                    step["axis"] = vec(s.axis);
+                    if (s.kind == ExplodeKind::Rotate) step["angle"] = s.angle;
+                }
                 if (!s.nested.empty()) {
                     json nested = json::array();
                     for (const OccurrencePath& path : s.nested) {
@@ -1067,9 +1098,35 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                 }
                 steps.push_back(std::move(step));
             }
-            views.push_back({{"name", v.name}, {"steps", std::move(steps)}});
+            json view = {{"name", v.name}, {"steps", std::move(steps)}};
+            if (!v.sequential) view["sequential"] = false;
+            if (!v.showLines) view["showLines"] = false;
+            if (!(v.animation == ExplodeAnimation{}))
+                view["animation"] = {{"duration", v.animation.duration}, {"easing", toString(v.animation.easing)}};
+            views.push_back(std::move(view));
         }
         doc["explodedViews"] = std::move(views);
+
+        // Display states (v20): independent of the configurations, stored by name.
+        if (!displayStates_.empty()) {
+            json states = json::array();
+            for (const DisplayState& st : displayStates_) {
+                json entries = json::array();
+                for (const DisplayEntry& e : st.entries) {
+                    json p = json::array();
+                    for (std::size_t k = 0; k < e.path.size(); ++k) p.push_back(k == 0 ? e.path[0] : localId(e.path[k]));
+                    json ej = {{"path", std::move(p)}};
+                    if (e.visible) ej["visible"] = *e.visible;
+                    if (e.color) ej["color"] = colorJson(e.color);
+                    if (e.opacity) ej["opacity"] = *e.opacity;
+                    if (e.style) ej["style"] = toString(*e.style);
+                    entries.push_back(std::move(ej));
+                }
+                states.push_back({{"name", st.name}, {"entries", std::move(entries)}});
+            }
+            doc["displayStates"] = std::move(states);
+            if (!activeDisplay_.empty()) doc["activeDisplayState"] = activeDisplay_;
+        }
 
         if (!meshes_.empty()) {
             json meshes = json::array();
@@ -1253,6 +1310,7 @@ public:
             readMates(j);
             readPatterns(j);
             readViews(j);
+            readDisplayStates(j);
             readMeshes(j);
             readSavedViews(j);
             readAnalysis(j);
@@ -1350,7 +1408,7 @@ private:
                                                    : Result<PartData>(Error{ErrorCode::InvalidInput, "no part resolver"});
             if (d.contains("pendingPartDocument")) {
                 // The unsaved document of the part (edited in the context): it replaces the file of the source.
-                if (version_ < 18) bad("part '" + def.name + "': pendingPartDocument needs format version 18");
+                if (version_ < 21) bad("part '" + def.name + "': pendingPartDocument needs format version 21");
                 if (!d.at("pendingPartDocument").is_string()) bad("part '" + def.name + "': pendingPartDocument must be a string");
                 const std::string pendingText = d.at("pendingPartDocument").get<std::string>();
                 auto parsed = modeling::PartDocument::fromJson(pendingText, modeling::partRegistry());
@@ -1436,7 +1494,7 @@ private:
             occ.suppressed = flag(o, "suppressed");
             occ.designation = text(o, "designation");
             // Гибкая подсборка (v7): положения компонентов читаются после внешних подсборок.
-            occ.flexible = version_ >= 7 && parent == 0 && flag(o, "flexible");
+            occ.flexible = version_ >= 7 && (parent == 0 || version_ >= 20) && flag(o, "flexible");
             if (occ.flexible && o.contains("flex")) pendingFlex_[occ.id] = &o.at("flex");
             doc_->definitions_[parent].occurrences.push_back(std::move(occ));
         }
@@ -1478,7 +1536,8 @@ private:
         }
         readOccurrences(field(j, "occurrences"), 0);
         for (const auto& [id, d] : assemblies)
-            if (doc_->definitions_[id].source.empty()) readOccurrences(d->contains("occurrences") ? d->at("occurrences") : json::array(), id);
+            // No ternary here: it would copy the list, and pendingFlex_ keeps pointers into it.
+            if (doc_->definitions_[id].source.empty() && d->contains("occurrences")) readOccurrences(d->at("occurrences"), id);
         // Циклы подсборок (повреждённый файл).
         for (const Definition& d : doc_->definitions_)
             for (const Occurrence& o : d.occurrences)
@@ -1537,9 +1596,11 @@ private:
             Occurrence* top = doc_->findOccurrenceMutable(id);
             if (!top) continue;
             if (!flex->is_array()) bad("flex of occurrence " + std::to_string(id) + " must be an array");
+            // A flexible occurrence inside an embedded subassembly (v20): its path starts in that definition.
+            const DefinitionId container = doc_->parentOf(id).value_or(0);
             for (const json& c : *flex) {
                 std::string error;
-                OccurrencePath path = decodePath(field(c, "path"), error);
+                OccurrencePath path = decodePath(field(c, "path"), error, container);
                 if (!error.empty() || path.size() < 2 || path[0] != id) continue;  // компонента больше нет
                 FlexiblePose pose;
                 pose.placement = placementFrom(field(c, "placement"), version_);
@@ -1934,10 +1995,75 @@ private:
                 }
                 step.direction = vecFrom(field(s, "direction"));
                 step.distance = number(s, "distance");
+                if (s.contains("kind")) {
+                    if (version_ < 20) bad("exploded view '" + view.name + "': step kinds need format version 20");
+                    const std::string kind = text(s, "kind");
+                    const auto k = explodeKindFromString(kind);
+                    if (!k) bad("exploded view '" + view.name + "': unknown step kind '" + kind + "'");
+                    step.kind = *k;
+                    step.pivot = vecFrom(field(s, "pivot"));
+                    step.axis = vecFrom(field(s, "axis"));
+                    if (step.kind == ExplodeKind::Rotate) step.angle = number(s, "angle");
+                }
                 view.steps.push_back(std::move(step));
+            }
+            if (v.contains("sequential") || v.contains("showLines") || v.contains("animation")) {
+                if (version_ < 20) bad("exploded view '" + view.name + "': animation settings need format version 20");
+                if (v.contains("sequential")) view.sequential = !v.at("sequential").is_boolean() || v.at("sequential").get<bool>();
+                if (v.contains("showLines")) view.showLines = !v.at("showLines").is_boolean() || v.at("showLines").get<bool>();
+                if (v.contains("animation")) {
+                    const json& a = v.at("animation");
+                    view.animation.duration = number(a, "duration");
+                    const std::string easing = text(a, "easing", "easeInOut");
+                    const auto e = explodeEasingFromString(easing);
+                    if (!e) bad("exploded view '" + view.name + "': unknown easing '" + easing + "'");
+                    view.animation.easing = *e;
+                    if (!(view.animation.duration > 0.0)) bad("exploded view '" + view.name + "': animation duration must be positive");
+                }
             }
             doc_->views_.push_back(std::move(view));
         }
+    }
+
+    void readDisplayStates(const json& j) {
+        if (!j.contains("displayStates")) return;
+        if (version_ < 20) bad("display states need format version 20");
+        for (const json& st : j.at("displayStates")) {
+            DisplayState state;
+            state.name = text(st, "name");
+            if (state.name.empty()) bad("a display state has no name");
+            for (const DisplayState& other : doc_->displayStates_)
+                if (other.name == state.name) bad("repeated display state '" + state.name + "'");
+            for (const json& e : field(st, "entries")) {
+                DisplayEntry entry;
+                std::string error;
+                // An empty path is the whole assembly.
+                if (!field(e, "path").is_array() || !field(e, "path").empty()) entry.path = decodePath(field(e, "path"), error);
+                if (!error.empty()) {
+                    report_->warnings.push_back("display state '" + state.name + "': " + error);
+                    continue;
+                }
+                if (e.contains("visible")) entry.visible = flag(e, "visible");
+                if (e.contains("color")) entry.color = colorFrom(e.at("color"));
+                if (e.contains("opacity")) {
+                    entry.opacity = number(e, "opacity");
+                    if (!(*entry.opacity >= 0.0 && *entry.opacity <= 1.0)) bad("display state '" + state.name + "': opacity outside [0, 1]");
+                }
+                if (e.contains("style")) {
+                    const std::string style = text(e, "style");
+                    const auto k = displayStyleFromString(style);
+                    if (!k) bad("display state '" + state.name + "': unknown style '" + style + "'");
+                    entry.style = *k;
+                }
+                state.entries.push_back(std::move(entry));
+            }
+            doc_->displayStates_.push_back(std::move(state));
+        }
+        doc_->activeDisplay_ = text(j, "activeDisplayState");
+        if (!doc_->activeDisplay_.empty() &&
+            std::none_of(doc_->displayStates_.begin(), doc_->displayStates_.end(),
+                         [&](const DisplayState& d) { return d.name == doc_->activeDisplay_; }))
+            bad("unknown active display state '" + doc_->activeDisplay_ + "'");
     }
 
     // Справочные сетки (v4): файл встроен, читается и проверяется заново.
@@ -2229,6 +2355,9 @@ private:
             const std::string kind = text(col, "kind");
             const auto k = assemblyColumnKindFromString(kind);
             if (!k) bad("configurations: unknown column kind '" + kind + "'");
+            if (version_ < 20 && (*k == AssemblyColumnKind::Fixed || *k == AssemblyColumnKind::Placement ||
+                                  *k == AssemblyColumnKind::Color || *k == AssemblyColumnKind::PatternCount))
+                bad("configurations: column kind '" + kind + "' needs format version 20");
             column.kind = *k;
             column.target = uid(field(col, "target"), "configuration column target");
             table.columns.push_back(column);
