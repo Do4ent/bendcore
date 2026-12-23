@@ -246,7 +246,7 @@ TEST(AssemblyMotion, CrankSliderStrokeVelocityAndAcceleration) {
         EXPECT_NEAR(s.probes[1].velocity.norm(), w * m.r, 2e-4);
     }
     EXPECT_LT(worstX, 1e-6 * stroke);                 // the deviation from the stroke
-    EXPECT_LT(worstV, 1e-6 * w * m.r * 10);           // velocity: the derivative of the same formula
+    EXPECT_LT(worstV, 1e-6 * stroke);                 // velocity (mm/s): the derivative of the same formula
     EXPECT_LT(worstA, 1e-5 * w * w * m.r * 10);
     EXPECT_LT(worstCrank, 1e-8);
     // The stroke between the dead points is 2 r.
