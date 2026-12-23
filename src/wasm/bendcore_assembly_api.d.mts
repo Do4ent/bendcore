@@ -1323,6 +1323,38 @@ export interface Bom {
   totalParts: number;
 }
 
+export interface StandardPartSpec {
+  family: string;
+  designation: string;
+}
+
+export interface StandardPartInsertSpec extends StandardPartSpec {
+  placement?: { position?: [number, number, number]; rotation?: [number, number, number, number] };
+  fixed?: boolean;
+  beside?: boolean;
+  matchReferences?: boolean;
+}
+
+export interface StandardFamilyInfo {
+  id: string;
+  standard: string;
+  source: string;
+  verification: string;
+  verified: boolean;
+  designations: string[];
+}
+
+export interface StandardPartDescription {
+  designation: string;
+  equivalentDesignation: string;
+  material: string;
+  density: number;
+  volume: number;
+  mass: number;
+  dimensions: Record<string, number>;
+  mateReferences: string[];
+}
+
 export interface FastenerSpec {
   /** Standard id from fastenerCatalog(), e.g. 'iso-4017'. */
   standard: string;
@@ -1767,6 +1799,7 @@ export class AssemblyDocumentHandle {
   configurationBom(): ConfigurationBom;
   findHoles(spec: { part: number[]; insertion: Vec3; radius: number; tolerance?: number }): HoleSite[];
   insertFasteners(spec: FastenerInsertSpec): StackPlacement[];
+  insertStandardPart(spec: StandardPartInsertSpec): { definition: number; occurrence: number };
 }
 
 export interface AssemblyInfo {
@@ -1783,6 +1816,8 @@ export interface AssemblyInfo {
 export class AssemblyKernel {
   info(): AssemblyInfo;
   fastenerCatalog(): FastenerStandardInfo[];
+  standardPartCatalog(): StandardFamilyInfo[];
+  describeStandardPart(spec: StandardPartSpec): StandardPartDescription;
   /** Built-in material library of the kernel (the list of the part page). */
   materials(): LibraryMaterial[];
   describeFastener(spec: FastenerSpec): FastenerDescription;

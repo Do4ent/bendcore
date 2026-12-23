@@ -937,6 +937,8 @@ export const KERNEL_TEMPLATES: readonly (readonly [string, string])[] = [
   ['keyStepFailed', 'key {what} failed'],
   ['keySolids', 'key body has {n} solids'],
   ['occtBearing', 'OCCT failure while building bearing: {what}'],
+  ['occtStandardPart', 'OCCT failure while building standard part: {what}'],
+  ['standardPartNotInCatalogue', 'standard part {family} {designation} is not in the catalogue ({list})'],
   ['occtKey', 'OCCT failure while building key: {what}'],
   ['fastenerFailed', 'fastener {what} failed'],
   ['fastenerSolids', 'fastener body has {n} solids'],

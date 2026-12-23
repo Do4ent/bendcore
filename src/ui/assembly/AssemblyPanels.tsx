@@ -20,6 +20,9 @@ import type {
   FastenerDescription,
   FastenerSpec,
   FastenerStandardInfo,
+  StandardFamilyInfo,
+  StandardPartDescription,
+  StandardPartSpec,
   InterferenceReport,
   MateSpec,
   MateType,
@@ -549,6 +552,91 @@ export const FastenerPanel: React.FC<FastenerPanelProps> = ({ kernel, hole, onCl
       <p className="as-hint">{t('assembly.fasteners.hint')}</p>
       <button type="button" className="as-primary" disabled={!isHole || !screwSpec} onClick={insert} data-testid="fastener-insert">
         {t('assembly.fasteners.insert')}
+      </button>
+    </div>
+  );
+};
+
+// ------------------------------------------------------------------ standard parts
+
+export interface StandardPartPanelProps {
+  /** Assembly module in the WASM worker. */
+  kernel: Remote<AssemblyKernel>;
+  onInsert: (spec: StandardPartSpec) => void;
+}
+
+export const StandardPartPanel: React.FC<StandardPartPanelProps> = ({ kernel, onInsert }) => {
+  const { t } = useI18n();
+  const [catalog, setCatalog] = useState<StandardFamilyInfo[]>([]);
+  useEffect(() => {
+    let live = true;
+    kernel.standardPartCatalog().then((c) => live && setCatalog(c), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [kernel]);
+  const [familyId, setFamilyId] = useState('ball-radial');
+  const [chosen, setChosen] = useState('');
+  const family = catalog.find((f) => f.id === familyId) ?? catalog[0];
+  const designation = family?.designations.includes(chosen) ? chosen : family?.designations[0] ?? '';
+  const specKey = family && designation ? JSON.stringify({ family: family.id, designation }) : '';
+  const [described, setDescribed] = useState<{ key: string; description: StandardPartDescription | null; error: string }>({
+    key: '',
+    description: null,
+    error: '',
+  });
+  useEffect(() => {
+    if (!specKey) return undefined;
+    let live = true;
+    kernel.describeStandardPart(JSON.parse(specKey) as StandardPartSpec).then(
+      (d) => live && setDescribed({ key: specKey, description: d, error: '' }),
+      (e: unknown) => live && setDescribed({ key: specKey, description: null, error: (e as Error).message }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [kernel, specKey]);
+  const description = specKey && described.key === specKey ? described.description : null;
+  const error = specKey && described.key === specKey ? described.error : '';
+  return (
+    <div className="as-panel" data-testid="standard-panel">
+      <h2>{t('assembly.standard.title')}</h2>
+      <label className="as-field">
+        {t('assembly.standard.family')}
+        <select value={family?.id ?? ''} onChange={(e) => setFamilyId(e.target.value)} data-testid="standard-family">
+          {catalog.map((f) => (
+            <option key={f.id} value={f.id}>
+              {caption(t, 'assembly.standardFamily.', f.id)} — {f.standard}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="as-field">
+        {t('assembly.standard.size')}
+        <select value={designation} onChange={(e) => setChosen(e.target.value)} data-testid="standard-size">
+          {family?.designations.map((d) => (
+            <option key={d} value={d}>
+              {d}
+            </option>
+          ))}
+        </select>
+      </label>
+      {description && (
+        <p className="as-muted" data-testid="standard-description">
+          {t('assembly.fasteners.mass', { designation: description.designation, mass: massText(description.mass) })}
+          {family && !family.verified ? t('assembly.fasteners.unverified') : ''}
+        </p>
+      )}
+      {error && <p className="as-warn">{error}</p>}
+      <p className="as-hint">{t('assembly.standard.hint')}</p>
+      <button
+        type="button"
+        className="as-primary"
+        disabled={!description}
+        onClick={() => onInsert(JSON.parse(specKey) as StandardPartSpec)}
+        data-testid="standard-insert"
+      >
+        {t('assembly.standard.insert')}
       </button>
     </div>
   );
