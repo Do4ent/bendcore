@@ -796,3 +796,15 @@ Playwright `tests/e2e-assembly/in_context.spec.ts` (деталь «до гран
 - Таблицы крепежа требуют сверки с официальными изданиями (`FASTENERS.md`, раздел 1); панель
   показывает это у стандарта со статусом `verified = false`.
 - Сквозной тест есть только для Chromium.
+
+## Большие сборки
+
+Вкладка «Анализ → Большие сборки», панель `large-panel` (`docs/assembly/LARGE_ASSEMBLIES.md`).
+
+- `large-pending` — число деталей без BRep; `large-resolve` разбирает все.
+- `large-cache` — кэш тесселяции и уровни детализации: влияет на вид и на сохранение файла. Включён, если открытый
+  файл уже содержит кэш (тогда же открытие облегчённое).
+- Представление: `large-min-size`, `large-fasteners`, `large-internal`, `large-preview` (скрыть исключённые),
+  `large-show-all`, `large-excluded`, `large-save`, список `large-representation` («Применить», «Удалить»).
+- `large-shrinkwrap` — оболочка выбранного компонента верхнего уровня; `large-supplier` — скачать STEP для поставщика.
+- Окно: `data-batches` = «инстансированных,нарисованных,отсечённых», `data-lod` — число нарисованных по уровням.

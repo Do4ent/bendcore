@@ -129,6 +129,8 @@ struct Session {
     a::OccurrenceId dragOccurrence = 0;
     a::OccurrencePath dragPath;  // [occurrence] or the part of a flexible subassembly
     a::Vec3 dragLocal = a::Vec3::Zero();
+    // World placements the page already has (dragMove with changedOnly), by occurrence path.
+    std::map<a::OccurrencePath, a::Transform> dragShown;
     // Collision detection while dragging (docs/assembly/COLLISION.md): built by dragBegin when the
     // collision settings of the document ask for detection or physical movement.
     std::optional<a::CollisionScene> collisionScene;
@@ -3368,6 +3370,7 @@ val asmRedo(std::uint32_t handle) {
 // top-level occurrence ([id]) or a part of a flexible subassembly ([occurrence, ...part]).
 val dragBegin(std::uint32_t handle, const a::OccurrencePath& path, const val& point) {
     return withSession(handle, [&](Session& s) {
+        s.dragShown.clear();
         requireNoDrag(s);
         const a::AssemblyDocument& doc = s.history.document();
         const a::Occurrence* o = doc.findOccurrence(path[0]);
@@ -3413,7 +3416,7 @@ val asmDragBeginComponent(std::uint32_t handle, val path, val point) {
 // physical movement) the move is cut at the contact, or the contacts are reported, or the other
 // components are pushed (docs/assembly/COLLISION.md): collision = {mode, physical, sound, blocked,
 // fraction, contacts, baseline, pushed}; null when detection is off.
-val asmDragMove(std::uint32_t handle, val target) {
+val asmDragMove(std::uint32_t handle, val target, val options) {
     return withSession(handle, [&](Session& s) {
         if (!s.drag) throw InputError("no drag in progress (dragBegin)");
         val out = val::object();
@@ -3446,7 +3449,25 @@ val asmDragMove(std::uint32_t handle, val target) {
         const a::Transform world = take(s.drag->worldPlacement(s.dragPath));
         out.set("placement", transformToJs(world));
         out.set("grabbed", jsVec(world.applyToPoint(s.dragLocal)));
-        out.set("placements", placedToJs(*s.drag, take(s.drag->placedParts(nullptr, nullptr, a::PlacedGeometry::Placements))));
+        std::vector<a::PlacedOccurrence> placed = take(s.drag->placedParts(nullptr, nullptr, a::PlacedGeometry::Placements));
+        // changedOnly: the parts that moved since the previous step (large assemblies).
+        if (present(options) && optionalBool(options, "changedOnly", false, "options")) {
+            if (s.dragShown.empty())
+                for (const a::PlacedOccurrence& p :
+                     take(s.history.document().placedParts(nullptr, nullptr, a::PlacedGeometry::Placements)))
+                    s.dragShown.emplace(p.path, p.world);
+            std::vector<a::PlacedOccurrence> moved;
+            for (a::PlacedOccurrence& p : placed) {
+                const auto it = s.dragShown.find(p.path);
+                if (it != s.dragShown.end() && (it->second.position - p.world.position).norm() < 1e-9 &&
+                    it->second.rotation.angularDistance(p.world.rotation) < 1e-9)
+                    continue;
+                s.dragShown.insert_or_assign(p.path, p.world);
+                moved.push_back(std::move(p));
+            }
+            placed = std::move(moved);
+        }
+        out.set("placements", placedToJs(*s.drag, placed));
         return success(out);
     });
 }
@@ -4387,6 +4408,11 @@ val asmLoadGeometry(std::uint32_t handle) {
         check(s.active().loadGeometry());
         return success(val(true));
     });
+}
+
+// Parts whose B-rep is not parsed yet (cheap: the page refreshes its counter after a pick).
+val asmPendingGeometry(std::uint32_t handle) {
+    return withSession(handle, [&](Session& s) { return success(val(static_cast<double>(s.active().pendingGeometry()))); });
 }
 
 // {name, rules} adds; {id, name, rules} changes.
@@ -5574,6 +5600,7 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmLoad", &asmLoad);
     emscripten::function("asmLoadWith", &asmLoadWith);
     emscripten::function("asmLoadGeometry", &asmLoadGeometry);
+    emscripten::function("asmPendingGeometry", &asmPendingGeometry);
     emscripten::function("asmSetRepresentation", &asmSetRepresentation);
     emscripten::function("asmRemoveRepresentation", &asmRemoveRepresentation);
     emscripten::function("asmEvaluateRules", &asmEvaluateRules);

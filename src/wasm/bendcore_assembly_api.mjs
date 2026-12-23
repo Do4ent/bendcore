@@ -372,8 +372,8 @@ export class AssemblyDocumentHandle {
    * at the contact or the contacts are reported or the other components are pushed (docs/assembly/COLLISION.md);
    * collision = { mode, physical, sound, blocked, fraction, contacts, baseline, pushed }, null when off.
    */
-  dragMove(target) {
-    return this.#call('asmDragMove', target);
+  dragMove(target, options = {}) {
+    return this.#call('asmDragMove', target, options);
   }
 
   /** Commits the drag as one history step. */
@@ -515,6 +515,11 @@ export class AssemblyDocumentHandle {
   /** { meshes: { key: KernelMesh }, occurrences } — meshes in part coordinates, world matrices per occurrence. */
   tessellate(options = {}) {
     return this.#call('asmTessellate', options);
+  }
+
+  /** Parts of a lightweight document whose B-rep is not parsed yet. */
+  pendingGeometry() {
+    return this.#call('asmPendingGeometry');
   }
 
   /** Parses every deferred B-rep of a lightweight document. */

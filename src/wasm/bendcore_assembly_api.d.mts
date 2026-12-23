@@ -1470,6 +1470,8 @@ export class AssemblyDocumentHandle {
   dispose(): void;
   state(): AssemblyState;
   save(options?: { embedGeometry?: boolean; indent?: number; geometryCache?: boolean }): string;
+  /** Lightweight mode: parts whose B-rep is not parsed yet. */
+  pendingGeometry(): number;
   /** Lightweight mode: parses every deferred B-rep. */
   loadGeometry(): boolean;
   setRepresentation(spec: { id?: number; name?: string; rules: SimplifyRules }): number;
@@ -1602,7 +1604,7 @@ export class AssemblyDocumentHandle {
   redo(): void;
   dragBegin(occurrence: number, point: Vec3): { localPoint: Vec3 };
   dragBeginComponent(path: number[], point: Vec3): { localPoint: Vec3 };
-  dragMove(target: Vec3): {
+  dragMove(target: Vec3, options?: { changedOnly?: boolean }): {
     solve: SolveReport;
     placement: Placement;
     grabbed: Vec3;

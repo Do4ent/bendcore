@@ -88,6 +88,12 @@ TEST(LargeAssemblyPerformance, TenThousandOccurrencesFiveHundredParts) {
         o.indent = -1;
         text = doc.toJson(o).value();
         std::cout << "[large] save with caches " << seconds(t0) << " s, " << text.size() / 1048576.0 << " MB\n";
+        // BENDCORE_LARGE_OUT: the file for the WebAssembly measurement
+        // (tests/wasm/assembly_large_performance.mjs), with the ids of the dragged shaft.
+        if (const char* out = std::getenv("BENDCORE_LARGE_OUT")) {
+            std::ofstream(out) << text;
+            std::cout << "[large] dragged occurrence " << shaft << "\n";
+        }
     }
     t0 = std::chrono::steady_clock::now();
     LoadOptions light;

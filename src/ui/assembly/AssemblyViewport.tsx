@@ -409,12 +409,15 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
     const batches = new InstanceBatches();
     scene.add(batches.group);
     const render = () => {
+      const started = performance.now();
       if (batches.update(camera, renderer.domElement.clientHeight)) {
         const st = batches.stats;
         renderer.domElement.parentElement?.setAttribute('data-batches', `${st.items},${st.drawn},${st.culled}`);
         renderer.domElement.parentElement?.setAttribute('data-lod', st.levels.join(','));
       }
       renderer.render(scene, camera);
+      // Time of the last frame on the page thread (distribution of the batches and draw calls).
+      renderer.domElement.parentElement?.setAttribute('data-render-ms', (performance.now() - started).toFixed(1));
       const label = stateRef.current?.label;
       if (label) {
         const p = label.anchor.clone().project(camera);

@@ -93,6 +93,12 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_collision.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_collision PROPERTIES TIMEOUT 300)
+  # Large assemblies: geometry cache (format v23), lightweight open, levels of detail, exclusion
+  # rules, shrinkwrap and the supplier STEP (docs/assembly/LARGE_ASSEMBLIES.md).
+  add_test(NAME wasm_assembly_large
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_large.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_large PROPERTIES TIMEOUT 600)
   # Motion study: motors, laws, samples with velocity and acceleration, collisions along the motion, trajectory
   # as a sketch curve, keyframe animation, format v19 (docs/assembly/MOTION.md).
   add_test(NAME wasm_assembly_motion

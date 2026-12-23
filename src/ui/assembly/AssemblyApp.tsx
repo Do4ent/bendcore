@@ -1207,6 +1207,11 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       if (!doc || !state) return null;
       try {
         const info = await doc.element({ path: pick.path, kind: pick.kind, index: pick.index });
+        if (state.pendingGeometry > 0) {
+          // The pick parsed the part: only the counter is refreshed (a full state is slow on large assemblies).
+          const pending = await doc.pendingGeometry();
+          setState((s) => (s ? { ...s, pendingGeometry: pending } : s));
+        }
         return {
           ref: { path: pick.path, kind: pick.kind, index: pick.index },
           geometry: info.geometry,
@@ -1490,8 +1495,10 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     if (!doc) return;
     dragRunner.schedule(async () => {
       try {
-        const r = await doc.dragMove(target);
-        setParts(r.placements);
+        // Only the parts that moved come back: merged into the list by path.
+        const r = await doc.dragMove(target, { changedOnly: true });
+        const moved = new Map(r.placements.map((p) => [p.path.join('/'), p]));
+        if (moved.size > 0) setParts((list) => list.map((p) => moved.get(p.path.join('/')) ?? p));
         setDragSolve(r.solve);
         setDragCollision(r.collision);
         setDragGrabbed(r.grabbed as V3);
