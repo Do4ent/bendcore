@@ -698,6 +698,7 @@ if(BENDCORE_WITH_OCCT)
   include(cmake/assembly_gearbox.cmake OPTIONAL)
   include(cmake/assembly_piping.cmake OPTIONAL)
   include(cmake/assembly_harness.cmake OPTIONAL)
+  include(cmake/assembly_tolerance.cmake OPTIONAL)
   include(cmake/qa.cmake OPTIONAL)
   include(cmake/wasm_kernel.cmake OPTIONAL)
   # Читатель DXF против писателя bendcore_drawing_v2 и (при BENDCORE_PYTHON_EZDXF) ezdxf.

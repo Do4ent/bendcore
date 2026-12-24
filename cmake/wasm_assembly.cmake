@@ -15,6 +15,10 @@ if(NOT TARGET bendcore_generators)
   message(WARNING "cmake/wasm_assembly.cmake: bendcore_generators is not defined - bendcore_assembly_wasm skipped")
   return()
 endif()
+if(NOT TARGET bendcore_tolerance_chains)
+  message(WARNING "cmake/wasm_assembly.cmake: bendcore_tolerance_chains is not defined - bendcore_assembly_wasm skipped")
+  return()
+endif()
 if(NOT TARGET bendcore_fasteners)
   message(WARNING "cmake/wasm_assembly.cmake: bendcore_fasteners is not defined - bendcore_assembly_wasm skipped")
   return()
@@ -25,7 +29,7 @@ set(BENDCORE_WASM_ASSEMBLY_OUT "${CMAKE_BINARY_DIR}/wasm_assembly")
 set(BENDCORE_WASM_ASSEMBLY_OPT "Oz" CACHE STRING "Optimisation level of bendcore_assembly_wasm (O2, O3, Os, Oz)")
 
 add_executable(bendcore_assembly_wasm ${BENDCORE_WASM_ASSEMBLY_ROOT}/src/wasm/assembly_bindings.cpp)
-target_link_libraries(bendcore_assembly_wasm PRIVATE bendcore_harness bendcore_piping bendcore_generators bendcore_fasteners bendcore_kernel_analysis)  # IGES/3MF, mass, docs/ui/DATA_EXCHANGE.md
+target_link_libraries(bendcore_assembly_wasm PRIVATE bendcore_harness bendcore_tolerance_chains bendcore_piping bendcore_generators bendcore_fasteners bendcore_kernel_analysis)  # IGES/3MF, mass, docs/ui/DATA_EXCHANGE.md
 target_compile_options(bendcore_assembly_wasm PRIVATE -${BENDCORE_WASM_ASSEMBLY_OPT})
 set_target_properties(bendcore_assembly_wasm PROPERTIES
   OUTPUT_NAME bendcore_assembly
@@ -54,6 +58,11 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_document.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_document PROPERTIES TIMEOUT 600)
+  # Dimension chains: the hand calculation of a three-link chain (docs/assembly/TOLERANCE_CHAINS.md).
+  add_test(NAME wasm_assembly_tolerance_chains
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_tolerance_chains.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_tolerance_chains PROPERTIES TIMEOUT 300)
   # Flexible subassemblies: the law of motion against the flat assembly and formulas, two
   # occurrences in different positions, the Rigid/Flexible switch, nested exploded steps
   # (docs/assembly/ASSEMBLY_DOCUMENT.md, section 16).

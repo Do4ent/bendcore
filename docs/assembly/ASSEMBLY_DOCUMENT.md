@@ -1496,3 +1496,11 @@ B1b добавляет: `Definition::adaptive` (сводка адаптивны�
 glTF сборки с инстансингом, STEP набором файлов с внешними ссылками и по состояниям отображения —
 `docs/assembly/EXCHANGE.md`. Методы документа: `toXcafDisplay`, `exportStepDisplay`, `exportStepSet`,
 `importStepSet` (`src/assembly_v2/document/interop.cpp`).
+
+## 25. Размерные цепи (E3)
+
+Формат v30: `toleranceChains` и `dimensionTolerances` (описание полей, расчёт и API —
+`docs/assembly/TOLERANCE_CHAINS.md`). Миграция: в файлах версий до 30 этих массивов нет, цепей у
+документа нет; файл с `toleranceChains` и версией меньше 30 отклоняется. Ссылки звеньев на
+компоненты, которых больше нет, читаются как записано и диагностируются при расчёте.
+
