@@ -92,6 +92,7 @@ struct Key {
     std::shared_ptr<const modeling::NamedShape> elementMap;
     FastenerProperties properties;  // name «Шпонка», designation «Шпонка 2-10×8×32 ГОСТ 23360-78»
     std::vector<std::pair<std::string, double>> dimensions;  // b, h, l, s, t1, t2
+    std::optional<StandardSource> standard;  // table row (F5a)
 
     std::optional<double> dimension(const std::string& key) const;
 };

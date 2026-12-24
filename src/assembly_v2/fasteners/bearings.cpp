@@ -5,6 +5,7 @@
 #include <bendcore/assembly_v2/bearings.hpp>
 
 #include "part_model.hpp"
+#include "table_access.hpp"
 
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -28,42 +29,8 @@ using namespace detail;
 
 namespace {
 
-// Таблица ISO 15 (d, D, B, r_s min) по серии; номер — две последние цифры обозначения.
-struct CatalogueRow {
-    int code;  // 0…12
-    double D, B, r;
-};
-
-// Серия 10 (ГОСТ 8338: особо лёгкая 100), 02 (лёгкая 200), 03 (средняя 300).
-const std::map<BearingSeries, std::vector<CatalogueRow>>& catalogue() {
-    static const std::map<BearingSeries, std::vector<CatalogueRow>> t{
-        {BearingSeries::ExtraLight,
-         {{0, 26, 8, 0.3}, {1, 28, 8, 0.3}, {2, 32, 9, 0.3}, {3, 35, 10, 0.3}, {4, 42, 12, 0.6},
-          {5, 47, 12, 0.6}, {6, 55, 13, 1}, {7, 62, 14, 1}, {8, 68, 15, 1}, {9, 75, 16, 1},
-          {10, 80, 16, 1}, {11, 90, 18, 1.1}, {12, 95, 18, 1.1}}},
-        {BearingSeries::Light,
-         {{0, 30, 9, 0.6}, {1, 32, 10, 0.6}, {2, 35, 11, 0.6}, {3, 40, 12, 0.6}, {4, 47, 14, 1},
-          {5, 52, 15, 1}, {6, 62, 16, 1}, {7, 72, 17, 1.1}, {8, 80, 18, 1.1}, {9, 85, 19, 1.1},
-          {10, 90, 20, 1.1}, {11, 100, 21, 1.5}, {12, 110, 22, 1.5}}},
-        {BearingSeries::Medium,
-         {{0, 35, 11, 0.6}, {1, 37, 12, 1}, {2, 42, 13, 1}, {3, 47, 14, 1}, {4, 52, 15, 1.1},
-          {5, 62, 17, 1.1}, {6, 72, 19, 1.1}, {7, 80, 21, 1.5}, {8, 90, 23, 1.5}, {9, 100, 25, 1.5},
-          {10, 110, 27, 2}, {11, 120, 29, 2}, {12, 130, 31, 2.1}}},
-    };
-    return t;
-}
-
-// Диаметр отверстия по двум последним цифрам обозначения (ГОСТ 3189: 00 — 10, 01 — 12,
-// 02 — 15, 03 — 17, от 04 — 5·n).
-double boreOf(int code) {
-    switch (code) {
-        case 0: return 10;
-        case 1: return 12;
-        case 2: return 15;
-        case 3: return 17;
-        default: return 5.0 * code;
-    }
-}
+// Catalogue: data/standards/ball-radial.json (ISO 15, series of dimensions 10, 02, 03).
+constexpr const char* kBallTable = "ball-radial";
 
 std::string numbersText() {
     std::string s;
@@ -71,18 +38,15 @@ std::string numbersText() {
     return s;
 }
 
-BallBearingRow rowOf(BearingSeries series, const CatalogueRow& c) {
+BallBearingRow rowOf(const data::TableRow& t) {
     BallBearingRow r;
-    r.series = series;
-    r.number = static_cast<int>(series) * 100 + c.code;
-    const char* isoSeries = series == BearingSeries::ExtraLight ? "60" : series == BearingSeries::Light ? "62" : "63";
-    char buf[16];
-    std::snprintf(buf, sizeof buf, "%s%02d", isoSeries, c.code);
-    r.iso = buf;
-    r.d = boreOf(c.code);
-    r.D = c.D;
-    r.B = c.B;
-    r.r = c.r;
+    r.number = std::stoi(t.designation);
+    r.series = static_cast<BearingSeries>(r.number / 100);
+    r.iso = t.aliases.front();
+    r.d = t.number("d");
+    r.D = t.number("D");
+    r.B = t.number("B");
+    r.r = t.number("r");
     return r;
 }
 
@@ -163,27 +127,20 @@ bool parseNumber(const std::string& s, double& out) {
 
 std::vector<int> ballBearingNumbers() {
     std::vector<int> out;
-    for (const auto& [series, rows] : catalogue())
-        for (const CatalogueRow& c : rows) out.push_back(static_cast<int>(series) * 100 + c.code);
+    for (const data::TableRow& r : data::table(kBallTable)->rows) out.push_back(std::stoi(r.designation));
     return out;
 }
 
 kernel::Result<BallBearingRow> ballBearingRow(int number) {
-    const int s = number / 100, code = number % 100;
-    for (const auto& [series, rows] : catalogue()) {
-        if (static_cast<int>(series) != s) continue;
-        for (const CatalogueRow& c : rows)
-            if (c.code == code) return rowOf(series, c);
-    }
+    for (const data::TableRow& r : data::table(kBallTable)->rows)
+        if (std::stoi(r.designation) == number) return rowOf(r);
     return kernel::Result<BallBearingRow>::failure(
         ErrorCode::Unsupported, "ball bearing " + std::to_string(number) + " is not in the catalogue (GOST 8338: " + numbersText() + ")");
 }
 
 kernel::Result<BallBearingRow> ballBearingRow(BearingSeries series, double d) {
-    auto it = catalogue().find(series);
-    if (it != catalogue().end())
-        for (const CatalogueRow& c : it->second)
-            if (std::abs(boreOf(c.code) - d) < 1e-9) return rowOf(series, c);
+    for (const data::TableRow& r : data::table(kBallTable)->rows)
+        if (std::stoi(r.designation) / 100 == static_cast<int>(series) && std::abs(r.number("d") - d) < 1e-9) return rowOf(r);
     return kernel::Result<BallBearingRow>::failure(ErrorCode::Unsupported,
                                                    "ball bearing with bore " + partNum(d) + " mm is not in the catalogue series " +
                                                        std::to_string(static_cast<int>(series) * 100) + " (GOST 8338: " +
@@ -191,10 +148,11 @@ kernel::Result<BallBearingRow> ballBearingRow(BearingSeries series, double d) {
 }
 
 BearingTableInfo bearingTableInfo() {
-    return {"ГОСТ 8338-75 / ISO 15",
-            "ISO 15 (серии размеров 10, 02, 03; d, D, B, r_s min) по памяти; ГОСТ 8338-75 — те же d, D, B",
-            "требует сверки с официальным изданием (ГОСТ 8338-75 приводит r по своей таблице — сверить с r_s min ISO 15)",
-            false};
+    const auto table = data::table(kBallTable);
+    return {"ГОСТ 8338-75 / ISO 15", "ISO 15 (серии размеров 10, 02, 03; d, D, B, r_s min) по памяти; ГОСТ 8338-75 — те же d, D, B",
+            verificationText(table->verification,
+                             "требует сверки с официальным изданием (ГОСТ 8338-75 приводит r по своей таблице — сверить с r_s min ISO 15)"),
+            table->verification.verified};
 }
 
 kernel::Result<BallBearingInternals> ballBearingInternals(const BallBearingRow& row) {
@@ -340,6 +298,7 @@ kernel::Result<Bearing> makeBallBearing(int number) {
         b.properties.mass = b.properties.volume * 1e-9 * b.properties.density;
         b.dimensions = {{"d", R.d},   {"D", R.D},     {"B", R.B}, {"r", R.r},
                         {"Dw", I.Dw}, {"Dpw", I.Dpw}, {"Z", static_cast<double>(I.Z)}};
+        b.standard = standardSource(kBallTable, std::to_string(R.number), 0.0);
         return b;
     } catch (const PartFailure& e) {
         return kernel::Result<Bearing>::failure(e.code, e.message);
@@ -349,7 +308,11 @@ kernel::Result<Bearing> makeBallBearing(int number) {
     }
 }
 
-PartData toPartData(const Bearing& bearing) { return PartData{bearing.shape, bearing.elementMap}; }
+PartData toPartData(const Bearing& bearing) {
+    PartData d{bearing.shape, bearing.elementMap};
+    d.standard = bearing.standard;
+    return d;
+}
 
 PartProperties toPartProperties(const Bearing& bearing) {
     PartProperties p;

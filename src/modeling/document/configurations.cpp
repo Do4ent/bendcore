@@ -72,7 +72,7 @@ Status PartDocument::validateTable(const ConfigurationTable& t) const {
                     }
                     break;
                 case ConfigurationColumnKind::Material: {
-                    const auto& lib = kernel::builtInMaterials();
+                    const auto& lib = kernel::materialCatalogue();
                     const bool known = std::any_of(lib.begin(), lib.end(), [&](const kernel::Material& m) { return m.id == cell; });
                     if (!known) {
                         return fail(ErrorCode::InvalidInput,
@@ -237,7 +237,7 @@ std::vector<ConfigurationCheck> PartDocument::checkConfigurations() {
 namespace {
 
 const kernel::Material* libraryMaterial(const std::string& id) {
-    for (const kernel::Material& m : kernel::builtInMaterials())
+    for (const kernel::Material& m : kernel::materialCatalogue())
         if (m.id == id) return &m;
     return nullptr;
 }

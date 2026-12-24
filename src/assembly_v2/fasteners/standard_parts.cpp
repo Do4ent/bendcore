@@ -1,11 +1,12 @@
 // Реестр и модели стандартных изделий уровня 2 (standard_parts.hpp, docs/assembly/FASTENERS.md,
-// разделы 10–13): каталоги по памяти (требуют сверки), модели OCCT с ролями граней, ссылками
+// разделы 10–13): каталоги data/standards/*.json (значения по памяти требуют сверки), модели OCCT с ролями граней, ссылками
 // сопряжений и массой.
 
 #include <bendcore/assembly_v2/standard_parts.hpp>
 
 #include "families_internal.hpp"
 #include "part_model.hpp"
+#include "table_access.hpp"
 
 #include <bendcore/kernel/shape.hpp>
 
@@ -92,120 +93,44 @@ constexpr double kPi = std::numbers::pi;
 constexpr double kClearance = 0.02;  // радиальный зазор тел качения, мм
 constexpr double kAxialGap = 0.05;   // торец ролика — борт, мм
 
-// ---------------------------------------------------------------- каталоги
+// ---------------------------------------------------------------- строки таблиц
 
+// Views of the rows of data/standards/*.json used by the models.
 struct BearingRow3 {
-    const char* key;
-    double d, D, B, r;
+    std::string key;
+    double d = 0, D = 0, B = 0, r = 0;
 };
-
-// ISO 15 серия размеров 30 (NN30xx): d, D, B, r_s min.
-const std::vector<BearingRow3>& doubleRowRows() {
-    static const std::vector<BearingRow3> t{
-        {"NN3005", 25, 47, 16, 0.6},  {"NN3006", 30, 55, 19, 1},   {"NN3007", 35, 62, 20, 1},
-        {"NN3008", 40, 68, 21, 1},    {"NN3009", 45, 75, 23, 1},   {"NN3010", 50, 80, 23, 1},
-        {"NN3011", 55, 90, 26, 1.1},  {"NN3012", 60, 95, 26, 1.1}};
-    return t;
-}
-
-// ISO 1206 / ГОСТ 4657, серия размеров 49 (NA49xx): d, D, B, r_s min.
-const std::vector<BearingRow3>& needleRows() {
-    static const std::vector<BearingRow3> t{
-        {"NA4904", 20, 37, 17, 0.3}, {"NA4905", 25, 42, 17, 0.3}, {"NA4906", 30, 47, 17, 0.3},
-        {"NA4907", 35, 55, 20, 0.6}, {"NA4908", 40, 62, 22, 0.6}, {"NA4909", 45, 68, 22, 0.6},
-        {"NA4910", 50, 72, 22, 0.6}, {"NA4911", 55, 80, 25, 1},   {"NA4912", 60, 85, 25, 1}};
-    return t;
-}
-
-// ISO 104 / ГОСТ 7872: d, D, T (высота), r_s min. Обозначения ГОСТ 81xx/82xx ↔ ISO 511xx/512xx.
 struct ThrustRow {
-    const char* gost;
-    const char* iso;
-    double d, D, T, r;
+    std::string gost, iso;
+    double d = 0, D = 0, T = 0, r = 0;
 };
-const std::vector<ThrustRow>& thrustRows() {
-    static const std::vector<ThrustRow> t{
-        {"8104", "51104", 20, 35, 10, 0.3}, {"8105", "51105", 25, 42, 11, 0.6}, {"8106", "51106", 30, 47, 11, 0.6},
-        {"8107", "51107", 35, 52, 12, 0.6}, {"8108", "51108", 40, 60, 13, 0.6}, {"8109", "51109", 45, 65, 14, 0.6},
-        {"8110", "51110", 50, 70, 14, 0.6}, {"8111", "51111", 55, 78, 16, 0.6}, {"8112", "51112", 60, 85, 17, 1},
-        {"8204", "51204", 20, 40, 14, 0.6}, {"8205", "51205", 25, 47, 15, 0.6}, {"8206", "51206", 30, 52, 16, 0.6},
-        {"8207", "51207", 35, 62, 18, 1},   {"8208", "51208", 40, 68, 19, 1},   {"8209", "51209", 45, 73, 20, 1},
-        {"8210", "51210", 50, 78, 22, 1},   {"8211", "51211", 55, 90, 25, 1},   {"8212", "51212", 60, 95, 26, 1}};
-    return t;
-}
-
-// ГОСТ 5720 / ISO 15: двухрядные сферические 12xx (d, D, B, r как у серии 02) и 13xx (серия 03).
-std::vector<std::string> selfAligningKeys() {
-    std::vector<std::string> out;
-    for (int series : {12, 13})
-        for (int code = 4; code <= 12; ++code) {
-            char buf[8];
-            std::snprintf(buf, sizeof buf, "%d%02d", series, code);
-            out.push_back(buf);
-        }
-    return out;
-}
-
 // DIN 471 / 472 (и по тем же размерам — ГОСТ 13942 / 13943): d1 — номинальный диаметр вала
 // (отверстия), s — толщина, d3 — диаметр кольца в свободном состоянии, a — радиальный размер
 // проушины, b — наибольшая ширина, d5 — диаметр отверстия проушины, d2 — диаметр канавки.
 struct CirclipRow {
-    double d1, s, d3, a, b, d5, d2;
+    double d1 = 0, s = 0, d3 = 0, a = 0, b = 0, d5 = 0, d2 = 0;
 };
-const std::vector<CirclipRow>& shaftCirclips() {
-    static const std::vector<CirclipRow> t{
-        {10, 1, 9.3, 3.3, 1.8, 1.5, 9.6},       {12, 1, 11, 3.3, 1.8, 1.7, 11.5},
-        {14, 1, 12.9, 3.5, 2.1, 1.7, 13.4},     {15, 1, 13.8, 3.6, 2.2, 1.7, 14.3},
-        {16, 1, 14.7, 3.7, 2.2, 1.7, 15.2},     {17, 1, 15.7, 3.8, 2.3, 1.7, 16.2},
-        {18, 1.2, 16.5, 3.9, 2.4, 2, 17},       {20, 1.2, 18.5, 4, 2.6, 2, 19},
-        {22, 1.2, 20.5, 4.2, 2.8, 2, 21},       {25, 1.2, 23.2, 4.4, 3, 2, 23.9},
-        {28, 1.5, 25.9, 4.7, 3.2, 2, 26.6},     {30, 1.5, 27.9, 5, 3.5, 2, 28.6},
-        {32, 1.5, 29.6, 5.2, 3.6, 2.5, 30.3},   {35, 1.5, 32.2, 5.6, 3.9, 2.5, 33},
-        {40, 1.75, 36.5, 6, 4.4, 2.5, 37.5},    {45, 1.75, 41.5, 6.7, 4.7, 2.5, 42.5},
-        {50, 2, 45.8, 6.9, 5.1, 2.5, 47}};
-    return t;
-}
-const std::vector<CirclipRow>& boreCirclips() {
-    static const std::vector<CirclipRow> t{
-        {10, 1, 10.8, 3.2, 1.4, 1.2, 10.4},     {12, 1, 13, 3.4, 1.7, 1.5, 12.5},
-        {14, 1, 15.1, 3.7, 1.9, 1.7, 14.6},     {16, 1, 17.3, 3.8, 2, 1.7, 16.8},
-        {18, 1, 19.5, 4.1, 2.2, 2, 19},         {20, 1, 21.5, 4.2, 2.3, 2, 21},
-        {22, 1, 23.5, 4.2, 2.5, 2, 23},         {25, 1.2, 26.9, 4.5, 2.7, 2, 26.2},
-        {28, 1.2, 30.1, 4.8, 2.9, 2, 29.4},     {30, 1.2, 32.1, 4.8, 3, 2, 31.4},
-        {32, 1.2, 34.4, 5.4, 3.2, 2.5, 33.7},   {35, 1.5, 37.8, 5.4, 3.4, 2.5, 37},
-        {40, 1.75, 43.5, 5.8, 3.9, 2.5, 42.5},  {47, 1.75, 50.5, 6.4, 4.4, 2.5, 49.5},
-        {50, 2, 54.2, 6.5, 4.6, 2.5, 53}};
-    return t;
-}
-
-// ISO 3601-1: внутренний диаметр d1 и диаметр сечения d2 (предпочтительные значения).
+// ISO 3601-1: внутренний диаметр d1 и диаметр сечения d2.
 struct ORingRow {
-    double d1, d2;
+    double d1 = 0, d2 = 0;
 };
-const std::vector<ORingRow>& oRings() {
-    static const std::vector<ORingRow> t = [] {
-        std::vector<ORingRow> out;
-        for (double d1 : {10.0, 11.2, 12.5, 14.0, 16.0, 17.0}) out.push_back({d1, 1.8});
-        for (double d1 : {14.0, 16.0, 18.0, 20.0, 22.4, 25.0, 28.0, 30.0, 31.5, 35.5}) out.push_back({d1, 2.65});
-        for (double d1 : {18.0, 20.0, 25.0, 30.0, 35.5, 40.0, 45.0, 50.0}) out.push_back({d1, 3.55});
-        for (double d1 : {40.0, 45.0, 50.0}) out.push_back({d1, 5.3});
-        return out;
-    }();
-    return t;
-}
-
 // ГОСТ 8752: d (вала) × D (посадочный) × h.
 struct LipRow {
-    double d, D, h;
+    double d = 0, D = 0, h = 0;
 };
-const std::vector<LipRow>& lipSeals() {
-    static const std::vector<LipRow> t{{20, 40, 10}, {25, 42, 10}, {25, 47, 10}, {30, 52, 10}, {35, 58, 10},
-                                       {40, 60, 10}, {45, 65, 10}, {50, 70, 10}, {55, 80, 10}, {60, 85, 12}};
-    return t;
-}
 
-std::string oRingKey(const ORingRow& r) { return numKey(r.d1) + "x" + numKey(r.d2); }
-std::string lipKey(const LipRow& r) { return numKey(r.d) + "x" + numKey(r.D) + "x" + numKey(r.h); }
+BearingRow3 bearingRow3(const data::TableRow& r) {
+    return {r.designation, r.number("d"), r.number("D"), r.number("B"), r.number("r")};
+}
+ThrustRow thrustRow(const data::TableRow& r) {
+    return {r.designation, r.aliases.empty() ? r.designation : r.aliases.front(),
+            r.number("d"), r.number("D"), r.number("T"), r.number("r")};
+}
+CirclipRow circlipView(const data::TableRow& r) {
+    return {r.number("d1"), r.number("s"), r.number("d3"), r.number("a"), r.number("b"), r.number("d5"), r.number("d2")};
+}
+ORingRow oRingRow(const data::TableRow& r) { return {r.number("d1"), r.number("d2")}; }
+LipRow lipRow(const data::TableRow& r) { return {r.number("d"), r.number("D"), r.number("h")}; }
 
 // «20×3,55» → «20x3.55»: знак умножения и десятичная запятая принимаются наравне.
 std::string normalized(std::string s) {
@@ -634,13 +559,6 @@ StandardPart wrap(StandardFamily family, const std::string& key, const Part& b) 
     return p;
 }
 
-template <typename Row>
-const Row* findRow(const std::vector<Row>& rows, const std::function<bool(const Row&)>& match) {
-    for (const Row& r : rows)
-        if (match(r)) return &r;
-    return nullptr;
-}
-
 template <typename T>
 kernel::Result<T> notFound(StandardFamily family, const std::string& requested) {
     return kernel::Result<T>::failure(ErrorCode::Unsupported,
@@ -657,18 +575,13 @@ std::optional<int> ballNumber(const std::string& key) {
 bool isCircleGost(StandardFamily f) { return f == StandardFamily::CirclipShaftGost || f == StandardFamily::CirclipBoreGost; }
 bool isCircleBore(StandardFamily f) { return f == StandardFamily::CirclipBoreDin || f == StandardFamily::CirclipBoreGost; }
 
-const CirclipRow* circlipRow(StandardFamily family, const std::string& key) {
-    return findRow<CirclipRow>(isCircleBore(family) ? boreCirclips() : shaftCirclips(),
-                               [&](const CirclipRow& r) { return numKey(r.d1) == key; });
-}
-
 }  // namespace
 
 std::vector<StandardFamilyInfo> standardFamilies() {
     using F = StandardFamily;
     const std::string memory = "по памяти, без доступа к тексту стандарта";
     const std::string check = "требует сверки с официальным изданием (docs/qa/STANDARD_TABLES_CHECKLIST.md)";
-    return {
+    std::vector<StandardFamilyInfo> families{
         {F::BallRadial, "ball-radial", "ГОСТ 8338-75 / ISO 15", memory, check},
         {F::RollerCylindrical, "roller-cylindrical", "ГОСТ 8328-75 / ISO 15", memory, check},
         {F::RollerTapered, "roller-tapered", "ГОСТ 27365-87 / ISO 355", memory, check},
@@ -703,10 +616,12 @@ std::vector<StandardFamilyInfo> standardFamilies() {
         {F::SplineHubInvolute, "spline-involute-hub", "ГОСТ 6033-80", memory + "; выборка D×m", check},
         {F::WoodruffKey, "woodruff-key", "ГОСТ 24071-97", memory, check},
     };
+    for (StandardFamilyInfo& f : families) f.verification = verificationText(data::table(f.id)->verification, check);
+    return families;
 }
 
 const StandardFamilyInfo& standardFamilyInfo(StandardFamily family) {
-    static const std::vector<StandardFamilyInfo> all = standardFamilies();
+    const auto& all = cachedRows([] { return standardFamilies(); });
     return all[static_cast<std::size_t>(family)];
 }
 
@@ -718,47 +633,13 @@ std::optional<StandardFamily> standardFamilyFromId(const std::string& id) {
 
 std::vector<std::string> standardDesignations(StandardFamily family) {
     using F = StandardFamily;
-    std::vector<std::string> out;
-    switch (family) {
-        case F::BallRadial:
-            for (int n : ballBearingNumbers()) out.push_back(std::to_string(n));
-            break;
-        case F::RollerCylindrical:
-        case F::RollerTapered:
-            for (const std::string& n : rollerBearingNumbers()) {
-                const bool tap = rollerBearingRow(n).value().type == RollerBearingType::Tapered;
-                if (tap == (family == F::RollerTapered)) out.push_back(n);
-            }
-            break;
-        case F::BallSelfAligning: out = selfAligningKeys(); break;
-        case F::RollerDoubleRow:
-            for (const auto& r : doubleRowRows()) out.push_back(r.key);
-            break;
-        case F::NeedleRoller:
-            for (const auto& r : needleRows()) out.push_back(r.key);
-            break;
-        case F::ThrustBall:
-            for (const auto& r : thrustRows()) out.push_back(r.gost);
-            break;
-        case F::CirclipShaftDin:
-        case F::CirclipShaftGost:
-            for (const auto& r : shaftCirclips()) out.push_back(numKey(r.d1));
-            break;
-        case F::CirclipBoreDin:
-        case F::CirclipBoreGost:
-            for (const auto& r : boreCirclips()) out.push_back(numKey(r.d1));
-            break;
-        case F::ORing:
-            for (const auto& r : oRings()) out.push_back(oRingKey(r));
-            break;
-        case F::LipSeal:
-            for (const auto& r : lipSeals()) out.push_back(lipKey(r));
-            break;
-        default:
-            if (const detail::FamilyModel* m = extraModel(family)) out = m->designations();
-            break;
+    // The bearings of the first two families keep the order of their catalogues.
+    if (family == F::BallRadial) {
+        std::vector<std::string> out;
+        for (int n : ballBearingNumbers()) out.push_back(std::to_string(n));
+        return out;
     }
-    return out;
+    return detail::tableKeys(family);
 }
 
 kernel::Result<std::vector<std::pair<std::string, double>>> standardDimensions(StandardFamily family,
@@ -780,44 +661,23 @@ kernel::Result<std::vector<std::pair<std::string, double>>> standardDimensions(S
             if (family == F::RollerTapered) return Dims{{"d", v.d}, {"D", v.D}, {"T", v.T}, {"B", v.B}, {"C", v.C}, {"r", v.r}};
             return Dims{{"d", v.d}, {"D", v.D}, {"B", v.B}, {"r", v.r}};
         }
-        case F::BallSelfAligning: {
-            for (const std::string& k : selfAligningKeys()) {
-                if (k != key) continue;
-                const int code = std::stoi(k.substr(2));
-                const BallBearingRow r = ballBearingRow((k.substr(0, 2) == "12" ? 200 : 300) + code).value();
-                return Dims{{"d", r.d}, {"D", r.D}, {"B", r.B}, {"r", r.r}};
-            }
-            break;
-        }
+        case F::BallSelfAligning:
         case F::RollerDoubleRow:
         case F::NeedleRoller: {
-            const auto* r = findRow<BearingRow3>(family == F::NeedleRoller ? needleRows() : doubleRowRows(),
-                                                 [&](const BearingRow3& x) { return key == x.key; });
+            const auto r = detail::tableRow(family, key);
             if (!r) break;
-            return Dims{{"d", r->d}, {"D", r->D}, {"B", r->B}, {"r", r->r}};
+            return Dims{{"d", r->number("d")}, {"D", r->number("D")}, {"B", r->number("B")}, {"r", r->number("r")}};
         }
-        case F::ThrustBall: {
-            const auto* r = findRow<ThrustRow>(thrustRows(), [&](const ThrustRow& x) { return key == x.gost || key == x.iso; });
-            if (!r) break;
-            return Dims{{"d", r->d}, {"D", r->D}, {"T", r->T}, {"r", r->r}};
-        }
+        case F::ThrustBall:
         case F::CirclipShaftDin:
         case F::CirclipShaftGost:
         case F::CirclipBoreDin:
-        case F::CirclipBoreGost: {
-            const CirclipRow* r = circlipRow(family, key);
-            if (!r) break;
-            return Dims{{"d1", r->d1}, {"s", r->s}, {"d3", r->d3}, {"a", r->a}, {"b", r->b}, {"d5", r->d5}, {"d2", r->d2}};
-        }
-        case F::ORing: {
-            const auto* r = findRow<ORingRow>(oRings(), [&](const ORingRow& x) { return oRingKey(x) == key; });
-            if (!r) break;
-            return Dims{{"d1", r->d1}, {"d2", r->d2}};
-        }
+        case F::CirclipBoreGost:
+        case F::ORing:
         case F::LipSeal: {
-            const auto* r = findRow<LipRow>(lipSeals(), [&](const LipRow& x) { return lipKey(x) == key; });
+            const auto r = detail::tableRow(family, key);
             if (!r) break;
-            return Dims{{"d", r->d}, {"D", r->D}, {"h", r->h}};
+            return r->values;
         }
         default:
             if (const detail::FamilyModel* m = extraModel(family)) {
@@ -865,31 +725,35 @@ kernel::Result<StandardPart> makeStandardPart(StandardFamily family, const std::
         if (family == F::BallRadial) {
             auto b = makeBallBearing(*ballNumber(key));
             if (!b) return b.error();
-            return wrap(family, key, b.value());
+            StandardPart out = wrap(family, key, b.value());
+            out.standard = standardSource(standardFamilyInfo(family).id, key, 0.0);
+            return out;
         }
         if (family == F::RollerCylindrical || family == F::RollerTapered) {
             auto b = makeRollerBearing(designation);
             if (!b) return b.error();
-            return wrap(family, b.value().row.number, b.value());
+            StandardPart out = wrap(family, b.value().row.number, b.value());
+            out.standard = standardSource(standardFamilyInfo(family).id, out.key, 0.0);
+            return out;
         }
         StandardPart p;
         p.family = family;
         p.key = key;
         switch (family) {
             case F::BallSelfAligning: {
-                const int code = std::stoi(key.substr(2));
-                buildSelfAligning(p, ballBearingRow((key.substr(0, 2) == "12" ? 200 : 300) + code).value(), key);
+                const auto t = detail::tableRow(family, key);
+                BallBearingRow r;
+                r.d = t->number("d");
+                r.D = t->number("D");
+                r.B = t->number("B");
+                r.r = t->number("r");
+                buildSelfAligning(p, r, key);
                 break;
             }
-            case F::RollerDoubleRow:
-                buildDoubleRow(p, *findRow<BearingRow3>(doubleRowRows(), [&](const BearingRow3& x) { return key == x.key; }));
-                break;
-            case F::NeedleRoller:
-                buildNeedle(p, *findRow<BearingRow3>(needleRows(), [&](const BearingRow3& x) { return key == x.key; }));
-                break;
+            case F::RollerDoubleRow: buildDoubleRow(p, bearingRow3(*detail::tableRow(family, key))); break;
+            case F::NeedleRoller: buildNeedle(p, bearingRow3(*detail::tableRow(family, key))); break;
             case F::ThrustBall: {
-                const ThrustRow& r =
-                    *findRow<ThrustRow>(thrustRows(), [&](const ThrustRow& x) { return key == x.gost || key == x.iso; });
+                const ThrustRow r = thrustRow(*detail::tableRow(family, key));
                 p.key = r.gost;
                 buildThrust(p, r);
                 break;
@@ -898,17 +762,18 @@ kernel::Result<StandardPart> makeStandardPart(StandardFamily family, const std::
             case F::CirclipShaftGost:
             case F::CirclipBoreDin:
             case F::CirclipBoreGost:
-                buildCirclip(p, *circlipRow(family, key), isCircleBore(family), isCircleGost(family));
+                buildCirclip(p, circlipView(*detail::tableRow(family, key)), isCircleBore(family), isCircleGost(family));
                 break;
             case F::ORing:
-                buildORing(p, *findRow<ORingRow>(oRings(), [&](const ORingRow& x) { return oRingKey(x) == key; }));
+                buildORing(p, oRingRow(*detail::tableRow(family, key)));
                 break;
             case F::LipSeal:
-                buildLipSeal(p, *findRow<LipRow>(lipSeals(), [&](const LipRow& x) { return lipKey(x) == key; }));
+                buildLipSeal(p, lipRow(*detail::tableRow(family, key)));
                 break;
             default: extraModel(family)->build(p, key, chosen); break;
         }
         requireValid(p.shape, p.key);
+        p.standard = standardSource(standardFamilyInfo(family).id, p.key, chosen);
         return p;
     } catch (const PartFailure& e) {
         return kernel::Result<StandardPart>::failure(e.code, e.message);
@@ -923,6 +788,7 @@ PartData toPartData(const StandardPart& part) {
     d.shape = part.shape;
     d.elementMap = part.elementMap;
     d.mateReferences = part.mateReferences;
+    d.standard = part.standard;
     return d;
 }
 

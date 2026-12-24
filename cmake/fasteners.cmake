@@ -23,10 +23,14 @@ add_library(bendcore_fasteners STATIC
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/springs.cpp
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/shaft_connections.cpp
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/keys.cpp
-  ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/smart.cpp)
+  ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/smart.cpp
+  ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/data/standard_data.cpp)
+include(${CMAKE_CURRENT_LIST_DIR}/assembly_standard_data.cmake)
+bendcore_embed_data(bendcore_fasteners data/standards standard_table.schema.json standardTables)
 target_compile_features(bendcore_fasteners PUBLIC cxx_std_20)
 target_include_directories(bendcore_fasteners PUBLIC "${BENDCORE_FASTENERS_ROOT}/include")
-target_link_libraries(bendcore_fasteners PUBLIC bendcore_assembly_document)
+target_link_libraries(bendcore_fasteners PUBLIC bendcore_assembly_document bendcore_kernel_analysis)
+target_include_directories(bendcore_fasteners SYSTEM PRIVATE "${BENDCORE_FASTENERS_ROOT}/third_party")
 
 find_package(GTest QUIET)
 if(NOT GTest_FOUND)

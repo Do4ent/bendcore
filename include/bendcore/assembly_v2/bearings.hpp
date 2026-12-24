@@ -123,6 +123,7 @@ struct Bearing {
     BearingAttributes attributes;
     FastenerProperties properties;  // name «Подшипник», designation «Подшипник 205 ГОСТ 8338-75»
     std::vector<std::pair<std::string, double>> dimensions;  // d, D, B, r, Dw, Dpw, Z
+    std::optional<StandardSource> standard;  // table row (F5a)
 
     std::optional<double> dimension(const std::string& key) const;
 };

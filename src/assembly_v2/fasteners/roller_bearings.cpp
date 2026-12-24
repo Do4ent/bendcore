@@ -5,6 +5,7 @@
 #include <bendcore/assembly_v2/roller_bearings.hpp>
 
 #include "part_model.hpp"
+#include "table_access.hpp"
 
 #include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
@@ -25,73 +26,16 @@ namespace {
 
 constexpr const char* kCyrA = "\xD0\x90";  // «А» — суффикс обозначений ГОСТ 27365
 
-// ISO 355 / ГОСТ 27365-87: d, D, T, B, C, r_s min (r кольца и чашки одинаковы в модели).
-struct TaperedRow {
-    int code;  // две последние цифры: 04…12
-    double D, T, B, C, r;
-};
+// Catalogues: data/standards/roller-cylindrical.json and roller-tapered.json.
 
-const std::vector<std::pair<int, std::vector<TaperedRow>>>& taperedCatalogue() {
-    static const std::vector<std::pair<int, std::vector<TaperedRow>>> t{
-        {302,
-         {{4, 47, 15.25, 14, 12, 1},
-          {5, 52, 16.25, 15, 13, 1},
-          {6, 62, 17.25, 16, 14, 1},
-          {7, 72, 18.25, 17, 15, 1.5},
-          {8, 80, 19.75, 18, 16, 1.5},
-          {9, 85, 20.75, 19, 16, 1.5},
-          {10, 90, 21.75, 20, 17, 1.5},
-          {11, 100, 22.75, 21, 18, 2},
-          {12, 110, 23.75, 22, 19, 2}}},
-        {303,
-         {{4, 52, 16.25, 15, 13, 1.5},
-          {5, 62, 18.25, 17, 15, 1.5},
-          {6, 72, 20.75, 19, 16, 1.5},
-          {7, 80, 22.75, 21, 18, 2},
-          {8, 90, 25.25, 23, 20, 2},
-          {9, 100, 27.25, 25, 22, 2},
-          {10, 110, 29.25, 27, 23, 2.5},
-          {11, 120, 31.5, 29, 25, 2.5},
-          {12, 130, 33.5, 31, 26, 3}}},
-        {322,
-         {{4, 47, 19.25, 18, 15, 1},
-          {5, 52, 19.25, 18, 16, 1},
-          {6, 62, 21.25, 20, 17, 1},
-          {7, 72, 24.25, 23, 19, 1.5},
-          {8, 80, 24.75, 23, 19, 1.5},
-          {9, 85, 24.75, 23, 19, 1.5},
-          {10, 90, 24.75, 23, 19, 1.5},
-          {11, 100, 26.75, 25, 21, 2},
-          {12, 110, 29.75, 28, 24, 2}}},
-    };
-    return t;
-}
-
-constexpr int kFirstCode = 4, kLastCode = 12;  // d = 20…60
-
-// Серия ГОСТ 27365 по серии ISO 355: 302 → 72, 303 → 73, 322 → 75.
-int gostTaperedSeries(int iso) { return iso == 302 ? 72 : iso == 303 ? 73 : 75; }
-
-std::string two(int code) {
-    char buf[8];
-    std::snprintf(buf, sizeof buf, "%02d", code);
-    return buf;
-}
-
-// ГОСТ 3189: тип по конструкции (цифры перед серией) ↔ обозначение ISO.
-struct CylCodes {
-    const char* gost;
-    const char* iso;
-};
-const CylCodes& cylindricalCodes(RollerBearingType type) {
-    static const CylCodes n{"2", "N"}, nu{"32", "NU"}, nf{"12", "NF"}, nj{"42", "NJ"}, nup{"92", "NUP"};
-    switch (type) {
-        case RollerBearingType::CylindricalNU: return nu;
-        case RollerBearingType::CylindricalNF: return nf;
-        case RollerBearingType::CylindricalNJ: return nj;
-        case RollerBearingType::CylindricalNUP: return nup;
-        default: return n;
-    }
+// Type of a cylindrical bearing from the letters of its ISO designation («NU205»).
+RollerBearingType cylindricalType(const std::string& iso) {
+    const std::string letters = iso.substr(0, iso.find_first_of("0123456789"));
+    if (letters == "N") return RollerBearingType::CylindricalN;
+    if (letters == "NF") return RollerBearingType::CylindricalNF;
+    if (letters == "NJ") return RollerBearingType::CylindricalNJ;
+    if (letters == "NUP") return RollerBearingType::CylindricalNUP;
+    return RollerBearingType::CylindricalNU;
 }
 
 // Борта: наружного кольца два у NU, NJ, NUP, один у NF; внутреннего два у N, NF, NUP, один у NJ.
@@ -104,41 +48,32 @@ bool innerTwoRibs(RollerBearingType t) {
 
 std::vector<RollerBearingRow> allRows() {
     std::vector<RollerBearingRow> out;
-    using RT = RollerBearingType;
-    for (RollerBearingType type : {RT::CylindricalN, RT::CylindricalNU, RT::CylindricalNF, RT::CylindricalNJ, RT::CylindricalNUP})
-        for (int series : {2, 3})
-            for (int code = kFirstCode; code <= kLastCode; ++code) {
-                // Размеры ISO 15 серий 02/03 общие для радиальных подшипников (как 62xx/63xx).
-                auto ball = ballBearingRow(series * 100 + code);
-                if (!ball) continue;
-                RollerBearingRow r;
-                r.type = type;
-                r.series = series;
-                const std::string tail = std::to_string(series) + two(code);
-                const auto& codes = cylindricalCodes(type);
-                r.number = codes.gost + tail;
-                r.iso = codes.iso + tail;
-                r.d = ball.value().d;
-                r.D = ball.value().D;
-                r.B = r.C = r.T = ball.value().B;
-                r.r = ball.value().r;
-                out.push_back(r);
-            }
-    for (const auto& [series, rows] : taperedCatalogue())
-        for (const TaperedRow& t : rows) {
-            RollerBearingRow r;
-            r.type = RollerBearingType::Tapered;
-            r.series = series;
-            r.number = std::to_string(gostTaperedSeries(series)) + two(t.code) + kCyrA;
-            r.iso = std::to_string(series) + two(t.code);
-            r.d = 5.0 * t.code;
-            r.D = t.D;
-            r.T = t.T;
-            r.B = t.B;
-            r.C = t.C;
-            r.r = t.r;
-            out.push_back(r);
-        }
+    for (const data::TableRow& t : data::table("roller-cylindrical")->rows) {
+        RollerBearingRow r;
+        r.number = t.designation;
+        r.iso = t.aliases.front();
+        r.type = cylindricalType(r.iso);
+        r.series = r.iso[r.iso.find_first_of("0123456789")] - '0';
+        r.d = t.number("d");
+        r.D = t.number("D");
+        r.B = r.C = r.T = t.number("B");
+        r.r = t.number("r");
+        out.push_back(r);
+    }
+    for (const data::TableRow& t : data::table("roller-tapered")->rows) {
+        RollerBearingRow r;
+        r.type = RollerBearingType::Tapered;
+        r.number = t.designation;
+        r.iso = t.aliases.front();
+        r.series = std::stoi(r.iso) / 100;
+        r.d = t.number("d");
+        r.D = t.number("D");
+        r.T = t.number("T");
+        r.B = t.number("B");
+        r.C = t.number("C");
+        r.r = t.number("r");
+        out.push_back(r);
+    }
     return out;
 }
 
@@ -465,6 +400,7 @@ kernel::Result<RollerBearing> makeRollerBearing(const std::string& designation) 
         b.dimensions = {{"d", R.d},   {"D", R.D},   {"B", R.B},     {"C", R.C}, {"T", R.T},
                         {"r", R.r},   {"Dw", I.Dw}, {"Lw", I.Lw},   {"Dpw", I.Dpw}, {"Z", static_cast<double>(I.Z)}};
         if (tap) b.dimensions.emplace_back("alpha", I.cupAngle * 180 / std::numbers::pi);
+        b.standard = standardSource(tap ? "roller-tapered" : "roller-cylindrical", R.number, 0.0);
         return b;
     } catch (const PartFailure& e) {
         return kernel::Result<RollerBearing>::failure(e.code, e.message);
@@ -474,7 +410,11 @@ kernel::Result<RollerBearing> makeRollerBearing(const std::string& designation) 
     }
 }
 
-PartData toPartData(const RollerBearing& bearing) { return PartData{bearing.shape, bearing.elementMap}; }
+PartData toPartData(const RollerBearing& bearing) {
+    PartData d{bearing.shape, bearing.elementMap};
+    d.standard = bearing.standard;
+    return d;
+}
 
 PartProperties toPartProperties(const RollerBearing& bearing) {
     PartProperties p;

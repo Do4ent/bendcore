@@ -1,5 +1,6 @@
 // Состав изделия (docs/assembly/ASSEMBLY_DOCUMENT.md, раздел 8).
 
+#include <bendcore/kernel/material.hpp>
 #include <bendcore/assembly_v2/bom.hpp>
 
 #include <bendcore/kernel/shape.hpp>
@@ -175,7 +176,7 @@ public:
         r.kind = d.kind;
         r.designation = d.properties.designation;
         r.name = d.properties.name.empty() ? d.name : d.properties.name;
-        r.material = d.properties.material;
+        r.material = kernel::materialTitle(d.properties.material);
         r.quantity = quantity;
         r.stock = d.stock;
         r.frame = d.frame.has_value();

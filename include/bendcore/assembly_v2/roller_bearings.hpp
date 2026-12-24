@@ -126,6 +126,7 @@ struct RollerBearing {
     // «Подшипник 30205 ISO 355».
     FastenerProperties properties;
     std::vector<std::pair<std::string, double>> dimensions;  // d, D, B, C, T, r, Dw, Lw, Dpw, Z (+ alpha, °)
+    std::optional<StandardSource> standard;  // table row (F5a)
 
     std::optional<double> dimension(const std::string& key) const;
 };

@@ -976,7 +976,7 @@ std::string drawingInfo() {
 std::string drawMaterialLibrary() {
     return guarded([]() -> json {
         json out = json::array();
-        for (const bendcore::kernel::Material& m : bendcore::kernel::builtInMaterials())
+        for (const bendcore::kernel::Material& m : bendcore::kernel::materialCatalogue())
             out.push_back({{"id", m.id},
                            {"name", m.name},
                            {"category", bendcore::kernel::toString(m.category)},

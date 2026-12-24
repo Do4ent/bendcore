@@ -95,6 +95,7 @@ struct StandardPart {
     std::vector<PartMateReference> mateReferences;
     // Табличные размеры и условные размеры модели (Dw, Lw, Dpw, Z и т. п.).
     std::vector<std::pair<std::string, double>> dimensions;
+    std::optional<StandardSource> standard;  // table row (F5a)
 
     std::optional<double> dimension(const std::string& key) const;
 };

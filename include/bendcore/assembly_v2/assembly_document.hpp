@@ -308,6 +308,21 @@ struct StockPiece {
     bool operator==(const StockPiece&) const = default;
 };
 
+// Table row a standard part was built from (F5a, format v33, docs/assembly/STANDARD_DATA.md): the
+// command "update standard parts" rebuilds the parts whose row changed.
+struct StandardSource {
+    std::string table;        // table id: "hex-bolt-iso4014", "ball-radial", "key-parallel-gost23360"
+    std::string designation;  // row
+    double length = 0.0;      // bolts, screws, pins, keys, length series of a family
+    double pitch = 0.0;       // fasteners: 0 - coarse
+    double chamfer = 0.0;     // keys
+    int execution = 0;        // keys: 1..3
+    std::string strengthClass;
+    int tableVersion = 1;
+    std::string digest;       // data::rowDigest of the row used
+    bool operator==(const StandardSource&) const = default;
+};
+
 struct PartData {
     TopoDS_Shape shape;
     std::shared_ptr<const modeling::NamedShape> elementMap;
@@ -327,6 +342,7 @@ struct PartData {
     // Skeleton part (B2): the shape is the reference geometry of the document (planes, axes, sketches), no solid.
     bool skeleton = false;
     std::vector<StockPiece> stock;  // lengthwise stock of the part; empty: none
+    std::optional<StandardSource> standard;  // standard part: the table row it was built from
 };
 
 // Загрузка детали по пути или ID документа детали.
@@ -934,6 +950,7 @@ struct Definition {
     std::vector<PartFeaturePattern> partPatterns;  // part feature patterns (PartData::patterns)
     std::vector<PartMateReference> mateReferences;  // mate references of the part (format v13)
     std::vector<StockPiece> stock;  // lengthwise stock of the part (format v31)
+    std::optional<StandardSource> standard;  // standard part (format v33)
     // Subassembly made of the members of a frame part (format v31): where it came from.
     struct FrameOrigin {
         std::string source;    // path of the frame part document, may be empty

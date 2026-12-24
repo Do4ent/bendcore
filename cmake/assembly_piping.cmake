@@ -18,7 +18,7 @@ add_library(bendcore_piping STATIC
 target_compile_features(bendcore_piping PUBLIC cxx_std_20)
 target_include_directories(bendcore_piping PUBLIC "${BENDCORE_PIPING_ROOT}/include")
 target_include_directories(bendcore_piping SYSTEM PRIVATE "${BENDCORE_PIPING_ROOT}/third_party")
-target_link_libraries(bendcore_piping PUBLIC bendcore_assembly_document bendcore_core)
+target_link_libraries(bendcore_piping PUBLIC bendcore_assembly_document bendcore_core bendcore_fasteners)
 # The checklist of the standard tables prints the pipeline tables too.
 if(TARGET bendcore_standard_checklist)
   target_link_libraries(bendcore_standard_checklist PRIVATE bendcore_piping)
@@ -42,7 +42,7 @@ add_executable(test_standard_data_transfer ${BENDCORE_PIPING_ROOT}/tests/assembl
 target_link_libraries(test_standard_data_transfer PRIVATE bendcore_piping bendcore_fasteners bendcore_kernel_analysis
   GTest::gtest GTest::gtest_main)
 target_include_directories(test_standard_data_transfer SYSTEM PRIVATE "${BENDCORE_PIPING_ROOT}/third_party")
-target_compile_definitions(test_standard_data_transfer PRIVATE
+target_compile_definitions(test_standard_data_transfer PRIVATE BENDCORE_HAS_STANDARD_DATA
   BENDCORE_TRANSFER_GOLDEN="${BENDCORE_PIPING_ROOT}/tests/assembly_v2/golden/standard_transfer.json")
 bendcore_add_test(standard_data_transfer test_standard_data_transfer)
 set_tests_properties(standard_data_transfer PROPERTIES TIMEOUT 900)
