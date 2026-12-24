@@ -1583,9 +1583,9 @@ public:
             readSensors(j);
             readMotion(j);
             readLayout(j);
+            readAssemblyFeatures(j);  // before the configurations: their columns name features
             readConfigurations(j);
             readRepresentations(j);
-            readAssemblyFeatures(j);
             readGenerators(j);
             readPipeRoutes(j);
             readHarnesses(j);

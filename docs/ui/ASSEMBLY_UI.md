@@ -826,3 +826,12 @@ Playwright `tests/e2e-assembly/in_context.spec.ts` (деталь «до гран
 `skeleton-create`), копирование в деталь «в контексте» (`copy-source`, `copy-pub-*`, `copy-apply`), компоновка
 (`layout-input`, `layout-info` с `data-dof`, `layout-dimension`, `layout-value`, `layout-drive`, `layout-sweep`,
 `layout-parts`, `layout-remove`). Скелет рисуется с прозрачностью 0,18.
+
+## Операции сборки и серии отверстий (F7)
+
+Панель «Операции сборки» (`features-panel`): «Откуда резать» (`feature-plane`: грань, XY, XZ, YZ; смещение
+`feature-offset`), профиль выреза «По эскизу» (`feature-contour`: вершины `contour-x-N`/`contour-y-N`,
+`contour-add-vertex`, окружности `circle-x-N`/`circle-y-N`/`circle-r-N`, `contour-add-circle`), правка готовой
+операции (`feature-edit-<id>`, `feature-apply`, `feature-cancel`). Панель «Серия отверстий»: флажок «Обновлять
+автоматически» (`series-auto-<id>`) и сообщение `series-error-<id>`. Панель «Исполнения»: столбцы операций сборки
+(`featureSuppression`, `featureParameter`). Подробности — `../assembly/ASSEMBLY_FEATURES.md`.
