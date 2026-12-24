@@ -9,6 +9,7 @@
 // CHECK (verified == false, docs/qa/STANDARD_TABLES_CHECKLIST.md).
 
 #include <bendcore/assembly_v2/assembly_document.hpp>
+#include <bendcore/assembly_v2/trace.hpp>
 #include <bendcore/bend_output.hpp>
 
 #include <array>
@@ -87,14 +88,8 @@ struct ReducerSpec {
     std::string size;         // size after the reducer (standard of the route)
 };
 
-// A connection point: an explicit point and outward direction, or a planar face of a component
-// (centre of the face and its outward normal).
-struct PortSpec {
-    std::optional<Vec3> point, direction;
-    OccurrencePath component;
-    std::optional<std::uint32_t> face;
-    std::string faceName;
-};
+// A connection point of a route (shared with the harnesses, trace.hpp).
+using trace::PortSpec;
 
 enum class SourceKind { Points, Ports, Sketch3D };
 

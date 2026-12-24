@@ -1045,6 +1045,8 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
         doc["next"] = {{"occurrence", nextOccurrence_}, {"mate", nextMate_}, {"pattern", nextPattern_}, {"referenceMesh", nextMesh_}};
         if (nextGenerator_ > 1) doc["next"]["generator"] = nextGenerator_;
         if (nextPipeRoute_ > 1) doc["next"]["pipeRoute"] = nextPipeRoute_;
+        if (nextConnector_ > 1) doc["next"]["connector"] = nextConnector_;
+        if (nextHarness_ > 1) doc["next"]["harness"] = nextHarness_;
 
         json defs = json::array();
         for (std::size_t i = 1; i < definitions_.size(); ++i) {
@@ -1373,6 +1375,18 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                 list.push_back({{"id", r.id}, {"name", r.name}, {"occurrence", r.occurrence}, {"params", json::parse(r.params)}});
             doc["pipeRoutes"] = std::move(list);
         }
+        if (const std::vector<ConnectorRecord> records = connectors(); !records.empty()) {
+            json list = json::array();
+            for (const ConnectorRecord& r : records)
+                list.push_back({{"id", r.id}, {"name", r.name}, {"type", r.type}, {"occurrence", r.occurrence}});
+            doc["connectors"] = std::move(list);
+        }
+        if (const std::vector<HarnessRecord> records = harnesses(); !records.empty()) {
+            json list = json::array();
+            for (const HarnessRecord& r : records)
+                list.push_back({{"id", r.id}, {"name", r.name}, {"occurrence", r.occurrence}, {"params", json::parse(r.params)}});
+            doc["harnesses"] = std::move(list);
+        }
         if (!(visualization_ == VisualizationSettings{})) {
             doc["visualization"] = {{"mode", toString(visualization_.mode)},
                                     {"property", visualization_.property},
@@ -1515,6 +1529,7 @@ public:
             readAssemblyFeatures(j);
             readGenerators(j);
             readPipeRoutes(j);
+            readHarnesses(j);
             finish();
             return out;
         } catch (const FormatError& e) {
@@ -2718,6 +2733,38 @@ private:
             doc_->nextPipeRoute_ = std::max<PipeRouteId>(doc_->nextPipeRoute_, r.id + 1);
             doc_->pipeRoutes_.push_back(std::move(r));
         }
+    }
+
+    void readHarnesses(const json& j) {
+        const bool next = j.contains("next");
+        if (next && j.at("next").contains("connector")) doc_->nextConnector_ = uid(j.at("next").at("connector"), "next");
+        if (next && j.at("next").contains("harness")) doc_->nextHarness_ = uid(j.at("next").at("harness"), "next");
+        if (version_ < 29 && (j.contains("connectors") || j.contains("harnesses"))) bad("connectors and harnesses need format version 29");
+        if (j.contains("connectors"))
+            for (const json& g : field(j, "connectors")) {
+                ConnectorRecord r;
+                r.id = uid(field(g, "id"), "connector id");
+                r.name = text(g, "name");
+                r.type = text(g, "type");
+                r.occurrence = uid(field(g, "occurrence"), "connector occurrence");
+                for (const ConnectorRecord& other : doc_->connectors_)
+                    if (other.id == r.id || other.name == r.name) bad("repeated connector");
+                doc_->nextConnector_ = std::max<ConnectorId>(doc_->nextConnector_, r.id + 1);
+                doc_->connectors_.push_back(std::move(r));
+            }
+        if (j.contains("harnesses"))
+            for (const json& g : field(j, "harnesses")) {
+                HarnessRecord r;
+                r.id = uid(field(g, "id"), "harness id");
+                r.name = text(g, "name");
+                r.occurrence = uid(field(g, "occurrence"), "harness occurrence");
+                if (!field(g, "params").is_object()) bad("harness parameters must be an object");
+                r.params = field(g, "params").dump();
+                for (const HarnessRecord& other : doc_->harnesses_)
+                    if (other.id == r.id) bad("repeated harness id");
+                doc_->nextHarness_ = std::max<HarnessId>(doc_->nextHarness_, r.id + 1);
+                doc_->harnesses_.push_back(std::move(r));
+            }
     }
 
     void readLayout(const json& j) {

@@ -1153,6 +1153,37 @@ export interface PipeReport {
   lraExport: LocalizedText;
 }
 
+/** Cables and harnesses (docs/assembly/HARNESS.md, format v29). */
+export interface HarnessCatalog {
+  connectors: { id: string; nameRu: string; nameEn: string; contacts: number }[];
+  wires: { section: number; diameter: number }[];
+  colors: string[];
+  packing: number;
+  minBendFactor: number;
+  verified: boolean;
+}
+export interface ConnectorInfo {
+  id: number;
+  name: string;
+  type: string;
+  occurrence: number;
+  contacts: string[];
+}
+export interface HarnessInfo {
+  id: number;
+  name: string;
+  occurrence: number;
+  /** JSON text of the harness. */
+  params: string;
+}
+export interface HarnessReport {
+  branches: { from: string; to: string; length: number; diameter: number; radius: number; minRadius: number }[];
+  wires: { name: string; cable: string; section: number; color: string; from: string; to: string; length: number; cut: number }[];
+  notes: LocalizedText[];
+  csvExport: LocalizedText;
+  flat: { dxf: string; svg: string; format: string; scale: number };
+}
+
 export type GeneratorKind = 'shaft' | 'vbelt' | 'chain' | 'spring' | 'boltedJoint' | 'spurGear' | 'bevelGear' | 'wormGear';
 
 export interface LocalizedText {
@@ -1207,6 +1238,9 @@ export interface AssemblyState {
   generators: GeneratorRecordInfo[];
   /** Pipeline routes (format v28). */
   pipeRoutes: PipeRouteInfo[];
+  /** Connectors and harnesses (format v29). */
+  connectors: ConnectorInfo[];
+  harnesses: HarnessInfo[];
   /** Lightweight mode: parts whose B-rep is not parsed yet. */
   pendingGeometry: number;
   representations: AssemblyRepresentation[];
@@ -1852,6 +1886,10 @@ export class AssemblyDocumentHandle {
   createPipeRoute(spec: { params: string; name?: string }): { route: number; state: AssemblyState };
   updatePipeRoute(spec: { route: number; params?: string }): { state: AssemblyState };
   pipeReport(id: number): PipeReport;
+  insertConnector(spec: { params: string }): { connector: number; state: AssemblyState };
+  createHarness(spec: { params: string; name?: string }): { harness: number; state: AssemblyState };
+  updateHarness(spec: { harness: number; params?: string }): { state: AssemblyState };
+  harnessReport(id: number): HarnessReport;
   generatorReport(id: number): GeneratorReport;
   addSkeleton(spec: { name: string; document: string }): { definition: number; occurrence: number; state: AssemblyState };
   publications(occurrence: number): PublicationsInfo;
@@ -2093,6 +2131,7 @@ export class AssemblyKernel {
   standardPartCatalog(): StandardFamilyInfo[];
   describeStandardPart(spec: StandardPartSpec): StandardPartDescription;
   pipeCatalog(): { standards: PipeStandardInfo[] };
+  harnessCatalog(): HarnessCatalog;
   generatorCatalog(): GeneratorInfo[];
   calculateGenerator(spec: { kind: GeneratorKind; params: string }): GeneratorReport;
   /** Built-in material library of the kernel (the list of the part page). */
