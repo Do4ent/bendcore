@@ -84,6 +84,69 @@ export interface AssemblySensor {
   enabled: boolean;
 }
 
+// ---- dimension chains (docs/assembly/TOLERANCE_CHAINS.md)
+export interface ChainTolerance {
+  kind: 'none' | 'class' | 'limits' | 'contact';
+  class?: string;
+  upper?: number;
+  lower?: number;
+}
+export interface ChainLink {
+  name: string;
+  kind: 'mate' | 'part' | 'manual';
+  mate?: number;
+  dimension: string;
+  from: GeometryRef;
+  to: GeometryRef;
+  tolerance: ChainTolerance;
+  lambda: number;
+  alpha: number;
+}
+export interface ToleranceChain {
+  id?: string;
+  name?: string;
+  a: GeometryRef;
+  b: GeometryRef;
+  risk: number;
+  required?: { upper: number; lower: number };
+  links: ChainLink[];
+}
+export interface ChainMethodResult {
+  upper: number;
+  lower: number;
+  tolerance: number;
+  middle: number;
+}
+export interface ChainLinkResult {
+  name: string;
+  kind: ChainLink['kind'];
+  dimension: string;
+  nominal: number;
+  direction: 1 | -1;
+  upper: number;
+  lower: number;
+  tolerance: number;
+  shareMaxMin: number;
+  shareProbabilistic: number;
+}
+export interface ChainProblem {
+  code: 'noLinks' | 'dangling' | 'notParallel' | 'noTolerance' | 'badTolerance' | 'notClosed';
+  link: number;
+  detail: string;
+}
+export interface ChainEvaluation {
+  ok: boolean;
+  nominal: number;
+  sumNominal: number;
+  closureError: number;
+  links: ChainLinkResult[];
+  problems: ChainProblem[];
+  maxMin?: ChainMethodResult;
+  probabilistic?: ChainMethodResult;
+  sigma?: number;
+  outPercent?: number;
+}
+
 export interface SensorSpec {
   name?: string;
   kind?: SensorKind;
@@ -2052,6 +2115,13 @@ export class AssemblyDocumentHandle {
   sampleAnimation(times: number[]): AnimationFrame[];
   /** A trajectory as a sketch curve (see AssemblyKernel.traceSketch). */
   traceSketch(spec: TraceSketchSpec): TraceSketchResult;
+  chains(): { chains: { chain: ToleranceChain; evaluation: ChainEvaluation }[] };
+  buildChain(spec: { a: GeometryRef; b: GeometryRef }): { chain: ToleranceChain; evaluation: ChainEvaluation };
+  manualChainLink(spec: { from: GeometryRef; to: GeometryRef }): { link: ChainLink };
+  addChain(chain: ToleranceChain): { id: string };
+  editChain(id: string, chain: ToleranceChain): void;
+  removeChain(id: string): void;
+  chainReport(spec: { id: string; format: 'csv' | 'svg' | 'dxf'; russian?: boolean }): { text: string };
   /** Runs the motion study on a copy of the document; the document is not changed. */
   runMotion(options?: MotionOptions): MotionResult;
   sensors(): SensorReport;

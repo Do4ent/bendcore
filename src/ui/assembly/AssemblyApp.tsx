@@ -43,6 +43,7 @@ import type {
   MateSpec,
   OccurrenceInfo,
   PlacedPart,
+  ChainLink,
   SensorReport,
   SolveReport,
   VisualizationReport,
@@ -66,6 +67,8 @@ import type { OpsPick } from './asmFeatures';
 import { SkeletonPanel } from './SkeletonPanel';
 import { GeneratorsPanel } from './GeneratorsPanel';
 import { RoutingPanel } from './RoutingPanel';
+import { ToleranceChainPanel } from './ToleranceChainPanel';
+import type { ChainPick } from './ToleranceChainPanel';
 import type { RoutePort } from './routing';
 import type { ContextPicks, ContextTarget } from './ContextPanel';
 import AssemblyConfigurationPanel from './AssemblyConfigurationPanel';
@@ -149,6 +152,7 @@ type PanelId =
   | 'standard'
   | 'generators'
   | 'routing'
+  | 'chain'
   | 'interference'
   | 'clearance'
   | 'coaxiality'
@@ -400,6 +404,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   const [smartReport, setSmartReport] = useState<{ designation: string; length: number; required: number } | null>(null);
   const [skelPick, setSkelPick] = useState<{ path: number[]; kind: 'face' | 'edge'; index: number; label: string } | null>(null);
   const [routePick, setRoutePick] = useState<RoutePort | null>(null);
+  const [chainPick, setChainPick] = useState<ChainPick | null>(null);
   const [published, setPublished] = useState<PublicationsInfo | null>(null);
   const [layoutSweep, setLayoutSweep] = useState<LayoutSweepResult | null>(null);
   const [selectedComponent, setSelectedComponent] = useState<number | null>(null);
@@ -1408,6 +1413,9 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     }
     else if (panel === 'skeleton' && (pick.kind === 'face' || pick.kind === 'edge')) {
       setSkelPick({ path: pick.path, kind: pick.kind, index: pick.index, label: element.label });
+    }
+    else if (panel === 'chain' && (pick.kind === 'face' || pick.kind === 'edge')) {
+      setChainPick({ path: pick.path, kind: pick.kind, index: pick.index, label: element.label });
     }
     else if (panel === 'routing' && pick.kind === 'face') setRoutePick({ component: pick.path, face: pick.index, label: element.label });
     else if ((panel === 'features' || panel === 'series') && (pick.kind === 'face' || pick.kind === 'edge')) {
@@ -2550,6 +2558,37 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               selectedPath={vizSelection}
               onSettings={(changes) => void run((d) => d.setVisualization(changes))}
               onSelect={setVizSelection}
+            />
+          )}
+          {panel === 'chain' && state && (
+            <ToleranceChainPanel
+              pick={chainPick}
+              revision={state}
+              onRead={async () => (docRef.current ? (await docRef.current.chains()).chains : [])}
+              onBuild={async (a, b, empty) => {
+                let id: string | null = null;
+                const ok = await run(async (d) => {
+                  const chain = empty ? { a, b, risk: 3, links: [] } : (await d.buildChain({ a, b })).chain;
+                  id = (await d.addChain(chain)).id;
+                });
+                return ok ? id : null;
+              }}
+              onEdit={(id, chain) => void run((d) => d.editChain(id, chain))}
+              onRemove={(id) => void run((d) => d.removeChain(id))}
+              onLink={async (from, to) => {
+                let link: ChainLink | null = null;
+                const ok = await run(async (d) => {
+                  link = (await d.manualChainLink({ from, to })).link;
+                });
+                return ok ? link : null;
+              }}
+              onExport={(id, format) =>
+                void run(async (d) => {
+                  const { text } = await d.chainReport({ id, format, russian: lang === 'ru' });
+                  const type = format === 'csv' ? 'text/csv' : format === 'svg' ? 'image/svg+xml' : 'application/dxf';
+                  download(`${id}.${format}`, text, type);
+                })
+              }
             />
           )}
           {panel === 'sensors' && state && (
