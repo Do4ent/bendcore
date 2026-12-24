@@ -3,7 +3,7 @@
 Этап C4 плана «Деталь, уровень 2» (`docs/modeling/PART_LEVEL2_PLAN.md`): IGES с корпусом из
 20 файлов, экспорт glTF и OBJ с цветами, STEP AP242 с размерами и допусками (PMI), экспорт STL и 3MF
 с выбором точности. Parasolid, JT, ACIS и DWG не входят (нужны коммерческие библиотеки, ROADMAP §2.5).
-Формат файла детали не менялся: `PartDocument::kFormatVersion` остаётся 12.
+Этот этап формат файла детали не менял (текущая `PartDocument::kFormatVersion` — 31, `part_document.hpp`).
 
 Реализация в слоях:
 

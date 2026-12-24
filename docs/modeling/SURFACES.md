@@ -66,13 +66,13 @@
 
 ## 3. Формат файла
 
-`PartDocument::kFormatVersion = 18`. Версия 18 пишется, если в дереве есть узел `PlanarSurface`, `FillSurface`,
+Поверхности части 1 — версия формата 18 (текущая `PartDocument::kFormatVersion` — 31, `part_document.hpp`). Версия 18 пишется, если в дереве есть узел `PlanarSurface`, `FillSurface`,
 `OffsetSurface`, `ExtendSurface`, `KnitSurface` или `ThickenSurface`, опция `result = surface` у `Extrude`,
 `Revolve`, `Sweep`, `Loft`, либо в документе есть скрытые поверхностные тела (`hiddenSurfaces`). Иначе версия
 не растёт (читатель версии 18 читает содержимое 16). Кэш форм содержит имена поверхностных тел. Файл новее
 поддерживаемого отклоняется (`Unsupported`).
 
-Этап B4b: `kFormatVersion = 20`. Версия 20 пишется, если в дереве есть узел `TrimSurface`, `CutWithSurface`,
+Этап B4b: версия формата 20. Версия 20 пишется, если в дереве есть узел `TrimSurface`, `CutWithSurface`,
 `ReplaceFace`, `RuledSurface`, `DeleteFace` или `MidSurface` (`usesSurfacesLevel2b`); иначе — меньшая из
 подходящих (19 для анализов, 18 для поверхностей части 1 и так далее). Читатель версии 20 читает файлы 16–19.
 

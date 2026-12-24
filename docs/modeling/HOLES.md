@@ -81,7 +81,7 @@
 
 ## 6. Формат файла
 
-Узлы `HoleWizard`, `SteppedHole`, `CosmeticThread` пишутся в формат **v11** (`kFormatVersion = 11`); файл без
+Узлы `HoleWizard`, `SteppedHole`, `CosmeticThread` пишутся в формат **v11** (текущая `PartDocument::kFormatVersion` — 31, `part_document.hpp`); файл без
 этих узлов остаётся в своей версии (v3 и т. д.); версия новее — `Unsupported` (тест через `kFormatVersion + 1`).
 Версию 10 занимает параллельный этап A3 (базовые операции уровня 2); при слиянии условие в
 `serialization.cpp::toJson` выстроено как `holes2 ? 11 : baseLevel2 ? 10 : …`, читатель версии N читает всё младшее.
