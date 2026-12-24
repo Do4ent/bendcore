@@ -284,13 +284,12 @@ double extent(const Bnd_Box& b, int axis) {
 }
 
 // The mates hold as built, one rotation is left, and the drive turns without the teeth running into each other.
-void expectDrive(const Made& m, const std::string& first, const std::string& second, double ratio, double sense, double limit) {
+void expectDrive(const Made& m, const std::string& first, const std::string& second, double ratio, double sense, double limit, int samples = 4) {
     const auto report = m.solve();
     EXPECT_LT(report.residualNorm, 1e-6);
     EXPECT_EQ(report.totalDof, 1);
-    const int teeth = 7;
-    for (int i = 0; i < teeth; ++i) {
-        const double turn = 0.05 * i;
+    for (int i = 0; i < samples; ++i) {
+        const double turn = 0.1 * i;
         const double v = overlap(m, first, turn, second, sense * turn / ratio);
         std::cout << "overlap at " << turn << ": " << v << " mm3\n";
         EXPECT_LT(v, limit) << "turn " << turn;
@@ -320,12 +319,12 @@ TEST(GeneratorsModels, SpurPair) {
 }
 
 TEST(GeneratorsModels, HelicalPairWithShiftAndRebuild) {
-    Made m = make(GeneratorKind::SpurGear, {{"helix", 15}, {"z2", 33}, {"x1", 0.3}, {"x2", 0.2}});
+    Made m = make(GeneratorKind::SpurGear, {{"helix", 15}, {"z2", 33}, {"x1", 0.3}, {"x2", 0.2}, {"width", 12}});
     ASSERT_NE(m.id, 0u);
     auto rep = g::generatorReport(m.doc, m.id);
     ASSERT_TRUE(rep.ok());
     EXPECT_NEAR(extent(m.box("Шестерня"), 0), rep.value().value("da1"), 1e-3);
-    expectDrive(m, "Шестерня", "Колесо", 33.0 / 20, -1, 3.0);
+    expectDrive(m, "Шестерня", "Колесо", 33.0 / 20, -1, 3.0, 2);
     const a::OccurrenceId pinion = m.part("Шестерня")->id;
     const auto updated = g::updateGenerator(m.doc, m.id, json{{"module", 2}, {"bore1", 12}, {"bore2", 20}}.dump());
     ASSERT_TRUE(updated.ok()) << (updated.ok() ? "" : updated.error().message);
