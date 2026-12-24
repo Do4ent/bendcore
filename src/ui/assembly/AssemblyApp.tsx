@@ -13,6 +13,7 @@
  * (read-only) and view helpers for end-to-end tests.
  */
 
+import { localizeKernelMessage } from '../app/kernelMessages';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AssemblyDocumentHandle,
@@ -2861,13 +2862,15 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
                 }).then((ok) => ok && setNotice(t('assembly.context.rebuilt', { n: rebuilt })));
               }}
               onSolveAdaptive={() => {
-                let found: { converged: boolean; residualNorm: number } | null = null;
+                let found: { converged: boolean; residualNorm: number; warnings: string[] } | null = null;
                 void run(async (d) => {
                   found = await d.solveAdaptive();
                 }).then((ok) => {
                   if (!ok || !found) return;
-                  const r = found as { converged: boolean; residualNorm: number };
-                  setNotice(r.converged ? t('assembly.adaptive.solved') : t('assembly.adaptive.notSolved', { r: r.residualNorm.toPrecision(3) }));
+                  const r = found as { converged: boolean; residualNorm: number; warnings: string[] };
+                  const state = r.converged ? t('assembly.adaptive.solved') : t('assembly.adaptive.notSolved', { r: r.residualNorm.toPrecision(3) });
+                  const warnings = r.warnings.map((w) => localizeKernelMessage(t, 'message', w).text ?? w);
+                  setNotice([state, ...warnings].join(' '));
                 });
               }}
               onAdaptive={(variable, adaptive, bounds) =>
