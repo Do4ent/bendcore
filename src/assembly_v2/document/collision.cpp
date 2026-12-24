@@ -112,6 +112,7 @@ bool sampleInside(const std::vector<gp_Pnt>& inner, const TopoDS_Shape& outer) {
 }
 
 constexpr std::size_t kSamples = 12;
+constexpr double kBoxContact = 2e-7;    // mm: overlap of the exact boxes taken for a mere contact
 constexpr double kVolumeNoise = 1e-12;  // mm^3: below this a common part is round-off of a contact
 
 // True when every overlapping face is planar and lies in the plane of an overlapping face of the other
@@ -207,7 +208,7 @@ bool boxesOnlyTouch(const TopoDS_Shape& a, const TopoDS_Shape& b, double toleran
     x.Get(p[0], p[1], p[2], p[3], p[4], p[5]);
     y.Get(q[0], q[1], q[2], q[3], q[4], q[5]);
     for (int k = 0; k < 3; ++k)
-        if (std::min(p[k + 3], q[k + 3]) - std::max(p[k], q[k]) <= tolerance + 1e-7) return true;
+        if (std::min(p[k + 3], q[k + 3]) - std::max(p[k], q[k]) <= tolerance) return true;
     return false;
 }
 
@@ -339,7 +340,8 @@ Result<bool> CollisionScene::shapesOverlap(const TopoDS_Shape& a, const TopoDS_S
         if (!o.done) return Error{ErrorCode::OperationFailed, "collision: the triangle test failed (no tessellation?)"};
         return o.hit;
     }
-    if (boxesOnlyTouch(a, b, opt.contactTolerance)) return false;
+    // Only a shortcut for exact contact: with a wider margin the stop position would sink into the other body.
+    if (boxesOnlyTouch(a, b, std::min(opt.contactTolerance, kBoxContact))) return false;
     const Overlap crossing = proximity(a, b, 0.0, true);
     if (!crossing.done) return Error{ErrorCode::OperationFailed, "collision: the triangle test failed (no tessellation?)"};
     auto insideSample = [&] {
