@@ -29,6 +29,10 @@ struct GltfExportOptions {
     bool binary = true;
     // Written to the asset block as the model name ("generator" is always bendcore).
     std::string name;
+    // true: the node tree follows the assembly structure (subassemblies are parent nodes) and
+    // the placements of one part definition share one mesh (glTF instancing; a component
+    // colour of its own gives a mesh of its own). false: one node per placed part.
+    bool hierarchy = false;
 };
 
 struct ObjExportOptions {

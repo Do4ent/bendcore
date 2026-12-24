@@ -112,22 +112,25 @@ import { useHotkeys } from '../app/hotkeys';
 import { caption, useI18n } from '../app/i18n';
 import type { DocumentFile, EditorHostProps, PartSource } from '../app/editorHost';
 import { defaultComponentProperties } from '../app/templates';
-import { downloadText } from '../app/editorHost';
 import { useFaultReport } from '../app/faultReport';
 import ExportDialog from '../exchange/ExportDialog';
 import MassSection from '../exchange/MassSection';
 import type { MassResult } from '../exchange/MassSection';
-import { IMPORT_ACCEPT, importFormatOf } from '../exchange/exchange';
+import { IMPORT_ACCEPT, importFormatOf, downloadBytes } from '../exchange/exchange';
 import type { ImportFormat } from '../exchange/exchange';
 import { handOver } from '../worker/protocol';
 import { dofText } from './labels';
 import { allowedMateTypes, emptySlots, nextMateSlots } from './mateRules';
 import type { Exclusion, MateType, ResolvedDisplay } from '../../wasm/bendcore_assembly_api.mjs';
 import { DisplayStatesPanel } from './DisplayStatesPanel';
+import { ProjectPanel } from './ProjectPanel';
+import type { ProjectSet } from './ProjectPanel';
+import { gatherProject, rootFileName, stepSetMain } from './projectFiles';
 import type { PartDisplay } from './AssemblyViewport';
 import Ribbon from '../app/Ribbon';
 import { Icon } from '../icons';
 import { assemblyRibbon } from './assemblyRibbon';
+import { downloadText } from '../app/editorHost';
 import type { PickedElement } from './mateRules';
 import '../kernel/KernelViewer.css';
 import '../modeling/PartModeler.css';
@@ -140,6 +143,7 @@ const MESH_PARAMS = { linearDeflection: 0.05, angularDeflection: 0.25 };
 const loadOptionsOf = (text: string) => ({ lightweight: text.includes('"cache":') });
 
 type PanelId =
+  | 'project'
   | 'mate'
   | 'fasteners'
   | 'standard'
@@ -241,6 +245,11 @@ declare global {
 }
 
 type AssemblyDoc = Remote<AssemblyDocumentHandle>;
+
+/** A file of the project panel: text or bytes. */
+function downloadData(name: string, data: string | Uint8Array, type: string): void {
+  downloadBytes(name, typeof data === 'string' ? new TextEncoder().encode(data) : data, type);
+}
 
 function download(name: string, text: string, type: string): void {
   const url = URL.createObjectURL(new Blob([text], { type }));
@@ -1123,6 +1132,73 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [siblingKey, kernel, state?.definitions.length]);
+
+  // ---------------------------------------------------------------- project files (docs/assembly/EXCHANGE.md)
+  const [projectSet, setProjectSet] = useState<ProjectSet | null>(null);
+  const addedRef = useRef<ProjectSet['files']>([]);
+
+  /** A project action: errors go to the error line, the set is the current one. */
+  const onProject = async (action: (k: Remote<AssemblyKernel>, set: ProjectSet | null) => Promise<unknown>) => {
+    if (!kernel) return;
+    try {
+      setError(null);
+      await queueRef.current;
+      await action(kernel.root, projectSet);
+    } catch (e) {
+      if (!isCancelled(e)) fail(e);
+    }
+  };
+
+  const gatherSet = async (added: ProjectSet['files']) => {
+    const doc = docRef.current!;
+    addedRef.current = added;
+    const text = await doc.save();
+    const st = await doc.state();
+    const gathered = gatherProject(st.name, text, st.definitions, partsRef.current, added);
+    // Parts stored in the assembly get the reference to their document file.
+    const files = gathered.bindings.length > 0 ? (await kernel!.root.projectBind(gathered.files, gathered.bindings)).files : gathered.files;
+    setProjectSet({ root: gathered.root, files, inspection: await kernel!.root.projectInspect(files), changed: [] });
+    return { root: gathered.root, files };
+  };
+
+  /** The set after a rename or retarget; the bindings of the gathered parts are applied first. */
+  const changeSet = async (
+    k: Remote<AssemblyKernel>,
+    set: ProjectSet | null,
+    change: Promise<{ files: ProjectSet['files']; changed: string[] }>,
+    root: string,
+  ) => {
+    const { files, changed } = await change;
+    addedRef.current = files.filter((f) => f.path !== root);
+    setProjectSet({ root, files, inspection: await k.projectInspect(files), changed: [...new Set([...(set?.changed ?? []), ...changed])].filter((p) => files.some((f) => f.path === p)) });
+  };
+
+  /** Opens the assembly `root` of a file set; the other documents become its sources. */
+  const openProjectSet = async (k: Remote<AssemblyKernel>, files: ProjectSet['files'], root: string) => {
+    const { files: kinds } = await k.projectInspect(files);
+    const textOf = (path: string) => {
+      const data = files.find((f) => f.path === path)!.data;
+      return typeof data === 'string' ? data : new TextDecoder().decode(data);
+    };
+    await registerLibrary(k);
+    for (const f of kinds) {
+      if (f.path === root) continue;
+      if (f.kind === 'part') await k.registerPartSource(f.path, textOf(f.path));
+      else if (f.kind === 'assembly') await registerSource(k, f.path, textOf(f.path));
+    }
+    const rootText = textOf(root);
+    const loaded = await k.loadDocument(rootText, loadOptionsOf(rootText));
+    partsRef.current = [];
+    baselineRef.current = false;
+    replaceDocument(loaded.document, rootText);
+    const st = await loaded.document.state();
+    partsRef.current = st.definitions
+      .filter((d) => d.kind === 'part' && d.source && !d.external && d.partSource)
+      .map((d) => ({ definition: d.id, name: d.source.split('#')[0].replace(/^.*\//, ''), text: d.partSource! }));
+    await run(() => undefined, { explode: { view: null, progress: 0 } });
+    const missing = loaded.report.sources.filter((s) => s.status === 'Missing' || s.status === 'AssemblyMissing' || s.status === 'MissingEmbedded');
+    if (missing.length) setError({ code: t('assembly.sourceError'), message: missing.map((s) => `${s.source}: ${s.message}`).join('; ') });
+  };
 
   const onSave = async () => {
     const doc = docRef.current;
@@ -2600,6 +2676,52 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
                   download(`${state.name || 'assembly'}.supplier.step`, r.step, 'application/step');
                 })
               }
+            />
+          )}
+          {panel === 'project' && state && (
+            <ProjectPanel
+              state={state}
+              disabled={state.dragging !== null}
+              set={projectSet}
+              onGather={(added) => void onProject(async () => { await gatherSet(added); })}
+              onRename={(from, to) => void onProject((k, set) => changeSet(k, set, k.projectRename(set!.files, from, to), from === set!.root ? to : set!.root))}
+              onRetarget={(oldTarget, newTarget) => void onProject((k, set) => changeSet(k, set, k.projectRetarget(set!.files, oldTarget, newTarget), set!.root))}
+              onSaveChanged={() => {
+                for (const f of projectSet?.files ?? []) {
+                  if (projectSet!.changed.includes(f.path)) downloadData(f.path.replace(/^.*\//, ''), f.data, 'application/json');
+                }
+              }}
+              onOpenSet={() => void onProject(async (k, set) => openProjectSet(k, set!.files, set!.root))}
+              onPack={(options) => void onProject(async (k) => {
+                const gathered = projectSet && projectSet.changed.length > 0 ? projectSet : await gatherSet(addedRef.current);
+                const zip = await k.projectPack(gathered.files, gathered.root, options);
+                downloadData(`${options.prefix ?? ''}${gathered.root.replace(/\.bcasm\.json$/, '')}${options.suffix ?? ''}.zip`, zip, 'application/zip');
+              })}
+              onUnpack={(file) => void onProject(async (k) => {
+                const { root, files } = await k.projectUnpack(new Uint8Array(await file.arrayBuffer()));
+                addedRef.current = files.filter((f) => f.path !== root);
+                setProjectSet({ root, files, inspection: await k.projectInspect(files), changed: [] });
+                await openProjectSet(k, files, root);
+              })}
+              onExportStepSet={() => void onProject(async () => {
+                const stem = rootFileName(state.name).replace(/\.bcasm\.json$/, '');
+                for (const f of await docRef.current!.exportStepSet({ stem })) downloadData(f.name, f.data, 'application/step');
+              })}
+              onImportStepSet={(files) => void onProject(async (k) => {
+                const main = stepSetMain(files);
+                if (!main) throw new Error(t('assembly.project.noStep'));
+                partsRef.current = [];
+                replaceDocument(await k.importStepSet(files, main), null);
+                await run(() => undefined, { explode: { view: null, progress: 0 } });
+              })}
+              onExportStepState={(displayState, stateLayers) => void onProject(async () => {
+                const text = await docRef.current!.exportStep({ schema: 'AP242', displayState, stateLayers });
+                downloadData(`${state.name || 'assembly'}.${displayState}.step`, text, 'application/step');
+              })}
+              onExportGltf={(binary) => void onProject(async () => {
+                const bytes = await docRef.current!.exportFile(binary ? 'glb' : 'gltf');
+                downloadData(`${state.name || 'assembly'}.${binary ? 'glb' : 'gltf'}`, bytes, binary ? 'model/gltf-binary' : 'model/gltf+json');
+              })}
             />
           )}
           {panel === 'pattern' && (

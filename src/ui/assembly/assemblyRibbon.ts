@@ -37,10 +37,12 @@ export type AssemblyPanel =
   | 'display'
   | 'sensors'
   | 'motion'
-  | 'large';
+  | 'large'
+  | 'project';
 
 export const PANEL_ICONS: Record<AssemblyPanel, string> = {
   large: 'component-properties',
+  project: 'bom',
   mate: 'mate',
   fasteners: 'fastener',
   standard: 'fastener',
@@ -230,6 +232,7 @@ export function assemblyRibbon(
       groups: [
         { id: 'insert', label: t('ribbon.group.insert'), items: insert },
         { id: 'components', label: t('ribbon.group.components'), items: [panel('pattern'), panel('mirror'), panel('components'), panel('context'), panel('skeleton'), panel('features'), panel('series'), panel('fasteners'), panel('standard'), panel('generators'), panel('routing'), panel('properties')] },
+        { id: 'project', label: t('ribbon.group.project'), items: [panel('project')] },
         {
           id: 'exchange',
           label: t('ribbon.group.exchange'),

@@ -1,6 +1,7 @@
 // Pipelines (docs/assembly/PIPING.md). Expected values are computed here from the analytic formulas,
 // not taken from the module.
 
+#include <bendcore/assembly_v2/project.hpp>
 #include <bendcore/assembly_v2/bom.hpp>
 #include <bendcore/assembly_v2/piping.hpp>
 #include <bendcore/modeling/part_document.hpp>
@@ -152,6 +153,38 @@ TEST(PipingRoute, Errors) {
     json size = route({{0, 0, 0}, {1000, 0, 0}});
     size["pipe"]["size"] = "58x3";
     EXPECT_NE(planError(size).find("no size"), std::string::npos);
+}
+
+// Stage D3: the subassembly of a pipeline lives inside the assembly file, so pack and go keeps it,
+// and the STEP file set and glTF carry its tubes and fittings (docs/assembly/EXCHANGE.md).
+TEST(PipingDocument, PackAndExchangeKeepThePipeline) {
+    namespace pr = bendcore::assembly_v2::project;
+    AssemblyDocument doc("T");
+    const auto id = p::createRoute(doc, route({{0, 0, 0}, {1000, 0, 0}, {1000, 500, 0}, {1000, 500, 800}}).dump());
+    ASSERT_TRUE(id) << id.error().message;
+    const double expected = mass(57, 3.5, 2000) + 2 * mass(57, 3.5, 75 * kPi / 2);
+    const auto text = doc.toJson();
+    ASSERT_TRUE(text) << text.error().message;
+    const auto archive = pr::pack({{"main.bcasm.json", text.value()}}, "main.bcasm.json", {"N_", "_b"});
+    ASSERT_TRUE(archive) << archive.error().message;
+    const auto package = pr::unpack(archive.value());
+    ASSERT_TRUE(package) << package.error().message;
+    ASSERT_EQ(package.value().files.size(), 1u);
+    auto again = AssemblyDocument::fromJson(package.value().files.front().data, LoadOptions{});
+    ASSERT_TRUE(again) << again.error().message;
+    AssemblyDocument& opened = again.value().document;
+    EXPECT_EQ(opened.pipeRoutes().size(), 1u);
+    EXPECT_NEAR(bomMass(opened), expected, 1e-6);
+
+    const auto set = doc.exportStepSet("line");
+    ASSERT_TRUE(set) << set.error().message;
+    const auto back = AssemblyDocument::importStepSet(set.value(), "line.stp");
+    ASSERT_TRUE(back) << back.error().message;
+    const auto before = doc.placedParts();
+    const auto after = back.value().placedParts();
+    ASSERT_TRUE(before && after);
+    EXPECT_EQ(after.value().size(), 5u);
+    ASSERT_EQ(before.value().size(), after.value().size());
 }
 
 TEST(PipingDocument, MassSpecificationUpdateAndFile) {

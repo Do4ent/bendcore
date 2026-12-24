@@ -1740,7 +1740,9 @@ export class AssemblyDocumentHandle {
   evaluateRules(rules: SimplifyRules): Exclusion[];
   shrinkwrap(occurrence: number, options?: { rules?: SimplifyRules; minFeature?: number; removeInvisible?: boolean }): ShrinkwrapInfo;
   exportSupplierStep(options?: { rules?: SimplifyRules; minFeature?: number }): SupplierExportInfo;
-  exportStep(options?: { schema?: 'AP214' | 'AP242' }): string;
+  exportStep(options?: { schema?: 'AP214' | 'AP242'; displayState?: string; stateLayers?: boolean; omitHidden?: boolean }): string;
+  /** STEP as a set of files with external references (AP242 by default), the main file first. */
+  exportStepSet(options?: { stem?: string; schema?: 'AP214' | 'AP242' }): StepSetFile[];
   exportFile(format: ExportFormat, options?: ExportOptions): Uint8Array;
   massProperties(): AssemblyMassProperties;
   insertPart(spec: InsertPartSpec): { definition: number; occurrence: number; referenceMates?: ReferenceMateReport };
@@ -2099,6 +2101,13 @@ export class AssemblyKernel {
   /** A trajectory as a sketch curve (docs/assembly/MOTION.md): interpolated splines through fixed points of the plane. */
   traceSketch(spec: TraceSketchSpec): TraceSketchResult;
   registerSource(name: string, text: string): void;
+  importStepSet(files: ProjectFile[], mainName: string): AssemblyDocumentHandle;
+  projectInspect(files: ProjectFile[]): ProjectInspection;
+  projectRename(files: ProjectFile[], from: string, to: string): ProjectChange;
+  projectRetarget(files: ProjectFile[], oldTarget: string, newTarget: string): ProjectChange;
+  projectBind(files: ProjectFile[], bindings: NonNullable<ProjectPackOptions['bindings']>): ProjectChange;
+  projectPack(files: ProjectFile[], root: string, options?: ProjectPackOptions): Uint8Array;
+  projectUnpack(bytes: Uint8Array): { root: string; files: ProjectFile[] };
   /** Part document whose configurations components may use. */
   registerPartSource(name: string, text: string): { configurations: PartConfigurationInfo[] };
   /** Checks that a part document is a library part: sizes (configurations) and mate references. */
@@ -2114,3 +2123,44 @@ export class AssemblyKernel {
 export type AssemblyModuleFactory = (options?: Record<string, unknown>) => Promise<unknown>;
 
 export function loadAssembly(factory: AssemblyModuleFactory, moduleOptions?: Record<string, unknown>): Promise<AssemblyKernel>;
+
+/** A file of a project; path relative to the project folder. */
+export interface ProjectFile {
+  path: string;
+  data: string | Uint8Array;
+}
+
+export interface StepSetFile {
+  name: string;
+  data: string;
+}
+
+export type ProjectFileKind = 'assembly' | 'part' | 'drawing' | 'variables' | 'geometry' | 'other';
+
+export interface ProjectReference {
+  from: string;
+  kind: 'part' | 'subassembly' | 'drawing-model' | 'variables' | 'external-geometry';
+  reference: string;
+  target: string;
+  name: string;
+  definition: number;
+  missing: boolean;
+}
+
+export interface ProjectInspection {
+  files: { path: string; kind: ProjectFileKind }[];
+  references: ProjectReference[];
+}
+
+export interface ProjectChange {
+  files: ProjectFile[];
+  changed: string[];
+}
+
+export interface ProjectPackOptions {
+  prefix?: string;
+  suffix?: string;
+  drawings?: boolean;
+  allowMissing?: boolean;
+  bindings?: { assembly: string; definition: number; file: string }[];
+}

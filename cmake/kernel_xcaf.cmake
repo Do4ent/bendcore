@@ -15,6 +15,8 @@ add_library(bendcore_kernel_xcaf STATIC
   ${BENDCORE_KERNEL_XCAF_ROOT}/src/kernel/xcaf_io.cpp
   ${BENDCORE_KERNEL_XCAF_ROOT}/src/kernel/mesh_formats.cpp)
 target_compile_features(bendcore_kernel_xcaf PUBLIC cxx_std_20)
+# nlohmann/json (MIT): mesh_formats.cpp shares the meshes of glTF instances.
+target_include_directories(bendcore_kernel_xcaf SYSTEM PRIVATE "${BENDCORE_KERNEL_XCAF_ROOT}/third_party")
 target_include_directories(bendcore_kernel_xcaf PUBLIC "${BENDCORE_KERNEL_XCAF_ROOT}/include")
 target_include_directories(bendcore_kernel_xcaf SYSTEM PUBLIC "${BENDCORE_OCCT_DIR}/include/opencascade")
 # TKXCAF needs TKVCAF/TKV3d/TKService at link time (docs/kernel/OCCT_BUILD.md); all are in
@@ -24,7 +26,7 @@ target_link_libraries(bendcore_kernel_xcaf PUBLIC bendcore_kernel
 
 if(GTest_FOUND)
   # malformed_input: damaged BRep/STEP/XCAF input (fault guard, preflight, OCCT Release checks).
-  foreach(xcaf_test xcaf xcaf_roundtrip malformed_input iges pmi mesh_formats)
+  foreach(xcaf_test xcaf xcaf_roundtrip malformed_input iges pmi mesh_formats step_set)
     add_executable(test_kernel_${xcaf_test}
       ${BENDCORE_KERNEL_XCAF_ROOT}/tests/kernel/test_kernel_${xcaf_test}.cpp)
     target_link_libraries(test_kernel_${xcaf_test} PRIVATE bendcore_kernel_xcaf GTest::gtest GTest::gtest_main)

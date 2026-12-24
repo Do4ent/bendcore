@@ -323,3 +323,11 @@ ctest --test-dir build-occt -R '^kernel_(xcaf|iges)' --output-on-failure
   именами BLOCK, BLOCK, PIN; без разбиения — одна деталь из 3 тел; файл в дюймах
   (`fileUnitMm = 25.4`, объём в мм³); ошибки; закоммиченные IGES корпуса (`manifest.json`,
   раздел `iges`: объём, число тел и граней — по формулам модели-источника).
+
+## STEP с внешними ссылками (набор файлов)
+
+`writeStepAssemblySet(document, stem)` — многофайловый режим `STEPCAFControl_Writer` (главный файл
+`stem.stp` с `DOCUMENT_FILE` и файл на деталь), `readStepAssemblySet(files, mainName)` — чтение набора из
+памяти через временный каталог (MEMFS в WebAssembly); отсутствующий внешний файл — `IoError`. Писатель не
+задаёт имя `NEXT_ASSEMBLY_USAGE_OCCURRENCE`, поэтому атрибуты вхождений наносятся по порядку компонентов
+родительского изделия (имена определений в наборе уникальны). Тесты — `test_kernel_step_set`.

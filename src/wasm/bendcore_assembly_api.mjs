@@ -79,6 +79,11 @@ export class AssemblyDocumentHandle {
     return this.#call('asmExportStep', options);
   }
 
+  /** STEP as a set of files with external references, the main file first: [{ name, data }]. */
+  exportStepSet(options = {}) {
+    return this.#call('asmExportStepSet', options);
+  }
+
   /** File bytes: format 'step' | 'iges' | 'stl' | '3mf' (docs/ui/DATA_EXCHANGE.md). */
   exportFile(format, options = {}) {
     return this.#call('asmExport', format, options);
@@ -1019,6 +1024,41 @@ export class AssemblyKernel {
   }
 
   /** Text of an external subassembly document by its source name (insertSubassembly, loadDocument). */
+  /** Document from a STEP file set ([{ path, data }], mainName the main file). */
+  importStepSet(files, mainName) {
+    return new AssemblyDocumentHandle(this.#module, unwrap(this.#module.asmImportStepSet(files, mainName)));
+  }
+
+  /** Files of a project ([{ path, data }]) with their kinds and every reference between them. */
+  projectInspect(files) {
+    return unwrap(this.#module.asmProjectInspect(files));
+  }
+
+  /** Renames a file and updates every reference → { files, changed }. */
+  projectRename(files, from, to) {
+    return unwrap(this.#module.asmProjectRename(files, from, to));
+  }
+
+  /** Points the references of one file at another file of the set → { files, changed }. */
+  projectRetarget(files, oldTarget, newTarget) {
+    return unwrap(this.#module.asmProjectRetarget(files, oldTarget, newTarget));
+  }
+
+  /** Makes definitions of an assembly refer to document files of the set → { files, changed }. */
+  projectBind(files, bindings) {
+    return unwrap(this.#module.asmProjectBind(files, bindings));
+  }
+
+  /** ZIP of the assembly with its documents: { prefix, suffix, drawings, allowMissing, bindings } → Uint8Array. */
+  projectPack(files, root, options = {}) {
+    return unwrap(this.#module.asmProjectPack(files, root, options));
+  }
+
+  /** → { root, files: [{ path, data }] } */
+  projectUnpack(bytes) {
+    return unwrap(this.#module.asmProjectUnpack(bytes));
+  }
+
   registerSource(name, text) {
     if (typeof name !== 'string' || typeof text !== 'string') {
       throw new KernelError('InvalidInput', 'registerSource expects (name, text) strings');
