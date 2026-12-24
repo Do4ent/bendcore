@@ -36,3 +36,13 @@ if(TARGET bendcore_drawing_annotations)
   target_link_libraries(test_piping PRIVATE bendcore_drawing_annotations)
 endif()
 bendcore_add_test(piping test_piping)
+
+# F5a: tables, models and materials equal the values of the former C++ arrays.
+add_executable(test_standard_data_transfer ${BENDCORE_PIPING_ROOT}/tests/assembly_v2/test_standard_data_transfer.cpp)
+target_link_libraries(test_standard_data_transfer PRIVATE bendcore_piping bendcore_fasteners bendcore_kernel_analysis
+  GTest::gtest GTest::gtest_main)
+target_include_directories(test_standard_data_transfer SYSTEM PRIVATE "${BENDCORE_PIPING_ROOT}/third_party")
+target_compile_definitions(test_standard_data_transfer PRIVATE
+  BENDCORE_TRANSFER_GOLDEN="${BENDCORE_PIPING_ROOT}/tests/assembly_v2/golden/standard_transfer.json")
+bendcore_add_test(standard_data_transfer test_standard_data_transfer)
+set_tests_properties(standard_data_transfer PROPERTIES TIMEOUT 900)
