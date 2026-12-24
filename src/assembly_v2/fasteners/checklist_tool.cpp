@@ -4,6 +4,7 @@
 // модели; чек-лист не хранит своих чисел. Запуск — scripts/gen_standard_checklist.sh.
 
 #include <bendcore/assembly_v2/keys.hpp>
+#include <bendcore/assembly_v2/piping.hpp>
 #include <bendcore/assembly_v2/standard_parts.hpp>
 
 #include <iostream>
@@ -169,14 +170,37 @@ void standardParts() {
 
 }  // namespace
 
+// Pipelines (docs/assembly/PIPING.md): pipes, fittings and flanges.
+void pipelines() {
+    namespace p = bendcore::assembly_v2::piping;
+    for (const p::PipeStandard s : p::allPipeStandards()) {
+        section(std::string("Трубы ") + p::standardName(s), p::standardName(s));
+        for (const p::PipeSize& size : p::pipeSizes(s))
+            item(size.key, "D; s; Ду", number(size.D) + "; " + number(size.s) + "; " + std::to_string(size.dn));
+    }
+    section("Отводы: радиус гиба по наружному диаметру", "ГОСТ 17375-2001");
+    for (const p::ElbowRow& r : p::elbowTable()) item("D " + number(r.D), "R", r.R);
+    section("Тройники: размеры C и M", "ГОСТ 17376-2001");
+    for (const p::TeeRow& r : p::teeTable()) item("D " + number(r.D), "C; M", number(r.C) + "; " + number(r.M));
+    section("Переходы: длина H по большему диаметру", "ГОСТ 17378-2001");
+    for (const p::ReducerRow& r : p::reducerTable()) item("D " + number(r.D), "H", r.H);
+    section("Заглушки: высота H", "ГОСТ 17379-2001");
+    for (const p::CapRow& r : p::capTable()) item("D " + number(r.D), "H", r.H);
+    section("Фланцы приварные плоские, тип 01", "ГОСТ 33259-2015");
+    for (const p::FlangeRow& r : p::flangeTable())
+        item("Ду" + std::to_string(r.dn) + " PN" + std::to_string(r.pn), "D; D1; b; d; n",
+             number(r.D) + "; " + number(r.D1) + "; " + number(r.b) + "; " + number(r.d) + "; " + std::to_string(r.n));
+}
+
 int main() {
     std::cout << "# Чек-лист сверки таблиц стандартных изделий\n\n"
                  "Файл создан `scripts/gen_standard_checklist.sh` из таблиц в коде — вручную не править. Все значения\n"
                  "записаны по памяти без доступа к текстам стандартов (`verified = false`). Сверяющий сравнивает\n"
                  "значение с действующей редакцией стандарта, вписывает номер пункта (таблицы) и ставит отметку.\n"
-                 "Расхождения исправляются в `src/assembly_v2/fasteners/`, затем чек-лист создаётся заново.\n";
+                 "Расхождения исправляются в `src/assembly_v2/fasteners/` (трубопроводы — `src/assembly_v2/piping/tables.cpp`), затем чек-лист создаётся заново.\n";
     fasteners();
     standardParts();
+    pipelines();
     std::cout << "\nВсего значений: " << counter << ".\n";
     return 0;
 }
