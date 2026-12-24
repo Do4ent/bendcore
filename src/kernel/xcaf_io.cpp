@@ -1282,10 +1282,10 @@ Result<AssemblyDocument> readStepAssemblySet(const std::vector<StepFile>& files,
         for (const StepFile& f : files) {
             const MemoryByteSource source(f.data);
             if (auto tooLarge = detail::stepSizeLimitMessage(f.data.size(), kStepDefaultMaxInputBytes)) {
-                return R::failure(ErrorCode::InvalidInput, f.name + ": " + *tooLarge);
+                return R::failure(ErrorCode::InvalidInput, "STEP file set: '" + f.name + "': " + *tooLarge);
             }
             if (auto invalid = detail::findInvalidStepCharacter(source)) {
-                return R::failure(ErrorCode::ParseError, f.name + ": " + *invalid);
+                return R::failure(ErrorCode::ParseError, "STEP file set: '" + f.name + "': " + *invalid);
             }
             std::ofstream out(dir.file(f.name), std::ios::binary);
             out.write(f.data.data(), static_cast<std::streamsize>(f.data.size()));

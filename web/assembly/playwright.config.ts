@@ -33,6 +33,9 @@ export default defineConfig({
     viewport: { width: 1440, height: 860 },
     deviceScaleFactor: 1,
     launchOptions: {
+      // A UTF-8 locale: under the C locale headless Chromium names a download with a non-ASCII
+      // file name "download".
+      env: { ...(process.env as Record<string, string>), LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8' },
       executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined,
       // WebGL without a GPU (headless CI): software rasteriser.
       args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],

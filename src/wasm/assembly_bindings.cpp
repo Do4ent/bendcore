@@ -3452,12 +3452,12 @@ namespace pj = a::project;
 
 // [{path, data: string | Uint8Array}] of JS.
 std::vector<pj::ProjectFile> projectFilesFromJs(const val& list) {
-    if (!list.isArray()) throw InputError("files must be an array of {path, data}");
+    if (!list.isArray()) throw InputError("the files must form an array of entries with a path and data");
     std::vector<pj::ProjectFile> files;
     const auto n = list["length"].as<std::size_t>();
     for (std::size_t i = 0; i < n; ++i) {
         const val f = list[i];
-        if (!isObject(f)) throw InputError("files must be an array of {path, data}");
+        if (!isObject(f)) throw InputError("the files must form an array of entries with a path and data");
         files.push_back({requireString(f["path"], "file.path"),
                          withOptions([&] { return ex::bytesFromJs(f["data"], "file.data"); })});
     }

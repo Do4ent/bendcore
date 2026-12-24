@@ -114,7 +114,7 @@ import { useFaultReport } from '../app/faultReport';
 import ExportDialog from '../exchange/ExportDialog';
 import MassSection from '../exchange/MassSection';
 import type { MassResult } from '../exchange/MassSection';
-import { IMPORT_ACCEPT, importFormatOf } from '../exchange/exchange';
+import { IMPORT_ACCEPT, importFormatOf, downloadBytes } from '../exchange/exchange';
 import type { ImportFormat } from '../exchange/exchange';
 import { handOver } from '../worker/protocol';
 import { dofText } from './labels';
@@ -242,6 +242,11 @@ declare global {
 }
 
 type AssemblyDoc = Remote<AssemblyDocumentHandle>;
+
+/** A file of the project panel: text or bytes. */
+function downloadData(name: string, data: string | Uint8Array, type: string): void {
+  downloadBytes(name, typeof data === 'string' ? new TextEncoder().encode(data) : data, type);
+}
 
 function download(name: string, text: string, type: string): void {
   const url = URL.createObjectURL(new Blob([text], { type }));
@@ -2661,14 +2666,14 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               onRetarget={(oldTarget, newTarget) => void onProject((k, set) => changeSet(k, set, k.projectRetarget(set!.files, oldTarget, newTarget), set!.root))}
               onSaveChanged={() => {
                 for (const f of projectSet?.files ?? []) {
-                  if (projectSet!.changed.includes(f.path)) downloadText(f.path.replace(/^.*\//, ''), f.data, 'application/json');
+                  if (projectSet!.changed.includes(f.path)) downloadData(f.path.replace(/^.*\//, ''), f.data, 'application/json');
                 }
               }}
               onOpenSet={() => void onProject(async (k, set) => openProjectSet(k, set!.files, set!.root))}
               onPack={(options) => void onProject(async (k) => {
                 const gathered = projectSet && projectSet.changed.length > 0 ? projectSet : await gatherSet(addedRef.current);
                 const zip = await k.projectPack(gathered.files, gathered.root, options);
-                downloadText(`${options.prefix ?? ''}${gathered.root.replace(/\.bcasm\.json$/, '')}${options.suffix ?? ''}.zip`, zip, 'application/zip');
+                downloadData(`${options.prefix ?? ''}${gathered.root.replace(/\.bcasm\.json$/, '')}${options.suffix ?? ''}.zip`, zip, 'application/zip');
               })}
               onUnpack={(file) => void onProject(async (k) => {
                 const { root, files } = await k.projectUnpack(new Uint8Array(await file.arrayBuffer()));
@@ -2678,7 +2683,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               })}
               onExportStepSet={() => void onProject(async () => {
                 const stem = rootFileName(state.name).replace(/\.bcasm\.json$/, '');
-                for (const f of await docRef.current!.exportStepSet({ stem })) downloadText(f.name, f.data, 'application/step');
+                for (const f of await docRef.current!.exportStepSet({ stem })) downloadData(f.name, f.data, 'application/step');
               })}
               onImportStepSet={(files) => void onProject(async (k) => {
                 const main = stepSetMain(files);
@@ -2689,11 +2694,11 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               })}
               onExportStepState={(displayState, stateLayers) => void onProject(async () => {
                 const text = await docRef.current!.exportStep({ schema: 'AP242', displayState, stateLayers });
-                downloadText(`${state.name || 'assembly'}.${displayState}.step`, text, 'application/step');
+                downloadData(`${state.name || 'assembly'}.${displayState}.step`, text, 'application/step');
               })}
               onExportGltf={(binary) => void onProject(async () => {
                 const bytes = await docRef.current!.exportFile(binary ? 'glb' : 'gltf');
-                downloadText(`${state.name || 'assembly'}.${binary ? 'glb' : 'gltf'}`, bytes, binary ? 'model/gltf-binary' : 'model/gltf+json');
+                downloadData(`${state.name || 'assembly'}.${binary ? 'glb' : 'gltf'}`, bytes, binary ? 'model/gltf-binary' : 'model/gltf+json');
               })}
             />
           )}
