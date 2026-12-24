@@ -10,7 +10,10 @@
 
 #include <Bnd_Box.hxx>
 
+#include <array>
 #include <cstddef>
+#include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -26,6 +29,12 @@ struct CollisionOptions {
     // Bodies that overlap without crossing triangles (one inside the other, faces coinciding on the whole
     // overlap) are found by testing sample points of each against the other: a collision too.
     bool detectContainment = true;
+    // Exact rule of the clearance == 0 mode (docs/assembly/COLLISION.md, section 2.2): parts closer than
+    // contactTolerance are in contact, and a contact is a collision only when the common part of the two
+    // bodies is larger than volumeTolerance (mm^3) or its mean thickness 2 V / A exceeds contactTolerance (a
+    // corner pressed into a face). A fit with zero clearance, a face or an edge contact are not collisions.
+    double contactTolerance = 1e-6;
+    double volumeTolerance = 1e-6;
 };
 
 // A colliding pair of parts. Parts of one top-level occurrence are one rigid body and are not tested
@@ -38,6 +47,8 @@ struct CollisionContact {
     std::string nameA;
     std::string nameB;
     bool containment = false;  // the bodies overlap although no triangles cross (one inside the other, or coincident faces)
+    double volume = 0.0;       // volume of the common part, mm^3; 0 when it was not computed (clearance mode, failed boolean)
+    std::string note;          // reason the pair is reported without a volume (the boolean operation failed), empty otherwise
     Vec3 point = Vec3::Zero();  // centre of the common region of the boxes, world frame
 };
 
@@ -76,8 +87,21 @@ public:
     kernel::Result<bool> pairCollides(std::size_t a, std::size_t b, CollisionContact* out = nullptr) const;
     // True when the pair is tested at all (different bodies, or a flexible subassembly).
     bool testable(std::size_t a, std::size_t b) const noexcept;
+    // Do two placed shapes collide by the rules of the options of the scene (also used to test a shape moved
+    // away from its part). Fills `containment`, `volume` and `note` of `out` when it collides.
+    kernel::Result<bool> shapesOverlap(const TopoDS_Shape& a, const TopoDS_Shape& b, CollisionContact* out = nullptr) const;
+    // Number of boolean operations made by the scene (verdicts are cached by the two shapes and their
+    // relative position).
+    std::size_t booleanCount() const noexcept { return booleans_; }
 
 private:
+    struct Verdict {
+        bool hit = false;
+        double volume = 0.0;
+        std::string note;
+    };
+    // The two shapes (TShape addresses) and the 3 x 4 matrix of the position of b in the frame of a, rounded.
+    using VerdictKey = std::array<std::int64_t, 14>;
     struct Part {
         PlacedOccurrence placed;  // placed.shape follows the pose
         TopoDS_Shape initialShape;
@@ -94,6 +118,8 @@ private:
     std::vector<Part> parts_;
     CollisionOptions options_;
     double smallest_ = 0.0;
+    mutable std::map<VerdictKey, Verdict> verdicts_;
+    mutable std::size_t booleans_ = 0;
 };
 
 struct CollisionMoveOptions {

@@ -448,3 +448,61 @@ TEST(AssemblyCollision, FreeBodiesMatedToEachOtherPushThroughTheContact) {
     EXPECT_NEAR(xOf(s.doc, b), 2.0, 1e-3);   // dragged by 20
     EXPECT_NEAR(xOf(s.doc, a), -8.0, 1e-3);  // touching: a's right face (x + 10) on b's left face (2); gap was 12
 }
+
+TEST(AssemblyCollision, ExactFitAndContactAreNotCollisions) {
+    // Shaft r 10 in a bore r 10 (zero clearance), inserted: no pair, and the move along the axis is free.
+    ShaftCase fit(0.0, -10.0);
+    auto scene = CollisionScene::build(fit.doc);
+    ASSERT_TRUE(scene.ok());
+    auto contacts = scene.value().findContacts();
+    ASSERT_TRUE(contacts.ok()) << contacts.error().message;
+    EXPECT_TRUE(contacts.value().empty());
+    CollisionMoveOptions o;
+    auto r = moveWithCollision(fit.doc, scene.value(), {fit.shaft}, Vec3::Zero(), Vec3(0, 0, 40), o);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_FALSE(r.value().blocked);
+    EXPECT_NEAR(occAt(fit.doc, fit.shaft).placement.position.z(), 40.0, 1e-9);
+    // Cubes sharing an edge only.
+    Scene s;
+    addBox(s.doc, "A", 0);
+    const DefinitionId d = s.doc.addPart("E", {box(0, 0, 0, 10, 10, 10), nullptr}).value();
+    s.doc.addOccurrence(d, Transform::fromTranslation(Vec3(10, 10, 0)), "E").value();
+    s.build();
+    auto edge = s.scene.findContacts();
+    ASSERT_TRUE(edge.ok()) << edge.error().message;
+    EXPECT_TRUE(edge.value().empty());
+}
+
+TEST(AssemblyCollision, HundredthsOfAMillimetreDecideTheFit) {
+    // Shaft r 10.005 (diameter 20.01) through a bushing of height 30 with a bore r 10: the common volume is pi/4 (20.01^2 - 20^2) 30.
+    AssemblyDocument doc("Fit");
+    const DefinitionId b = doc.addPart("Bushing", {bushing(20, 10, 30), nullptr}).value();
+    const DefinitionId s = doc.addPart("Shaft", {cylinder(0, 0, 0, 10.005, 50), nullptr}).value();
+    ASSERT_TRUE(doc.addOccurrence(b, Transform::identity(), "Bushing").ok());
+    ASSERT_TRUE(doc.addOccurrence(s, Transform::fromTranslation(Vec3(0, 0, -10)), "Shaft").ok());
+    auto scene = CollisionScene::build(doc);
+    ASSERT_TRUE(scene.ok());
+    auto contacts = scene.value().findContacts();
+    ASSERT_TRUE(contacts.ok()) << contacts.error().message;
+    ASSERT_EQ(contacts.value().size(), 1u);
+    EXPECT_NEAR(contacts.value()[0].volume, kPi / 4.0 * (20.01 * 20.01 - 20.0 * 20.0) * 30.0, 1e-3);
+    // Shaft r 9.995 (diameter 19.99): clear.
+    ShaftCase loose(0.005, -10.0);
+    auto sc2 = CollisionScene::build(loose.doc);
+    ASSERT_TRUE(sc2.ok());
+    auto c2 = sc2.value().findContacts();
+    ASSERT_TRUE(c2.ok()) << c2.error().message;
+    EXPECT_TRUE(c2.value().empty());
+}
+
+TEST(AssemblyCollision, SlightlyPressedFaceIsFound) {
+    // Boxes 10 x 10 x 10 overlapping by 1e-4 across the whole face: 0.01 mm^3.
+    Scene s;
+    addBox(s.doc, "A", 0);
+    addBox(s.doc, "B", 10.0 - 1e-4);
+    s.build();
+    auto c = s.scene.findContacts();
+    ASSERT_TRUE(c.ok()) << c.error().message;
+    ASSERT_EQ(c.value().size(), 1u);
+    EXPECT_NEAR(c.value()[0].volume, 0.01, 1e-6);
+}

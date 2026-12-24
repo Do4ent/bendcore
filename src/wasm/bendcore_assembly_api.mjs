@@ -864,7 +864,8 @@ export class AssemblyDocumentHandle {
     return this.#call('asmSetCollision', changes);
   }
 
-  /** The pairs of parts that collide now: { contacts: [{ a, b, nameA, nameB, containment, point }], parts }; options { deflection, clearance }. */
+  /** The pairs of parts that collide now: { contacts: [{ a, b, nameA, nameB, containment, volume, note, point }], parts };
+   *  options { deflection, clearance, contactTolerance, volumeTolerance }. */
   collisions(options) {
     return this.#call('asmCollisions', options ?? null);
   }
