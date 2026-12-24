@@ -163,6 +163,37 @@ std::vector<gp_Pnt> surfaceNodes(const TopoDS_Shape& shape, std::size_t limit) {
     return out;
 }
 
+// Points that lie on the surfaces themselves: one tessellation node per face and, for planar faces, the
+// centroids of two triangles (the middle of a face is what penetrates when the edges and corners stay level).
+std::vector<gp_Pnt> surfacePoints(const TopoDS_Shape& shape, std::size_t limit) {
+    std::vector<gp_Pnt> out;
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More() && out.size() < limit; ex.Next()) {
+        const TopoDS_Face face = TopoDS::Face(ex.Current());
+        if (BRepAdaptor_Surface(face, false).GetType() == GeomAbs_Plane) {
+            for (const gp_Pnt& p : samplePoints(face, 2)) out.push_back(p);
+        } else {
+            for (const gp_Pnt& p : surfaceNodes(face, 1)) out.push_back(p);
+        }
+    }
+    return out;
+}
+
+// A point of the surface of one body strictly inside the other one, deeper than `tolerance`: the bodies
+// have a common region without a boolean operation to prove it.
+bool penetrates(const TopoDS_Shape& a, const TopoDS_Shape& b, double tolerance) {
+    auto any = [tolerance](const TopoDS_Shape& from, const TopoDS_Shape& into) {
+        const std::vector<gp_Pnt> points = surfacePoints(from, 2 * kSamples);
+        if (points.empty()) return false;
+        BRepClass3d_SolidClassifier cls(into);
+        for (const gp_Pnt& p : points) {
+            cls.Perform(p, std::max(tolerance, 1e-7));
+            if (cls.State() == TopAbs_IN) return true;
+        }
+        return false;
+    };
+    return any(a, b) || any(b, a);
+}
+
 bool hasSolid(const TopoDS_Shape& s) { return TopExp_Explorer(s, TopAbs_SOLID).More(); }
 
 // The exact boxes of the two shapes overlap by no more than `tolerance` along some axis: there is no common
@@ -300,7 +331,8 @@ bool CollisionScene::testable(std::size_t a, std::size_t b) const noexcept {
     return pa.flexible;
 }
 
-Result<bool> CollisionScene::shapesOverlap(const TopoDS_Shape& a, const TopoDS_Shape& b, CollisionContact* out) const {
+Result<bool> CollisionScene::shapesOverlap(const TopoDS_Shape& a, const TopoDS_Shape& b, CollisionContact* out,
+                                           bool volumes) const {
     const CollisionOptions& opt = options_;
     if (opt.clearance > 0.0) {
         const Overlap o = proximity(a, b, opt.clearance, false);
@@ -317,12 +349,16 @@ Result<bool> CollisionScene::shapesOverlap(const TopoDS_Shape& a, const TopoDS_S
     // Triangles that cross only where coincident planar faces touch, and no sample of one body inside the other.
     const bool coincident = crossing.hit && coincidentFacesOnly(crossing);
     if (coincident && !insideSample()) return false;
-    // Broad phase: meshes within the tessellation error of each other.
-    const Overlap near = proximity(a, b, 2.0 * opt.deflection, false);
-    bool close = crossing.hit || !near.done || near.hit;
-    if (close) {
-        BRepExtrema_DistShapeShape dist(a, b);
-        if (dist.IsDone() && dist.Value() > opt.contactTolerance && !dist.InnerSolution()) close = false;
+    // Crossing triangles are decided by the volume. Otherwise the broad phase: meshes within the tessellation
+    // error of each other, and then the exact distance.
+    bool close = crossing.hit;
+    if (!close) {
+        const Overlap near = proximity(a, b, 2.0 * opt.deflection, false);
+        close = !near.done || near.hit;
+        if (close) {
+            BRepExtrema_DistShapeShape dist(a, b);
+            if (dist.IsDone() && dist.Value() > opt.contactTolerance && !dist.InnerSolution()) close = false;
+        }
     }
     if (!close) {
         // The surfaces are apart: the bodies overlap only when one is inside the other.
@@ -335,6 +371,10 @@ Result<bool> CollisionScene::shapesOverlap(const TopoDS_Shape& a, const TopoDS_S
         const bool hit = crossing.hit ? !coincident || insideSample() : insideSample();
         if (hit && out) out->containment = !crossing.hit;
         return hit;
+    }
+    if ((!volumes || !out) && penetrates(a, b, opt.contactTolerance)) {
+        if (out) out->containment = !crossing.hit;
+        return true;
     }
     // Volume of the common part, cached by the two shapes and their relative position.
     VerdictKey key{};
@@ -381,7 +421,7 @@ Result<bool> CollisionScene::shapesOverlap(const TopoDS_Shape& a, const TopoDS_S
     return v.hit;
 }
 
-Result<bool> CollisionScene::pairCollides(std::size_t a, std::size_t b, CollisionContact* out) const {
+Result<bool> CollisionScene::pairCollides(std::size_t a, std::size_t b, CollisionContact* out, bool volumes) const {
     if (a >= parts_.size() || b >= parts_.size()) return Error{ErrorCode::InvalidInput, "collision: part index out of range"};
     if (!testable(a, b)) return false;
     const Part& pa = parts_[a];
@@ -389,7 +429,7 @@ Result<bool> CollisionScene::pairCollides(std::size_t a, std::size_t b, Collisio
     if (pa.box.IsOut(pb.box)) return false;
     try {
         CollisionContact found;
-        auto r = shapesOverlap(pa.placed.shape, pb.placed.shape, &found);
+        auto r = shapesOverlap(pa.placed.shape, pb.placed.shape, &found, volumes && out);
         if (!r) return Error{r.error().code, "collision: '" + pa.placed.pathName + "' and '" + pb.placed.pathName + "': " + r.error().message};
         const bool hit = r.value();
         if (hit && out) {
@@ -415,7 +455,7 @@ Result<bool> CollisionScene::pairCollides(std::size_t a, std::size_t b, Collisio
     }
 }
 
-Result<std::vector<CollisionContact>> CollisionScene::findContacts(const std::vector<std::size_t>& movers) const {
+Result<std::vector<CollisionContact>> CollisionScene::findContacts(const std::vector<std::size_t>& movers, bool volumes) const {
     std::vector<CollisionContact> out;
     std::vector<char> isMover(parts_.size(), 0);
     for (std::size_t m : movers)
@@ -425,7 +465,7 @@ Result<std::vector<CollisionContact>> CollisionScene::findContacts(const std::ve
         for (std::size_t j = 0; j < parts_.size(); ++j) {
             if (j == m || (isMover[j] && j < m)) continue;  // a pair of two movers once
             CollisionContact c;
-            auto r = pairCollides(std::min(m, j), std::max(m, j), &c);
+            auto r = pairCollides(std::min(m, j), std::max(m, j), &c, volumes);
             if (!r) return r.error();
             if (r.value()) out.push_back(std::move(c));
         }
@@ -478,7 +518,7 @@ public:
         const bool detect = opt_.mode != CollisionMode::Off || opt_.physical;
         if (!detect) return ev;
         for (int pass = 0;; ++pass) {
-            auto found = scene_.findContacts(scene_.movedSinceMark());
+            auto found = scene_.findContacts(scene_.movedSinceMark(), false);
             if (!found) return found.error();
             std::vector<CollisionContact> hits;
             for (CollisionContact& c : found.value())

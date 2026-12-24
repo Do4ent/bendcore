@@ -79,17 +79,20 @@ public:
     // Centre of the box of the part at its pose.
     Vec3 centre(std::size_t i) const;
 
-    // Collisions of every part with every other part.
+    // Collisions of every part with every other part. `volumes` false: the contacts carry no common volume,
+    // which lets a penetration be proved by a point of one body inside the other without a boolean operation.
     kernel::Result<std::vector<CollisionContact>> findContacts() const;
     // Collisions of the given parts with all the others (each pair once).
-    kernel::Result<std::vector<CollisionContact>> findContacts(const std::vector<std::size_t>& movers) const;
+    kernel::Result<std::vector<CollisionContact>> findContacts(const std::vector<std::size_t>& movers, bool volumes = true) const;
     // The pair a-b; false - no collision.
-    kernel::Result<bool> pairCollides(std::size_t a, std::size_t b, CollisionContact* out = nullptr) const;
+    kernel::Result<bool> pairCollides(std::size_t a, std::size_t b, CollisionContact* out = nullptr, bool volumes = true) const;
     // True when the pair is tested at all (different bodies, or a flexible subassembly).
     bool testable(std::size_t a, std::size_t b) const noexcept;
     // Do two placed shapes collide by the rules of the options of the scene (also used to test a shape moved
-    // away from its part). Fills `containment`, `volume` and `note` of `out` when it collides.
-    kernel::Result<bool> shapesOverlap(const TopoDS_Shape& a, const TopoDS_Shape& b, CollisionContact* out = nullptr) const;
+    // away from its part). Fills `containment`, `volume` and `note` of `out` when it collides; with `volumes`
+    // false (or no `out`) the volume may stay 0.
+    kernel::Result<bool> shapesOverlap(const TopoDS_Shape& a, const TopoDS_Shape& b, CollisionContact* out = nullptr,
+                                       bool volumes = true) const;
     // Number of boolean operations made by the scene (verdicts are cached by the two shapes and their
     // relative position).
     std::size_t booleanCount() const noexcept { return booleans_; }

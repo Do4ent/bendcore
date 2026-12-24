@@ -442,7 +442,7 @@ TEST(AssemblyMotion, CollisionReportGivesTimeAndPair) {
     // A block slides along -x at 10 mm/s toward a fixed obstacle: the faces meet when the gap closes.
     AssemblyDocument doc("Slide");
     const TopoDS_Shape wallShape = box(0, -20, -20, 10, 40, 40);       // x in [0, 10]
-    const TopoDS_Shape blockShape = box(0, -10, -10, 20, 20, 20);      // 20 mm long
+    const TopoDS_Shape blockShape = box(0, -10, -10, 30, 20, 20);      // 30 mm long
     const TopoDS_Shape postShape = box(-100, 40, -20, 10, 10, 40);     // far from the path
     auto occ = [&](const char* name, const TopoDS_Shape& s, const Transform& t) { return doc.addOccurrence(doc.addPart(name, {s, nullptr}).value(), t).value(); };
     const OccurrenceId wall = occ("Wall", wallShape, Transform::identity());
@@ -475,8 +475,8 @@ TEST(AssemblyMotion, CollisionReportGivesTimeAndPair) {
     ASSERT_TRUE(run.value().completed) << run.value().failure;
     ASSERT_EQ(run.value().collisions.size(), 1u);
     const MotionCollisionEvent& e = run.value().collisions[0];
-    // The faces meet at t = 5 s (gap 0) and the block penetrates the wall (10 mm thick) until the gap is -10 - 20 = ... the
-    // block leaves the wall at gap = -(10 + 20) = -30, beyond the 8 s: the collision stays open.
+    // The faces meet at t = 5 s (gap 0) and the block penetrates the wall (10 mm thick); it leaves the wall at
+    // gap = -(10 + 30) = -40, beyond the 8 s (gap -30): the collision stays open.
     EXPECT_NEAR(e.start, 5.0, 1e-3);
     EXPECT_TRUE(e.open);
     EXPECT_FALSE(e.atStart);
