@@ -166,6 +166,11 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_standard_parts.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_standard_parts PROPERTIES TIMEOUT 600)
+  # Standard tables and materials as data (F5a, docs/assembly/STANDARD_DATA.md).
+  add_test(NAME wasm_assembly_standard_data
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_standard_data.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_standard_data PROPERTIES TIMEOUT 600)
   # Engineering generators (plan D2a, docs/assembly/GENERATORS.md): calculations against formulas,
   # parts, mates and degrees of freedom, rebuild on a parameter change, format v25.
   add_test(NAME wasm_assembly_generators

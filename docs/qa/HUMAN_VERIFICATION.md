@@ -3,8 +3,8 @@
 Единый перечень всего, что в проекте помечено как непроверенное. Составлен по состоянию ветки на
 коммите `c971e84f` (2026-12-24). Перечень не заменяет первичные документы: подробные формулировки —
 по ссылке в графе «Основание». Значения таблиц здесь не повторяются: построчный чек-лист —
-[`STANDARD_TABLES_CHECKLIST.md`](STANDARD_TABLES_CHECKLIST.md) (4765 значений: 4658 есть в JSON,
-95 масс по модели и 12 значений жгутов — нет; `docs/assembly/STANDARD_DATA.md`, раздел 4).
+[`STANDARD_TABLES_CHECKLIST.md`](STANDARD_TABLES_CHECKLIST.md) (4866 значений: строки таблиц и
+материалы из `data/`, массы по модели и значения жгутов; `docs/assembly/STANDARD_DATA.md`, раздел 4).
 
 Редакция стандарта указана только там, где она записана в проекте. Год из обозначения в коде не
 означает, что эта редакция действующая: сверять следует по действующей редакции.
@@ -44,8 +44,8 @@
 
 | Код | Действие |
 |---|---|
-| J1 | В `data/standards/<tableId>.json` у строки `verification`: `verified: true`, `verifiedBy`, `verifiedAt` (ГГГГ-ММ-ДД), `clause` (пункт или таблица); без трёх последних полей схема не примет `true`. `verification` таблицы — когда сверены все строки, ряды и редакция. Затем `python3 scripts/check_standard_data.py`. До части 2 этапа F5a расхождение значения исправляется в C++, чек-лист пересоздаётся `scripts/gen_standard_checklist.sh`, JSON — `scripts/export_standard_tables.py` (`docs/assembly/STANDARD_DATA.md`, раздел 5) |
-| J2 | В `data/materials/<категория>.json` у марки: заполнить `designation`, `standard`, `edition`, сверить свойства, поставить `verified`, `verifiedBy`, `verifiedAt`, `clause`; при изменении свойств увеличить `version`; запустить `check_standard_data.py`. Расхождение значения до части 2 — сначала в `src/kernel/analysis/material.cpp` (тот же порядок, что в J1) |
+| J1 | В `data/standards/<tableId>.json` у строки `verification`: `verified: true`, `verifiedBy`, `verifiedAt` (ГГГГ-ММ-ДД), `clause` (пункт или таблица); без трёх последних полей схема не примет `true`. `verification` таблицы — когда сверены все строки, ряды и редакция. Затем `python3 scripts/check_standard_data.py`. Расхождение значения исправляется в самом JSON (`tableVersion` увеличить), чек-лист пересоздаётся `scripts/gen_standard_checklist.sh` (`docs/assembly/STANDARD_DATA.md`, раздел 5) |
+| J2 | В `data/materials/<категория>.json` у марки: заполнить `designation`, `standard`, `edition`, сверить свойства, поставить `verified`, `verifiedBy`, `verifiedAt`, `clause`; при изменении свойств увеличить `version`; запустить `check_standard_data.py`. Расхождение значения исправляется в JSON (тот же порядок, что в J1) |
 | SV | В [`../STANDARDS_VERIFICATION.md`](../STANDARDS_VERIFICATION.md): исправить значение в коде и связанные тесты, заменить отметку на «сверено (издание, год)» и убрать строку из перечня (порядок — в начале того документа). Для рядов крепежа в коде дополнительно `verified = true` и редакция в `TableInfo::source` (`docs/assembly/FASTENERS.md`, раздел 1) |
 | PL | Отдельного поля нет. Записать результат (что проверено, чем и какой версией, дата, кто) в `docs/PROJECT_LOG.md` и уточнить соответствующий документ; найденную ошибку — записью об ошибке с примером файла |
 
