@@ -50,7 +50,7 @@ add_library(bendcore_modeling_document STATIC
 target_compile_features(bendcore_modeling_document PUBLIC cxx_std_20)
 target_include_directories(bendcore_modeling_document PUBLIC "${BENDCORE_MODELING_DOC_ROOT}/include")
 target_include_directories(bendcore_modeling_document PRIVATE "${BENDCORE_MODELING_DOC_ROOT}/third_party")
-# Expressions: bendcore_formula (src/formula.cpp, tested by test_formula_comprehensive).
+# Expressions: bendcore_formula (src/formula.cpp, tested by tests/formula/test_formula_level2.cpp).
 # Operations: bendcore_modeling_features; sketches and datums: bendcore_modeling_sketch.
 target_link_libraries(bendcore_modeling_document PUBLIC bendcore_kernel bendcore_modeling_sketch bendcore_modeling_sketch3d
   bendcore_modeling_features PRIVATE bendcore_formula)

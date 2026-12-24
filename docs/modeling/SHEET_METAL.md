@@ -4,7 +4,7 @@
 (цель `bendcore_modeling_features`). Слой документа: `src/modeling/document/sheet_metal_features.cpp`,
 `include/bendcore/modeling/sheet_document.hpp`. Интерфейс: группа «Листовой металл» на вкладке
 «Операции» редактора детали, панели «Параметры листа» и «Развёртка» (`src/ui/modeling/SheetMetalPanel.tsx`).
-Формат файла детали — версия 7 (`PartDocument::kFormatVersion`).
+Документ с листовым металлом пишется версией формата 8 (текущая `PartDocument::kFormatVersion` — 31, `part_document.hpp`).
 
 ## 1. Модель
 
