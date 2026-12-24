@@ -1153,7 +1153,7 @@ export interface PipeReport {
   lraExport: LocalizedText;
 }
 
-export type GeneratorKind = 'shaft' | 'vbelt' | 'chain' | 'spring' | 'boltedJoint';
+export type GeneratorKind = 'shaft' | 'vbelt' | 'chain' | 'spring' | 'boltedJoint' | 'spurGear' | 'bevelGear' | 'wormGear';
 
 export interface LocalizedText {
   ru: string;

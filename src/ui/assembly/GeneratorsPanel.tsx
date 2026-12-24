@@ -1,5 +1,5 @@
 /**
- * Panel "Generators" (docs/assembly/GENERATORS.md): shaft, V-belt and chain drives, spring and bolted joint. The fields and
+ * Panel "Generators" (docs/assembly/GENERATORS.md): shaft, V-belt and chain drives, spring, bolted joint and gear pairs. The fields and
  * the calculation come from the assembly module; the panel holds the form and shows the report (RU/EN) with its diagrams
  * and the export to text and CSV. Creating and changing a generator are assembly document calls made by AssemblyApp.
  */
