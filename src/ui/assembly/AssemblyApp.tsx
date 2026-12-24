@@ -65,6 +65,8 @@ import { AssemblyFeaturesPanel, HoleSeriesPanel } from './AssemblyFeaturesPanel'
 import type { OpsPick } from './asmFeatures';
 import { SkeletonPanel } from './SkeletonPanel';
 import { GeneratorsPanel } from './GeneratorsPanel';
+import { RoutingPanel } from './RoutingPanel';
+import type { RoutePort } from './routing';
 import type { ContextPicks, ContextTarget } from './ContextPanel';
 import AssemblyConfigurationPanel from './AssemblyConfigurationPanel';
 import { assemblyTableInput } from './configurationTable';
@@ -142,6 +144,7 @@ type PanelId =
   | 'fasteners'
   | 'standard'
   | 'generators'
+  | 'routing'
   | 'interference'
   | 'clearance'
   | 'coaxiality'
@@ -387,6 +390,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   const [opsPick, setOpsPick] = useState<OpsPick | null>(null);
   const [smartReport, setSmartReport] = useState<{ designation: string; length: number; required: number } | null>(null);
   const [skelPick, setSkelPick] = useState<{ path: number[]; kind: 'face' | 'edge'; index: number; label: string } | null>(null);
+  const [routePick, setRoutePick] = useState<RoutePort | null>(null);
   const [published, setPublished] = useState<PublicationsInfo | null>(null);
   const [layoutSweep, setLayoutSweep] = useState<LayoutSweepResult | null>(null);
   const [selectedComponent, setSelectedComponent] = useState<number | null>(null);
@@ -1329,6 +1333,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     else if (panel === 'skeleton' && (pick.kind === 'face' || pick.kind === 'edge')) {
       setSkelPick({ path: pick.path, kind: pick.kind, index: pick.index, label: element.label });
     }
+    else if (panel === 'routing' && pick.kind === 'face') setRoutePick({ component: pick.path, face: pick.index, label: element.label });
     else if ((panel === 'features' || panel === 'series') && (pick.kind === 'face' || pick.kind === 'edge')) {
       setOpsPick({ path: pick.path, kind: pick.kind, index: pick.index, label: element.label });
     }
@@ -2321,6 +2326,23 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
                 onInsert={insertLibraryPart}
               />
             </>
+          )}
+          {panel === 'routing' && kernel && state && (
+            <RoutingPanel
+              kernel={kernel.root}
+              records={state.pipeRoutes}
+              components={state.occurrences.map((o) => ({ id: o.id, name: o.name }))}
+              pick={routePick}
+              revision={state}
+              onReport={async (route) => {
+                const doc = docRef.current;
+                if (!doc) throw new Error('no document');
+                return doc.pipeReport(route);
+              }}
+              onCreate={(params) => void run((d) => d.createPipeRoute({ params })).then((ok) => ok && setFrameKey((k) => k + 1))}
+              onUpdate={(route, params) => void run((d) => d.updatePipeRoute({ route, params })).then((ok) => ok && setFrameKey((k) => k + 1))}
+              onDownload={download}
+            />
           )}
           {panel === 'generators' && kernel && state && (
             <GeneratorsPanel

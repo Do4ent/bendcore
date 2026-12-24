@@ -47,6 +47,7 @@ using DefinitionId = std::uint32_t;
 using OccurrenceId = std::uint32_t;
 using PatternId = std::uint32_t;
 using GeneratorId = std::uint32_t;
+using PipeRouteId = std::uint32_t;
 
 // Engineering generator stored in the document (format v25, docs/assembly/GENERATORS.md): the kind
 // and the parameters (a JSON object) of the calculation that made the subassembly `occurrence`.
@@ -57,6 +58,15 @@ struct GeneratorRecord {
     OccurrenceId occurrence = 0;
     std::string params;
 };
+// Pipeline route stored in the document (format v28, docs/assembly/PIPING.md): the parameters (a JSON
+// object) of the trace that made the subassembly `occurrence`.
+struct PipeRouteRecord {
+    PipeRouteId id = 0;
+    std::string name;
+    OccurrenceId occurrence = 0;
+    std::string params;
+};
+
 // Путь вхождения: path[0] — вхождение верхнего уровня, path[k+1] — вхождение внутри
 // определения path[k]. Последнее вхождение пути ссылается на деталь.
 using OccurrencePath = std::vector<OccurrenceId>;
@@ -1821,6 +1831,10 @@ public:
     // id 0: adds a record; else replaces the record of this id. InvalidInput: unknown id, params
     // that are not a JSON object, no such component of the root.
     kernel::Result<GeneratorId> setGenerator(GeneratorRecord record);
+
+    // ---- pipeline routes (bendcore/assembly_v2/piping.hpp, format v28); same rules as generators.
+    std::vector<PipeRouteRecord> pipeRoutes() const;
+    kernel::Result<PipeRouteId> setPipeRoute(PipeRouteRecord record);
     const ReferenceMeshComponent* findReferenceMesh(ReferenceMeshId id) const;
     // Сетка в мировой СК (масштаб единиц, затем положение), мм.
     kernel::Result<kernel::TriangleMesh> worldReferenceMesh(ReferenceMeshId id) const;
@@ -1953,7 +1967,8 @@ public:
     // v22 - B2: skeleton definitions ("skeleton": true) and the layout sketch ("layout").
     // v24 - B3: assembly features "assemblyFeatures" and hole series "holeSeries".
     // v25 - D2a: engineering generators "generators" and "next"."generator" (docs/assembly/GENERATORS.md).
-    static constexpr int kFormatVersion = 25;
+    // v28 - E1: pipeline routes "pipeRoutes" and "next"."pipeRoute" (docs/assembly/PIPING.md).
+    static constexpr int kFormatVersion = 28;
 
     // ---- деталь в контексте сборки (B1a, docs/assembly/IN_CONTEXT.md)
     // Новая деталь в сборке: плоская грань `face` компонента задаёт плоскость эскиза, деталь ставится на месте
@@ -2245,6 +2260,8 @@ private:
     ReferenceMeshId nextMesh_ = 1;
     std::vector<GeneratorRecord> generators_;
     GeneratorId nextGenerator_ = 1;
+    std::vector<PipeRouteRecord> pipeRoutes_;
+    PipeRouteId nextPipeRoute_ = 1;
     AnalysisSettings analysis_;
     std::vector<AssemblySensor> sensors_;
     VisualizationSettings visualization_;
