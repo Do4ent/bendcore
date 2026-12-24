@@ -276,6 +276,7 @@ Result<DefinitionId> AssemblyDocument::addPart(std::string name, PartData data, 
     d.elementMap = std::move(data.elementMap);
     d.partPatterns = std::move(data.patterns);
     d.mateReferences = std::move(data.mateReferences);
+    d.stock = std::move(data.stock);
     d.partDocument = std::move(data.document);
     d.skeleton = data.skeleton;
     updateLinkSummary(d);
@@ -293,6 +294,54 @@ Result<DefinitionId> AssemblyDocument::addPartFromSource(std::string name, std::
     if (!id) return id;
     definitions_[id.value()].source = std::move(source);
     return id;
+}
+
+std::size_t AssemblyDocument::liveDefinitionCount() const {
+    return static_cast<std::size_t>(
+        std::count_if(definitions_.begin(), definitions_.end(), [](const Definition& d) { return !d.removed; }));
+}
+
+std::size_t AssemblyDocument::removeUnusedDefinitions(std::vector<DefinitionId> candidates) {
+    std::size_t dropped = 0;
+    for (std::size_t k = 0; k < candidates.size(); ++k) {
+        const DefinitionId id = candidates[k];
+        if (id == root() || !hasDefinition(id)) continue;
+        const bool used = std::any_of(definitions_.begin(), definitions_.end(), [&](const Definition& d) {
+            if (d.removed) return false;
+            if (d.mirror && d.mirror->source == id) return true;
+            if (d.variant && d.variant->base == id) return true;
+            return std::any_of(d.occurrences.begin(), d.occurrences.end(),
+                               [&](const Occurrence& o) { return o.definition == id; });
+        });
+        if (used) continue;
+        for (const Occurrence& o : definitions_[id].occurrences) candidates.push_back(o.definition);
+        // An empty read-only subassembly: every pass over parts or editable subassemblies skips it.
+        Definition tombstone;
+        tombstone.id = id;
+        tombstone.kind = DefinitionKind::Assembly;
+        tombstone.external = true;
+        tombstone.removed = true;
+        definitions_[id] = std::move(tombstone);
+        ++dropped;
+    }
+    return dropped;
+}
+
+Status AssemblyDocument::setStock(DefinitionId id, std::vector<StockPiece> stock) {
+    if (!hasDefinition(id) || definitions_[id].kind != DefinitionKind::Part)
+        return Status::failure(ErrorCode::InvalidInput, "definition " + std::to_string(id) + " is not a part");
+    for (const StockPiece& p : stock)
+        if (p.profile.empty() || !(p.length > 0.0) || p.quantity < 1 || !(p.linearMass >= 0.0))
+            return Status::failure(ErrorCode::InvalidInput, "invalid stock piece of '" + definitions_[id].name + "'");
+    definitions_[id].stock = std::move(stock);
+    return std::monostate{};
+}
+
+Status AssemblyDocument::setFrameOrigin(DefinitionId id, Definition::FrameOrigin origin) {
+    if (!hasDefinition(id) || definitions_[id].kind != DefinitionKind::Assembly)
+        return Status::failure(ErrorCode::InvalidInput, "definition " + std::to_string(id) + " is not a subassembly");
+    definitions_[id].frame = std::move(origin);
+    return std::monostate{};
 }
 
 Result<DefinitionId> AssemblyDocument::addSubassembly(std::string name, PartProperties properties) {
@@ -1602,6 +1651,7 @@ Result<ReplaceReport> AssemblyDocument::replacePartGeometry(DefinitionId id, Par
     d.elementMap = std::move(data.elementMap);
     d.partPatterns = std::move(data.patterns);
     d.mateReferences = std::move(data.mateReferences);
+    d.stock = std::move(data.stock);
     if (data.document) d.partDocument = std::move(data.document);
     d.skeleton = data.skeleton;
     updateLinkSummary(d);

@@ -139,6 +139,8 @@ const char* toString(GroupSpecLayout layout) noexcept {
 }
 
 bool GroupSpecItem::constant() const {
+    if (!amounts.empty())
+        return std::all_of(amounts.begin(), amounts.end(), [&](double a) { return std::abs(a - amounts.front()) < 1e-9; });
     return std::all_of(quantities.begin(), quantities.end(), [&](int q) { return q == quantities.front(); });
 }
 
@@ -158,7 +160,11 @@ Specification GroupSpecification::forConfiguration(std::size_t c) const {
         d.section = s.section;
         for (const auto& it : s.items) {
             SpecItem item = it.item;
-            if (s.section != SpecSection::Documentation) {
+            if (!it.amounts.empty()) {
+                const double a = c < it.amounts.size() ? it.amounts[c] : 0.0;
+                if (a <= 0.0) continue;
+                item.amount = a;
+            } else if (s.section != SpecSection::Documentation) {
                 const int q = c < it.quantities.size() ? it.quantities[c] : 0;
                 if (q <= 0) continue;
                 item.quantity = q;
@@ -214,8 +220,9 @@ Result<GroupSpecification> buildGroupSpecification(const assembly_v2::Configurat
             return invalid("group specification: row '" + row.name + "' has " + std::to_string(row.quantities.size()) +
                            " quantities, expected " + std::to_string(n));
         if (std::all_of(row.quantities.begin(), row.quantities.end(), [](int q) { return q <= 0; })) continue;
+        const bool stockPiece = row.designation.empty() && !row.stock.empty();
         SpecSection sec = row.kind == assembly_v2::DefinitionKind::Assembly ? SpecSection::AssemblyUnits
-                          : row.designation.empty()                         ? SpecSection::StandardProducts
+                          : row.designation.empty() && !stockPiece          ? SpecSection::StandardProducts
                                                                             : SpecSection::Parts;
         if (auto it = o.sectionOverride.find(row.definition); it != o.sectionOverride.end()) sec = it->second;
         if (sec == SpecSection::Documentation) return invalid("group specification: a component cannot be a document");
@@ -226,11 +233,39 @@ Result<GroupSpecification> buildGroupSpecification(const assembly_v2::Configurat
         gi.item.name = row.name;
         gi.item.material = row.material;
         gi.item.definition = row.definition;
+        if (stockPiece) {
+            gi.item.format = "БЧ";
+            if (row.unitMass) gi.item.note = formatNumber(*row.unitMass, *row.unitMass < 1.0 ? 3 : 2) + " кг";
+        }
         if (auto it = o.formats.find(row.definition); it != o.formats.end()) gi.item.format = it->second;
         if (auto it = o.notes.find(row.definition); it != o.notes.end()) gi.item.note = it->second;
         gi.quantities = row.quantities;
         buckets[sec].push_back(std::move(gi));
     }
+
+    // Materials: consumption per configuration, in metres.
+    std::vector<std::vector<assembly_v2::StockTotal>> used(n);
+    for (std::size_t i = 0; i < n; ++i)
+        for (const assembly_v2::BomRow& r : bom.configurations[i].structured) {
+            if (r.frame && r.designation.empty()) {
+                for (const assembly_v2::BomRow& c : r.children) detail::collectMaterials(c, r.quantity, used[i]);
+            } else {
+                detail::collectMaterials(r, 1, used[i]);
+            }
+        }
+    std::map<std::pair<std::string, std::string>, GroupSpecItem> materials;
+    for (std::size_t i = 0; i < n; ++i)
+        for (const assembly_v2::StockTotal& t : used[i]) {
+            auto [it, fresh] = materials.try_emplace({t.profile, t.material});
+            if (fresh) {
+                it->second.item = detail::materialItem(t);
+                it->second.item.amount.reset();
+                it->second.quantities.assign(n, 0);
+                it->second.amounts.assign(n, 0.0);
+            }
+            it->second.amounts[i] = t.length * 1e-3;
+        }
+    for (auto& [key, gi] : materials) buckets[SpecSection::Materials].push_back(std::move(gi));
 
     for (SpecSection s : kOrder) {
         auto it = buckets.find(s);
@@ -332,10 +367,13 @@ Result<SpecDocument> renderGroupSpecification(const GroupSpecification& spec, co
                 r.cells[6] = item.note;
                 if (!documentation) {
                     if (columns) {
-                        for (int q : gi.quantities) r.quantities.push_back(q > 0 ? std::to_string(q) : "–");
+                        if (gi.amounts.empty())
+                            for (int q : gi.quantities) r.quantities.push_back(q > 0 ? std::to_string(q) : "–");
+                        else
+                            for (double a : gi.amounts) r.quantities.push_back(a > 0.0 ? formatNumber(a, 3) : "–");
                     } else {
-                        const int q = config ? gi.quantities[*config] : gi.quantities.front();
-                        r.cells[5] = std::to_string(q);
+                        const std::size_t column = config ? *config : 0;
+                        r.cells[5] = gi.amounts.empty() ? std::to_string(gi.quantities[column]) : formatNumber(gi.amounts[column], 3);
                     }
                 }
             }

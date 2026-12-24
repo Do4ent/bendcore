@@ -26,7 +26,25 @@ struct BomRow {
     std::optional<double> unitMass;    // кг; нет, если у какой-либо детали нет плотности
     std::optional<double> totalMass;   // unitMass × quantity
     std::vector<BomRow> children;      // только по уровням, для сборок
+    // Lengthwise stock of one unit of a part row (members of a frame, pipes); empty otherwise.
+    std::vector<StockPiece> stock;
+    bool frame = false;  // subassembly made of the members of a frame
 };
+
+// Total consumption of a profile or pipe: the "Materials" section of the specification, in metres.
+struct StockTotal {
+    std::string profile;
+    std::string material;
+    double length = 0.0;  // mm, all pieces
+    int pieces = 0;
+    double mass = 0.0;    // kg, linear mass * length
+};
+
+// Totals of the rows (and their children) multiplied by `multiplier`, added to `totals` (sorted by profile,
+// then material). The rows of a structured BOM: the quantity of a child is per one parent.
+void addStockTotals(const std::vector<BomRow>& rows, int multiplier, std::vector<StockTotal>& totals);
+// Totals of the whole assembly.
+kernel::Result<std::vector<StockTotal>> stockTotals(const AssemblyDocument& document);
 
 struct Bom {
     std::vector<BomRow> rows;
@@ -50,6 +68,7 @@ struct ConfigurationBomRow {
     std::vector<int> quantities;  // по исполнению (индекс — ConfigurationBom::configurations); 0 — нет в нём
     double unitVolume = 0.0;         // мм³
     std::optional<double> unitMass;  // кг
+    std::vector<StockPiece> stock;   // lengthwise stock of one unit
 };
 
 struct ConfigurationBomColumn {
@@ -59,6 +78,7 @@ struct ConfigurationBomColumn {
     std::optional<double> totalMass;  // кг; нет, если масса известна не для всех деталей
     double totalVolume = 0.0;
     int totalParts = 0;
+    std::vector<BomRow> structured;  // the structured BOM of this configuration (materials of the group specification)
 };
 
 struct ConfigurationBom {

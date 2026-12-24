@@ -677,6 +677,7 @@ Status AssemblyDocument::mergeExternalImpl(DefinitionId target, const AssemblyDo
     }
     for (std::size_t i = 1; i < sub.definitions_.size(); ++i) {
         const Definition& sd = sub.definitions_[i];
+        if (sd.removed) continue;
         if (shareParts && sd.kind == DefinitionKind::Part && i < shareParts->parentDefinition.size() &&
             shareParts->parentDefinition[i]) {
             map[i] = *shareParts->parentDefinition[i];
@@ -1049,6 +1050,7 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
         json defs = json::array();
         for (std::size_t i = 1; i < definitions_.size(); ++i) {
             const Definition& d = definitions_[i];
+            if (d.removed) continue;
             if (d.external && !reachable.count(d.id)) continue;  // принадлежит файлу внешней подсборки
             json j = {{"id", d.id},
                       {"kind", d.kind == DefinitionKind::Part ? "part" : "assembly"},
@@ -1056,6 +1058,7 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                       {"properties", propertiesJson(d.properties)},
                       {"color", colorJson(d.color)}};
             if (!d.source.empty()) j["source"] = d.source;
+            if (d.frame) j["frame"] = {{"source", d.frame->source}, {"document", d.frame->document}};
             if (d.kind == DefinitionKind::Part) {
                 j["revision"] = d.revision;
                 if (d.skeleton) j["skeleton"] = true;
@@ -1077,6 +1080,12 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                     const auto pending = pendingSources_.find(d.source);
                     if (pending != pendingSources_.end() && pending->second && (pending->second == d.partDocument || *pending->second == *d.partDocument))
                         j["pendingPartDocument"] = *d.partDocument;
+                }
+                if (!d.stock.empty()) {
+                    json sp = json::array();
+                    for (const StockPiece& p : d.stock)
+                        sp.push_back({{"profile", p.profile}, {"length", p.length}, {"quantity", p.quantity}, {"linearMass", p.linearMass}});
+                    j["stock"] = std::move(sp);
                 }
                 if (!d.partPatterns.empty()) {
                     json pp = json::array();
@@ -1660,6 +1669,7 @@ private:
                 def.elementMap = data.value().elementMap;
                 def.partPatterns = data.value().patterns;
                 def.mateReferences = data.value().mateReferences;
+                def.stock = data.value().stock;  // the current part, not the stored copy
                 def.partDocument = data.value().document;
                 def.skeleton = data.value().skeleton;
                 def.topology = topologyOf(def.shape);
@@ -1761,6 +1771,22 @@ private:
                 if (version_ < 12) bad("definition variantOf needs format version 12");
                 def.external = true;  // состав получен от исходного определения, не пишется
                 pendingVariants.emplace_back(def.id, &d.at("variantOf"));
+            }
+            if (d.contains("stock")) {
+                if (version_ < 31) bad("part '" + def.name + "': stock needs format version 31");
+                if (def.kind != DefinitionKind::Part || !d.at("stock").is_array()) bad("'" + def.name + "': invalid stock");
+                for (const json& p : d.at("stock")) {
+                    StockPiece piece{text(p, "profile"), number(p, "length"), static_cast<int>(uid(field(p, "quantity"), "stock quantity")),
+                                     number(p, "linearMass")};
+                    if (piece.profile.empty() || !(piece.length > 0.0) || piece.quantity < 1 || !(piece.linearMass >= 0.0))
+                        bad("part '" + def.name + "': invalid stock piece");
+                    def.stock.push_back(std::move(piece));
+                }
+            }
+            if (d.contains("frame")) {
+                if (version_ < 31) bad("'" + def.name + "': frame needs format version 31");
+                if (def.kind != DefinitionKind::Assembly) bad("'" + def.name + "': only a subassembly has a frame origin");
+                def.frame = Definition::FrameOrigin{text(d.at("frame"), "source"), text(d.at("frame"), "document")};
             }
             if (def.kind == DefinitionKind::Part) loadPart(d, def);
             else assemblies.emplace_back(def.id, &d);

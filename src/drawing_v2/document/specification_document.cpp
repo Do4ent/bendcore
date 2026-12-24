@@ -29,7 +29,7 @@ bool sameContent(const annotations::Specification& a, const annotations::Specifi
         for (std::size_t k = 0; k < x.items.size(); ++k) {
             const auto& p = x.items[k];
             const auto& q = y.items[k];
-            if (p.position != q.position || p.designation != q.designation || p.name != q.name || p.quantity != q.quantity ||
+            if (p.position != q.position || p.designation != q.designation || p.name != q.name || p.quantity != q.quantity || p.amount != q.amount ||
                 p.format != q.format || p.note != q.note || p.zone != q.zone)
                 return false;
         }
@@ -49,7 +49,7 @@ bool sameGroup(const annotations::GroupSpecification& a, const annotations::Grou
             const auto& p = x.items[k];
             const auto& q = y.items[k];
             if (p.item.position != q.item.position || p.item.designation != q.item.designation || p.item.name != q.item.name ||
-                p.quantities != q.quantities || p.item.format != q.item.format || p.item.note != q.item.note ||
+                p.quantities != q.quantities || p.amounts != q.amounts || p.item.format != q.item.format || p.item.note != q.item.note ||
                 p.item.zone != q.item.zone)
                 return false;
         }

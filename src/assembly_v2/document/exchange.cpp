@@ -1,6 +1,7 @@
 // Обмен документа сборки: XCAF/STEP (bendcore_kernel_xcaf) и загрузка деталей из файлов
 // (docs/assembly/ASSEMBLY_DOCUMENT.md, разделы 2 и 9).
 
+#include <bendcore/assembly_v2/frames.hpp>
 #include <bendcore/assembly_v2/assembly_document.hpp>
 
 #include <bendcore/kernel/brep_io.hpp>
@@ -303,6 +304,9 @@ Result<PartData> partDataFromDocument(const modeling::PartDocument& document) {
     data.shape = named.shape();
     data.elementMap = std::make_shared<const modeling::NamedShape>(std::move(named));
     data.properties = documentProperties(document);
+    auto stock = frames::stockOfPart(document);
+    if (!stock) return stock.error();
+    data.stock = std::move(stock).value();
     for (const modeling::MateReferenceInfo& r : document.mateReferences()) {
         if (r.dangling) continue;
         PartMateReference ref;
