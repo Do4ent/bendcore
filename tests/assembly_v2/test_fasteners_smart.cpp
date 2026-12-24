@@ -6,6 +6,7 @@
 #include "series_helpers.hpp"
 
 #include <bendcore/assembly_v2/fasteners.hpp>
+#include <bendcore/assembly_v2/history.hpp>
 #include <bendcore/modeling/thread_standards.hpp>
 
 #include <nlohmann/json.hpp>
@@ -205,4 +206,132 @@ TEST(SmartFastener, FasteningErrorsAreReported) {
     EXPECT_FALSE(fs::insertSmartFastener(s.doc, id, f).ok());
     EXPECT_FALSE(fs::insertSmartFastener(s.doc, "HoleSeries009", f).ok());
     EXPECT_EQ(s.doc.definition(s.doc.root()).occurrences.size(), 3u);
+}
+
+// ---------------------------------------------------------------- F7: automatic update of a series
+
+namespace {
+
+// Centre of the single hole of a part (part frame): the middle of the mass removed from the plain plate.
+Vec3 holeCentre(const AssemblyDocument& doc, DefinitionId id, double w, double h, double t) {
+    GProp_GProps g;
+    BRepGProp::VolumeProperties(doc.definition(id).shape, g);
+    const double left = std::abs(g.Mass()), removed = w * h * t - left;
+    const gp_Pnt c = g.CentreOfMass();
+    return Vec3(-left * c.X() / removed, -left * c.Y() / removed, 0);
+}
+
+AssemblyHistory automatic(const AssemblyDocument& doc) {
+    HistoryOptions options;
+    options.afterEdit = [](AssemblyDocument& d) { return fs::refreshStaleSeries(d); };
+    return AssemblyHistory(doc, options);
+}
+
+}  // namespace
+
+TEST(HoleSeriesAutoUpdate, HolesFollowAMovedPartInTheSameUndoStep) {
+    Stack s = stack();
+    const std::string id = s.doc.addHoleSeries(series(s, false)).value();
+    ASSERT_TRUE(s.doc.setFixed(s.middle, false).ok());
+    const Vec3 before = holeCentre(s.doc, s.b, 60, 40, 8);
+    EXPECT_NEAR((before - Vec3(10, 5, 0)).norm(), 0.0, 1e-6);
+    AssemblyHistory history = automatic(s.doc);
+    const Vec3 delta(4, -3, 0);
+    ASSERT_TRUE(history.moveComponent(s.middle, Transform::fromTranslation(Vec3(0, 0, 12) + delta)).ok());
+    const AssemblyDocument& doc = history.document();
+    EXPECT_FALSE(doc.holeSeriesStale(id).value());
+    EXPECT_NEAR((holeCentre(doc, s.b, 60, 40, 8) - (before - delta)).norm(), 0.0, 1e-6);
+    // The old hole is gone: one hole 9 mm (M8, row 2) through 8 mm.
+    EXPECT_NEAR(definitionVolume(doc, s.b), 60 * 40 * 8 - kPi * 4.5 * 4.5 * 8, 1e-4);
+    ASSERT_TRUE(history.undo().ok());
+    EXPECT_NEAR((holeCentre(history.document(), s.b, 60, 40, 8) - before).norm(), 0.0, 1e-6);
+    EXPECT_FALSE(history.document().holeSeriesStale(id).value());
+    ASSERT_TRUE(history.redo().ok());
+    EXPECT_NEAR((holeCentre(history.document(), s.b, 60, 40, 8) - (before - delta)).norm(), 0.0, 1e-6);
+}
+
+TEST(HoleSeriesAutoUpdate, SwitchedOffStaysStaleAndAFailureKeepsTheEdit) {
+    Stack s = stack();
+    const std::string id = s.doc.addHoleSeries(series(s, false)).value();
+    ASSERT_TRUE(s.doc.setFixed(s.middle, false).ok());
+    ASSERT_TRUE(s.doc.setHoleSeriesAutoUpdate(id, false).ok());
+    AssemblyHistory off = automatic(s.doc);
+    ASSERT_TRUE(off.moveComponent(s.middle, Transform::fromTranslation(Vec3(4, 0, 12))).ok());
+    EXPECT_TRUE(off.document().holeSeriesStale(id).value());
+    EXPECT_NEAR((holeCentre(off.document(), s.b, 60, 40, 8) - Vec3(10, 5, 0)).norm(), 0.0, 1e-6);
+
+    // The axis leaves the moved plate: the edit stays, the series stays stale with a message.
+    ASSERT_TRUE(s.doc.setHoleSeriesAutoUpdate(id, true).ok());
+    AssemblyHistory on = automatic(s.doc);
+    ASSERT_TRUE(on.moveComponent(s.middle, Transform::fromTranslation(Vec3(100, 0, 12))).ok());
+    const HoleSeries* h = on.document().findHoleSeries(id);
+    EXPECT_TRUE(on.document().holeSeriesStale(id).value());
+    EXPECT_NE(h->updateError.find("flat face"), std::string::npos) << h->updateError;
+    EXPECT_NEAR(on.document().findOccurrence(s.middle)->placement.position.x(), 100.0, 1e-9);
+    // Back under the axis: updated, the message is gone.
+    ASSERT_TRUE(on.moveComponent(s.middle, Transform::fromTranslation(Vec3(2, 0, 12))).ok());
+    EXPECT_FALSE(on.document().holeSeriesStale(id).value());
+    EXPECT_TRUE(on.document().findHoleSeries(id)->updateError.empty());
+
+    // Format: autoUpdate is saved (v32); a v31 file with it is refused.
+    const std::string text = s.doc.toJson().value();
+    json j = json::parse(text);
+    EXPECT_TRUE(j.at("holeSeries")[0].at("autoUpdate").get<bool>());
+    j["holeSeries"][0]["autoUpdate"] = false;
+    auto loaded = AssemblyDocument::fromJson(j.dump(), {});
+    ASSERT_TRUE(loaded.ok()) << loaded.error().message;
+    EXPECT_FALSE(loaded.value().document.findHoleSeries(id)->autoUpdate);
+    j["version"] = 31;
+    EXPECT_FALSE(AssemblyDocument::fromJson(j.dump(), {}).ok());
+    j["holeSeries"][0].erase("autoUpdate");
+    auto old = AssemblyDocument::fromJson(j.dump(), {});
+    ASSERT_TRUE(old.ok()) << old.error().message;
+    EXPECT_FALSE(old.value().document.findHoleSeries(id)->autoUpdate);
+}
+
+// A series of a v31 file stays manual (a move leaves it stale, the holes are not rewritten); a series
+// created after opening is automatic.
+TEST(HoleSeriesAutoUpdate, SeriesOfAVersion31FileAreManual) {
+    Stack s = stack();
+    const std::string id = s.doc.addHoleSeries(series(s, false)).value();
+    ASSERT_TRUE(s.doc.setFixed(s.middle, false).ok());
+    json j = json::parse(s.doc.toJson().value());
+    j["version"] = 31;
+    j["holeSeries"][0].erase("autoUpdate");
+    auto loaded = AssemblyDocument::fromJson(j.dump(), {});
+    ASSERT_TRUE(loaded.ok()) << loaded.error().message;
+    AssemblyDocument doc = std::move(loaded.value().document);
+    EXPECT_FALSE(doc.findHoleSeries(id)->autoUpdate);
+    EXPECT_FALSE(json::parse(doc.toJson().value()).at("holeSeries")[0].at("autoUpdate").get<bool>());
+    AssemblyHistory history = automatic(doc);
+    ASSERT_TRUE(history.moveComponent(s.middle, Transform::fromTranslation(Vec3(4, 0, 12))).ok());
+    EXPECT_TRUE(history.document().holeSeriesStale(id).value());
+    EXPECT_NEAR((holeCentre(history.document(), s.b, 60, 40, 8) - Vec3(10, 5, 0)).norm(), 0.0, 1e-6);
+
+    HoleSeriesSpec second = series(s, false);
+    second.start.origin = Vec3(-15, -8, 26);
+    second.parts = {{s.top}};
+    AssemblyDocument next = history.document();
+    const auto added = next.addHoleSeries(second);
+    ASSERT_TRUE(added.ok()) << added.error().message;
+    EXPECT_TRUE(next.findHoleSeries(added.value())->autoUpdate);
+    EXPECT_FALSE(next.findHoleSeries(id)->autoUpdate);
+}
+
+TEST(HoleSeriesAutoUpdate, FastenersArePlacedAgain) {
+    Stack s = stack();
+    const std::string id = s.doc.addHoleSeries(series(s, false)).value();
+    SeriesFastener f;
+    f.nutStandard = "ISO 4032";
+    ASSERT_TRUE(fs::insertSmartFastener(s.doc, id, f).ok());
+    ASSERT_TRUE(s.doc.setFixed(s.middle, false).ok());
+    const std::size_t occurrences = s.doc.findHoleSeries(id)->fastener->occurrences.size();
+    AssemblyHistory history = automatic(s.doc);
+    ASSERT_TRUE(history.moveComponent(s.middle, Transform::fromTranslation(Vec3(3, 0, 12))).ok());
+    const HoleSeries* h = history.document().findHoleSeries(id);
+    EXPECT_TRUE(h->updateError.empty()) << h->updateError;
+    EXPECT_FALSE(history.document().holeSeriesStale(id).value());
+    ASSERT_TRUE(h->fastener);
+    EXPECT_EQ(h->fastener->occurrences.size(), occurrences);
+    for (OccurrenceId o : h->fastener->occurrences) EXPECT_NE(history.document().findOccurrence(o), nullptr);
 }

@@ -120,3 +120,101 @@ describe('assembly features', () => {
     });
   });
 });
+
+// F7 (format v32): the triangle base 12, height 9, depth 2 removes 12 * 9 * 2 / 2 = 108 mm^3.
+const triangle = JSON.stringify({
+  points: [
+    { x: '0', y: '0', fixed: true },
+    { x: '12', y: '0', fixed: true },
+    { x: '4', y: '9', fixed: true },
+  ],
+  geometry: [
+    { type: 'line', start: 0, end: 1 },
+    { type: 'line', start: 1, end: 2 },
+    { type: 'line', start: 2, end: 0 },
+  ],
+  constraints: [],
+  regions: [],
+});
+
+describe('assembly features: sketch cut, editing, configurations, automatic update', () => {
+  test('cut by a sketch, edit of a suppressed operation, configuration columns', () => {
+    scene((doc, base, cover) => {
+      const spec = {
+        kind: 'cut',
+        name: 'Triangle',
+        profile: 'sketch',
+        sketch: triangle,
+        targets: [[cover]],
+        placement: { origin: [0, 0, 18], normal: [0, 0, 1] },
+        depth: 2,
+      };
+      const { id, state } = doc.addAssemblyFeature(spec);
+      assert.equal(state.assemblyFeatures[0].profile, 'sketch');
+      assert.equal(JSON.parse(state.assemblyFeatures[0].sketch).geometry.length, 3);
+      assert.ok(near(volume(doc), plain - 108, 1e-3), `${volume(doc)}`);
+      const open = JSON.parse(triangle);
+      open.geometry.pop();
+      assert.throws(() => doc.addAssemblyFeature({ ...spec, sketch: JSON.stringify(open) }), /closed contour/);
+
+      // Editing a suppressed operation (no name and suppression in the spec) keeps both.
+      doc.suppressAssemblyFeature(id, true);
+      const { name, ...unnamed } = spec;
+      const edited = doc.editAssemblyFeature(id, { ...unnamed, depth: 4 });
+      assert.equal(edited.assemblyFeatures[0].suppressed, true);
+      assert.equal(edited.assemblyFeatures[0].name, name);
+      assert.ok(near(volume(doc), plain, 1e-3));
+      doc.suppressAssemblyFeature(id, false);
+      assert.ok(near(volume(doc), plain - 216, 1e-3));
+
+      doc.setConfigurationTable({
+        columns: [
+          { kind: 'featureSuppression', target: 1 },
+          { kind: 'featureParameter', target: 1, parameter: 'depth' },
+        ],
+        rows: [
+          { designation: '-01', name: 'off', cells: ['1', ''] },
+          { designation: '-02', name: 'deep', cells: ['', '5'] },
+        ],
+        active: '',
+      });
+      const table = doc.configurationTable();
+      assert.equal(table.columns[1].parameter, 'depth');
+      assert.equal(table.columns[1].title, 'featureValue:Triangle:depth');
+      doc.activateConfiguration('-01');
+      assert.ok(near(volume(doc), plain, 1e-3));
+      doc.activateConfiguration('-02');
+      assert.ok(near(volume(doc), plain - 270, 1e-3));
+      doc.activateConfiguration('');
+      assert.ok(near(volume(doc), plain - 216, 1e-3));
+      assert.ok(JSON.parse(doc.save()).version >= 32);
+      doc.removeAssemblyFeature(id);
+      assert.equal(doc.configurationTable().columns.length, 0);
+    });
+  });
+
+  test('a hole series follows a moved plate', () => {
+    scene((doc, base, cover) => {
+      const added = doc.addHoleSeries({
+        thread: 8,
+        row: 2,
+        tappedLast: false,
+        start: { origin: [10, 5, 18], normal: [0, 0, 1] },
+        parts: [[cover], [base]],
+      });
+      assert.equal(added.state.holeSeries[0].autoUpdate, true);
+      const holes = Math.PI * 4.5 * 4.5 * 18;
+      doc.setOccurrence(base, { fixed: false });
+      doc.setOccurrence(base, { placement: { position: [3, 0, 0] } });
+      const moved = doc.state();
+      assert.equal(moved.holeSeries[0].stale, false, moved.holeSeries[0].updateError);
+      assert.ok(near(volume(doc), plain - holes, 1e-2), `${volume(doc)}`);
+      doc.undo();
+      doc.setHoleSeriesAutoUpdate(added.id, false);
+      doc.setOccurrence(base, { placement: { position: [3, 0, 0] } });
+      const off = doc.state();
+      assert.equal(off.holeSeries[0].autoUpdate, false);
+      assert.equal(off.holeSeries[0].stale, true);
+    });
+  });
+});

@@ -407,6 +407,25 @@ Result<SeriesStack> AssemblyDocument::holeSeriesStack(const std::string& id) con
     return stack;
 }
 
+Status AssemblyDocument::setHoleSeriesAutoUpdate(const std::string& id, bool autoUpdate) {
+    for (HoleSeries& s : series_) {
+        if (s.id != id) continue;
+        s.autoUpdate = autoUpdate;
+        if (!autoUpdate) s.updateError.clear();
+        return std::monostate{};
+    }
+    return invalid("no hole series " + id);
+}
+
+Status AssemblyDocument::setHoleSeriesUpdateError(const std::string& id, std::string message) {
+    for (HoleSeries& s : series_) {
+        if (s.id != id) continue;
+        s.updateError = std::move(message);
+        return std::monostate{};
+    }
+    return invalid("no hole series " + id);
+}
+
 Status AssemblyDocument::setSeriesFastener(const std::string& id, std::optional<SeriesFastener> fastener) {
     for (HoleSeries& s : series_) {
         if (s.id != id) continue;

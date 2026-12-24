@@ -150,6 +150,7 @@ struct Session {
     static a::HistoryOptions historyOptions() {
         a::HistoryOptions o;
         o.solveAfterEdit = true;
+        o.afterEdit = [](a::AssemblyDocument& d) { return a::fasteners::refreshStaleSeries(d); };
         return o;
     }
     const a::AssemblyDocument& active() const { return drag ? *drag : history.document(); }
@@ -1312,11 +1313,22 @@ a::AssemblyFeature featureFromJs(const val& v) {
     if (!k) throw InputError("feature.kind: unknown kind '" + kind + "' (cut, hole, fillet, chamfer)");
     f.kind = *k;
     f.name = optionalString(v, "name", "", "feature");
+    f.suppressed = optionalBool(v, "suppressed", false, "feature");
     f.targets = featurePaths(v["targets"], "feature.targets");
     f.placement = placementOfFeature(v["placement"], "feature.placement");
     const std::string profile = optionalString(v, "profile", "rectangle", "feature");
-    if (profile != "rectangle" && profile != "circle") throw InputError("feature.profile: rectangle or circle");
-    f.profile = profile == "circle" ? a::CutProfile::Circle : a::CutProfile::Rectangle;
+    if (profile != "rectangle" && profile != "circle" && profile != "sketch")
+        throw InputError("feature.profile: rectangle, circle or sketch");
+    f.profile = profile == "circle"   ? a::CutProfile::Circle
+                : profile == "sketch" ? a::CutProfile::Sketch
+                                      : a::CutProfile::Rectangle;
+    // The sketch is the JSON of modeling::SketchData (sketchDataToJson of the part module), so that a
+    // graphical sketch editor can pass its data as it is.
+    if (present(v["sketch"])) {
+        auto sketch = m::sketchDataFromJson(requireString(v["sketch"], "feature.sketch"));
+        if (!sketch) throw KernelFailure(sketch.error());
+        f.sketch = std::move(sketch).value();
+    }
     const std::string hole = optionalString(v, "holeType", "simple", "feature");
     if (hole != "simple" && hole != "counterbore" && hole != "countersink")
         throw InputError("feature.holeType: simple, counterbore or countersink");
@@ -1350,7 +1362,10 @@ val assemblyFeaturesToJs(const a::AssemblyDocument& doc) {
         x.set("suppressed", f.suppressed);
         x.set("targets", featurePathsToJs(f.targets));
         x.set("placement", featurePlacementToJs(f.placement));
-        x.set("profile", std::string(f.profile == a::CutProfile::Circle ? "circle" : "rectangle"));
+        x.set("profile", std::string(f.profile == a::CutProfile::Circle   ? "circle"
+                                     : f.profile == a::CutProfile::Sketch ? "sketch"
+                                                                          : "rectangle"));
+        x.set("sketch", f.sketch ? val(m::sketchDataToJson(*f.sketch)) : val::null());
         x.set("holeType", std::string(f.holeType == a::AssemblyHoleType::Counterbore   ? "counterbore"
                                       : f.holeType == a::AssemblyHoleType::Countersink ? "countersink"
                                                                                        : "simple"));
@@ -1419,6 +1434,8 @@ val holeSeriesToJs(const a::AssemblyDocument& doc) {
         x.set("members", members);
         const auto stale = doc.holeSeriesStale(h.id);
         x.set("stale", stale && stale.value());
+        x.set("autoUpdate", h.autoUpdate);
+        x.set("updateError", h.updateError);
         if (h.fastener) {
             val y = val::object();
             y.set("screw", h.fastener->screwStandard);
@@ -1455,7 +1472,13 @@ val asmAddAssemblyFeature(std::uint32_t handle, val spec) {
 
 val asmEditAssemblyFeature(std::uint32_t handle, std::string id, val spec) {
     return withSession(handle, [&](Session& s) {
-        const a::AssemblyFeature f = featureFromJs(spec);
+        a::AssemblyFeature f = featureFromJs(spec);
+        // A spec without these fields keeps the values of the edited feature.
+        for (const a::AssemblyFeature& old : s.active().assemblyFeatures()) {
+            if (old.id != id) continue;
+            if (!present(spec["suppressed"])) f.suppressed = old.suppressed;
+            if (!present(spec["name"])) f.name = old.name;
+        }
         edit(s, "Edit assembly feature", [&](a::AssemblyDocument& d) { check(d.editAssemblyFeature(id, f)); }, false);
         return success(stateToJs(s));
     });
@@ -1492,6 +1515,14 @@ val asmUpdateHoleSeries(std::uint32_t handle, std::string id, val spec) {
     return withSession(handle, [&](Session& s) {
         const a::HoleSeriesSpec h = seriesFromJs(spec);
         edit(s, "Edit hole series", [&](a::AssemblyDocument& d) { check(a::fasteners::updateSeriesWithFasteners(d, id, h)); });
+        return success(stateToJs(s));
+    });
+}
+
+val asmSetHoleSeriesAutoUpdate(std::uint32_t handle, std::string id, bool autoUpdate) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, "Hole series automatic update",
+             [&](a::AssemblyDocument& d) { check(d.setHoleSeriesAutoUpdate(id, autoUpdate)); });
         return success(stateToJs(s));
     });
 }
@@ -6417,7 +6448,7 @@ val asmUpdateFrame(std::uint32_t handle, val spec) {
 a::AssemblyColumnKind columnKindFromJs(const val& v, const std::string& what) {
     const std::string text = requireString(v, what);
     const auto k = a::assemblyColumnKindFromString(text);
-    if (!k) throw InputError(what + ": unknown column kind '" + text + "' (suppression, configuration, mateValue, fixed, placement, color, patternCount)");
+    if (!k) throw InputError(what + ": unknown column kind '" + text + "' (suppression, configuration, mateValue, fixed, placement, color, patternCount, featureSuppression, featureParameter)");
     return *k;
 }
 
@@ -6457,6 +6488,17 @@ val configurationTableToJs(const a::AssemblyDocument& doc, const a::AssemblyConf
         } else if (c.kind == a::AssemblyColumnKind::PatternCount) {
             x.set("label", "#" + std::to_string(c.target));
             x.set("unit", std::string());
+        } else if (c.kind == a::AssemblyColumnKind::FeatureSuppression ||
+                   c.kind == a::AssemblyColumnKind::FeatureParameter) {
+            const std::string id = a::assemblyFeatureId(c.target);
+            std::string label = id;
+            for (const a::AssemblyFeature& f : doc.assemblyFeatures())
+                if (f.id == id && !f.name.empty()) label = f.name;
+            x.set("label", label);
+            if (c.kind == a::AssemblyColumnKind::FeatureParameter) x.set("parameter", c.parameter);
+            x.set("unit", std::string(c.kind != a::AssemblyColumnKind::FeatureParameter ? ""
+                                      : c.parameter == "headAngle"                      ? "deg"
+                                                                                        : "mm"));
         } else {
             const a::Occurrence* o = doc.findOccurrence(c.target);
             x.set("label", o ? o->name : std::string());
@@ -6509,7 +6551,8 @@ a::AssemblyConfigurationTable configurationTableFromJs(const val& v) {
         for (const val& c : arrayItems(v["columns"], "table.columns")) {
             if (!isObject(c)) throw InputError("table.columns[] must be objects");
             t.columns.push_back(
-                {columnKindFromJs(c["kind"], "table.columns[].kind"), requireId(c["target"], "table.columns[].target")});
+                {columnKindFromJs(c["kind"], "table.columns[].kind"), requireId(c["target"], "table.columns[].target"),
+                 optionalString(c, "parameter", "", "table.columns[]")});
         }
     }
     if (present(v["rows"])) {
@@ -7408,6 +7451,7 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmAddHoleSeries", &asmAddHoleSeries);
     emscripten::function("asmUpdateHoleSeries", &asmUpdateHoleSeries);
     emscripten::function("asmRemoveHoleSeries", &asmRemoveHoleSeries);
+    emscripten::function("asmSetHoleSeriesAutoUpdate", &asmSetHoleSeriesAutoUpdate);
     emscripten::function("asmSmartFastener", &asmSmartFastener);
     emscripten::function("asmLayoutRemove", &asmLayoutRemove);
     emscripten::function("asmLayoutDrive", &asmLayoutDrive);

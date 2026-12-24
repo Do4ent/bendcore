@@ -24,10 +24,13 @@ import {
   SERIES_THREADS,
   smartScrews,
   fastenerSpec,
+  featureForm,
   featureSpec,
   partTargets,
   pathKey,
   seriesSpec,
+  type Contour,
+  type FeaturePlane,
   type OpsPick,
 } from './asmFeatures';
 
@@ -38,17 +41,27 @@ export interface AssemblyFeaturesPanelProps {
   /** The last face or edge picked in the viewport. */
   pick: OpsPick | null;
   onAdd: (spec: AssemblyFeatureSpec) => void;
+  onEdit: (id: string, spec: AssemblyFeatureSpec) => void;
   onSuppress: (id: string, suppressed: boolean) => void;
   onRemove: (id: string) => void;
 }
 
-export const AssemblyFeaturesPanel: React.FC<AssemblyFeaturesPanelProps> = ({ state, pick, onAdd, onSuppress, onRemove }) => {
+export const AssemblyFeaturesPanel: React.FC<AssemblyFeaturesPanelProps> = ({ state, pick, onAdd, onEdit, onSuppress, onRemove }) => {
   const { t } = useI18n();
   const [form, setForm] = useState(DEFAULT_FEATURE);
+  const [editing, setEditing] = useState<string | null>(null);
+  const editedName = editing === null ? null : (state.assemblyFeatures.find((f) => f.id === editing)?.name ?? null);
+  // The edited feature may be gone (removed, undone).
+  useEffect(() => {
+    if (editing !== null && editedName === null) {
+      setEditing(null);
+      setForm(DEFAULT_FEATURE);
+    }
+  }, [editing, editedName]);
   const targets = partTargets(state.occurrences);
   const spec = featureSpec(form);
   const onFace = form.kind === 'cut' || form.kind === 'hole';
-  const field = (name: 'u' | 'v' | 'width' | 'height' | 'diameter' | 'depth' | 'headDiameter' | 'headDepth' | 'headAngle' | 'radius' | 'distance') => (
+  const field = (name: 'offset' | 'u' | 'v' | 'width' | 'height' | 'diameter' | 'depth' | 'headDiameter' | 'headDepth' | 'headAngle' | 'radius' | 'distance') => (
     <label className="as-field">
       {t(`assembly.features.${name}` as MessageKey)}
       <input data-testid={`feature-${name}`} inputMode="decimal" value={form[name]} onChange={(e) => setForm({ ...form, [name]: e.target.value })} />
@@ -86,28 +99,52 @@ export const AssemblyFeaturesPanel: React.FC<AssemblyFeaturesPanelProps> = ({ st
               </label>
             ))}
           </fieldset>
-          <p data-testid="feature-face">{t('assembly.features.face', { element: form.face?.label ?? '—' })}</p>
-          <button type="button" data-testid="feature-use-face" disabled={pick?.kind !== 'face'} onClick={() => setForm({ ...form, face: pick })}>
-            {t('assembly.features.useFace')}
-          </button>
+          <label className="as-field">
+            {t('assembly.features.plane')}
+            <select data-testid="feature-plane" value={form.plane} onChange={(e) => setForm({ ...form, plane: e.target.value as FeaturePlane })}>
+              {(['face', 'xy', 'xz', 'yz', ...(form.keptPlacement ? (['kept'] as const) : [])] as FeaturePlane[]).map((plane) => (
+                <option key={plane} value={plane}>
+                  {t(`assembly.features.plane.${plane}` as MessageKey)}
+                </option>
+              ))}
+            </select>
+          </label>
+          {form.plane === 'face' && (
+            <>
+              <p data-testid="feature-face">
+                {t('assembly.features.face', { element: form.face?.label ?? (form.keptFace ? t('assembly.features.kept') : '—') })}
+              </p>
+              <button type="button" data-testid="feature-use-face" disabled={pick?.kind !== 'face'} onClick={() => setForm({ ...form, face: pick })}>
+                {t('assembly.features.useFace')}
+              </button>
+            </>
+          )}
+          {(form.plane === 'xy' || form.plane === 'xz' || form.plane === 'yz') && field('offset')}
           {field('u')}
           {field('v')}
           {form.kind === 'cut' && (
             <>
               <label className="as-field">
                 {t('assembly.features.profile')}
-                <select data-testid="feature-profile" value={form.profile} onChange={(e) => setForm({ ...form, profile: e.target.value as 'rectangle' | 'circle' })}>
+                <select data-testid="feature-profile" value={form.profile} onChange={(e) => setForm({ ...form, profile: e.target.value as typeof form.profile })}>
                   <option value="rectangle">{t('assembly.features.profile.rectangle')}</option>
                   <option value="circle">{t('assembly.features.profile.circle')}</option>
+                  <option value="sketch">{t('assembly.features.profile.sketch')}</option>
                 </select>
               </label>
-              {form.profile === 'rectangle' ? (
+              {form.profile === 'rectangle' && (
                 <>
                   {field('width')}
                   {field('height')}
                 </>
-              ) : (
-                field('diameter')
+              )}
+              {form.profile === 'circle' && field('diameter')}
+              {form.profile === 'sketch' && (
+                <ContourEditor
+                  contour={form.contour}
+                  kept={form.keptSketch !== null}
+                  onChange={(contour) => setForm({ ...form, contour, keptSketch: null })}
+                />
               )}
             </>
           )}
@@ -136,6 +173,9 @@ export const AssemblyFeaturesPanel: React.FC<AssemblyFeaturesPanelProps> = ({ st
       {!onFace && (
         <>
           <ul data-testid="feature-edges">
+            {form.keptEdges.map((e, i) => (
+              <li key={`kept${i}`}>{`${t('assembly.features.kept')} ${i + 1}`}</li>
+            ))}
             {form.edges.map((e) => (
               <li key={`${pathKey(e.path)}:${e.index}`}>{e.label}</li>
             ))}
@@ -148,15 +188,39 @@ export const AssemblyFeaturesPanel: React.FC<AssemblyFeaturesPanelProps> = ({ st
           >
             {t('assembly.features.addEdge')}
           </button>
-          <button type="button" data-testid="feature-clear-edges" disabled={form.edges.length === 0} onClick={() => setForm({ ...form, edges: [] })}>
+          <button
+            type="button"
+            data-testid="feature-clear-edges"
+            disabled={form.edges.length === 0 && form.keptEdges.length === 0}
+            onClick={() => setForm({ ...form, edges: [], keptEdges: [] })}
+          >
             {t('assembly.features.clearEdges')}
           </button>
           {field(form.kind === 'fillet' ? 'radius' : 'distance')}
         </>
       )}
-      <button type="button" data-testid="feature-add" disabled={!spec} onClick={() => spec && onAdd(spec)}>
-        {t('assembly.features.add')}
-      </button>
+      {editing === null ? (
+        <button type="button" data-testid="feature-add" disabled={!spec} onClick={() => spec && onAdd(spec)}>
+          {t('assembly.features.add')}
+        </button>
+      ) : (
+        <>
+          <p data-testid="feature-editing">{t('assembly.features.editing', { name: editedName ?? '' })}</p>
+          <button type="button" data-testid="feature-apply" disabled={!spec} onClick={() => spec && onEdit(editing, spec)}>
+            {t('assembly.features.apply')}
+          </button>
+          <button
+            type="button"
+            data-testid="feature-cancel"
+            onClick={() => {
+              setEditing(null);
+              setForm(DEFAULT_FEATURE);
+            }}
+          >
+            {t('assembly.features.cancel')}
+          </button>
+        </>
+      )}
 
       <h4>{t('assembly.features.list')}</h4>
       <ul data-testid="feature-list">
@@ -169,9 +233,27 @@ export const AssemblyFeaturesPanel: React.FC<AssemblyFeaturesPanelProps> = ({ st
               </span>
             ))}
             <label className="as-key">
-              <input type="checkbox" data-testid={`feature-suppress-${f.id}`} checked={f.suppressed} onChange={(e) => onSuppress(f.id, e.target.checked)} />
+              <input
+                type="checkbox"
+                data-testid={`feature-suppress-${f.id}`}
+                checked={f.suppressed}
+                onChange={(e) => {
+                  onSuppress(f.id, e.target.checked);
+                  if (editing === f.id) setForm((x) => ({ ...x, suppressed: e.target.checked }));
+                }}
+              />
               {t('assembly.features.suppressed')}
             </label>
+            <button
+              type="button"
+              data-testid={`feature-edit-${f.id}`}
+              onClick={() => {
+                setEditing(f.id);
+                setForm(featureForm(f));
+              }}
+            >
+              {t('assembly.features.edit')}
+            </button>
             <button type="button" data-testid={`feature-remove-${f.id}`} onClick={() => onRemove(f.id)}>
               {t('assembly.features.remove')}
             </button>
@@ -179,6 +261,54 @@ export const AssemblyFeaturesPanel: React.FC<AssemblyFeaturesPanelProps> = ({ st
         ))}
       </ul>
     </div>
+  );
+};
+
+/** Vertex list of the closed polyline and the circles of a cut by a sketch (coordinates of the plane, mm). */
+const ContourEditor: React.FC<{ contour: Contour; kept: boolean; onChange: (c: Contour) => void }> = ({ contour, kept, onChange }) => {
+  const { t } = useI18n();
+  const input = (testid: string, label: string, value: string, set: (v: string) => void) => (
+    <input data-testid={testid} aria-label={label} placeholder={label} inputMode="decimal" size={6} value={value} onChange={(e) => set(e.target.value)} />
+  );
+  const vertex = (i: number, key: 'x' | 'y', value: string) =>
+    onChange({ ...contour, vertices: contour.vertices.map((v, k) => (k === i ? { ...v, [key]: value } : v)) });
+  const circle = (i: number, key: 'x' | 'y' | 'r', value: string) =>
+    onChange({ ...contour, circles: contour.circles.map((c, k) => (k === i ? { ...c, [key]: value } : c)) });
+  return (
+    <fieldset data-testid="feature-contour">
+      <legend>{t('assembly.features.contour')}</legend>
+      {kept && <p data-testid="feature-contour-kept">{t('assembly.features.contourKept')}</p>}
+      <ol>
+        {contour.vertices.map((v, i) => (
+          <li key={i}>
+            {input(`contour-x-${i}`, 'X', v.x, (x) => vertex(i, 'x', x))}
+            {input(`contour-y-${i}`, 'Y', v.y, (y) => vertex(i, 'y', y))}
+            <button type="button" data-testid={`contour-remove-${i}`} onClick={() => onChange({ ...contour, vertices: contour.vertices.filter((_, k) => k !== i) })}>
+              {t('assembly.features.remove')}
+            </button>
+          </li>
+        ))}
+      </ol>
+      <button type="button" data-testid="contour-add-vertex" onClick={() => onChange({ ...contour, vertices: [...contour.vertices, { x: '0', y: '0' }] })}>
+        {t('assembly.features.addVertex')}
+      </button>
+      <ul>
+        {contour.circles.map((c, i) => (
+          <li key={i}>
+            {input(`circle-x-${i}`, 'X', c.x, (x) => circle(i, 'x', x))}
+            {input(`circle-y-${i}`, 'Y', c.y, (y) => circle(i, 'y', y))}
+            {input(`circle-r-${i}`, 'R', c.r, (r) => circle(i, 'r', r))}
+            <button type="button" data-testid={`circle-remove-${i}`} onClick={() => onChange({ ...contour, circles: contour.circles.filter((_, k) => k !== i) })}>
+              {t('assembly.features.remove')}
+            </button>
+          </li>
+        ))}
+      </ul>
+      <button type="button" data-testid="contour-add-circle" onClick={() => onChange({ ...contour, circles: [...contour.circles, { x: '0', y: '0', r: '5' }] })}>
+        {t('assembly.features.addCircle')}
+      </button>
+      <p>{t('assembly.features.contourHint')}</p>
+    </fieldset>
   );
 };
 
@@ -192,10 +322,11 @@ export interface HoleSeriesPanelProps {
   onAdd: (spec: HoleSeriesSpec) => void;
   onUpdate: (id: string, spec: HoleSeriesSpec) => void;
   onRemove: (id: string) => void;
+  onAutoUpdate: (id: string, autoUpdate: boolean) => void;
   onFastener: (id: string, spec: SeriesFastenerSpec) => void;
 }
 
-export const HoleSeriesPanel: React.FC<HoleSeriesPanelProps> = ({ state, pick, kernel, report, onAdd, onUpdate, onRemove, onFastener }) => {
+export const HoleSeriesPanel: React.FC<HoleSeriesPanelProps> = ({ state, pick, kernel, report, onAdd, onUpdate, onRemove, onAutoUpdate, onFastener }) => {
   const { t } = useI18n();
   const [form, setForm] = useState(DEFAULT_SERIES);
   const [part, setPart] = useState('');
@@ -301,6 +432,15 @@ export const HoleSeriesPanel: React.FC<HoleSeriesPanelProps> = ({ state, pick, k
               {`${s.name} M${s.thread}`}
             </label>
             {s.stale && <span className="as-error">{t('assembly.series.stale')}</span>}
+            {s.updateError && (
+              <span className="as-error" data-testid={`series-error-${s.id}`}>
+                {t('assembly.series.updateError', { message: s.updateError })}
+              </span>
+            )}
+            <label className="as-key">
+              <input type="checkbox" data-testid={`series-auto-${s.id}`} checked={s.autoUpdate} onChange={(e) => onAutoUpdate(s.id, e.target.checked)} />
+              {t('assembly.series.autoUpdate')}
+            </label>
             <button type="button" data-testid={`series-update-${s.id}`} disabled={!spec} onClick={() => spec && onUpdate(s.id, spec)}>
               {t('assembly.series.update')}
             </button>

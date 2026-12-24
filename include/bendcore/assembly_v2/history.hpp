@@ -24,6 +24,11 @@ struct HistoryOptions {
     // (вставка, удаление, замена, сопряжения, подавление, массивы).
     bool solveAfterEdit = true;
     SolverOptions solver;
+    // Called after every successful transaction (after its solve), inside the same undo step: derived
+    // data that follows positions, e.g. fasteners::refreshStaleSeries (later: pipe routes). The hook
+    // handles its own failures and leaves the document consistent; true — the composition or mates
+    // changed, and the mates are solved again (solveAfterEdit). Not called by undo and redo.
+    std::function<bool(AssemblyDocument&)> afterEdit;
 };
 
 class AssemblyHistory {

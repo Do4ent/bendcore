@@ -27,7 +27,9 @@ struct FeaturePlacement {
     Vec3 xAxis = Vec3::UnitX();    // used without a face, world
 };
 
-enum class CutProfile { Rectangle, Circle };
+// Sketch (v32): an arbitrary closed profile (AssemblyFeature::sketch), e.g. vertex lists, circles or
+// the data of a graphical sketch editor. A hole by a sketch is a cut with a profile of circles.
+enum class CutProfile { Rectangle, Circle, Sketch };
 enum class AssemblyHoleType { Simple, Counterbore, Countersink };
 
 struct AssemblyFeature {
@@ -47,6 +49,10 @@ struct AssemblyFeature {
     double headDiameter = 0.0;           // counterbore / countersink diameter
     double headDepth = 0.0;              // counterbore depth
     double headAngle = 90.0;             // countersink angle, degrees
+    // Cut with profile Sketch (v32): curves in the coordinates of the placement frame, millimetres:
+    // X = frame x, Y = normal x X (seen from outside, against the tool direction, the profile is not
+    // mirrored). The closed contours bound the removed regions (inner contours are islands).
+    std::optional<modeling::SketchData> sketch;
     std::vector<GeometryRef> edges;      // Fillet, Chamfer
     double radius = 1.0;                 // Fillet
     double distance = 1.0;               // Chamfer (equal distances)
@@ -65,6 +71,14 @@ struct AssemblyFeatureStatus {
     std::vector<std::string> messages;
     int machined = 0;  // number of parts the feature changed
 };
+
+// Number of a feature id "AsmFeature007" (the target of configuration columns); 0 for other ids.
+std::uint32_t assemblyFeatureNumber(std::string_view id) noexcept;
+std::string assemblyFeatureId(std::uint32_t number);
+// Numeric parameters of a feature that a configuration column may set (v32): depth, width, height,
+// diameter, headDiameter, headDepth, headAngle, radius, distance, u, v. nullptr for another name or
+// a parameter the kind (profile) does not use.
+double* assemblyFeatureParameter(AssemblyFeature& feature, std::string_view parameter) noexcept;
 
 // ---- hole series
 
@@ -108,6 +122,11 @@ struct HoleSeries {
     HoleSeriesSpec spec;
     std::vector<HoleSeriesMember> members;
     std::optional<SeriesFastener> fastener;
+    // v32: update the series (holes and fasteners) by itself after an edit that moved a part of the
+    // stack (fasteners::refreshStaleSeries, HistoryOptions::afterEdit). On for new series; off for series
+    // of files without the key (v31 and older). Always saved.
+    bool autoUpdate = true;
+    std::string updateError;  // last failed automatic update; not saved
 };
 
 // Geometry of the stack of a series, measured along its axis from the start point (mm).

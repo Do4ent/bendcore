@@ -6,6 +6,8 @@
 
 #include <bendcore/kernel/shape.hpp>
 #include <bendcore/modeling/features.hpp>
+#include <bendcore/modeling/part_features.hpp>
+#include <bendcore/modeling/part_sketch.hpp>
 
 #include <BRepTools.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -24,6 +26,8 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <gp_Ax2.hxx>
+#include <gp_Ax3.hxx>
+#include <gp_Trsf.hxx>
 #include <gp_Pln.hxx>
 
 #include <algorithm>
@@ -135,6 +139,8 @@ std::string parameterKey(const AssemblyFeature& f) {
     for (double v : {f.width, f.height, f.diameter, f.depth, f.headDiameter, f.headDepth, f.headAngle, f.radius, f.distance})
         addNumber(key, v);
     key += std::to_string(int(f.profile)) + "," + std::to_string(int(f.holeType)) + ";";
+    if (f.kind == AssemblyFeatureKind::Cut && f.profile == CutProfile::Sketch && f.sketch)
+        key += modeling::sketchDataToJson(*f.sketch) + ";";
     return key;
 }
 
@@ -145,6 +151,10 @@ Status checkSizes(const AssemblyFeature& f) {
     if (!std::isfinite(f.depth) || f.depth < 0.0) return bad("assembly feature: the depth must be >= 0 (0 - through all)");
     switch (f.kind) {
         case AssemblyFeatureKind::Cut:
+            if (f.profile == CutProfile::Sketch) {
+                if (!f.sketch) return bad("assembly feature: the cut by a sketch has no sketch");
+                break;
+            }
             if (!positive(f.width) || (f.profile == CutProfile::Rectangle && !positive(f.height)))
                 return bad("assembly feature: the sizes of the cut must be > 0");
             break;
@@ -169,7 +179,90 @@ Status checkSizes(const AssemblyFeature& f) {
 
 bool usesEdges(AssemblyFeatureKind k) { return k == AssemblyFeatureKind::Fillet || k == AssemblyFeatureKind::Chamfer; }
 
+bool usesSketch(const AssemblyFeature& f) { return f.kind == AssemblyFeatureKind::Cut && f.profile == CutProfile::Sketch; }
+
+// The prism of a sketch profile: extruded by the part document itself (sketch solver, regions with
+// islands), then shifted to z in [-depth, 0].
+Result<TopoDS_Shape> buildSketchTool(const modeling::SketchData& sketch, double depth) {
+    const Error open = bad("assembly feature: the profile of the cut must be a closed contour");
+    modeling::PartDocument part(modeling::partRegistry());
+    modeling::FeatureSpec sk;
+    sk.type = "Sketch";
+    sk.id = "Profile";
+    sk.options = {{"plane", "XY"}};
+    sk.sketch = sketch;
+    modeling::FeatureSpec ex;
+    ex.type = "Extrude";
+    ex.id = "Tool";
+    ex.links = {{"sketch", "Profile"}};
+    char distance[40];
+    std::snprintf(distance, sizeof distance, "%.12g", depth);
+    ex.parameters = {{"distance", distance}};
+    if (auto id = part.addFeature(std::move(sk)); !id) return id.error();
+    if (auto id = part.addFeature(std::move(ex)); !id) return id.error();
+    if (!part.rebuild().failed.empty()) return open;
+    auto data = partDataFromDocument(static_cast<const modeling::PartDocument&>(part));
+    if (!data) return data.error();
+    const TopoDS_Shape shape = data.value().shape;
+    if (shape.IsNull() || !TopExp_Explorer(shape, TopAbs_SOLID).More()) return open;
+    gp_Trsf down;
+    down.SetTranslation(gp_Vec(0.0, 0.0, -depth));
+    return shape.Moved(TopLoc_Location(down));
+}
+
 }  // namespace
+
+std::uint32_t assemblyFeatureNumber(std::string_view id) noexcept {
+    constexpr std::string_view prefix = "AsmFeature";
+    if (id.size() <= prefix.size() || id.substr(0, prefix.size()) != prefix || id.size() > prefix.size() + 9) return 0;
+    std::uint32_t n = 0;
+    for (char ch : id.substr(prefix.size())) {
+        if (ch < '0' || ch > '9') return 0;
+        n = n * 10 + static_cast<std::uint32_t>(ch - '0');
+    }
+    return assemblyFeatureId(n) == id ? n : 0;
+}
+
+std::string assemblyFeatureId(std::uint32_t number) {
+    char id[32];
+    std::snprintf(id, sizeof id, "AsmFeature%03u", static_cast<unsigned>(number));
+    return id;
+}
+
+double* assemblyFeatureParameter(AssemblyFeature& f, std::string_view name) noexcept {
+    const bool cut = f.kind == AssemblyFeatureKind::Cut, hole = f.kind == AssemblyFeatureKind::Hole;
+    if ((cut || hole) && name == "depth") return &f.depth;
+    if ((cut || hole) && name == "u") return &f.placement.u;
+    if ((cut || hole) && name == "v") return &f.placement.v;
+    if (cut && name == "width" && f.profile != CutProfile::Sketch) return &f.width;
+    if (cut && name == "height" && f.profile == CutProfile::Rectangle) return &f.height;
+    if (hole && name == "diameter") return &f.diameter;
+    if (hole && name == "headDiameter" && f.holeType != AssemblyHoleType::Simple) return &f.headDiameter;
+    if (hole && name == "headDepth" && f.holeType == AssemblyHoleType::Counterbore) return &f.headDepth;
+    if (hole && name == "headAngle" && f.holeType == AssemblyHoleType::Countersink) return &f.headAngle;
+    if (f.kind == AssemblyFeatureKind::Fillet && name == "radius") return &f.radius;
+    if (f.kind == AssemblyFeatureKind::Chamfer && name == "distance") return &f.distance;
+    return nullptr;
+}
+
+Result<TopoDS_Shape> AssemblyDocument::sketchTool(const modeling::SketchData& sketch, const std::string& json,
+                                                  double depth) const {
+    std::string key = json;
+    key += '|';
+    addNumber(key, depth);
+    if (const auto it = sketchToolCache_.find(key); it != sketchToolCache_.end()) return it->second;
+    auto shape = buildSketchTool(sketch, depth);
+    if (!shape) return shape;
+    if (sketchToolCache_.size() >= 64) sketchToolCache_.clear();
+    sketchToolCache_[key] = shape.value();
+    return shape;
+}
+
+Status AssemblyDocument::checkAssemblyFeatureSizes(const std::string& id) const {
+    for (const AssemblyFeature& f : features_)
+        if (f.id == id) return checkSizes(f);
+    return Status::failure(ErrorCode::InvalidInput, "no assembly feature " + id);
+}
 
 Result<PlacementFrame> AssemblyDocument::resolvePlacement(const FeaturePlacement& placement) const {
     PlacementFrame frame{placement.origin, placement.normal, placement.xAxis};
@@ -313,7 +406,22 @@ Status AssemblyDocument::machine(std::vector<PlacedOccurrence>& parts, std::vect
                         TopoDS_Shape current = out->shape;
                         opencascade::handle<BRepTools_History> all = new BRepTools_History();
                         bool ok = true;
-                        for (const TopoDS_Shape& tool : tools(f, step.frame, current)) {
+                        std::vector<TopoDS_Shape> cutters;
+                        if (usesSketch(f)) {
+                            const double depth = f.depth > 0.0 ? f.depth : reach(current, step.frame.origin, -step.frame.normal);
+                            auto tool = sketchTool(*f.sketch, modeling::sketchDataToJson(*f.sketch), depth);
+                            if (!tool) {
+                                fail(f, tool.error().message);
+                                continue;
+                            }
+                            const PlacementFrame& at = step.frame;
+                            gp_Trsf place;
+                            place.SetDisplacement(gp_Ax3(), gp_Ax3(pnt(at.origin), dir(at.normal), dir(at.x)));
+                            cutters.push_back(tool.value().Moved(TopLoc_Location(place)));
+                        } else {
+                            cutters = tools(f, step.frame, current);
+                        }
+                        for (const TopoDS_Shape& tool : cutters) {
                             BRepAlgoAPI_Cut cut(current, tool);
                             if (!cut.IsDone() || cut.HasErrors()) {
                                 ok = false;
@@ -402,6 +510,8 @@ Result<std::vector<AssemblyFeatureStatus>> AssemblyDocument::assemblyFeatureStat
 
 Status AssemblyDocument::checkAssemblyFeature(const AssemblyFeature& f) const {
     if (auto st = checkSizes(f); !st) return st;
+    if (usesSketch(f))
+        if (auto tool = sketchTool(*f.sketch, modeling::sketchDataToJson(*f.sketch), 1.0); !tool) return tool.error();
     if (usesEdges(f.kind)) {
         if (f.edges.empty()) return Status::failure(ErrorCode::InvalidInput, "assembly feature: select at least one edge");
         for (const GeometryRef& e : f.edges) {
@@ -445,9 +555,9 @@ Result<std::string> AssemblyDocument::addAssemblyFeature(AssemblyFeature feature
     if (auto st = checkAssemblyFeature(feature); !st) return st.error();
     if (feature.placement.face) storeByName(*feature.placement.face);
     for (GeometryRef& e : feature.edges) storeByName(e);
-    for (int n = 1;; ++n) {
-        char id[32];
-        std::snprintf(id, sizeof id, "AsmFeature%03d", n);
+    if (!usesSketch(feature)) feature.sketch.reset();
+    for (std::uint32_t n = 1;; ++n) {
+        const std::string id = assemblyFeatureId(n);
         if (std::none_of(features_.begin(), features_.end(), [&](const AssemblyFeature& f) { return f.id == id; })) {
             feature.id = id;
             break;
@@ -475,10 +585,21 @@ Status AssemblyDocument::editAssemblyFeature(const std::string& id, AssemblyFeat
     if (auto st = checkAssemblyFeature(feature); !st) return st;
     if (feature.placement.face) storeByName(*feature.placement.face);
     for (GeometryRef& e : feature.edges) storeByName(e);
+    if (!usesSketch(feature)) feature.sketch.reset();
     feature.id = id;
     const std::size_t k = static_cast<std::size_t>(it - features_.begin());
     const AssemblyFeature old = features_[k];
     features_[k] = std::move(feature);
+    // A configuration column of a parameter the edited feature no longer has would break activation.
+    for (const AssemblyConfigurationColumn& c : configurations_.columns) {
+        if (c.kind != AssemblyColumnKind::FeatureParameter || assemblyFeatureId(c.target) != id) continue;
+        if (!assemblyFeatureParameter(features_[k], c.parameter)) {
+            features_[k] = old;
+            return Status::failure(ErrorCode::InvalidInput,
+                                   "assembly feature: a configuration column sets the parameter '" + c.parameter +
+                                       "', remove the column first");
+        }
+    }
     auto status = assemblyFeatureStatus();
     if (!status || (!features_[k].suppressed && !status.value()[k].messages.empty())) {
         const Error e = status ? Error{ErrorCode::InvalidInput, status.value()[k].messages.front()} : status.error();
@@ -491,6 +612,8 @@ Status AssemblyDocument::editAssemblyFeature(const std::string& id, AssemblyFeat
 Status AssemblyDocument::removeAssemblyFeature(const std::string& id) {
     if (std::erase_if(features_, [&](const AssemblyFeature& f) { return f.id == id; }) == 0)
         return Status::failure(ErrorCode::InvalidInput, "no assembly feature " + id);
+    // The freed number is reused by the next feature: its columns must not stick to it.
+    pruneConfigurationColumns();
     return std::monostate{};
 }
 

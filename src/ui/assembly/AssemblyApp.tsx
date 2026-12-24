@@ -2869,6 +2869,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               state={state}
               pick={opsPick}
               onAdd={(spec) => void run((d) => d.addAssemblyFeature(spec))}
+              onEdit={(id, spec) => void run((d) => d.editAssemblyFeature(id, spec))}
               onSuppress={(id, suppressed) => void run((d) => d.suppressAssemblyFeature(id, suppressed))}
               onRemove={(id) => void run((d) => d.removeAssemblyFeature(id))}
             />
@@ -2881,6 +2882,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               report={smartReport}
               onAdd={(spec) => void run((d) => d.addHoleSeries(spec))}
               onUpdate={(id, spec) => void run((d) => d.updateHoleSeries(id, spec))}
+              onAutoUpdate={(id, autoUpdate) => void run((d) => d.setHoleSeriesAutoUpdate(id, autoUpdate))}
               onRemove={(id) => {
                 setSmartReport(null);
                 void run((d) => d.removeHoleSeries(id));

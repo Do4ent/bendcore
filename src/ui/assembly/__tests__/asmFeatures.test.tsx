@@ -1,10 +1,13 @@
-import type { FastenerStandardInfo, OccurrenceInfo } from '../../../wasm/bendcore_assembly_api.mjs';
+import type { AssemblyFeatureInfo, FastenerStandardInfo, OccurrenceInfo } from '../../../wasm/bendcore_assembly_api.mjs';
 import {
   DEFAULT_FEATURE,
   DEFAULT_SERIES,
   DEFAULT_SMART,
+  contourSketch,
   fastenerSpec,
+  featureForm,
   featureSpec,
+  sketchContour,
   partTargets,
   seriesSpec,
   smartScrews,
@@ -71,4 +74,90 @@ test('a series needs a face and parts; a tapped series takes no nut', () => {
   expect(fastenerSpec(DEFAULT_SMART, true, catalog)).toMatchObject({ nut: '', nutWasher: '' });
   expect(fastenerSpec({ ...DEFAULT_SMART, screw: 'GOST-bolt' }, false, catalog)).toMatchObject({ nut: 'GOST-nut', headWasher: 'GOST-washer' });
   expect(smartScrews(catalog)).toEqual(['ISO 4017', 'GOST-bolt']);
+});
+
+// F7: cut by a sketch, plane of the assembly, editing an existing feature.
+
+const contour = {
+  vertices: [
+    { x: '0', y: '0' },
+    { x: '12', y: '0' },
+    { x: '4,5', y: '9' },
+  ],
+  circles: [{ x: '5', y: '3', r: '1' }],
+};
+
+test('a contour is written as sketch data: fixed points, a closed chain of lines, circles', () => {
+  const data = JSON.parse(contourSketch(contour)!);
+  expect(data.points).toEqual([
+    { x: '0', y: '0', fixed: true },
+    { x: '12', y: '0', fixed: true },
+    { x: '4.5', y: '9', fixed: true },
+    { x: '5', y: '3', fixed: true },
+  ]);
+  expect(data.geometry.map((g: { type: string; start?: number; end?: number }) => [g.type, g.start, g.end])).toEqual([
+    ['line', 0, 1],
+    ['line', 1, 2],
+    ['line', 2, 0],
+    ['circle', undefined, undefined],
+  ]);
+  expect(sketchContour(contourSketch(contour)!)).toEqual({
+    vertices: [contour.vertices[0], contour.vertices[1], { x: '4.5', y: '9' }],
+    circles: contour.circles,
+  });
+  // Two vertices or nothing are not a contour; circles alone are.
+  expect(contourSketch({ vertices: contour.vertices.slice(0, 2), circles: [] })).toBeNull();
+  expect(contourSketch({ vertices: [], circles: [] })).toBeNull();
+  expect(contourSketch({ vertices: [], circles: contour.circles })).not.toBeNull();
+  // Arcs or dimensions are not shown in the vertex editor.
+  expect(sketchContour(JSON.stringify({ points: [], geometry: [{ type: 'arc' }], constraints: [], regions: [] }))).toBeNull();
+});
+
+test('a cut by a sketch starts on a plane of the assembly with an offset', () => {
+  const form = { ...DEFAULT_FEATURE, targets: ['1'], plane: 'xz' as const, offset: '7', profile: 'sketch' as const, contour, depth: '2' };
+  expect(featureSpec(form)).toMatchObject({
+    profile: 'sketch',
+    sketch: contourSketch(contour),
+    placement: { origin: [0, 7, 0], normal: [0, -1, 0], x: [1, 0, 0], u: 0, v: 0 },
+    depth: 2,
+  });
+  expect(featureSpec({ ...form, contour: { vertices: [], circles: [] } })).toBeNull();
+});
+
+test('editing keeps the references, name and suppression of a feature', () => {
+  const info = {
+    id: 'AsmFeature001',
+    name: 'Pocket',
+    kind: 'cut',
+    suppressed: true,
+    targets: [[1]],
+    placement: { face: { path: [1], kind: 'face', name: 'Cap', use: 'auto' }, u: 2, v: 3, origin: [0, 0, 0], normal: [0, 0, 1], x: [1, 0, 0] },
+    profile: 'sketch',
+    sketch: contourSketch(contour),
+    holeType: 'simple',
+    width: 10,
+    height: 10,
+    diameter: 10,
+    depth: 4,
+    headDiameter: 16,
+    headDepth: 4,
+    headAngle: 90,
+    radius: 2,
+    distance: 2,
+    edges: [],
+    messages: [],
+    machined: 1,
+  } as unknown as AssemblyFeatureInfo;
+  const spec = featureSpec({ ...featureForm(info), depth: '6' })!;
+  expect(spec).toMatchObject({ name: 'Pocket', suppressed: true, depth: 6, profile: 'sketch', targets: [[1]] });
+  expect(spec.placement).toEqual({ face: info.placement.face, u: 2, v: 3 });
+  // A fillet keeps the edges it has, new picks are added.
+  const fillet = featureForm({ ...info, kind: 'fillet', edges: [{ path: [2], kind: 'edge', name: 'E', use: 'auto' }] } as AssemblyFeatureInfo);
+  expect(featureSpec({ ...fillet, edges: [edge] })!.edges).toHaveLength(2);
+  // A plane of the assembly is recognised, any other frame is kept as it is.
+  const world = { ...info, placement: { face: null, u: 0, v: 0, origin: [5, 0, 0], normal: [1, 0, 0], x: [0, 1, 0] } } as AssemblyFeatureInfo;
+  expect(featureForm(world)).toMatchObject({ plane: 'yz', offset: '5' });
+  const skew = { ...info, placement: { ...world.placement, origin: [5, 1, 0] } } as AssemblyFeatureInfo;
+  expect(featureForm(skew).plane).toBe('kept');
+  expect(featureSpec(featureForm(skew))!.placement).toMatchObject({ origin: [5, 1, 0] });
 });

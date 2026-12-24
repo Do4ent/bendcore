@@ -128,3 +128,23 @@ describe('assembly configuration table', () => {
     expect(assemblyColumnFromKey('nothing')).toBeNull();
   });
 });
+
+test('F7: columns of assembly features', () => {
+  const feature = { id: 'AsmFeature002', kind: 'cut', profile: 'rectangle', holeType: 'simple' } as AssemblyState['assemblyFeatures'][number];
+  const empty = assemblyTableInput({ columns: [], rows: [], active: '' } as unknown as AssemblyConfigurationTableInfo);
+  const offered = availableAssemblyColumns(empty, { ...state, assemblyFeatures: [feature] }).filter((c) => c.kind.startsWith('feature'));
+  expect(offered.map(assemblyColumnKey)).toEqual([
+    'featureSuppression:2',
+    'featureParameter:2:width',
+    'featureParameter:2:height',
+    'featureParameter:2:depth',
+    'featureParameter:2:u',
+    'featureParameter:2:v',
+  ]);
+  for (const c of offered) expect(assemblyColumnFromKey(assemblyColumnKey(c))).toEqual(c);
+  expect(assemblyColumnFromKey('featureParameter:2')).toBeNull();
+  expect(assemblyColumnFromKey('suppression:2:depth')).toBeNull();
+  const added = addColumn(empty, offered[3]!);
+  expect(added.columns).toEqual([{ kind: 'featureParameter', target: 2, parameter: 'depth' }]);
+  expect(availableAssemblyColumns(added, { ...state, assemblyFeatures: [feature] }).map(assemblyColumnKey)).not.toContain('featureParameter:2:depth');
+});

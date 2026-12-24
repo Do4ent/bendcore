@@ -949,8 +949,11 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                                      const std::map<std::string, std::map<OccurrenceId, Transform>>& placementsOf,
                                      const std::map<std::string, std::map<OccurrenceId, std::map<OccurrencePath, FlexiblePose>>>& flexOf) {
             json cols = json::array();
-            for (const AssemblyConfigurationColumn& c : table.columns)
-                cols.push_back({{"kind", toString(c.kind)}, {"target", c.target}});
+            for (const AssemblyConfigurationColumn& c : table.columns) {
+                json col{{"kind", toString(c.kind)}, {"target", c.target}};
+                if (c.kind == AssemblyColumnKind::FeatureParameter) col["parameter"] = c.parameter;
+                cols.push_back(std::move(col));
+            }
             json rows = json::array();
             for (const AssemblyConfiguration& r : table.rows)
                 rows.push_back({{"designation", r.designation}, {"name", r.name}, {"cells", r.cells}});
@@ -1309,7 +1312,9 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                                     {"suppressed", f.suppressed},
                                     {"targets", encodeList(f.targets)},
                                     {"placement", placementOf(f.placement)},
-                                    {"profile", f.profile == CutProfile::Circle ? "circle" : "rectangle"},
+                                    {"profile", f.profile == CutProfile::Circle   ? "circle"
+                                                : f.profile == CutProfile::Sketch ? "sketch"
+                                                                                  : "rectangle"},
                                     {"width", f.width},
                                     {"height", f.height},
                                     {"diameter", f.diameter},
@@ -1323,6 +1328,7 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                                     {"edges", std::move(edges)},
                                     {"radius", f.radius},
                                     {"distance", f.distance}});
+                if (f.sketch) features.back()["sketch"] = json::parse(modeling::sketchDataToJson(*f.sketch));
             }
             if (!features_.empty()) doc["assemblyFeatures"] = std::move(features);
             json series = json::array();
@@ -1343,7 +1349,8 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                        {"threadDepth", h.spec.threadDepth},
                        {"start", placementOf(h.spec.start)},
                        {"parts", encodeList(h.spec.parts)},
-                       {"members", std::move(members)}};
+                       {"members", std::move(members)},
+                       {"autoUpdate", h.autoUpdate}};
                 if (h.fastener) {
                     const SeriesFastener& x = *h.fastener;
                     o["fastener"] = {{"screw", x.screwStandard},
@@ -1576,9 +1583,9 @@ public:
             readSensors(j);
             readMotion(j);
             readLayout(j);
+            readAssemblyFeatures(j);  // before the configurations: their columns name features
             readConfigurations(j);
             readRepresentations(j);
-            readAssemblyFeatures(j);
             readGenerators(j);
             readPipeRoutes(j);
             readHarnesses(j);
@@ -2684,7 +2691,12 @@ private:
             if (version_ < 20 && (*k == AssemblyColumnKind::Fixed || *k == AssemblyColumnKind::Placement ||
                                   *k == AssemblyColumnKind::Color || *k == AssemblyColumnKind::PatternCount))
                 bad("configurations: column kind '" + kind + "' needs format version 20");
+            const bool featureColumn =
+                *k == AssemblyColumnKind::FeatureSuppression || *k == AssemblyColumnKind::FeatureParameter;
+            if (version_ < 32 && (featureColumn || col.contains("parameter")))
+                bad("configurations: column kind '" + kind + "' needs format version 32");
             column.kind = *k;
+            if (*k == AssemblyColumnKind::FeatureParameter) column.parameter = text(col, "parameter");
             column.target = uid(field(col, "target"), "configuration column target");
             table.columns.push_back(column);
         }
@@ -3003,7 +3015,18 @@ private:
                 f.suppressed = flag(a, "suppressed");
                 f.targets = paths(field(a, "targets"));
                 f.placement = placementFromJson(field(a, "placement"));
-                f.profile = text(a, "profile") == "circle" ? CutProfile::Circle : CutProfile::Rectangle;
+                const std::string profile = text(a, "profile");
+                f.profile = profile == "circle"   ? CutProfile::Circle
+                            : profile == "sketch" ? CutProfile::Sketch
+                                                  : CutProfile::Rectangle;
+                if (version_ < 32 && (f.profile == CutProfile::Sketch || a.contains("sketch")))
+                    bad("a cut by a sketch needs format version 32");
+                if (a.contains("sketch")) {
+                    auto sketch = modeling::sketchDataFromJson(a.at("sketch").dump());
+                    if (!sketch) bad(sketch.error().code, "assembly feature sketch: " + sketch.error().message);
+                    f.sketch = std::move(sketch).value();
+                }
+                if (f.profile == CutProfile::Sketch && !f.sketch) bad("assembly feature: the cut by a sketch has no sketch");
                 f.width = number(a, "width");
                 f.height = number(a, "height");
                 f.diameter = number(a, "diameter");
@@ -3039,6 +3062,13 @@ private:
             h.spec.threadDepth = number(a, "threadDepth");
             h.spec.start = placementFromJson(field(a, "start"));
             h.spec.parts = paths(field(a, "parts"));
+            // A file without the key (v31 and older) keeps its series manual: opening it, or activating a
+            // configuration, must not rewrite holes in the part documents by itself.
+            h.autoUpdate = false;
+            if (a.contains("autoUpdate")) {
+                if (version_ < 32) bad("autoUpdate of a hole series needs format version 32");
+                h.autoUpdate = flag(a, "autoUpdate");
+            }
             for (const json& m : field(a, "members")) {
                 HoleSeriesMember member;
                 member.path = decodePath(field(m, "path"), ignored);
