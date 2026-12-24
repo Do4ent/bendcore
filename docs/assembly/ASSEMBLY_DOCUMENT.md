@@ -1489,3 +1489,10 @@ B1b добавляет: `Definition::adaptive` (сводка адаптивны�
 glTF сборки с инстансингом, STEP набором файлов с внешними ссылками и по состояниям отображения —
 `docs/assembly/EXCHANGE.md`. Методы документа: `toXcafDisplay`, `exportStepDisplay`, `exportStepSet`,
 `importStepSet` (`src/assembly_v2/document/interop.cpp`).
+
+## 25. Рамы и погонный сортамент (E4)
+
+Формат **v31**: у определения детали — `"stock": [{"profile", "length", "quantity", "linearMass"}]`, у определения
+подсборки рамы — `"frame": {"source", "document"}`; файл версии меньше 31 с этими полями отвергается. Определения,
+освободившиеся при перестроении генераторов, трубопроводов и рам, не записываются. Описание —
+`FRAMES_IN_ASSEMBLY.md`.
