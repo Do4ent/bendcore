@@ -318,6 +318,17 @@ export class AssemblyDocumentHandle {
     return this.#call('asmPipeUpdate', spec);
   }
 
+  /** { data: frame part document text, name?, components? (default true), source?, placement? }
+      -> { occurrence, members, definitions, state }: places a welded frame. */
+  insertFrame(spec) {
+    return this.#call('asmInsertFrame', spec);
+  }
+
+  /** { occurrence, data } -> { state }: rebuilds the components of a frame from the changed part. */
+  updateFrame(spec) {
+    return this.#call('asmUpdateFrame', spec);
+  }
+
   /** Lengths, specification and bending table of a stored route. */
   pipeReport(id) {
     return this.#call('asmPipeReport', id);
@@ -897,7 +908,7 @@ export class AssemblyDocumentHandle {
     return this.#call('asmRemoveSensor', id);
   }
 
-  /** 'flat' | 'structured' → { rows, totalMass, totalVolume, totalParts } */
+  /** 'flat' | 'structured' → { rows, totalMass, totalVolume, totalParts, materials } */
   bom(mode = 'flat') {
     return this.#call('asmBom', mode);
   }

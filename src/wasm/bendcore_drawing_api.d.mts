@@ -550,7 +550,7 @@ export interface SpecificationTable {
     section: string;
     title: string;
     /** mass — of one item, kg (part volume × density of its material); null without a density. */
-    items: { format: string; zone: string; position: number; designation: string; name: string; quantity: number | null; note: string; mass: number | null }[];
+    items: { format: string; zone: string; position: number; designation: string; name: string; quantity: number | null; amount: number | null; note: string; mass: number | null }[];
   }[];
   /** Group specification (GOST 2.113): quantities per configuration. */
   group: {
@@ -562,7 +562,7 @@ export interface SpecificationTable {
     sections: {
       section: string;
       title: string;
-      items: { format: string; position: number; designation: string; name: string; quantities: number[]; constant: boolean; note: string }[];
+      items: { format: string; position: number; designation: string; name: string; quantities: number[]; amounts: number[]; constant: boolean; note: string }[];
     }[];
   } | null;
 }

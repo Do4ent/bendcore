@@ -657,6 +657,8 @@ export interface LayoutSweepResult {
 
 export interface DefinitionInfo {
   id: number;
+  /** A subassembly made of the members of a frame part. */
+  frame: boolean;
   kind: 'part' | 'assembly';
   name: string;
   skeleton: boolean;
@@ -1530,6 +1532,19 @@ export interface BomRow {
   unitMass: number | null;
   totalMass: number | null;
   children: BomRow[];
+  /** Lengthwise stock of one unit of a part row (frame members, pipes). */
+  stock: { profile: string; length: number; quantity: number; mass: number }[];
+  /** A subassembly made of the members of a frame. */
+  frame: boolean;
+}
+
+/** Total consumption of a profile or pipe; length in mm. */
+export interface StockTotalInfo {
+  profile: string;
+  material: string;
+  length: number;
+  pieces: number;
+  mass: number;
 }
 
 export interface Bom {
@@ -1537,6 +1552,7 @@ export interface Bom {
   totalMass: number | null;
   totalVolume: number;
   totalParts: number;
+  materials: StockTotalInfo[];
 }
 
 export interface StandardPartSpec {
@@ -2059,6 +2075,13 @@ export class AssemblyDocumentHandle {
   addSensor(spec: SensorSpec): string;
   editSensor(id: string, changes: SensorSpec): void;
   removeSensor(id: string): void;
+  insertFrame(spec: { data: string; name?: string; components?: boolean; source?: string; placement?: unknown }): {
+    occurrence: number;
+    members: number;
+    definitions: number;
+    state: AssemblyState;
+  };
+  updateFrame(spec: { occurrence: number; data: string }): { state: AssemblyState };
   bom(mode?: 'flat' | 'structured'): Bom;
   /** Assembly configuration table with current values (docs/assembly/ASSEMBLY_DOCUMENT.md, 8.2). */
   configurationTable(): AssemblyConfigurationTableInfo;

@@ -122,3 +122,6 @@
 .as-panel textarea { font-family: monospace; font-size: 12px; resize: vertical; }
 .as-table tbody tr[data-start] { cursor: pointer; }
 .as-table tbody tr[data-start]:hover { background: #eef2f7; }
+.as-file-button { display: inline-flex; gap: 6px; align-items: center; }
+.as-bom-stock td { color: #5a6577; font-size: 12px; }
+.as-bom caption { text-align: left; font-weight: 600; padding-top: 6px; }
