@@ -27,6 +27,7 @@
 #include <bendcore/assembly_v2/collision.hpp>
 #include <bendcore/assembly_v2/fasteners.hpp>
 #include <bendcore/assembly_v2/generators.hpp>
+#include <bendcore/assembly_v2/piping.hpp>
 #include <bendcore/assembly_v2/standard_parts.hpp>
 #include <bendcore/assembly_v2/history.hpp>
 #include <bendcore/assembly_v2/interference.hpp>
@@ -1537,6 +1538,16 @@ val stateToJs(const Session& s) {
         generators.call<void>("push", x);
     }
     out.set("generators", generators);
+    val routes = val::array();
+    for (const a::PipeRouteRecord& r : doc.pipeRoutes()) {
+        val x = val::object();
+        x.set("id", static_cast<double>(r.id));
+        x.set("name", r.name);
+        x.set("occurrence", static_cast<double>(r.occurrence));
+        x.set("params", r.params);
+        routes.call<void>("push", x);
+    }
+    out.set("pipeRoutes", routes);
     val defs = val::array();
     for (const a::Definition& d : doc.definitions()) {
         val x = val::object();
@@ -2247,6 +2258,133 @@ val asmGeneratorUpdate(std::uint32_t handle, val spec) {
 val asmGeneratorReport(std::uint32_t handle, val id) {
     return withSession(handle, [&](Session& s) {
         return success(reportToJs(take(gen::generatorReport(s.active(), requireId(id, "generator")))));
+    });
+}
+
+// ------------------------------------------------------------------ pipelines (docs/assembly/PIPING.md)
+
+namespace pipe = bendcore::assembly_v2::piping;
+
+val point3(const a::Vec3& v) {
+    val x = val::array();
+    for (int i = 0; i < 3; ++i) x.call<void>("push", v[i]);
+    return x;
+}
+
+val pipeCatalog() {
+    return guarded([&] {
+        val standards = val::array();
+        for (const pipe::PipeStandard s : pipe::allPipeStandards()) {
+            val x = val::object();
+            x.set("id", std::string(pipe::toString(s)));
+            x.set("name", std::string(pipe::standardName(s)));
+            x.set("verified", false);
+            val sizes = val::array();
+            for (const pipe::PipeSize& p : pipe::pipeSizes(s)) {
+                val size = val::object();
+                size.set("key", p.key);
+                size.set("outer", p.D);
+                size.set("wall", p.s);
+                size.set("dn", p.dn);
+                size.set("massPerMetre", pipe::pipeMass(p.D, p.s, 1000.0));
+                size.set("elbowRadius", pipe::elbowFor(p.D) ? val(pipe::elbowFor(p.D)->R) : val::null());
+                sizes.call<void>("push", size);
+            }
+            x.set("sizes", sizes);
+            standards.call<void>("push", x);
+        }
+        val out = val::object();
+        out.set("standards", standards);
+        return success(out);
+    });
+}
+
+val routeReportToJs(const pipe::RouteBuildResult& r) {
+    auto pair = [](const std::pair<std::string, std::string>& n) {
+        val x = val::object();
+        x.set("ru", n.first);
+        x.set("en", n.second);
+        return x;
+    };
+    val out = val::object();
+    out.set("mode", std::string(r.plan.mode == pipe::RouteMode::Bent ? "bent" : "fittings"));
+    out.set("axisLength", r.plan.axisLength);
+    out.set("pipeLength", r.specification.pipeLength);
+    out.set("mass", r.specification.mass);
+    val trace = val::array();
+    for (const a::Vec3& p : r.plan.trace) trace.call<void>("push", point3(p));
+    out.set("trace", trace);
+    val rows = val::array();
+    for (const pipe::SpecRow& row : r.specification.rows) {
+        val x = val::object();
+        x.set("name", row.name);
+        x.set("quantity", row.quantity);
+        x.set("length", row.length);
+        x.set("mass", row.mass);
+        rows.call<void>("push", x);
+    }
+    out.set("rows", rows);
+    val lra = val::array();
+    if (r.plan.lra)
+        for (const bendcore::output::LraRow& row : r.plan.lra->rows) {
+            val x = val::object();
+            x.set("bend", row.bend_no);
+            x.set("L", row.L);
+            x.set("R", row.rotation);
+            x.set("A", row.angle);
+            x.set("radius", row.radius);
+            x.set("end", row.is_end);
+            lra.call<void>("push", x);
+        }
+    out.set("lra", lra);
+    val notes = val::array();
+    for (const auto& n : r.plan.notes) notes.call<void>("push", pair(n));
+    out.set("notes", notes);
+    val csv = val::object(), lraText = val::object();
+    for (const bool russian : {true, false}) {
+        csv.set(russian ? "ru" : "en", pipe::specificationCsv(r.specification, russian));
+        lraText.set(russian ? "ru" : "en", r.plan.lra ? pipe::lraCsv(*r.plan.lra, russian) : std::string());
+    }
+    out.set("csvExport", csv);
+    out.set("lraExport", lraText);
+    return out;
+}
+
+// {params: JSON text, name?} -> {route, state}.
+val asmPipeCreate(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (s.context) throw InputError("finish editing the part in context first (asmContextClose)");
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const std::string params = requireString(spec["params"], "spec.params");
+        const std::string name = optionalString(spec, "name", "", "spec");
+        a::PipeRouteId id = 0;
+        edit(s, "Create pipeline", [&](a::AssemblyDocument& d) { id = take(pipe::createRoute(d, params, name)); });
+        val out = val::object();
+        out.set("route", static_cast<double>(id));
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
+// {route, params?: JSON text (empty: rebuild with the stored ones)} -> {state}.
+val asmPipeUpdate(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (s.context) throw InputError("finish editing the part in context first (asmContextClose)");
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const a::PipeRouteId id = requireId(spec["route"], "spec.route");
+        const std::string params = optionalString(spec, "params", "", "spec");
+        edit(s, "Edit pipeline", [&](a::AssemblyDocument& d) {
+            if (const a::Status st = pipe::updateRoute(d, id, params); !st) throw KernelFailure{st.error()};
+        });
+        val out = val::object();
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
+val asmPipeReport(std::uint32_t handle, val id) {
+    return withSession(handle, [&](Session& s) {
+        return success(routeReportToJs(take(pipe::routeReport(s.active(), requireId(id, "route")))));
     });
 }
 
@@ -6866,6 +7004,10 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmFindHoles", &asmFindHoles);
     emscripten::function("asmInsertFasteners", &asmInsertFasteners);
     emscripten::function("asmInsertStandardPart", &asmInsertStandardPart);
+    emscripten::function("pipeCatalog", &pipeCatalog);
+    emscripten::function("asmPipeCreate", &asmPipeCreate);
+    emscripten::function("asmPipeUpdate", &asmPipeUpdate);
+    emscripten::function("asmPipeReport", &asmPipeReport);
     emscripten::function("generatorCatalog", &generatorCatalog);
     emscripten::function("generatorCalculate", &generatorCalculate);
     emscripten::function("asmGeneratorCreate", &asmGeneratorCreate);

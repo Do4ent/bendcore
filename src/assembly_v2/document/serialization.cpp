@@ -1044,6 +1044,7 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
         doc["color"] = colorJson(definitions_[0].color);
         doc["next"] = {{"occurrence", nextOccurrence_}, {"mate", nextMate_}, {"pattern", nextPattern_}, {"referenceMesh", nextMesh_}};
         if (nextGenerator_ > 1) doc["next"]["generator"] = nextGenerator_;
+        if (nextPipeRoute_ > 1) doc["next"]["pipeRoute"] = nextPipeRoute_;
 
         json defs = json::array();
         for (std::size_t i = 1; i < definitions_.size(); ++i) {
@@ -1366,6 +1367,12 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                 list.push_back({{"id", g.id}, {"kind", g.kind}, {"name", g.name}, {"occurrence", g.occurrence}, {"params", json::parse(g.params)}});
             doc["generators"] = std::move(list);
         }
+        if (const std::vector<PipeRouteRecord> routes = pipeRoutes(); !routes.empty()) {
+            json list = json::array();
+            for (const PipeRouteRecord& r : routes)
+                list.push_back({{"id", r.id}, {"name", r.name}, {"occurrence", r.occurrence}, {"params", json::parse(r.params)}});
+            doc["pipeRoutes"] = std::move(list);
+        }
         if (!(visualization_ == VisualizationSettings{})) {
             doc["visualization"] = {{"mode", toString(visualization_.mode)},
                                     {"property", visualization_.property},
@@ -1507,6 +1514,7 @@ public:
             readRepresentations(j);
             readAssemblyFeatures(j);
             readGenerators(j);
+            readPipeRoutes(j);
             finish();
             return out;
         } catch (const FormatError& e) {
@@ -2691,6 +2699,24 @@ private:
                 if (other.id == r.id) bad("repeated generator id");
             doc_->nextGenerator_ = std::max<GeneratorId>(doc_->nextGenerator_, r.id + 1);
             doc_->generators_.push_back(std::move(r));
+        }
+    }
+
+    void readPipeRoutes(const json& j) {
+        if (j.contains("next") && j.at("next").contains("pipeRoute")) doc_->nextPipeRoute_ = uid(j.at("next").at("pipeRoute"), "next");
+        if (!j.contains("pipeRoutes")) return;
+        if (version_ < 28) bad("pipeline routes need format version 28");
+        for (const json& g : field(j, "pipeRoutes")) {
+            PipeRouteRecord r;
+            r.id = uid(field(g, "id"), "route id");
+            r.name = text(g, "name");
+            r.occurrence = uid(field(g, "occurrence"), "route occurrence");
+            if (!field(g, "params").is_object()) bad("route parameters must be an object");
+            r.params = field(g, "params").dump();
+            for (const PipeRouteRecord& other : doc_->pipeRoutes_)
+                if (other.id == r.id) bad("repeated route id");
+            doc_->nextPipeRoute_ = std::max<PipeRouteId>(doc_->nextPipeRoute_, r.id + 1);
+            doc_->pipeRoutes_.push_back(std::move(r));
         }
     }
 
