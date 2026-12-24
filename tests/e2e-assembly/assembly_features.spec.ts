@@ -99,3 +99,83 @@ test('a cut in the assembly, a hole series on the machined face and a smart fast
   await page.getByTestId('feature-remove-AsmFeature001').click();
   await expect.poll(async () => (await coverMass(page)) / (60 * 40 * 6 * 1e-9 * RHO)).toBeCloseTo(1, 6);
 });
+
+// F7: a cut by a contour from a plane of the assembly, its editing, a configuration that excludes it, and a hole series
+// that follows a moved plate. Triangle base 12, height 9: depth 2 removes 108 mm^3, depth 4 - 216 mm^3.
+test('cut by a contour, editing, configuration column and automatic update of a series', async ({ page }) => {
+  await page.goto('/');
+  await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
+  await page.getByTestId('insert-part-input').setInputFiles(fixture('series_base.json'));
+  await expect.poll(async () => (await pageState(page)).state?.occurrences.length).toBe(1);
+  await page.getByTestId('insert-part-input').setInputFiles(fixture('series_cover.json'));
+  await expect.poll(async () => (await pageState(page)).state?.occurrences.length).toBe(2);
+  const [base, cover] = (await pageState(page)).state!.occurrences.map((o) => o.id);
+  await page.evaluate(async (id) => {
+    await window.bendcoreAssembly!.moveComponent(id, [0, 0, 12]);
+    await window.bendcoreAssembly!.fixComponent(id);
+  }, cover);
+  await page.getByTestId('tab-properties').click();
+  await page.getByTestId(`component-${cover}`).locator('.as-name').click();
+  await page.getByTestId('prop-density').fill(String(RHO));
+  await page.getByTestId('prop-apply').click();
+  const coverIs = (volume: number) => expect.poll(async () => (await coverMass(page)) / (volume * 1e-9 * RHO)).toBeCloseTo(1, 5);
+  const full = 60 * 40 * 6;
+  await coverIs(full);
+
+  await page.getByTestId('tab-features').click();
+  await page.getByTestId(`feature-target-${cover}`).check();
+  await page.getByTestId('feature-plane').selectOption('xy');
+  await page.getByTestId('feature-offset').fill('18');
+  await page.getByTestId('feature-profile').selectOption('sketch');
+  for (const [i, [x, y]] of [['0', '0'], ['12', '0'], ['4', '9']].entries()) {
+    await page.getByTestId('contour-add-vertex').click();
+    await page.getByTestId(`contour-x-${i}`).fill(x!);
+    await page.getByTestId(`contour-y-${i}`).fill(y!);
+  }
+  await page.getByTestId('feature-depth').fill('2');
+  await page.getByTestId('feature-add').click();
+  await expect(page.getByTestId('feature-row-AsmFeature001')).toBeVisible();
+  expect((await pageState(page)).error).toBeNull();
+  await coverIs(full - 108);
+
+  await page.getByTestId('tab-features').click();
+  await page.getByTestId('feature-edit-AsmFeature001').click();
+  await expect(page.getByTestId('contour-x-1')).toHaveValue('12');
+  await page.getByTestId('feature-depth').fill('4');
+  await page.getByTestId('feature-apply').click();
+  await coverIs(full - 216);
+
+  await page.getByTestId('tab-configurations').click();
+  await page.getByTestId('asm-config-add-row').click();
+  await page.getByTestId('asm-config-new-col').selectOption('featureSuppression:1');
+  await page.getByTestId('asm-config-add-col').click();
+  await page.getByTestId('asm-config-cell-0-0').selectOption('1');
+  await page.getByTestId('asm-config-active-0').click();
+  await coverIs(full);
+  await page.getByTestId('tab-configurations').click();
+  await page.getByTestId('asm-config-active-base').click();
+  await coverIs(full - 216);
+
+  await page.getByTestId('tab-series').click();
+  await clickTopFace(page, cover);
+  await page.getByTestId('series-use-face').click();
+  await page.getByTestId('series-u').fill('15');
+  await page.getByTestId('series-v').fill('10');
+  await page.getByTestId('series-tapped').uncheck();
+  for (const id of [cover, base]) {
+    await page.getByTestId('series-part').selectOption(String(id));
+    await page.getByTestId('series-part-add').click();
+  }
+  await page.getByTestId('series-add').click();
+  await expect(page.getByTestId('series-auto-HoleSeries001')).toBeChecked();
+  const holed = full - 216 - Math.PI * 4.5 * 4.5 * 6;
+  await coverIs(holed);
+  // The cover (the start face of the series) moves: the holes of the base follow.
+  await page.evaluate(async (id) => {
+    await window.bendcoreAssembly!.moveComponent(id, [3, 0, 12]);
+  }, cover);
+  const series = (await pageState(page)).state!.holeSeries[0]!;
+  expect(series.stale).toBe(false);
+  expect(series.updateError).toBe('');
+  await coverIs(holed);
+});
