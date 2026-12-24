@@ -45,7 +45,7 @@ function project() {
   const doc = assembly.createDocument('Unit');
   const block = doc.insertPart({ name: 'Block', format: 'part-json', data: fixture('block.json'), fixed: true });
   doc.insertSubassembly({ source: 'pair.bcasm.json', name: 'Pair', placement: { position: [0, 100, 0] } });
-  const second = doc.state().definitions.find((d) => d.kind === 'assembly' && d.external).id;
+  const second = doc.state().definitions.find((d) => d.kind === 'assembly' && d.source === 'pair.bcasm.json').id;
   doc.insertOccurrence({ definition: second, placement: { position: [0, 200, 0] } });
   const files = [
     { path: 'Unit.bcasm.json', data: doc.save() },
@@ -82,7 +82,7 @@ describe('exchange of level 2', () => {
       assembly.registerSource('N7_pair-b.bcasm.json', unpacked.find((f) => f.path === 'N7_pair-b.bcasm.json').data);
       const loaded = assembly.loadDocument(unpacked.find((f) => f.path === root).data);
       try {
-        for (const s of loaded.report.sources) assert.ok(['loaded', 'assemblyLoaded'].includes(s.status), `${s.source}: ${s.status}`);
+        for (const s of loaded.report.sources) assert.ok(['Loaded', 'AssemblyLoaded'].includes(s.status), `${s.source}: ${s.status}`);
         const after = loaded.document.massProperties();
         assert.ok(Math.abs(after.volume - before.volume) < 1e-6 * before.volume);
         assert.equal(after.parts, before.parts);
@@ -115,7 +115,7 @@ describe('exchange of level 2', () => {
       for (const n of gltf.nodes) if (n.mesh !== undefined) uses.set(n.mesh, (uses.get(n.mesh) ?? 0) + 1);
       assert.deepEqual([...uses.values()].sort(), [1, 4]);
       // Pair at y = 100 mm is z = -0.1 m in the Y-up frame of glTF.
-      const zs = gltf.nodes.filter((n) => n.children && n.translation).map((n) => n.translation[2]).sort();
+      const zs = gltf.nodes.filter((n) => n.children && n.translation).map((n) => n.translation[2]).sort((a, b) => a - b);
       assert.ok(Math.abs(zs[0] + 0.2) < 1e-9 && Math.abs(zs[1] + 0.1) < 1e-9);
       const glb = doc.exportFile('glb');
       const view = new DataView(glb.buffer, glb.byteOffset);
