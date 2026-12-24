@@ -169,7 +169,7 @@ export const ToleranceChainPanel: React.FC<ToleranceChainPanelProps> = (props) =
               if (!f) return null;
               return (
                 <li key={`${i}-${link.name}`} data-testid="chain-link">
-                  <div>{link.name}</div>
+                  <div>{link.name || (link.mate ? t('assembly.chain.mate', { n: link.mate }) : '')}</div>
                   {r && (
                     <div data-testid="chain-link-result">
                       {t(r.direction > 0 ? 'assembly.chain.increasing' : 'assembly.chain.decreasing')}, {fixed(r.nominal)}
@@ -203,8 +203,12 @@ export const ToleranceChainPanel: React.FC<ToleranceChainPanelProps> = (props) =
                       </option>
                     ))}
                   </select>
-                  <input data-testid={`chain-lambda-${i}`} aria-label="λ" title="λ" value={f.lambda} onChange={(ev) => setLink(i, { lambda: ev.target.value })} />
-                  <input data-testid={`chain-alpha-${i}`} aria-label="α" title="α" value={f.alpha} onChange={(ev) => setLink(i, { alpha: ev.target.value })} />
+                  <label>
+                    λ <input data-testid={`chain-lambda-${i}`} value={f.lambda} onChange={(ev) => setLink(i, { lambda: ev.target.value })} />
+                  </label>
+                  <label>
+                    α <input data-testid={`chain-alpha-${i}`} value={f.alpha} onChange={(ev) => setLink(i, { alpha: ev.target.value })} />
+                  </label>
                   <button type="button" data-testid={`chain-remove-link-${i}`} onClick={() => onEdit(stored.chain.id!, { ...stored.chain, links: stored.chain.links.filter((_, k) => k !== i) })}>
                     {t('assembly.chain.removeLink')}
                   </button>

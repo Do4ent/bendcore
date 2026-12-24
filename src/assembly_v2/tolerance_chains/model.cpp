@@ -264,7 +264,7 @@ Result<ToleranceChain> buildToleranceChain(const AssemblyDocument& doc, Geometry
         ChainLink link;
         link.kind = ChainLinkKind::Mate;
         link.mate = m.id;
-        link.name = m.spec.name.empty() ? std::string(toString(t)) + " " + std::to_string(m.id) : m.spec.name;
+        link.name = m.spec.name;  // empty: the report and the page name it by the mate number
         link.from = m.spec.a;
         link.to = m.spec.b;
         const double length = std::abs(g.nodes[*y].position - g.nodes[*x].position);

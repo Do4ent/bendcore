@@ -39,7 +39,10 @@ Table table(const ToleranceChain& chain, const ChainEvaluation& e, bool ru) {
                                              "Lower dev., mm", "Tolerance, mm", "Share max-min, %", "Share prob., %"};
     for (std::size_t i = 0; i < e.links.size(); ++i) {
         const ChainLinkResult& l = e.links[i];
-        t.rows.push_back({std::to_string(i + 1), l.name,
+        std::string name = l.name;
+        if (name.empty() && i < chain.links.size() && chain.links[i].mate != 0)
+            name = (ru ? "Сопряжение " : "Mate ") + std::to_string(chain.links[i].mate);
+        t.rows.push_back({std::to_string(i + 1), name,
                           l.direction > 0 ? (ru ? "увеличивающее" : "increasing") : (ru ? "уменьшающее" : "decreasing"),
                           number(l.nominal, 3, ru), number(l.upper, 4, ru, true), number(l.lower, 4, ru, true),
                           number(l.tolerance, 4, ru), number(l.shareMaxMin, 1, ru), number(l.shareProbabilistic, 1, ru)});
