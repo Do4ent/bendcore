@@ -85,7 +85,7 @@ describe('engineering generators', () => {
     ['spring', (n) => n === 3, { state: 'free' }],
     ['boltedJoint', (n) => n === 6, { size: '16' }],
     ['spurGear', (n) => n === 4, { module: 2, bore1: 14, bore2: 30 }],
-    ['bevelGear', (n) => n === 4, { z2: 30 }],
+    ['bevelGear', (n) => n === 4, { z2: 40 }],
     ['wormGear', (n) => n === 4, { z2: 36 }],
   ]) {
     test(`${kind}: a subassembly of parts, rebuild on a change, undo and file`, () => {

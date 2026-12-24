@@ -12,7 +12,13 @@
 
 #include <bendcore/kernel/brep_io.hpp>
 
+#include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepFill.hxx>
+#include <Geom2d_Line.hxx>
+#include <Geom_CylindricalSurface.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
@@ -167,20 +173,6 @@ public:
         f.type = "Revolve";
         f.options = {{"axis", "Z"}, {"extent", "full"}, {"mode", "cut"}};
         f.links = {{"sketch", sketchId}};
-        take(part_.addFeature(std::move(f)));
-    }
-    std::string helix(double radius, double pitch, int turns, bool right) {
-        m::FeatureSpec f;
-        f.type = "Helix";
-        f.options = {{"definition", "pitchTurns"}, {"hand", right ? "right" : "left"}, {"axis", "Z"}};
-        f.parameters = {{"radius", num(radius)}, {"pitch", num(pitch)}, {"turns", num(turns)}};
-        return take(part_.addFeature(std::move(f)));
-    }
-    void sweepAlong(const std::string& profile, const std::string& curve) {
-        m::FeatureSpec f;
-        f.type = "Sweep";
-        f.options = {{"mode", "boss"}, {"path", "curve"}, {"orientation", "binormal"}, {"binormal", "axis"}};
-        f.links = {{"sketch", profile}, {"pathCurve", curve}};
         take(part_.addFeature(std::move(f)));
     }
     PartData finish(const std::string& what) {
@@ -905,34 +897,64 @@ double wormThreadStart(const detail::WormPair& g) {
     return z;
 }
 
+// Helix of radius r that starts at azimuth 0, height z: exact as a line on the cylinder.
+TopoDS_Edge helixEdge(double r, double z, double lead, int turns, bool right) {
+    const Handle(Geom_CylindricalSurface) cylinder = new Geom_CylindricalSurface(gp_Ax3(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0)), r);
+    const double turn = 2 * kPi, step = std::hypot(turn, lead);
+    const Handle(Geom2d_Line) line = new Geom2d_Line(gp_Pnt2d(0, z), gp_Dir2d((right ? turn : -turn) / step, lead / step));
+    TopoDS_Edge edge = BRepBuilderAPI_MakeEdge(line, cylinder, 0.0, turns * step).Edge();
+    BRepLib::BuildCurves3d(edge);
+    return edge;
+}
+
+// One thread of an Archimedean worm: the trapezoid of the axial section carried along the helix; the
+// flanks are ruled surfaces between two helices.
+TopoDS_Shape threadSolid(const std::array<Point, 4>& section /*(r, z)*/, double lead, int turns, bool right) {
+    BRepBuilderAPI_Sewing sewing(1e-5);
+    std::array<TopoDS_Edge, 4> edges;
+    for (std::size_t i = 0; i < 4; ++i) edges[i] = helixEdge(section[i].u, section[i].v, lead, turns, right);
+    for (std::size_t i = 0; i < 4; ++i) sewing.Add(BRepFill::Face(edges[i], edges[(i + 1) % 4]));
+    for (const double shift : {0.0, turns * lead}) {
+        std::vector<gp_Pnt> corners;
+        for (const Point& p : section) corners.emplace_back(p.u, 0.0, p.v + shift);
+        sewing.Add(planarFace(corners));
+    }
+    sewing.Perform();
+    TopExp_Explorer shell(sewing.SewedShape(), TopAbs_SHELL);
+    if (!shell.More()) throw Failed{{ErrorCode::OperationFailed, "the generator cannot close the worm thread"}};
+    TopoDS_Solid solid = BRepBuilderAPI_MakeSolid(TopoDS::Shell(shell.Current())).Solid();
+    BRepLib::OrientClosedSolid(solid);
+    return solid;
+}
+
 PartData worm(const detail::WormPair& g) {
     constexpr double alpha = 20.0 * kPi / 180.0;
     const double m = g.module, pitch = kPi * m, lead = pitch * g.z1;
     const double root = g.df1 / 2, tip = g.da1 / 2, base = root - 0.1 * m;
-    PartMaker maker;
-    Outline core;
-    core.polygon({{0, 0}, {root, 0}, {root, g.length}, {0, g.length}});
-    maker.revolve(maker.sketch(core, "XZ"));
     const int turns = static_cast<int>(std::ceil((g.length + 3 * pitch) / lead)) + 1;
-    const std::string path = maker.helix(g.d1 / 2, lead, turns, g.rightHand);
     auto half = [&](double r) { return pitch / 4 - (r - g.d1 / 2) * std::tan(alpha); };
+    auto ring = [](double inner, double outer, double z0, double z1) {
+        const std::vector<gp_Pnt> corners{{inner, 0, z0}, {outer, 0, z0}, {outer, 0, z1}, {inner, 0, z1}};
+        return BRepPrimAPI_MakeRevol(planarFace(corners), gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1))).Shape();
+    };
+    NCollection_List<TopoDS_Shape> arguments, tools;
+    arguments.Append(ring(0, root, -4 * pitch, (turns + 2) * lead));
     for (int i = 0; i < g.z1; ++i) {
         const double z = wormThreadStart(g) + i * pitch;
-        Outline thread;
-        thread.polygon({{base, z - half(base)}, {tip, z - half(tip)}, {tip, z + half(tip)}, {base, z + half(base)}});
-        maker.sweepAlong(maker.sketch(thread, "XZ"), path);
+        tools.Append(threadSolid({{{base, z - half(base)}, {tip, z - half(tip)}, {tip, z + half(tip)}, {base, z + half(base)}}},
+                                 lead, turns, g.rightHand));
     }
-    const double out = tip + 1, far = (turns + 3) * lead;
-    Outline below, above;
-    below.polygon({{0, -far}, {out, -far}, {out, 0}, {0, 0}});
-    above.polygon({{0, g.length}, {out, g.length}, {out, far}, {0, far}});
-    maker.revolveCut(maker.sketch(below, "XZ"));
-    maker.revolveCut(maker.sketch(above, "XZ"));
-    if (g.bore1 > 0) {
-        Outline bore;
-        bore.polygon({{0, -1}, {g.bore1 / 2, -1}, {g.bore1 / 2, g.length + 1}, {0, g.length + 1}});
-        maker.revolveCut(maker.sketch(bore, "XZ"));
-    }
+    BRepAlgoAPI_Fuse fuse;
+    fuse.SetArguments(arguments);
+    fuse.SetTools(tools);
+    fuse.Build();
+    if (!fuse.IsDone()) throw Failed{{ErrorCode::OperationFailed, "the generator cannot join the worm thread and core"}};
+    // The thread length and the bore.
+    BRepAlgoAPI_Common clip(fuse.Shape(), ring(g.bore1 / 2, tip + 1, 0, g.length));
+    if (!clip.IsDone() || !BRepCheck_Analyzer(clip.Shape()).IsValid())
+        throw Failed{{ErrorCode::OperationFailed, "the generator cannot trim the worm"}};
+    PartMaker maker;
+    maker.importBody(clip.Shape(), "Червяк");
     return maker.finish("Червяк");
 }
 
