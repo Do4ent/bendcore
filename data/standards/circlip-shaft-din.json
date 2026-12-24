@@ -1,0 +1,32 @@
+{
+  "$schema": "schema/standard_table.schema.json",
+  "format": "bendcore-standard-table",
+  "formatVersion": 1,
+  "tableId": "circlip-shaft-din",
+  "family": "circlip-shaft-din",
+  "kind": "standardPart",
+  "standards": [{"designation": "DIN 471", "edition": null}],
+  "units": {"length": "mm"},
+  "tableVersion": 1,
+  "source": "по памяти, без доступа к тексту стандарта",
+  "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null},
+  "rows": [
+    {"designation": "10", "values": {"d1": 10, "s": 1, "d3": 9.3, "a": 3.3, "b": 1.8, "d5": 1.5, "d2": 9.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "12", "values": {"d1": 12, "s": 1, "d3": 11, "a": 3.3, "b": 1.8, "d5": 1.7, "d2": 11.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "14", "values": {"d1": 14, "s": 1, "d3": 12.9, "a": 3.5, "b": 2.1, "d5": 1.7, "d2": 13.4}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "15", "values": {"d1": 15, "s": 1, "d3": 13.8, "a": 3.6, "b": 2.2, "d5": 1.7, "d2": 14.3}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "16", "values": {"d1": 16, "s": 1, "d3": 14.7, "a": 3.7, "b": 2.2, "d5": 1.7, "d2": 15.2}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "17", "values": {"d1": 17, "s": 1, "d3": 15.7, "a": 3.8, "b": 2.3, "d5": 1.7, "d2": 16.2}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "18", "values": {"d1": 18, "s": 1.2, "d3": 16.5, "a": 3.9, "b": 2.4, "d5": 2, "d2": 17}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "20", "values": {"d1": 20, "s": 1.2, "d3": 18.5, "a": 4, "b": 2.6, "d5": 2, "d2": 19}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "22", "values": {"d1": 22, "s": 1.2, "d3": 20.5, "a": 4.2, "b": 2.8, "d5": 2, "d2": 21}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "25", "values": {"d1": 25, "s": 1.2, "d3": 23.2, "a": 4.4, "b": 3, "d5": 2, "d2": 23.9}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "28", "values": {"d1": 28, "s": 1.5, "d3": 25.9, "a": 4.7, "b": 3.2, "d5": 2, "d2": 26.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "30", "values": {"d1": 30, "s": 1.5, "d3": 27.9, "a": 5, "b": 3.5, "d5": 2, "d2": 28.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "32", "values": {"d1": 32, "s": 1.5, "d3": 29.6, "a": 5.2, "b": 3.6, "d5": 2.5, "d2": 30.3}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "35", "values": {"d1": 35, "s": 1.5, "d3": 32.2, "a": 5.6, "b": 3.9, "d5": 2.5, "d2": 33}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "40", "values": {"d1": 40, "s": 1.75, "d3": 36.5, "a": 6, "b": 4.4, "d5": 2.5, "d2": 37.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "45", "values": {"d1": 45, "s": 1.75, "d3": 41.5, "a": 6.7, "b": 4.7, "d5": 2.5, "d2": 42.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "50", "values": {"d1": 50, "s": 2, "d3": 45.8, "a": 6.9, "b": 5.1, "d5": 2.5, "d2": 47}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}}
+  ]
+}

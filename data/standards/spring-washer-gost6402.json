@@ -1,0 +1,20 @@
+{
+  "$schema": "schema/standard_table.schema.json",
+  "format": "bendcore-standard-table",
+  "formatVersion": 1,
+  "tableId": "spring-washer-gost6402",
+  "family": "spring-washer",
+  "kind": "fastener",
+  "standards": [{"designation": "ГОСТ 6402-70", "edition": "1970"}],
+  "units": {"length": "mm"},
+  "tableVersion": 1,
+  "source": "ГОСТ 6402-70, шайбы нормальные Н (d, s = b); ряд ограничен М5–М12",
+  "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null},
+  "rows": [
+    {"designation": "5", "values": {"d": 5, "d1": 5.1, "s": 1.2, "b": 1.2}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "6", "values": {"d": 6, "d1": 6.1, "s": 1.4, "b": 1.4}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8", "values": {"d": 8, "d1": 8.2, "s": 2.0, "b": 2.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "10", "values": {"d": 10, "d1": 10.2, "s": 2.5, "b": 2.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "12", "values": {"d": 12, "d1": 12.2, "s": 3.0, "b": 3.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}}
+  ]
+}

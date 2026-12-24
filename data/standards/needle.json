@@ -1,0 +1,24 @@
+{
+  "$schema": "schema/standard_table.schema.json",
+  "format": "bendcore-standard-table",
+  "formatVersion": 1,
+  "tableId": "needle",
+  "family": "needle",
+  "kind": "standardPart",
+  "standards": [{"designation": "ГОСТ 4657-82", "edition": "1982"}, {"designation": "ISO 1206", "edition": null}],
+  "units": {"length": "mm"},
+  "tableVersion": 1,
+  "source": "по памяти, без доступа к тексту стандарта; серия размеров 49",
+  "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null},
+  "rows": [
+    {"designation": "NA4904", "values": {"d": 20, "D": 37, "B": 17, "r": 0.3}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "NA4905", "values": {"d": 25, "D": 42, "B": 17, "r": 0.3}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "NA4906", "values": {"d": 30, "D": 47, "B": 17, "r": 0.3}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "NA4907", "values": {"d": 35, "D": 55, "B": 20, "r": 0.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "NA4908", "values": {"d": 40, "D": 62, "B": 22, "r": 0.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "NA4909", "values": {"d": 45, "D": 68, "B": 22, "r": 0.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "NA4910", "values": {"d": 50, "D": 72, "B": 22, "r": 0.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "NA4911", "values": {"d": 55, "D": 80, "B": 25, "r": 1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "NA4912", "values": {"d": 60, "D": 85, "B": 25, "r": 1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}}
+  ]
+}

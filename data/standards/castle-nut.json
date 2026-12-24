@@ -1,0 +1,22 @@
+{
+  "$schema": "schema/standard_table.schema.json",
+  "format": "bendcore-standard-table",
+  "formatVersion": 1,
+  "tableId": "castle-nut",
+  "family": "castle-nut",
+  "kind": "standardPart",
+  "standards": [{"designation": "ГОСТ 5918-73", "edition": "1973"}],
+  "units": {"length": "mm"},
+  "tableVersion": 1,
+  "source": "по памяти, без доступа к тексту стандарта",
+  "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null},
+  "rows": [
+    {"designation": "6", "values": {"d": 6, "P": 1.0, "s": 10, "m": 7.5, "m1": 5, "n": 2}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8", "values": {"d": 8, "P": 1.25, "s": 13, "m": 9.5, "m1": 6.5, "n": 2.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "10", "values": {"d": 10, "P": 1.5, "s": 16, "m": 12, "m1": 8, "n": 2.8}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "12", "values": {"d": 12, "P": 1.75, "s": 18, "m": 15, "m1": 10, "n": 3.5, "d1": 17}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "16", "values": {"d": 16, "P": 2.0, "s": 24, "m": 19, "m1": 13, "n": 4.5, "d1": 22}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "20", "values": {"d": 20, "P": 2.5, "s": 30, "m": 22, "m1": 16, "n": 4.5, "d1": 28}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "24", "values": {"d": 24, "P": 3.0, "s": 36, "m": 27, "m1": 19, "n": 5.5, "d1": 34}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}}
+  ]
+}
