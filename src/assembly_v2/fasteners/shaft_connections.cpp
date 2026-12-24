@@ -1,9 +1,10 @@
 // Stage D1b shaft connections: straight-sided splines GOST 1139-80 and involute splines
-// GOST 6033-80 (shaft and hub). Table values are written from memory and require checking; the
+// GOST 6033-80 (shaft and hub). Table values are data/standards/spline-*.json and require checking; the
 // fillets, chamfers and the hub outer diameter are not defined by these standards here and are
 // conditional. docs/assembly/FASTENERS.md, section 16.
 
 #include "families_geometry.hpp"
+#include "table_access.hpp"
 
 #include <GC_MakeArcOfCircle.hxx>
 #include <GeomAPI_Interpolate.hxx>
@@ -17,15 +18,8 @@ using kernel::ErrorCode;
 
 constexpr double kHubFactor = 1.4;  // conditional outer diameter of the hub over D
 
-std::vector<double> splineLengthSeries(double D) {
-    static const double series[] = {10, 12, 16, 20, 25, 32, 40, 50, 63, 80, 100, 125, 160, 200, 250};
-    std::vector<double> out;
-    for (double l : series)
-        if (l >= 0.4 * D && l <= 5 * D) out.push_back(l);
-    return out;
-}
-double splineDefaultFor(double D) {
-    const std::vector<double> list = splineLengthSeries(D);
+// Default length: the member of the row's series nearest to 1.25 D.
+double splineDefaultFor(const std::vector<double>& list, double D) {
     double best = list.front();
     for (double l : list)
         if (std::abs(l - 1.25 * D) < std::abs(best - 1.25 * D)) best = l;
@@ -52,48 +46,32 @@ TopoDS_Shape extrudeProfile(const BRepBuilderAPI_MakeWire& w, double length) {
 // ---------------------------------------------------------------- straight-sided, GOST 1139
 
 struct StraightRow {
-    const char* series;  // «л» light, «с» medium, «т» heavy
+    std::string series;  // «л» light, «с» medium, «т» heavy
     int z;
     double d, D, b;
-    std::string key() const {
-        return std::to_string(z) + "x" + numberKey(d) + "x" + numberKey(D) + "x" + numberKey(b);
-    }
 };
 
-const std::vector<StraightRow>& straightRows() {
-    static const std::vector<StraightRow> t{
-        // light
-        {"л", 6, 23, 26, 6},  {"л", 6, 26, 30, 6},  {"л", 6, 28, 32, 7},  {"л", 8, 32, 36, 6},  {"л", 8, 36, 40, 7},
-        {"л", 8, 42, 46, 8},  {"л", 8, 46, 50, 9},  {"л", 8, 52, 58, 10}, {"л", 8, 56, 62, 10}, {"л", 8, 62, 68, 12},
-        {"л", 10, 72, 78, 12}, {"л", 10, 82, 88, 12},
-        // medium
-        {"с", 6, 11, 14, 3},  {"с", 6, 13, 16, 3.5}, {"с", 6, 16, 20, 4}, {"с", 6, 18, 22, 5},  {"с", 6, 21, 25, 5},
-        {"с", 6, 23, 28, 6},  {"с", 6, 26, 32, 6},  {"с", 6, 28, 34, 7},  {"с", 8, 32, 38, 6},  {"с", 8, 36, 42, 7},
-        {"с", 8, 42, 48, 8},  {"с", 8, 46, 54, 9},  {"с", 8, 52, 60, 10}, {"с", 8, 56, 65, 10}, {"с", 8, 62, 72, 12},
-        // heavy
-        {"т", 10, 16, 20, 2.5}, {"т", 10, 18, 23, 3}, {"т", 10, 21, 26, 3}, {"т", 10, 23, 29, 4},
-        {"т", 10, 26, 32, 4},  {"т", 10, 28, 35, 4}, {"т", 10, 32, 40, 5}, {"т", 10, 36, 45, 5},
-        {"т", 10, 42, 52, 6},  {"т", 10, 46, 56, 7}};
-    return t;
+// Row of data/standards/spline-straight-shaft.json or spline-straight-hub.json.
+std::optional<StraightRow> straightRow(StandardFamily family, const std::string& key) {
+    const auto r = tableRow(family, key);
+    if (!r) return std::nullopt;
+    return StraightRow{r->series, static_cast<int>(r->number("z")), r->number("d"), r->number("D"), r->number("b")};
 }
-
-const StraightRow* straightRow(const std::string& key) {
-    for (const StraightRow& r : straightRows())
-        if (r.key() == key) return &r;
-    return nullptr;
-}
-std::vector<std::string> straightKeys() {
-    std::vector<std::string> out;
-    for (const StraightRow& r : straightRows()) out.push_back(r.key());
-    return out;
-}
+template <StandardFamily F>
 Dims straightDims(const std::string& key) {
-    const StraightRow* r = straightRow(key);
+    const auto r = straightRow(F, key);
     if (!r) return {};
     return {{"z", double(r->z)}, {"d", r->d}, {"D", r->D}, {"b", r->b}};
 }
-std::vector<double> straightLengths(const std::string& key) { return splineLengthSeries(straightRow(key)->D); }
-double straightDefault(const std::string& key) { return splineDefaultFor(straightRow(key)->D); }
+template <StandardFamily F>
+std::vector<double> splineLengths(const std::string& key) {
+    const auto r = tableRow(F, key);
+    return r ? r->lengths : std::vector<double>{};
+}
+template <StandardFamily F>
+double splineDefault(const std::string& key) {
+    return splineDefaultFor(splineLengths<F>(key), tableRow(F, key)->number("D"));
+}
 
 // Teeth of width b centred on the angles 2 pi i / z, flanks parallel to the tooth axis.
 TopoDS_Shape straightProfile(const StraightRow& row, double length) {
@@ -134,11 +112,12 @@ void finishSpline(StandardPart& p, const std::string& name, const std::string& d
 }
 
 void buildStraight(StandardPart& p, const std::string& key, double length, bool hub) {
-    const StraightRow& row = *straightRow(key);
+    const StandardFamily family = hub ? StandardFamily::SplineHubStraight : StandardFamily::SplineShaftStraight;
+    const StraightRow row = *straightRow(family, key);
     const double outer = kHubFactor * row.D / 2;
     TopoDS_Shape profile = straightProfile(row, length);
     p.shape = hub ? singleSolid(cutShape(cylinderShape(outer, 0, length), profile, "spline hub"), "spline hub") : profile;
-    Dims dims = straightDims(key);
+    Dims dims{{"z", double(row.z)}, {"d", row.d}, {"D", row.D}, {"b", row.b}};
     dims.emplace_back("L", length);
     if (hub) dims.emplace_back("Do", 2 * outer);
     const std::string designation = std::string(hub ? "Втулка шлицевая " : "Вал шлицевый ") + std::to_string(row.z) + "\xC3\x97" +
@@ -154,40 +133,26 @@ void buildStraightHub(StandardPart& p, const std::string& k, double l) { buildSt
 struct InvoluteRow {
     double D, m;
     int z;
-    std::string key() const { return numberKey(D) + "x" + numberKey(m); }
 };
 
-const std::vector<InvoluteRow>& involuteRows() {
-    static const std::vector<InvoluteRow> t{{20, 1, 18},    {25, 1.25, 18}, {30, 1.25, 22}, {35, 2, 16}, {40, 2, 18},
-                                            {45, 2, 21},    {50, 2, 23},    {55, 3, 17},    {60, 3, 18}, {70, 3, 22},
-                                            {80, 3, 25}};
-    return t;
-}
-
-const InvoluteRow* involuteRow(const std::string& key) {
-    for (const InvoluteRow& r : involuteRows())
-        if (r.key() == key) return &r;
-    return nullptr;
-}
-std::vector<std::string> involuteKeys() {
-    std::vector<std::string> out;
-    for (const InvoluteRow& r : involuteRows()) out.push_back(r.key());
-    return out;
+// Row of data/standards/spline-involute-shaft.json or spline-involute-hub.json.
+std::optional<InvoluteRow> involuteRow(StandardFamily family, const std::string& key) {
+    const auto r = tableRow(family, key);
+    if (!r) return std::nullopt;
+    return InvoluteRow{r->number("D"), r->number("m"), static_cast<int>(r->number("z"))};
 }
 
 // Basic profile: pressure angle 30 degrees, pitch diameter m z, tooth thickness on the pitch circle
 // s = pi m / 2 + 2 x m tan 30 with the shift x m = (D - m z - 1.1 m) / 2.
+template <StandardFamily F>
 Dims involuteDims(const std::string& key) {
-    const InvoluteRow* r = involuteRow(key);
+    const auto r = involuteRow(F, key);
     if (!r) return {};
     const double xm = (r->D - r->m * r->z - 1.1 * r->m) / 2;
     const double s = kPiD * r->m / 2 + 2 * xm * std::tan(kPiD / 6);
     return {{"D", r->D}, {"m", r->m}, {"z", double(r->z)}, {"dp", r->m * r->z}, {"db", r->m * r->z * std::cos(kPiD / 6)},
             {"s", s}, {"da", r->D - 0.2 * r->m}, {"df", r->D - 2.2 * r->m}, {"Da", r->D - 2 * r->m}};
 }
-std::vector<double> involuteLengths(const std::string& key) { return splineLengthSeries(involuteRow(key)->D); }
-double involuteDefault(const std::string& key) { return splineDefaultFor(involuteRow(key)->D); }
-
 // External involute profile with tooth thickness s on the pitch circle rp, tips on ra, roots on rf.
 TopoDS_Shape involuteProfile(const Dims& dims, int z, double ra, double rf, double length) {
     const double rp = dimOf(dims, "dp") / 2, rb = dimOf(dims, "db") / 2, s = dimOf(dims, "s");
@@ -229,8 +194,9 @@ TopoDS_Shape involuteProfile(const Dims& dims, int z, double ra, double rf, doub
 }
 
 void buildInvolute(StandardPart& p, const std::string& key, double length, bool hub) {
-    const InvoluteRow& row = *involuteRow(key);
-    Dims dims = involuteDims(key);
+    const StandardFamily family = hub ? StandardFamily::SplineHubInvolute : StandardFamily::SplineShaftInvolute;
+    const InvoluteRow row = *involuteRow(family, key);
+    Dims dims = hub ? involuteDims<StandardFamily::SplineHubInvolute>(key) : involuteDims<StandardFamily::SplineShaftInvolute>(key);
     const double outer = kHubFactor * row.D / 2;
     const double ra = hub ? row.D / 2 : dimOf(dims, "da") / 2;
     const double rf = hub ? dimOf(dims, "Da") / 2 : dimOf(dims, "df") / 2;
@@ -250,10 +216,14 @@ void buildInvoluteHub(StandardPart& p, const std::string& k, double l) { buildIn
 const std::vector<FamilyModel>& shaftConnectionFamilies() {
     using F = StandardFamily;
     static const std::vector<FamilyModel> t{
-        {F::SplineShaftStraight, straightKeys, straightDims, straightLengths, straightDefault, buildStraightShaft},
-        {F::SplineHubStraight, straightKeys, straightDims, straightLengths, straightDefault, buildStraightHub},
-        {F::SplineShaftInvolute, involuteKeys, involuteDims, involuteLengths, involuteDefault, buildInvoluteShaft},
-        {F::SplineHubInvolute, involuteKeys, involuteDims, involuteLengths, involuteDefault, buildInvoluteHub},
+        {F::SplineShaftStraight, keysOf<F::SplineShaftStraight>, straightDims<F::SplineShaftStraight>,
+         splineLengths<F::SplineShaftStraight>, splineDefault<F::SplineShaftStraight>, buildStraightShaft},
+        {F::SplineHubStraight, keysOf<F::SplineHubStraight>, straightDims<F::SplineHubStraight>,
+         splineLengths<F::SplineHubStraight>, splineDefault<F::SplineHubStraight>, buildStraightHub},
+        {F::SplineShaftInvolute, keysOf<F::SplineShaftInvolute>, involuteDims<F::SplineShaftInvolute>,
+         splineLengths<F::SplineShaftInvolute>, splineDefault<F::SplineShaftInvolute>, buildInvoluteShaft},
+        {F::SplineHubInvolute, keysOf<F::SplineHubInvolute>, involuteDims<F::SplineHubInvolute>,
+         splineLengths<F::SplineHubInvolute>, splineDefault<F::SplineHubInvolute>, buildInvoluteHub},
     };
     return t;
 }

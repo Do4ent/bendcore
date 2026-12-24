@@ -359,6 +359,11 @@ export class DrawingKernel {
     return parse(this.#module.drawMaterialLibrary());
   }
 
+  /** Materials of the user or project level ('bendcore-materials' text; '' clears the level). */
+  loadMaterials(level, text) {
+    return parse(this.#module.drawLoadMaterials(level, text));
+  }
+
   /** TrueType font for all text (metrics, PDF embedding); bytes of the .ttf file. */
   setFont(fontBytes, source = 'font.ttf') {
     if (!(fontBytes instanceof Uint8Array)) throw new KernelError('InvalidInput', 'setFont() expects a Uint8Array');

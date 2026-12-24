@@ -3,6 +3,7 @@
 // DIN 471 once; the BOM shows the quantities.
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import fs from 'fs';
 import path from 'path';
 
 async function pageState(page: Page) {
@@ -70,4 +71,34 @@ test('a rivet of a chosen length, a spring and a library part with a chosen size
   await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
   await page.getByTestId('tab-standard').click();
   await expect(page.getByTestId('library-item')).toContainText('Брусок');
+});
+
+test('a table of one’s own is checked and loaded, and the inserted part is updated', async ({ page }) => {
+  await page.goto('/');
+  await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
+  await page.getByTestId('tab-standard').click();
+  await page.getByTestId('standard-family').selectOption('o-ring');
+  await page.getByTestId('standard-size').selectOption('10x1.8');
+  await expect(page.getByTestId('standard-status')).toContainText('не сверена');
+  await page.getByTestId('standard-insert').click();
+  await expect.poll(async () => (await pageState(page)).state?.occurrences.length).toBe(1);
+  await expect(page.getByTestId('standard-update')).toBeDisabled();
+
+  const table = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../data/standards/o-ring.json'), 'utf8'));
+  table.rows = table.rows.slice(0, 1);
+  const upload = (d2: number) => {
+    table.rows[0].values.d2 = d2;
+    return page
+      .getByTestId('standard-table-file')
+      .setInputFiles({ name: 'o-ring.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(table)) });
+  };
+  await upload(-1);
+  await expect(page.getByTestId('standard-table-report')).toContainText('не загружена');
+  await upload(2);
+  await expect(page.getByTestId('standard-table-report')).toContainText('заменено строк 1');
+  await expect(page.getByTestId('standard-status')).toContainText('таблица пользователя');
+  await expect(page.getByTestId('standard-update')).toBeEnabled();
+  await page.getByTestId('standard-update').click();
+  await expect(page.getByTestId('standard-update')).toBeDisabled();
+  expect((await pageState(page)).error).toBeFalsy();
 });

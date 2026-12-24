@@ -5,6 +5,8 @@
 
 #include <bendcore/assembly_v2/fasteners.hpp>
 
+#include "table_access.hpp"
+
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
@@ -668,6 +670,15 @@ kernel::Result<Fastener> makeFastener(const FastenerSpec& spec) {
         }
         f.properties.volume = volumeOf(f.shape);
         f.properties.mass = f.properties.volume * 1e-9 * f.properties.density;
+        f.standard = standardSource(tableOf(spec.standard), std::to_string(spec.size),
+                                    kind == FastenerKind::HexNut || kind == FastenerKind::PlainWasher ||
+                                            kind == FastenerKind::SpringWasher
+                                        ? 0.0
+                                        : spec.length);
+        if (f.standard) {
+            f.standard->pitch = spec.pitch;
+            f.standard->strengthClass = spec.strengthClass;
+        }
         return f;
     } catch (const Failure& e) {
         return kernel::Result<Fastener>::failure(e.code, e.message);
@@ -678,7 +689,11 @@ kernel::Result<Fastener> makeFastener(const FastenerSpec& spec) {
     }
 }
 
-PartData toPartData(const Fastener& fastener) { return PartData{fastener.shape, fastener.elementMap}; }
+PartData toPartData(const Fastener& fastener) {
+    PartData d{fastener.shape, fastener.elementMap};
+    d.standard = fastener.standard;
+    return d;
+}
 
 PartProperties toPartProperties(const Fastener& fastener) {
     PartProperties p;

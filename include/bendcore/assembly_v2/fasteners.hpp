@@ -230,6 +230,7 @@ struct Fastener {
     FastenerProperties properties;
     // Размеры модели для чертежа: d, P, s, e, k, m, l, b, dk, t, d1, d2, h, c …
     std::vector<std::pair<std::string, double>> dimensions;
+    std::optional<StandardSource> standard;
 
     std::optional<double> dimension(const std::string& key) const;
 };

@@ -44,8 +44,8 @@ std::string hashHex(std::uint64_t hash) {
 }
 
 views::HatchMaterial hatchMaterialOf(std::string_view material) {
-    for (const kernel::Material& m : kernel::builtInMaterials()) {
-        if (m.id != material && m.name != material) continue;
+    if (const kernel::Material* found = kernel::findMaterial(material)) {
+        const kernel::Material& m = *found;
         // PMMA — органическое стекло: «стекло и другие светопрозрачные материалы» (ГОСТ 2.306, п. 7).
         if (m.id == "plastic_pmma") return views::HatchMaterial::Glass;
         switch (m.category) {
@@ -56,7 +56,6 @@ views::HatchMaterial hatchMaterialOf(std::string_view material) {
             case kernel::MaterialCategory::Plastic: return views::HatchMaterial::NonMetal;
             case kernel::MaterialCategory::Other: break;
         }
-        break;
     }
     return views::hatchMaterialByName(material);
 }
@@ -66,11 +65,10 @@ ModelProperties titleProperties(const ModelProperties& link, const std::optional
     // Материал чертежа из библиотеки (id или наименование) без плотности — плотность библиотеки.
     auto libraryDensity = [](ModelProperties& q) {
         if (q.density || q.material.empty()) return;
-        for (const kernel::Material& m : kernel::builtInMaterials())
-            if (m.id == q.material || m.name == q.material) {
-                q.material = m.name;
-                q.density = m.density;
-            }
+        if (const kernel::Material* m = kernel::findMaterial(q.material)) {
+            q.material = kernel::materialTitle(q.material);
+            q.density = m->density;
+        }
     };
     if (!doc) {
         libraryDensity(p);
@@ -104,11 +102,10 @@ std::optional<ModelProperties> partDocumentProperties(const modeling::PartDocume
     // Материал библиотеки (по id или наименованию) без плотности в файле — плотность библиотеки.
     if (!e.material.empty() && e.material != "custom") {
         p.material = e.material;
-        for (const kernel::Material& m : kernel::builtInMaterials())
-            if (m.id == e.material || m.name == e.material) {
-                p.material = m.name;
-                if (!p.density) p.density = m.density;
-            }
+        if (const kernel::Material* m = kernel::findMaterial(e.material)) {
+            p.material = kernel::materialTitle(e.material);
+            if (!p.density) p.density = m->density;
+        }
     }
     if (p.designation.empty() && p.name.empty() && p.material.empty() && !p.density && p.developer.empty() &&
         p.organization.empty())

@@ -5,6 +5,7 @@
 // WasmClient: every call returns a Promise.
 
 import type { AssemblyKernel } from '../../wasm/bendcore_assembly_api.mjs';
+import { applyDataLibraries } from '../app/dataLibrary';
 import { startWasmWorker } from '../worker/startWorker';
 import type { WasmClient } from '../worker/wasmClient';
 
@@ -13,6 +14,8 @@ export function defaultAssemblyBaseUrl(): string {
   return new URL('assembly-wasm/', document.baseURI).href;
 }
 
-export function loadAssemblyFrom(baseUrl: string): Promise<WasmClient<AssemblyKernel>> {
-  return startWasmWorker<AssemblyKernel>('assembly', baseUrl);
+export async function loadAssemblyFrom(baseUrl: string): Promise<WasmClient<AssemblyKernel>> {
+  const client = await startWasmWorker<AssemblyKernel>('assembly', baseUrl);
+  await applyDataLibraries(client.root, true);
+  return client;
 }

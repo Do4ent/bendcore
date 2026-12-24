@@ -96,6 +96,7 @@ import type { MeasureResult } from '../kernel/viewTools';
 import type { AssemblyBoxResult, AssemblyPick, AssemblyPickMode, AssemblyViewportHandle, PartHighlight } from './AssemblyViewport';
 import { clampProgress, eulerToQuaternion, insertionDirection, quaternionToEuler } from './assemblyMath';
 import type { V3 } from './assemblyMath';
+import { applyDataLibraries, clearProjectData, setProjectData } from '../app/dataLibrary';
 import { defaultAssemblyBaseUrl, loadAssemblyFrom } from './assemblyLoader';
 import { addToLibrary, browserStorage, libraryItem, readLibrary, removeFromLibrary, type LibraryItem } from './userLibrary';
 import type { MateSuggestion, MatePreview } from '../../wasm/bendcore_assembly_api.mjs';
@@ -698,6 +699,44 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     [takeSnapshot],
   );
 
+  // ---- materials and standard tables (docs/assembly/STANDARD_DATA.md)
+  const [outdatedParts, setOutdatedParts] = useState(0);
+  const [tablesRevision, setTablesRevision] = useState(0);
+  useEffect(() => {
+    const doc = docRef.current;
+    if (!doc || !state) return undefined;
+    let live = true;
+    Promise.resolve(doc.outdatedStandardParts()).then((l) => live && setOutdatedParts(l.length), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [state, tablesRevision]);
+  /** Loads the user and project data into the module again; returns the problems of the files. */
+  const reloadData = async () => {
+    const k = kernelRef.current;
+    if (!k) return;
+    const problems = await applyDataLibraries(k.root, true);
+    setMaterials(await k.root.materials());
+    setTablesRevision((n) => n + 1);
+    if (problems.length) setNotice(problems.join('; '));
+  };
+  const applyProjectData = async (files: ProjectSet['files']) => {
+    setProjectData(files);
+    await reloadData();
+  };
+  const forgetProjectData = async () => {
+    clearProjectData();
+    await reloadData();
+  };
+  const updateStandard = async () => {
+    let result: { updated: number[]; failed: string[]; brokenMates: number[] } | null = null;
+    await run(async (d) => {
+      result = await d.updateStandardParts();
+    });
+    const r = result as { updated: number[]; failed: string[]; brokenMates: number[] } | null;
+    if (r) setNotice(t('assembly.standard.updated', { count: r.updated.length, failed: r.failed.length, broken: r.brokenMates.length }));
+  };
+
   /**
    * Makes `raw` the editor's document. Its journal starts empty (the next snapshot is its base),
    * or continues `journalFrom` (the document was rebuilt from that journal).
@@ -974,6 +1013,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       let doc: AssemblyDoc;
       let report: Awaited<ReturnType<typeof kernel.root.loadDocument>>['report'];
       let restored: { record: JournalRecord | null; outcome: RecoveryOutcome } | null = null;
+      await forgetProjectData();
       if (stored) {
         // A file with its undo history: rebuilt by replaying its journal (or loaded from its text).
         let first: WasmClient<AssemblyKernel> | null = kernel;
@@ -1020,6 +1060,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     }
     try {
       partsRef.current = [];
+      await forgetProjectData();
       replaceDocument(await importAssembly(kernel.root, format, files[0].bytes ?? new Uint8Array(), true), null);
       setError(null);
       await run(() => undefined, { explode: { view: null, progress: 0 } });
@@ -1032,6 +1073,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     if (!kernel) return;
     try {
       partsRef.current = [];
+      await forgetProjectData();
       replaceDocument(await kernel.root.createDocument(t('assembly.defaultName')), null);
       setError(null);
       await run(() => undefined, { explode: { view: null, progress: 0 } });
@@ -1167,6 +1209,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     const gathered = gatherProject(st.name, text, st.definitions, partsRef.current, added);
     // Parts stored in the assembly get the reference to their document file.
     const files = gathered.bindings.length > 0 ? (await kernel!.root.projectBind(gathered.files, gathered.bindings)).files : gathered.files;
+    await applyProjectData(files);
     setProjectSet({ root: gathered.root, files, inspection: await kernel!.root.projectInspect(files), changed: [] });
     return { root: gathered.root, files };
   };
@@ -1190,6 +1233,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       const data = files.find((f) => f.path === path)!.data;
       return typeof data === 'string' ? data : new TextDecoder().decode(data);
     };
+    await applyProjectData(files);
     await registerLibrary(k);
     for (const f of kinds) {
       if (f.path === root) continue;
@@ -2406,6 +2450,9 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               <StandardPartPanel
                 kernel={kernel.root}
                 onInsert={(spec) => void run((d) => d.insertStandardPart({ ...spec, beside: true }))}
+                outdated={outdatedParts}
+                onUpdate={() => void updateStandard()}
+                onTablesChanged={() => setTablesRevision((n) => n + 1)}
               />
               <LibraryPanel
                 items={userLibrary}
@@ -2780,6 +2827,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
                 const main = stepSetMain(files);
                 if (!main) throw new Error(t('assembly.project.noStep'));
                 partsRef.current = [];
+                await forgetProjectData();
                 replaceDocument(await k.importStepSet(files, main), null);
                 await run(() => undefined, { explode: { view: null, progress: 0 } });
               })}

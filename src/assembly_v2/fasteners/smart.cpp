@@ -3,6 +3,8 @@
 
 #include <bendcore/assembly_v2/fasteners.hpp>
 
+#include "table_access.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -14,20 +16,7 @@ using kernel::ErrorCode;
 using kernel::Result;
 
 std::vector<double> standardLengths(FastenerStandard standard) {
-    switch (standard) {
-        case FastenerStandard::Gost7798:
-            return {8,  10, 12, 14, 16, 18, 20,  22,  25,  28,  30,  32,  35,  38,  40,  45,  50,  55,  60,  65,
-                    70, 75, 80, 85, 90, 95, 100, 105, 110, 115, 120, 125, 130, 140, 150, 160, 170, 180, 190, 200};
-        case FastenerStandard::Iso4014:
-        case FastenerStandard::Iso4017:
-            return {6,  8,  10, 12, 16, 20, 25,  30,  35,  40,  45,  50,  55,  60,
-                    65, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 180, 200};
-        case FastenerStandard::Gost11738:
-        case FastenerStandard::Iso4762:
-            return {5,  6,  8,  10, 12, 16, 20,  25,  30,  35,  40,  45,  50,  55,  60,
-                    65, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 180, 200};
-        default: return {};
-    }
+    return data::table(tableOf(standard))->lengths;
 }
 
 std::optional<FastenerStandard> standardFromString(const std::string& text) {

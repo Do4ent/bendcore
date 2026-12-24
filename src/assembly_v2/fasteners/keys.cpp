@@ -1,5 +1,5 @@
 // Шпонки призматические ГОСТ 23360-78 (docs/assembly/FASTENERS.md, раздел 9): таблица сечений
-// с глубинами пазов, ряд длин, модели исполнений 1–3 с фасками s × 45° по продольным кромкам.
+// с глубинами пазов и ряд длин — data/standards/key-parallel-gost23360.json; модели исполнений 1–3 с фасками s × 45° по продольным кромкам.
 // Модель — прямой участок (призма сечения с четырьмя фасками) и скруглённые концы (половина
 // тела вращения того же сечения вокруг вертикальной оси через центр скругления), объединённые
 // булевой операцией.
@@ -7,6 +7,8 @@
 #include <bendcore/assembly_v2/keys.hpp>
 
 #include "part_model.hpp"
+#include "families_internal.hpp"
+#include "table_access.hpp"
 
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -80,31 +82,30 @@ std::string seriesText() {
 
 }  // namespace
 
+namespace {
+constexpr const char* kKeyTable = "key-parallel-gost23360";
+}
+
 const std::vector<KeyRow>& keyTable() {
-    // d свыше … до, b, h, t1, t2, s min, s max, l min, l max (ГОСТ 23360-78, табл. 1, по памяти).
-    static const std::vector<KeyRow> t{
-        {6, 8, 2, 2, 1.2, 1.0, 0.16, 0.25, 6, 20},       {8, 10, 3, 3, 1.8, 1.4, 0.16, 0.25, 6, 36},
-        {10, 12, 4, 4, 2.5, 1.8, 0.16, 0.25, 8, 45},     {12, 17, 5, 5, 3.0, 2.3, 0.25, 0.40, 10, 56},
-        {17, 22, 6, 6, 3.5, 2.8, 0.25, 0.40, 14, 70},    {22, 30, 8, 7, 4.0, 3.3, 0.25, 0.40, 18, 90},
-        {30, 38, 10, 8, 5.0, 3.3, 0.40, 0.60, 22, 110},  {38, 44, 12, 8, 5.0, 3.3, 0.40, 0.60, 28, 140},
-        {44, 50, 14, 9, 5.5, 3.8, 0.40, 0.60, 36, 160},  {50, 58, 16, 10, 6.0, 4.3, 0.40, 0.60, 45, 180},
-        {58, 65, 18, 11, 7.0, 4.4, 0.40, 0.60, 50, 200}, {65, 75, 20, 12, 7.5, 4.9, 0.60, 0.80, 56, 220},
-        {75, 85, 22, 14, 9.0, 5.4, 0.60, 0.80, 63, 250}, {85, 95, 25, 14, 9.0, 5.4, 0.60, 0.80, 70, 280},
-        {95, 110, 28, 16, 10.0, 6.4, 0.60, 0.80, 80, 320},
-    };
-    return t;
+    return cachedRows([] {
+        std::vector<KeyRow> out;
+        for (const data::TableRow& r : data::table(kKeyTable)->rows)
+            out.push_back({r.number("dOver"), r.number("dUpTo"), r.number("b"), r.number("h"), r.number("t1"), r.number("t2"),
+                           r.number("sMin"), r.number("sMax"), r.number("lMin"), r.number("lMax")});
+        return out;
+    });
 }
 
 const std::vector<double>& keyLengthSeries() {
-    static const std::vector<double> l{6,  8,  10, 12, 14, 16,  18,  20,  22,  25,  28,  32,  36,  40,  45,  50,  56,  63,
-                                       70, 80, 90, 100, 110, 125, 140, 160, 180, 200, 220, 250, 280, 320, 360, 400, 450, 500};
-    return l;
+    return cachedRows([] { return data::table(kKeyTable)->lengths; });
 }
 
 KeyTableInfo keyTableInfo() {
-    return {"ГОСТ 23360-78", "ГОСТ 23360-78 (сечения b×h, t1, t2, s, диапазоны длин, ряд длин) по памяти",
-            "требует сверки с официальным изданием (действующая редакция с изменениями; диапазоны диаметров валов — справочные)",
-            false};
+    const auto table = data::table(kKeyTable);
+    return {"ГОСТ 23360-78", table->source,
+            verificationText(table->verification,
+                             "требует сверки с официальным изданием (действующая редакция с изменениями; диапазоны диаметров валов — справочные)"),
+            table->verification.verified};
 }
 
 kernel::Result<KeyRow> keyRowForShaft(double d) {
@@ -211,6 +212,11 @@ kernel::Result<Key> makeKey(const KeySpec& spec) {
         k.properties.material = "Сталь 45 ГОСТ 1050-2013";
         k.properties.volume = shapeVolume(k.shape);
         k.properties.mass = k.properties.volume * 1e-9 * k.properties.density;
+        k.standard = standardSource(kKeyTable, numberKey(R.b) + "x" + numberKey(R.h), l);
+        if (k.standard) {
+            k.standard->execution = exec;
+            k.standard->chamfer = s;
+        }
         k.dimensions = {{"b", b}, {"h", h}, {"l", l}, {"s", s}, {"t1", R.t1}, {"t2", R.t2}};
         return k;
     } catch (const PartFailure& e) {
@@ -221,7 +227,11 @@ kernel::Result<Key> makeKey(const KeySpec& spec) {
     }
 }
 
-PartData toPartData(const Key& key) { return PartData{key.shape, key.elementMap}; }
+PartData toPartData(const Key& key) {
+    PartData d{key.shape, key.elementMap};
+    d.standard = key.standard;
+    return d;
+}
 
 PartProperties toPartProperties(const Key& key) {
     PartProperties p;

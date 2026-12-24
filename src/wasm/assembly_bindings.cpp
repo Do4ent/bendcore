@@ -31,6 +31,7 @@
 #include <bendcore/assembly_v2/harness.hpp>
 #include <bendcore/assembly_v2/piping.hpp>
 #include <bendcore/assembly_v2/tolerance_chains.hpp>
+#include <bendcore/assembly_v2/standard_data.hpp>
 #include <bendcore/assembly_v2/standard_parts.hpp>
 #include <bendcore/assembly_v2/history.hpp>
 #include <bendcore/assembly_v2/interference.hpp>
@@ -2624,9 +2625,77 @@ val standardPartCatalog() {
             }
             x.set("lengths", lengths);
             x.set("defaultLengths", defaults);
+            // Check status and data level of the family and of every row (the loaded tables).
+            val rows = val::object();
+            if (const auto table = a::data::table(info.id)) {
+                x.set("level", std::string(a::data::toString(table->level)));
+                for (const a::data::TableRow& r : table->rows) {
+                    val row = val::object();
+                    row.set("verified", r.verification.verified);
+                    row.set("level", std::string(a::data::toString(r.level)));
+                    rows.set(r.designation, row);
+                }
+            }
+            x.set("rows", rows);
             list.call<void>("push", x);
         }
         return success(list);
+    });
+}
+
+// A table of the user or of the project over the built-in one (standard_data.hpp).
+val asmLoadStandardTable(std::string level, std::string text) {
+    return guarded([&] {
+        const auto at = a::data::dataLevelFromString(level);
+        if (!at || *at == a::data::DataLevel::BuiltIn) throw InputError("level must be 'user' or 'project'");
+        const a::data::LoadReport report = a::data::loadTable(*at, text);
+        val errors = val::array();
+        for (const std::string& e : report.errors) errors.call<void>("push", e);
+        val out = val::object();
+        out.set("ok", report.ok);
+        out.set("errors", errors);
+        out.set("tableId", report.tableId);
+        out.set("replaced", report.replaced);
+        out.set("added", report.added);
+        return success(out);
+    });
+}
+
+val asmClearStandardTables(std::string level) {
+    return guarded([&] {
+        const auto at = a::data::dataLevelFromString(level);
+        if (!at || *at == a::data::DataLevel::BuiltIn) throw InputError("level must be 'user' or 'project'");
+        a::data::clearLevel(*at);
+        return success(val(true));
+    });
+}
+
+val asmOutdatedStandardParts(std::uint32_t handle) {
+    return withSession(handle, [&](Session& s) {
+        val out = val::array();
+        for (a::DefinitionId id : f::outdatedStandardParts(s.history.document())) out.call<void>("push", id);
+        return success(out);
+    });
+}
+
+val asmUpdateStandardParts(std::uint32_t handle) {
+    return withSession(handle, [&](Session& s) {
+        if (s.context) throw InputError("finish editing the part in context first (asmContextClose)");
+        f::StandardUpdateReport report;
+        if (!f::outdatedStandardParts(s.history.document()).empty())
+            edit(s, "Update standard parts", [&](a::AssemblyDocument& d) { report = take(f::updateStandardParts(d)); });
+        val updated = val::array();
+        for (a::DefinitionId id : report.updated) updated.call<void>("push", id);
+        val notUpdated = val::array();
+        for (const std::string& e : report.failed) notUpdated.call<void>("push", e);
+        val broken = val::array();
+        for (a::MateId id : report.brokenMates) broken.call<void>("push", id);
+        val out = val::object();
+        out.set("state", stateToJs(s));
+        out.set("updated", updated);
+        out.set("failed", notUpdated);
+        out.set("brokenMates", broken);
+        return success(out);
     });
 }
 
@@ -3526,6 +3595,11 @@ val asmSensors(std::uint32_t handle) {
 // Built-in material library of the kernel (the same list as materialLibrary of the modeling
 // module): the component properties panel picks the material and its density from it.
 val asmMaterialLibrary() { return success(bendcore::wasm_analysis::materialsToJs()); }
+
+val asmLoadMaterials(std::string level, std::string text) {
+    auto count = bendcore::wasm_analysis::loadMaterials(level, text);
+    return count ? success(val(count.value())) : failure(count.error());
+}
 
 val asmDispose(std::uint32_t handle) {
     if (!sessions().erase(handle)) return failure("InvalidInput", "unknown assembly handle " + std::to_string(handle));
@@ -7371,6 +7445,11 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("standardPartCatalog", &standardPartCatalog);
     emscripten::function("standardPartDescribe", &standardPartDescribe);
     emscripten::function("asmMaterialLibrary", &asmMaterialLibrary);
+    emscripten::function("asmLoadMaterials", &asmLoadMaterials);
+    emscripten::function("asmLoadStandardTable", &asmLoadStandardTable);
+    emscripten::function("asmClearStandardTables", &asmClearStandardTables);
+    emscripten::function("asmOutdatedStandardParts", &asmOutdatedStandardParts);
+    emscripten::function("asmUpdateStandardParts", &asmUpdateStandardParts);
     emscripten::function("fastenerDescribe", &fastenerDescribe);
     emscripten::function("asmRegisterSource", &asmRegisterSource);
     emscripten::function("asmCreate", &asmCreate);

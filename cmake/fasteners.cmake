@@ -23,10 +23,15 @@ add_library(bendcore_fasteners STATIC
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/springs.cpp
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/shaft_connections.cpp
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/keys.cpp
-  ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/smart.cpp)
+  ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/smart.cpp
+  ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/standard_update.cpp
+  ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/data/standard_data.cpp)
+include(${CMAKE_CURRENT_LIST_DIR}/assembly_standard_data.cmake)
+bendcore_embed_data(bendcore_fasteners data/standards standard_table.schema.json standardTables)
 target_compile_features(bendcore_fasteners PUBLIC cxx_std_20)
 target_include_directories(bendcore_fasteners PUBLIC "${BENDCORE_FASTENERS_ROOT}/include")
-target_link_libraries(bendcore_fasteners PUBLIC bendcore_assembly_document)
+target_link_libraries(bendcore_fasteners PUBLIC bendcore_assembly_document bendcore_kernel_analysis)
+target_include_directories(bendcore_fasteners SYSTEM PRIVATE "${BENDCORE_FASTENERS_ROOT}/third_party")
 
 find_package(GTest QUIET)
 if(NOT GTest_FOUND)
@@ -63,3 +68,18 @@ add_test(NAME fasteners_checklist_current
   COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:bendcore_standard_checklist>
           -DDOC=${BENDCORE_FASTENERS_ROOT}/docs/qa/STANDARD_TABLES_CHECKLIST.md
           -P ${BENDCORE_FASTENERS_ROOT}/scripts/check_standard_checklist.cmake)
+
+# F5a: standard data — loading over the built-in tables, massKg, update of inserted parts.
+add_executable(test_standard_data ${BENDCORE_FASTENERS_ROOT}/tests/assembly_v2/test_standard_data.cpp)
+target_link_libraries(test_standard_data PRIVATE bendcore_fasteners GTest::gtest GTest::gtest_main)
+target_include_directories(test_standard_data SYSTEM PRIVATE "${BENDCORE_FASTENERS_ROOT}/third_party")
+target_compile_definitions(test_standard_data PRIVATE BENDCORE_SOURCE_DIR="${BENDCORE_FASTENERS_ROOT}")
+bendcore_add_test(fasteners_standard_data test_standard_data)
+
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME standard_data_schema
+    COMMAND ${Python3_EXECUTABLE} ${BENDCORE_FASTENERS_ROOT}/scripts/check_standard_data.py)
+else()
+  message(WARNING "Python 3 not found - the test standard_data_schema is not registered")
+endif()

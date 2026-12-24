@@ -163,3 +163,28 @@ test('the section plane with a slider clips the model and reports the section ar
   await expect(page.getByTestId('kernel-viewport')).toHaveAttribute('data-clipped', 'false');
   await expect(page.getByTestId('section-panel').getByTestId('section-slider')).toHaveCount(0);
 });
+
+test('a material of one’s own is checked, saved in the browser and used by the part', async ({ page }) => {
+  await page.getByTestId('material-custom-open').click();
+  await page.getByTestId('custom-material-name').fill('Latun L63');
+  await page.getByTestId('custom-material-density_kg_m3').fill('-5');
+  await page.getByTestId('custom-material-source').fill('test');
+  await page.getByTestId('custom-material-save').click();
+  await expect(page.getByTestId('custom-material-error')).toBeVisible();
+  expect((await state(page)).material.libraryCount).toBe(21);
+  await page.getByTestId('custom-material-density_kg_m3').fill('8500');
+  await page.getByTestId('custom-material-save').click();
+  await expect.poll(async () => (await state(page)).material).toEqual({ id: 'user_latun_l63', density: 8500, libraryCount: 22 });
+  await expect.poll(async () => (await state(page)).properties?.mass).toBeCloseTo(48000e-9 * 8500, 9);
+
+  const download = page.waitForEvent('download');
+  await page.getByTestId('doc-save').click();
+  const file = await (await download).path();
+
+  // Without the grade in the library the part keeps its density and says so.
+  await page.getByTestId('custom-material-remove').click();
+  await expect.poll(async () => (await state(page)).material.libraryCount).toBe(21);
+  await page.getByTestId('doc-open').setInputFiles(file);
+  await expect(page.getByTestId('material-missing')).toContainText('user_latun_l63');
+  await expect(page.getByTestId('density')).toHaveValue('8500');
+});

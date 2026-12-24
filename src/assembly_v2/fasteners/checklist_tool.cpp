@@ -1,12 +1,16 @@
-// Чек-лист сверки таблиц стандартных изделий (docs/qa/STANDARD_TABLES_CHECKLIST.md): печатает
-// в stdout каждую строку и поле таблиц, заложенных в код библиотеки, — сверяющий человек
-// сравнивает значение с официальным изданием. Значения берутся через те же функции, что строят
-// модели; чек-лист не хранит своих чисел. Запуск — scripts/gen_standard_checklist.sh.
+// Чек-лист сверки таблиц стандартных изделий и материалов (docs/qa/STANDARD_TABLES_CHECKLIST.md):
+// печатает в stdout каждое поле несверенных строк таблиц data/standards и data/materials, встроенных
+// в библиотеку, — сверяющий человек сравнивает значение с официальным изданием и ставит отметку в
+// JSON (verification строки). Строки со статусом verified не печатаются, а считаются. Значения берутся
+// через те же функции, что строят модели; чек-лист не хранит своих чисел. Запуск —
+// scripts/gen_standard_checklist.sh.
 
 #include <bendcore/assembly_v2/keys.hpp>
 #include <bendcore/assembly_v2/harness.hpp>
 #include <bendcore/assembly_v2/piping.hpp>
+#include <bendcore/assembly_v2/standard_data.hpp>
 #include <bendcore/assembly_v2/standard_parts.hpp>
+#include <bendcore/kernel/material.hpp>
 
 #include <iostream>
 #include <sstream>
@@ -27,6 +31,16 @@ std::string number(double v) {
 }
 
 int counter = 0;
+int checkedRows = 0;
+
+// A row that a person has checked is counted instead of printed.
+bool checked(const std::string& table, const std::string& row) {
+    const auto t = bendcore::assembly_v2::data::table(table);
+    const auto* r = t ? t->find(row) : nullptr;
+    if (!r || !r->verification.verified) return false;
+    ++checkedRows;
+    return true;
+}
 std::string standard;  // стандарт текущего раздела
 
 void section(const std::string& title, const std::string& std_, const std::string& note = "") {
@@ -42,6 +56,14 @@ void item(const std::string& row, const std::string& field, const std::string& v
 }
 void item(const std::string& row, const std::string& field, double value) { item(row, field, number(value)); }
 
+std::string tableOfName(FastenerStandard s) {
+    for (const std::string& id : bendcore::assembly_v2::data::tableIds()) {
+        const auto t = bendcore::assembly_v2::data::table(id);
+        if (t->kind == "fastener" && t->standards.front().designation == toString(s)) return id;
+    }
+    return {};
+}
+
 std::string joined(const std::vector<std::string>& v) {
     std::string s;
     for (const auto& x : v) s += (s.empty() ? "" : "; ") + x;
@@ -51,7 +73,7 @@ std::string joined(const std::vector<std::string>& v) {
 void fasteners() {
     section("Шаг резьбы и классы прочности", "ISO 261 / ГОСТ 8724");
     for (int d = 1; d <= 64; ++d)
-        if (auto p = coarsePitch(d)) {
+        if (auto p = coarsePitch(d); p && !checked("thread-pitch-metric", std::to_string(d))) {
             item("М" + std::to_string(d), "крупный шаг P", *p);
             std::vector<std::string> fine;
             for (double f : finePitches(d)) fine.push_back(number(f));
@@ -62,6 +84,7 @@ void fasteners() {
         const std::string name = toString(s);
         section(name, name);
         for (int d : info.sizes) {
+            if (checked(tableOfName(s), std::to_string(d))) continue;
             const std::string row = "d = " + std::to_string(d);
             switch (kindOf(s)) {
                 case FastenerKind::HexBolt: {
@@ -110,7 +133,10 @@ void fasteners() {
         }
     }
     section("Шпонки призматические", "ГОСТ 23360-78");
+    const auto keys = bendcore::assembly_v2::data::table("key-parallel-gost23360");
+    std::size_t index = 0;
     for (const KeyRow& r : keyTable()) {
+        if (checked(keys->tableId, keys->rows[index++].designation)) continue;
         const std::string row = "b×h = " + number(r.b) + "×" + number(r.h);
         item(row, "вал d свыше", r.dOver);
         item(row, "вал d до", r.dUpTo);
@@ -139,6 +165,7 @@ void standardParts() {
     for (const StandardFamilyInfo& info : standardFamilies()) {
         section("Стандартные изделия: " + info.id + " (" + info.standard + ")", info.standard, "Источник значений: " + info.source + ".");
         for (const std::string& key : standardDesignations(info.family)) {
+            if (checked(info.id, key)) continue;
             const auto dims = standardDimensions(info.family, key);
             if (!dims) {
                 std::cerr << "no dimensions for " << info.id << " " << key << "\n";
@@ -177,18 +204,40 @@ void pipelines() {
     for (const p::PipeStandard s : p::allPipeStandards()) {
         section(std::string("Трубы ") + p::standardName(s), p::standardName(s));
         for (const p::PipeSize& size : p::pipeSizes(s))
-            item(size.key, "D; s; Ду", number(size.D) + "; " + number(size.s) + "; " + std::to_string(size.dn));
+            if (!checked(std::string("pipe-") + p::toString(s), size.key))
+                item(size.key, "D; s; Ду", number(size.D) + "; " + number(size.s) + "; " + std::to_string(size.dn));
     }
     section("Отводы: радиус гиба по наружному диаметру", "ГОСТ 17375-2001");
-    for (const p::ElbowRow& r : p::elbowTable()) item("D " + number(r.D), "R", r.R);
+    {
+        std::size_t i = 0;
+        for (const p::ElbowRow& r : p::elbowTable())
+            if (!checked("elbow-gost17375", bendcore::assembly_v2::data::table("elbow-gost17375")->rows[i++].designation))
+                item("D " + number(r.D), "R", r.R);
+    }
     section("Тройники: размеры C и M", "ГОСТ 17376-2001");
-    for (const p::TeeRow& r : p::teeTable()) item("D " + number(r.D), "C; M", number(r.C) + "; " + number(r.M));
+    {
+        std::size_t i = 0;
+        for (const p::TeeRow& r : p::teeTable())
+            if (!checked("tee-gost17376", bendcore::assembly_v2::data::table("tee-gost17376")->rows[i++].designation))
+                item("D " + number(r.D), "C; M", number(r.C) + "; " + number(r.M));
+    }
     section("Переходы: длина H по большему диаметру", "ГОСТ 17378-2001");
-    for (const p::ReducerRow& r : p::reducerTable()) item("D " + number(r.D), "H", r.H);
+    {
+        std::size_t i = 0;
+        for (const p::ReducerRow& r : p::reducerTable())
+            if (!checked("reducer-gost17378", bendcore::assembly_v2::data::table("reducer-gost17378")->rows[i++].designation))
+                item("D " + number(r.D), "H", r.H);
+    }
     section("Заглушки: высота H", "ГОСТ 17379-2001");
-    for (const p::CapRow& r : p::capTable()) item("D " + number(r.D), "H", r.H);
+    {
+        std::size_t i = 0;
+        for (const p::CapRow& r : p::capTable())
+            if (!checked("cap-gost17379", bendcore::assembly_v2::data::table("cap-gost17379")->rows[i++].designation))
+                item("D " + number(r.D), "H", r.H);
+    }
     section("Фланцы приварные плоские, тип 01", "ГОСТ 33259-2015");
     for (const p::FlangeRow& r : p::flangeTable())
+        if (!checked("flange-gost33259", "DN" + std::to_string(r.dn) + "-PN" + std::to_string(r.pn)))
         item("Ду" + std::to_string(r.dn) + " PN" + std::to_string(r.pn), "D; D1; b; d; n",
              number(r.D) + "; " + number(r.D1) + "; " + number(r.b) + "; " + number(r.d) + "; " + std::to_string(r.n));
 }
@@ -204,16 +253,37 @@ void harnessTables() {
     item("кабель", "толщина оболочки по умолчанию, мм", h::kDefaultJacket);
 }
 
+// Materials (data/materials, docs/kernel/ANALYSIS.md).
+void materialGrades() {
+    namespace k = bendcore::kernel;
+    for (const k::Material& m : k::builtInMaterials()) {
+        if (m.verified) {
+            ++checkedRows;
+            continue;
+        }
+        section("Материал " + m.id + " (" + m.name + ")", m.standard.empty() ? m.name : m.standard, "Источник значений: " + m.source + ".");
+        item(m.id, "обозначение по стандарту", m.designation.empty() ? "не заполнено" : k::materialDesignation(m));
+        item(m.id, "плотность, кг/м³", m.density);
+        if (m.youngModulus) item(m.id, "E, МПа", *m.youngModulus);
+        if (m.poissonRatio) item(m.id, "ν", *m.poissonRatio);
+        if (m.yieldStrength) item(m.id, "предел текучести, МПа", *m.yieldStrength);
+        if (m.thermalConductivity) item(m.id, "теплопроводность, Вт/(м·К)", *m.thermalConductivity);
+    }
+}
+
 int main() {
-    std::cout << "# Чек-лист сверки таблиц стандартных изделий\n\n"
-                 "Файл создан `scripts/gen_standard_checklist.sh` из таблиц в коде — вручную не править. Все значения\n"
-                 "записаны по памяти без доступа к текстам стандартов (`verified = false`). Сверяющий сравнивает\n"
-                 "значение с действующей редакцией стандарта, вписывает номер пункта (таблицы) и ставит отметку.\n"
-                 "Расхождения исправляются в `src/assembly_v2/fasteners/` (трубопроводы — `src/assembly_v2/piping/tables.cpp`), затем чек-лист создаётся заново.\n";
+    std::cout << "# Чек-лист сверки таблиц стандартных изделий и материалов\n\n"
+                 "Файл создан `scripts/gen_standard_checklist.sh` из `data/standards/*.json` и `data/materials/*.json` —\n"
+                 "вручную не править. Значения записаны по памяти без доступа к текстам стандартов. Сверяющий\n"
+                 "сравнивает значение с действующей редакцией стандарта и записывает в `verification` строки JSON\n"
+                 "`verified`, `verifiedBy`, `verifiedAt`, `clause`; расхождения исправляет там же и увеличивает\n"
+                 "`tableVersion` (`docs/assembly/STANDARD_DATA.md`). Здесь перечислены только несверенные строки.\n"
+                 "Провода жгута — константы кода (`src/assembly_v2/harness/`).\n";
     fasteners();
     standardParts();
     pipelines();
     harnessTables();
-    std::cout << "\nВсего значений: " << counter << ".\n";
+    materialGrades();
+    std::cout << "\nСверенных строк (в список не входят): " << checkedRows << ".\n\nВсего значений: " << counter << ".\n";
     return 0;
 }

@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """Check data/standards and data/materials (docs/assembly/STANDARD_DATA.md). Standard library only.
 
-1. Every JSON file against its schema (the subset of draft 2020-12 the schemas use) and the
-   uniqueness of designations and material ids.
-2. Row counts and values against a fresh parse of the C++ sources (human-entered fields ignored).
-3. Every value against docs/qa/STANDARD_TABLES_CHECKLIST.md, which the compiled C++ library
-   prints: an oracle that does not depend on this parser. Derived values (springs, involute
-   splines, screws) are recomputed from the JSON by the formulas of the code.
+Every JSON file against its schema (the subset of draft 2020-12 the schemas use; the same rules as
+kernel::jsonSchemaViolations in C++), the uniqueness of designations and material ids, the names of
+the files and the order of the verification fields. The values themselves are checked by a person
+(docs/qa/STANDARD_TABLES_CHECKLIST.md, generated from these files by scripts/gen_standard_checklist.sh).
 Exit code 0 - all checks pass, 1 - otherwise.
 """
 import collections
@@ -15,10 +13,9 @@ import math
 import re
 import sys
 
-sys.dont_write_bytecode = True
-import export_standard_tables as export  # noqa: E402
+from pathlib import Path
 
-ROOT = export.ROOT
+ROOT = Path(__file__).resolve().parent.parent
 errors = []
 
 
@@ -109,194 +106,30 @@ def load(folder, schema_name):
     return documents
 
 
-# --------------------------------------------------------------------------- re-parse
-
-def stripped(item, human):
-    return {k: v for k, v in item.items() if k not in human}
-
-
-def compare_sources(standards, materials):
-    for label, actual, expected, list_name, ident, human, header_human in (
-            ("standards", standards, export.standard_documents(), "rows", "designation", export.HUMAN_ROW,
-             ("rows", "verification", "tableVersion")),
-            ("materials", materials, export.material_documents(), "materials", "id", export.HUMAN_MATERIAL, ("materials",))):
-        for name in sorted(set(actual) ^ set(expected)):
-            errors.append("%s: %s" % (name, "file is missing" if name in expected else "no such table in the C++ sources"))
-        for name in sorted(set(actual) & set(expected)):
-            a, e = actual[name], expected[name]
-            if stripped(a, header_human) != stripped(e, header_human):
-                errors.append("%s: table header differs from the C++ sources" % name)
-            have, want = a.get(list_name, []), e[list_name]
-            if [r.get(ident) for r in have] != [r[ident] for r in want]:
-                errors.append("%s: %d entries, C++ has %d, or the order differs" % (name, len(have), len(want)))
-                continue
-            for x, y in zip(have, want):
-                # Designation fields of a material may be completed by a person; the exported ones must stay.
-                extra = [k for k in ("designation", "standard") if list_name == "materials" and k in y and x.get(k) != y[k]]
-                if stripped(x, human) != stripped(y, human) or extra:
-                    errors.append("%s: %s differs from the C++ sources" % (name, y[ident]))
-
-
-# --------------------------------------------------------------------------- checklist oracle
-
-def number(v):
-    return ("%.10g" % v).replace(".", ",")
-
-
-def joined(values):
-    return "; ".join(values)
-
-
-def derived(table_id, v):
-    """Dimensions that standardDimensions() returns, rebuilt from the stored table values."""
-    if table_id.startswith("spring-") and not table_id.startswith("spring-washer"):
-        d, D1, n = v["d"], v["D1"], v["n"]
-        D = D1 - d
-        C = D / d
-        k = (4 * C - 1) / (4 * C - 4) + 0.615 / C
-        c1 = 78500.0 * math.pow(d, 4) / (8 * D * D * D)
-        F3 = math.pi * d * d * d * 560.0 / (8 * D * k)
-        out = [("d", d), ("D1", D1), ("D", D), ("n", n), ("c1", c1), ("F3", F3), ("s31", F3 / c1)]
-        if table_id == "spring-compression":
-            t = d + F3 / c1
-            return out + [("n1", n + 2), ("t", t), ("l0", n * t + 1.5 * d), ("l3", (n + 1.5) * d)]
-        R = (D1 - d) / 2
-        return out + [("n1", n), ("t", d * 1.002), ("l0", n * d * 1.002 + 2 * d + 4 * R - d)]
-    if table_id.startswith("spline-involute"):
-        D, m, z = v["D"], v["m"], v["z"]
-        s = math.pi * m / 2 + 2 * ((D - m * z - 1.1 * m) / 2) * math.tan(math.pi / 6)
-        return [("D", D), ("m", m), ("z", z), ("dp", m * z), ("db", m * z * math.cos(math.pi / 6)), ("s", s),
-                ("da", D - 0.2 * m), ("df", D - 2.2 * m), ("Da", D - 2 * m)]
-    out = list(v.items())
-    if table_id == "set-screw-cone":
-        out.append(("dt", 0.1 * v["d"]))
-    if table_id == "castle-nut":
-        out.insert(2, ("D1", v["d"] - 1.082532 * v["P"]))
-    if table_id == "woodruff-key":
-        out.append(("l", 2 * math.sqrt(v["h"] * (v["D"] - v["h"]))))
-    return out
-
-
-def expected_items(standards):
-    """Multiset of (section title, row, field, value) the checklist must contain."""
-    tables = {d["tableId"]: d for d in standards.values()}
-    items = collections.Counter()
-
-    def add(section, row, field, value):
-        items[(section, row, field, value if isinstance(value, str) else number(value))] += 1
-
-    pitch = "Шаг резьбы и классы прочности"
-    for r in tables["thread-pitch-metric"]["rows"]:
-        label = "М" + r["designation"]
-        add(pitch, label, "крупный шаг P", r["values"]["P"])
-        if "finePitches" in r:
-            add(pitch, label, "мелкие шаги", joined(number(x) for x in r["finePitches"]))
-    for _, table_id, _, _, fields in export.FASTENERS:
-        t = tables[table_id]
-        section = t["standards"][0]["designation"]
-        for r in t["rows"]:
-            row = "d = " + r["designation"]
-            for field in fields[1:]:
-                if field in r["values"]:
-                    add(section, row, "e min" if field == "eMin" else field, r["values"][field])
-            if r.get("strengthClasses"):
-                add(section, row, "классы прочности", joined(r["strengthClasses"]))
-    keys = tables["key-parallel-gost23360"]
-    names = (("dOver", "вал d свыше"), ("dUpTo", "вал d до"), ("t1", "t1"), ("t2", "t2"), ("sMin", "s min"),
-             ("sMax", "s max"), ("lMin", "l min"), ("lMax", "l max"))
-    for r in keys["rows"]:
-        row = "b×h = %s×%s" % (number(r["values"]["b"]), number(r["values"]["h"]))
-        for key, field in names:
-            add("Шпонки призматические", row, field, r["values"][key])
-    add("Шпонки призматические", "ряд длин", "l", joined(number(x) for x in keys["lengths"]))
-
-    for name, fid, std, _ in export.family_registry():
-        section = "Стандартные изделия: %s (%s)" % (fid, std)
-        for r in tables[fid]["rows"]:
-            key = r["designation"]
-            add(section, key, "обозначение типоразмера", key)
-            for field, value in derived(fid, r["values"]):
-                add(section, key, field, value)
-            if "lengths" in r:
-                add(section, key, "ряд длин", joined(number(x) for x in r["lengths"]))
-
-    for table_id, t in tables.items():
-        std = t["standards"][0]["designation"]
-        for r in t["rows"]:
-            v = r["values"]
-            if t["kind"] == "pipe":
-                add("Трубы " + std, r["designation"], "D; s; Ду", "%s; %s; %d" % (number(v["D"]), number(v["s"]), v["dn"]))
-    for table_id, section, fields in (("elbow-gost17375", "Отводы: радиус гиба по наружному диаметру", ("R",)),
-                                      ("tee-gost17376", "Тройники: размеры C и M", ("C", "M")),
-                                      ("reducer-gost17378", "Переходы: длина H по большему диаметру", ("H",)),
-                                      ("cap-gost17379", "Заглушки: высота H", ("H",))):
-        for r in tables[table_id]["rows"]:
-            add(section, "D " + number(r["values"]["D"]), "; ".join(fields), joined(number(r["values"][f]) for f in fields))
-    for r in tables["flange-gost33259"]["rows"]:
-        v = r["values"]
-        add("Фланцы приварные плоские, тип 01", "Ду%d PN%d" % (v["dn"], v["pn"]), "D; D1; b; d; n",
-            joined(number(v[f]) for f in ("D", "D1", "b", "d", "n")))
-    return items
-
-
-def compare_checklist(standards):
-    text = (ROOT / "docs/qa/STANDARD_TABLES_CHECKLIST.md").read_text(encoding="utf-8")
-    actual, section = collections.Counter(), None
-    masses = outside = total = 0
-    for line in text.split("\n"):
-        if line.startswith("## "):
-            section = line[3:]
-            continue
-        cells = [c.strip() for c in line.split("|")]
-        if len(cells) < 8 or not cells[1].isdigit():
-            continue
-        total += 1
-        if section.startswith(("Провода жгута", "Жгут:")):
-            outside += 1  # harness tables are not part of this export
-        elif cells[3].startswith("масса 1 шт."):
-            masses += 1  # computed from the OCCT model, not a table value
-        else:
-            actual[(section, cells[2], cells[3], cells[4])] += 1
-    stated = int(re.search(r"Всего значений: (\d+)", text).group(1))
-    if stated != total:
-        errors.append("checklist: states %d values, %d rows read" % (stated, total))
-    expected = expected_items(standards)
-    for label, difference in (("in the C++ checklist, not in JSON", actual - expected),
-                              ("in JSON, not in the C++ checklist", expected - actual)):
-        for item, count in sorted(difference.items())[:20]:
-            errors.append("checklist: %s: %s (x%d)" % (label, " | ".join(item), count))
-        if len(difference) > 20:
-            errors.append("checklist: %s: %d more" % (label, len(difference) - 20))
-    matched = sum((actual & expected).values())
-    return "checklist: %d of %d values match; skipped %d model masses, %d harness values" % (
-        matched, sum(actual.values()), masses, outside)
+def check():
+    standards = load("data/standards", "standard_table.schema.json")
+    materials = load("data/materials", "material_set.schema.json")
+    for name, doc in standards.items():
+        if Path(name).stem != doc.get("tableId"):
+            errors.append("%s: the file name must be the tableId" % name)
+    ids = collections.Counter(m.get("id") for doc in materials.values() for m in doc.get("materials", []))
+    errors.extend("data/materials: duplicate id %s" % i for i, n in ids.items() if n > 1)
+    for name, doc in materials.items():
+        errors.extend("%s: %s is not of category %s" % (name, m.get("id"), doc.get("category"))
+                      for m in doc.get("materials", []) if m.get("category") != doc.get("category"))
+    rows = [r for d in standards.values() for r in d.get("rows", [])]
+    grades = [m for d in materials.values() for m in d.get("materials", [])]
+    print("standards: %d tables, %d rows, %d verified" % (
+        len(standards), len(rows), sum(r.get("verification", {}).get("verified") is True for r in rows)))
+    print("materials: %d files, %d grades, %d verified, %d with designation" % (
+        len(materials), len(grades), sum(m.get("verified") is True for m in grades), sum("designation" in m for m in grades)))
 
 
 def main():
-    standards = load("data/standards", "standard_table.schema.json")
-    materials = load("data/materials", "material_set.schema.json")
-    ids = collections.Counter(m.get("id") for d in materials.values() for m in d.get("materials", []))
-    errors.extend("data/materials: duplicate id %s" % i for i, n in ids.items() if n > 1)
-    for name, doc in list(standards.items()) + list(materials.items()):
-        stem = name.rsplit("/", 1)[1][:-5]
-        if doc.get("tableId", doc.get("category")) != stem:
-            errors.append("%s: file name does not match tableId/category" % name)
-    oracle = "checklist: not compared (schema errors)"
-    if not errors:
-        compare_sources(standards, materials)
-        oracle = compare_checklist(standards)
-    families = sum(d.get("kind") == "standardPart" for d in standards.values())
-    rows = sum(len(d.get("rows", [])) for d in standards.values())
-    verified = sum(r.get("verification", {}).get("verified") is True for d in standards.values() for r in d.get("rows", []))
-    count = sum(len(d.get("materials", [])) for d in materials.values())
-    print("standards: %d tables (%d standard part families), %d rows, %d verified" % (len(standards), families, rows, verified))
-    print("materials: %d files, %d grades, %d verified, %d with designation" % (
-        len(materials), count, sum(m.get("verified") is True for d in materials.values() for m in d.get("materials", [])),
-        sum("designation" in m for d in materials.values() for m in d.get("materials", []))))
-    print(oracle)
+    check()
     for e in errors:
-        print("ERROR " + e)
-    print("FAIL: %d problems" % len(errors) if errors else "OK")
+        print(e)
+    print("OK" if not errors else "%d errors" % len(errors))
     return 1 if errors else 0
 
 

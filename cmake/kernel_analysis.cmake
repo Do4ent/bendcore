@@ -30,12 +30,15 @@ endif()
 
 add_library(bendcore_kernel_analysis STATIC
   ${BENDCORE_KERNEL_ANALYSIS_ROOT}/src/kernel/analysis/material.cpp
+  ${BENDCORE_KERNEL_ANALYSIS_ROOT}/src/kernel/analysis/json_schema.cpp
   ${BENDCORE_KERNEL_ANALYSIS_ROOT}/src/kernel/analysis/mass_properties.cpp
   ${BENDCORE_KERNEL_ANALYSIS_ROOT}/src/kernel/analysis/mesh_export.cpp
   ${BENDCORE_KERNEL_ANALYSIS_ROOT}/src/kernel/analysis/zip_archive.cpp
   ${BENDCORE_KERNEL_ANALYSIS_ROOT}/src/kernel/analysis/measure.cpp
   ${BENDCORE_KERNEL_ANALYSIS_ROOT}/src/kernel/analysis/section.cpp
   ${BENDCORE_KERNEL_ANALYSIS_ROOT}/src/kernel/analysis/reference_mesh.cpp)
+include(${CMAKE_CURRENT_LIST_DIR}/assembly_standard_data.cmake)
+bendcore_embed_data(bendcore_kernel_analysis data/materials material_set.schema.json materialSets)
 target_compile_features(bendcore_kernel_analysis PUBLIC cxx_std_20)
 target_include_directories(bendcore_kernel_analysis PUBLIC "${BENDCORE_KERNEL_ANALYSIS_ROOT}/include")
 # nlohmann/json.hpp (MIT) for the material JSON.

@@ -641,6 +641,8 @@ export class DrawingKernel {
   setFont(fontBytes: Uint8Array, source?: string): { postScriptName: string; glyphs: number };
   /** Built-in material library of the kernel (the list of the part page). */
   materials(): { id: string; name: string; category: string; density: number; color: [number, number, number]; source: string; verified: boolean }[];
+  /** Materials of the user or project level ('bendcore-materials' text; '' clears the level). */
+  loadMaterials(level: 'user' | 'project', text: string): number;
   createFromPart(partJson: string, options?: CreateOptions): DrawingHandle;
   createFromAssembly(assemblyJson: string, options?: CreateOptions): DrawingHandle;
   load(drawingJson: string, modelJson: string): { drawing: DrawingHandle; report: UpdateReport };

@@ -6,6 +6,7 @@
 // computed by the formulas below. Everything requires checking (docs/assembly/FASTENERS.md, 15).
 
 #include "families_geometry.hpp"
+#include "table_access.hpp"
 
 #include <bendcore/modeling/curves.hpp>
 
@@ -37,30 +38,13 @@ constexpr double kClosedPitch = 1.002;
 struct SpringRow {
     double d, D1;
     int n;  // working coils
-    std::string key() const { return numberKey(d) + "x" + numberKey(D1) + "x" + std::to_string(n); }
 };
 
-const std::vector<SpringRow>& springRows() {
-    static const std::vector<SpringRow> t = [] {
-        std::vector<SpringRow> out;
-        for (auto [d, D1] : {std::pair{0.5, 5.0}, {0.8, 8.0}, {1.0, 10.0}, {1.2, 12.0}, {1.6, 16.0}, {2.0, 20.0},
-                             {2.5, 22.0}, {3.0, 28.0}, {4.0, 40.0}, {5.0, 45.0}, {6.0, 55.0}})
-            for (int n : {4, 6, 10}) out.push_back({d, D1, n});
-        return out;
-    }();
-    return t;
-}
-
-const SpringRow* springRow(const std::string& key) {
-    for (const SpringRow& r : springRows())
-        if (r.key() == key) return &r;
-    return nullptr;
-}
-
-std::vector<std::string> springKeys() {
-    std::vector<std::string> out;
-    for (const SpringRow& r : springRows()) out.push_back(r.key());
-    return out;
+// Row of data/standards/spring-compression.json or spring-extension.json.
+std::optional<SpringRow> springRow(StandardFamily family, const std::string& key) {
+    const auto r = tableRow(family, key);
+    if (!r) return std::nullopt;
+    return SpringRow{r->number("d"), r->number("D1"), static_cast<int>(r->number("n"))};
 }
 
 // Common values of GOST 13765: mean diameter D, stiffness of one coil c1 (N/mm), the largest force
@@ -74,7 +58,7 @@ Dims springBase(const SpringRow& r) {
 }
 
 Dims compressionDims(const std::string& key) {
-    const SpringRow* r = springRow(key);
+    const auto r = springRow(StandardFamily::CompressionSpring, key);
     if (!r) return {};
     Dims out = springBase(*r);
     const double t = r->d + dimOf(out, "s31");
@@ -92,7 +76,7 @@ double extensionLength(const SpringRow& r) {
 }
 
 Dims extensionDims(const std::string& key) {
-    const SpringRow* r = springRow(key);
+    const auto r = springRow(StandardFamily::ExtensionSpring, key);
     if (!r) return {};
     Dims out = springBase(*r);
     out.emplace_back("n1", r->n);
@@ -183,7 +167,7 @@ TopoDS_Shape compressionShape(double d, double R, double n, double support, doub
 }
 
 void buildCompression(StandardPart& p, const std::string& key, double) {
-    const SpringRow& row = *springRow(key);
+    const SpringRow row = *springRow(StandardFamily::CompressionSpring, key);
     const Dims dims = compressionDims(key);
     p.shape = compressionShape(row.d, dimOf(dims, "D") / 2, row.n, 2.0, dimOf(dims, "t"));
 
@@ -196,7 +180,7 @@ void buildCompression(StandardPart& p, const std::string& key, double) {
 }
 
 void buildExtension(StandardPart& p, const std::string& key, double) {
-    const SpringRow& row = *springRow(key);
+    const SpringRow row = *springRow(StandardFamily::ExtensionSpring, key);
     const Dims dims = extensionDims(key);
     const double d = row.d, R = dimOf(dims, "D") / 2, t = dimOf(dims, "t"), H = row.n * t, dz = d;
 
@@ -253,8 +237,8 @@ void buildExtension(StandardPart& p, const std::string& key, double) {
 const std::vector<FamilyModel>& springFamilies() {
     using F = StandardFamily;
     static const std::vector<FamilyModel> t{
-        {F::CompressionSpring, springKeys, compressionDims, nullptr, nullptr, buildCompression},
-        {F::ExtensionSpring, springKeys, extensionDims, nullptr, nullptr, buildExtension},
+        {F::CompressionSpring, keysOf<F::CompressionSpring>, compressionDims, nullptr, nullptr, buildCompression},
+        {F::ExtensionSpring, keysOf<F::ExtensionSpring>, extensionDims, nullptr, nullptr, buildExtension},
     };
     return t;
 }

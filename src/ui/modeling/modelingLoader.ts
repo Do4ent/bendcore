@@ -5,6 +5,7 @@
 // talks to the JS API (bendcore_modeling_api.mjs) through WasmClient: every call returns a Promise.
 
 import type { ModelingKernel } from '../../wasm/bendcore_modeling_api.mjs';
+import { applyDataLibraries } from '../app/dataLibrary';
 import { startWasmWorker } from '../worker/startWorker';
 import type { WasmClient } from '../worker/wasmClient';
 
@@ -13,6 +14,8 @@ export function defaultModelingBaseUrl(): string {
   return new URL('modeling/', document.baseURI).href;
 }
 
-export function loadModelingFrom(baseUrl: string): Promise<WasmClient<ModelingKernel>> {
-  return startWasmWorker<ModelingKernel>('modeling', baseUrl);
+export async function loadModelingFrom(baseUrl: string): Promise<WasmClient<ModelingKernel>> {
+  const client = await startWasmWorker<ModelingKernel>('modeling', baseUrl);
+  await applyDataLibraries(client.root);
+  return client;
 }

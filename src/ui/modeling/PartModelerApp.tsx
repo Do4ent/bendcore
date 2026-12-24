@@ -53,6 +53,7 @@ import type {
 } from '../../wasm/bendcore_modeling_api.mjs';
 import KernelViewport from '../kernel/KernelViewport';
 import type { BodyPick, EdgePick, FacePick, KernelViewportHandle, MeshPick, PickMode, ReferenceMeshDisplay, VertexPick } from '../kernel/KernelViewport';
+import { CustomMaterialPanel } from '../app/CustomMaterialPanel';
 import { SelectionPanel } from '../kernel/SelectionPanel';
 import { useElementSelection } from '../kernel/useElementSelection';
 import type { BoxResult, SelectOp } from '../kernel/selection';
@@ -1033,6 +1034,25 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
         setDensity(String(m.density));
       }
     }
+    await refresh();
+    await takeSnapshot(doc).catch(() => undefined);
+  };
+
+  const [customMaterials, setCustomMaterials] = useState(false);
+
+  /** The user's library has changed: the list, and the saved grade with its density. */
+  const reloadMaterials = async (chosen: string | null) => {
+    const client = kernel;
+    const doc = docRef.current;
+    if (!client || !doc) return;
+    const list = await client.root.materials();
+    setMaterials(list);
+    const m = chosen ? list.find((x) => x.id === chosen) : undefined;
+    if (!m) return;
+    materialRef.current = m.id;
+    setMaterialId(m.id);
+    densityRef.current = String(m.density);
+    setDensity(String(m.density));
     await refresh();
     await takeSnapshot(doc).catch(() => undefined);
   };
@@ -2338,7 +2358,25 @@ const PartModelerApp: React.FC<EditorHostProps> = ({ active = true, initial = nu
                         ))}
                       </optgroup>
                     ))}
+                    {materialId !== CUSTOM_MATERIAL && !materials.some((m) => m.id === materialId) && (
+                      <option value={materialId}>{materialId}</option>
+                    )}
                   </select>
+                  {materialId !== CUSTOM_MATERIAL && materials.length > 0 && !materials.some((m) => m.id === materialId) && (
+                    <p role="alert" data-testid="material-missing">
+                      {t('part.material.missing', { id: materialId })}
+                    </p>
+                  )}
+                  <button type="button" data-testid="material-custom-open" disabled={status !== 'ready' || busyPanel} onClick={() => setCustomMaterials((v) => !v)}>
+                    {t('material.custom.open')}
+                  </button>
+                  {customMaterials && kernel && (
+                    <CustomMaterialPanel
+                      target={kernel.root}
+                      onClose={() => setCustomMaterials(false)}
+                      onChanged={(id) => void reloadMaterials(id)}
+                    />
+                  )}
                 </dd>
                 <dt>{t('part.density')}</dt>
                 <dd>

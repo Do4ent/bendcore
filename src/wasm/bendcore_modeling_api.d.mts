@@ -1423,6 +1423,8 @@ export class ModelingKernel {
   projectVariablesToFile(set: ProjectVariableSetSpec): string;
   projectVariablesFromFile(text: string): ProjectVariableSetView;
   materials(): LibraryMaterial[];
+  /** Materials of the user or project level ('bendcore-materials' text; '' clears the level). */
+  loadMaterials(level: 'user' | 'project', text: string): number;
   loadDocument(json: string): { document: PartDocumentHandle; report: RebuildReport; material: PartMaterial | null };
 }
 

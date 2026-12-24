@@ -23,7 +23,7 @@ std::string massText(double kg) {
 }
 
 const kernel::Material* builtIn(const std::string& id) {
-    for (const kernel::Material& m : kernel::builtInMaterials())
+    for (const kernel::Material& m : kernel::materialCatalogue())
         if (m.id == id) return &m;
     return nullptr;
 }

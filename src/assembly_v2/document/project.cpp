@@ -240,6 +240,7 @@ const char* toString(FileKind kind) noexcept {
         case FileKind::Drawing: return "drawing";
         case FileKind::Variables: return "variables";
         case FileKind::Geometry: return "geometry";
+        case FileKind::Data: return "data";
         case FileKind::Other: return "other";
     }
     return "other";
@@ -252,6 +253,9 @@ FileKind fileKind(const ProjectFile& file) {
         if (format == "bendcore-part") return FileKind::Part;
         if (format == "bendcore-drawing-file" || format == "bendcore-drawing") return FileKind::Drawing;
         if (format == "bendcore-variables") return FileKind::Variables;
+        // Materials and standard tables of the project (docs/assembly/STANDARD_DATA.md).
+        if (format == "bendcore-materials" || format == "bendcore-material-set" || format == "bendcore-standard-table")
+            return FileKind::Data;
     }
     const std::string low = lower(file.path);
     for (const char* ext : {".step", ".stp", ".iges", ".igs", ".brep", ".stl"})
@@ -380,6 +384,9 @@ Result<std::string> pack(const std::vector<ProjectFile>& files, const std::strin
             }
         }
     };
+    // The data files of the project go with it: nothing refers to them.
+    for (const ProjectFile& f : files)
+        if (fileKind(f) == FileKind::Data && taken.insert(f.path).second) queue.push_back(f.path);
     follow();
     if (options.drawings) {
         for (const Reference& r : refs.value()) {

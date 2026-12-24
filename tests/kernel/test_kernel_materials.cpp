@@ -145,8 +145,58 @@ TEST(Materials, ValidationAndParseErrors) {
         R"({"id":"bad","name":"Bad","category":"other","density_kg_m3":0}]})");
     EXPECT_FALSE(r.ok());
     EXPECT_EQ(lib.materials().size(), before);
-    EXPECT_EQ(lib.addUserMaterialsFromJson(R"({"format":"bendcore-materials","version":2,"materials":[]})")
+    EXPECT_EQ(lib.addUserMaterialsFromJson(R"({"format":"bendcore-materials","version":3,"materials":[]})")
                   .error()
                   .code,
               ErrorCode::Unsupported);
+}
+
+TEST(Materials, Version2KeepsDesignationAndVersion1IsStillRead) {
+    MaterialLibrary lib = MaterialLibrary::withBuiltIns();
+    ASSERT_TRUE(lib.addUserMaterialsFromJson(
+                       R"({"format":"bendcore-materials","version":1,"materials":[{"id":"old","name":"Old","category":"other","density_kg_m3":1500}]})")
+                    .ok());
+    EXPECT_EQ(lib.find("old")->version, 1);
+    Material m = *lib.find("old");
+    m.id = "new";
+    m.designation = "Сталь 40Х";
+    m.standard = "ГОСТ 4543";
+    m.edition = "2016";
+    ASSERT_TRUE(lib.add(m).ok());
+    EXPECT_NE(lib.userMaterialsToJson().find("\"version\": 2"), std::string::npos);
+    MaterialLibrary other = MaterialLibrary::withBuiltIns();
+    ASSERT_TRUE(other.addUserMaterialsFromJson(lib.userMaterialsToJson()).ok());
+    EXPECT_EQ(*other.find("new"), *lib.find("new"));
+    m.id = "bad";
+    m.edition = "16";
+    EXPECT_EQ(lib.add(m).error().code, ErrorCode::InvalidInput);
+}
+
+TEST(Materials, ProjectOverUserOverBuiltIn) {
+    const auto document = [](const char* density, const char* name) {
+        return std::string(R"({"format":"bendcore-materials","version":2,"materials":[{"id":"steel_45","name":")") + name +
+               R"(","category":"steel","density_kg_m3":)" + density + R"(,"designation":"Сталь 45","standard":"ГОСТ 1050","edition":"2013"}]})";
+    };
+    EXPECT_STREQ(materialOrigin("steel_45"), "builtin");
+    EXPECT_EQ(materialTitle("steel_45"), "Сталь 45 ГОСТ 1050");
+    ASSERT_TRUE(loadMaterialLevel(MaterialLevel::Project, document("7801", "Project")).ok());
+    ASSERT_TRUE(loadMaterialLevel(MaterialLevel::User, document("7802", "User")).ok());
+    EXPECT_EQ(findMaterial("steel_45")->density, 7801);
+    EXPECT_STREQ(materialOrigin("steel_45"), "project");
+    EXPECT_EQ(materialTitle("Project"), "Сталь 45 ГОСТ 1050-2013");
+    EXPECT_EQ(materialTitle("Сталь 45"), "Сталь 45 ГОСТ 1050-2013");
+    EXPECT_EQ(materialTitle("Бронза по чертежу"), "Бронза по чертежу");
+    clearMaterialLevel(MaterialLevel::Project);
+    EXPECT_EQ(findMaterial("steel_45")->density, 7802);
+    EXPECT_FALSE(loadMaterialLevel(MaterialLevel::User, "{}").ok());
+    EXPECT_EQ(findMaterial("steel_45")->density, 7802) << "a bad document changes nothing";
+    clearMaterialLevel(MaterialLevel::User);
+    EXPECT_EQ(findMaterial("steel_45")->density, 7826);
+    EXPECT_EQ(materialCatalogue().size(), builtInMaterials().size());
+}
+
+// The compiled-in files conform to their schema.
+TEST(Materials, BuiltInSetsPassTheSchema) {
+    for (const Material& m : builtInMaterials()) EXPECT_TRUE(validateMaterial(m).ok()) << m.id;
+    EXPECT_EQ(builtInMaterials().size(), 21u);
 }

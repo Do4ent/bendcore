@@ -90,6 +90,11 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/modeling_document.test.mjs"
             --module "${BENDCORE_WASM_MODELING_OUT}")
   set_tests_properties(wasm_modeling_document PROPERTIES TIMEOUT 600)
+  # Materials of the user and project levels (F5a, docs/kernel/ANALYSIS.md, section 1).
+  add_test(NAME wasm_modeling_material_library
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/material_library.test.mjs"
+            --module "${BENDCORE_WASM_MODELING_OUT}")
+  set_tests_properties(wasm_modeling_material_library PROPERTIES TIMEOUT 600)
   # Fillet, chamfer, shell of level 2 (PART_LEVEL2_PLAN A2): volumes against formulas, v7, errors.
   add_test(NAME wasm_dress_up_level2
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/dress_up_level2.test.mjs"

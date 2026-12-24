@@ -7,6 +7,7 @@
 // same glyphs as the PDF. The page talks to the JS API (bendcore_drawing_api.mjs) through
 // WasmClient: every call returns a Promise.
 
+import { applyDataLibraries } from '../app/dataLibrary';
 import type { DrawingKernel } from '../../wasm/bendcore_drawing_api.mjs';
 import { startWasmWorker } from '../worker/startWorker';
 import type { WasmClient } from '../worker/wasmClient';
@@ -44,5 +45,6 @@ export function loadPageFont(baseUrl: string): Promise<void> {
 
 export async function loadDrawingFrom(baseUrl: string): Promise<WasmClient<DrawingKernel>> {
   const [client] = await Promise.all([startWasmWorker<DrawingKernel>('drawing', baseUrl), loadPageFont(baseUrl)]);
+  await applyDataLibraries(client.root);
   return client;
 }

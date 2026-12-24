@@ -1,12 +1,21 @@
 #include <bendcore/kernel/material.hpp>
 
+#include <bendcore/kernel/json_schema.hpp>
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <deque>
+#include <mutex>
 #include <set>
 #include <utility>
+
+namespace bendcore::embedded {
+const std::vector<std::pair<std::string_view, std::string_view>>& materialSets();
+std::string_view materialSetsSchema();
+}  // namespace bendcore::embedded
 
 namespace bendcore::kernel {
 
@@ -15,97 +24,8 @@ namespace {
 using nlohmann::json;
 
 constexpr const char* kFormat = "bendcore-materials";
-constexpr int kVersion = 1;
-
-// Source strings of the built-in table (docs/kernel/ANALYSIS.md, "Материалы"). None of the
-// values was compared with the printed edition inside the project, hence verified = false
-// everywhere; docs/STANDARDS_VERIFICATION.md lists what to check.
-constexpr const char* kSrcEc3 =
-    "EN 1993-1-1:2005 3.2.6 (E, nu, density); EN 10025-2:2004 (ReH, t <= 16 mm); "
-    "EN 1993-1-2:2005 3.4.1.3 (lambda at 20 C)";
-constexpr const char* kSrcSp16 =
-    "SP 16.13330.2017 (E, nu, density); GOST 27772-2015 (Ryn, t 2-20 mm)";
-constexpr const char* kSrcSteel45 =
-    "GOST 1050-2013 (yield, normalised); density and E: Marochnik staley i splavov "
-    "(ed. Zubchenko), steel 45";
-constexpr const char* kSrc12x18 =
-    "Marochnik staley i splavov (ed. Zubchenko) (density); GOST 5949 (0.2 % proof stress, bars)";
-constexpr const char* kSrc1_4301 =
-    "EN 10088-1:2014 (density, E, lambda at 20 C); EN 10088-2:2014 (Rp0.2, hot rolled plate P); "
-    "EN 1993-1-4:2006 (nu)";
-constexpr const char* kSrc1_4404 = kSrc1_4301;
-constexpr const char* kSrcEc9 =
-    "EN 1999-1-1:2007 3.2.5 (E, nu); EN 1999-1-1:2007 table 3.2a (f0); density: "
-    "ASM Handbook vol. 2 (1990)";
-constexpr const char* kSrcAsm = "ASM Handbook vol. 2 (1990), typical room-temperature values";
-constexpr const char* kSrcAsmTi = "ASM Handbook vol. 2 (1990), Ti-6Al-4V annealed, typical values";
-constexpr const char* kSrcAmg6 = "GOST 4784-2019 (grade); density: Spravochnik po alyuminievym splavam";
-constexpr const char* kSrcPlastic =
-    "Typical values of unfilled grades (manufacturer datasheets vary by grade)";
-
-Material make(std::string id, std::string name, MaterialCategory category, double density,
-              std::optional<double> e, std::optional<double> nu, std::optional<double> yield,
-              std::optional<double> lambda, Rgb color, const char* source) {
-    Material m;
-    m.id = std::move(id);
-    m.name = std::move(name);
-    m.category = category;
-    m.density = density;
-    m.youngModulus = e;
-    m.poissonRatio = nu;
-    m.yieldStrength = yield;
-    m.thermalConductivity = lambda;
-    m.color = color;
-    m.source = source;
-    m.verified = false;
-    m.builtIn = true;
-    return m;
-}
-
-std::vector<Material> makeBuiltIns() {
-    constexpr auto S = MaterialCategory::Steel;
-    constexpr auto SS = MaterialCategory::StainlessSteel;
-    constexpr auto AL = MaterialCategory::Aluminum;
-    constexpr auto TI = MaterialCategory::Titanium;
-    constexpr auto PL = MaterialCategory::Plastic;
-    const std::nullopt_t none = std::nullopt;
-    const Rgb steel{125, 130, 138};
-    const Rgb stainless{190, 192, 196};
-    const Rgb aluminium{208, 212, 218};
-    return {
-        make("steel_s235", "S235 (EN 10025-2)", S, 7850, 210000, 0.3, 235, 53.3, steel, kSrcEc3),
-        make("steel_s355", "S355 (EN 10025-2)", S, 7850, 210000, 0.3, 355, 53.3, steel, kSrcEc3),
-        make("steel_c245", "C245 (GOST 27772)", S, 7850, 206000, 0.3, 245, none, steel, kSrcSp16),
-        make("steel_45", "Steel 45 (GOST 1050)", S, 7826, 200000, none, 355, none, steel,
-             kSrcSteel45),
-        make("stainless_12x18n10t", "12Kh18N10T (GOST 5632)", SS, 7920, none, none, 196, none,
-             stainless, kSrc12x18),
-        make("stainless_1_4301", "1.4301 / AISI 304 (EN 10088)", SS, 7900, 200000, 0.3, 210, 15,
-             stainless, kSrc1_4301),
-        make("stainless_1_4404", "1.4404 / AISI 316L (EN 10088)", SS, 8000, 200000, 0.3, 220, 15,
-             stainless, kSrc1_4404),
-        make("al_6082_t6", "EN AW-6082 T6", AL, 2700, 70000, 0.3, 260, none, aluminium, kSrcEc9),
-        make("al_5083_o", "EN AW-5083 O/H111", AL, 2660, 70000, 0.3, 125, none, aluminium,
-             kSrcEc9),
-        make("al_6061_t6", "6061-T6", AL, 2700, 68900, 0.33, 276, 167, aluminium, kSrcAsm),
-        make("al_2024_t3", "2024-T3 (D16T analogue)", AL, 2780, 73100, 0.33, 345, 121, aluminium,
-             kSrcAsm),
-        make("al_7075_t6", "7075-T6", AL, 2810, 71700, 0.33, 503, 130, aluminium, kSrcAsm),
-        make("al_amg6", "AMg6 (GOST 4784)", AL, 2640, none, none, none, none, aluminium, kSrcAmg6),
-        make("ti_6al4v", "Ti-6Al-4V (Grade 5)", TI, 4430, 113800, 0.342, 880, 6.7, {150, 150, 160},
-             kSrcAsmTi),
-        make("plastic_abs", "ABS", PL, 1040, 2300, none, 40, 0.17, {230, 226, 210}, kSrcPlastic),
-        make("plastic_pa6", "PA6 (dry)", PL, 1130, 3000, none, none, 0.24, {235, 232, 220},
-             kSrcPlastic),
-        make("plastic_pom_h", "POM-H", PL, 1420, 3100, none, none, 0.31, {245, 245, 240},
-             kSrcPlastic),
-        make("plastic_pc", "PC", PL, 1200, 2350, 0.37, 65, 0.20, {200, 215, 230}, kSrcPlastic),
-        make("plastic_pmma", "PMMA", PL, 1190, 3200, 0.37, none, 0.19, {215, 235, 240}, kSrcPlastic),
-        make("plastic_ptfe", "PTFE", PL, 2170, none, none, none, 0.25, {250, 250, 250}, kSrcPlastic),
-        make("plastic_pp", "PP (homopolymer)", PL, 905, none, none, none, none, {240, 240, 232},
-             kSrcPlastic),
-    };
-}
+constexpr int kVersion = 2;
+constexpr const char* kSetFormat = "bendcore-material-set";
 
 std::string hexColor(Rgb c) {
     char buf[8];
@@ -143,6 +63,13 @@ json toJsonValue(const Material& m) {
     j["color"] = hexColor(m.color);
     j["source"] = m.source;
     j["verified"] = m.verified;
+    if (!m.designation.empty()) j["designation"] = m.designation;
+    if (!m.standard.empty()) j["standard"] = m.standard;
+    if (!m.edition.empty()) j["edition"] = m.edition;
+    j["version"] = m.version;
+    if (!m.verifiedBy.empty()) j["verifiedBy"] = m.verifiedBy;
+    if (!m.verifiedAt.empty()) j["verifiedAt"] = m.verifiedAt;
+    if (!m.clause.empty()) j["clause"] = m.clause;
     return j;
 }
 
@@ -191,6 +118,17 @@ Result<Material> fromJsonValue(const json& j) {
         if (!it->is_boolean()) return Result<Material>::failure(ErrorCode::ParseError, "material: 'verified' must be a boolean");
         m.verified = it->get<bool>();
     }
+    for (auto [key, field] : {std::pair{"designation", &m.designation}, {"standard", &m.standard}, {"edition", &m.edition},
+                              {"verifiedBy", &m.verifiedBy}, {"verifiedAt", &m.verifiedAt}, {"clause", &m.clause}}) {
+        const auto it = j.find(key);
+        if (it == j.end() || it->is_null()) continue;
+        if (!it->is_string()) return Result<Material>::failure(ErrorCode::ParseError, std::string("material: '") + key + "' must be a string");
+        *field = it->get<std::string>();
+    }
+    if (const auto it = j.find("version"); it != j.end()) {
+        if (!it->is_number_integer()) return Result<Material>::failure(ErrorCode::ParseError, "material: 'version' must be an integer");
+        m.version = it->get<int>();
+    }
     m.builtIn = false;
     return validateMaterial(std::move(m));
 }
@@ -233,12 +171,147 @@ Result<Material> validateMaterial(Material m) {
         return bad("yield strength must be positive");
     if (m.thermalConductivity && (!std::isfinite(*m.thermalConductivity) || *m.thermalConductivity <= 0.0))
         return bad("thermal conductivity must be positive");
+    if (!m.edition.empty() && (m.edition.size() != 4 || m.edition.find_first_not_of("0123456789") != std::string::npos))
+        return bad("edition must be a year");
+    if (m.version < 1) return bad("version must be 1 or more");
     return m;
 }
 
+namespace {
+
+// Entries of a "bendcore-material-set" or "bendcore-materials" document.
+Result<std::vector<Material>> parseMaterials(std::string_view text) {
+    using R = Result<std::vector<Material>>;
+    const json doc = json::parse(text.begin(), text.end(), nullptr, false);
+    if (doc.is_discarded()) return R::failure(ErrorCode::ParseError, "materials: invalid JSON");
+    const std::string format = doc.is_object() && doc.contains("format") && doc["format"].is_string()
+                                   ? doc["format"].get<std::string>()
+                                   : std::string();
+    if (format == kSetFormat) {
+        const auto violations = jsonSchemaViolations(text, embedded::materialSetsSchema());
+        if (!violations.empty()) return R::failure(ErrorCode::ParseError, "materials: " + violations.front());
+    } else if (format != kFormat) {
+        return R::failure(ErrorCode::ParseError, "materials: 'format' is not \"bendcore-materials\"");
+    } else {
+        if (!doc.contains("version") || !doc["version"].is_number_integer() || doc["version"].get<int>() < 1 ||
+            doc["version"].get<int>() > kVersion)
+            return R::failure(ErrorCode::Unsupported, "materials: only versions 1 and 2 are supported");
+        if (!doc.contains("materials") || !doc["materials"].is_array())
+            return R::failure(ErrorCode::ParseError, "materials: 'materials' must be an array");
+    }
+    std::vector<Material> parsed;
+    std::set<std::string> ids;
+    for (const json& entry : doc["materials"]) {
+        auto m = fromJsonValue(entry);
+        if (!m) return m.error();
+        if (!ids.insert(m.value().id).second)
+            return R::failure(ErrorCode::InvalidInput, "material id '" + m.value().id + "' already exists");
+        parsed.push_back(std::move(m).value());
+    }
+    return parsed;
+}
+
+struct Catalogue {
+    std::mutex mutex;
+    std::vector<Material> levels[2];  // User, Project
+    std::deque<std::vector<Material>> merged;  // the last entry is current; older ones stay referenced
+    bool stale = true;
+};
+
+Catalogue& catalogue() {
+    static Catalogue c;
+    return c;
+}
+
+}  // namespace
+
 const std::vector<Material>& builtInMaterials() {
-    static const std::vector<Material> materials = makeBuiltIns();
+    static const std::vector<Material> materials = [] {
+        std::vector<Material> out;
+        for (const auto& [name, text] : embedded::materialSets()) {
+            auto set = parseMaterials(text);
+            for (Material& m : set.value()) {
+                m.builtIn = true;
+                out.push_back(std::move(m));
+            }
+        }
+        // The order of the categories (the files are sorted by name).
+        std::stable_sort(out.begin(), out.end(), [](const Material& a, const Material& b) { return a.category < b.category; });
+        return out;
+    }();
     return materials;
+}
+
+Result<std::size_t> loadMaterialLevel(MaterialLevel level, std::string_view text) {
+    auto parsed = parseMaterials(text);
+    if (!parsed) return parsed.error();
+    Catalogue& c = catalogue();
+    const std::lock_guard<std::mutex> lock(c.mutex);
+    const std::size_t count = parsed.value().size();
+    c.levels[level == MaterialLevel::Project ? 1 : 0] = std::move(parsed).value();
+    c.stale = true;
+    return count;
+}
+
+void clearMaterialLevel(MaterialLevel level) {
+    Catalogue& c = catalogue();
+    const std::lock_guard<std::mutex> lock(c.mutex);
+    auto& list = c.levels[level == MaterialLevel::Project ? 1 : 0];
+    if (list.empty()) return;
+    list.clear();
+    c.stale = true;
+}
+
+const std::vector<Material>& materialCatalogue() {
+    const std::vector<Material>& base = builtInMaterials();
+    Catalogue& c = catalogue();
+    const std::lock_guard<std::mutex> lock(c.mutex);
+    if (c.stale) {
+        std::vector<Material> out = base;
+        for (const auto& level : c.levels)
+            for (const Material& m : level) {
+                const auto it = std::find_if(out.begin(), out.end(), [&](const Material& x) { return x.id == m.id; });
+                if (it != out.end()) *it = m;
+                else out.push_back(m);
+            }
+        c.merged.push_back(std::move(out));
+        c.stale = false;
+    }
+    return c.merged.back();
+}
+
+const char* materialOrigin(std::string_view id) noexcept {
+    Catalogue& c = catalogue();
+    const std::lock_guard<std::mutex> lock(c.mutex);
+    for (const Material& m : c.levels[1])
+        if (m.id == id) return "project";
+    for (const Material& m : c.levels[0])
+        if (m.id == id) return "user";
+    return "builtin";
+}
+
+std::string materialDesignation(const Material& m) {
+    if (m.designation.empty()) return {};
+    std::string out = m.designation;
+    if (!m.standard.empty()) out += " " + m.standard + (m.edition.empty() ? "" : "-" + m.edition);
+    return out;
+}
+
+const Material* findMaterial(std::string_view text) {
+    if (text.empty()) return nullptr;
+    const std::vector<Material>& all = materialCatalogue();
+    for (const Material& m : all)
+        if (m.id == text) return &m;
+    for (const Material& m : all)
+        if (m.name == text || m.designation == text || materialDesignation(m) == text) return &m;
+    return nullptr;
+}
+
+std::string materialTitle(std::string_view text) {
+    const Material* m = findMaterial(text);
+    if (!m) return std::string(text);
+    const std::string designation = materialDesignation(*m);
+    return designation.empty() ? m->name : designation;
 }
 
 MaterialLibrary MaterialLibrary::withBuiltIns() {
@@ -300,26 +373,14 @@ std::string MaterialLibrary::userMaterialsToJson() const {
 }
 
 Result<std::size_t> MaterialLibrary::addUserMaterialsFromJson(std::string_view text) {
-    json doc = json::parse(text.begin(), text.end(), nullptr, false);
-    if (doc.is_discarded()) return Result<std::size_t>::failure(ErrorCode::ParseError, "materials: invalid JSON");
-    if (!doc.is_object() || doc.value("format", std::string()) != kFormat)
-        return Result<std::size_t>::failure(ErrorCode::ParseError, "materials: 'format' is not \"bendcore-materials\"");
-    if (!doc.contains("version") || !doc["version"].is_number_integer() || doc["version"].get<int>() != kVersion)
-        return Result<std::size_t>::failure(ErrorCode::Unsupported, "materials: only version 1 is supported");
-    if (!doc.contains("materials") || !doc["materials"].is_array())
-        return Result<std::size_t>::failure(ErrorCode::ParseError, "materials: 'materials' must be an array");
-    std::vector<Material> parsed;
-    std::set<std::string> ids;
-    for (const json& entry : doc["materials"]) {
-        auto m = fromJsonValue(entry);
-        if (!m) return m.error();
-        if (find(m.value().id) != nullptr || !ids.insert(m.value().id).second)
-            return Result<std::size_t>::failure(ErrorCode::InvalidInput,
-                                                "material id '" + m.value().id + "' already exists");
-        parsed.push_back(std::move(m).value());
-    }
-    for (Material& m : parsed) materials_.push_back(std::move(m));
-    return parsed.size();
+    auto parsed = parseMaterials(text);
+    if (!parsed) return parsed.error();
+    for (const Material& m : parsed.value())
+        if (find(m.id) != nullptr)
+            return Result<std::size_t>::failure(ErrorCode::InvalidInput, "material id '" + m.id + "' already exists");
+    const std::size_t count = parsed.value().size();
+    for (Material& m : parsed.value()) materials_.push_back(std::move(m));
+    return count;
 }
 
 std::string materialToJson(const Material& material) { return toJsonValue(material).dump(2); }
