@@ -123,7 +123,8 @@ struct HoleSeries {
     std::vector<HoleSeriesMember> members;
     std::optional<SeriesFastener> fastener;
     // v32: update the series (holes and fasteners) by itself after an edit that moved a part of the
-    // stack (fasteners::refreshStaleSeries, HistoryOptions::afterEdit).
+    // stack (fasteners::refreshStaleSeries, HistoryOptions::afterEdit). On for new series; off for series
+    // of files without the key (v31 and older). Always saved.
     bool autoUpdate = true;
     std::string updateError;  // last failed automatic update; not saved
 };

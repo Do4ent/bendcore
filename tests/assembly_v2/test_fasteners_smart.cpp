@@ -286,7 +286,36 @@ TEST(HoleSeriesAutoUpdate, SwitchedOffStaysStaleAndAFailureKeepsTheEdit) {
     j["holeSeries"][0].erase("autoUpdate");
     auto old = AssemblyDocument::fromJson(j.dump(), {});
     ASSERT_TRUE(old.ok()) << old.error().message;
-    EXPECT_TRUE(old.value().document.findHoleSeries(id)->autoUpdate);
+    EXPECT_FALSE(old.value().document.findHoleSeries(id)->autoUpdate);
+}
+
+// A series of a v31 file stays manual (a move leaves it stale, the holes are not rewritten); a series
+// created after opening is automatic.
+TEST(HoleSeriesAutoUpdate, SeriesOfAVersion31FileAreManual) {
+    Stack s = stack();
+    const std::string id = s.doc.addHoleSeries(series(s, false)).value();
+    ASSERT_TRUE(s.doc.setFixed(s.middle, false).ok());
+    json j = json::parse(s.doc.toJson().value());
+    j["version"] = 31;
+    j["holeSeries"][0].erase("autoUpdate");
+    auto loaded = AssemblyDocument::fromJson(j.dump(), {});
+    ASSERT_TRUE(loaded.ok()) << loaded.error().message;
+    AssemblyDocument doc = std::move(loaded.value().document);
+    EXPECT_FALSE(doc.findHoleSeries(id)->autoUpdate);
+    EXPECT_FALSE(json::parse(doc.toJson().value()).at("holeSeries")[0].at("autoUpdate").get<bool>());
+    AssemblyHistory history = automatic(doc);
+    ASSERT_TRUE(history.moveComponent(s.middle, Transform::fromTranslation(Vec3(4, 0, 12))).ok());
+    EXPECT_TRUE(history.document().holeSeriesStale(id).value());
+    EXPECT_NEAR((holeCentre(history.document(), s.b, 60, 40, 8) - Vec3(10, 5, 0)).norm(), 0.0, 1e-6);
+
+    HoleSeriesSpec second = series(s, false);
+    second.start.origin = Vec3(-15, -8, 26);
+    second.parts = {{s.top}};
+    AssemblyDocument next = history.document();
+    const auto added = next.addHoleSeries(second);
+    ASSERT_TRUE(added.ok()) << added.error().message;
+    EXPECT_TRUE(next.findHoleSeries(added.value())->autoUpdate);
+    EXPECT_FALSE(next.findHoleSeries(id)->autoUpdate);
 }
 
 TEST(HoleSeriesAutoUpdate, FastenersArePlacedAgain) {

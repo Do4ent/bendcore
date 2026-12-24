@@ -3062,6 +3062,9 @@ private:
             h.spec.threadDepth = number(a, "threadDepth");
             h.spec.start = placementFromJson(field(a, "start"));
             h.spec.parts = paths(field(a, "parts"));
+            // A file without the key (v31 and older) keeps its series manual: opening it, or activating a
+            // configuration, must not rewrite holes in the part documents by itself.
+            h.autoUpdate = false;
             if (a.contains("autoUpdate")) {
                 if (version_ < 32) bad("autoUpdate of a hole series needs format version 32");
                 h.autoUpdate = flag(a, "autoUpdate");
