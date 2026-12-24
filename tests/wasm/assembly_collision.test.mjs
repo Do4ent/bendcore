@@ -246,3 +246,31 @@ test('pushing a block that is mated to the pusher: the pusher is not pulled back
     close(x(doc, b), 100, 1e-9, 'and B');
   });
 });
+
+// shaft.json is a cylinder r 10 x 60, block.json has a bore r 10 at (40, 30) and is 20 thick: an exact fit.
+function fit(doc, radius) {
+  doc.insertPart({ name: 'Block', format: 'part-json', data: fixture('block.json'), placement: { position: [0, 0, 0] }, fixed: true });
+  const data = JSON.parse(fixture('shaft.json'));
+  data.features[0].sketch.constraints.find((c) => c.type === 'radius').value = String(radius);
+  return doc.insertPart({ name: 'Shaft', format: 'part-json', data: JSON.stringify(data), placement: { position: [40, 30, -10] } }).occurrence;
+}
+
+test('a shaft in a bore: an exact fit and 0.005 of clearance are free, 0.005 of interference is reported with its volume', () => {
+  for (const radius of [10, 9.995]) {
+    withDoc('Fit', (doc) => {
+      fit(doc, radius);
+      assert.equal(doc.collisions().contacts.length, 0, `radius ${radius}`);
+    });
+  }
+  withDoc('Tight', (doc) => {
+    fit(doc, 10.005);
+    const contacts = doc.collisions().contacts;
+    assert.equal(contacts.length, 1);
+    close(contacts[0].volume, Math.PI * (10.005 ** 2 - 100) * 20, 1e-3, 'common volume pi/4 (D^2 - d^2) h');
+    assert.equal(contacts[0].note, '');
+  });
+  withDoc('Loose tolerance', (doc) => {
+    fit(doc, 10.005);
+    assert.equal(doc.collisions({ volumeTolerance: 100, contactTolerance: 0.1 }).contacts.length, 0, 'tolerances above the overlap');
+  });
+});

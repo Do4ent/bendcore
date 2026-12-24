@@ -981,6 +981,8 @@ val collisionContactToJs(const a::CollisionContact& c) {
     o.set("nameA", c.nameA);
     o.set("nameB", c.nameB);
     o.set("containment", c.containment);
+    o.set("volume", c.volume);
+    o.set("note", c.note);
     o.set("point", jsVec(c.point));
     return o;
 }
@@ -3413,13 +3415,16 @@ val asmSetCollision(std::uint32_t handle, val changes) {
     });
 }
 
-// The pairs of parts that collide now: {contacts, parts} with the options {deflection, clearance}.
+// The pairs of parts that collide now: {contacts, parts} with the options {deflection, clearance, contactTolerance,
+// volumeTolerance} (mm, mm, mm, mm^3).
 val asmCollisions(std::uint32_t handle, val options) {
     return withSession(handle, [&](Session& s) {
         a::CollisionOptions o;
         if (present(options)) {
             o.deflection = optionalNumber(options, "deflection", o.deflection, "options");
             o.clearance = optionalNumber(options, "clearance", o.clearance, "options");
+            o.contactTolerance = optionalNumber(options, "contactTolerance", o.contactTolerance, "options");
+            o.volumeTolerance = optionalNumber(options, "volumeTolerance", o.volumeTolerance, "options");
         }
         const a::CollisionScene scene = take(a::CollisionScene::build(s.active(), o));
         val out = val::object();
@@ -7155,6 +7160,7 @@ val asmSolveAdaptive(std::uint32_t handle) {
         out.set("residualNorm", r.residualNorm);
         out.set("iterations", static_cast<double>(r.iterations));
         out.set("evaluations", static_cast<double>(r.evaluations));
+        out.set("warnings", stringArray(r.warnings));
         out.set("state", stateToJs(s));
         return success(out);
     });

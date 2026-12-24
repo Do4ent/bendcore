@@ -1502,6 +1502,8 @@ struct AdaptiveSolveReport {
     int evaluations = 0;            // решений сопряжений с пробными значениями
     double residualNorm = 0.0;      // норма невязки сопряжений в решении
     bool converged = false;         // невязка не больше допуска (adaptiveTolerance)
+    // Предупреждения (по-английски, шаблоны перевода — kernelMessages): деталь недоопределена поперёк.
+    std::vector<std::string> warnings;
     bool anyChanged() const {
         for (const AdaptiveParameterResult& p : parameters)
             if (p.changed) return true;
@@ -2079,15 +2081,15 @@ public:
     // ---- адаптивные детали и граф зависимостей (B1b, docs/assembly/IN_CONTEXT.md, разделы 9-10)
     // Допуск невязки адаптивного решения (норма невязки сопряжений).
     static constexpr double kAdaptiveTolerance = 1e-7;
-    // Наибольшее число адаптивных параметров одного решения (метод Ньютона по ним строит гессиан конечными разностями).
-    static constexpr std::size_t kMaxAdaptiveParameters = 6;
-    // Решает сопряжения, считая адаптивные параметры деталей неизвестными: параметры подбираются так, чтобы невязка
-    // сопряжений стала нулевой (метод Ньютона с демпфированием по невязке после решения положений), деталь
-    // перестраивается по найденному значению (commitPartInContext), положения решаются заново. Деталь без изменения
-    // значения не перестраивается. Без адаптивных параметров — обычное solve. Ошибки: InvalidInput (параметр не
-    // найден, документ детали не строится, больше kMaxAdaptiveParameters параметров), OperationFailed (граф
-    // зависимостей замкнут — цепочка в сообщении). Не сошлось — результат с converged = false, значения лучшие
-    // найденные; документ меняется только если невязка уменьшилась.
+    // Решает сопряжения, считая адаптивные параметры деталей неизвестными: положения компонентов и параметры
+    // ищутся совместным Левенбергом — Марквардтом (якобиан по положениям аналитический, по параметру — одна
+    // разность с перестроением детали, гессиан JᵀJ). Шаг — наименьшей нормы: параметры дешёвые, повороты
+    // адаптивных компонентов дорогие. Деталь перестраивается по найденному значению (commitPartInContext),
+    // положения решаются заново. Деталь без изменения значения не перестраивается. Без адаптивных параметров —
+    // обычное solve; если обычное solve уже выполняет сопряжения, параметры не меняются. Ошибки: InvalidInput
+    // (параметр не найден, документ детали не строится), OperationFailed (граф зависимостей замкнут — цепочка
+    // в сообщении). Не сошлось — результат с converged = false, значения лучшие найденные; документ меняется
+    // только если невязка уменьшилась. warnings — детали, недоопределённые поперёк.
     kernel::Result<AdaptiveSolveReport> solveAdaptive(const SolverOptions& options = {});
     // Граф зависимостей определений; при цикле — цепочка и сообщение.
     DependencyGraph dependencyGraph() const;
@@ -2239,6 +2241,8 @@ private:
     std::string cycleText(const std::vector<DependencyEdge>& cycle) const;
     // Рёбра графа зависимостей; `overrideId` != 0 — вместо сводки ссылок этого определения берутся `links`.
     std::vector<DependencyEdge> dependencyEdges(DefinitionId overrideId = 0, const std::vector<ExternalLinkSummary>* links = nullptr) const;
+    // Группы сопряжённых адаптивных деталей решаются вместе: путь от одной из них к другой добавляет обратное ребро.
+    void addJointAdaptiveEdges(std::vector<DependencyEdge>& edges) const;
     // Грань или ребро направляющей кулачка/паза/пути в СК компонента решателя.
     kernel::Result<TopoDS_Shape> guideShape(const GeometryRef& ref, const BoundElement& bound) const;
     bool sameComponent(const GeometryRef& a, const GeometryRef& b) const;
@@ -2270,6 +2274,8 @@ private:
     kernel::Result<DocumentSolveReport> solvePass(const SolverOptions& options);
     void applyPoses(const SolverModel& model, const std::vector<Transform>& poses);
     kernel::Result<SolverModel> buildSolverModelWith(const std::set<OccurrenceId>& extraInstances) const;
+    // Предупреждения адаптивного решения по текущим положениям (adaptive.cpp).
+    kernel::Result<std::vector<std::string>> adaptiveWarnings() const;
     kernel::Result<PatternId> addPattern(PatternKind kind, OccurrenceId seed, std::optional<OccurrenceId> reference,
                                          PatternSpec spec);
     // Applies the features to the placed parts (shape and `machined`), collecting the machined shapes.
