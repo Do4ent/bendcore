@@ -1,0 +1,26 @@
+{
+  "$schema": "schema/material_set.schema.json",
+  "format": "bendcore-material-set",
+  "formatVersion": 1,
+  "category": "titanium",
+  "materials": [
+    {
+      "id": "ti_6al4v",
+      "name": "Ti-6Al-4V (Grade 5)",
+      "category": "titanium",
+      "density_kg_m3": 4430,
+      "young_modulus_mpa": 113800,
+      "poisson_ratio": 0.342,
+      "yield_strength_mpa": 880,
+      "thermal_conductivity_w_mk": 6.7,
+      "color": "#9696A0",
+      "designation": "Ti-6Al-4V",
+      "source": "ASM Handbook vol. 2 (1990), Ti-6Al-4V annealed, typical values",
+      "version": 1,
+      "verified": false,
+      "verifiedBy": null,
+      "verifiedAt": null,
+      "clause": null
+    }
+  ]
+}

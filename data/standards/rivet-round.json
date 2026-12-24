@@ -1,0 +1,23 @@
+{
+  "$schema": "schema/standard_table.schema.json",
+  "format": "bendcore-standard-table",
+  "formatVersion": 1,
+  "tableId": "rivet-round",
+  "family": "rivet-round",
+  "kind": "standardPart",
+  "standards": [{"designation": "ГОСТ 10299-80", "edition": "1980"}],
+  "units": {"length": "mm"},
+  "tableVersion": 1,
+  "source": "по памяти, без доступа к тексту стандарта",
+  "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null},
+  "rows": [
+    {"designation": "2", "lengths": [4, 5, 6, 8, 10, 12, 14, 16, 18, 20, 22], "values": {"d": 2, "D": 3.5, "H": 1.2}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "2.5", "lengths": [4, 5, 6, 8, 10, 12, 14, 16, 18, 20, 22, 25, 28, 30], "values": {"d": 2.5, "D": 4.4, "H": 1.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "3", "lengths": [5, 6, 8, 10, 12, 14, 16, 18, 20, 22, 25, 28, 30, 32, 35, 36], "values": {"d": 3, "D": 5.3, "H": 1.8}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "4", "lengths": [6, 8, 10, 12, 14, 16, 18, 20, 22, 25, 28, 30, 32, 35, 36, 40, 45], "values": {"d": 4, "D": 7.1, "H": 2.4}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "5", "lengths": [8, 10, 12, 14, 16, 18, 20, 22, 25, 28, 30, 32, 35, 36, 40, 45, 50, 55, 56, 60], "values": {"d": 5, "D": 8.8, "H": 3}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "6", "lengths": [10, 12, 14, 16, 18, 20, 22, 25, 28, 30, 32, 35, 36, 40, 45, 50, 55, 56, 60, 63, 70, 71], "values": {"d": 6, "D": 11, "H": 3.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8", "lengths": [12, 14, 16, 18, 20, 22, 25, 28, 30, 32, 35, 36, 40, 45, 50, 55, 56, 60, 63, 70, 71, 80, 90], "values": {"d": 8, "D": 14, "H": 4.8}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "10", "lengths": [16, 18, 20, 22, 25, 28, 30, 32, 35, 36, 40, 45, 50, 55, 56, 60, 63, 70, 71, 80, 90, 100, 110, 112, 120], "values": {"d": 10, "D": 16, "H": 6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}}
+  ]
+}

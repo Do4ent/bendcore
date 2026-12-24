@@ -1,0 +1,26 @@
+{
+  "$schema": "schema/standard_table.schema.json",
+  "format": "bendcore-standard-table",
+  "formatVersion": 1,
+  "tableId": "hex-nut-gost5915",
+  "family": "hex-nut",
+  "kind": "fastener",
+  "standards": [{"designation": "ГОСТ 5915-70", "edition": "1970"}],
+  "units": {"length": "mm"},
+  "tableVersion": 1,
+  "source": "ГОСТ 5915-70, исполнение 1 (s, m)",
+  "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null},
+  "rows": [
+    {"designation": "3", "strengthClasses": ["5", "6", "8", "10", "12"], "values": {"d": 3, "P": 0.5, "s": 5.5, "m": 2.4}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "4", "strengthClasses": ["5", "6", "8", "10", "12"], "values": {"d": 4, "P": 0.7, "s": 7.0, "m": 3.2}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "5", "strengthClasses": ["5", "6", "8", "10", "12"], "values": {"d": 5, "P": 0.8, "s": 8.0, "m": 4.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "6", "strengthClasses": ["5", "6", "8", "10", "12"], "values": {"d": 6, "P": 1.0, "s": 10.0, "m": 5.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8", "strengthClasses": ["5", "6", "8", "10", "12"], "values": {"d": 8, "P": 1.25, "s": 13.0, "m": 6.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "10", "strengthClasses": ["5", "6", "8", "10", "12"], "values": {"d": 10, "P": 1.5, "s": 17.0, "m": 8.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "12", "strengthClasses": ["5", "6", "8", "10", "12"], "values": {"d": 12, "P": 1.75, "s": 19.0, "m": 10.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "14", "strengthClasses": ["5", "6", "8", "10", "12"], "values": {"d": 14, "P": 2.0, "s": 22.0, "m": 11.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "16", "strengthClasses": ["5", "6", "8", "10", "12"], "values": {"d": 16, "P": 2.0, "s": 24.0, "m": 13.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "20", "strengthClasses": ["5", "6", "8", "10", "12"], "values": {"d": 20, "P": 2.5, "s": 30.0, "m": 16.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "24", "strengthClasses": ["5", "6", "8", "10", "12"], "values": {"d": 24, "P": 3.0, "s": 36.0, "m": 19.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}}
+  ]
+}

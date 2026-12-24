@@ -1,0 +1,25 @@
+{
+  "$schema": "schema/standard_table.schema.json",
+  "format": "bendcore-standard-table",
+  "formatVersion": 1,
+  "tableId": "lip-seal",
+  "family": "lip-seal",
+  "kind": "standardPart",
+  "standards": [{"designation": "ГОСТ 8752-79", "edition": "1979"}],
+  "units": {"length": "mm"},
+  "tableVersion": 1,
+  "source": "по памяти, без доступа к тексту стандарта",
+  "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null},
+  "rows": [
+    {"designation": "20x40x10", "values": {"d": 20, "D": 40, "h": 10}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "25x42x10", "values": {"d": 25, "D": 42, "h": 10}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "25x47x10", "values": {"d": 25, "D": 47, "h": 10}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "30x52x10", "values": {"d": 30, "D": 52, "h": 10}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "35x58x10", "values": {"d": 35, "D": 58, "h": 10}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "40x60x10", "values": {"d": 40, "D": 60, "h": 10}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "45x65x10", "values": {"d": 45, "D": 65, "h": 10}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "50x70x10", "values": {"d": 50, "D": 70, "h": 10}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "55x80x10", "values": {"d": 55, "D": 80, "h": 10}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "60x85x12", "values": {"d": 60, "D": 85, "h": 12}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}}
+  ]
+}

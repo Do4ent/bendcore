@@ -1,0 +1,62 @@
+{
+  "$schema": "schema/material_set.schema.json",
+  "format": "bendcore-material-set",
+  "formatVersion": 1,
+  "category": "stainless_steel",
+  "materials": [
+    {
+      "id": "stainless_12x18n10t",
+      "name": "12Kh18N10T (GOST 5632)",
+      "category": "stainless_steel",
+      "density_kg_m3": 7920,
+      "yield_strength_mpa": 196,
+      "color": "#BEC0C4",
+      "designation": "12Х18Н10Т",
+      "standard": "ГОСТ 5632",
+      "source": "Marochnik staley i splavov (ed. Zubchenko) (density); GOST 5949 (0.2 % proof stress, bars)",
+      "version": 1,
+      "verified": false,
+      "verifiedBy": null,
+      "verifiedAt": null,
+      "clause": null
+    },
+    {
+      "id": "stainless_1_4301",
+      "name": "1.4301 / AISI 304 (EN 10088)",
+      "category": "stainless_steel",
+      "density_kg_m3": 7900,
+      "young_modulus_mpa": 200000,
+      "poisson_ratio": 0.3,
+      "yield_strength_mpa": 210,
+      "thermal_conductivity_w_mk": 15,
+      "color": "#BEC0C4",
+      "designation": "1.4301",
+      "standard": "EN 10088",
+      "source": "EN 10088-1:2014 (density, E, lambda at 20 C); EN 10088-2:2014 (Rp0.2, hot rolled plate P); EN 1993-1-4:2006 (nu)",
+      "version": 1,
+      "verified": false,
+      "verifiedBy": null,
+      "verifiedAt": null,
+      "clause": null
+    },
+    {
+      "id": "stainless_1_4404",
+      "name": "1.4404 / AISI 316L (EN 10088)",
+      "category": "stainless_steel",
+      "density_kg_m3": 8000,
+      "young_modulus_mpa": 200000,
+      "poisson_ratio": 0.3,
+      "yield_strength_mpa": 220,
+      "thermal_conductivity_w_mk": 15,
+      "color": "#BEC0C4",
+      "designation": "1.4404",
+      "standard": "EN 10088",
+      "source": "EN 10088-1:2014 (density, E, lambda at 20 C); EN 10088-2:2014 (Rp0.2, hot rolled plate P); EN 1993-1-4:2006 (nu)",
+      "version": 1,
+      "verified": false,
+      "verifiedBy": null,
+      "verifiedAt": null,
+      "clause": null
+    }
+  ]
+}
