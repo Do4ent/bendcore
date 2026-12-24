@@ -1089,6 +1089,16 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                         sp.push_back({{"profile", p.profile}, {"length", p.length}, {"quantity", p.quantity}, {"linearMass", p.linearMass}});
                     j["stock"] = std::move(sp);
                 }
+                if (d.standard) {
+                    const StandardSource& s = *d.standard;
+                    j["standard"] = {{"table", s.table}, {"designation", s.designation}, {"tableVersion", s.tableVersion},
+                                     {"digest", s.digest}};
+                    if (s.length != 0.0) j["standard"]["length"] = s.length;
+                    if (s.pitch != 0.0) j["standard"]["pitch"] = s.pitch;
+                    if (s.chamfer != 0.0) j["standard"]["chamfer"] = s.chamfer;
+                    if (s.execution != 0) j["standard"]["execution"] = s.execution;
+                    if (!s.strengthClass.empty()) j["standard"]["strengthClass"] = s.strengthClass;
+                }
                 if (!d.partPatterns.empty()) {
                     json pp = json::array();
                     for (const PartFeaturePattern& p : d.partPatterns) {
@@ -1841,6 +1851,23 @@ private:
                         bad("part '" + def.name + "': invalid stock piece");
                     def.stock.push_back(std::move(piece));
                 }
+            }
+            if (d.contains("standard")) {
+                if (version_ < 33) bad("part '" + def.name + "': standard needs format version 33");
+                const json& j = d.at("standard");
+                if (def.kind != DefinitionKind::Part || !j.is_object()) bad("'" + def.name + "': invalid standard record");
+                StandardSource s;
+                s.table = text(j, "table");
+                s.designation = text(j, "designation");
+                s.tableVersion = static_cast<int>(uid(field(j, "tableVersion"), "standard tableVersion"));
+                s.digest = text(j, "digest");
+                if (j.contains("length")) s.length = number(j, "length");
+                if (j.contains("pitch")) s.pitch = number(j, "pitch");
+                if (j.contains("chamfer")) s.chamfer = number(j, "chamfer");
+                if (j.contains("execution")) s.execution = static_cast<int>(uid(field(j, "execution"), "standard execution"));
+                if (j.contains("strengthClass")) s.strengthClass = text(j, "strengthClass");
+                if (s.table.empty() || s.designation.empty()) bad("part '" + def.name + "': invalid standard record");
+                def.standard = std::move(s);
             }
             if (d.contains("frame")) {
                 if (version_ < 31) bad("'" + def.name + "': frame needs format version 31");

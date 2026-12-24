@@ -127,4 +127,22 @@ PartData toPartData(const StandardPart& part);
 PartProperties toPartProperties(const StandardPart& part);
 kernel::Result<DefinitionId> addStandardPart(AssemblyDocument& document, const StandardPart& part);
 
+// ---- update of the inserted parts after a table changed (F5a, docs/assembly/STANDARD_DATA.md)
+
+// Part definitions built from a table row (standard parts, fasteners, keys, bearings) whose table
+// version or row data differ from the loaded tables.
+std::vector<DefinitionId> outdatedStandardParts(const AssemblyDocument& document);
+
+struct StandardUpdateReport {
+    std::vector<DefinitionId> updated;
+    // Outdated parts left as they are: "<name>: <reason>" (row removed, model cannot be built).
+    std::vector<std::string> failed;
+    std::vector<MateId> brokenMates;  // mates that lost their faces
+};
+
+// Rebuilds every outdated part with the current row and replaces its geometry: components and mates
+// stay (mates are resolved again by element names). A name entered by the user stays; the generated
+// designation follows the new model.
+kernel::Result<StandardUpdateReport> updateStandardParts(AssemblyDocument& document);
+
 }  // namespace bendcore::assembly_v2::fasteners

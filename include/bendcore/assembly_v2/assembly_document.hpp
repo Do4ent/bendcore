@@ -2064,7 +2064,7 @@ public:
     // v29 - E2: "connectors", "harnesses" and their "next" counters (docs/assembly/HARNESS.md).
     // v30 - E3: tolerance chains "toleranceChains" and "dimensionTolerances" (docs/assembly/TOLERANCE_CHAINS.md).
     // v31 - E4: "stock" of part definitions and "frame" of frame subassemblies (docs/assembly/FRAMES_IN_ASSEMBLY.md).
-    static constexpr int kFormatVersion = 31;
+    static constexpr int kFormatVersion = 33;
 
     // ---- деталь в контексте сборки (B1a, docs/assembly/IN_CONTEXT.md)
     // Новая деталь в сборке: плоская грань `face` компонента задаёт плоскость эскиза, деталь ставится на месте
