@@ -4,7 +4,7 @@
 `src/assembly_v2/piping/` (`tables.cpp`, `route.cpp`, `build.cpp`), `cmake/assembly_piping.cmake`,
 `src/ui/assembly/RoutingPanel.tsx`, `routing.ts`. Тесты: `tests/assembly_v2/test_piping.cpp`,
 `tests/wasm/assembly_piping.test.mjs`, `src/ui/assembly/__tests__/routing.test.tsx`,
-`web/part-modeler/tests/assembly-piping.spec.ts`.
+`tests/e2e-assembly/piping.spec.ts`.
 
 ## 1. Состав
 
