@@ -606,14 +606,14 @@ Result<AdaptiveSolveReport> AssemblyDocument::solveAdaptive(const SolverOptions&
 }
 
 Result<std::vector<std::string>> AssemblyDocument::adaptiveWarnings() const {
-    std::vector<std::string> out;
+    std::vector<std::string> warnings;
     auto model = buildSolverModel();
     if (!model) return model.error();
     std::vector<Transform> x;
     for (const Component& c : model.value().assembly.components()) x.push_back(c.pose);
     Linearization lin = linearize(model.value().assembly, x);
     const Eigen::Index vars = lin.jacobian.cols();
-    if (vars == 0) return out;
+    if (vars == 0) return warnings;
     for (std::size_t k = 0; k < lin.components.size(); ++k)
         lin.jacobian.middleCols<3>(static_cast<Eigen::Index>(6 * k + 3)) /= lin.lengths[k];
     for (Eigen::Index i = 0; i < lin.jacobian.rows(); ++i) {
@@ -635,10 +635,10 @@ Result<std::vector<std::string>> AssemblyDocument::adaptiveWarnings() const {
         if (!def || definitions_[def.value()].adaptive.empty()) continue;
         if (!underdeterminedAcross(null.middleRows(static_cast<Eigen::Index>(6 * k), 6), lin.lengths[k])) continue;
         const Occurrence* o = findOccurrence(path.back());
-        out.push_back("adaptive part '" + definitions_[def.value()].name + "' (component '" + (o ? o->name : std::string("?")) +
+        warnings.push_back("adaptive part '" + definitions_[def.value()].name + "' (component '" + (o ? o->name : std::string("?")) +
                       "') is underdetermined across: fix it or add a concentric mate");
     }
-    return out;
+    return warnings;
 }
 
 }  // namespace bendcore::assembly_v2
