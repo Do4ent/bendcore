@@ -1263,7 +1263,7 @@ export const kernelRu = {
   'kernel.msg.tcProblems': 'в размерной цепи есть ошибки: таблица не строится',
   'kernel.msg.tcProblemsDrawing': 'в размерной цепи есть ошибки: таблица для чертежа не строится',
   'kernel.msg.tcExists': 'размерная цепь \'{id}\' уже есть',
-  'kernel.msg.tcKind': '{what}.kind: допустимы none, class, limits или contact',
+  'kernel.msg.tcKind': '{what}: недопустимый вид допуска',
   'kernel.msg.tcRepeated': 'повторяющийся идентификатор размерной цепи',
   'kernel.msg.tcNoId': 'размерная цепь без идентификатора',
   'kernel.msg.tcVersion': 'размерные цепи требуют версии формата 30',
