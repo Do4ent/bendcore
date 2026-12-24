@@ -2564,7 +2564,7 @@ val docFindElements(std::uint32_t handle, val target, val kind, val names) {
 std::optional<k::AssemblyColor> partMaterialColor(const m::PartDocument& doc) {
     const std::string id = doc.effectiveProperties().material;
     if (id.empty()) return std::nullopt;
-    for (const k::Material& mat : k::builtInMaterials()) {
+    for (const k::Material& mat : k::materialCatalogue()) {
         if (mat.id == id) return k::AssemblyColor{mat.color.r / 255.0, mat.color.g / 255.0, mat.color.b / 255.0, 1.0};
     }
     return std::nullopt;

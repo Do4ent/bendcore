@@ -62,7 +62,7 @@ inline k::Result<k::Point3> readVec3(const val& v, const std::string& what) {
 // youngModulus?, poissonRatio?, yieldStrength?, thermalConductivity?}], docs/kernel/ANALYSIS.md, section 1.
 inline val materialsToJs() {
     val out = val::array();
-    for (const k::Material& m : k::builtInMaterials()) {
+    for (const k::Material& m : k::materialCatalogue()) {
         val o = val::object();
         o.set("id", m.id);
         o.set("name", m.name);
