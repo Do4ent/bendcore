@@ -1,6 +1,6 @@
 # Исследование движения (этап C2)
 
-Этап C2 плана `ASSEMBLY_LEVEL2_PLAN.md`. Опора: механические сопряжения A2 (`MECHANICAL_MATES.md`), решатель
+Этап C2 плана `ASSEMBLY_LEVEL2_PLAN.md`. Опора: механические сопряжения A2 (`SOLVER.md`, раздел 2.2), решатель
 (`SOLVER.md`), обнаружение столкновений C1 (`COLLISION.md`), разнесённые виды (`ASSEMBLY_DOCUMENT.md`).
 
 Код: `include/bendcore/assembly_v2/motion.hpp`; `src/assembly_v2/document/motion.cpp` (прогон, производные,

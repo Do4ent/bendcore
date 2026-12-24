@@ -8,7 +8,7 @@
 шпонки призматические ГОСТ 23360.
 
 - Код: `include/bendcore/assembly_v2/fasteners.hpp`, `src/assembly_v2/fasteners/`
-  (`tables.cpp` — таблицы, `models.cpp` — модели OCCT, `placement.cpp` — отверстия и постановка).
+  (`tables.cpp` — чтение таблиц из `data/standards`, `models.cpp` — модели OCCT, `placement.cpp` — отверстия и постановка).
 - Сборка: `cmake/fasteners.cmake`, цель `bendcore_fasteners` (зависит от `bendcore_assembly_document`).
 - Тесты: `tests/assembly_v2/test_fasteners_models.cpp`, `test_fasteners_placement.cpp`,
   `test_standard_parts.cpp` (шариковые подшипники, шпонки), `test_roller_bearings.cpp`
