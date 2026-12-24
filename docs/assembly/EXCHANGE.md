@@ -4,7 +4,7 @@
 
 Подсборки трубопроводов (E1) и генераторов (D2a, D2b) лежат внутри файла сборки, поэтому упаковка сохраняет
 их вместе с трассами `pipeRoutes`, а glTF и STEP выводят их трубы, фитинги и колёса как обычные детали
-(`test_piping`, `PipingDocument.PackAndExchangeKeepThePipeline`).
+(упаковка и STEP набором проверены в `test_piping`, `PipingDocument.PackAndExchangeKeepThePipeline`; glTF трубопровода отдельным тестом не проверялся).
 
 ## 1. Набор файлов проекта (`bendcore::assembly_v2::project`)
 
