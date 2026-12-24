@@ -58,7 +58,8 @@ inline k::Result<k::Point3> readVec3(const val& v, const std::string& what) {
 // ------------------------------------------------------------------ materials
 
 // Built-in material library: [{id, name, category, density (kg/m^3), color [r, g, b], source,
-// verified, youngModulus?, poissonRatio?, yieldStrength?}], docs/kernel/ANALYSIS.md, section 1.
+// verified, level ('builtin' | 'user' | 'project'), designation? (with standard and edition),
+// youngModulus?, poissonRatio?, yieldStrength?, thermalConductivity?}], docs/kernel/ANALYSIS.md, section 1.
 inline val materialsToJs() {
     val out = val::array();
     for (const k::Material& m : k::builtInMaterials()) {
@@ -74,12 +75,29 @@ inline val materialsToJs() {
         o.set("color", color);
         o.set("source", m.source);
         o.set("verified", m.verified);
+        o.set("level", std::string(k::materialOrigin(m.id)));
+        if (const std::string d = k::materialDesignation(m); !d.empty()) o.set("designation", d);
+        if (m.thermalConductivity) o.set("thermalConductivity", *m.thermalConductivity);
         if (m.youngModulus) o.set("youngModulus", *m.youngModulus);
         if (m.poissonRatio) o.set("poissonRatio", *m.poissonRatio);
         if (m.yieldStrength) o.set("yieldStrength", *m.yieldStrength);
         out.call<void>("push", o);
     }
     return out;
+}
+
+// Materials of the user or of the project ('bendcore-materials'), replacing those of that level;
+// an empty text clears the level. Returns the number of materials loaded.
+inline k::Result<int> loadMaterials(const std::string& level, const std::string& text) {
+    if (level != "user" && level != "project") return invalid("level must be 'user' or 'project'");
+    const auto at = level == "user" ? k::MaterialLevel::User : k::MaterialLevel::Project;
+    if (text.empty()) {
+        k::clearMaterialLevel(at);
+        return 0;
+    }
+    auto count = k::loadMaterialLevel(at, text);
+    if (!count) return count.error();
+    return static_cast<int>(count.value());
 }
 
 // ------------------------------------------------------------------ measurements

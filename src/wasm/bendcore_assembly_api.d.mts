@@ -1666,7 +1666,27 @@ export interface StandardPartInsertSpec extends StandardPartSpec {
   matchReferences?: boolean;
 }
 
+export type DataLevel = 'user' | 'project';
+
+export interface StandardTableLoadReport {
+  ok: boolean;
+  errors: string[];
+  tableId: string;
+  replaced: number;
+  added: number;
+}
+
+export interface StandardUpdateResult {
+  state: AssemblyState;
+  updated: number[];
+  failed: string[];
+  brokenMates: number[];
+}
+
 export interface StandardFamilyInfo {
+  /** Data level and check status of the rows of the loaded table. */
+  level?: 'builtin' | 'user' | 'project';
+  rows?: Record<string, { verified: boolean; level: 'builtin' | 'user' | 'project' }>;
   id: string;
   standard: string;
   source: string;
@@ -2205,6 +2225,9 @@ export class AssemblyDocumentHandle {
   findHoles(spec: { part: number[]; insertion: Vec3; radius: number; tolerance?: number }): HoleSite[];
   insertFasteners(spec: FastenerInsertSpec): StackPlacement[];
   insertStandardPart(spec: StandardPartInsertSpec): { definition: number; occurrence: number };
+  /** Definitions of standard parts whose table rows have changed since they were inserted. */
+  outdatedStandardParts(): number[];
+  updateStandardParts(): StandardUpdateResult;
 }
 
 export interface AssemblyInfo {
@@ -2229,6 +2252,11 @@ export class AssemblyKernel {
   calculateGenerator(spec: { kind: GeneratorKind; params: string }): GeneratorReport;
   /** Built-in material library of the kernel (the list of the part page). */
   materials(): LibraryMaterial[];
+  /** Materials of the user or project level ('bendcore-materials' text; '' clears the level). */
+  loadMaterials(level: DataLevel, text: string): number;
+  /** A standard table of the user or project level over the built-in one. */
+  loadStandardTable(level: DataLevel, text: string): StandardTableLoadReport;
+  clearStandardTables(level: DataLevel): boolean;
   describeFastener(spec: FastenerSpec): FastenerDescription;
   /** A trajectory as a sketch curve (docs/assembly/MOTION.md): interpolated splines through fixed points of the plane. */
   traceSketch(spec: TraceSketchSpec): TraceSketchResult;
@@ -2267,7 +2295,7 @@ export interface StepSetFile {
   data: string;
 }
 
-export type ProjectFileKind = 'assembly' | 'part' | 'drawing' | 'variables' | 'geometry' | 'other';
+export type ProjectFileKind = 'assembly' | 'part' | 'drawing' | 'variables' | 'geometry' | 'data' | 'other';
 
 export interface ProjectReference {
   from: string;

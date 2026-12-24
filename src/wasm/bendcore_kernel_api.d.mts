@@ -283,6 +283,11 @@ export interface SectionResult {
   polylines: Float32Array[];
 }
 export interface LibraryMaterial {
+  /** Level that supplies the grade: built-in, the user's library or the project set. */
+  level?: 'builtin' | 'user' | 'project';
+  /** Grade by the standard: 'Сталь 45 ГОСТ 1050-2013'. */
+  designation?: string;
+  thermalConductivity?: number;
   id: string;
   name: string;
   category: string;

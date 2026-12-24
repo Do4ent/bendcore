@@ -988,6 +988,20 @@ std::string drawMaterialLibrary() {
     });
 }
 
+// Materials of the user or of the project over the built-in ones (title block and specification);
+// an empty text clears the level.
+std::string drawLoadMaterials(std::string level, std::string text) {
+    return guarded([&]() -> json {
+        if (level != "user" && level != "project") throw std::invalid_argument("level must be 'user' or 'project'");
+        const auto at = level == "user" ? bendcore::kernel::MaterialLevel::User : bendcore::kernel::MaterialLevel::Project;
+        if (text.empty()) {
+            bendcore::kernel::clearMaterialLevel(at);
+            return 0;
+        }
+        return take(bendcore::kernel::loadMaterialLevel(at, text));
+    });
+}
+
 std::string setFont(std::string bytes, std::string source) {
     return guarded([&]() -> json {
         std::vector<std::uint8_t> data(bytes.begin(), bytes.end());
@@ -2674,6 +2688,7 @@ val exportSheet(std::uint32_t handle, std::string sheetId, std::string format) {
 EMSCRIPTEN_BINDINGS(bendcore_drawing) {
     emscripten::function("drawingInfo", &drawingInfo);
     emscripten::function("drawMaterialLibrary", &drawMaterialLibrary);
+    emscripten::function("drawLoadMaterials", &drawLoadMaterials);
     emscripten::function("setFont", &setFont);
     emscripten::function("createDrawing", &createDrawing);
     emscripten::function("loadDrawing", &loadDrawing);

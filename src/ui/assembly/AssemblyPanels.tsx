@@ -6,6 +6,7 @@
 
 import React, { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { LibraryMaterialSelect } from '../app/LibraryMaterialSelect';
+import { clearUserTables, storeUserTable } from '../app/dataLibrary';
 import type { LibraryMaterial } from '../app/LibraryMaterialSelect';
 import type { Remote } from '../worker/wasmClient';
 import type {
@@ -21,6 +22,7 @@ import type {
   FastenerSpec,
   FastenerStandardInfo,
   StandardFamilyInfo,
+  StandardTableLoadReport,
   StandardPartDescription,
   StandardPartSpec,
   InterferenceReport,
@@ -567,18 +569,43 @@ export interface StandardPartPanelProps {
   /** Assembly module in the WASM worker. */
   kernel: Remote<AssemblyKernel>;
   onInsert: (spec: StandardPartSpec) => void;
+  /** Inserted parts whose table rows have changed, and the command that rebuilds them. */
+  outdated: number;
+  onUpdate: () => void;
+  /** The tables of the user have changed. */
+  onTablesChanged: () => void;
 }
 
-export const StandardPartPanel: React.FC<StandardPartPanelProps> = ({ kernel, onInsert }) => {
+export const StandardPartPanel: React.FC<StandardPartPanelProps> = ({ kernel, onInsert, outdated, onUpdate, onTablesChanged }) => {
   const { t } = useI18n();
   const [catalog, setCatalog] = useState<StandardFamilyInfo[]>([]);
+  const [tables, setTables] = useState(0);
+  const [report, setReport] = useState<StandardTableLoadReport | null>(null);
   useEffect(() => {
     let live = true;
     kernel.standardPartCatalog().then((c) => live && setCatalog(c), () => undefined);
     return () => {
       live = false;
     };
-  }, [kernel]);
+  }, [kernel, tables]);
+  const changed = () => {
+    setTables((n) => n + 1);
+    onTablesChanged();
+  };
+  const loadTable = async (file: File) => {
+    const text = await file.text();
+    const result = await kernel.loadStandardTable('user', text);
+    setReport(result);
+    if (!result.ok) return;
+    storeUserTable(text);
+    changed();
+  };
+  const removeTables = async () => {
+    clearUserTables();
+    await kernel.clearStandardTables('user');
+    setReport(null);
+    changed();
+  };
   const [familyId, setFamilyId] = useState('ball-radial');
   const [chosen, setChosen] = useState('');
   const family = catalog.find((f) => f.id === familyId) ?? catalog[0];
@@ -648,6 +675,16 @@ export const StandardPartPanel: React.FC<StandardPartPanelProps> = ({ kernel, on
         </p>
       )}
       {error && <p className="as-warn">{error}</p>}
+      {family?.rows?.[designation] && (
+        <p className="as-muted" data-testid="standard-status">
+          {t(family.rows[designation].verified ? 'assembly.standard.verified' : 'assembly.standard.notVerified')}{' '}
+          {t('assembly.standard.level', { level: t(`assembly.standard.level.${family.rows[designation].level}`) })}{' '}
+          {t('assembly.standard.familyVerified', {
+            verified: Object.values(family.rows).filter((r) => r.verified).length,
+            total: Object.keys(family.rows).length,
+          })}
+        </p>
+      )}
       <p className="as-hint">{t('assembly.standard.hint')}</p>
       <button
         type="button"
@@ -658,6 +695,40 @@ export const StandardPartPanel: React.FC<StandardPartPanelProps> = ({ kernel, on
       >
         {t('assembly.standard.insert')}
       </button>
+      <label className="as-field">
+        {t('assembly.standard.loadTable')}
+        <input
+          type="file"
+          accept=".json"
+          data-testid="standard-table-file"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (file) void loadTable(file);
+          }}
+        />
+      </label>
+      {report && (
+        <div className={report.ok ? 'as-muted' : 'as-warn'} data-testid="standard-table-report">
+          {report.ok
+            ? t('assembly.standard.tableLoaded', { table: report.tableId, replaced: report.replaced, added: report.added })
+            : t('assembly.standard.tableErrors')}
+          {report.errors.length > 0 && (
+            <ul>
+              {report.errors.slice(0, 20).map((e) => (
+                <li key={e}>{e}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      <button type="button" onClick={() => void removeTables()} data-testid="standard-table-clear">
+        {t('assembly.standard.clearTables')}
+      </button>
+      <button type="button" disabled={outdated === 0} onClick={onUpdate} data-testid="standard-update">
+        {t('assembly.standard.update', { count: outdated })}
+      </button>
+      {outdated === 0 && <p className="as-muted">{t('assembly.standard.upToDate')}</p>}
     </div>
   );
 };

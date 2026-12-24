@@ -3370,6 +3370,12 @@ val docSetMeasurementLabel(std::uint32_t handle, val id, val label) {
 // Built-in material library (bendcore_kernel_analysis).
 val materialLibrary() { return success(bendcore::wasm_analysis::materialsToJs()); }
 
+// Materials of the user or of the project over the built-in ones; an empty text clears the level.
+val loadMaterials(std::string level, std::string text) {
+    auto count = bendcore::wasm_analysis::loadMaterials(level, text);
+    return count ? success(val(count.value())) : failure(count.error());
+}
+
 }  // namespace bendcore::wasm_modeling
 
 using namespace bendcore::wasm_modeling;
@@ -3474,6 +3480,7 @@ EMSCRIPTEN_BINDINGS(bendcore_modeling) {
     emscripten::function("docRemoveMeasurement", &docRemoveMeasurement);
     emscripten::function("docSetMeasurementLabel", &docSetMeasurementLabel);
     emscripten::function("materialLibrary", &materialLibrary);
+    emscripten::function("loadMaterials", &loadMaterials);
     emscripten::function("docConfigurations", &docConfigurations);
     emscripten::function("docSheetMetal", &docSheetMetal);
     emscripten::function("docSetSheetMetal", &docSetSheetMetal);

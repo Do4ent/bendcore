@@ -1020,6 +1020,16 @@ export class AssemblyDocumentHandle {
     return this.#call('asmFindHoles', spec);
   }
 
+  /** Definitions of standard parts whose table rows have changed since they were inserted. */
+  outdatedStandardParts() {
+    return this.#call('asmOutdatedStandardParts');
+  }
+
+  /** Rebuilds them: { state, updated, failed, brokenMates }; one history step. */
+  updateStandardParts() {
+    return this.#call('asmUpdateStandardParts');
+  }
+
   /** A standard part: { family, designation, length?, placement?, fixed?, beside?, matchReferences? }. */
   insertStandardPart(spec) {
     return this.#call('asmInsertStandardPart', spec);
@@ -1086,6 +1096,21 @@ export class AssemblyKernel {
   /** Built-in material library: [{ id, name, category, density (kg/m3), color, source, verified, ... }]. */
   materials() {
     return unwrap(this.#module.asmMaterialLibrary());
+  }
+
+  /** Materials of the user or project level ('bendcore-materials' text; '' clears the level). */
+  loadMaterials(level, text) {
+    return unwrap(this.#module.asmLoadMaterials(level, text));
+  }
+
+  /** A standard table of the user or project level: { ok, errors, tableId, replaced, added }. */
+  loadStandardTable(level, text) {
+    return unwrap(this.#module.asmLoadStandardTable(level, text));
+  }
+
+  /** Removes the standard tables of the user or project level. */
+  clearStandardTables(level) {
+    return unwrap(this.#module.asmClearStandardTables(level));
   }
 
   /** Model data of one fastener { standard, size, length }: designation, volume, mass, thread, dimensions. */

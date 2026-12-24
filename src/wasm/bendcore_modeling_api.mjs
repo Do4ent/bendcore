@@ -835,6 +835,11 @@ export class ModelingKernel {
     return unwrap(this.#module.materialLibrary());
   }
 
+  /** Materials of the user or project level ('bendcore-materials' text; '' clears the level). */
+  loadMaterials(level, text) {
+    return unwrap(this.#module.loadMaterials(level, text));
+  }
+
   /**
    * Loads (and migrates) a document file; returns { document, report, material } where material is
    * the { id, density } saved with save({ material }) or null.
