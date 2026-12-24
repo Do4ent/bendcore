@@ -17,6 +17,7 @@ export type AssemblyPanel =
   | 'standard'
   | 'generators'
   | 'routing'
+  | 'chain'
   | 'frames'
   | 'interference'
   | 'clearance'
@@ -49,6 +50,7 @@ export const PANEL_ICONS: Record<AssemblyPanel, string> = {
   standard: 'fastener',
   generators: 'pattern-component',
   routing: 'pattern-component',
+  chain: 'measure',
   frames: 'pattern-component',
   interference: 'interference',
   clearance: 'measure',
@@ -361,7 +363,7 @@ export function assemblyRibbon(
       id: 'analysis',
       label: t('ribbon.tab.analysis'),
       groups: [
-        { id: 'check', label: t('ribbon.group.check'), items: [panel('interference'), panel('clearance'), panel('coaxiality'), panel('mass'), panel('bom'), panel('compare')] },
+        { id: 'check', label: t('ribbon.group.check'), items: [panel('interference'), panel('clearance'), panel('coaxiality'), panel('mass'), panel('bom'), panel('compare'), panel('chain')] },
         { id: 'large', label: t('ribbon.group.large'), items: [panel('large')] },
         { id: 'presentation', label: t('ribbon.group.presentation'), items: [panel('explode'), panel('display'), panel('visualization')] },
         { id: 'sensors', label: t('ribbon.group.sensors'), items: [panel('sensors')] },

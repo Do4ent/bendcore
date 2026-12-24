@@ -22,6 +22,22 @@ import type { MessageKey, Translate } from './i18n';
 
 /** [template id (kernel.msg.<id>), English pattern of the kernel message] */
 export const KERNEL_TEMPLATES: readonly (readonly [string, string])[] = [
+  // dimension chains (docs/assembly/TOLERANCE_CHAINS.md)
+  ['tcObject', 'chain must be an object'],
+  ['tcNoPath', 'no chain of dimensions and mates connects the elements of the closing link'],
+  ['tcNone', 'no tolerance chain \'{id}\''],
+  ['tcFormat', 'spec.format must be csv, svg or dxf'],
+  ['tcNotParallel', 'the elements of the closing link are not parallel'],
+  ['tcCoincide', 'the elements of the closing link coincide: no direction of the chain'],
+  ['tcOneFace', 'the elements of the closing link lie on one face of one part'],
+  ['tcSheetFit', 'the table of the tolerance chain does not fit a drawing sheet'],
+  ['tcProblems', 'the tolerance chain has problems: no table'],
+  ['tcProblemsDrawing', 'the tolerance chain has problems: no table for the drawing'],
+  ['tcExists', 'tolerance chain \'{id}\' already exists'],
+  ['tcKind', '{what}.kind must be none, class, limits or contact'],
+  ['tcRepeated', 'repeated tolerance chain id'],
+  ['tcNoId', 'tolerance chain without an id'],
+  ['tcVersion', 'tolerance chains need format version 30'],
   // direct editing (docs/modeling/DIRECT_EDIT.md)
   ['deNeedTwoDifferent', 'choose two different faces'],
   ['deFaceNotInPart', 'face \'{name}\' of the element is not in the part'],

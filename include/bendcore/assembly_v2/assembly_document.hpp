@@ -455,6 +455,7 @@ struct GeometryRef {
 };
 
 }  // namespace bendcore::assembly_v2
+#include <bendcore/assembly_v2/tolerance_chain_types.hpp>
 #define BENDCORE_ASSEMBLY_FEATURES_AFTER_GEOMETRY_REF
 #include <bendcore/assembly_v2/assembly_features.hpp>
 namespace bendcore::assembly_v2 {
@@ -1766,6 +1767,22 @@ public:
     Status editSensor(const std::string& id, AssemblySensor sensor);
     Status removeSensor(const std::string& id);
     const std::vector<AssemblySensor>& sensors() const { return sensors_; }
+
+    // ---- tolerance chains (stage E3, format v30; docs/assembly/TOLERANCE_CHAINS.md)
+    const std::vector<ToleranceChain>& toleranceChains() const { return toleranceChains_; }
+    // Element references must resolve; indices are stored by name when the part has an element map.
+    kernel::Result<std::string> addToleranceChain(ToleranceChain chain);
+    Status editToleranceChain(const std::string& id, ToleranceChain chain);
+    Status removeToleranceChain(const std::string& id);
+    const std::vector<DimensionTolerance>& dimensionTolerances() const { return dimensionTolerances_; }
+    // ChainToleranceKind::None erases the record.
+    Status setDimensionTolerance(DefinitionId definition, const std::string& dimension, ChainTolerance tolerance);
+    // Definition of the part a path ends at; InvalidInput for a broken path.
+    kernel::Result<DefinitionId> partDefinitionAt(const OccurrencePath& path) const { return terminalDefinition(path); }
+    // The reference with the element name of the part's element map instead of the index.
+    void nameElement(GeometryRef& ref) const { storeByName(ref); }
+    // Index of the referenced element in the topology of its part.
+    kernel::Result<std::uint32_t> elementIndexOf(const GeometryRef& ref) const { return resolveIndex(ref); }
     // Запоминает состояние «сработал» датчика и возвращает прежнее (для предупреждения о новом срабатывании).
     bool exchangeSensorAlert(const std::string& id, bool alerted) const;
 
@@ -2004,6 +2021,8 @@ public:
     // v24 - B3: assembly features "assemblyFeatures" and hole series "holeSeries".
     // v25 - D2a: engineering generators "generators" and "next"."generator" (docs/assembly/GENERATORS.md).
     // v28 - E1: pipeline routes "pipeRoutes" and "next"."pipeRoute" (docs/assembly/PIPING.md).
+    // v30 - E3: tolerance chains "toleranceChains" and "dimensionTolerances" (docs/assembly/TOLERANCE_CHAINS.md).
+    // v31 - E4: "stock" of part definitions and "frame" of frame subassemblies (docs/assembly/FRAMES_IN_ASSEMBLY.md).
     static constexpr int kFormatVersion = 31;
 
     // ---- деталь в контексте сборки (B1a, docs/assembly/IN_CONTEXT.md)
@@ -2313,6 +2332,9 @@ private:
     PipeRouteId nextPipeRoute_ = 1;
     AnalysisSettings analysis_;
     std::vector<AssemblySensor> sensors_;
+    std::vector<ToleranceChain> toleranceChains_;
+    std::vector<DimensionTolerance> dimensionTolerances_;
+    Status checkToleranceChain(ToleranceChain& chain) const;
     VisualizationSettings visualization_;
     CollisionSettings collision_;
     std::vector<AssemblyMotor> motors_;

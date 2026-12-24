@@ -1,0 +1,25 @@
+{
+ "features": [
+  {
+   "id": "Body",
+   "label": "Body",
+   "links": {},
+   "options": {},
+   "parameters": {
+    "height": "10",
+    "length": "30",
+    "width": "20",
+    "x": "0",
+    "y": "0",
+    "z": "0"
+   },
+   "references": {},
+   "suppressed": false,
+   "type": "Box"
+  }
+ ],
+ "format": "bendcore-part",
+ "rollback": null,
+ "variables": [],
+ "version": 3
+}

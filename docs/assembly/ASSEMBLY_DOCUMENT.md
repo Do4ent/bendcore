@@ -1490,7 +1490,14 @@ glTF сборки с инстансингом, STEP набором файлов 
 `docs/assembly/EXCHANGE.md`. Методы документа: `toXcafDisplay`, `exportStepDisplay`, `exportStepSet`,
 `importStepSet` (`src/assembly_v2/document/interop.cpp`).
 
-## 25. Рамы и погонный сортамент (E4)
+## 25. Размерные цепи (E3)
+
+Формат v30: `toleranceChains` и `dimensionTolerances` (описание полей, расчёт и API —
+`docs/assembly/TOLERANCE_CHAINS.md`). Миграция: в файлах версий до 30 этих массивов нет, цепей у
+документа нет; файл с `toleranceChains` и версией меньше 30 отклоняется. Ссылки звеньев на
+компоненты, которых больше нет, читаются как записано и диагностируются при расчёте.
+
+## 26. Рамы и погонный сортамент (E4)
 
 Формат **v31**: у определения детали — `"stock": [{"profile", "length", "quantity", "linearMass"}]`, у определения
 подсборки рамы — `"frame": {"source", "document"}`; файл версии меньше 31 с этими полями отвергается. Определения,

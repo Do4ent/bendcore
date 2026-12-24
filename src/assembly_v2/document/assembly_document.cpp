@@ -322,6 +322,7 @@ std::size_t AssemblyDocument::removeUnusedDefinitions(std::vector<DefinitionId> 
         tombstone.external = true;
         tombstone.removed = true;
         definitions_[id] = std::move(tombstone);
+        std::erase_if(dimensionTolerances_, [&](const DimensionTolerance& t) { return t.definition == id; });
         ++dropped;
     }
     return dropped;

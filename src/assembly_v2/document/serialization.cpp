@@ -1382,6 +1382,49 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                 list.push_back({{"id", r.id}, {"name", r.name}, {"occurrence", r.occurrence}, {"params", json::parse(r.params)}});
             doc["pipeRoutes"] = std::move(list);
         }
+        if (!toleranceChains_.empty()) {
+            auto toleranceJson = [](const ChainTolerance& t) {
+                json o = {{"kind", t.kind == ChainToleranceKind::Class    ? "class"
+                                   : t.kind == ChainToleranceKind::Limits ? "limits"
+                                   : t.kind == ChainToleranceKind::Contact ? "contact"
+                                                                           : "none"}};
+                if (t.kind == ChainToleranceKind::Class) o["class"] = t.cls;
+                if (t.kind == ChainToleranceKind::Limits) o["upper"] = t.upper, o["lower"] = t.lower;
+                return o;
+            };
+            json list = json::array();
+            for (const ToleranceChain& c : toleranceChains_) {
+                json links = json::array();
+                for (const ChainLink& l : c.links) {
+                    json o = {{"name", l.name},
+                              {"kind", l.kind == ChainLinkKind::Mate ? "mate" : l.kind == ChainLinkKind::Part ? "part" : "manual"},
+                              {"from", refJson(l.from)}, {"to", refJson(l.to)}, {"tolerance", toleranceJson(l.tolerance)},
+                              {"lambda", l.law.lambda}, {"alpha", l.law.alpha}};
+                    if (l.mate != 0) o["mate"] = l.mate;
+                    if (!l.dimension.empty()) o["dimension"] = l.dimension;
+                    links.push_back(std::move(o));
+                }
+                json o = {{"id", c.id}, {"name", c.name}, {"a", refJson(c.a)}, {"b", refJson(c.b)},
+                          {"risk", c.risk}, {"links", std::move(links)}};
+                if (c.required) o["required"] = {{"upper", c.required->upper}, {"lower", c.required->lower}};
+                list.push_back(std::move(o));
+            }
+            doc["toleranceChains"] = std::move(list);
+        }
+        if (!dimensionTolerances_.empty()) {
+            json list = json::array();
+            for (const DimensionTolerance& d : dimensionTolerances_) {
+                json o = {{"definition", d.definition}, {"dimension", d.dimension},
+                          {"kind", d.tolerance.kind == ChainToleranceKind::Class    ? "class"
+                                   : d.tolerance.kind == ChainToleranceKind::Limits ? "limits"
+                                                                                    : "contact"}};
+                if (d.tolerance.kind == ChainToleranceKind::Class) o["class"] = d.tolerance.cls;
+                if (d.tolerance.kind == ChainToleranceKind::Limits)
+                    o["upper"] = d.tolerance.upper, o["lower"] = d.tolerance.lower;
+                list.push_back(std::move(o));
+            }
+            doc["dimensionTolerances"] = std::move(list);
+        }
         if (!(visualization_ == VisualizationSettings{})) {
             doc["visualization"] = {{"mode", toString(visualization_.mode)},
                                     {"property", visualization_.property},
@@ -1524,6 +1567,7 @@ public:
             readAssemblyFeatures(j);
             readGenerators(j);
             readPipeRoutes(j);
+            readToleranceChains(j);
             finish();
             return out;
         } catch (const FormatError& e) {
@@ -2726,6 +2770,70 @@ private:
             doc_->nextGenerator_ = std::max<GeneratorId>(doc_->nextGenerator_, r.id + 1);
             doc_->generators_.push_back(std::move(r));
         }
+    }
+
+    ChainTolerance readChainTolerance(const json& o) {
+        ChainTolerance t;
+        const std::string kind = text(o, "kind", "none");
+        if (kind == "class") t.kind = ChainToleranceKind::Class, t.cls = text(o, "class");
+        else if (kind == "limits") {
+            t.kind = ChainToleranceKind::Limits;
+            t.upper = number(o, "upper");
+            t.lower = number(o, "lower");
+        } else if (kind == "contact") t.kind = ChainToleranceKind::Contact;
+        else if (kind != "none") bad("unknown tolerance kind '" + kind + "'");
+        return t;
+    }
+
+    // v30: tolerance chains. A path to a component that is gone is kept as written (the chain is diagnosed).
+    void readToleranceChains(const json& j) {
+        if (!j.contains("toleranceChains") && !j.contains("dimensionTolerances")) return;
+        if (version_ < 30) bad("tolerance chains need format version 30");
+        auto readOne = [&](const json& r) {
+            std::string ignored;
+            try {
+                return readRef(r, ignored);
+            } catch (const FormatError&) {
+                GeometryRef ref;
+                for (const json& v : field(r, "path")) ref.path.push_back(uid(v, "path element"));
+                ref.element.kind = kindFrom(text(r, "kind", "face"));
+                if (r.contains("index") && !r.at("index").is_null()) ref.element.index = uid(r.at("index"), "element index");
+                ref.element.name = text(r, "name");
+                return ref;
+            }
+        };
+        if (j.contains("toleranceChains"))
+            for (const json& e : j.at("toleranceChains")) {
+                ToleranceChain c;
+                c.id = text(e, "id");
+                if (c.id.empty()) bad("tolerance chain without an id");
+                c.name = text(e, "name", c.id);
+                c.a = readOne(field(e, "a"));
+                c.b = readOne(field(e, "b"));
+                c.risk = number(e, "risk");
+                if (e.contains("required"))
+                    c.required = ChainRequirement{number(e.at("required"), "upper"), number(e.at("required"), "lower")};
+                for (const json& o : field(e, "links")) {
+                    ChainLink l;
+                    l.name = text(o, "name");
+                    const std::string kind = text(o, "kind", "manual");
+                    l.kind = kind == "mate" ? ChainLinkKind::Mate : kind == "part" ? ChainLinkKind::Part : ChainLinkKind::Manual;
+                    if (o.contains("mate")) l.mate = uid(o.at("mate"), "link mate");
+                    l.dimension = text(o, "dimension");
+                    l.from = readOne(field(o, "from"));
+                    l.to = readOne(field(o, "to"));
+                    l.tolerance = readChainTolerance(field(o, "tolerance"));
+                    l.law = {number(o, "lambda"), number(o, "alpha")};
+                    c.links.push_back(std::move(l));
+                }
+                for (const ToleranceChain& other : doc_->toleranceChains_)
+                    if (other.id == c.id) bad("repeated tolerance chain id");
+                doc_->toleranceChains_.push_back(std::move(c));
+            }
+        if (j.contains("dimensionTolerances"))
+            for (const json& e : j.at("dimensionTolerances"))
+                doc_->dimensionTolerances_.push_back(
+                    {uid(field(e, "definition"), "definition"), text(e, "dimension"), readChainTolerance(e)});
     }
 
     void readPipeRoutes(const json& j) {

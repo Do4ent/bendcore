@@ -234,6 +234,15 @@ TEST(AssemblyFrames, UpdateKeepsComponentsAndTheNumberOfDefinitions) {
     const auto totals = stockTotals(doc);
     ASSERT_TRUE(totals);
     EXPECT_NEAR(totals.value()[0].length, 2 * (1540.0 + 640.0), 1e-6);
+    // A dimension tolerance of a member part goes with the part: the saved file opens.
+    const DefinitionId part = doc.definition(unit).occurrences.front().definition;
+    ASSERT_TRUE(doc.setDimensionTolerance(part, "d1", {ChainToleranceKind::Limits, "", 0.1, -0.1}));
+    const m::PartDocument last = framePart(1000, 600);
+    ASSERT_TRUE(f::updateFrame(doc, id, last, text(last)));
+    EXPECT_TRUE(doc.dimensionTolerances().empty());
+    const auto saved = doc.toJson();
+    ASSERT_TRUE(saved);
+    EXPECT_TRUE(AssemblyDocument::fromJson(saved.value(), {}).ok());
 }
 
 TEST(AssemblyFrames, SaveAndLoadKeepStockAndOrigin) {

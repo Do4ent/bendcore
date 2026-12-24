@@ -895,6 +895,38 @@ export class AssemblyDocumentHandle {
     return this.#call('asmSensors');
   }
 
+  /** Dimension chains (docs/assembly/TOLERANCE_CHAINS.md): { chains: [{ chain, evaluation }] }. */
+  chains() {
+    return this.#call('asmChains');
+  }
+
+  /** Chain between elements a and b through part dimensions and mates: { chain, evaluation }. */
+  buildChain(spec) {
+    return this.#call('asmChainBuild', spec);
+  }
+
+  /** { link } between two elements (nominal measured in the model). */
+  manualChainLink(spec) {
+    return this.#call('asmChainManualLink', spec);
+  }
+
+  addChain(chain) {
+    return this.#call('asmChainAdd', chain);
+  }
+
+  editChain(id, chain) {
+    this.#call('asmChainEdit', id, chain);
+  }
+
+  removeChain(id) {
+    this.#call('asmChainRemove', id);
+  }
+
+  /** { id, format: 'csv' | 'svg' | 'dxf', russian } -> { text }. */
+  chainReport(spec) {
+    return this.#call('asmChainReport', spec);
+  }
+
   /** Adds a sensor → its ID; one history step. */
   addSensor(spec) {
     return this.#call('asmAddSensor', spec);

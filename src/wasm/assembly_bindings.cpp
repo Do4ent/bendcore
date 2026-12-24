@@ -29,6 +29,7 @@
 #include <bendcore/assembly_v2/fasteners.hpp>
 #include <bendcore/assembly_v2/generators.hpp>
 #include <bendcore/assembly_v2/piping.hpp>
+#include <bendcore/assembly_v2/tolerance_chains.hpp>
 #include <bendcore/assembly_v2/standard_parts.hpp>
 #include <bendcore/assembly_v2/history.hpp>
 #include <bendcore/assembly_v2/interference.hpp>
@@ -2798,6 +2799,263 @@ val asmSetAnalysisSettings(std::uint32_t handle, val changes) {
             check(d.setAnalysisSettings(st));
         }, false);
         return success(val(true));
+    });
+}
+
+// ---- dimension chains (docs/assembly/TOLERANCE_CHAINS.md)
+
+val toleranceToJs(const a::ChainTolerance& t) {
+    val o = val::object();
+    const char* kind = t.kind == a::ChainToleranceKind::Class     ? "class"
+                       : t.kind == a::ChainToleranceKind::Limits  ? "limits"
+                       : t.kind == a::ChainToleranceKind::Contact ? "contact"
+                                                                  : "none";
+    o.set("kind", std::string(kind));
+    if (t.kind == a::ChainToleranceKind::Class) o.set("class", t.cls);
+    if (t.kind == a::ChainToleranceKind::Limits) {
+        o.set("upper", t.upper);
+        o.set("lower", t.lower);
+    }
+    return o;
+}
+
+a::ChainTolerance toleranceFromJs(const val& v, const std::string& what) {
+    a::ChainTolerance t;
+    if (!present(v)) return t;
+    const std::string kind = requireString(v["kind"], what + ".kind");
+    if (kind == "class") {
+        t.kind = a::ChainToleranceKind::Class;
+        t.cls = requireString(v["class"], what + ".class");
+    } else if (kind == "limits") {
+        t.kind = a::ChainToleranceKind::Limits;
+        t.upper = optionalNumber(v, "upper", 0.0, what);
+        t.lower = optionalNumber(v, "lower", 0.0, what);
+    } else if (kind == "contact") {
+        t.kind = a::ChainToleranceKind::Contact;
+    } else if (kind != "none") {
+        throw InputError(what + ".kind must be none, class, limits or contact");
+    }
+    return t;
+}
+
+const char* linkKindName(a::ChainLinkKind k) {
+    return k == a::ChainLinkKind::Mate ? "mate" : k == a::ChainLinkKind::Part ? "part" : "manual";
+}
+
+val chainToJs(const a::ToleranceChain& c) {
+    val o = val::object();
+    o.set("id", c.id);
+    o.set("name", c.name);
+    o.set("a", refToJs(c.a));
+    o.set("b", refToJs(c.b));
+    o.set("risk", c.risk);
+    if (c.required) {
+        val r = val::object();
+        r.set("upper", c.required->upper);
+        r.set("lower", c.required->lower);
+        o.set("required", r);
+    }
+    val links = val::array();
+    for (const a::ChainLink& l : c.links) {
+        val x = val::object();
+        x.set("name", l.name);
+        x.set("kind", std::string(linkKindName(l.kind)));
+        if (l.mate != 0) x.set("mate", static_cast<double>(l.mate));
+        x.set("dimension", l.dimension);
+        x.set("from", refToJs(l.from));
+        x.set("to", refToJs(l.to));
+        x.set("tolerance", toleranceToJs(l.tolerance));
+        x.set("lambda", l.law.lambda);
+        x.set("alpha", l.law.alpha);
+        links.call<void>("push", x);
+    }
+    o.set("links", links);
+    return o;
+}
+
+a::ToleranceChain chainFromJs(const val& v) {
+    if (!isObject(v)) throw InputError("chain must be an object");
+    a::ToleranceChain c;
+    c.name = optionalString(v, "name", "", "chain");
+    c.a = refFromJs(v["a"], "chain.a");
+    c.b = refFromJs(v["b"], "chain.b");
+    c.risk = optionalNumber(v, "risk", 3.0, "chain");
+    if (present(v["required"]))
+        c.required = a::ChainRequirement{optionalNumber(v["required"], "upper", 0.0, "chain.required"),
+                                         optionalNumber(v["required"], "lower", 0.0, "chain.required")};
+    std::size_t k = 0;
+    for (const val& x : arrayItems(v["links"], "chain.links")) {
+        const std::string what = "chain.links[" + std::to_string(k++) + "]";
+        a::ChainLink l;
+        l.name = optionalString(x, "name", "", what);
+        const std::string kind = optionalString(x, "kind", "manual", what);
+        l.kind = kind == "mate" ? a::ChainLinkKind::Mate : kind == "part" ? a::ChainLinkKind::Part : a::ChainLinkKind::Manual;
+        if (present(x["mate"])) l.mate = requireId(x["mate"], what + ".mate");
+        l.dimension = optionalString(x, "dimension", "", what);
+        l.from = refFromJs(x["from"], what + ".from");
+        l.to = refFromJs(x["to"], what + ".to");
+        l.tolerance = toleranceFromJs(x["tolerance"], what + ".tolerance");
+        l.law.lambda = optionalNumber(x, "lambda", 1.0 / 9.0, what);
+        l.law.alpha = optionalNumber(x, "alpha", 0.0, what);
+        c.links.push_back(std::move(l));
+    }
+    return c;
+}
+
+val methodToJs(const a::ChainMethodResult& m) {
+    val o = val::object();
+    o.set("upper", m.upper);
+    o.set("lower", m.lower);
+    o.set("tolerance", m.tolerance);
+    o.set("middle", m.middle);
+    return o;
+}
+
+val chainEvaluationToJs(const a::ChainEvaluation& e) {
+    val o = val::object();
+    o.set("ok", e.ok());
+    o.set("nominal", e.nominal);
+    o.set("sumNominal", e.sumNominal);
+    o.set("closureError", e.closureError);
+    val links = val::array();
+    for (const a::ChainLinkResult& l : e.links) {
+        val x = val::object();
+        x.set("name", l.name);
+        x.set("kind", std::string(linkKindName(l.kind)));
+        x.set("dimension", l.dimension);
+        x.set("nominal", l.nominal);
+        x.set("direction", l.direction);
+        x.set("upper", l.upper);
+        x.set("lower", l.lower);
+        x.set("tolerance", l.tolerance);
+        x.set("shareMaxMin", l.shareMaxMin);
+        x.set("shareProbabilistic", l.shareProbabilistic);
+        links.call<void>("push", x);
+    }
+    o.set("links", links);
+    val problems = val::array();
+    for (const a::ChainProblem& p : e.problems) {
+        val x = val::object();
+        x.set("code", std::string(a::toString(p.code)));
+        x.set("link", p.link);
+        x.set("detail", p.detail);
+        problems.call<void>("push", x);
+    }
+    o.set("problems", problems);
+    if (e.ok()) {
+        o.set("maxMin", methodToJs(e.calculation.maxMin));
+        o.set("probabilistic", methodToJs(e.calculation.probabilistic));
+        o.set("sigma", e.calculation.sigma);
+    }
+    if (e.outPercent) o.set("outPercent", *e.outPercent);
+    return o;
+}
+
+const a::ToleranceChain& storedChain(const a::AssemblyDocument& d, const std::string& id) {
+    for (const a::ToleranceChain& c : d.toleranceChains())
+        if (c.id == id) return c;
+    throw InputError("no tolerance chain '" + id + "'");
+}
+
+// Stored chains with their evaluation: {chains: [{chain, evaluation}]}.
+val asmChains(std::uint32_t handle) {
+    return withSession(handle, [&](Session& s) {
+        val list = val::array();
+        for (const a::ToleranceChain& c : s.active().toleranceChains()) {
+            val x = val::object();
+            x.set("chain", chainToJs(c));
+            x.set("evaluation", chainEvaluationToJs(a::evaluateToleranceChain(s.active(), c)));
+            list.call<void>("push", x);
+        }
+        val out = val::object();
+        out.set("chains", list);
+        return success(out);
+    });
+}
+
+// {a, b}: chain through part dimensions and mates; nothing changes.
+val asmChainBuild(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const a::ToleranceChain c = take(a::buildToleranceChain(s.active(), refFromJs(spec["a"], "spec.a"),
+                                                                refFromJs(spec["b"], "spec.b"), {registry()}));
+        val out = val::object();
+        out.set("chain", chainToJs(c));
+        out.set("evaluation", chainEvaluationToJs(a::evaluateToleranceChain(s.active(), c)));
+        return success(out);
+    });
+}
+
+// {from, to}: a manual link.
+val asmChainManualLink(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        a::ToleranceChain c;
+        c.links.push_back(take(a::manualChainLink(s.active(), refFromJs(spec["from"], "spec.from"), refFromJs(spec["to"], "spec.to"))));
+        c.a = c.links[0].from;
+        c.b = c.links[0].to;
+        val out = val::object();
+        out.set("link", chainToJs(c)["links"][0]);
+        return success(out);
+    });
+}
+
+val asmChainAdd(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        std::string id;
+        const a::ToleranceChain c = chainFromJs(spec);
+        edit(s, "Add tolerance chain", [&](a::AssemblyDocument& d) { id = take(d.addToleranceChain(c)); }, false);
+        val out = val::object();
+        out.set("id", id);
+        return success(out);
+    });
+}
+
+// Stores the chain; the tolerances of its part dimensions are remembered for new chains.
+val asmChainEdit(std::uint32_t handle, val idValue, val spec) {
+    return withSession(handle, [&](Session& s) {
+        const std::string id = requireString(idValue, "id");
+        const a::ToleranceChain c = chainFromJs(spec);
+        edit(s, "Edit tolerance chain", [&](a::AssemblyDocument& d) {
+            check(d.editToleranceChain(id, c));
+            for (const a::ChainLink& l : storedChain(d, id).links) {
+                if (l.dimension.empty() || l.tolerance.kind == a::ChainToleranceKind::None) continue;
+                const a::DefinitionId def = take(d.partDefinitionAt(l.from.path));
+                check(d.setDimensionTolerance(def, l.dimension, l.tolerance));
+            }
+        }, false);
+        return success(val::object());
+    });
+}
+
+val asmChainRemove(std::uint32_t handle, val idValue) {
+    return withSession(handle, [&](Session& s) {
+        const std::string id = requireString(idValue, "id");
+        edit(s, "Remove tolerance chain", [&](a::AssemblyDocument& d) { check(d.removeToleranceChain(id)); }, false);
+        return success(val::object());
+    });
+}
+
+// {id, format: "csv" | "svg" | "dxf", russian} -> {text}.
+val asmChainReport(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const a::ToleranceChain& c = storedChain(s.active(), requireString(spec["id"], "spec.id"));
+        const std::string format = requireString(spec["format"], "spec.format");
+        const bool russian = optionalBool(spec, "russian", false, "spec");
+        const a::ChainEvaluation e = a::evaluateToleranceChain(s.active(), c);
+        std::string text;
+        if (format == "csv") {
+            if (!e.ok()) throw InputError("the tolerance chain has problems: no table");
+            text = a::toleranceChainCsv(s.active(), c, e, russian);
+        } else if (format == "svg" || format == "dxf") {
+            text = take(a::toleranceChainSheet(c, e, format == "svg" ? a::ChainSheetFormat::Svg : a::ChainSheetFormat::Dxf, russian));
+        } else {
+            throw InputError("spec.format must be csv, svg or dxf");
+        }
+        val out = val::object();
+        out.set("text", text);
+        return success(out);
     });
 }
 
@@ -7064,6 +7322,13 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmSetCollision", &asmSetCollision);
     emscripten::function("asmCollisions", &asmCollisions);
     emscripten::function("asmAddSensor", &asmAddSensor);
+    emscripten::function("asmChains", &asmChains);
+    emscripten::function("asmChainBuild", &asmChainBuild);
+    emscripten::function("asmChainManualLink", &asmChainManualLink);
+    emscripten::function("asmChainAdd", &asmChainAdd);
+    emscripten::function("asmChainEdit", &asmChainEdit);
+    emscripten::function("asmChainRemove", &asmChainRemove);
+    emscripten::function("asmChainReport", &asmChainReport);
     emscripten::function("asmEditSensor", &asmEditSensor);
     emscripten::function("asmRemoveSensor", &asmRemoveSensor);
     emscripten::function("asmSensors", &asmSensors);
