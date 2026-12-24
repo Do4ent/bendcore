@@ -569,6 +569,31 @@ std::vector<Transform> currentPoses(const Assembly& assembly) {
 
 }  // namespace
 
+Linearization linearize(const Assembly& assembly, const std::vector<Transform>& poses,
+                        const std::vector<Mate>* states) {
+    Subsystem all;
+    for (const Component& c : assembly.components())
+        if (!c.fixed) all.components.push_back(c.id);
+    all.mateIndices.resize(assembly.mates().size());
+    std::iota(all.mateIndices.begin(), all.mateIndices.end(), std::size_t{0});
+    all.linkIndices.resize(assembly.links().size());
+    std::iota(all.linkIndices.begin(), all.linkIndices.end(), std::size_t{0});
+    Problem p = buildProblem(assembly, all, poses);
+    if (states && states->size() == p.mates.size())
+        for (std::size_t k = 0; k < p.mates.size(); ++k) {
+            const Mate& base = (*states)[k];
+            if (base.form != p.mates[k].form) continue;
+            p.mates[k].alignment = base.alignment;
+            p.mates[k].limit = base.limit;
+        }
+    Linearization out;
+    evaluate(p, poses, out.residual, out.jacobian);
+    out.components = p.comps;
+    out.lengths = characteristicLengths(p);
+    out.mates = std::move(p.mates);
+    return out;
+}
+
 SolveResult solve(const Assembly& assembly, const SolverOptions& options) {
     return solveFrom(assembly, currentPoses(assembly), options, nullptr);
 }
