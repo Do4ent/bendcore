@@ -19,8 +19,6 @@
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
-#include <BRepAdaptor_Surface.hxx>
-#include <GC_MakeArcOfCircle.hxx>
 #include <GProp_GProps.hxx>
 #include <Geom_Ellipse.hxx>
 #include <Standard_Failure.hxx>
@@ -77,25 +75,8 @@ TopoDS_Shape straightTube(double D, double s, double length) {
 }
 
 TopoDS_Shape bentTube(const std::vector<Vec3>& t, double R, double D, double s) {
-    BRepBuilderAPI_MakeWire wire;
-    Vec3 pos = t.front();
-    auto line = [&](const Vec3& to) {
-        if ((to - pos).norm() > 1e-6) wire.Add(BRepBuilderAPI_MakeEdge(pnt(pos), pnt(to)).Edge());
-        pos = to;
-    };
-    for (std::size_t i = 1; i + 1 < t.size(); ++i) {
-        const Vec3 a = (t[i] - t[i - 1]).normalized(), b = (t[i + 1] - t[i]).normalized();
-        const double angle = std::atan2(a.cross(b).norm(), a.dot(b));
-        const double tangent = R * std::tan(angle / 2);
-        const Vec3 from = t[i] - a * tangent, to = t[i] + b * tangent;
-        const Vec3 centre = t[i] + (b - a).normalized() * (R / std::cos(angle / 2));
-        const Vec3 mid = centre + (t[i] - centre).normalized() * R;
-        line(from);
-        wire.Add(BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(pnt(from), pnt(mid), pnt(to)).Value()).Edge());
-        pos = to;
-    }
-    line(t.back());
-    return BRepOffsetAPI_MakePipe(wire.Wire(), annulus(t.front(), (t[1] - t[0]).normalized(), D, s)).Shape();
+    const trace::Rounded rounded = take(trace::roundTrace(t, R));
+    return BRepOffsetAPI_MakePipe(trace::traceWire(rounded), annulus(t.front(), (t[1] - t[0]).normalized(), D, s)).Shape();
 }
 
 TopoDS_Shape elbowModel(double D, double s, double R, double degrees) {
@@ -252,39 +233,6 @@ PipelineSpec specificationOf(const RoutePlan& plan) {
 
 // ---------------------------------------------------------------- sources
 
-// World point and outward direction of a connection port.
-std::pair<Vec3, Vec3> resolvePort(const AssemblyDocument& document, const PortSpec& port) {
-    if (port.component.empty()) {
-        if (!(port.direction->norm() > 1e-9)) throw bad("the direction of a port is zero");
-        return {*port.point, port.direction->normalized()};
-    }
-    const Transform world = take(document.worldPlacement(port.component));
-    const Occurrence* o = document.findOccurrence(port.component.front());
-    for (std::size_t i = 1; o && i < port.component.size(); ++i) {
-        const Definition& parent = document.definition(o->definition);
-        o = nullptr;
-        for (const Occurrence& child : parent.occurrences)
-            if (child.id == port.component[i]) o = &child;
-    }
-    if (!o) throw bad("the component of a port does not exist");
-    const Definition& def = document.definition(o->definition);
-    if (def.kind != DefinitionKind::Part || !def.topology) throw bad("a port needs a face of a part with loaded geometry");
-    std::optional<std::size_t> index;
-    if (port.face) index = *port.face;
-    else if (def.elementMap) index = def.elementMap->find(ElementKind::Face, port.faceName);
-    if (!index || *index >= def.topology->faces().size()) throw bad("the face of a port does not exist");
-    const TopoDS_Face& face = def.topology->faces()[*index].face;
-    const BRepAdaptor_Surface surface(face);
-    if (surface.GetType() != GeomAbs_Plane) throw bad("a port needs a planar face");
-    gp_Dir normal = surface.Plane().Axis().Direction();
-    if (!surface.Plane().Position().Direct()) normal.Reverse();
-    if (face.Orientation() == TopAbs_REVERSED) normal.Reverse();
-    GProp_GProps props;
-    BRepGProp::SurfaceProperties(face, props);
-    const gp_Pnt c = props.CentreOfMass();
-    return {world.applyToPoint({c.X(), c.Y(), c.Z()}), world.applyToDirection({normal.X(), normal.Y(), normal.Z()})};
-}
-
 // The points of a 3D sketch of a component: its lines must form one open chain.
 std::vector<Vec3> resolveSketch(const AssemblyDocument& document, const RouteSpec& spec) {
     const Transform world = take(document.worldPlacement(spec.sketchComponent));
@@ -335,8 +283,8 @@ std::vector<Vec3> traceOf(const AssemblyDocument& document, const RouteSpec& spe
         case SourceKind::Points: return spec.points;
         case SourceKind::Sketch3D: return resolveSketch(document, spec);
         default: {
-            const auto [a, da] = resolvePort(document, spec.from);
-            const auto [b, db] = resolvePort(document, spec.to);
+            const auto [a, da] = take(trace::resolvePort(document, spec.from));
+            const auto [b, db] = take(trace::resolvePort(document, spec.to));
             return routeBetweenPorts(a, da, b, db, spec.lead, spec.points);
         }
     }

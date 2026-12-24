@@ -4,6 +4,7 @@
 // модели; чек-лист не хранит своих чисел. Запуск — scripts/gen_standard_checklist.sh.
 
 #include <bendcore/assembly_v2/keys.hpp>
+#include <bendcore/assembly_v2/harness.hpp>
 #include <bendcore/assembly_v2/piping.hpp>
 #include <bendcore/assembly_v2/standard_parts.hpp>
 
@@ -192,6 +193,17 @@ void pipelines() {
              number(r.D) + "; " + number(r.D1) + "; " + number(r.b) + "; " + number(r.d) + "; " + std::to_string(r.n));
 }
 
+// Wires of harnesses (docs/assembly/HARNESS.md) and the packing coefficient.
+void harnessTables() {
+    namespace h = bendcore::assembly_v2::harness;
+    section("Провода жгута: наружный диаметр изолированного провода по сечению", "ГОСТ 6323-79 (провода ПВ), уточнить марку");
+    for (const h::WireSize& w : h::wireTable()) item("сечение " + number(w.section) + " мм²", "наружный диаметр, мм", w.diameter);
+    section("Жгут: расчётные коэффициенты", "ОСТ/ТУ предприятия, источник не определён");
+    item("плотная укладка", "k в D = k·√(Σd²)", h::kDefaultPacking);
+    item("изгиб жгута", "минимальный радиус / диаметр", h::kDefaultMinBendFactor);
+    item("кабель", "толщина оболочки по умолчанию, мм", h::kDefaultJacket);
+}
+
 int main() {
     std::cout << "# Чек-лист сверки таблиц стандартных изделий\n\n"
                  "Файл создан `scripts/gen_standard_checklist.sh` из таблиц в коде — вручную не править. Все значения\n"
@@ -201,6 +213,7 @@ int main() {
     fasteners();
     standardParts();
     pipelines();
+    harnessTables();
     std::cout << "\nВсего значений: " << counter << ".\n";
     return 0;
 }

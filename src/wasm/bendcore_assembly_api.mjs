@@ -334,6 +334,28 @@ export class AssemblyDocumentHandle {
     return this.#call('asmPipeReport', id);
   }
 
+  // ---- cables and harnesses (docs/assembly/HARNESS.md)
+
+  /** { params: JSON text {type, name?, position?, direction?, component?, face?} } -> { connector, state }. */
+  insertConnector(spec) {
+    return this.#call('asmConnectorInsert', spec);
+  }
+
+  /** { params: JSON text of the harness, name? } -> { harness, state }. */
+  createHarness(spec) {
+    return this.#call('asmHarnessCreate', spec);
+  }
+
+  /** { harness, params? } -> { state }: rebuilds the harness (without params: with the stored ones). */
+  updateHarness(spec) {
+    return this.#call('asmHarnessUpdate', spec);
+  }
+
+  /** Lengths, connection table and flat development of a stored harness. */
+  harnessReport(id) {
+    return this.#call('asmHarnessReport', id);
+  }
+
   // ---- skeleton, published geometry and layout sketch (docs/assembly/SKELETON.md)
 
   /** { name, document: part document text } -> { definition, occurrence, state }. */
@@ -1029,6 +1051,11 @@ export class AssemblyKernel {
   /** Pipe standards with their sizes. */
   pipeCatalog() {
     return unwrap(this.#module.pipeCatalog());
+  }
+
+  /** Connector types, wire table and wire colours. */
+  harnessCatalog() {
+    return unwrap(this.#module.harnessCatalog());
   }
 
   /** Engineering generators: { kind, title, fields: { key, type, label, unit, default, options } }. */
