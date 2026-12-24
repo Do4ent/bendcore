@@ -48,6 +48,8 @@ using OccurrenceId = std::uint32_t;
 using PatternId = std::uint32_t;
 using GeneratorId = std::uint32_t;
 using PipeRouteId = std::uint32_t;
+using ConnectorId = std::uint32_t;
+using HarnessId = std::uint32_t;
 
 // Engineering generator stored in the document (format v25, docs/assembly/GENERATORS.md): the kind
 // and the parameters (a JSON object) of the calculation that made the subassembly `occurrence`.
@@ -62,6 +64,20 @@ struct GeneratorRecord {
 // object) of the trace that made the subassembly `occurrence`.
 struct PipeRouteRecord {
     PipeRouteId id = 0;
+    std::string name;
+    OccurrenceId occurrence = 0;
+    std::string params;
+};
+// Connector with contacts and harness stored in the document (format v29, docs/assembly/HARNESS.md):
+// the component of the connector, and the parameters (a JSON object) that made the harness subassembly.
+struct ConnectorRecord {
+    ConnectorId id = 0;
+    std::string name;
+    std::string type;
+    OccurrenceId occurrence = 0;
+};
+struct HarnessRecord {
+    HarnessId id = 0;
     std::string name;
     OccurrenceId occurrence = 0;
     std::string params;
@@ -1860,6 +1876,13 @@ public:
     // ---- pipeline routes (bendcore/assembly_v2/piping.hpp, format v28); same rules as generators.
     std::vector<PipeRouteRecord> pipeRoutes() const;
     kernel::Result<PipeRouteId> setPipeRoute(PipeRouteRecord record);
+
+    // ---- connectors and harnesses (bendcore/assembly_v2/harness.hpp, format v29); records of removed
+    // components are not listed.
+    std::vector<ConnectorRecord> connectors() const;
+    kernel::Result<ConnectorId> setConnector(ConnectorRecord record);
+    std::vector<HarnessRecord> harnesses() const;
+    kernel::Result<HarnessId> setHarness(HarnessRecord record);
     const ReferenceMeshComponent* findReferenceMesh(ReferenceMeshId id) const;
     // Сетка в мировой СК (масштаб единиц, затем положение), мм.
     kernel::Result<kernel::TriangleMesh> worldReferenceMesh(ReferenceMeshId id) const;
@@ -1993,6 +2016,7 @@ public:
     // v24 - B3: assembly features "assemblyFeatures" and hole series "holeSeries".
     // v25 - D2a: engineering generators "generators" and "next"."generator" (docs/assembly/GENERATORS.md).
     // v28 - E1: pipeline routes "pipeRoutes" and "next"."pipeRoute" (docs/assembly/PIPING.md).
+    // v29 - E2: "connectors", "harnesses" and their "next" counters (docs/assembly/HARNESS.md).
     // v30 - E3: tolerance chains "toleranceChains" and "dimensionTolerances" (docs/assembly/TOLERANCE_CHAINS.md).
     static constexpr int kFormatVersion = 30;
 
@@ -2301,6 +2325,10 @@ private:
     GeneratorId nextGenerator_ = 1;
     std::vector<PipeRouteRecord> pipeRoutes_;
     PipeRouteId nextPipeRoute_ = 1;
+    std::vector<ConnectorRecord> connectors_;
+    ConnectorId nextConnector_ = 1;
+    std::vector<HarnessRecord> harnesses_;
+    HarnessId nextHarness_ = 1;
     AnalysisSettings analysis_;
     std::vector<AssemblySensor> sensors_;
     std::vector<ToleranceChain> toleranceChains_;

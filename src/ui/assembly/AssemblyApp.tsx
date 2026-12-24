@@ -66,6 +66,7 @@ import { AssemblyFeaturesPanel, HoleSeriesPanel } from './AssemblyFeaturesPanel'
 import type { OpsPick } from './asmFeatures';
 import { SkeletonPanel } from './SkeletonPanel';
 import { GeneratorsPanel } from './GeneratorsPanel';
+import { HarnessPanel } from './HarnessPanel';
 import { RoutingPanel } from './RoutingPanel';
 import { ToleranceChainPanel } from './ToleranceChainPanel';
 import type { ChainPick } from './ToleranceChainPanel';
@@ -152,6 +153,7 @@ type PanelId =
   | 'standard'
   | 'generators'
   | 'routing'
+  | 'harness'
   | 'chain'
   | 'interference'
   | 'clearance'
@@ -1414,10 +1416,10 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     else if (panel === 'skeleton' && (pick.kind === 'face' || pick.kind === 'edge')) {
       setSkelPick({ path: pick.path, kind: pick.kind, index: pick.index, label: element.label });
     }
+    else if ((panel === 'routing' || panel === 'harness') && pick.kind === 'face') setRoutePick({ component: pick.path, face: pick.index, label: element.label });
     else if (panel === 'chain' && (pick.kind === 'face' || pick.kind === 'edge')) {
       setChainPick({ path: pick.path, kind: pick.kind, index: pick.index, label: element.label });
     }
-    else if (panel === 'routing' && pick.kind === 'face') setRoutePick({ component: pick.path, face: pick.index, label: element.label });
     else if ((panel === 'features' || panel === 'series') && (pick.kind === 'face' || pick.kind === 'edge')) {
       setOpsPick({ path: pick.path, kind: pick.kind, index: pick.index, label: element.label });
     }
@@ -2425,6 +2427,24 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               }}
               onCreate={(params) => void run((d) => d.createPipeRoute({ params })).then((ok) => ok && setFrameKey((k) => k + 1))}
               onUpdate={(route, params) => void run((d) => d.updatePipeRoute({ route, params })).then((ok) => ok && setFrameKey((k) => k + 1))}
+              onDownload={download}
+            />
+          )}
+          {panel === 'harness' && kernel && state && (
+            <HarnessPanel
+              kernel={kernel.root}
+              connectors={state.connectors}
+              records={state.harnesses}
+              pick={routePick}
+              revision={state}
+              onReport={async (harness) => {
+                const doc = docRef.current;
+                if (!doc) throw new Error('no document');
+                return doc.harnessReport(harness);
+              }}
+              onInsert={(params) => void run((d) => d.insertConnector({ params })).then((ok) => ok && setFrameKey((k) => k + 1))}
+              onCreate={(params) => void run((d) => d.createHarness({ params })).then((ok) => ok && setFrameKey((k) => k + 1))}
+              onUpdate={(harness, params) => void run((d) => d.updateHarness({ harness, params })).then((ok) => ok && setFrameKey((k) => k + 1))}
               onDownload={download}
             />
           )}

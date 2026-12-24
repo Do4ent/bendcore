@@ -27,6 +27,7 @@
 #include <bendcore/assembly_v2/collision.hpp>
 #include <bendcore/assembly_v2/fasteners.hpp>
 #include <bendcore/assembly_v2/generators.hpp>
+#include <bendcore/assembly_v2/harness.hpp>
 #include <bendcore/assembly_v2/piping.hpp>
 #include <bendcore/assembly_v2/tolerance_chains.hpp>
 #include <bendcore/assembly_v2/standard_parts.hpp>
@@ -1549,6 +1550,29 @@ val stateToJs(const Session& s) {
         routes.call<void>("push", x);
     }
     out.set("pipeRoutes", routes);
+    val connectorList = val::array();
+    for (const bendcore::assembly_v2::harness::ConnectorInfo& c : bendcore::assembly_v2::harness::connectorsOf(doc)) {
+        val x = val::object();
+        x.set("id", static_cast<double>(c.id));
+        x.set("name", c.name);
+        x.set("type", c.type);
+        x.set("occurrence", static_cast<double>(c.occurrence));
+        val contacts = val::array();
+        for (const auto& contact : c.contacts) contacts.call<void>("push", contact.name);
+        x.set("contacts", contacts);
+        connectorList.call<void>("push", x);
+    }
+    out.set("connectors", connectorList);
+    val harnessList = val::array();
+    for (const a::HarnessRecord& r : doc.harnesses()) {
+        val x = val::object();
+        x.set("id", static_cast<double>(r.id));
+        x.set("name", r.name);
+        x.set("occurrence", static_cast<double>(r.occurrence));
+        x.set("params", r.params);
+        harnessList.call<void>("push", x);
+    }
+    out.set("harnesses", harnessList);
     val defs = val::array();
     for (const a::Definition& d : doc.definitions()) {
         val x = val::object();
@@ -2386,6 +2410,144 @@ val asmPipeUpdate(std::uint32_t handle, val spec) {
 val asmPipeReport(std::uint32_t handle, val id) {
     return withSession(handle, [&](Session& s) {
         return success(routeReportToJs(take(pipe::routeReport(s.active(), requireId(id, "route")))));
+    });
+}
+
+// ---- cables and harnesses (docs/assembly/HARNESS.md)
+
+namespace hrn = bendcore::assembly_v2::harness;
+
+val harnessCatalog() {
+    return guarded([&] {
+        val connectors = val::array();
+        for (const hrn::ConnectorType& t : hrn::connectorTypes()) {
+            val x = val::object();
+            x.set("id", t.key);
+            x.set("nameRu", t.nameRu);
+            x.set("nameEn", t.nameEn);
+            x.set("contacts", static_cast<double>(t.contacts.size()));
+            connectors.call<void>("push", x);
+        }
+        val wires = val::array();
+        for (const hrn::WireSize& w : hrn::wireTable()) {
+            val x = val::object();
+            x.set("section", w.section);
+            x.set("diameter", w.diameter);
+            wires.call<void>("push", x);
+        }
+        val colors = val::array();
+        for (const std::string& c : hrn::wireColors()) colors.call<void>("push", c);
+        val out = val::object();
+        out.set("connectors", connectors);
+        out.set("wires", wires);
+        out.set("colors", colors);
+        out.set("packing", hrn::kDefaultPacking);
+        out.set("minBendFactor", hrn::kDefaultMinBendFactor);
+        out.set("verified", false);
+        return success(out);
+    });
+}
+
+// {params: JSON text of insertConnector} -> {connector, state}.
+val asmConnectorInsert(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (s.context) throw InputError("finish editing the part in context first (asmContextClose)");
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const std::string params = requireString(spec["params"], "spec.params");
+        a::ConnectorId id = 0;
+        edit(s, "Insert connector", [&](a::AssemblyDocument& d) { id = take(hrn::insertConnector(d, params)); });
+        val out = val::object();
+        out.set("connector", static_cast<double>(id));
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
+// {params: JSON text, name?} -> {harness, state}.
+val asmHarnessCreate(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (s.context) throw InputError("finish editing the part in context first (asmContextClose)");
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const std::string params = requireString(spec["params"], "spec.params");
+        const std::string name = optionalString(spec, "name", "", "spec");
+        a::HarnessId id = 0;
+        edit(s, "Create harness", [&](a::AssemblyDocument& d) { id = take(hrn::createHarness(d, params, name)); });
+        val out = val::object();
+        out.set("harness", static_cast<double>(id));
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
+// {harness, params?} -> {state}.
+val asmHarnessUpdate(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (s.context) throw InputError("finish editing the part in context first (asmContextClose)");
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const a::HarnessId id = requireId(spec["harness"], "spec.harness");
+        const std::string params = optionalString(spec, "params", "", "spec");
+        edit(s, "Edit harness", [&](a::AssemblyDocument& d) {
+            if (const a::Status st = hrn::updateHarness(d, id, params); !st) throw KernelFailure{st.error()};
+        });
+        val out = val::object();
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
+val asmHarnessReport(std::uint32_t handle, val id) {
+    return withSession(handle, [&](Session& s) {
+        const a::HarnessId harness = requireId(id, "harness");
+        const hrn::HarnessPlan plan = take(hrn::harnessReport(s.active(), harness));
+        std::string title;
+        for (const a::HarnessRecord& r : s.active().harnesses())
+            if (r.id == harness) title = r.name;
+        const hrn::FlatDrawing drawing = take(hrn::flatDrawing(plan, title));
+        val out = val::object();
+        val branches = val::array();
+        for (const hrn::BranchPlan& b : plan.branches) {
+            val x = val::object();
+            x.set("from", b.from);
+            x.set("to", b.to);
+            x.set("length", b.trace.length);
+            x.set("diameter", b.diameter);
+            x.set("radius", b.radius);
+            x.set("minRadius", b.minRadius);
+            branches.call<void>("push", x);
+        }
+        out.set("branches", branches);
+        val wires = val::array();
+        for (const hrn::WirePlan& w : plan.wires) {
+            val x = val::object();
+            x.set("name", w.wire.name);
+            x.set("cable", w.wire.cable);
+            x.set("section", w.wire.section);
+            x.set("color", w.wire.color);
+            x.set("from", w.wire.from.connector + ":" + w.wire.from.contact);
+            x.set("to", w.wire.to.connector + ":" + w.wire.to.contact);
+            x.set("length", w.length);
+            x.set("cut", w.cut);
+            wires.call<void>("push", x);
+        }
+        out.set("wires", wires);
+        val notes = val::array();
+        for (const auto& [ru, en] : plan.notes) {
+            val x = val::object();
+            x.set("ru", ru);
+            x.set("en", en);
+            notes.call<void>("push", x);
+        }
+        out.set("notes", notes);
+        val csv = val::object();
+        for (const bool russian : {true, false}) csv.set(russian ? "ru" : "en", hrn::connectionCsv(plan, russian));
+        out.set("csvExport", csv);
+        val flat = val::object();
+        flat.set("dxf", drawing.dxf);
+        flat.set("svg", drawing.svg);
+        flat.set("format", drawing.format);
+        flat.set("scale", drawing.scale);
+        out.set("flat", flat);
+        return success(out);
     });
 }
 
@@ -7273,6 +7435,11 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmPipeCreate", &asmPipeCreate);
     emscripten::function("asmPipeUpdate", &asmPipeUpdate);
     emscripten::function("asmPipeReport", &asmPipeReport);
+    emscripten::function("harnessCatalog", &harnessCatalog);
+    emscripten::function("asmConnectorInsert", &asmConnectorInsert);
+    emscripten::function("asmHarnessCreate", &asmHarnessCreate);
+    emscripten::function("asmHarnessUpdate", &asmHarnessUpdate);
+    emscripten::function("asmHarnessReport", &asmHarnessReport);
     emscripten::function("generatorCatalog", &generatorCatalog);
     emscripten::function("generatorCalculate", &generatorCalculate);
     emscripten::function("asmGeneratorCreate", &asmGeneratorCreate);

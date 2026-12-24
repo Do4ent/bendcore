@@ -13,7 +13,8 @@ set(BENDCORE_PIPING_ROOT "${CMAKE_CURRENT_LIST_DIR}/..")
 add_library(bendcore_piping STATIC
   ${BENDCORE_PIPING_ROOT}/src/assembly_v2/piping/tables.cpp
   ${BENDCORE_PIPING_ROOT}/src/assembly_v2/piping/route.cpp
-  ${BENDCORE_PIPING_ROOT}/src/assembly_v2/piping/build.cpp)
+  ${BENDCORE_PIPING_ROOT}/src/assembly_v2/piping/build.cpp
+  ${BENDCORE_PIPING_ROOT}/src/assembly_v2/piping/trace.cpp)
 target_compile_features(bendcore_piping PUBLIC cxx_std_20)
 target_include_directories(bendcore_piping PUBLIC "${BENDCORE_PIPING_ROOT}/include")
 target_include_directories(bendcore_piping SYSTEM PRIVATE "${BENDCORE_PIPING_ROOT}/third_party")
