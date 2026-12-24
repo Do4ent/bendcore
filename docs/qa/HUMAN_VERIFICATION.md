@@ -418,13 +418,9 @@
   (раздел 1) относит их вне этапа F5a. В перечень не включены; нужно решение, используются ли эти
   данные и требуют ли сверки (`src/bendcore/profile_manager.cpp`, `src/ui/NewTubeDialog.tsx` читают
   профили гибки).
-- Место отметки «сверено» для крепежа описано по-разному: `STANDARD_DATA.md` — поля JSON,
-  `FASTENERS.md` (раздел 1) — `verified = true` и `TableInfo::source` в коде, `OPEN_ISSUES_PLAN.md`
-  (F5a) — только JSON после переноса. До части 2 этапа F5a программа JSON не читает.
-- `docs/V1_READINESS.md` (раздел 4, дата 2026-11-21) говорит о 24 строках
-  `STANDARDS_VERIFICATION.md` и об отсутствии корпуса STEP сторонних CAD; в разделе 3 того же
-  документа корпус из 97 файлов отмечен выполненным (`docs/qa/CORPUS_EXTERNAL.md`). Пункт о корпусе
-  в перечень не включён.
+- Место отметки «сверено» для таблиц стандартов и марок материалов после части 2 этапа F5a — только
+  поля `verified`, `verifiedBy`, `verifiedAt`, `clause` в `data/standards/*.json` и `data/materials/*.json`
+  (`STANDARD_DATA.md`, `FASTENERS.md`, раздел 1).
 - Выбор папки через File System Access API (этап F9, `OPEN_ISSUES_PLAN.md`) в коде отсутствует;
   проверять сейчас можно только поле `webkitdirectory` (пункт 6-4).
 - Формулировки «проверка человеком» из записей `PROJECT_LOG.md` о внешнем виде объединены в
