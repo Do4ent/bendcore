@@ -2550,7 +2550,7 @@ export const kernelRu = {
   'kernel.msg.curves2_062': 'Для линии разъёма нужно тело',
   'kernel.msg.curves2_063': 'Для линии разъёма нужна кривая',
   'kernel.msg.curves2_064': 'Для линии разъёма нужна хотя бы одна грань',
-  'kernel.msg.curves2_065': 'Линия разъёма: {p1}',
+  'kernel.msg.curves2_065': 'Разделение грани: {p1}',
   'kernel.msg.curves2_066': 'Пружина: {p1}',
   'kernel.msg.curves2_067': 'Начало в вершине требует одну ссылку в слоте «startVertex»',
   'kernel.msg.curves2_068': 't = {p1}: уравнение даёт не конечное значение',

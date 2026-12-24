@@ -997,7 +997,7 @@ export const partRu = {
   'part.value.emboss': 'выпуклое (тиснение)',
   'part.value.engrave': 'углублённое (гравировка)',
   'part.slot.source': 'Источник (эскиз или обёртывание)',
-  'part.feature.SplitLine': 'Линия разъёма',
+  'part.feature.SplitLine': 'Разделение грани',
   'part.feature.Spring': 'Пружина',
   'part.feature.ModeledThread': 'Резьба (моделированная)',
   'part.table.curvePoints': 'Точки кривой (X, Y, Z, мм)',
