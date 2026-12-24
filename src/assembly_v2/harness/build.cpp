@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <set>
 
 namespace bendcore::assembly_v2::harness {
@@ -133,14 +134,25 @@ HarnessPlan planOf(const AssemblyDocument& document, const HarnessSpec& spec) {
 
 void apply(AssemblyDocument& document, DefinitionId subassembly, const HarnessSpec& spec, const HarnessPlan& plan, const Geometry& g) {
     AssemblyDocument sub = take(document.subassemblyDocument(subassembly));
-    std::vector<OccurrenceId> old;
-    for (const Occurrence& o : sub.definition(sub.root()).occurrences) old.push_back(o.id);
-    for (const OccurrenceId id : old) check(sub.removeOccurrence(id));
+    // Components with the same role keep their ids (and their definition gets the new geometry).
+    std::map<std::string, OccurrenceId> existing;
+    for (const Occurrence& o : sub.definition(sub.root()).occurrences) existing[o.name] = o.id;
     auto part = [&](const std::string& role, const std::string& name, const TopoDS_Shape& shape, const Transform& placement) {
         PartData data;
         data.shape = shape;
         PartProperties properties;
         properties.name = name;
+        if (const auto old = existing.find(role); old != existing.end()) {
+            const OccurrenceId id = old->second;
+            const DefinitionId def = sub.findOccurrence(id)->definition;
+            take(sub.replacePartGeometry(def, std::move(data)));
+            check(sub.setProperties(def, std::move(properties)));
+            check(sub.setFixed(id, false));
+            check(sub.setPlacement(id, placement));
+            check(sub.setFixed(id, true));
+            existing.erase(old);
+            return;
+        }
         const DefinitionId def = take(sub.addPart(role, std::move(data), std::move(properties)));
         const OccurrenceId id = take(sub.addOccurrence(def, placement, role));
         check(sub.setFixed(id, true));
@@ -170,6 +182,7 @@ void apply(AssemblyDocument& document, DefinitionId subassembly, const HarnessSp
                  Transform{at, Quat::FromTwoVectors(Vec3::UnitZ(), axis).normalized()});
         }
     }
+    for (const auto& [role, id] : existing) check(sub.removeOccurrence(id));
     take(document.commitSubassembly(subassembly, sub));
 }
 

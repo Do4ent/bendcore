@@ -196,6 +196,9 @@ TEST(Harness, DocumentFormatAndRebuild) {
     ASSERT_TRUE(doc.setFixed(x1, false));
     ASSERT_TRUE(doc.setPlacement(x1, {Vec3(-100, 0, 0), doc.findOccurrence(x1)->placement.rotation}));
     ASSERT_TRUE(h::updateHarness(doc, id.value()));
+    const std::size_t definitions = doc.definitions().size();
+    ASSERT_TRUE(h::updateHarness(doc, id.value()));
+    EXPECT_EQ(doc.definitions().size(), definitions);  // rebuilding does not pile up definitions
     EXPECT_NEAR(report(doc, id.value()).wires.at(0).length, 550 + 250 + 25 * kPi, 1e-9);
     json old = json::parse(text.value());
     old["version"] = 28;
