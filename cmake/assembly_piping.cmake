@@ -19,7 +19,9 @@ target_include_directories(bendcore_piping PUBLIC "${BENDCORE_PIPING_ROOT}/inclu
 target_include_directories(bendcore_piping SYSTEM PRIVATE "${BENDCORE_PIPING_ROOT}/third_party")
 target_link_libraries(bendcore_piping PUBLIC bendcore_assembly_document bendcore_core)
 # The checklist of the standard tables prints the pipeline tables too.
-target_link_libraries(bendcore_standard_checklist PRIVATE bendcore_piping)
+if(TARGET bendcore_standard_checklist)
+  target_link_libraries(bendcore_standard_checklist PRIVATE bendcore_piping)
+endif()
 
 find_package(GTest QUIET)
 if(NOT GTest_FOUND)

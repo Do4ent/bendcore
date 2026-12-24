@@ -54,6 +54,6 @@ test('pipelines: welded route, bent tube, LRA table and export', async ({ page }
   // A refusal is shown by the page and changes nothing.
   await page.getByTestId('routing-bendRadius').fill('600');
   await page.getByTestId('routing-apply').click();
-  await expect.poll(async () => (await pageState(page)).error ?? '').toContain('does not fit');
+  await expect.poll(async () => (await pageState(page)).error?.message ?? '').toContain('does not fit');
   expect(JSON.parse((await pageState(page)).routes[0].params).bendRadius).toBe(150);
 });
