@@ -1255,7 +1255,7 @@ export const kernelRu = {
   'kernel.msg.tcObject': 'цепь должна быть объектом',
   'kernel.msg.tcNoPath': 'размеры и сопряжения не соединяют элементы замыкающего звена цепью',
   'kernel.msg.tcNone': 'нет размерной цепи \'{id}\'',
-  'kernel.msg.tcFormat': 'формат должен быть CSV, SVG или DXF',
+  'kernel.msg.tcFormat': 'недопустимый формат таблицы размерной цепи',
   'kernel.msg.tcNotParallel': 'элементы замыкающего звена не параллельны',
   'kernel.msg.tcCoincide': 'элементы замыкающего звена совпадают: направление цепи не определено',
   'kernel.msg.tcOneFace': 'элементы замыкающего звена лежат на одной грани одной детали',
