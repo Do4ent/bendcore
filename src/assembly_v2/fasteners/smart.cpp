@@ -213,4 +213,27 @@ Status updateSeriesWithFasteners(AssemblyDocument& document, const std::string& 
     return std::monostate{};
 }
 
+bool refreshStaleSeries(AssemblyDocument& document) {
+    bool changed = false;
+    std::vector<std::string> ids;
+    for (const HoleSeries& s : document.holeSeries()) ids.push_back(s.id);
+    for (const std::string& id : ids) {
+        const HoleSeries* s = document.findHoleSeries(id);
+        if (!s || !s->autoUpdate) continue;
+        const auto stale = document.holeSeriesStale(id);
+        if (!stale || !stale.value()) {
+            if (!s->updateError.empty()) document.setHoleSeriesUpdateError(id, {});
+            continue;
+        }
+        const HoleSeriesSpec spec = s->spec;
+        if (auto st = updateSeriesWithFasteners(document, id, spec); !st) {
+            document.setHoleSeriesUpdateError(id, st.error().message);
+        } else {
+            document.setHoleSeriesUpdateError(id, {});
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 }  // namespace bendcore::assembly_v2::fasteners

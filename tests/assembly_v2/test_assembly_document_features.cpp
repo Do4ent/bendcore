@@ -241,3 +241,161 @@ TEST(AssemblyFeatures, FaceAnchorDoesNotMoveWithHolesInTheFace) {
     ASSERT_EQ(parts.value().size(), 1u);
     EXPECT_NEAR(parts.value()[0].volume, 60 * 40 * 6 - 300 - hole * 6, 1e-3);
 }
+
+// ---------------------------------------------------------------- F7: cut by a sketch (format v32)
+
+namespace {
+
+constexpr double kSmall = 40.0 * 40.0 * 10.0;
+
+struct Small {
+    AssemblyDocument doc{"Sketch cut"};
+    DefinitionId plate = 0;
+    OccurrenceId one = 0;
+};
+
+// A plate 40 x 40 x 10 (z 0..10) centred on Z.
+Small small() {
+    Small s;
+    s.plate = addPlate(s.doc, "Plate40", 40, 40, 10);
+    s.one = place(s.doc, s.plate, 0, 0, 0);
+    return s;
+}
+
+bendcore::modeling::SketchData polygon(const std::vector<std::pair<std::string, std::string>>& corners) {
+    bendcore::modeling::SketchBuilder sb;
+    sb.fixedPolygon(corners);
+    return sb.build();
+}
+
+AssemblyFeature sketchCut(OccurrenceId target, bendcore::modeling::SketchData sketch, double depth) {
+    AssemblyFeature f;
+    f.kind = AssemblyFeatureKind::Cut;
+    f.profile = CutProfile::Sketch;
+    f.sketch = std::move(sketch);
+    f.targets = {{target}};
+    f.placement.origin = Vec3(0, 0, 10);
+    f.depth = depth;
+    return f;
+}
+
+Vec3 placedCentroid(const AssemblyDocument& doc, OccurrenceId occ) {
+    const auto parts = doc.placedParts();
+    for (const PlacedOccurrence& p : parts.value())
+        if (p.path == OccurrencePath{occ}) {
+            GProp_GProps g;
+            BRepGProp::VolumeProperties(p.shape, g);
+            const gp_Pnt c = g.CentreOfMass();
+            return Vec3(c.X(), c.Y(), c.Z());
+        }
+    ADD_FAILURE() << "not placed";
+    return Vec3::Zero();
+}
+
+}  // namespace
+
+TEST(AssemblySketchCut, TriangleAndSquareWithAnIsland) {
+    Small s = small();
+    // Triangle: base 12, height 9, depth 4 -> 12 * 9 * 4 / 2.
+    auto id = s.doc.addAssemblyFeature(sketchCut(s.one, polygon({{"0", "0"}, {"12", "0"}, {"4", "9"}}), 4));
+    ASSERT_TRUE(id.ok()) << id.error().message;
+    EXPECT_NEAR(placedVolume(s.doc, s.one), kSmall - 12.0 * 9.0 * 4.0 / 2.0, 1e-6);
+    ASSERT_TRUE(s.doc.removeAssemblyFeature(id.value()).ok());
+
+    // Square 16 with an inner circle r 5: the circle is an island that stays.
+    bendcore::modeling::SketchBuilder sb;
+    sb.fixedPolygon({{"-8", "-8"}, {"8", "-8"}, {"8", "8"}, {"-8", "8"}});
+    sb.circle(sb.point("0", "0", true), "5");
+    ASSERT_TRUE(s.doc.addAssemblyFeature(sketchCut(s.one, sb.build(), 3)).ok());
+    EXPECT_NEAR(placedVolume(s.doc, s.one), kSmall - (256.0 - kPi * 25.0) * 3.0, 1e-5);
+}
+
+TEST(AssemblySketchCut, HolesBySeveralCirclesThroughAll) {
+    Small s = small();
+    bendcore::modeling::SketchBuilder sb;
+    sb.circle(sb.point("-10", "0", true), "3");
+    sb.circle(sb.point("10", "0", true), "3");
+    ASSERT_TRUE(s.doc.addAssemblyFeature(sketchCut(s.one, sb.build(), 0)).ok());
+    EXPECT_NEAR(placedVolume(s.doc, s.one), kSmall - 2.0 * kPi * 9.0 * 10.0, 1e-5);
+}
+
+// An L contour has no symmetry: volume and centre of mass catch a mirrored profile, from the top and
+// from the bottom (Y = normal x X).
+TEST(AssemblySketchCut, AsymmetricContourIsNotMirrored) {
+    const auto corners = std::vector<std::pair<std::string, std::string>>{
+        {"0", "0"}, {"12", "0"}, {"12", "3"}, {"3", "3"}, {"3", "8"}, {"0", "8"}};
+    const double area = 12.0 * 3.0 + 3.0 * 5.0, removed = area * 4.0;
+    const double cx = (36.0 * 6.0 + 15.0 * 1.5) / area, cy = (36.0 * 1.5 + 15.0 * 5.5) / area;
+    for (const bool top : {true, false}) {
+        Small s = small();
+        AssemblyFeature f = sketchCut(s.one, polygon(corners), 4);
+        if (!top) {
+            f.placement.origin = Vec3(0, 0, 0);
+            f.placement.normal = -Vec3::UnitZ();
+        }
+        ASSERT_TRUE(s.doc.addAssemblyFeature(f).ok());
+        EXPECT_NEAR(placedVolume(s.doc, s.one), kSmall - removed, 1e-6);
+        const double sy = top ? 1.0 : -1.0, z = top ? 8.0 : 2.0, left = kSmall - removed;
+        const Vec3 c = placedCentroid(s.doc, s.one);
+        EXPECT_NEAR(c.x(), -removed * cx / left, 1e-6);
+        EXPECT_NEAR(c.y(), -removed * sy * cy / left, 1e-6);
+        EXPECT_NEAR(c.z(), (kSmall * 5.0 - removed * z) / left, 1e-6);
+    }
+}
+
+TEST(AssemblySketchCut, OpenContourAndMissingSketchAreRejected) {
+    Small s = small();
+    bendcore::modeling::SketchBuilder sb;
+    const int a = sb.point("0", "0", true), b = sb.point("10", "0", true), c = sb.point("10", "10", true);
+    sb.line(a, b);
+    sb.line(b, c);
+    const std::string before = s.doc.toJson().value();
+    auto open = s.doc.addAssemblyFeature(sketchCut(s.one, sb.build(), 4));
+    ASSERT_FALSE(open.ok());
+    EXPECT_NE(open.error().message.find("closed contour"), std::string::npos) << open.error().message;
+    AssemblyFeature none = sketchCut(s.one, {}, 4);
+    none.sketch.reset();
+    EXPECT_FALSE(s.doc.addAssemblyFeature(none).ok());
+    EXPECT_FALSE(s.doc.addAssemblyFeature(sketchCut(s.one, {}, 4)).ok());
+    EXPECT_EQ(s.doc.toJson().value(), before);
+}
+
+TEST(AssemblySketchCut, EditChangesTheDepthAndTheSketch) {
+    Small s = small();
+    AssemblyFeature f = sketchCut(s.one, polygon({{"0", "0"}, {"8", "0"}, {"8", "6"}, {"0", "6"}}), 3);
+    const std::string id = s.doc.addAssemblyFeature(f).value();
+    EXPECT_NEAR(placedVolume(s.doc, s.one), kSmall - 8.0 * 6.0 * 3.0, 1e-6);
+    f.depth = 5;
+    ASSERT_TRUE(s.doc.editAssemblyFeature(id, f).ok());
+    EXPECT_NEAR(placedVolume(s.doc, s.one), kSmall - 8.0 * 6.0 * 5.0, 1e-6);
+    // The cached tool of the old contour must not be used.
+    f.sketch = polygon({{"0", "0"}, {"4", "0"}, {"4", "6"}, {"0", "6"}});
+    ASSERT_TRUE(s.doc.editAssemblyFeature(id, f).ok());
+    EXPECT_NEAR(placedVolume(s.doc, s.one), kSmall - 4.0 * 6.0 * 5.0, 1e-6);
+}
+
+TEST(AssemblySketchCut, FormatVersion32) {
+    Small s = small();
+    ASSERT_TRUE(s.doc.addAssemblyFeature(sketchCut(s.one, polygon({{"0", "0"}, {"8", "0"}, {"8", "6"}}), 2)).ok());
+    const std::string text = s.doc.toJson().value();
+    json j = json::parse(text);
+    EXPECT_GE(j.at("version").get<int>(), 32);
+    EXPECT_EQ(j.at("assemblyFeatures")[0].at("profile"), "sketch");
+    auto loaded = AssemblyDocument::fromJson(text, {});
+    ASSERT_TRUE(loaded.ok()) << loaded.error().message;
+    EXPECT_EQ(loaded.value().document.toJson().value(), text);
+    EXPECT_NEAR(placedVolume(loaded.value().document, s.one), kSmall - 48.0, 1e-6);
+    j["version"] = 31;
+    auto old = AssemblyDocument::fromJson(j.dump(), {});
+    ASSERT_FALSE(old.ok());
+    EXPECT_EQ(old.error().code, ErrorCode::ParseError);
+    // A v31 file (rectangle, no new keys) opens as before.
+    Small plain = small();
+    AssemblyFeature rect = cutAt(plain.one, Vec3(0, 0, 10), 10, 10, 2);
+    ASSERT_TRUE(plain.doc.addAssemblyFeature(rect).ok());
+    json v31 = json::parse(plain.doc.toJson().value());
+    v31["version"] = 31;
+    auto read = AssemblyDocument::fromJson(v31.dump(), {});
+    ASSERT_TRUE(read.ok()) << read.error().message;
+    EXPECT_NEAR(placedVolume(read.value().document, plain.one), kSmall - 200.0, 1e-6);
+}

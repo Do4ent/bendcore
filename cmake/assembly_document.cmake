@@ -93,6 +93,7 @@ target_include_directories(test_assembly_document_analysis SYSTEM PRIVATE "${BEN
 target_include_directories(test_assembly_document_sensors SYSTEM PRIVATE "${BENDCORE_ASSEMBLY_DOC_ROOT}/third_party")
 target_include_directories(test_assembly_document_in_context SYSTEM PRIVATE "${BENDCORE_ASSEMBLY_DOC_ROOT}/third_party")
 target_include_directories(test_assembly_document_adaptive SYSTEM PRIVATE "${BENDCORE_ASSEMBLY_DOC_ROOT}/third_party")
+target_include_directories(test_assembly_document_assembly_configurations SYSTEM PRIVATE "${BENDCORE_ASSEMBLY_DOC_ROOT}/third_party")
 target_include_directories(test_assembly_document_skeleton SYSTEM PRIVATE "${BENDCORE_ASSEMBLY_DOC_ROOT}/third_party")
 target_include_directories(test_assembly_document_collision SYSTEM PRIVATE "${BENDCORE_ASSEMBLY_DOC_ROOT}/third_party")
 target_include_directories(test_assembly_document_motion SYSTEM PRIVATE "${BENDCORE_ASSEMBLY_DOC_ROOT}/third_party")

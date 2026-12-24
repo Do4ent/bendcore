@@ -3,7 +3,9 @@
 // степени свободы и число пересечений каждого исполнения сверяются с независимым расчётом по
 // формулам; переключение туда и обратно, файл, CSV, отмена, вложенная подсборка с исполнением.
 
-#include "assembly_document_helpers.hpp"
+#include "series_helpers.hpp"
+
+#include <nlohmann/json.hpp>
 #include "../modeling/modeling_document_test_util.hpp"
 
 #include <bendcore/assembly_v2/bom.hpp>
@@ -577,4 +579,83 @@ TEST(AssemblyConfigurations, NestedSubassemblyConfiguration) {
     auto none = doc.setOccurrenceConfiguration(unit, "-05", options);
     ASSERT_FALSE(none.ok());
     EXPECT_NE(none.error().message.find("no configuration '-05'"), std::string::npos) << none.error().message;
+}
+
+// ---------------------------------------------------------------- F7: assembly features in configurations
+
+// A plate 40 x 40 x 10 with a cut w x h x 3: base V0 - w h 3, «-01» without the cut V0, «-02» depth 5.
+TEST(AssemblyConfigurations, FeatureSuppressionAndParameterColumns) {
+    namespace av = bendcore::assembly_v2;
+    namespace tst = bendcore::assembly_v2::testing;
+    av::AssemblyDocument doc{"Feature configurations"};
+    const av::DefinitionId plate = tst::addPlate(doc, "Plate40", 40, 40, 10);
+    const av::OccurrenceId one = tst::place(doc, plate, 0, 0, 0);
+    const double v0 = 16000.0, w = 8.0, h = 6.0;
+    av::AssemblyFeature cut;
+    cut.kind = av::AssemblyFeatureKind::Cut;
+    cut.name = "Pocket";
+    cut.targets = {{one}};
+    cut.placement.origin = av::Vec3(0, 0, 10);
+    cut.width = w;
+    cut.height = h;
+    cut.depth = 3;
+    const std::string feature = doc.addAssemblyFeature(cut).value();
+    EXPECT_EQ(av::assemblyFeatureNumber(feature), 1u);
+
+    av::AssemblyConfigurationTable t;
+    t.columns = {{av::AssemblyColumnKind::FeatureSuppression, 1}, {av::AssemblyColumnKind::FeatureParameter, 1, "depth"}};
+    t.rows = {{"00", "base", {"", ""}}, {"-01", "no pocket", {"1", ""}}, {"-02", "deep", {"", "5"}}};
+    const av::LoadOptions options;
+    auto set = doc.setConfigurationTable(t, options);
+    ASSERT_TRUE(set.ok()) << set.error().message;
+    for (int pass = 0; pass < 2; ++pass) {
+        ASSERT_TRUE(doc.activateConfiguration("00", options).ok());
+        EXPECT_NEAR(tst::placedVolume(doc, one), v0 - w * h * 3, 1e-6);
+        ASSERT_TRUE(doc.activateConfiguration("-01", options).ok());
+        EXPECT_NEAR(tst::placedVolume(doc, one), v0, 1e-6);
+        ASSERT_TRUE(doc.activateConfiguration("-02", options).ok());
+        EXPECT_NEAR(tst::placedVolume(doc, one), v0 - w * h * 5, 1e-6);
+    }
+    ASSERT_TRUE(doc.activateConfiguration("", options).ok());
+    EXPECT_NEAR(tst::placedVolume(doc, one), v0 - w * h * 3, 1e-6);
+
+    // CSV and XLSX round trips, by the name of the feature.
+    const std::string csv = av::configurationTableToCsv(doc, doc.configurationTable());
+    EXPECT_NE(csv.find("feature:Pocket"), std::string::npos) << csv;
+    EXPECT_NE(csv.find("featureValue:Pocket:depth"), std::string::npos) << csv;
+    auto back = av::configurationTableFromCsv(doc, csv);
+    ASSERT_TRUE(back.ok()) << back.error().message;
+    EXPECT_EQ(back.value().columns, t.columns);
+    EXPECT_EQ(back.value().rows, t.rows);
+    auto xlsx = av::configurationTableToXlsx(doc, doc.configurationTable());
+    ASSERT_TRUE(xlsx.ok());
+    auto fromXlsx = av::configurationTableFromXlsx(doc, xlsx.value());
+    ASSERT_TRUE(fromXlsx.ok()) << fromXlsx.error().message;
+    EXPECT_EQ(fromXlsx.value().columns, t.columns);
+
+    // File round trip v32; the new column kinds are not readable as v31.
+    const std::string text = doc.toJson().value();
+    auto loaded = av::AssemblyDocument::fromJson(text, {});
+    ASSERT_TRUE(loaded.ok()) << loaded.error().message;
+    ASSERT_TRUE(loaded.value().document.activateConfiguration("-02", options).ok());
+    EXPECT_NEAR(tst::placedVolume(loaded.value().document, one), v0 - w * h * 5, 1e-6);
+    nlohmann::json j = nlohmann::json::parse(text);
+    j["version"] = 31;
+    EXPECT_FALSE(av::AssemblyDocument::fromJson(j.dump(), {}).ok());
+
+    // A non-positive size and an unknown parameter are rejected.
+    av::AssemblyConfigurationTable bad = t;
+    bad.rows[2].cells[1] = "-1";
+    EXPECT_FALSE(doc.setConfigurationTable(bad, options).ok());
+    bad = t;
+    bad.columns[1].parameter = "radius";
+    EXPECT_FALSE(doc.setConfigurationTable(bad, options).ok());
+
+    // The removed feature takes its columns; the next feature reusing the number does not inherit them.
+    ASSERT_TRUE(doc.removeAssemblyFeature(feature).ok());
+    EXPECT_TRUE(doc.configurationTable().columns.empty());
+    const std::string again = doc.addAssemblyFeature(cut).value();
+    EXPECT_EQ(again, feature);
+    ASSERT_TRUE(doc.activateConfiguration("-01", options).ok());
+    EXPECT_NEAR(tst::placedVolume(doc, one), v0 - w * h * 3, 1e-6);
 }

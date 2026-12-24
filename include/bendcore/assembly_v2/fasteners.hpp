@@ -329,4 +329,10 @@ kernel::Result<SmartFastenerReport> insertSmartFastener(AssemblyDocument& docume
 // updateHoleSeries, then the fasteners of the series are placed again (the length may change).
 Status updateSeriesWithFasteners(AssemblyDocument& document, const std::string& series, const HoleSeriesSpec& spec);
 
+// Updates (with the stored spec) every series with autoUpdate that is stale. A series that cannot be
+// updated stays stale and keeps the message (HoleSeries::updateError); the rest of the document is not
+// touched by it. True when the composition changed (the mates should be solved). Meant for
+// HistoryOptions::afterEdit.
+bool refreshStaleSeries(AssemblyDocument& document);
+
 }  // namespace bendcore::assembly_v2::fasteners

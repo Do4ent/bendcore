@@ -2047,7 +2047,9 @@ public:
     // v29 - E2: "connectors", "harnesses" and their "next" counters (docs/assembly/HARNESS.md).
     // v30 - E3: tolerance chains "toleranceChains" and "dimensionTolerances" (docs/assembly/TOLERANCE_CHAINS.md).
     // v31 - E4: "stock" of part definitions and "frame" of frame subassemblies (docs/assembly/FRAMES_IN_ASSEMBLY.md).
-    static constexpr int kFormatVersion = 31;
+    // v32 - F7: cut by a sketch ("profile": "sketch", "sketch"), configuration columns of assembly features
+    // ("featureSuppression", "featureParameter" with "parameter"), "autoUpdate" of hole series.
+    static constexpr int kFormatVersion = 32;
 
     // ---- деталь в контексте сборки (B1a, docs/assembly/IN_CONTEXT.md)
     // Новая деталь в сборке: плоская грань `face` компонента задаёт плоскость эскиза, деталь ставится на месте
@@ -2161,6 +2163,9 @@ public:
     Status updateHoleSeries(const std::string& id, const HoleSeriesSpec& spec);
     // Removes the operations of the series from the part documents and its fasteners.
     Status removeHoleSeries(const std::string& id);
+    Status setHoleSeriesAutoUpdate(const std::string& id, bool autoUpdate);
+    // Message of the last automatic update that failed (empty: none).
+    Status setHoleSeriesUpdateError(const std::string& id, std::string message);
     // True: the components moved, the linked holes are at their old positions.
     kernel::Result<bool> holeSeriesStale(const std::string& id) const;
     // Measured stack of the series at the current positions. InvalidInput: a part has no coaxial hole.
@@ -2271,6 +2276,10 @@ private:
     Status machine(std::vector<PlacedOccurrence>& parts, std::vector<MachinedPart>* machined,
                    std::map<std::string, AssemblyFeatureStatus>* status) const;
     Status checkAssemblyFeature(const AssemblyFeature& feature) const;
+    Status checkAssemblyFeatureSizes(const std::string& id) const;
+    // Tool of a sketch profile: local frame, profile in XY, z in [-depth, 0].
+    kernel::Result<TopoDS_Shape> sketchTool(const modeling::SketchData& sketch, const std::string& json,
+                                            double depth) const;
     // Replaces the index of a stored face or edge reference by its persistent name: the holes of a series
     // renumber the elements of the part they are written into.
     void storeByName(GeometryRef& ref) const;
@@ -2283,6 +2292,7 @@ private:
     std::vector<AssemblyFeature> features_;
     std::vector<HoleSeries> series_;
     mutable std::map<std::string, std::shared_ptr<const MachinedPart>> machiningCache_;
+    mutable std::map<std::string, TopoDS_Shape> sketchToolCache_;  // by sketch JSON and depth
     mutable std::map<std::string, std::vector<std::pair<std::string, std::string>>> machiningNotes_;
     void collectPlaced(DefinitionId def, const Transform& world, OccurrencePath& path, const std::string& prefix,
                        const std::map<OccurrenceId, Transform>* overrides,

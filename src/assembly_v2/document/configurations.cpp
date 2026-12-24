@@ -163,6 +163,8 @@ const char* toString(AssemblyColumnKind kind) noexcept {
         case AssemblyColumnKind::Placement: return "placement";
         case AssemblyColumnKind::Color: return "color";
         case AssemblyColumnKind::PatternCount: return "patternCount";
+        case AssemblyColumnKind::FeatureSuppression: return "featureSuppression";
+        case AssemblyColumnKind::FeatureParameter: return "featureParameter";
     }
     return "suppression";
 }
@@ -170,7 +172,8 @@ const char* toString(AssemblyColumnKind kind) noexcept {
 std::optional<AssemblyColumnKind> assemblyColumnKindFromString(std::string_view text) noexcept {
     for (auto k : {AssemblyColumnKind::Suppression, AssemblyColumnKind::Configuration, AssemblyColumnKind::MateValue,
                    AssemblyColumnKind::Fixed, AssemblyColumnKind::Placement, AssemblyColumnKind::Color,
-                   AssemblyColumnKind::PatternCount})
+                   AssemblyColumnKind::PatternCount, AssemblyColumnKind::FeatureSuppression,
+                   AssemblyColumnKind::FeatureParameter})
         if (text == toString(k)) return k;
     return std::nullopt;
 }
@@ -248,6 +251,19 @@ Result<std::string> AssemblyDocument::columnValue(const AssemblyConfigurationCol
             }
             return Error{ErrorCode::InvalidInput, "unknown pattern " + std::to_string(c.target)};
         }
+        case AssemblyColumnKind::FeatureSuppression:
+        case AssemblyColumnKind::FeatureParameter: {
+            const std::string id = assemblyFeatureId(c.target);
+            for (const AssemblyFeature& f : features_) {
+                if (f.id != id) continue;
+                if (c.kind == AssemblyColumnKind::FeatureSuppression) return std::string(f.suppressed ? "1" : "0");
+                AssemblyFeature copy = f;
+                const double* v = assemblyFeatureParameter(copy, c.parameter);
+                if (!v) return Error{ErrorCode::InvalidInput, "assembly feature " + id + " has no parameter '" + c.parameter + "'"};
+                return formatClean(*v);
+            }
+            return Error{ErrorCode::InvalidInput, "no assembly feature " + id};
+        }
     }
     return Error{ErrorCode::InvalidInput, "unknown column kind"};
 }
@@ -258,7 +274,8 @@ Status AssemblyDocument::checkConfigurationTable(const AssemblyConfigurationTabl
         const std::string col = std::to_string(k + 1);
         for (std::size_t j = 0; j < k; ++j)
             if (t.columns[j] == c) return fail(ErrorCode::InvalidInput, "repeated column '" + configurationColumnTitle(*this, c) + "'");
-        if (c.kind == AssemblyColumnKind::PatternCount) {
+        if (c.kind == AssemblyColumnKind::PatternCount || c.kind == AssemblyColumnKind::FeatureSuppression ||
+            c.kind == AssemblyColumnKind::FeatureParameter) {
             if (auto v = columnValue(c); !v) return fail(ErrorCode::InvalidInput, "column " + col + ": " + v.error().message);
             continue;
         }
@@ -305,7 +322,8 @@ Status AssemblyDocument::checkConfigurationTable(const AssemblyConfigurationTabl
             if (cell.empty()) continue;
             const AssemblyConfigurationColumn& c = t.columns[k];
             const std::string title = configurationColumnTitle(*this, c);
-            if (c.kind == AssemblyColumnKind::Suppression && !modeling::parseSuppressionCell(cell))
+            if ((c.kind == AssemblyColumnKind::Suppression || c.kind == AssemblyColumnKind::FeatureSuppression) &&
+                !modeling::parseSuppressionCell(cell))
                 return fail(ErrorCode::InvalidInput, "configuration '" + r.designation + "', column '" + title + "': invalid value '" + cell + "' (expected 1 or 0)");
             const auto bad = [&](const std::string& what) {
                 return fail(ErrorCode::InvalidInput, "configuration '" + r.designation + "', column '" + title + "': invalid value '" + cell + "': " + what);
@@ -322,6 +340,12 @@ Status AssemblyDocument::checkConfigurationTable(const AssemblyConfigurationTabl
                     for (const ComponentPattern& p : patterns_)
                         if (p.id == c.target && p.kind != PatternKind::Linear) return bad("only a linear pattern has two counts");
                 }
+            }
+            if (c.kind == AssemblyColumnKind::FeatureParameter) {
+                const auto v = parseNumber(cell);
+                if (!v) return bad("expected a number");
+                if (c.parameter == "depth" ? *v < 0.0 : c.parameter != "u" && c.parameter != "v" && !(*v > 0.0))
+                    return bad(c.parameter == "depth" ? "expected a number >= 0" : "expected a positive number");
             }
             if (c.kind == AssemblyColumnKind::MateValue) {
                 const auto v = parseNumber(cell);
@@ -410,6 +434,26 @@ Status AssemblyDocument::writeColumnValue(const AssemblyConfigurationColumn& c, 
             }
             return fail(ErrorCode::InvalidInput, "unknown pattern " + std::to_string(c.target));
         }
+        case AssemblyColumnKind::FeatureSuppression:
+        case AssemblyColumnKind::FeatureParameter: {
+            const std::string id = assemblyFeatureId(c.target);
+            for (AssemblyFeature& f : features_) {
+                if (f.id != id) continue;
+                if (c.kind == AssemblyColumnKind::FeatureSuppression) {
+                    const auto v = modeling::parseSuppressionCell(value);
+                    if (!v) return fail(ErrorCode::InvalidInput, "invalid suppression value '" + value + "'");
+                    f.suppressed = *v;
+                    return ok();
+                }
+                double* field = assemblyFeatureParameter(f, c.parameter);
+                const auto v = parseNumber(value);
+                if (!field || !v)
+                    return fail(ErrorCode::InvalidInput, "invalid value '" + value + "' of the parameter '" + c.parameter + "'");
+                *field = *v;
+                return ok();
+            }
+            return fail(ErrorCode::InvalidInput, "no assembly feature " + id);
+        }
     }
     return fail(ErrorCode::InvalidInput, "unknown column kind");
 }
@@ -429,7 +473,7 @@ void AssemblyDocument::captureInto(AssemblyConfigurationTable& table, std::vecto
         std::string* slot = &base[k];
         if (row && !table.rows[*row].cells[k].empty()) slot = &table.rows[*row].cells[k];
         bool same = *slot == now.value();
-        if (!same && c.kind == AssemblyColumnKind::Suppression) {
+        if (!same && (c.kind == AssemblyColumnKind::Suppression || c.kind == AssemblyColumnKind::FeatureSuppression)) {
             same = modeling::parseSuppressionCell(*slot) == modeling::parseSuppressionCell(now.value());
         } else if (!same && c.kind == AssemblyColumnKind::Fixed) {
             same = modeling::parseSuppressionCell(*slot) == modeling::parseSuppressionCell(now.value());
@@ -444,7 +488,7 @@ void AssemblyDocument::captureInto(AssemblyConfigurationTable& table, std::vecto
         } else if (!same && c.kind == AssemblyColumnKind::PatternCount) {
             int an = 0, am = 0, bn = 0, bm = 0;
             same = parseCounts(*slot, an, am) && parseCounts(now.value(), bn, bm) && an == bn && std::max(am, 1) == std::max(bm, 1);
-        } else if (!same && c.kind == AssemblyColumnKind::MateValue) {
+        } else if (!same && (c.kind == AssemblyColumnKind::MateValue || c.kind == AssemblyColumnKind::FeatureParameter)) {
             const auto a = parseNumber(*slot);
             const auto b = parseNumber(now.value());
             same = a && b && sameNumber(*a, *b);
@@ -457,7 +501,10 @@ void AssemblyDocument::pruneConfigurationColumns() {
     for (std::size_t k = configurations_.columns.size(); k-- > 0;) {
         const AssemblyConfigurationColumn& c = configurations_.columns[k];
         const bool exists =
-            c.kind == AssemblyColumnKind::MateValue
+            c.kind == AssemblyColumnKind::FeatureSuppression || c.kind == AssemblyColumnKind::FeatureParameter
+                ? std::any_of(features_.begin(), features_.end(),
+                              [&](const AssemblyFeature& f) { return f.id == assemblyFeatureId(c.target); })
+            : c.kind == AssemblyColumnKind::MateValue
                 ? findMate(c.target) != nullptr
                 : c.kind == AssemblyColumnKind::PatternCount
                       ? std::any_of(patterns_.begin(), patterns_.end(), [&](const ComponentPattern& p) { return p.id == c.target; })
@@ -529,6 +576,12 @@ Result<ConfigurationActivation> AssemblyDocument::applyConfiguration(const std::
         if (now && now.value() == target) continue;
         if (target.empty()) continue;  // базовое значение неизвестно (столбец без значения)
         if (auto w = writeColumnValue(c, target, options, report); !w) return w.error();
+    }
+    // Sizes are checked after all columns are written (a row may change two dependent sizes).
+    for (const AssemblyConfigurationColumn& c : configurations_.columns) {
+        if (c.kind != AssemblyColumnKind::FeatureParameter) continue;
+        if (auto st = checkAssemblyFeatureSizes(assemblyFeatureId(c.target)); !st)
+            return Error{st.error().code, "configuration '" + designation + "': sizes of the assembly feature: " + st.error().message};
     }
     configurations_.active = designation;
     if (auto it = configurationPlacements_.find(designation); it != configurationPlacements_.end()) {
@@ -664,6 +717,8 @@ const char* kindPrefix(AssemblyColumnKind kind) {
         case AssemblyColumnKind::Placement: return "placement:";
         case AssemblyColumnKind::Color: return "color:";
         case AssemblyColumnKind::PatternCount: return "count:";
+        case AssemblyColumnKind::FeatureSuppression: return "feature:";
+        case AssemblyColumnKind::FeatureParameter: return "featureValue:";
     }
     return "suppress:";
 }
@@ -683,6 +738,18 @@ std::vector<const Occurrence*> editableOccurrences(const AssemblyDocument& doc) 
 std::string targetName(const AssemblyDocument& doc, const AssemblyConfigurationColumn& c) {
     const std::string byId = "#" + std::to_string(c.target);
     if (c.kind == AssemblyColumnKind::PatternCount) return byId;
+    if (c.kind == AssemblyColumnKind::FeatureSuppression || c.kind == AssemblyColumnKind::FeatureParameter) {
+        // A parameter column is «<feature>:<parameter>»; names with ':' are written by number.
+        const std::string suffix = c.kind == AssemblyColumnKind::FeatureParameter ? ":" + c.parameter : std::string();
+        const std::string id = assemblyFeatureId(c.target);
+        for (const AssemblyFeature& f : doc.assemblyFeatures()) {
+            if (f.id != id || f.name.empty() || startsWith(f.name, "#") || f.name.find(':') != std::string::npos) continue;
+            const auto n = std::count_if(doc.assemblyFeatures().begin(), doc.assemblyFeatures().end(),
+                                         [&](const AssemblyFeature& x) { return x.name == f.name; });
+            if (n == 1) return f.name + suffix;
+        }
+        return byId + suffix;
+    }
     if (c.kind == AssemblyColumnKind::MateValue) {
         const DocumentMate* m = doc.findMate(c.target);
         if (!m || m->spec.name.empty() || startsWith(m->spec.name, "#")) return byId;
@@ -708,6 +775,18 @@ Result<std::uint32_t> resolveTarget(const AssemblyDocument& doc, AssemblyColumnK
             return Error{ErrorCode::ParseError, "CSV column '" + title + "': no such pattern"};
         }
         return Error{ErrorCode::ParseError, "CSV column '" + title + "': a pattern is named '#<id>'"};
+    }
+    if (kind == AssemblyColumnKind::FeatureSuppression || kind == AssemblyColumnKind::FeatureParameter) {
+        std::vector<std::uint32_t> found;
+        for (const AssemblyFeature& f : doc.assemblyFeatures()) {
+            const std::uint32_t n = assemblyFeatureNumber(f.id);
+            if (n && (name == "#" + std::to_string(n) || f.name == name)) found.push_back(n);
+        }
+        if (found.empty()) return Error{ErrorCode::ParseError, "CSV column '" + title + "': no such assembly feature"};
+        if (found.size() > 1)
+            return Error{ErrorCode::ParseError, "CSV column '" + title + "': several assembly features are named '" + name +
+                                                    "'; use #<number>"};
+        return found.front();
     }
     if (name.size() > 1 && name.front() == '#' &&
         std::all_of(name.begin() + 1, name.end(), [](char ch) { return ch >= '0' && ch <= '9'; })) {
@@ -804,7 +883,13 @@ Result<AssemblyConfigurationTable> configurationTableFromCsv(const AssemblyDocum
                   {"Цвет:", AssemblyColumnKind::Color},
                   {"count:", AssemblyColumnKind::PatternCount},
                   {"число:", AssemblyColumnKind::PatternCount},
-                  {"Число:", AssemblyColumnKind::PatternCount}}) {
+                  {"Число:", AssemblyColumnKind::PatternCount},
+                  {"feature:", AssemblyColumnKind::FeatureSuppression},
+                  {"операция:", AssemblyColumnKind::FeatureSuppression},
+                  {"Операция:", AssemblyColumnKind::FeatureSuppression},
+                  {"featureValue:", AssemblyColumnKind::FeatureParameter},
+                  {"параметр операции:", AssemblyColumnKind::FeatureParameter},
+                  {"Параметр операции:", AssemblyColumnKind::FeatureParameter}}) {
                 if (startsWith(t, prefix) && t.size() > prefix.size()) {
                     c.kind = kind;
                     name = t.substr(prefix.size());
@@ -816,10 +901,17 @@ Result<AssemblyConfigurationTable> configurationTableFromCsv(const AssemblyDocum
                 return Error{ErrorCode::ParseError,
                              "CSV column '" + t + "': expected 'suppress:<component>', 'configuration:<component>', "
                                                   "'mate:<mate>', 'fixed:<component>', 'placement:<component>', "
-                                                  "'color:<component>' or 'count:#<pattern>'"};
+                                                  "'color:<component>', 'count:#<pattern>', 'feature:<feature>' or 'featureValue:<feature>:<parameter>'"};
         }
         while (!name.empty() && name.front() == ' ') name.erase(0, 1);
         while (!name.empty() && name.back() == ' ') name.pop_back();
+        if (c.kind == AssemblyColumnKind::FeatureParameter) {
+            const std::size_t colon = name.rfind(':');
+            if (colon == std::string::npos || colon + 1 == name.size())
+                return Error{ErrorCode::ParseError, "CSV column '" + title + "': expected 'featureValue:<feature>:<parameter>'"};
+            c.parameter = name.substr(colon + 1);
+            name.erase(colon);
+        }
         auto target = resolveTarget(document, c.kind, name, title);
         if (!target) return target.error();
         c.target = target.value();

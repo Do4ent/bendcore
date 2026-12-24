@@ -29,7 +29,17 @@
 
 namespace bendcore::assembly_v2 {
 
-enum class AssemblyColumnKind { Suppression, Configuration, MateValue, Fixed, Placement, Color, PatternCount };
+enum class AssemblyColumnKind {
+    Suppression,
+    Configuration,
+    MateValue,
+    Fixed,
+    Placement,
+    Color,
+    PatternCount,
+    FeatureSuppression,  // v32: assembly feature, «1» excluded
+    FeatureParameter     // v32: a numeric parameter of an assembly feature (column.parameter)
+};
 
 const char* toString(AssemblyColumnKind kind) noexcept;
 std::optional<AssemblyColumnKind> assemblyColumnKindFromString(std::string_view text) noexcept;
@@ -38,7 +48,9 @@ struct AssemblyConfigurationColumn {
     AssemblyColumnKind kind = AssemblyColumnKind::Suppression;
     // Suppression, Configuration, Fixed, Placement, Color — ID вхождения (OccurrenceId);
     // MateValue — ID сопряжения (MateId); PatternCount — ID массива (PatternId).
+    // FeatureSuppression, FeatureParameter — номер операции «AsmFeatureNNN».
     std::uint32_t target = 0;
+    std::string parameter{};  // FeatureParameter: depth, width, height, diameter, radius, distance, …
     bool operator==(const AssemblyConfigurationColumn&) const = default;
 };
 

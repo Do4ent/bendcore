@@ -35,6 +35,11 @@ Status AssemblyHistory::apply(std::string label, const std::function<Status(Asse
         doc_ = std::move(before);
         return s;
     }
+    if (options_.afterEdit) {
+        AssemblyDocument edited = doc_;
+        // A failed solve of the derived changes keeps the user's edit without them.
+        if (options_.afterEdit(doc_) && options_.solveAfterEdit && !solveNow()) doc_ = std::move(edited);
+    }
     record(std::move(label), std::move(before));
     return s;
 }

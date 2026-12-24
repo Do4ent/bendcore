@@ -413,6 +413,11 @@ export class AssemblyDocumentHandle {
     return this.#call('asmUpdateHoleSeries', id, spec);
   }
 
+  /** The series follows the parts of its stack by itself after edits (on by default). */
+  setHoleSeriesAutoUpdate(id, autoUpdate) {
+    return this.#call('asmSetHoleSeriesAutoUpdate', id, autoUpdate);
+  }
+
   removeHoleSeries(id) {
     return this.#call('asmRemoveHoleSeries', id);
   }

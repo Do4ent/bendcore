@@ -7,6 +7,7 @@
 
 import type {
   AssemblyConfigurationColumn,
+  AssemblyFeatureInfo,
   AssemblyConfigurationTable,
   AssemblyConfigurationTableInfo,
   AssemblyState,
@@ -17,28 +18,52 @@ export { addRow, editRow, nextDesignation, removeColumn, removeRow } from '../mo
 
 export type AssemblyTableInput = RowTable<AssemblyConfigurationColumn> & AssemblyConfigurationTable & { active: string };
 
+const columnInput = (c: AssemblyConfigurationColumn): AssemblyConfigurationColumn =>
+  c.kind === 'featureParameter' ? { kind: c.kind, target: c.target, parameter: c.parameter ?? '' } : { kind: c.kind, target: c.target };
+
 /** Table as sent to setConfigurationTable (no derived fields). */
 export function assemblyTableInput(t: AssemblyConfigurationTableInfo): AssemblyTableInput {
   return {
-    columns: t.columns.map((c) => ({ kind: c.kind, target: c.target })),
+    columns: t.columns.map(columnInput),
     rows: t.rows.map((r) => ({ designation: r.designation, name: r.name, cells: [...r.cells] })),
     active: t.active,
   };
 }
 
-const COLUMN_KINDS = new Set(['suppression', 'configuration', 'mateValue', 'fixed', 'placement', 'color', 'patternCount']);
+const COLUMN_KINDS = new Set(['suppression', 'configuration', 'mateValue', 'fixed', 'placement', 'color', 'patternCount', 'featureSuppression', 'featureParameter']);
 
-/** Key of a column in a <select>: "suppression:3", "configuration:2", "mateValue:7". */
-export const assemblyColumnKey = (c: AssemblyConfigurationColumn): string => `${c.kind}:${c.target}`;
+/** Key of a column in a <select>: "suppression:3", "mateValue:7", "featureParameter:1:depth". */
+export const assemblyColumnKey = (c: AssemblyConfigurationColumn): string =>
+  c.kind === 'featureParameter' ? `${c.kind}:${c.target}:${c.parameter}` : `${c.kind}:${c.target}`;
 
 export function assemblyColumnFromKey(key: string): AssemblyConfigurationColumn | null {
   const i = key.indexOf(':');
   if (i < 0) return null;
   const kind = key.slice(0, i);
-  const target = Number(key.slice(i + 1));
-  if (!COLUMN_KINDS.has(kind)) return null;
+  const rest = key.slice(i + 1).split(':');
+  const target = Number(rest[0]);
+  if (!COLUMN_KINDS.has(kind) || rest.length !== (kind === 'featureParameter' ? 2 : 1)) return null;
   if (!Number.isInteger(target) || target < 0) return null;
-  return { kind: kind as AssemblyConfigurationColumn['kind'], target };
+  return columnInput({ kind: kind as AssemblyConfigurationColumn['kind'], target, parameter: rest[1] });
+}
+
+/** Number of a feature id "AsmFeature007" (the target of its columns); null for another id. */
+export function featureNumber(id: string): number | null {
+  const m = /^AsmFeature(\d{1,9})$/.exec(id);
+  return m ? Number(m[1]) : null;
+}
+
+/** Numeric parameters of a feature that a column can set (the list of the assembly module). */
+export function featureParameters(f: AssemblyFeatureInfo): string[] {
+  if (f.kind === 'fillet') return ['radius'];
+  if (f.kind === 'chamfer') return ['distance'];
+  const out = ['depth', 'u', 'v'];
+  if (f.kind === 'cut') {
+    if (f.profile === 'rectangle') return ['width', 'height', ...out];
+    return f.profile === 'circle' ? ['width', ...out] : out;
+  }
+  const head = f.holeType === 'counterbore' ? ['headDiameter', 'headDepth'] : f.holeType === 'countersink' ? ['headDiameter', 'headAngle'] : [];
+  return ['diameter', ...head, ...out];
 }
 
 /** Patterns that have an instance count a configuration can set. */
@@ -53,7 +78,7 @@ const VALUE_MATES = new Set(['distance', 'angle', 'gear']);
  * configurations, the value of distance/angle/gear mates.
  */
 export function availableAssemblyColumns(t: AssemblyTableInput, state: AssemblyState): AssemblyConfigurationColumn[] {
-  const has = (c: AssemblyConfigurationColumn) => t.columns.some((x) => x.kind === c.kind && x.target === c.target);
+  const has = (c: AssemblyConfigurationColumn) => t.columns.some((x) => assemblyColumnKey(x) === assemblyColumnKey(c));
   const out: AssemblyConfigurationColumn[] = [];
   for (const o of state.occurrences) {
     if (o.pattern !== null) continue;
@@ -85,6 +110,15 @@ export function availableAssemblyColumns(t: AssemblyTableInput, state: AssemblyS
     const c: AssemblyConfigurationColumn = { kind: 'patternCount', target: p.id };
     if (!has(c)) out.push(c);
   }
+  for (const f of state.assemblyFeatures ?? []) {
+    const target = featureNumber(f.id);
+    if (target === null) continue;
+    const columns: AssemblyConfigurationColumn[] = [
+      { kind: 'featureSuppression', target },
+      ...featureParameters(f).map((parameter) => ({ kind: 'featureParameter' as const, target, parameter })),
+    ];
+    for (const c of columns) if (!has(c)) out.push(c);
+  }
   return out;
 }
 
@@ -92,7 +126,7 @@ export function availableAssemblyColumns(t: AssemblyTableInput, state: AssemblyS
 export function addColumn(t: AssemblyTableInput, column: AssemblyConfigurationColumn): AssemblyTableInput {
   return {
     ...t,
-    columns: [...t.columns, { kind: column.kind, target: column.target }],
+    columns: [...t.columns, columnInput(column)],
     rows: t.rows.map((r) => ({ ...r, cells: [...r.cells, ''] })),
   };
 }

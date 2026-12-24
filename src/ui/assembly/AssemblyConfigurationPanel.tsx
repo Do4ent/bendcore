@@ -15,6 +15,7 @@ import type {
   ConfigurationActivation,
 } from '../../wasm/bendcore_assembly_api.mjs';
 import { caption, useI18n } from '../app/i18n';
+import type { MessageKey } from '../app/i18n';
 import {
   addColumn,
   addRow,
@@ -23,6 +24,7 @@ import {
   assemblyTableInput,
   availableAssemblyColumns,
   editRow,
+  featureNumber,
   removeColumn,
   removeRow,
   setCell,
@@ -68,6 +70,7 @@ const AssemblyConfigurationPanel: React.FC<AssemblyConfigurationPanelProps> = ({
     if (!m) return `#${id}`;
     return m.name || `${caption(t, 'assembly.mateType.', m.type)} ${m.id}`;
   };
+  const featureName = (n: number) => state.assemblyFeatures.find((f) => featureNumber(f.id) === n)?.name || `#${n}`;
   const label = (c: AssemblyConfigurationColumn) => {
     if (c.kind === 'suppression') return t('assembly.config.include', { component: occurrenceName(c.target) });
     if (c.kind === 'configuration') return t('assembly.config.componentConfiguration', { component: occurrenceName(c.target) });
@@ -75,6 +78,12 @@ const AssemblyConfigurationPanel: React.FC<AssemblyConfigurationPanelProps> = ({
     if (c.kind === 'placement') return t('assembly.config.placement', { component: occurrenceName(c.target) });
     if (c.kind === 'color') return t('assembly.config.color', { component: occurrenceName(c.target) });
     if (c.kind === 'patternCount') return t('assembly.config.patternCount', { pattern: `#${c.target}` });
+    if (c.kind === 'featureSuppression') return t('assembly.config.featureSuppression', { feature: featureName(c.target) });
+    if (c.kind === 'featureParameter')
+      return t('assembly.config.featureParameter', {
+        feature: featureName(c.target),
+        parameter: t(`assembly.features.${c.parameter}` as MessageKey),
+      });
     return t('assembly.config.mateValue', { mate: mateName(c.target) });
   };
   const unitOf = (k: number) => {
@@ -85,7 +94,8 @@ const AssemblyConfigurationPanel: React.FC<AssemblyConfigurationPanelProps> = ({
     const c = table.columns[k];
     const v = table.base[k] ?? '';
     if (!c) return v;
-    if (c.kind === 'suppression') return v === '1' ? t('assembly.config.excluded') : t('assembly.config.included');
+    if (c.kind === 'suppression' || c.kind === 'featureSuppression')
+      return v === '1' ? t('assembly.config.excluded') : t('assembly.config.included');
     if (c.kind === 'configuration') return v === '#' ? t('assembly.config.asSaved') : v;
     if (c.kind === 'fixed') return v === '1' ? t('assembly.config.fixedYes') : t('assembly.config.fixedNo');
     if (c.kind === 'placement' || c.kind === 'color' || c.kind === 'patternCount') return v;
@@ -183,7 +193,7 @@ const AssemblyConfigurationPanel: React.FC<AssemblyConfigurationPanelProps> = ({
                   const value = r.cells[k] ?? '';
                   const testid = `asm-config-cell-${i}-${k}`;
                   const change = (v: string) => onSetTable(setCell(input, i, k, v));
-                  if (c.kind === 'suppression') {
+                  if (c.kind === 'suppression' || c.kind === 'featureSuppression') {
                     return (
                       <td key={assemblyColumnKey(c)}>
                         <select value={value} disabled={disabled} data-testid={testid} onChange={(e) => change(e.target.value)}>

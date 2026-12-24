@@ -1131,7 +1131,15 @@ export interface AssemblyFeatureSpec {
   name?: string;
   targets?: number[][];
   placement?: FeaturePlacement;
-  profile?: 'rectangle' | 'circle';
+  /** 'sketch' (format v32): the closed contours of `sketch`. */
+  profile?: 'rectangle' | 'circle' | 'sketch';
+  /**
+   * JSON of the sketch data of the part module (modeling::SketchData, the text a sketch editor saves),
+   * coordinates of the placement frame: X = frame x, Y = normal x X.
+   */
+  sketch?: string | null;
+  /** Edit: absent — keeps the value of the edited feature. */
+  suppressed?: boolean;
   width?: number;
   height?: number;
   diameter?: number;
@@ -1179,6 +1187,9 @@ export interface HoleSeriesInfo extends Required<HoleSeriesSpec> {
   id: string;
   members: { path: number[]; role: 'clearance' | 'tapped'; feature: string }[];
   stale: boolean;
+  autoUpdate: boolean;
+  /** Message of the last automatic update that failed, '' — none. */
+  updateError: string;
   fastener: (Required<SeriesFastenerSpec> & { length: number; occurrences: number[] }) | null;
 }
 
@@ -1444,12 +1455,16 @@ export type AssemblyColumnKind =
   | 'fixed'
   | 'placement'
   | 'color'
-  | 'patternCount';
+  | 'patternCount'
+  | 'featureSuppression'
+  | 'featureParameter';
 
 export interface AssemblyConfigurationColumn {
   kind: AssemblyColumnKind;
   /** Occurrence id (suppression, configuration, fixed, placement, color), mate id (mateValue) or pattern id (patternCount). */
   target: number;
+  /** featureParameter: depth, width, height, diameter, radius, distance, headDiameter, headDepth, headAngle, u, v. */
+  parameter?: string;
 }
 
 /** Column of configurationTable(): with its CSV title, component/mate label, unit and choices. */
@@ -1986,6 +2001,7 @@ export class AssemblyDocumentHandle {
   suppressAssemblyFeature(id: string, suppressed: boolean): AssemblyState;
   addHoleSeries(spec: HoleSeriesSpec): { id: string; state: AssemblyState };
   updateHoleSeries(id: string, spec: HoleSeriesSpec): AssemblyState;
+  setHoleSeriesAutoUpdate(id: string, autoUpdate: boolean): AssemblyState;
   removeHoleSeries(id: string): AssemblyState;
   smartFastener(id: string, spec: SeriesFastenerSpec): {
     length: number;
