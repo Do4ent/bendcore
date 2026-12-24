@@ -1,8 +1,9 @@
 #pragma once
 
 // Engineering generators of the assembly (plan D2a, docs/assembly/GENERATORS.md): stepped shaft,
-// V-belt drive (GOST 1284), roller chain drive (GOST 13568), compression spring (GOST 13765) and a
-// bolted joint (after VDI 2230). A generator has parameters (stored in the assembly, format v25), a
+// V-belt drive (GOST 1284), roller chain drive (GOST 13568), compression spring (GOST 13765), a
+// bolted joint (after VDI 2230) and, stage D2b, toothed gear pairs: cylindrical (geometry GOST 16532,
+// strength GOST 21354), orthogonal bevel (GOST 19624) and worm (GOST 19650). A generator has parameters (stored in the assembly, format v25), a
 // calculation report and a model: a subassembly of parts (part documents) joined by mates. The
 // methods and the tables are written from memory and require a human check.
 
@@ -15,7 +16,7 @@
 
 namespace bendcore::assembly_v2::generators {
 
-enum class GeneratorKind { Shaft, VBelt, Chain, Spring, BoltedJoint };
+enum class GeneratorKind { Shaft, VBelt, Chain, Spring, BoltedJoint, SpurGear, BevelGear, WormGear };
 
 const char* toString(GeneratorKind kind) noexcept;
 std::optional<GeneratorKind> kindFromString(std::string_view text) noexcept;

@@ -21,17 +21,20 @@ const char* toString(GeneratorKind kind) noexcept {
         case GeneratorKind::Chain: return "chain";
         case GeneratorKind::Spring: return "spring";
         case GeneratorKind::BoltedJoint: return "boltedJoint";
+        case GeneratorKind::SpurGear: return "spurGear";
+        case GeneratorKind::BevelGear: return "bevelGear";
+        case GeneratorKind::WormGear: return "wormGear";
     }
     return "shaft";
 }
 
 std::vector<GeneratorKind> allKinds() {
-    return {GeneratorKind::Shaft, GeneratorKind::VBelt, GeneratorKind::Chain, GeneratorKind::Spring, GeneratorKind::BoltedJoint};
+    return {GeneratorKind::Shaft,       GeneratorKind::VBelt,    GeneratorKind::Chain,     GeneratorKind::Spring,
+            GeneratorKind::BoltedJoint, GeneratorKind::SpurGear, GeneratorKind::BevelGear, GeneratorKind::WormGear};
 }
 
 std::optional<GeneratorKind> kindFromString(std::string_view text) noexcept {
-    for (const GeneratorKind k : {GeneratorKind::Shaft, GeneratorKind::VBelt, GeneratorKind::Chain, GeneratorKind::Spring,
-                                  GeneratorKind::BoltedJoint})
+    for (const GeneratorKind k : allKinds())
         if (text == toString(k)) return k;
     return std::nullopt;
 }
@@ -43,6 +46,9 @@ std::string kindTitle(GeneratorKind kind, bool russian) {
         case GeneratorKind::Chain: return russian ? "Цепная передача" : "Roller chain drive";
         case GeneratorKind::Spring: return russian ? "Пружина сжатия" : "Compression spring";
         case GeneratorKind::BoltedJoint: return russian ? "Болтовое соединение" : "Bolted joint";
+        case GeneratorKind::SpurGear: return russian ? "Цилиндрическая зубчатая передача" : "Cylindrical gear pair";
+        case GeneratorKind::BevelGear: return russian ? "Коническая передача" : "Bevel gear pair";
+        case GeneratorKind::WormGear: return russian ? "Червячная передача" : "Worm gear drive";
     }
     return {};
 }
@@ -132,6 +138,51 @@ std::vector<Field> fields(GeneratorKind kind) {
                     number("loadFactor", "Коэффициент ввода нагрузки n", "Load introduction factor", "", 0.5),
                     number("safety", "Требуемый запас по текучести", "Required safety against yield", "", 1.0),
                     number("bearingPressure", "Допускаемое давление под головкой", "Permissible bearing pressure", "MPa", 700)};
+        case GeneratorKind::SpurGear:
+            return {number("module", "Модуль m", "Module m", "mm", 3),
+                    number("z1", "Число зубьев шестерни z1", "Pinion teeth z1", "", 20),
+                    number("z2", "Число зубьев колеса z2", "Wheel teeth z2", "", 60),
+                    number("helix", "Угол наклона зубьев β (0 — прямозубая)", "Helix angle (0: spur)", "deg", 0),
+                    choice("hand", "Направление зуба шестерни", "Pinion hand", "right", {"right", "left"}),
+                    number("x1", "Коэффициент смещения x1", "Profile shift x1", "", 0),
+                    number("x2", "Коэффициент смещения x2", "Profile shift x2", "", 0),
+                    number("width", "Ширина венца bw", "Face width", "mm", 30),
+                    number("bore1", "Отверстие шестерни", "Pinion bore", "mm", 20),
+                    number("bore2", "Отверстие колеса", "Wheel bore", "mm", 40),
+                    number("power", "Мощность", "Power", "kW", 5),
+                    number("speed", "Частота вращения шестерни", "Pinion speed", "rpm", 960),
+                    number("KA", "Коэффициент внешней нагрузки KA", "Application factor KA", "", 1),
+                    number("KHv", "KHv (динамический)", "KHv (dynamic)", "", 1.1),
+                    number("KHbeta", "KHβ (распределение по ширине)", "KHbeta (face load)", "", 1.1),
+                    number("KHalpha", "KHα (распределение между зубьями)", "KHalpha (transverse load)", "", 1),
+                    number("KFv", "KFv (динамический)", "KFv (dynamic)", "", 1.2),
+                    number("KFbeta", "KFβ (распределение по ширине)", "KFbeta (face load)", "", 1.15),
+                    number("KFalpha", "KFα (распределение между зубьями)", "KFalpha (transverse load)", "", 1),
+                    number("sigmaHlim1", "Предел контактной выносливости σHlim шестерни", "Contact endurance limit, pinion", "MPa", 1000),
+                    number("sigmaHlim2", "Предел контактной выносливости σHlim колеса", "Contact endurance limit, wheel", "MPa", 900),
+                    number("sigmaFlim1", "Предел изгибной выносливости σFlim шестерни", "Bending endurance limit, pinion", "MPa", 600),
+                    number("sigmaFlim2", "Предел изгибной выносливости σFlim колеса", "Bending endurance limit, wheel", "MPa", 550),
+                    number("SHmin", "Требуемый запас [SH]", "Required contact safety [SH]", "", 1.1),
+                    number("SFmin", "Требуемый запас [SF]", "Required bending safety [SF]", "", 1.7)};
+        case GeneratorKind::BevelGear:
+            return {number("module", "Внешний окружной модуль me", "Outer transverse module me", "mm", 4),
+                    number("z1", "Число зубьев шестерни z1", "Pinion teeth z1", "", 18),
+                    number("z2", "Число зубьев колеса z2", "Wheel teeth z2", "", 36),
+                    number("width", "Ширина венца b", "Face width", "mm", 24),
+                    number("x1", "Смещение шестерни x1 (колеса −x1)", "Pinion shift x1 (wheel: -x1)", "", 0),
+                    number("bore1", "Отверстие шестерни", "Pinion bore", "mm", 16),
+                    number("bore2", "Отверстие колеса", "Wheel bore", "mm", 25)};
+        case GeneratorKind::WormGear:
+            return {number("module", "Осевой модуль m", "Axial module m", "mm", 4),
+                    number("q", "Коэффициент диаметра червяка q", "Worm diameter factor q", "", 10),
+                    choice("z1", "Число заходов червяка z1", "Worm starts z1", "2", {"1", "2", "4"}),
+                    number("z2", "Число зубьев колеса z2", "Wheel teeth z2", "", 30),
+                    number("x", "Коэффициент смещения x", "Shift coefficient x", "", 0),
+                    choice("hand", "Направление витков", "Thread hand", "right", {"right", "left"}),
+                    number("width", "Ширина венца колеса b2 (0 — по расчёту)", "Wheel face width (0: calculated)", "mm", 0),
+                    number("length", "Длина нарезки червяка b1 (0 — по расчёту)", "Worm thread length (0: calculated)", "mm", 0),
+                    number("bore1", "Отверстие червяка (0 — сплошной)", "Worm bore (0: solid)", "mm", 0),
+                    number("bore2", "Отверстие колеса", "Wheel bore", "mm", 30)};
     }
     return {};
 }
@@ -299,6 +350,9 @@ Result<Report> calculate(GeneratorKind kind, const std::string& paramsJson) {
             case GeneratorKind::Chain: return detail::calculateChain(p).report;
             case GeneratorKind::Spring: return detail::calculateSpring(p).report;
             case GeneratorKind::BoltedJoint: return detail::calculateBolt(p).report;
+            case GeneratorKind::SpurGear: return detail::calculateSpur(p).report;
+            case GeneratorKind::BevelGear: return detail::calculateBevel(p).report;
+            case GeneratorKind::WormGear: return detail::calculateWorm(p).report;
         }
         return Error{ErrorCode::InvalidInput, "unknown generator"};
     } catch (const detail::InputError& e) {
