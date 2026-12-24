@@ -25,10 +25,11 @@ boltdepot.com отклонены прокси), поэтому URL-источн�
 официальным изданием». Ряды ограничены размерами, в которых автор уверен; размер вне ряда —
 `Unsupported` со списком доступного ряда, экстраполяции нет.
 
-Порядок сверки: сравнить каждую строку с официальным изданием (ГОСТ — действующая редакция с
-изменениями; ISO — текущая редакция), исправить `tables.cpp`, тесты с табличными числами
-(`test_fasteners_models.cpp`), установить `verified = true` для сверенной таблицы и записать
-редакцию стандарта в `TableInfo::source`.
+Таблицы лежат в `data/standards/*.json` (`STANDARD_DATA.md`). Порядок сверки: сравнить каждую строку
+с официальным изданием (ГОСТ — действующая редакция с изменениями; ISO — текущая редакция), исправить
+значения в JSON и увеличить `tableVersion`, поставить в `verification` строки `verified: true`,
+`verifiedBy`, `verifiedAt`, `clause`, исправить тесты с табличными числами
+(`test_fasteners_models.cpp`).
 
 | Стандарт | Ряд | Что в таблице | Особые оговорки |
 |---|---|---|---|
@@ -551,9 +552,10 @@ x = −l/2. Грани: `Key:Bottom`, `Key:Top`, `Key:Side1/2` (y = ∓b/2), `Ke
   WASM `standardPartCatalog`, `describeStandardPart`, `insertStandardPart` (определение с тем же
   обозначением используется повторно — одна позиция BOM).
 - Сверка таблиц человеком: `docs/qa/STANDARD_TABLES_CHECKLIST.md` создаётся
-  `scripts/gen_standard_checklist.sh` из таблиц в коде (строка, поле, значение, стандарт; номер
-  пункта вписывает сверяющий); `ctest -R fasteners_checklist_current` проверяет, что файл
-  соответствует коду. `verified = false` у всех таблиц.
+  `scripts/gen_standard_checklist.sh` из `data/standards` и `data/materials` (несверенные строки: поле,
+  значение, стандарт); `ctest -R fasteners_checklist_current` проверяет, что файл соответствует данным.
+  `verified = false` у всех таблиц. В панели видны статус строки и семейства; своя таблица JSON
+  загружается там же, «Обновить стандартные изделия» перестраивает вставленные (`STANDARD_DATA.md`).
 - Тесты: `fasteners_standard_parts_level2` (размеры измерением модели, объёмы против формул,
   грани, BRepCheck, пересечения тел, BOM, ссылки сопряжений, сохранение), `fasteners_roller_bearings`
   (в т. ч. NF, NJ, NUP), node `assembly_standard_parts.test.mjs`, Playwright

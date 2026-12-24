@@ -3,6 +3,7 @@
 // against its model (massKg) and the update of inserted parts after a table changed.
 
 #include <bendcore/assembly_v2/keys.hpp>
+#include <bendcore/assembly_v2/project.hpp>
 #include <bendcore/assembly_v2/standard_data.hpp>
 #include <bendcore/assembly_v2/standard_parts.hpp>
 #include <bendcore/kernel/json_schema.hpp>
@@ -264,4 +265,26 @@ TEST(StandardData, UpdateStandardPartsRebuildsChangedOnes) {
     data::clearLevel(DataLevel::User);
     ASSERT_TRUE(data::loadTable(DataLevel::User, tableWith("o-ring", "10x1.8", [](json& r) { r["designation"] = "9x9"; })).ok);
     EXPECT_TRUE(f::outdatedStandardParts(doc).size() == 1u);  // the ring: the built-in row differs again
+}
+
+TEST(StandardData, ProjectSetPacksItsDataFiles) {
+    AssemblyDocument doc("set");
+    const auto text = doc.toJson();
+    ASSERT_TRUE(text.ok());
+    const std::vector<project::ProjectFile> files = {
+        {"a.bcasm.json", text.value()},
+        {"materials.json", R"({"format":"bendcore-materials","version":2,"materials":[]})"},
+        {"o-ring.json", tableWith("o-ring", "10x1.8")},
+        {"notes.json", R"({"format":"something"})"},
+    };
+    EXPECT_EQ(project::fileKind(files[1]), project::FileKind::Data);
+    EXPECT_EQ(project::fileKind(files[2]), project::FileKind::Data);
+    const auto packed = project::pack(files, "a.bcasm.json", {});
+    ASSERT_TRUE(packed.ok()) << packed.error().message;
+    const auto unpacked = project::unpack(packed.value());
+    ASSERT_TRUE(unpacked.ok()) << unpacked.error().message;
+    std::vector<std::string> paths;
+    for (const auto& f : unpacked.value().files) paths.push_back(f.path);
+    std::sort(paths.begin(), paths.end());
+    EXPECT_EQ(paths, (std::vector<std::string>{"a.bcasm.json", "materials.json", "o-ring.json"}));
 }

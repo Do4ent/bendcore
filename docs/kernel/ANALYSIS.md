@@ -37,11 +37,24 @@ other.addUserMaterialsFromJson(json);                // всё или ничег
 Проверки (`validateMaterial`): непустые id и имя; 0 < ρ ≤ 30000; E > 0; 0 < ν < 0,5;
 предел текучести > 0; теплопроводность > 0. Встроенные материалы нельзя изменить или удалить.
 
-JSON: `{"format":"bendcore-materials","version":1,"materials":[{"id","name","category",
+Поля для основной надписи и спецификации: `designation`, `standard`, `edition` (год или пусто); данные
+марки имеют `version` и поля сверки `verifiedBy`, `verifiedAt`, `clause`.
+
+JSON: `{"format":"bendcore-materials","version":2,"materials":[{"id","name","category",
 "density_kg_m3","young_modulus_mpa","poisson_ratio","yield_strength_mpa",
-"thermal_conductivity_w_mk","color":"#RRGGBB","source","verified"}]}`. Отсутствующее
+"thermal_conductivity_w_mk","color":"#RRGGBB","source","verified","designation","standard","edition",
+"version","verifiedBy","verifiedAt","clause"}]}`; версия 1 (без новых полей) читается. Отсутствующее
 необязательное свойство не пишется. Ошибки: `ParseError` (синтаксис, типы, неизвестная
 категория, цвет), `InvalidInput` (диапазоны, повтор id), `Unsupported` (другая версия).
+
+### Уровни и каталог
+
+Встроенные 21 марка читаются из `data/materials/*.json`, встроенных при сборке (`assembly/STANDARD_DATA.md`).
+`loadMaterialLevel(User | Project, json)` заменяет материалы уровня (весь файл или ничего),
+`materialCatalogue()` — объединение «проект → пользователь → встроенные» по `id`, `materialOrigin(id)` —
+уровень, `findMaterial(text)` — по id, имени, марке или обозначению, `materialTitle(text)` — обозначение
+для спецификации и основной надписи (строка без совпадения остаётся как есть). Ссылки, полученные до
+новой загрузки, остаются действительными.
 
 ### Встроенные марки и источники
 
