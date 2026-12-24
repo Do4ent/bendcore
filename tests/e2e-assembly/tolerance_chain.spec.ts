@@ -107,7 +107,7 @@ test('dimension chain: construction, tolerances, both methods, export', async ({
 
   const download = page.waitForEvent('download');
   await page.getByTestId('chain-export-csv').click();
-  expect(fs.readFileSync((await (await download).path())!, 'utf8')).toContain('0.4500');
+  expect(fs.readFileSync((await (await download).path())!, 'utf8')).toContain('+0,4500'); // the page language is Russian
   const sheet = page.waitForEvent('download');
   await page.getByTestId('chain-export-svg').click();
   expect(fs.readFileSync((await (await sheet).path())!, 'utf8')).toContain('<svg');
