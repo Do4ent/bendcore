@@ -98,6 +98,39 @@ const SpecSectionData* Specification::section(SpecSection s) const {
     return nullptr;
 }
 
+namespace detail {
+
+void collectMaterials(const assembly_v2::BomRow& row, int multiplier, std::vector<assembly_v2::StockTotal>& totals) {
+    if (row.kind == assembly_v2::DefinitionKind::Part) {
+        assembly_v2::addStockTotals({row}, multiplier, totals);
+    } else if (row.designation.empty()) {
+        // A unit without a designation has no specification of its own: its materials are listed here.
+        for (const assembly_v2::BomRow& c : row.children) collectMaterials(c, multiplier * row.quantity, totals);
+    }
+}
+
+SpecItem materialItem(const assembly_v2::StockTotal& t) {
+    SpecItem item;
+    item.name = t.material.empty() ? t.profile : t.profile + ", " + t.material;
+    item.material = t.material;
+    item.amount = t.length * 1e-3;
+    item.note = "м";
+    item.mass = t.mass;
+    return item;
+}
+
+std::string quantityText(const SpecItem& item) {
+    if (item.quantity) return std::to_string(*item.quantity);
+    if (item.amount) return formatNumber(*item.amount, 3);
+    return {};
+}
+
+}  // namespace detail
+
+using detail::collectMaterials;
+using detail::materialItem;
+using detail::quantityText;
+
 Result<Specification> buildSpecification(const assembly_v2::AssemblyDocument& doc, const SpecificationOptions& o) {
     auto bom = assembly_v2::structuredBom(doc);
     if (!bom) return bom.error();
@@ -122,17 +155,18 @@ Result<Specification> buildSpecification(const assembly_v2::AssemblyDocument& do
     // Составные части верхнего уровня; «разборные» подсборки заменяются своим составом.
     std::vector<assembly_v2::BomRow> rows;
     std::function<void(const assembly_v2::BomRow&, int)> addRow = [&](const assembly_v2::BomRow& r, int mult) {
-        if (r.kind == assembly_v2::DefinitionKind::Assembly && o.dissolve.count(r.definition)) {
+        // A frame without a designation has no specification of its own: its members are listed here.
+        if (r.kind == assembly_v2::DefinitionKind::Assembly && (o.dissolve.count(r.definition) || (r.frame && r.designation.empty()))) {
             for (const auto& c : r.children) addRow(c, mult * r.quantity);
             return;
         }
         for (auto& x : rows)
-            if (x.definition == r.definition) {
+            if (x.definition == r.definition || (!r.stock.empty() && x.stock == r.stock && x.name == r.name &&
+                                                 x.designation == r.designation && x.material == r.material)) {
                 x.quantity += r.quantity * mult;
                 return;
             }
         assembly_v2::BomRow copy = r;
-        copy.children.clear();
         copy.level = 0;
         copy.quantity = r.quantity * mult;
         rows.push_back(std::move(copy));
@@ -141,7 +175,7 @@ Result<Specification> buildSpecification(const assembly_v2::AssemblyDocument& do
         if (row.level == 0) addRow(row, 1);
     for (const auto& row : rows) {
         SpecSection sec = row.kind == assembly_v2::DefinitionKind::Assembly ? SpecSection::AssemblyUnits
-                          : row.designation.empty()                         ? SpecSection::StandardProducts
+                          : row.designation.empty() && row.stock.empty()    ? SpecSection::StandardProducts
                                                                             : SpecSection::Parts;
         if (auto it = o.sectionOverride.find(row.definition); it != o.sectionOverride.end()) sec = it->second;
         if (sec == SpecSection::Documentation) return invalid("specification: a component cannot be a document");
@@ -152,15 +186,21 @@ Result<Specification> buildSpecification(const assembly_v2::AssemblyDocument& do
         item.mass = row.unitMass;
         item.quantity = row.quantity;
         item.definition = row.definition;
+        const bool stockPiece = row.designation.empty() && !row.stock.empty();  // a detail without a drawing
+        if (stockPiece) item.format = "БЧ";
         if (auto it = o.formats.find(row.definition); it != o.formats.end()) item.format = it->second;
         // Примечание: заданное в спецификации, иначе — из свойств детали (документа детали).
         item.note = doc.definition(row.definition).properties.note;
         if (auto it = o.notes.find(row.definition); it != o.notes.end()) item.note = it->second;
-        if (o.massInNote && sec == SpecSection::Parts && item.note.empty() && item.mass)
+        if ((o.massInNote || stockPiece) && sec == SpecSection::Parts && item.note.empty() && item.mass)
             item.note = formatNumber(*item.mass, *item.mass < 1.0 ? 3 : (*item.mass < 100.0 ? 2 : 1)) + " кг";
         if (item.name.empty()) return invalid("specification: component without a name (definition " + std::to_string(row.definition) + ")");
         buckets[sec].push_back(std::move(item));
     }
+
+    std::vector<assembly_v2::StockTotal> materials;
+    for (const auto& row : rows) collectMaterials(row, 1, materials);
+    for (const assembly_v2::StockTotal& t : materials) buckets[SpecSection::Materials].push_back(materialItem(t));
 
     int pos = 1;
     for (SpecSection s : kOrder) {
@@ -228,7 +268,7 @@ Result<SpecDocument> renderSpecification(const Specification& spec, const SpecSh
                     r.cells[1] = item.zone;
                     r.cells[2] = item.position > 0 ? std::to_string(item.position) : "";
                     r.cells[3] = item.designation;
-                    r.cells[5] = item.quantity ? std::to_string(*item.quantity) : "";
+                    r.cells[5] = quantityText(item);
                     r.cells[6] = item.note;
                 }
                 ib.rows.push_back(r);
@@ -377,7 +417,7 @@ Result<Rect> addPartsList(Drawing& d, const TitleBlockLayout& layout, const Spec
         const double ry = y0 + o.rowHeight * double(r + 1);
         const SpecItem& it = *items[r];
         BC_TRY(put(0, ry, std::to_string(it.position), HAlign::Center));
-        BC_TRY(put(1, ry, it.quantity ? std::to_string(*it.quantity) : "", HAlign::Center));
+        BC_TRY(put(1, ry, quantityText(it), HAlign::Center));
         BC_TRY(put(2, ry, it.name, HAlign::Left));
         BC_TRY(put(3, ry, it.designation, HAlign::Left));
         BC_TRY(put(4, ry, it.material, HAlign::Left));

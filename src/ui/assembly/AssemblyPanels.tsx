@@ -35,6 +35,7 @@ import { kernelMessageLine, localizeKernelError } from '../app/kernelMessages';
 import { bomTableRows, circleCurve, parseNumberRows } from './assemblyMath';
 import type { V3 } from './assemblyMath';
 import { massText } from './labels';
+import { amountText } from '../drawing/groupDocuments';
 import { caption, useI18n } from '../app/i18n';
 import {
   MATE_SLOT_TOTAL,
@@ -913,7 +914,8 @@ export const BomPanel: React.FC<{ bom: Bom | null; mode: 'flat' | 'structured'; 
         </thead>
         <tbody>
           {bomTableRows(bom.rows).map((r) => (
-            <tr key={`${r.positionPath}-${r.definition}`} className={r.kind === 'assembly' ? 'as-bom-assembly' : ''}>
+            <React.Fragment key={`${r.positionPath}-${r.definition}`}>
+            <tr className={r.kind === 'assembly' ? 'as-bom-assembly' : ''}>
               <td>{r.positionPath}</td>
               <td>{r.designation}</td>
               <td style={{ paddingLeft: 4 + r.level * 12 }} data-testid="bom-name">
@@ -924,6 +926,20 @@ export const BomPanel: React.FC<{ bom: Bom | null; mode: 'flat' | 'structured'; 
               <td>{massText(r.unitMass)}</td>
               <td>{massText(r.totalMass)}</td>
             </tr>
+            {/* A part with lengthwise stock that is not one piece of itself (a frame as one component). */}
+            {r.stock.length > 1 &&
+              r.stock.map((s, i) => (
+                <tr key={i} className="as-bom-stock" data-testid="bom-stock">
+                  <td />
+                  <td />
+                  <td style={{ paddingLeft: 16 + r.level * 12 }}>{`${s.profile}, L = ${amountText(s.length)}`}</td>
+                  <td />
+                  <td>{s.quantity * r.quantity}</td>
+                  <td>{massText(s.mass)}</td>
+                  <td>{massText(s.mass * s.quantity * r.quantity)}</td>
+                </tr>
+              ))}
+            </React.Fragment>
           ))}
         </tbody>
         <tfoot>
@@ -934,6 +950,31 @@ export const BomPanel: React.FC<{ bom: Bom | null; mode: 'flat' | 'structured'; 
             <td data-testid="bom-total-mass">{massText(bom.totalMass)}</td>
           </tr>
         </tfoot>
+      </table>
+    )}
+    {bom && bom.materials.length > 0 && (
+      <table className="as-bom" data-testid="bom-materials">
+        <caption>{t('assembly.bom.materials')}</caption>
+        <thead>
+          <tr>
+            <th>{t('assembly.bom.name')}</th>
+            <th>{t('assembly.bom.material')}</th>
+            <th>{t('assembly.bom.pieces')}</th>
+            <th>{t('assembly.bom.length')}</th>
+            <th>{t('assembly.bom.mass')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {bom.materials.map((m) => (
+            <tr key={`${m.profile}|${m.material}`}>
+              <td data-testid="bom-material-profile">{m.profile}</td>
+              <td>{m.material}</td>
+              <td data-testid="bom-material-pieces">{m.pieces}</td>
+              <td data-testid="bom-material-length">{amountText(m.length / 1000)}</td>
+              <td>{massText(m.mass)}</td>
+            </tr>
+          ))}
+        </tbody>
       </table>
     )}
     <p className="as-hint">{t('assembly.bom.hint')}</p>

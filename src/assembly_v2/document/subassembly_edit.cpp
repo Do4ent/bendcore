@@ -315,6 +315,7 @@ Result<SubassemblyCommitReport> AssemblyDocument::commitSubassembly(DefinitionId
                 toParent[i] = *origin.parentDefinition[i];
             } else {
                 const Definition& sd = edited.definitions_[i];
+                if (sd.removed) continue;
                 std::optional<DefinitionId> same;
                 if (sd.kind == DefinitionKind::Part && !sd.source.empty())
                     for (const Definition& d : definitions_)

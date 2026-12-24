@@ -1015,6 +1015,8 @@ void rebuildParts(AssemblyDocument& document, DefinitionId subassembly, Plan& pl
 }
 
 void apply(AssemblyDocument& document, DefinitionId subassembly, Plan& plan) {
+    std::vector<DefinitionId> previous;
+    for (const Occurrence& o : document.definition(subassembly).occurrences) previous.push_back(o.definition);
     rebuildParts(document, subassembly, plan);
     AssemblyDocument sub = take(document.subassemblyDocument(subassembly));
     std::vector<MateId> mates;
@@ -1086,6 +1088,7 @@ void apply(AssemblyDocument& document, DefinitionId subassembly, Plan& plan) {
         take(sub.addChainPattern(spec));
     }
     take(document.commitSubassembly(subassembly, sub));
+    document.removeUnusedDefinitions(std::move(previous));
 }
 
 template <class F>

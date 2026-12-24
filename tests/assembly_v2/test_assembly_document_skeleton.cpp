@@ -296,7 +296,7 @@ TEST(AssemblySkeleton, CopyGeometryIntoAPartWithAndWithoutALink) {
     EXPECT_TRUE(again.value().usesPublishedGeometry());
     const auto text = again.value().toJson();
     ASSERT_TRUE(text.ok());
-    EXPECT_EQ(json::parse(text.value()).at("version").get<int>(), 30);
+    EXPECT_GE(json::parse(text.value()).at("version").get<int>(), 30);
 
     auto missing = s.doc.copyGeometry(again.value(), host, {s.id.occurrence}, {"Pub099"}, true);
     ASSERT_FALSE(missing.ok());

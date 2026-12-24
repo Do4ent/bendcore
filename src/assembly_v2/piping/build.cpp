@@ -182,6 +182,12 @@ Transform placement(const RouteItem& item) {
     return {item.origin, Quat(r).normalized()};
 }
 
+// The stock piece of a pipe: the designation without the length, kg/m of the section.
+std::vector<StockPiece> stockOf(const RouteItem& item) {
+    if (item.kind != ItemKind::Pipe && item.kind != ItemKind::BentPipe) return {};
+    return {{item.name.substr(0, item.name.find(", L = ")), item.length, 1, pipeMass(item.D, item.s, 1000.0)}};
+}
+
 std::string definitionKey(const RouteItem& item) {
     // A bent tube is unique; other items with one name and diameter are identical.
     if (item.kind == ItemKind::BentPipe) return item.role + ": " + item.name;
@@ -287,6 +293,8 @@ std::vector<Vec3> traceOf(const AssemblyDocument& document, const RouteSpec& spe
 // ---------------------------------------------------------------- document
 
 void apply(AssemblyDocument& document, DefinitionId subassembly, const RoutePlan& plan, const std::string& material) {
+    std::vector<DefinitionId> previous;
+    for (const Occurrence& o : document.definition(subassembly).occurrences) previous.push_back(o.definition);
     AssemblyDocument sub = take(document.subassemblyDocument(subassembly));
     std::set<std::string> wanted;
     for (const RouteItem& i : plan.items) wanted.insert(i.role);
@@ -306,6 +314,7 @@ void apply(AssemblyDocument& document, DefinitionId subassembly, const RoutePlan
         if (bent || !definitions.count(key)) {
             PartData data;
             data.shape = model(item);
+            data.stock = stockOf(item);
             PartProperties properties;
             properties.name = item.name;
             properties.material = material;
@@ -325,6 +334,12 @@ void apply(AssemblyDocument& document, DefinitionId subassembly, const RoutePlan
         }
     }
     take(document.commitSubassembly(subassembly, sub));
+    document.removeUnusedDefinitions(std::move(previous));
+    // Parts kept from the previous build are not rewritten by the commit: give them their stock (files before v31).
+    for (const RouteItem& item : plan.items)
+        for (const Occurrence& o : document.definition(subassembly).occurrences)
+            if (o.name == item.role && document.definition(o.definition).stock != stockOf(item))
+                check(document.setStock(o.definition, stockOf(item)));
 }
 
 template <class F>

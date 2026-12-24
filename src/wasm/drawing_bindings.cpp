@@ -2585,6 +2585,7 @@ std::string specification(std::uint32_t handle) {
                 items.push_back({{"format", it.format}, {"zone", it.zone}, {"position", it.position},
                                  {"designation", it.designation}, {"name", it.name},
                                  {"quantity", it.quantity ? json(*it.quantity) : json(nullptr)}, {"note", it.note},
+                                 {"amount", it.amount ? json(*it.amount) : json(nullptr)},
                                  {"mass", it.mass ? json(*it.mass) : json(nullptr)}});
             sections.push_back({{"section", enumName(sec.section, kSpecSections)}, {"title", an::sectionTitle(sec.section)}, {"items", items}});
         }
@@ -2597,7 +2598,7 @@ std::string specification(std::uint32_t handle) {
                 for (const an::GroupSpecItem& it : sec.items)
                     items.push_back({{"format", it.item.format}, {"position", it.item.position},
                                      {"designation", it.item.designation}, {"name", it.item.name},
-                                     {"quantities", it.quantities}, {"constant", it.constant()}, {"note", it.item.note}});
+                                     {"quantities", it.quantities}, {"amounts", it.amounts}, {"constant", it.constant()}, {"note", it.item.note}});
                 gs.push_back({{"section", enumName(sec.section, kSpecSections)}, {"title", an::sectionTitle(sec.section)}, {"items", items}});
             }
             out["group"] = {{"designation", g->designation}, {"name", g->name}, {"layout", an::toString(g->layout)},

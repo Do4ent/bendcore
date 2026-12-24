@@ -40,6 +40,8 @@ struct SpecItem {
     std::string designation;
     std::string name;
     std::optional<int> quantity;  // документация — без количества
+    // «Материалы»: расход (вместо количества) и его единица в графе «Примечание» («м»).
+    std::optional<double> amount;
     std::string note;
     std::string material;  // для перечня ISO 7573 (в спецификацию ГОСТ не выводится)
     // Масса одного изделия, кг — объём детали × плотность её материала (BOM unitMass); пусто —

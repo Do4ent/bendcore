@@ -15,6 +15,7 @@
  * exposes the page state (read-only) for end-to-end tests.
  */
 
+import { amountText } from './groupDocuments';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   ConfigurationTableInfo,
@@ -1851,7 +1852,7 @@ export default function DrawingEditorApp({
                       <tr key={`h-${s.section}`} className="dr-spec-section"><td colSpan={9}>{s.title}</td></tr>,
                       ...s.items.map((it, i) => (
                         <tr key={`${s.section}-${i}`} data-testid={it.position ? `spec-position-${it.position}` : undefined} data-balloons={it.position ? balloonCount(it.position) : undefined}>
-                          <td>{it.format}</td><td>{it.zone}</td><td>{it.position || ''}</td><td>{it.designation}</td><td>{it.name}</td><td>{it.quantity ?? ''}</td><td>{it.note}</td>
+                          <td>{it.format}</td><td>{it.zone}</td><td>{it.position || ''}</td><td>{it.designation}</td><td>{it.name}</td><td>{it.quantity ?? (it.amount != null ? amountText(it.amount) : '')}</td><td>{it.note}</td>
                           <td>{it.position ? balloonCount(it.position) : ''}</td>
                           <td data-testid={it.position ? `spec-mass-${it.position}` : undefined} data-value={it.mass ?? ''}>
                             {it.mass === null || it.mass === undefined ? '' : specMassText(it.mass)}

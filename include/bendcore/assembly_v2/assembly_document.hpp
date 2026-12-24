@@ -298,6 +298,16 @@ struct PartMateReference {
 
 // Геометрия детали: форма в собственной СК и, если есть, карта имён элементов документа
 // детали (индексы карты совпадают с kernel::TopologyIndex той же формы).
+// Lengthwise stock of a part (docs/assembly/FRAMES_IN_ASSEMBLY.md, format v31): a member of a welded frame or a
+// pipe. The specification sums it into the "Materials" section in metres.
+struct StockPiece {
+    std::string profile;      // designation of the profile or pipe, e.g. "Уголок 50x50x5 ГОСТ 8509"
+    double length = 0.0;      // mm, one piece
+    int quantity = 1;         // pieces in one part
+    double linearMass = 0.0;  // kg/m; the mass of a piece is linearMass * length
+    bool operator==(const StockPiece&) const = default;
+};
+
 struct PartData {
     TopoDS_Shape shape;
     std::shared_ptr<const modeling::NamedShape> elementMap;
@@ -316,6 +326,7 @@ struct PartData {
     std::shared_ptr<const std::string> document;
     // Skeleton part (B2): the shape is the reference geometry of the document (planes, axes, sketches), no solid.
     bool skeleton = false;
+    std::vector<StockPiece> stock;  // lengthwise stock of the part; empty: none
 };
 
 // Загрузка детали по пути или ID документа детали.
@@ -922,6 +933,16 @@ struct Definition {
     std::uint32_t revision = 0;  // растёт при каждой замене геометрии
     std::vector<PartFeaturePattern> partPatterns;  // part feature patterns (PartData::patterns)
     std::vector<PartMateReference> mateReferences;  // mate references of the part (format v13)
+    std::vector<StockPiece> stock;  // lengthwise stock of the part (format v31)
+    // Subassembly made of the members of a frame part (format v31): where it came from.
+    struct FrameOrigin {
+        std::string source;    // path of the frame part document, may be empty
+        std::string document;  // text of the frame part document the members were built from
+    };
+    std::optional<FrameOrigin> frame;
+    // Dropped by removeUnusedDefinitions: the slot stays so that the ids of the others do not change. It is not
+    // written to the file and no component refers to it.
+    bool removed = false;
     std::optional<MirrorLink> mirror;  // new mirrored part (format v9)
     std::shared_ptr<const std::string> partDocument;  // PartData::document (у детали без источника пишется в файл, v15)
     // Внешние ссылки документа детали (сводка partDocument), B1a.
@@ -1563,7 +1584,14 @@ public:
     Status updateRepresentation(const SimplifiedRepresentation& representation);
     Status removeRepresentation(std::uint32_t id);
     const std::vector<Definition>& definitions() const { return definitions_; }
-    bool hasDefinition(DefinitionId id) const { return id < definitions_.size(); }
+    bool hasDefinition(DefinitionId id) const { return id < definitions_.size() && !definitions_[id].removed; }
+    // Number of definitions, the root included, without the removed ones.
+    std::size_t liveDefinitionCount() const;
+    // Drops the definitions of `candidates` (and, when a dropped one is a subassembly, of its components) that no
+    // component, execution of a subassembly or mirrored part refers to any more. Returns how many were dropped.
+    std::size_t removeUnusedDefinitions(std::vector<DefinitionId> candidates);
+    Status setStock(DefinitionId id, std::vector<StockPiece> stock);
+    Status setFrameOrigin(DefinitionId id, Definition::FrameOrigin origin);
 
     // ---- вхождения
     // parent — сборка (по умолчанию верхний уровень). Ошибки InvalidInput: неизвестное
@@ -2018,7 +2046,8 @@ public:
     // v28 - E1: pipeline routes "pipeRoutes" and "next"."pipeRoute" (docs/assembly/PIPING.md).
     // v29 - E2: "connectors", "harnesses" and their "next" counters (docs/assembly/HARNESS.md).
     // v30 - E3: tolerance chains "toleranceChains" and "dimensionTolerances" (docs/assembly/TOLERANCE_CHAINS.md).
-    static constexpr int kFormatVersion = 30;
+    // v31 - E4: "stock" of part definitions and "frame" of frame subassemblies (docs/assembly/FRAMES_IN_ASSEMBLY.md).
+    static constexpr int kFormatVersion = 31;
 
     // ---- деталь в контексте сборки (B1a, docs/assembly/IN_CONTEXT.md)
     // Новая деталь в сборке: плоская грань `face` компонента задаёт плоскость эскиза, деталь ставится на месте

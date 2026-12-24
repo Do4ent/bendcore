@@ -70,6 +70,7 @@ const char* toString(GroupSpecLayout layout) noexcept;  // "columns", "variableD
 struct GroupSpecItem {
     SpecItem item;               // quantity не задано: количество — quantities
     std::vector<int> quantities;  // по исполнениям; 0 — нет в исполнении
+    std::vector<double> amounts;  // «Материалы»: расход по исполнениям, м; тогда quantities — нули
     bool constant() const;        // количество одинаково во всех исполнениях
 };
 

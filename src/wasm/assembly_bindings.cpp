@@ -17,6 +17,7 @@
 // shape, i.e. the indices of ElementRef::face / ElementRef::edge in mates.
 
 #include <bendcore/modeling/part_sketch.hpp>
+#include <bendcore/assembly_v2/frames.hpp>
 #include <bendcore/assembly_v2/project.hpp>
 #include <bendcore/assembly_v2/analysis.hpp>
 #include <bendcore/assembly_v2/compare.hpp>
@@ -1575,8 +1576,10 @@ val stateToJs(const Session& s) {
     out.set("harnesses", harnessList);
     val defs = val::array();
     for (const a::Definition& d : doc.definitions()) {
+        if (d.removed) continue;
         val x = val::object();
         x.set("id", static_cast<double>(d.id));
+        x.set("frame", d.frame.has_value());
         x.set("kind", std::string(d.kind == a::DefinitionKind::Part ? "part" : "assembly"));
         x.set("name", d.name);
         x.set("properties", propertiesToJs(d.properties));
@@ -2063,6 +2066,17 @@ val bomRowToJs(const a::BomRow& r) {
     val children = val::array();
     for (const a::BomRow& c : r.children) children.call<void>("push", bomRowToJs(c));
     x.set("children", children);
+    val stock = val::array();
+    for (const a::StockPiece& p : r.stock) {
+        val piece = val::object();
+        piece.set("profile", p.profile);
+        piece.set("length", p.length);
+        piece.set("quantity", p.quantity);
+        piece.set("mass", p.linearMass * p.length * 1e-3);
+        stock.call<void>("push", piece);
+    }
+    x.set("stock", stock);
+    x.set("frame", r.frame);
     return x;
 }
 
@@ -6330,6 +6344,65 @@ val asmBom(std::uint32_t handle, std::string mode) {
         out.set("totalMass", bom.totalMass ? val(*bom.totalMass) : val::null());
         out.set("totalVolume", bom.totalVolume);
         out.set("totalParts", bom.totalParts);
+        val materials = val::array();
+        for (const a::StockTotal& t : take(a::stockTotals(s.active()))) {
+            val m = val::object();
+            m.set("profile", t.profile);
+            m.set("material", t.material);
+            m.set("length", t.length);
+            m.set("pieces", t.pieces);
+            m.set("mass", t.mass);
+            materials.call<void>("push", m);
+        }
+        out.set("materials", materials);
+        return success(out);
+    });
+}
+
+// ---- frames (docs/assembly/FRAMES_IN_ASSEMBLY.md)
+
+// The frame part document of the spec, rebuilt.
+m::PartDocument framePart(const std::string& text) {
+    auto doc = m::PartDocument::fromJson(text, registry());
+    if (!doc) throw KernelFailure(doc.error());
+    doc.value().rebuild();
+    return std::move(doc).value();
+}
+
+// {data: part document text, name?, components?, source?, placement?} -> {occurrence, members, definitions, state}.
+val asmInsertFrame(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (s.context) throw InputError("finish editing the part in context first (asmContextClose)");
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const std::string text = requireString(spec["data"], "spec.data");
+        const m::PartDocument part = framePart(text);
+        a::frames::FrameOptions options;
+        options.name = optionalString(spec, "name", "", "spec");
+        options.components = optionalBool(spec, "components", true, "spec");
+        options.source = optionalString(spec, "source", "", "spec");
+        if (present(spec["placement"])) options.placement = transformFromJs(spec["placement"], "spec.placement");
+        a::frames::FrameInsertResult built;
+        edit(s, "Insert frame", [&](a::AssemblyDocument& d) { built = take(a::frames::insertFrame(d, part, text, options)); });
+        val out = val::object();
+        out.set("occurrence", static_cast<double>(built.occurrence));
+        out.set("members", built.members);
+        out.set("definitions", built.definitions);
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
+// {occurrence, data: part document text} -> {state}: rebuilds the components from the changed frame part.
+val asmUpdateFrame(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (s.context) throw InputError("finish editing the part in context first (asmContextClose)");
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const a::OccurrenceId occurrence = requireId(spec["occurrence"], "spec.occurrence");
+        const std::string text = requireString(spec["data"], "spec.data");
+        const m::PartDocument part = framePart(text);
+        edit(s, "Update frame", [&](a::AssemblyDocument& d) { take(a::frames::updateFrame(d, occurrence, part, text)); });
+        val out = val::object();
+        out.set("state", stateToJs(s));
         return success(out);
     });
 }
@@ -7422,6 +7495,8 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmRemoveSensor", &asmRemoveSensor);
     emscripten::function("asmSensors", &asmSensors);
     emscripten::function("asmBom", &asmBom);
+    emscripten::function("asmInsertFrame", &asmInsertFrame);
+    emscripten::function("asmUpdateFrame", &asmUpdateFrame);
     emscripten::function("asmConfigurations", &asmConfigurations);
     emscripten::function("asmSetConfigurationTable", &asmSetConfigurationTable);
     emscripten::function("asmActivateConfiguration", &asmActivateConfiguration);

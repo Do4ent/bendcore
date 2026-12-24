@@ -67,6 +67,7 @@ import type { OpsPick } from './asmFeatures';
 import { SkeletonPanel } from './SkeletonPanel';
 import { GeneratorsPanel } from './GeneratorsPanel';
 import { HarnessPanel } from './HarnessPanel';
+import { FramesPanel } from './FramesPanel';
 import { RoutingPanel } from './RoutingPanel';
 import { ToleranceChainPanel } from './ToleranceChainPanel';
 import type { ChainPick } from './ToleranceChainPanel';
@@ -155,6 +156,7 @@ type PanelId =
   | 'routing'
   | 'harness'
   | 'chain'
+  | 'frames'
   | 'interference'
   | 'clearance'
   | 'coaxiality'
@@ -2412,6 +2414,13 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
                 onInsert={insertLibraryPart}
               />
             </>
+          )}
+          {panel === 'frames' && state && (
+            <FramesPanel
+              frames={state.occurrences.filter((o) => state.definitions.some((d) => d.id === o.definition && d.frame))}
+              onInsert={(data, components) => void run((d) => d.insertFrame({ data, components })).then((ok) => ok && setFrameKey((k) => k + 1))}
+              onUpdate={(occurrence, data) => void run((d) => d.updateFrame({ occurrence, data })).then((ok) => ok && setFrameKey((k) => k + 1))}
+            />
           )}
           {panel === 'routing' && kernel && state && (
             <RoutingPanel

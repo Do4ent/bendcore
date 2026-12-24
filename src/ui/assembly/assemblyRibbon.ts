@@ -19,6 +19,7 @@ export type AssemblyPanel =
   | 'routing'
   | 'harness'
   | 'chain'
+  | 'frames'
   | 'interference'
   | 'clearance'
   | 'coaxiality'
@@ -52,6 +53,7 @@ export const PANEL_ICONS: Record<AssemblyPanel, string> = {
   routing: 'pattern-component',
   harness: 'pattern-component',
   chain: 'measure',
+  frames: 'pattern-component',
   interference: 'interference',
   clearance: 'measure',
   coaxiality: 'hole',
@@ -235,7 +237,7 @@ export function assemblyRibbon(
       label: t('ribbon.tab.components'),
       groups: [
         { id: 'insert', label: t('ribbon.group.insert'), items: insert },
-        { id: 'components', label: t('ribbon.group.components'), items: [panel('pattern'), panel('mirror'), panel('components'), panel('context'), panel('skeleton'), panel('features'), panel('series'), panel('fasteners'), panel('standard'), panel('generators'), panel('routing'), panel('harness'), panel('properties')] },
+        { id: 'components', label: t('ribbon.group.components'), items: [panel('pattern'), panel('mirror'), panel('components'), panel('context'), panel('skeleton'), panel('features'), panel('series'), panel('fasteners'), panel('standard'), panel('generators'), panel('routing'), panel('harness'), panel('properties'), panel('frames')] },
         { id: 'project', label: t('ribbon.group.project'), items: [panel('project')] },
         {
           id: 'exchange',

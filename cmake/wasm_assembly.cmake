@@ -182,6 +182,11 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_harness.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_harness PROPERTIES TIMEOUT 600)
+  # Frames in the assembly and lengthwise stock (stage E4, docs/assembly/FRAMES_IN_ASSEMBLY.md).
+  add_test(NAME wasm_assembly_frames
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_frames.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_frames PROPERTIES TIMEOUT 600)
   # Level-2 mates (plan A1a): limit distance / angle with the active set, symmetry, width,
   # oriented angle, rotation lock, format version 6.
   add_test(NAME wasm_assembly_mates_level2

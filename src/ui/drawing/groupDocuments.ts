@@ -8,6 +8,9 @@
 
 import type { GroupColumn, GroupSpecLayout, SpecificationTable } from '../../wasm/bendcore_drawing_api.mjs';
 
+/** Consumption of a material of the specification: up to three decimals with a comma, as on the sheet. */
+export const amountText = (value: number): string => String(Math.round(value * 1000) / 1000).replace('.', ',');
+
 export const GROUP_SPEC_LAYOUTS: readonly GroupSpecLayout[] = ['columns', 'variableData'];
 export function isGroupSpecLayout(v: string): v is GroupSpecLayout {
   return (GROUP_SPEC_LAYOUTS as readonly string[]).includes(v);
@@ -71,7 +74,11 @@ export function groupSpecRows(table: SpecificationTable | null): GroupSpecRow[] 
         position: it.position,
         designation: it.designation,
         name: it.name,
-        quantities: documentation ? g.configurations.map(() => '') : it.quantities.map((q) => (q > 0 ? String(q) : '–')),
+        quantities: documentation
+          ? g.configurations.map(() => '')
+          : it.amounts?.length
+            ? it.amounts.map((a) => (a > 0 ? amountText(a) : '–'))
+            : it.quantities.map((q) => (q > 0 ? String(q) : '–')),
         constant: it.constant,
         note: it.note,
       });

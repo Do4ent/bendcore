@@ -6,8 +6,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <map>
 #include <string>
+#include <tuple>
 
 namespace bendcore::assembly_v2 {
 
@@ -23,6 +25,37 @@ struct Unit {
     double volume = 0.0;
     std::optional<double> mass;
 };
+
+// Identical pieces of lengthwise stock are one row, whichever definition they are (the members of a frame that
+// are mirror images of each other have their own definitions).
+void mergeStockRows(std::vector<BomRow>& rows) {
+    auto same = [](const BomRow& a, const BomRow& b) {
+        return a.kind == DefinitionKind::Part && b.kind == DefinitionKind::Part && !a.stock.empty() && a.stock == b.stock &&
+               a.name == b.name && a.designation == b.designation && a.material == b.material &&
+               a.unitMass.has_value() == b.unitMass.has_value() &&
+               (!a.unitMass || std::abs(*a.unitMass - *b.unitMass) <= 1e-9 * std::max(1.0, *a.unitMass));
+    };
+    std::vector<BomRow> out;
+    for (BomRow& r : rows) {
+        auto it = std::find_if(out.begin(), out.end(), [&](const BomRow& x) { return same(x, r); });
+        if (it == out.end()) {
+            out.push_back(std::move(r));
+            continue;
+        }
+        const int total = it->quantity + r.quantity;
+        it->unitVolume = (it->unitVolume * it->quantity + r.unitVolume * r.quantity) / total;
+        it->quantity = total;
+        if (it->totalMass && r.totalMass) *it->totalMass += *r.totalMass;
+    }
+    rows = std::move(out);
+}
+
+void renumber(BomRow& row, int position, const std::string& prefix) {
+    row.position = position;
+    row.positionPath = prefix.empty() ? std::to_string(position) : prefix + "." + std::to_string(position);
+    for (std::size_t i = 0; i < row.children.size(); ++i)
+        renumber(row.children[i], static_cast<int>(i) + 1, row.positionPath);
+}
 
 class BomBuilder {
 public:
@@ -144,6 +177,8 @@ public:
         r.name = d.properties.name.empty() ? d.name : d.properties.name;
         r.material = d.properties.material;
         r.quantity = quantity;
+        r.stock = d.stock;
+        r.frame = d.frame.has_value();
         r.unitVolume = u.volume;
         r.unitMass = u.mass;
         if (u.mass) r.totalMass = *u.mass * quantity;
@@ -198,6 +233,8 @@ public:
             }
             rows.push_back(std::move(r));
         }
+        mergeStockRows(rows);
+        for (std::size_t i = 0; i < rows.size(); ++i) renumber(rows[i], static_cast<int>(i) + 1, prefix);
         return rows;
     }
 
@@ -240,6 +277,8 @@ Result<Bom> flatBom(const AssemblyDocument& document) {
         r.positionPath = std::to_string(pos);
         bom.rows.push_back(std::move(r));
     }
+    mergeStockRows(bom.rows);
+    for (std::size_t i = 0; i < bom.rows.size(); ++i) renumber(bom.rows[i], static_cast<int>(i) + 1, {});
     totals(bom, parts, b);
     return bom;
 }
@@ -259,6 +298,32 @@ Result<Bom> structuredBom(const AssemblyDocument& document) {
     return bom;
 }
 
+void addStockTotals(const std::vector<BomRow>& rows, int multiplier, std::vector<StockTotal>& totals) {
+    for (const BomRow& r : rows) {
+        for (const StockPiece& p : r.stock) {
+            const int pieces = p.quantity * r.quantity * multiplier;
+            auto it = std::find_if(totals.begin(), totals.end(),
+                                   [&](const StockTotal& t) { return t.profile == p.profile && t.material == r.material; });
+            if (it == totals.end()) it = totals.insert(totals.end(), {p.profile, r.material, 0.0, 0, 0.0});
+            it->length += p.length * pieces;
+            it->pieces += pieces;
+            it->mass += p.linearMass * p.length * 1e-3 * pieces;
+        }
+        addStockTotals(r.children, multiplier * r.quantity, totals);
+    }
+    std::sort(totals.begin(), totals.end(), [](const StockTotal& a, const StockTotal& b) {
+        return std::tie(a.profile, a.material) < std::tie(b.profile, b.material);
+    });
+}
+
+Result<std::vector<StockTotal>> stockTotals(const AssemblyDocument& document) {
+    auto bom = structuredBom(document);
+    if (!bom) return bom.error();
+    std::vector<StockTotal> totals;
+    addStockTotals(bom.value().rows, 1, totals);
+    return totals;
+}
+
 namespace {
 
 void addRow(std::vector<ConfigurationBomRow>& rows, const BomRow& r, std::size_t column, std::size_t columns) {
@@ -267,7 +332,7 @@ void addRow(std::vector<ConfigurationBomRow>& rows, const BomRow& r, std::size_t
     // подсборки — разные определения одной и той же детали).
     auto same = [&](const ConfigurationBomRow& x) {
         if (x.definition == r.definition) return true;
-        return x.kind == r.kind && x.designation == r.designation && x.name == r.name && x.material == r.material &&
+        return x.kind == r.kind && x.designation == r.designation && x.name == r.name && x.material == r.material && x.stock == r.stock &&
                std::abs(x.unitVolume - r.unitVolume) <= 1e-9 * std::max(1.0, std::abs(r.unitVolume)) &&
                x.unitMass.has_value() == r.unitMass.has_value() &&
                (!x.unitMass || std::abs(*x.unitMass - *r.unitMass) <= 1e-12 * std::max(1.0, *r.unitMass));
@@ -280,6 +345,7 @@ void addRow(std::vector<ConfigurationBomRow>& rows, const BomRow& r, std::size_t
         n.designation = r.designation;
         n.name = r.name;
         n.material = r.material;
+        n.stock = r.stock;
         n.quantities.assign(columns, 0);
         n.unitVolume = r.unitVolume;
         n.unitMass = r.unitMass;
@@ -315,7 +381,18 @@ Result<ConfigurationBom> configurationBom(const AssemblyDocument& document, cons
         if (!structured) return Error{structured.error().code, (col.designation.empty() ? std::string() : "configuration '" + col.designation + "': ") + structured.error().message};
         auto flat = flatBom(work);
         if (!flat) return flat.error();
-        for (const BomRow& r : structured.value().rows) addRow(out.rows, r, i, n);
+        // A frame without a designation has no specification of its own: its members are listed here.
+        std::function<void(const BomRow&, int)> add = [&](const BomRow& r, int multiplier) {
+            if (r.frame && r.designation.empty()) {
+                for (const BomRow& c : r.children) add(c, multiplier * r.quantity);
+                return;
+            }
+            BomRow copy = r;
+            copy.quantity = r.quantity * multiplier;
+            addRow(out.rows, copy, i, n);
+        };
+        for (const BomRow& r : structured.value().rows) add(r, 1);
+        col.structured = structured.value().rows;
         for (const BomRow& r : flat.value().rows) addRow(out.parts, r, i, n);
         col.totalMass = flat.value().totalMass;
         col.totalVolume = flat.value().totalVolume;
