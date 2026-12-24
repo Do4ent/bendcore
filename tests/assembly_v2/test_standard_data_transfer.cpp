@@ -2,7 +2,9 @@
 // docs/assembly/STANDARD_DATA.md). The golden file tests/assembly_v2/golden/standard_transfer.json
 // was written by this test from the library while the tables were still C++ arrays: every table
 // value and material property must stay identical, dimensions of every model byte for byte, volume
-// and mass within 1e-9. A table whose tableVersion was raised by a person is no longer compared.
+// and mass within 1e-9. What a person has edited since is left out, and only that: the values and models
+// of a table with tableVersion != 1 (and of what is built from it) and a material with version != 1;
+// the entered check status of a verified table or material is not compared either.
 // BENDCORE_WRITE_SNAPSHOT=<file> writes the snapshot instead of comparing.
 
 #include <bendcore/assembly_v2/keys.hpp>
@@ -219,6 +221,91 @@ ordered_json snapshot() {
             {"models", standardModels()}};
 }
 
+// ------------------------------------------------------------------ what a person has edited
+
+struct Edited {
+    std::set<std::string> tables;             // tableVersion != 1
+    std::set<std::string> materials;          // version != 1
+    std::set<std::string> verifiedTables;     // the status texts have changed
+    std::set<std::string> verifiedMaterials;
+};
+
+struct FastenerTable {
+    std::string name;    // key of the snapshot: the standard
+    std::string table;   // table id
+    bool usesPitch;      // rows and models also come from thread-pitch-metric
+};
+
+// Removes from both snapshots what came from edited tables and materials; returns the removed paths.
+std::vector<std::string> excludeEdited(ordered_json& golden, ordered_json& now, const Edited& edited,
+                                       const std::vector<FastenerTable>& fasteners) {
+    std::set<std::string> removed;
+    const auto drop = [&](const std::string& path) {
+        const ordered_json::json_pointer at(path);
+        for (ordered_json* doc : {&golden, &now})
+            if (doc->contains(at)) {
+                (*doc)[at.parent_pointer()].erase(at.back());
+                removed.insert(path);
+            }
+    };
+    const auto blank = [&](const std::string& path) {
+        const ordered_json::json_pointer at(path);
+        for (ordered_json* doc : {&golden, &now})
+            if (doc->contains(at)) (*doc)[at] = nullptr;
+    };
+    // The tapered or the cylindrical rows (their four types) of the list of roller bearings.
+    const auto dropRows = [&](const std::string& path, bool tapered) {
+        const ordered_json::json_pointer at(path);
+        for (ordered_json* doc : {&golden, &now}) {
+            if (!doc->contains(at)) continue;
+            ordered_json kept = ordered_json::array();
+            for (const ordered_json& row : (*doc)[at])
+                if ((row[0] == static_cast<int>(f::RollerBearingType::Tapered)) != tapered) kept.push_back(row);
+                else removed.insert(path);
+            (*doc)[at] = std::move(kept);
+        }
+    };
+    const bool pitch = edited.tables.count("thread-pitch-metric") != 0;
+    if (pitch) drop("/fasteners/pitch");
+    for (const FastenerTable& s : fasteners) {
+        if (edited.tables.count(s.table)) {
+            drop("/fasteners/" + s.name);
+            drop("/models/" + s.name);
+        } else if (pitch && s.usesPitch) {
+            drop("/fasteners/" + s.name + "/rows");
+            drop("/models/" + s.name);
+        }
+        if (edited.verifiedTables.count(s.table)) {
+            blank("/fasteners/" + s.name + "/verification");
+            blank("/fasteners/" + s.name + "/verified");
+        }
+    }
+    for (const std::string& id : edited.tables) {
+        drop("/models/" + id);  // a family of standard parts has the id of its table
+        if (id.rfind("pipe-", 0) == 0) drop("/piping/" + id.substr(5));
+        for (const char* fitting : {"elbow", "tee", "reducer", "cap", "flange"})
+            if (id.rfind(std::string(fitting) + "-gost", 0) == 0) drop(std::string("/piping/") + fitting);
+        if (id == "key-parallel-gost23360") {
+            for (const char* part : {"/keysBearings/keys", "/keysBearings/keyLengths", "/keysBearings/keyInfo", "/models/keys"})
+                drop(part);
+        }
+        if (id == "ball-radial") {
+            drop("/keysBearings/balls");
+            drop("/keysBearings/bearingInfo");
+        }
+        if (id == "roller-cylindrical") dropRows("/keysBearings/rollers", false);
+        if (id == "roller-tapered") dropRows("/keysBearings/rollers", true);
+    }
+    for (const std::string& id : edited.verifiedTables) {
+        blank("/models/" + id + "/info/2");
+        if (id == "key-parallel-gost23360") blank("/keysBearings/keyInfo/2");
+        if (id == "ball-radial") blank("/keysBearings/bearingInfo/2");
+    }
+    for (const std::string& id : edited.materials) drop("/materials/" + id);
+    for (const std::string& id : edited.verifiedMaterials) blank("/materials/" + id + "/9");  // verified
+    return {removed.begin(), removed.end()};
+}
+
 int compared = 0;
 
 void compare(const ordered_json& want, const ordered_json& have, const std::string& path) {
@@ -253,14 +340,78 @@ TEST(StandardDataTransfer, TablesModelsAndMaterialsAreUnchanged) {
     }
     std::ifstream in(BENDCORE_TRANSFER_GOLDEN);
     ASSERT_TRUE(in.good()) << BENDCORE_TRANSFER_GOLDEN;
-    const ordered_json golden = ordered_json::parse(in);
+    ordered_json golden = ordered_json::parse(in);
+    ordered_json current = now;
 #ifdef BENDCORE_HAS_STANDARD_DATA
-    // A person raised a table version: the golden values of the first version no longer apply.
-    for (const std::string& id : data::tableIds())
-        if (data::table(id)->tableVersion != 1) GTEST_SKIP() << "table " << id << " was edited after the transfer";
+    Edited edited;
+    std::vector<FastenerTable> fasteners;
+    for (const std::string& id : data::tableIds()) {
+        const auto table = data::table(id);
+        if (table->tableVersion != 1) edited.tables.insert(id);
+        if (table->verification.verified) edited.verifiedTables.insert(id);
+        if (table->kind != "fastener") continue;
+        for (f::FastenerStandard s : f::allStandards()) {
+            if (table->standards.front().designation != f::toString(s)) continue;
+            const f::FastenerKind kind = f::kindOf(s);
+            fasteners.push_back({f::toString(s), id,
+                                 kind == f::FastenerKind::HexBolt || kind == f::FastenerKind::SocketHeadScrew ||
+                                     kind == f::FastenerKind::HexNut});
+        }
+    }
+    ASSERT_EQ(fasteners.size(), f::allStandards().size());
+    for (const auto& m : bendcore::kernel::builtInMaterials()) {
+        if (m.version != 1) edited.materials.insert(m.id);
+        if (m.verified) edited.verifiedMaterials.insert(m.id);
+    }
+    if (edited.tables.size() == data::tableIds().size() &&
+        edited.materials.size() == bendcore::kernel::builtInMaterials().size())
+        GTEST_SKIP() << "every table and material was edited after the transfer";
+    for (const std::string& path : excludeEdited(golden, current, edited, fasteners))
+        std::cout << "excluded (edited after the transfer): " << path << "\n";
 #endif
-    compare(golden, now, "");
+    compare(golden, current, "");
     std::cout << "compared values: " << compared << "\n";
+}
+
+TEST(StandardDataTransfer, OnlyWhatWasEditedIsExcluded) {
+    const ordered_json small = ordered_json::parse(R"({
+        "fasteners": {"pitch": {"6": 1}, "ISO A": {"verified": false, "verification": "no", "rows": [1]},
+                      "ISO B": {"rows": [2]}},
+        "keysBearings": {"keys": [1], "rollers": [[0, "n"], [2, "t"]]},
+        "piping": {"gost10704": [1], "elbow": [2], "tee": [3]},
+        "materials": {"m1": [0, 1, 2, 3, 4, 5, 6, 7, 8, false], "m2": [0, 1, 2, 3, 4, 5, 6, 7, 8, false]},
+        "models": {"ISO A": {"6": 1}, "ISO B": {"6": 2}, "o-ring": {"info": [1, 2, "no"]}, "needle": {"info": [1, 2, "no"]}}})");
+    const std::vector<FastenerTable> fasteners = {{"ISO A", "a", true}, {"ISO B", "b", false}};
+
+    ordered_json golden = small, now = small;
+    EXPECT_TRUE(excludeEdited(golden, now, {}, fasteners).empty());
+    EXPECT_EQ(golden, small);
+
+    Edited edited;
+    edited.tables = {"b", "o-ring", "elbow-gost17375", "roller-tapered"};
+    edited.materials = {"m2"};
+    edited.verifiedTables = {"a", "needle"};
+    edited.verifiedMaterials = {"m1"};
+    golden = small;
+    now = small;
+    now["models"]["o-ring"] = "changed";
+    now["fasteners"]["ISO B"]["rows"] = {9};
+    now["materials"]["m1"][9] = true;
+    now["models"]["needle"]["info"][2] = "checked";
+    const auto removed = excludeEdited(golden, now, edited, fasteners);
+    EXPECT_EQ(removed, (std::vector<std::string>{"/fasteners/ISO B", "/keysBearings/rollers", "/materials/m2",
+                                                 "/models/ISO B", "/models/o-ring", "/piping/elbow"}));
+    EXPECT_EQ(golden, now);  // nothing edited is left, everything else is compared
+    EXPECT_EQ(golden["keysBearings"]["rollers"], ordered_json::parse(R"([[0, "n"]])"));
+    EXPECT_TRUE(golden["piping"].contains("tee"));
+    EXPECT_TRUE(golden["models"].contains("ISO A"));
+
+    edited = {};
+    edited.tables = {"thread-pitch-metric"};
+    golden = small;
+    now = small;
+    EXPECT_EQ(excludeEdited(golden, now, edited, fasteners),
+              (std::vector<std::string>{"/fasteners/ISO A/rows", "/fasteners/pitch", "/models/ISO A"}));
 }
 
 }  // namespace
