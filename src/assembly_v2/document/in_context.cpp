@@ -223,6 +223,7 @@ Status AssemblyDocument::checkReferenceCycle(const OccurrencePath& host, const O
                         "') would take a new external reference from component '" + nameOf(source) + "' (part '" +
                         definitions_[sourceDef.value()].name + "')";
     edges.push_back(std::move(added));
+    addJointAdaptiveEdges(edges);  // the new link may lead from one jointly solved adaptive part to another
     if (const std::string cycle = cycleMessageThrough(hostDef.value(), edges); !cycle.empty())
         return Status::failure(ErrorCode::InvalidInput, "dependency cycle: " + cycle);
     return std::monostate{};

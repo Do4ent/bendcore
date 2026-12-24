@@ -359,6 +359,10 @@ export interface CollisionContact {
   nameA: string;
   nameB: string;
   containment: boolean;
+  /** Volume of the common part, mm^3 (0 when not computed: clearance mode or a failed boolean). */
+  volume: number;
+  /** Why the pair is reported without a volume, empty otherwise. */
+  note: string;
   point: Vec3;
 }
 
@@ -1958,6 +1962,8 @@ export class AssemblyDocumentHandle {
     residualNorm: number;
     iterations: number;
     evaluations: number;
+    /** Kernel messages: adaptive parts left underdetermined across. */
+    warnings: string[];
     state: AssemblyState;
   };
   createGenerator(spec: { kind: GeneratorKind; params: string; name?: string }): { generator: number; state: AssemblyState };
@@ -2146,7 +2152,7 @@ export class AssemblyDocumentHandle {
   /** Collision settings (format v16); one history step. */
   setCollision(changes: Partial<CollisionSettings>): void;
   /** Pairs of parts that collide now. */
-  collisions(options?: { deflection?: number; clearance?: number }): { contacts: CollisionContact[]; parts: number };
+  collisions(options?: { deflection?: number; clearance?: number; contactTolerance?: number; volumeTolerance?: number }): { contacts: CollisionContact[]; parts: number };
   /** Motors (docs/assembly/MOTION.md); one history step each. */
   addMotor(spec: { mate: number; law?: Partial<MotionLaw>; name?: string; enabled?: boolean }): string;
   editMotor(id: string, changes: { mate?: number; law?: Partial<MotionLaw>; name?: string; enabled?: boolean }): void;

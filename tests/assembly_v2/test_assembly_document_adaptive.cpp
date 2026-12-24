@@ -423,3 +423,82 @@ TEST(AssemblyAdaptive, UnsavedPartDocumentSurvivesSaveAndLoad) {
     old["version"] = 20;
     EXPECT_FALSE(AssemblyDocument::fromJson(old.dump(), options).ok());
 }
+
+TEST(AssemblyAdaptive, EightRodsTakeTheLengthsOfTheirGaps) {
+    // Rod i stands between a pair of lugs whose faces are d_i = 20 + 5 i apart: L_i = d_i, V_i = pi 4^2 d_i.
+    AssemblyDocument doc("Eight");
+    m::PartDocument lugDoc = blockDocument(40, 40, 10);
+    const DefinitionId lugDef = doc.addPart("Lug", dataOf(lugDoc)).value();
+    std::vector<DefinitionId> rods;
+    for (int i = 0; i < 8; ++i) {
+        const double gap = 20.0 + 5.0 * i, x = 100.0 * i;
+        const std::string n = std::to_string(i);
+        const OccurrenceId a = doc.addOccurrence(lugDef, Transform::fromTranslation(Vec3(x, 0, 0)), "LugA" + n).value();
+        const OccurrenceId b = doc.addOccurrence(lugDef, Transform::fromTranslation(Vec3(x, 0, 10 + gap)), "LugB" + n).value();
+        ASSERT_TRUE(doc.setFixed(a, true).ok());
+        ASSERT_TRUE(doc.setFixed(b, true).ok());
+        m::PartDocument rodDoc = rodDocument(33.0, true, 1.0, 500.0);
+        const DefinitionId def = doc.addPart("Rod" + n, dataOf(rodDoc)).value();
+        rods.push_back(def);
+        const OccurrenceId rod = doc.addOccurrence(def, Transform::fromTranslation(Vec3(x, 0, 10)), "Rod" + n).value();
+        const TopoDS_Shape& lug = doc.definition(lugDef).shape;
+        const TopoDS_Shape& s = doc.definition(def).shape;
+        ASSERT_TRUE(doc.addMate(MateSpec::coincident(faceRef(rod, horizontalFace(s, 0.0, -1.0)), faceRef(a, horizontalFace(lug, 10.0, 1.0)), Alignment::AntiAligned)).ok());
+        ASSERT_TRUE(doc.addMate(MateSpec::coincident(faceRef(rod, horizontalFace(s, 33.0, 1.0)), faceRef(b, horizontalFace(lug, 0.0, -1.0)), Alignment::AntiAligned)).ok());
+    }
+    auto report = doc.solveAdaptive();
+    ASSERT_TRUE(report.ok()) << report.error().message;
+    EXPECT_TRUE(report.value().converged) << report.value().residualNorm;
+    ASSERT_EQ(report.value().parameters.size(), 8u);
+    for (int i = 0; i < 8; ++i) {
+        const double d = 20.0 + 5.0 * i;
+        EXPECT_NEAR(report.value().parameters[i].value, d, 1e-6);
+        EXPECT_NEAR(volumeOf(doc.definition(rods[i]).shape), kPi * kRadius * kRadius * d, 1e-4);
+    }
+}
+
+TEST(AssemblyAdaptive, TiltedRodWithPlaneMatesOnlyShortensInsteadOfTilting) {
+    // Rod of 80 in a gap of 50 with only the two face mates, started tilted by 0.01 rad: the answer is L = 50, the axis along
+    // Z, the free directions (x, y) untouched. The rod is underdetermined across, and the report says so.
+    Rig r = rig(50.0, 80.0, true, 1.0, 500.0);
+    Transform tilted = Transform::fromTranslation(Vec3(0, 0, 10));
+    tilted.rotation = Quat(Eigen::AngleAxisd(0.01, Vec3::UnitX()));
+    ASSERT_TRUE(r.doc.setPlacement(r.rod, tilted).ok());
+    auto report = r.doc.solveAdaptive();
+    ASSERT_TRUE(report.ok()) << report.error().message;
+    EXPECT_TRUE(report.value().converged) << report.value().residualNorm;
+    EXPECT_NEAR(report.value().parameters[0].value, 50.0, 1e-6);
+    const Transform pose = occAt(r.doc, r.rod).placement;
+    const Vec3 axis = pose.applyToDirection(Vec3::UnitZ());
+    EXPECT_LT(std::acos(std::min(1.0, axis.z())), 1e-6);
+    EXPECT_NEAR(pose.position.x(), 0.0, 1e-9);
+    EXPECT_NEAR(pose.position.y(), 0.0, 1e-9);
+    ASSERT_EQ(report.value().warnings.size(), 1u);
+    EXPECT_NE(report.value().warnings[0].find("'Rod'"), std::string::npos) << report.value().warnings[0];
+    EXPECT_NE(report.value().warnings[0].find("underdetermined"), std::string::npos);
+}
+
+TEST(AssemblyAdaptive, ReferenceThroughAMatedAdaptivePartIsACycle) {
+    // A and B are adaptive and mated to each other (solved together); C takes a reference to A and is mated to B.
+    AssemblyDocument doc("Group");
+    m::PartDocument a = rodDocument(20.0, true, 1.0, 500.0), b = rodDocument(20.0, true, 1.0, 500.0), c = blockDocument(40, 40, 10);
+    const DefinitionId aDef = doc.addPart("PartA", dataOf(a)).value();
+    const DefinitionId bDef = doc.addPart("PartB", dataOf(b)).value();
+    const DefinitionId cDef = doc.addPart("PartC", dataOf(c)).value();
+    const OccurrenceId occA = doc.addOccurrence(aDef, Transform::identity(), "CompA").value();
+    const OccurrenceId occB = doc.addOccurrence(bDef, Transform::fromTranslation(Vec3(0, 0, 20)), "CompB").value();
+    const OccurrenceId occC = doc.addOccurrence(cDef, Transform::fromTranslation(Vec3(0, 0, 40)), "CompC").value();
+    ASSERT_TRUE(doc.setFixed(occC, true).ok());
+    const TopoDS_Shape& sa = doc.definition(aDef).shape;
+    const TopoDS_Shape& sb = doc.definition(bDef).shape;
+    const TopoDS_Shape& sc = doc.definition(cDef).shape;
+    ASSERT_TRUE(doc.addMate(MateSpec::coincident(faceRef(occB, horizontalFace(sb, 0.0, -1.0)), faceRef(occA, horizontalFace(sa, 20.0, 1.0)), Alignment::AntiAligned)).ok());
+    ASSERT_TRUE(doc.addMate(MateSpec::coincident(faceRef(occB, horizontalFace(sb, 20.0, 1.0)), faceRef(occC, horizontalFace(sc, 0.0, -1.0)), Alignment::AntiAligned)).ok());
+    EXPECT_TRUE(doc.dependencyGraph().acyclic());
+    auto spec = doc.externalReferenceSpec({occC}, {occA}, m::ExternalGeometryKind::Face, {ElementRef::face(horizontalFace(sa, 20.0, 1.0))});
+    ASSERT_FALSE(spec.ok()) << "the reference closes a cycle through the parts solved together";
+    for (const char* name : {"PartA", "PartB", "PartC"})
+        EXPECT_NE(spec.error().message.find(name), std::string::npos) << spec.error().message;
+    EXPECT_NE(spec.error().message.find("dependency cycle"), std::string::npos);
+    EXPECT_NE(spec.error().message.find("solved together"), std::string::npos);
+}

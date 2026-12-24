@@ -119,6 +119,8 @@ describe('adaptive parts', () => {
       const solved = doc.solveAdaptive();
       assert.equal(solved.converged, true);
       assert.ok(solved.residualNorm < 1e-7);
+      assert.ok(Array.isArray(solved.warnings), 'warnings of the adaptive solve');
+      console.log(`# warnings: ${JSON.stringify(solved.warnings)}`);
       assert.ok(near(solved.parameters[0].value, CEILING - 20, 1e-6), 'L = gap');
       assert.ok(near(contextVolume(doc, s.rod), Math.PI * R * R * (CEILING - 20), 1e-3), 'volume pi r^2 d');
       assert.equal(doc.state().definitions.find((d) => d.id === s.rodDef).adaptive[0].value.toFixed(6), '30.000000');

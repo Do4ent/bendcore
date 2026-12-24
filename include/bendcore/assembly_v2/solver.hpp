@@ -94,6 +94,28 @@ std::vector<Subsystem> partitionSubsystems(const Assembly& assembly);
 
 SolveResult solve(const Assembly& assembly, const SolverOptions& options = {});
 
+// Линеаризация всей сборки в заданных положениях (docs/assembly/SOLVER.md, раздел 6.1): невязка r всех
+// сопряжений и связей и её якобиан J по приращениям (dt, ω) всех нефиксированных компонентов
+// (столбцы 6k..6k+5 — компонент components[k], см. applyIncrement). Нужна решателям с дополнительными
+// неизвестными (адаптивные параметры деталей).
+struct Linearization {
+    std::vector<ComponentId> components;
+    Eigen::VectorXd residual;
+    Eigen::MatrixXd jacobian;
+    // Сопряжения с разрешённой ориентацией (Closest) и состоянием предельных сопряжений, по порядку
+    // Assembly::mates().
+    std::vector<Mate> mates;
+    // Характерные плечи компонентов (мм, не меньше 1): масштаб столбцов поворота.
+    std::vector<double> lengths;
+};
+
+// `states` — разрешённые сопряжения базовой линеаризации: ориентация и состояние предельных сопряжений
+// берутся из них (по порядку сопряжений), иначе разрешаются по `poses`. Так базовая и возмущённая
+// (изменённая геометрия деталей) линеаризации описывают одни и те же уравнения. Размер `poses` —
+// число компонентов.
+Linearization linearize(const Assembly& assembly, const std::vector<Transform>& poses,
+                        const std::vector<Mate>* states = nullptr);
+
 // Мягкая цель перетаскивания: точка localPoint компонента component стремится к target.
 struct DragGoal {
     ComponentId component = 0;
