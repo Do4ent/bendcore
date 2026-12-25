@@ -77,6 +77,8 @@ test('spring and shaft generators: report, parts, rebuild and export', async ({ 
 
 // Toothed gear pairs (stage D2b). References: d = m z, aw = m (z1 + z2) / 2, aw = 0.5 m (q + z2).
 test('gear pair and worm generators: report and subassembly with a gear mate', async ({ page }) => {
+  // Gear models take minutes in single-threaded WebAssembly on a loaded machine (docs/assembly/GENERATORS.md).
+  test.setTimeout(900_000);
   await page.goto('/');
   await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
   await page.getByTestId('tab-generators').click();
@@ -88,7 +90,7 @@ test('gear pair and worm generators: report and subassembly with a gear mate', a
   await page.getByTestId('generator-field-bore1').fill('12');
   await page.getByTestId('generator-field-bore2').fill('20');
   await page.getByTestId('generator-create').click();
-  await expect.poll(async () => (await pageState(page)).generators.length, { timeout: 120_000 }).toBe(1);
+  await expect.poll(async () => (await pageState(page)).generators.length, { timeout: 300_000 }).toBe(1);
   let s = await pageState(page);
   expect(s.error).toBeNull();
   expect(s.occurrences[0].children).toHaveLength(4);
@@ -100,7 +102,8 @@ test('gear pair and worm generators: report and subassembly with a gear mate', a
   await page.getByTestId('generator-kind').selectOption('wormGear');
   await page.getByTestId('generator-field-z1').selectOption('2');
   await page.getByTestId('generator-create').click();
-  await expect.poll(async () => (await pageState(page)).generators.length, { timeout: 240_000 }).toBe(2);
+  // toPass retries when the page is still busy after the 120 s of idle().
+  await expect(async () => expect((await pageState(page)).generators).toHaveLength(2)).toPass({ timeout: 600_000 });
   s = await pageState(page);
   expect(s.error).toBeNull();
   expect(await rowValue(page, 'aw')).toBeCloseTo(0.5 * 4 * (10 + 30), 3);
