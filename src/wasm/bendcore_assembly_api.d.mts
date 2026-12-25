@@ -1228,6 +1228,10 @@ export interface PipeRouteInfo {
   occurrence: number;
   /** JSON text of the route. */
   params: string;
+  /** The ports or the 3D sketch moved since the route was built. */
+  stale: boolean;
+  /** Why the last automatic rebuild failed or the ends cannot be resolved, '' — none. */
+  updateError: string;
 }
 export interface PipeReport {
   mode: 'fittings' | 'bent';
@@ -1238,6 +1242,8 @@ export interface PipeReport {
   rows: { name: string; quantity: number; length: number; mass: number }[];
   lra: { bend: number; L: number; R: number; A: number; radius: number; end: boolean }[];
   notes: LocalizedText[];
+  /** Number of pipe supports. */
+  supports: number;
   csvExport: LocalizedText;
   lraExport: LocalizedText;
 }

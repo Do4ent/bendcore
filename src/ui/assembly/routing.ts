@@ -30,6 +30,15 @@ export interface RouteForm {
   branches: string;
   /** "segment at size" per line; segments count from 1. */
   reducers: string;
+  /** Fall in mm per metre, '' — none. */
+  slope: string;
+  /** Largest distance between supports, '' — no supports. */
+  supportSpacing: string;
+  supportOffset: string;
+  /** Clearance to the components, '' — obstacles are not avoided (routes by ports). */
+  avoidClearance: string;
+  avoidStep: string;
+  autoUpdate: boolean;
 }
 
 export const emptyRouteForm: RouteForm = {
@@ -50,10 +59,19 @@ export const emptyRouteForm: RouteForm = {
   end: 'none',
   branches: '',
   reducers: '',
+  slope: '',
+  supportSpacing: '',
+  supportOffset: '200',
+  avoidClearance: '',
+  avoidStep: '50',
+  autoUpdate: true,
 };
 
 /** The field (and the line) that cannot be read. */
-export type RouteFormError = { field: 'points' | 'branches' | 'reducers' | 'bendRadius' | 'lead' | 'ports' | 'sketch'; line?: number };
+export type RouteFormError = {
+  field: 'points' | 'branches' | 'reducers' | 'bendRadius' | 'lead' | 'ports' | 'sketch' | 'slope' | 'supports' | 'avoid';
+  line?: number;
+};
 
 const number = (text: string): number | null => {
   const value = Number(text.trim().replace(',', '.'));
@@ -80,6 +98,13 @@ export function paramsFromRouteForm(form: RouteForm): { params: string } | { inv
     if (!form.from || !form.to) return { invalid: { field: 'ports' } };
     const port = (p: RoutePort) => ({ component: p.component, face: p.face });
     source = { type: 'ports', from: port(form.from), to: port(form.to), lead, via: points };
+    if (form.avoidClearance.trim() !== '') {
+      const clearance = number(form.avoidClearance);
+      const step = number(form.avoidStep);
+      // A search for a path takes no intermediate points.
+      if (clearance === null || step === null || points.length > 0) return { invalid: { field: 'avoid' } };
+      source.avoid = { clearance, step };
+    }
   } else {
     const component = number(form.sketchComponent);
     if (component === null || form.sketchFeature.trim() === '') return { invalid: { field: 'sketch' } };
@@ -103,6 +128,15 @@ export function paramsFromRouteForm(form: RouteForm): { params: string } | { inv
     if (w.length !== 3 || segment === null || at === null) return { invalid: { field: 'reducers', line: i + 1 } };
     reducers.push({ segment: segment - 1, at, size: w[2] });
   }
+  const slope = form.slope.trim() === '' ? 0 : number(form.slope);
+  if (slope === null) return { invalid: { field: 'slope' } };
+  let supports: { spacing: number; endOffset: number } | null = null;
+  if (form.supportSpacing.trim() !== '') {
+    const spacing = number(form.supportSpacing);
+    const endOffset = number(form.supportOffset);
+    if (spacing === null || endOffset === null) return { invalid: { field: 'supports' } };
+    supports = { spacing, endOffset };
+  }
   return {
     params: JSON.stringify({
       mode: form.mode,
@@ -116,6 +150,9 @@ export function paramsFromRouteForm(form: RouteForm): { params: string } | { inv
       end: form.end,
       branches,
       reducers,
+      ...(slope === 0 ? {} : { slope }),
+      ...(supports ? { supports } : {}),
+      autoUpdate: form.autoUpdate,
     }),
   };
 }
@@ -133,11 +170,14 @@ export function routeFormFromParams(params: string): RouteForm {
     bendRadius: number;
     material: string;
     pressure: number;
-    source: { type: RouteSource; points?: number[][]; via?: number[][]; from?: StoredPort; to?: StoredPort; lead?: number; component?: number[]; feature?: string };
+    source: { type: RouteSource; points?: number[][]; via?: number[][]; from?: StoredPort; to?: StoredPort; lead?: number; component?: number[]; feature?: string; avoid?: { clearance: number; step?: number } };
     start: EndKind;
     end: EndKind;
     branches: { segment: number; at: number; direction: number[]; length: number; size?: string; end: EndKind }[];
     reducers: { segment: number; at: number; size: string }[];
+    slope?: number;
+    supports?: { spacing: number; endOffset: number };
+    autoUpdate?: boolean;
   };
   const port = (x?: StoredPort): RoutePort | null =>
     x?.component && x.face !== undefined ? { component: x.component, face: x.face, label: `${x.component.join('/')}:${x.face}` } : null;
@@ -162,5 +202,12 @@ export function routeFormFromParams(params: string): RouteForm {
       .map((b) => `${b.segment + 1} ${b.at} ${b.direction.join(' ')} ${b.length} ${b.size ?? '-'} ${b.end}`)
       .join('\n'),
     reducers: p.reducers.map((r) => `${r.segment + 1} ${r.at} ${r.size}`).join('\n'),
+    slope: p.slope ? String(p.slope) : '',
+    supportSpacing: p.supports ? String(p.supports.spacing) : '',
+    supportOffset: String(p.supports?.endOffset ?? emptyRouteForm.supportOffset),
+    avoidClearance: p.source.avoid ? String(p.source.avoid.clearance) : '',
+    avoidStep: String(p.source.avoid?.step ?? emptyRouteForm.avoidStep),
+    // A route stored without the key is not rebuilt automatically.
+    autoUpdate: p.autoUpdate ?? false,
   };
 }
