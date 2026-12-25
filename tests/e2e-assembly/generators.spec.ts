@@ -108,3 +108,23 @@ test('gear pair and worm generators: report and subassembly with a gear mate', a
   expect(s.error).toBeNull();
   expect(await rowValue(page, 'aw')).toBeCloseTo(0.5 * 4 * (10 + 30), 3);
 });
+
+// Bevel pair with the shaft angle and a tangential tooth (stage F6b); the report only (the model takes minutes in WebAssembly).
+// References: tan(delta1) = sin(sigma) / (u + cos(sigma)); at sigma = 60 and z1 = z2 both cones are 30 degrees and Re = m z1;
+// the tangent circle of the tooth line has the radius Rm sin(beta_m), Rm = Re - b / 2.
+test('bevel generator: shaft angle and spiral angle in the calculation', async ({ page }) => {
+  await page.goto('/');
+  await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
+  await page.getByTestId('tab-generators').click();
+  await page.getByTestId('generator-kind').selectOption('bevelGear');
+  await page.getByTestId('generator-field-module').fill('4');
+  await page.getByTestId('generator-field-z1').fill('18');
+  await page.getByTestId('generator-field-z2').fill('18');
+  await page.getByTestId('generator-field-shaftAngle').fill('60');
+  await page.getByTestId('generator-field-helix').fill('30');
+  await page.getByTestId('generator-calculate').click();
+  expect(await rowValue(page, 'delta1')).toBeCloseTo(30, 3);
+  expect(await rowValue(page, 'delta2')).toBeCloseTo(30, 3);
+  expect(await rowValue(page, 're')).toBeCloseTo(72, 3);
+  expect(await rowValue(page, 'rho')).toBeCloseTo((72 - 12) * Math.sin(Math.PI / 6), 3);
+});

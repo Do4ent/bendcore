@@ -1121,18 +1121,20 @@ PartData worm(const detail::WormPair& g) {
     constexpr double alpha = 20.0 * kPi / 180.0;
     const double m = g.module, pitch = kPi * m, lead = pitch * g.z1;
     const double root = g.df1 / 2, tip = g.da1 / 2, base = root - 0.1 * m;
-    const int turns = static_cast<int>(std::ceil((g.length + 3 * pitch) / lead)) + 1;
     auto half = [&](double r) { return pitch / 4 - (r - g.d1 / 2) * std::tan(alpha); };
-    // Axial positions of the starts at azimuth 0. A start is the same thread when moved by a lead, so every one
-    // begins below the end face z = 0 (the thread of a start exists only above its first position).
+    // Axial positions of the starts at azimuth 0. A start is the same thread when moved by a lead; the thread exists
+    // only above its first section, so every start begins with the whole first section below the end face z = 0.
     std::vector<double> starts;
     for (int i = 0; i < g.z1; ++i) {
         double z = wormThreadStart(g) + i * pitch;
-        while (z > -pitch) z -= lead;
+        while (z + half(base) > 0) z -= lead;
+        while (z + lead + half(base) <= 0) z += lead;
         starts.push_back(z);
     }
-    const double lowest = *std::min_element(starts.begin(), starts.end()) - half(base) - 1;
-    const double low = lowest, high = (turns + 2) * lead;
+    const double first = *std::min_element(starts.begin(), starts.end());
+    // The last section of every start lies above the other end face z = length.
+    const int turns = static_cast<int>(std::floor((g.length + half(base) - first) / lead)) + 1;
+    const double low = first - half(base) - 1, high = *std::max_element(starts.begin(), starts.end()) + turns * lead + half(base) + 1;
     PartMaker maker;
     Outline core;
     core.polygon({{0, low}, {root, low}, {root, high}, {0, high}});
