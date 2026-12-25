@@ -204,6 +204,31 @@ describe('automatic explode', () => {
     }));
 });
 
+describe('format v34: step frame, radial reference, automatic explode', () => {
+  test('nested step in the parent frame; new radial steps use the centre of mass; an edit keeps both keys', () =>
+    withPair((doc, base, second) => {
+      // The second block turned by 90 degrees about Z goes into a subassembly: its local X is the world Y.
+      doc.moveComponents({ components: [[second]], kind: 'rotate', axis: 'z', point: [200, 0, 0], angle: 90, solve: false });
+      const formed = doc.formSubassembly({ components: [[second]], name: 'Node', flexible: false });
+      doc.moveComponents({ components: [[formed.occurrence]], kind: 'rotate', axis: 'z', point: [0, 0, 0], angle: 90, solve: false });
+      const nested = [formed.occurrence, second];
+      const index = doc.addExplodedView({ name: 'V', steps: [{ occurrences: [], nested: [nested], direction: [1, 0, 0], distance: 5 }] });
+      const at = (progress) => doc.placements({ view: index, progress }).find((p) => p.path.join() === nested.join()).world.position;
+      const [x0, y0] = at(0);
+      vecClose(at(1), [x0, y0 + 5, 0], 1e-9, 'along the local X of the subassembly');
+      const view = doc.state().explodedViews[index];
+      assert.equal(view.steps[0].frame, 'parent');
+      doc.setExplodedView(index, { ...view, showLines: false });
+      assert.equal(doc.state().explodedViews[index].steps[0].frame, 'parent');
+      doc.setExplodedView(index, { ...view, steps: [{ ...view.steps[0], frame: 'world' }] });
+      vecClose(at(1), [x0 + 5, y0, 0], 1e-9, 'world frame');
+      const radial = doc.addExplodedView({ name: 'R', steps: [{ occurrences: [base], kind: 'radial', pivot: [100, 0, 0], axis: [0, 0, 1], distance: 1 }] });
+      assert.equal(doc.state().explodedViews[radial].steps[0].reference, 'massCenter');
+      const auto = doc.autoExplodedView({ mode: 'radial', pivot: [100, 0, 0], distance: 20, avoidCollisions: true });
+      assert.deepEqual(auto.pathCollisions, []);
+    }));
+});
+
 describe('display states', () => {
   test('saved by name, resolved per part, independent of configurations, kept by the file', () =>
     withPair((doc, base, second) => {
