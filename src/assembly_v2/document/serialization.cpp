@@ -1096,6 +1096,7 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
             if (d.kind == DefinitionKind::Part) {
                 j["revision"] = d.revision;
                 if (d.skeleton) j["skeleton"] = true;
+                if (d.skeleton && d.skeletonSize) j["skeletonSize"] = *d.skeletonSize;
                 if (d.mirror) {
                     j["mirror"] = {{"source", d.mirror->source}, {"plane", d.mirror->plane}};
                     if (!d.mirror->document.empty()) j["mirror"]["document"] = d.mirror->document;
@@ -1409,6 +1410,7 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
             }
             if (!series_.empty()) doc["holeSeries"] = std::move(series);
         }
+        if (strictPublications_) doc["strictPublications"] = true;
         if (layout_) {
             auto sketch = modeling::sketchDataToJson(layout_->data);
             json layout{{"sketch", json::parse(sketch)}, {"thickness", layout_->thickness}};
@@ -1627,6 +1629,7 @@ public:
             readSensors(j);
             readMotion(j);
             readLayout(j);
+            readStrictPublications(j);
             readAssemblyFeatures(j);  // before the configurations: their columns name features
             readConfigurations(j);
             readRepresentations(j);
@@ -1705,6 +1708,14 @@ private:
             if (version_ < 22) bad("part '" + def.name + "': skeleton needs format version 22");
             if (!d.at("skeleton").is_boolean()) bad("part '" + def.name + "': skeleton must be a boolean");
             def.skeleton = d.at("skeleton").get<bool>();
+        }
+        if (d.contains("skeletonSize")) {
+            if (version_ < 38) bad("part '" + def.name + "': skeletonSize needs format version 38");
+            if (!def.skeleton) bad("part '" + def.name + "': skeletonSize belongs to a skeleton");
+            const json& v = d.at("skeletonSize");
+            if (!v.is_number() || !std::isfinite(v.get<double>()) || !(v.get<double>() > 0.0))
+                bad("part '" + def.name + "': skeletonSize must be a positive number");
+            def.skeletonSize = v.get<double>();
         }
         std::shared_ptr<GeometryCache> cache;
         if (d.contains("cache")) {
@@ -1833,6 +1844,13 @@ private:
                 built.value().document = std::make_shared<const std::string>(pendingText);
                 doc_->pendingSources_[def.source] = built.value().document;
                 data = std::move(built);
+            }
+            if (data && def.skeleton && def.skeletonSize && data.value().skeleton) {
+                // The size is applied before the fingerprint is compared: a sized skeleton is not "changed".
+                if (auto st = applySkeletonSize(data.value(), *def.skeletonSize); !st) {
+                    sourceError = st.error().message;
+                    data = Result<PartData>(st.error());
+                }
             }
             if (data && checkShape(data.value())) {
                 def.shape = data.value().shape;
@@ -3052,6 +3070,13 @@ private:
                 doc_->nextHarness_ = std::max<HarnessId>(doc_->nextHarness_, r.id + 1);
                 doc_->harnesses_.push_back(std::move(r));
             }
+    }
+
+    void readStrictPublications(const json& j) {
+        if (!j.contains("strictPublications")) return;
+        if (version_ < 38) bad("strictPublications needs format version 38");
+        if (!j.at("strictPublications").is_boolean()) bad("strictPublications must be a boolean");
+        doc_->strictPublications_ = j.at("strictPublications").get<bool>();
     }
 
     void readLayout(const json& j) {

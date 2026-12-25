@@ -1,7 +1,10 @@
 // Assembly page (docs/ui/ASSEMBLY_UI.md): the web configuration (webpack.web.js) with
-// its own entry and template; the bendcore_assembly_wasm build output is served under /assembly-wasm/.
+// its own entry and template; the bendcore_assembly_wasm build output is served under /assembly-wasm/ and
+// the bendcore_modeling_wasm build output under /modeling/ (the sketch editor of the layout sketch and of the
+// cut contour loads the modeling module on first use, docs/ui/SKETCH_EDITOR.md).
 //
-//   BENDCORE_ASSEMBLY_WASM_DIR=<build>/wasm_assembly npx webpack serve --config web/assembly/webpack.config.js
+//   BENDCORE_ASSEMBLY_WASM_DIR=<build>/wasm_assembly BENDCORE_MODELING_WASM_DIR=<build>/wasm_modeling \
+//     npx webpack serve --config web/assembly/webpack.config.js
 const path = require('path');
 const HtmlWebpackPlugin = require('html-webpack-plugin');
 const MiniCssExtractPlugin = require('mini-css-extract-plugin');
@@ -12,6 +15,9 @@ const { workerEntry, workerFileName, workerOptimization } = require('../wasm-wor
 const root = path.resolve(__dirname, '../..');
 const wasmDir = path.resolve(
   process.env.BENDCORE_ASSEMBLY_WASM_DIR || path.join(root, 'build-wasm/wasm_assembly'),
+);
+const modelingDir = path.resolve(
+  process.env.BENDCORE_MODELING_WASM_DIR || path.join(root, 'build-wasm-all/wasm_modeling'),
 );
 const isProduction = process.env.NODE_ENV === 'production';
 
@@ -35,7 +41,11 @@ module.exports = {
     port: Number(process.env.PORT || 3120),
     host: '127.0.0.1',
     hot: false,
-    static: [{ directory: wasmDir, publicPath: '/assembly-wasm' }, ...threadedStatic(['assembly'])],
+    static: [
+      { directory: wasmDir, publicPath: '/assembly-wasm' },
+      { directory: modelingDir, publicPath: '/modeling' },
+      ...threadedStatic(['assembly', 'modeling']),
+    ],
   },
   plugins: [
     new HtmlWebpackPlugin({ template: path.join(__dirname, 'index.html'), filename: 'index.html', chunks: ['assembly'] }),

@@ -235,6 +235,19 @@ Status PartDocument::breakExternalReference(const std::string& id) {
     return std::monostate{};
 }
 
+Status PartDocument::rebindToPublication(const std::string& id, const std::string& publication) {
+    auto it = std::find_if(externalReferences_.begin(), externalReferences_.end(), [&](const SavedExternalReference& r) { return r.id == id; });
+    if (it == externalReferences_.end()) return Status::failure(ErrorCode::InvalidInput, "no external reference '" + id + "'");
+    if (it->locked) return Status::failure(ErrorCode::InvalidInput, "the external reference '" + id + "' is locked");
+    if (it->broken) return Status::failure(ErrorCode::InvalidInput, "the external reference '" + id + "' is broken");
+    if (publication.empty()) return Status::failure(ErrorCode::InvalidInput, "the publication to rebind '" + id + "' to is empty");
+    if (it->publication == publication) return std::monostate{};
+    State before = captureState();
+    it->publication = publication;
+    recordEdit("rebind external reference " + id + " to a publication", std::move(before));
+    return std::monostate{};
+}
+
 Status PartDocument::removeExternalReference(const std::string& id) {
     auto it = std::find_if(externalReferences_.begin(), externalReferences_.end(), [&](const SavedExternalReference& r) { return r.id == id; });
     if (it == externalReferences_.end()) return Status::failure(ErrorCode::InvalidInput, "no external reference '" + id + "'");

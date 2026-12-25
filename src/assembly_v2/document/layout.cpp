@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <optional>
 #include <set>
 
 namespace bendcore::assembly_v2 {
@@ -81,6 +82,13 @@ struct Mechanism {
     std::vector<int> originOf;     // by data point: body with the origin at the point, -1
     std::vector<Eigen::Vector2d> pointValue;
     Eigen::VectorXd x;
+    // A soft target of a drag: |point - target| * weight joins the residuals (not part of the constraints).
+    struct Soft {
+        PointRef point;
+        Eigen::Vector2d target = Eigen::Vector2d::Zero();
+        double weight = 0.0;
+    };
+    std::optional<Soft> soft;
 
     explicit Mechanism(const SketchData& d) : data(d) {
         const std::size_t np = d.points.size();
@@ -237,6 +245,11 @@ struct Mechanism {
                                                     "point on line, parallel, perpendicular and angle constraints only"};
             }
         }
+        if (soft) {
+            const Eigen::Vector2d d = (at(soft->point, s) - soft->target) * soft->weight;
+            out.push_back(d.x());
+            out.push_back(d.y());
+        }
         return out;
     }
 
@@ -301,6 +314,19 @@ struct Mechanism {
         }
         x = s;
         return out;
+    }
+
+    // Drags the point of the body to the target: a soft pull with a falling weight (warm start from the current
+    // positions, so the branch of the mechanism does not change), then the hard constraints alone again, so that
+    // they hold to the tolerance. A target out of reach ends at the nearest point of the reachable set: the error of
+    // the last pull is of the order weight^2 * distance, about 1e-9 mm.
+    LayoutSolution drag(const PointRef& point, const Eigen::Vector2d& target) {
+        for (const double weight : {1e-1, 1e-2, 1e-3, 1e-4, 1e-5}) {
+            soft = Soft{point, target, weight};
+            solve();
+        }
+        soft.reset();
+        return solve();
     }
 
     void write(SketchData& into) const {
@@ -404,6 +430,67 @@ Result<LayoutSweep> AssemblyDocument::sweepLayout(int constraint, double from, d
     return sweepLayoutSketch(layout_->data, constraint, from, to, steps);
 }
 
+namespace {
+
+// The point of a block instance in the frame of the block (unscaled), as a point of the mechanism.
+Result<LayoutSolution> dragSolve(const SketchData& data, SketchEntityId instance, const Eigen::Vector2d& local,
+                                 const Eigen::Vector2d& target, SketchData* write) {
+    if (!std::isfinite(local.x()) || !std::isfinite(local.y()) || !std::isfinite(target.x()) || !std::isfinite(target.y()))
+        return Error{ErrorCode::InvalidInput, "layout: the drag point and the target must be finite"};
+    try {
+        Mechanism m(data);
+        const LayoutSolution before = m.solve();
+        if (!before.converged) return Error{ErrorCode::OperationFailed, "layout: the mechanism does not assemble, nothing to drag"};
+        if (before.dof <= 0)
+            return Error{ErrorCode::OperationFailed, "layout: the mechanism has no freedom (0 degrees of freedom): free a dimension to drag"};
+        const auto body = std::find_if(m.bodies.begin(), m.bodies.end(), [&](const Body& b) { return b.geometry + 1 == instance; });
+        if (body == m.bodies.end()) return Error{ErrorCode::InvalidInput, "layout: there is no block instance " + std::to_string(instance)};
+        PointRef point;
+        point.body = static_cast<int>(body - m.bodies.begin());
+        point.local = body->scale * local;
+        LayoutSolution s = m.drag(point, target);
+        if (!s.converged)
+            return Error{ErrorCode::OperationFailed, "layout: the mechanism does not assemble at the target (residual " + numberText(s.residual) + ")"};
+        if (write) m.write(*write);
+        return s;
+    } catch (const InputProblem& e) {
+        return Error{ErrorCode::InvalidInput, "layout sketch: " + e.message};
+    }
+}
+
+}  // namespace
+
+Result<LayoutSolution> AssemblyDocument::previewLayoutDrag(SketchEntityId instance, const Eigen::Vector2d& local,
+                                                           const Eigen::Vector2d& target) const {
+    if (!layout_) return Error{ErrorCode::InvalidInput, "the assembly has no layout sketch"};
+    return dragSolve(layout_->data, instance, local, target, nullptr);
+}
+
+Status AssemblyDocument::moveLayoutComponents(const LayoutSolution& s) {
+    for (const LayoutBinding& b : layout_->bindings) {
+        if (!findOccurrence(b.occurrence)) continue;
+        for (const LayoutPose& pose : s.poses)
+            if (pose.instance == b.instance)
+                if (auto st = setPlacement(b.occurrence, poseTransform(pose, b.level * layout_->thickness)); !st) return st;
+    }
+    return std::monostate{};
+}
+
+Result<LayoutSolution> AssemblyDocument::commitLayoutDrag(SketchEntityId instance, const Eigen::Vector2d& local,
+                                                          const Eigen::Vector2d& target) {
+    if (!layout_) return Error{ErrorCode::InvalidInput, "the assembly has no layout sketch"};
+    SketchData solved = layout_->data;
+    auto s = dragSolve(layout_->data, instance, local, target, &solved);
+    if (!s) return s;
+    AssemblyDocument backup = *this;
+    layout_->data = std::move(solved);
+    if (auto st = moveLayoutComponents(s.value()); !st) {
+        *this = std::move(backup);
+        return st.error();
+    }
+    return s;
+}
+
 Result<LayoutSolution> AssemblyDocument::driveLayout(int constraint, double v) {
     if (!layout_) return Error{ErrorCode::InvalidInput, "the assembly has no layout sketch"};
     SketchData data = layout_->data;
@@ -428,10 +515,13 @@ Result<LayoutSolution> AssemblyDocument::driveLayout(int constraint, double v) {
 }
 
 Result<LayoutPartsReport> AssemblyDocument::updateLayoutParts(std::optional<double> thickness,
-                                                              const std::map<SketchEntityId, int>& levels) {
+                                                              const std::map<SketchEntityId, int>& levels,
+                                                              const std::string& onlyBlock) {
     if (!layout_) return Error{ErrorCode::InvalidInput, "the assembly has no layout sketch"};
     const double t = thickness.value_or(layout_->thickness);
     if (!(t > 0.0) || !std::isfinite(t)) return Error{ErrorCode::InvalidInput, "layout: the thickness must be > 0"};
+    if (!onlyBlock.empty() && std::abs(t - layout_->thickness) > 1e-12)
+        return Error{ErrorCode::InvalidInput, "layout: the thickness is common to the blocks, change it for all blocks at once"};
     SketchData solved = layout_->data;
     auto solution = solveLayoutSketch(layout_->data, &solved);
     if (!solution) return solution.error();
@@ -456,8 +546,14 @@ Result<LayoutPartsReport> AssemblyDocument::updateLayoutParts(std::optional<doub
         return e;
     };
     LayoutPartsReport report;
+    // Poses of the instances this call works on: all, or those of the block `onlyBlock`.
+    std::vector<LayoutPose> poses;
+    for (const LayoutPose& pose : solution.value().poses)
+        if (onlyBlock.empty() || layout_->data.blocks[static_cast<std::size_t>(pose.block)].name == onlyBlock) poses.push_back(pose);
+    if (!onlyBlock.empty() && poses.empty())
+        return undo(Error{ErrorCode::InvalidInput, "layout: the block '" + onlyBlock + "' has no instance"});
     std::set<int> used;
-    for (const LayoutPose& pose : solution.value().poses) used.insert(pose.block);
+    for (const LayoutPose& pose : poses) used.insert(pose.block);
 
     for (int block : used) {
         const modeling::SketchBlockDef& def = layout_->data.blocks[static_cast<std::size_t>(block)];
@@ -512,7 +608,19 @@ Result<LayoutPartsReport> AssemblyDocument::updateLayoutParts(std::optional<doub
     }
 
     std::vector<LayoutBinding> bindings;
-    for (const LayoutPose& pose : solution.value().poses) {
+    // Bindings of the other blocks stay as they are.
+    auto blockOf = [&](const LayoutBinding& b) -> std::string {
+        if (b.instance == 0 || b.instance > layout_->data.geometry.size()) return {};
+        const int index = layout_->data.geometry[b.instance - 1].block;
+        return index >= 0 && static_cast<std::size_t>(index) < layout_->data.blocks.size()
+                   ? layout_->data.blocks[static_cast<std::size_t>(index)].name
+                   : std::string();
+    };
+    std::vector<LayoutBinding> others;
+    if (!onlyBlock.empty())
+        for (const LayoutBinding& b : layout_->bindings)
+            if (blockOf(b) != onlyBlock) others.push_back(b);
+    for (const LayoutPose& pose : poses) {
         const std::string& block = layout_->data.blocks[static_cast<std::size_t>(pose.block)].name;
         const auto part = std::find_if(layout_->parts.begin(), layout_->parts.end(),
                                        [&](const LayoutBlockPart& p) { return p.block == block; });
@@ -543,12 +651,14 @@ Result<LayoutPartsReport> AssemblyDocument::updateLayoutParts(std::optional<doub
         bindings.push_back(binding);
     }
     for (const LayoutBinding& b : layout_->bindings) {
+        if (!onlyBlock.empty() && blockOf(b) != onlyBlock) continue;
         const bool kept = std::any_of(bindings.begin(), bindings.end(), [&](const LayoutBinding& n) { return n.occurrence == b.occurrence; });
         if (!kept && findOccurrence(b.occurrence)) {
             if (auto st = removeOccurrence(b.occurrence); !st) return undo(st.error());
             report.removed.push_back(b.occurrence);
         }
     }
+    bindings.insert(bindings.end(), others.begin(), others.end());
     layout_->bindings = std::move(bindings);
     layout_->thickness = t;
     layout_->data = std::move(solved);
