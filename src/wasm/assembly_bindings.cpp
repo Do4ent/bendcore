@@ -151,7 +151,12 @@ struct Session {
     static a::HistoryOptions historyOptions() {
         a::HistoryOptions o;
         o.solveAfterEdit = true;
-        o.afterEdit = [](a::AssemblyDocument& d) { return a::fasteners::refreshStaleSeries(d); };
+        o.afterEdit = [](a::AssemblyDocument& d) {
+            // Both run on every edit: a short-circuit would leave the routes behind a changed series.
+            const bool series = a::fasteners::refreshStaleSeries(d);
+            const bool routes = a::piping::refreshStaleRoutes(d);
+            return series || routes;
+        };
         return o;
     }
     const a::AssemblyDocument& active() const { return drag ? *drag : history.document(); }
@@ -1582,6 +1587,9 @@ val stateToJs(const Session& s) {
         x.set("name", r.name);
         x.set("occurrence", static_cast<double>(r.occurrence));
         x.set("params", r.params);
+        const auto status = a::piping::routeStatus(doc, r.id);
+        x.set("stale", status.stale);
+        x.set("updateError", status.error);
         routes.call<void>("push", x);
     }
     out.set("pipeRoutes", routes);
@@ -2413,6 +2421,7 @@ val routeReportToJs(const pipe::RouteBuildResult& r) {
     val notes = val::array();
     for (const auto& n : r.plan.notes) notes.call<void>("push", pair(n));
     out.set("notes", notes);
+    out.set("supports", r.plan.supports);
     val csv = val::object(), lraText = val::object();
     for (const bool russian : {true, false}) {
         csv.set(russian ? "ru" : "en", pipe::specificationCsv(r.specification, russian));

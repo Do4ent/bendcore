@@ -77,7 +77,9 @@ struct PipeSpec {
 struct BranchSpec {
     int segment = 0;          // segment of the trace (0-based)
     double at = 0.0;          // distance from the start point of the segment to the tee centre, mm
-    Vec3 direction = Vec3::UnitZ();  // perpendicular to the segment
+    // 90 degrees to the segment: a tee of GOST 17376; 30..90 degrees: a stub-in (saddle cut end of the
+    // branch, hole in the run, no fitting); less than 30 degrees is refused.
+    Vec3 direction = Vec3::UnitZ();
     double length = 0.0;      // from the tee centre to the branch end, mm
     std::string size;         // empty: the size of the run
     EndKind end = EndKind::None;
@@ -92,6 +94,24 @@ struct ReducerSpec {
 using trace::PortSpec;
 
 enum class SourceKind { Points, Ports, Sketch3D };
+
+// Supports on the straight pipes: n = ceil((L - 2 endOffset) / spacing) + 1 supports on a pipe of length L,
+// evenly spaced from endOffset to L - endOffset.
+struct SupportSpec {
+    double spacing = 0.0;    // largest distance between supports, mm
+    double endOffset = 0.0;  // from the pipe ends to the outer supports, mm
+};
+// Obstacle avoidance of a route by ports: orthogonal search between the ends of the port straights.
+struct AvoidSpec {
+    double clearance = 0.0;  // between the pipe surface and the boxes of the components, mm
+    double step = 50.0;      // grid step, mm
+};
+// What a route by ports or by a 3D sketch was built from; written by createRoute and updateRoute.
+struct BuiltState {
+    std::vector<Vec3> ends;  // resolved source: the trace; with avoidance {port, lead end, lead end, port}
+    std::vector<Vec3> path;  // found trace (avoidance only)
+    std::string error;       // last failed automatic rebuild
+};
 
 struct RouteSpec {
     RouteMode mode = RouteMode::Fittings;
@@ -108,6 +128,11 @@ struct RouteSpec {
     EndKind start = EndKind::None, end = EndKind::None;
     std::vector<BranchSpec> branches;
     std::vector<ReducerSpec> reducers;
+    double slope = 0.0;                  // fall in mm per metre of horizontal run (0..100)
+    std::optional<SupportSpec> supports;
+    std::optional<AvoidSpec> avoid;      // Ports only, stored in "source"
+    std::optional<bool> autoUpdate;      // absent: off (routes stored before automatic rebuilding)
+    std::optional<BuiltState> built;
 };
 
 // InvalidInput: not the JSON object described in docs/assembly/PIPING.md.
@@ -119,7 +144,14 @@ std::string routeToJson(const RouteSpec& spec);
 std::vector<Vec3> routeBetweenPorts(const Vec3& a, const Vec3& dirA, const Vec3& b, const Vec3& dirB, double lead,
                                     const std::vector<Vec3>& via);
 
-enum class ItemKind { Pipe, BentPipe, Elbow, Tee, Reducer, Cap, Flange };
+enum class ItemKind { Pipe, BentPipe, Elbow, Tee, Reducer, Cap, Flange, Support };
+
+// Hole of a stub-in in a straight pipe, in the frame of the pipe.
+struct Hole {
+    double z = 0.0;          // position of the crossing of the axes along the pipe, mm
+    Vec3 direction = Vec3::UnitX();
+    double radius = 0.0;
+};
 
 struct RouteItem {
     ItemKind kind = ItemKind::Pipe;
@@ -132,6 +164,12 @@ struct RouteItem {
     double angle = 0.0;        // elbow angle, degrees
     double C = 0.0, M = 0.0;   // tee
     FlangeRow flange;
+    double nominalAngle = 0.0;  // elbow: the angle of the designation
+    // Straight pipe: holes of stub-ins. Stub-in branch (runD > 0): the saddle end on the run of diameter
+    // runD at branchAngle degrees; the pipe starts where its axis leaves the run.
+    std::vector<Hole> holes;
+    double runD = 0.0;
+    double branchAngle = 0.0;
     // Placement: origin and axes (z = flow direction, x = turn or branch direction).
     Vec3 origin = Vec3::Zero(), x = Vec3::UnitX(), z = Vec3::UnitZ();
     // Bent pipe: the trace (world), bend radius.
@@ -151,10 +189,30 @@ struct RoutePlan {
     std::vector<RouteItem> items;
     std::optional<LraTable> lra;             // bent mode
     std::vector<std::pair<std::string, std::string>> notes;  // RU, EN
+    std::vector<std::pair<std::string, int>> stubs;          // stub-in designations and their quantity
+    int supports = 0;
 };
 
 // Pure geometry of the route along the resolved trace. InvalidInput / Unsupported with the reason.
 kernel::Result<RoutePlan> planRoute(const RouteSpec& spec, const std::vector<Vec3>& trace);
+
+// ---- obstacle avoidance
+
+struct Box3 {
+    Vec3 lo = Vec3::Zero(), hi = Vec3::Zero();
+};
+struct PathQuery {
+    Vec3 from = Vec3::Zero(), fromDirection = Vec3::UnitX();  // end of the first port straight, its direction
+    Vec3 to = Vec3::Zero(), toDirection = Vec3::UnitX();      // end of the last one, the direction INTO the port
+    double lead = 0.0;       // length of the port straights
+    double margin = 0.0;     // smallest distance of the axis from the boxes: D / 2 + clearance
+    double bendRadius = 0.0;
+    double step = 50.0;
+};
+// Axis-parallel path from `from` to `to` around the boxes (A*, penalty for turns), the rounded corners
+// included in the distance check; deterministic. Returns the corner points, both ends included.
+// InvalidInput: no path, an end inside the zone of a box, the grid is too large.
+kernel::Result<std::vector<Vec3>> findPath(const PathQuery& query, const std::vector<Box3>& boxes);
 
 // ---- specification of the pipeline
 
@@ -183,6 +241,14 @@ kernel::Result<std::vector<Vec3>> resolveTrace(const AssemblyDocument& document,
 // Creates the subassembly of the pipeline (fixed component of the root) and records the route. The
 // document is unchanged on error.
 kernel::Result<PipeRouteId> createRoute(AssemblyDocument& document, const std::string& json, const std::string& name = {});
+// Rebuilds every route with autoUpdate whose ports or 3D sketch moved (HistoryOptions::afterEdit). A route
+// that cannot be rebuilt keeps its geometry and the message (BuiltState::error). True: components changed.
+bool refreshStaleRoutes(AssemblyDocument& document);
+struct RouteStatus {
+    bool stale = false;  // the ports or the sketch differ from those the route was built from
+    std::string error;   // why they cannot be resolved, or why the last automatic rebuild failed
+};
+RouteStatus routeStatus(const AssemblyDocument& document, PipeRouteId id);
 // Rebuilds the subassembly (json empty: with the stored parameters, e.g. after a port has moved);
 // components with the same names keep their ids. The document is unchanged on error.
 Status updateRoute(AssemblyDocument& document, PipeRouteId id, const std::string& json = {});
