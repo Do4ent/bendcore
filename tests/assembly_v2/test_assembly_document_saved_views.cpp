@@ -248,6 +248,8 @@ TEST(AssemblySavedViews, FileRoundTripAndOldFile) {
     // Файл v4 без полей читается как раньше.
     json old = j;
     old.erase("measurements");
+    // A file of that age has none of the keys of later formats (the hash of the source of a part, v36).
+    for (auto& d : old["definitions"]) d.erase("sourceHash");
     old["version"] = 4;
     std::ofstream(s.dir / "old.json") << old.dump();
     auto o = AssemblyDocument::loadFile(s.path("old.json"), m::partRegistry());

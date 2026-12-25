@@ -355,7 +355,7 @@ struct ComponentOps {
                 for (OccurrencePath& p : def.shrinkwrap->rules.exclude) fn(p);
                 for (OccurrencePath& p : def.shrinkwrap->rules.keep) fn(p);
             }
-        // Simplified representations (rules of exclusion by hand).
+        // Representations of the large-assembly view (rules that exclude components by hand).
         for (SimplifiedRepresentation& r : d.representations_) {
             for (OccurrencePath& p : r.rules.exclude) fn(p);
             for (OccurrencePath& p : r.rules.keep) fn(p);

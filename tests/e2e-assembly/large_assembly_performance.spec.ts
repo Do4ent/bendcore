@@ -26,7 +26,7 @@ test('performance: large assembly in the page', async ({ page }) => {
   const viewport = page.getByTestId('assembly-viewport');
   await expect.poll(async () => (await viewport.getAttribute('data-batches')) ?? '', { timeout: 600_000 }).toMatch(/^\d+,\d+,\d+$/);
   console.log(`[large] open in the page ${(Date.now() - start) / 1000} s; batches ${await viewport.getAttribute('data-batches')}; levels ${await viewport.getAttribute('data-lod')}`);
-  // Stages of the opening (docs/qa/PERFORMANCE.md, section 12): the page's own and the time the module spent per call.
+  // Stages of the opening (docs/qa/PERFORMANCE.md, section 11.7): the page's own and the time the module spent per call.
   await expect.poll(async () => (await page.evaluate(() => window.bendcoreAssembly!.openProfile())).page.total, { timeout: 60_000 }).not.toBeNull();
   const profile = await page.evaluate(() => window.bendcoreAssembly!.openProfile());
   console.log(`[large] profile total ${profile.page.total!.toFixed(0)} ms`);

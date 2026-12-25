@@ -255,6 +255,8 @@ declare global {
        * the module spent in each call in the worker (the difference of the two is the passage of the result).
        */
       openProfile(): Promise<{ page: OpenProfileReport; worker: { name: string; calls: number; totalMs: number; maxMs: number }[] }>;
+      /** Changes the configuration of a component (a document edit; end-to-end tests of the stale envelopes). */
+      setConfiguration(id: number, configuration: string): Promise<void>;
       /** Puts the camera of the view where the test wants it (end-to-end tests of the box selection and of the frames). */
       setViewCamera(camera: ViewCamera): void;
       /** Sets the keyframe animation (a document edit; end-to-end tests of the motion frames). */
@@ -969,6 +971,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     const next = addToLibrary(browserStorage(), userLibraryRef.current, item);
     await kernel.root.registerPartSource(item.source, item.text);
     setUserLibrary(next);
+    // A part inserted from this library item before is compared with the new text of its file (state.externalChanges).
+    if (docRef.current) await run(() => undefined);
   };
 
   /** A size of a library part: beside the assembly, mated by references like a part file. */
@@ -2106,6 +2110,9 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
         await run((d) => d.addMate(spec));
       },
       setViewCamera: (camera) => viewportRef.current?.setCamera(camera),
+      setConfiguration: async (id, configuration) => {
+        await run((d) => d.setOccurrence(id, { configuration }));
+      },
       openProfile: async () => ({ page: openProfile.report(), worker: (await kernelRef.current?.root.callTimings()) ?? [] }),
       setAnimation: async (animation) => {
         await run((d) => d.setAnimation(animation));

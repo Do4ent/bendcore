@@ -43,34 +43,69 @@ struct View {
     }
 };
 
-// Pixel centres inside the triangle (edge functions, the border counts: adjacent triangles of a mesh leave no
-// crack). `visit(index, depth)` is called for each.
-template <class F>
-void forCentres(const View& view, const Projected& p0, const Projected& p1, const Projected& p2, F&& visit) {
-    const double area = (p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y);
-    if (!(std::abs(area) > 1e-12)) return;  // edge-on or empty
-    const double lim = static_cast<double>(view.resolution);
-    const double minX = std::min({p0.x, p1.x, p2.x}), maxX = std::max({p0.x, p1.x, p2.x});
-    const double minY = std::min({p0.y, p1.y, p2.y}), maxY = std::max({p0.y, p1.y, p2.y});
-    const long x0 = std::max(0L, static_cast<long>(std::ceil(minX - 0.5)));
-    const long x1 = std::min(static_cast<long>(view.resolution) - 1, static_cast<long>(std::floor(maxX - 0.5)));
-    const long y0 = std::max(0L, static_cast<long>(std::ceil(minY - 0.5)));
-    const long y1 = std::min(static_cast<long>(view.resolution) - 1, static_cast<long>(std::floor(maxY - 0.5)));
-    (void)lim;
-    const double inv = 1.0 / area;
-    const double tol = -1e-9;
-    for (long y = y0; y <= y1; ++y) {
-        const double py = static_cast<double>(y) + 0.5;
-        for (long x = x0; x <= x1; ++x) {
-            const double px = static_cast<double>(x) + 0.5;
-            const double w1 = ((px - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (py - p0.y)) * inv;
-            const double w2 = ((p1.x - p0.x) * (py - p0.y) - (px - p0.x) * (p1.y - p0.y)) * inv;
-            const double w0 = 1.0 - w1 - w2;
-            if (w0 < tol || w1 < tol || w2 < tol) continue;
-            visit(static_cast<std::size_t>(y) * view.resolution + static_cast<std::size_t>(x), w0 * p0.z + w1 * p1.z + w2 * p2.z);
-        }
+// Side of a tile of the hierarchical depth: a tile keeps the farthest of the depths of its pixels, so a triangle that is
+// entirely behind that depth is skipped for the whole tile (the overdraw of a dense assembly costs a test per tile
+// instead of a test per pixel).
+constexpr long kTile = 16;
+
+// A triangle in pixels: its edge function constants, the window of the pixel centres inside its box and its nearest depth.
+struct Raster {
+    Projected p0, p1, p2;
+    double inv = 0.0;
+    double zNear = 0.0;
+    long x0 = 0, x1 = -1, y0 = 0, y1 = -1;  // pixel centres inside the box of the triangle, clipped to the buffer
+    // The pixels the box overlaps (for the conservative test of a triangle smaller than a pixel).
+    long bx0 = 0, bx1 = -1, by0 = 0, by1 = -1;
+    bool outside = true;  // the box misses the buffer
+    bool degenerate = true;  // edge-on or empty: covers no centre
+
+    Raster(const View& view, const V& a, const V& b, const V& c) : p0(view.project(a)), p1(view.project(b)), p2(view.project(c)) {
+        const long n = static_cast<long>(view.resolution);
+        const double minX = std::min({p0.x, p1.x, p2.x}), maxX = std::max({p0.x, p1.x, p2.x});
+        const double minY = std::min({p0.y, p1.y, p2.y}), maxY = std::max({p0.y, p1.y, p2.y});
+        zNear = std::max({p0.z, p1.z, p2.z});
+        outside = maxX < 0.0 || maxY < 0.0 || minX >= static_cast<double>(n) || minY >= static_cast<double>(n);
+        if (outside) return;
+        bx0 = std::max(0L, static_cast<long>(std::floor(minX)));
+        bx1 = std::min(n - 1, static_cast<long>(std::floor(maxX)));
+        by0 = std::max(0L, static_cast<long>(std::floor(minY)));
+        by1 = std::min(n - 1, static_cast<long>(std::floor(maxY)));
+        const double area = (p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y);
+        degenerate = !(std::abs(area) > 1e-12);
+        if (degenerate) return;
+        inv = 1.0 / area;
+        x0 = std::max(0L, static_cast<long>(std::ceil(minX - 0.5)));
+        x1 = std::min(n - 1, static_cast<long>(std::floor(maxX - 0.5)));
+        y0 = std::max(0L, static_cast<long>(std::ceil(minY - 0.5)));
+        y1 = std::min(n - 1, static_cast<long>(std::floor(maxY - 0.5)));
     }
-}
+
+    bool pixelSized() const { return (bx1 - bx0 + 1) * (by1 - by0 + 1) <= 4; }
+
+    // Pixel centres of the window (clipped to the box) inside the triangle (the border counts: adjacent triangles of a
+    // mesh leave no crack); `visit(index, depth)` returns true to stop.
+    template <class F>
+    bool centres(long wx0, long wx1, long wy0, long wy1, std::size_t resolution, F&& visit) const {
+        wx0 = std::max(wx0, x0);
+        wx1 = std::min(wx1, x1);
+        wy0 = std::max(wy0, y0);
+        wy1 = std::min(wy1, y1);
+        const double tol = -1e-9;
+        for (long y = wy0; y <= wy1; ++y) {
+            const double py = static_cast<double>(y) + 0.5;
+            for (long x = wx0; x <= wx1; ++x) {
+                const double px = static_cast<double>(x) + 0.5;
+                const double w1 = ((px - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (py - p0.y)) * inv;
+                const double w2 = ((p1.x - p0.x) * (py - p0.y) - (px - p0.x) * (p1.y - p0.y)) * inv;
+                const double w0 = 1.0 - w1 - w2;
+                if (w0 < tol || w1 < tol || w2 < tol) continue;
+                if (visit(static_cast<std::size_t>(y) * resolution + static_cast<std::size_t>(x), w0 * p0.z + w1 * p1.z + w2 * p2.z))
+                    return true;
+            }
+        }
+        return false;
+    }
+};
 
 }  // namespace
 
@@ -102,75 +137,134 @@ std::vector<bool> visibleSurfaces(const std::vector<std::vector<Triangle>>& surf
     std::size_t remaining = 0;
     for (std::size_t i = 0; i < surfaces.size(); ++i) remaining += !surfaces[i].empty();
 
-    // Depth tolerance: two surfaces closer than this along the view count as the same depth (flush faces).
+    // Boxes of the surfaces (the scene box and the extent of a view come from them: no pass over the triangles) and the
+    // depth tolerance: two surfaces closer than this along the view count as the same depth (flush faces).
+    struct Box {
+        V lo, hi;
+    };
+    std::vector<Box> boxes;
+    boxes.reserve(surfaces.size());
     V lo{std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
     V hi{std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest()};
-    for (const auto& s : surfaces)
+    for (const auto& s : surfaces) {
+        Box b{{std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max()},
+              {std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest()}};
         for (const Triangle& t : s)
             for (const V* p : {&t.a, &t.b, &t.c})
                 for (int k = 0; k < 3; ++k) {
-                    lo[k] = std::min(lo[k], (*p)[k]);
-                    hi[k] = std::max(hi[k], (*p)[k]);
+                    b.lo[k] = std::min(b.lo[k], (*p)[k]);
+                    b.hi[k] = std::max(b.hi[k], (*p)[k]);
                 }
+        if (!s.empty())
+            for (int k = 0; k < 3; ++k) {
+                lo[k] = std::min(lo[k], b.lo[k]);
+                hi[k] = std::max(hi[k], b.hi[k]);
+            }
+        boxes.push_back(b);
+    }
     const double diagonal = std::sqrt(static_cast<double>(dot({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]},
                                                               {hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]})));
     const double eps = std::max(1e-6, 1e-5 * diagonal);
 
+    const long n = static_cast<long>(resolution);
+    const long tiles = (n + kTile - 1) / kTile;
     std::vector<float> depth(resolution * resolution);
+    std::vector<float> tileMin(static_cast<std::size_t>(tiles * tiles));
+    std::vector<std::size_t> order(surfaces.size());
+    std::vector<double> nearest(surfaces.size());
+    std::vector<std::size_t> dirty;
+    std::vector<char> isDirty(static_cast<std::size_t>(tiles * tiles));
+    constexpr float kEmpty = -std::numeric_limits<float>::max();
     for (const V& d : directions26()) {
         if (remaining == 0) break;
         View view;
         view.basis = basisOf(d);
         view.resolution = resolution;
-        // Extent of the scene in the image plane.
+        // Extent of the scene in the image plane and the nearest depth of every surface: the corners of the boxes of the
+        // surfaces (the extent is exact along the axes).
         double minU = std::numeric_limits<double>::max(), minV = minU, maxU = -minU, maxV = -minU;
-        for (const auto& s : surfaces)
-            for (const Triangle& t : s)
-                for (const V* p : {&t.a, &t.b, &t.c}) {
-                    const double u = dot(*p, view.basis.u), v = dot(*p, view.basis.v);
-                    minU = std::min(minU, u);
-                    maxU = std::max(maxU, u);
-                    minV = std::min(minV, v);
-                    maxV = std::max(maxV, v);
-                }
+        for (std::size_t k = 0; k < surfaces.size(); ++k) {
+            nearest[k] = -std::numeric_limits<double>::max();
+            if (surfaces[k].empty()) continue;
+            for (int c = 0; c < 8; ++c) {
+                const V corner{c & 1 ? boxes[k].hi[0] : boxes[k].lo[0], c & 2 ? boxes[k].hi[1] : boxes[k].lo[1],
+                               c & 4 ? boxes[k].hi[2] : boxes[k].lo[2]};
+                const double u = dot(corner, view.basis.u), v = dot(corner, view.basis.v);
+                minU = std::min(minU, u);
+                maxU = std::max(maxU, u);
+                minV = std::min(minV, v);
+                maxV = std::max(maxV, v);
+                nearest[k] = std::max(nearest[k], static_cast<double>(dot(corner, view.basis.d)));
+            }
+        }
         const double side = std::max(maxU - minU, maxV - minV);
         view.minU = minU - 1e-6 * side;
         view.minV = minV - 1e-6 * side;
         view.pixel = side > 0.0 ? side * (1.0 + 4e-6) / static_cast<double>(resolution) : 1.0;
 
-        std::fill(depth.begin(), depth.end(), -std::numeric_limits<float>::max());
-        for (const auto& s : surfaces)
-            for (const Triangle& t : s)
-                forCentres(view, view.project(t.a), view.project(t.b), view.project(t.c), [&](std::size_t i, double z) {
-                    if (z > depth[i]) depth[i] = static_cast<float>(z);
-                });
+        // Nearest first: what is drawn first hides the rest through the depth of the tiles. The order only speeds
+        // the buffer up; the result does not depend on it.
+        for (std::size_t k = 0; k < order.size(); ++k) order[k] = k;
+        std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return nearest[a] > nearest[b]; });
+
+        std::fill(depth.begin(), depth.end(), kEmpty);
+        std::fill(tileMin.begin(), tileMin.end(), kEmpty);
+        for (std::size_t k : order) {
+            dirty.clear();
+            for (const Triangle& t : surfaces[k]) {
+                const Raster r(view, t.a, t.b, t.c);
+                if (r.outside || r.degenerate) continue;
+                for (long ty = r.y0 / kTile; ty <= r.y1 / kTile; ++ty)
+                    for (long tx = r.x0 / kTile; tx <= r.x1 / kTile; ++tx) {
+                        const std::size_t tile = static_cast<std::size_t>(ty * tiles + tx);
+                        if (r.zNear <= tileMin[tile]) continue;  // behind every pixel of the tile
+                        bool wrote = false;
+                        r.centres(tx * kTile, tx * kTile + kTile - 1, ty * kTile, ty * kTile + kTile - 1, resolution,
+                                  [&](std::size_t i, double z) {
+                                      if (z > depth[i]) {
+                                          depth[i] = static_cast<float>(z);
+                                          wrote = true;
+                                      }
+                                      return false;
+                                  });
+                        if (wrote && !isDirty[tile]) {
+                            isDirty[tile] = 1;
+                            dirty.push_back(tile);
+                        }
+                    }
+            }
+            for (std::size_t tile : dirty) {
+                isDirty[tile] = 0;
+                const long ty = static_cast<long>(tile) / tiles, tx = static_cast<long>(tile) % tiles;
+                float m = std::numeric_limits<float>::max();
+                for (long y = ty * kTile; y < std::min(n, (ty + 1) * kTile); ++y)
+                    for (long x = tx * kTile; x < std::min(n, (tx + 1) * kTile); ++x)
+                        m = std::min(m, depth[static_cast<std::size_t>(y) * resolution + static_cast<std::size_t>(x)]);
+                tileMin[tile] = m;
+            }
+        }
 
         for (std::size_t k = 0; k < surfaces.size() && remaining; ++k) {
             if (visible[k]) continue;
             bool seen = false;
             for (const Triangle& t : surfaces[k]) {
-                const Projected p0 = view.project(t.a), p1 = view.project(t.b), p2 = view.project(t.c);
-                const double minX = std::min({p0.x, p1.x, p2.x}), maxX = std::max({p0.x, p1.x, p2.x});
-                const double minY = std::min({p0.y, p1.y, p2.y}), maxY = std::max({p0.y, p1.y, p2.y});
-                if (maxX < 0.0 || maxY < 0.0 || minX >= static_cast<double>(resolution) || minY >= static_cast<double>(resolution))
-                    continue;
-                const long x0 = std::max(0L, static_cast<long>(std::floor(minX)));
-                const long x1 = std::min(static_cast<long>(resolution) - 1, static_cast<long>(std::floor(maxX)));
-                const long y0 = std::max(0L, static_cast<long>(std::floor(minY)));
-                const long y1 = std::min(static_cast<long>(resolution) - 1, static_cast<long>(std::floor(maxY)));
-                if ((x1 - x0 + 1) * (y1 - y0 + 1) <= 4) {
+                const Raster r(view, t.a, t.b, t.c);
+                if (r.outside) continue;
+                if (r.pixelSized()) {
                     // Smaller than about a pixel: every pixel it overlaps, at its nearest depth.
-                    const double zNear = std::max({p0.z, p1.z, p2.z});
-                    for (long y = y0; y <= y1 && !seen; ++y)
-                        for (long x = x0; x <= x1; ++x)
-                            if (zNear >= depth[static_cast<std::size_t>(y) * resolution + static_cast<std::size_t>(x)] - eps) {
+                    for (long y = r.by0; y <= r.by1 && !seen; ++y)
+                        for (long x = r.bx0; x <= r.bx1; ++x)
+                            if (r.zNear >= depth[static_cast<std::size_t>(y) * resolution + static_cast<std::size_t>(x)] - eps) {
                                 seen = true;
                                 break;
                             }
-                } else {
-                    forCentres(view, p0, p1, p2, [&](std::size_t i, double z) {
-                        if (z >= depth[i] - eps) seen = true;
-                    });
+                } else if (!r.degenerate) {
+                    for (long ty = r.y0 / kTile; ty <= r.y1 / kTile && !seen; ++ty)
+                        for (long tx = r.x0 / kTile; tx <= r.x1 / kTile && !seen; ++tx) {
+                            if (r.zNear < tileMin[static_cast<std::size_t>(ty * tiles + tx)] - eps) continue;  // hidden in the tile
+                            seen = r.centres(tx * kTile, tx * kTile + kTile - 1, ty * kTile, ty * kTile + kTile - 1, resolution,
+                                             [&](std::size_t i, double z) { return z >= depth[i] - eps; });
+                        }
                 }
                 if (seen) break;
             }

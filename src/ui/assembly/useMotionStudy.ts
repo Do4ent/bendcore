@@ -5,6 +5,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import type {
   AnimationFrame,
   AnimationKeyframe,
@@ -73,6 +74,10 @@ export function useMotionStudy(env: MotionEnv) {
   envRef.current = env;
   const runRef = useRef<MotionResult | null>(null);
   runRef.current = run;
+  // Frames of a video or of PNG files: the state of a frame is committed (and the viewport has applied it) before the
+  // canvas is drawn and read, however busy the page is; otherwise a frame can show the previous state.
+  const syncRef = useRef(false);
+  const commit = (apply: () => void) => (syncRef.current ? flushSync(apply) : apply());
 
   /** The components the viewport draws: the user's hidden set, or the one of the animation while it plays. */
   const shownHidden = playHidden ?? hidden;
@@ -85,13 +90,13 @@ export function useMotionStudy(env: MotionEnv) {
   }, []);
 
   const showRun = useCallback((result: MotionResult, t: number) => {
-    envRef.current.setParts(partsAtTime(baseParts.current, result, t));
+    commit(() => envRef.current.setParts(partsAtTime(baseParts.current, result, t)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const showFrame = useCallback(
     async (frame: AnimationFrame) => {
       const e = envRef.current;
-      setPlayHidden(hiddenAtFrame(frame, hidden));
       if (frame.camera) {
         e.viewportRef.current?.setCamera({
           position: frame.camera.position,
@@ -100,15 +105,19 @@ export function useMotionStudy(env: MotionEnv) {
           fov: frame.camera.fov,
         });
       }
-      // The explode of a frame uses the kernel's own exploded view; the placements of the frame are drawn only when no
-      // explode is set (the viewport shows one or the other, docs/assembly/MOTION.md).
-      if (frame.explode && frame.explode.progress > 0 && frame.explode.view >= 0) {
-        e.setExplode(frame.explode.view, frame.explode.progress);
-      } else {
-        if (e.explode.view !== null) e.setExplode(null, 0);
-        e.setParts(partsOfFrame(baseParts.current, frame, basePlacements.current));
-      }
+      commit(() => {
+        setPlayHidden(hiddenAtFrame(frame, hidden));
+        // The explode of a frame uses the kernel's own exploded view; the placements of the frame are drawn only when no
+        // explode is set (the viewport shows one or the other, docs/assembly/MOTION.md).
+        if (frame.explode && frame.explode.progress > 0 && frame.explode.view >= 0) {
+          e.setExplode(frame.explode.view, frame.explode.progress);
+        } else {
+          if (e.explode.view !== null) e.setExplode(null, 0);
+          e.setParts(partsOfFrame(baseParts.current, frame, basePlacements.current));
+        }
+      });
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [hidden],
   );
 
@@ -244,13 +253,20 @@ export function useMotionStudy(env: MotionEnv) {
   /** The state at `t` drawn into the viewport (the frame of a video or of a PNG): the page sets the parts, then draws. */
   const drawAt = useCallback(
     async (viewport: AssemblyViewportHandle, t: number, from: PlaybackSource) => {
-      await seek(t, from);
+      // The animation moves the parts of the document as they are now: without a run of the study nothing has kept them yet.
+      if (baseParts.current.length === 0) freeze();
+      syncRef.current = true;
+      try {
+        await seek(t, from);
+      } finally {
+        syncRef.current = false;
+      }
       // The page draws the parts after the state is set: wait for the viewport to show them.
       await nextFrame();
       await nextFrame();
       viewport.renderNow();
     },
-    [seek],
+    [seek, freeze],
   );
 
   /** Times of the frames of the run or of the animation at `fps` (the same rule as the video: ceil(T * fps) + 1). */
