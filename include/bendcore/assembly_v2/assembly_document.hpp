@@ -1426,6 +1426,11 @@ struct LayoutBinding {
     modeling::SketchEntityId instance = 0;
     OccurrenceId occurrence = 0;
     int level = 0;  // the part stands at z = level * thickness
+    // Path of the component when it was moved into a subassembly (format v38; docs/assembly/SKELETON.md, the
+    // component operations of docs/assembly/COMPONENT_OPERATIONS.md rewrite it like the other stored paths).
+    // Empty: the component is at the top level and follows the layout. Not empty: the pose of the layout is in the
+    // frame of the assembly, not of the subassembly, so the component is not driven (the page says so).
+    OccurrencePath path;
 };
 
 struct LayoutBlockPart {

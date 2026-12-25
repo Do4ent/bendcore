@@ -1417,8 +1417,11 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
             json parts = json::array();
             for (const LayoutBlockPart& p : layout_->parts) parts.push_back({{"block", p.block}, {"definition", p.definition}});
             json bindings = json::array();
-            for (const LayoutBinding& b : layout_->bindings)
-                bindings.push_back({{"instance", b.instance}, {"occurrence", b.occurrence}, {"level", b.level}});
+            for (const LayoutBinding& b : layout_->bindings) {
+                json item{{"instance", b.instance}, {"occurrence", b.occurrence}, {"level", b.level}};
+                if (!b.path.empty()) item["path"] = b.path;
+                bindings.push_back(std::move(item));
+            }
             layout["parts"] = std::move(parts);
             layout["bindings"] = std::move(bindings);
             doc["layout"] = std::move(layout);
@@ -3103,6 +3106,12 @@ private:
             const json& level = field(b, "level");
             if (!level.is_number_integer()) bad("layout: level must be an integer");
             binding.level = level.get<int>();
+            if (b.contains("path")) {
+                if (version_ < 38) bad("layout: a binding path needs format version 38");
+                if (!b.at("path").is_array() || b.at("path").size() < 2) bad("layout: a binding path is a list of at least two component ids");
+                for (const json& id : b.at("path")) binding.path.push_back(uid(id, "layout binding path"));
+                if (binding.path.back() != binding.occurrence) bad("layout: a binding path ends at the bound component");
+            }
             layout.bindings.push_back(binding);
         }
         doc_->layout_ = std::move(layout);

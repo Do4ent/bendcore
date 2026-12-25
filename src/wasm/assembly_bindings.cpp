@@ -1136,6 +1136,9 @@ val layoutToJs(const a::AssemblyDocument& doc) {
         x.set("instance", static_cast<double>(b.instance));
         x.set("occurrence", static_cast<double>(b.occurrence));
         x.set("level", b.level);
+        // A component moved into a subassembly is not driven by the layout (its pose would be in the wrong frame).
+        x.set("outside", !b.path.empty());
+        x.set("path", idArray(b.path));
         bindings.call<void>("push", x);
     }
     out.set("bindings", bindings);

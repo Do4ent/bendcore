@@ -4,10 +4,12 @@
 
 import type {
   AssemblyState,
+  LayoutInfo,
   LayoutSweepResult,
   OccurrenceInfo,
   PartFromSkeletonSpec,
   PublicationSummaryInfo,
+  PublicationViolationInfo,
 } from '../../wasm/bendcore_assembly_api.mjs';
 
 export interface SkeletonSource {
@@ -72,4 +74,33 @@ export function sweepSummary(sweep: LayoutSweepResult): { key: 'complete' | 'loc
   return sweep.complete
     ? { key: 'complete', steps: sweep.steps.length, at: '' }
     : { key: 'locked', steps: sweep.steps.length, at: (sweep.failedAt ?? 0).toFixed(2) };
+}
+
+/** Size of the planes and axes of a skeleton definition, mm; null for a part that is not a skeleton. */
+export function skeletonSizeOf(definition: { skeleton: boolean; skeletonSize: number | null }): number | null {
+  return definition.skeleton ? (definition.skeletonSize ?? 100) : null;
+}
+
+/** Violations that have one covering publication: "rebind all" takes these. */
+export function rebindable(violations: readonly PublicationViolationInfo[]): (PublicationViolationInfo & { suggested: string })[] {
+  return violations.filter((v): v is PublicationViolationInfo & { suggested: string } => v.category === 'direct' && v.suggested !== '');
+}
+
+/**
+ * "instance:level" pairs of the field of levels, separated by commas or spaces ("2:1, 3:-1"); an empty text is no
+ * levels, a text that does not parse is null (the button stays off).
+ */
+export function levelsFromText(text: string): Record<number, number> | null {
+  const out: Record<number, number> = {};
+  for (const item of text.split(/[,;\s]+/).filter((x) => x !== '')) {
+    const m = /^(\d+):(-?\d+)$/.exec(item);
+    if (!m) return null;
+    out[Number(m[1])] = Number(m[2]);
+  }
+  return out;
+}
+
+/** Components of the layout that stand outside the top level: the layout does not drive them. */
+export function outsideBindings(layout: LayoutInfo): LayoutInfo['bindings'] {
+  return layout.bindings.filter((b) => b.outside);
 }

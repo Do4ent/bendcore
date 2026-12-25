@@ -965,3 +965,64 @@ TEST(AssemblyLayout, PartsOfOneBlockLeaveTheOthersAlone) {
     EXPECT_EQ(doc.updateLayoutParts(7.0, {}, "Rod").error().code, ErrorCode::InvalidInput);
     EXPECT_EQ(doc.topLevel().size(), 3u);
 }
+
+// A component of the layout moved into a subassembly (F2) is not driven any more: its binding gets the path, the others
+// follow the drag, the world placement of the moved one does not change; moved back it is driven again.
+TEST(AssemblyLayout, ComponentMovedIntoASubassemblyIsNotDriven) {
+    Crank c = sliderCrank(20, 60);
+    c.data.constraints[c.driver].driven = true;
+    AssemblyDocument doc{"Layout"};
+    ASSERT_TRUE(doc.setLayout(c.data).ok());
+    ASSERT_TRUE(doc.updateLayoutParts(4.0).ok());
+    OccurrenceId crankOcc = 0, sliderOcc = 0;
+    for (const LayoutBinding& b : doc.layout()->bindings) {
+        if (b.instance == c.crank) crankOcc = b.occurrence;
+        if (b.instance == c.slider) sliderOcc = b.occurrence;
+    }
+    const DefinitionId group = doc.addSubassembly("Group").value();
+    const OccurrenceId groupOcc = doc.addOccurrence(group, Transform::identity(), "Group").value();
+    // A fixed component stays at the top level (a rule of F2), so the crank is released first.
+    ASSERT_TRUE(doc.setFixed(crankOcc, false).ok());
+    const Transform world = occAt(doc, crankOcc).placement;
+    auto moved = doc.moveOccurrenceTo({crankOcc}, {groupOcc});
+    ASSERT_TRUE(moved.ok()) << moved.error().message;
+    const LayoutBinding* crankBinding = nullptr;
+    for (const LayoutBinding& b : doc.layout()->bindings)
+        if (b.instance == c.crank) crankBinding = &b;
+    ASSERT_NE(crankBinding, nullptr);
+    EXPECT_EQ(crankBinding->path, (OccurrencePath{groupOcc, crankOcc}));
+
+    // The drag moves the slider and leaves the crank component in the subassembly where it was.
+    auto dragged = doc.commitLayoutDrag(c.crank, Eigen::Vector2d(20, 0), Eigen::Vector2d(0, 20));
+    ASSERT_TRUE(dragged.ok()) << dragged.error().message;
+    EXPECT_NEAR(occAt(doc, sliderOcc).placement.position.x(), std::sqrt(3600.0 - 400.0), 1e-6);
+    const auto crankWorld = doc.occurrenceWorld({groupOcc, crankOcc});
+    ASSERT_TRUE(crankWorld.has_value());
+    EXPECT_LE((crankWorld->position - world.position).norm(), 1e-9);
+    EXPECT_LE(crankWorld->rotation.angularDistance(world.rotation), 1e-9);
+    // Updating the parts keeps the binding and does not add a second component for the crank.
+    const std::size_t top = doc.topLevel().size();
+    ASSERT_TRUE(doc.updateLayoutParts().ok());
+    EXPECT_EQ(doc.topLevel().size(), top);
+    EXPECT_EQ(doc.layout()->bindings.size(), 3u);
+
+    // The path is saved and read; a file of v37 may not have it.
+    const std::string text = doc.toJson().value();
+    auto loaded = AssemblyDocument::fromJson(text, {});
+    ASSERT_TRUE(loaded.ok()) << loaded.error().message;
+    bool found = false;
+    for (const LayoutBinding& b : loaded.value().document.layout()->bindings)
+        if (b.instance == c.crank) found = b.path == (OccurrencePath{groupOcc, crankOcc});
+    EXPECT_TRUE(found);
+    json old = json::parse(text);
+    old["version"] = 37;
+    EXPECT_FALSE(AssemblyDocument::fromJson(old.dump(), {}).ok());
+
+    // Moved back to the top level, the component follows the layout again.
+    auto back = doc.moveOccurrenceTo({groupOcc, crankOcc}, {});
+    ASSERT_TRUE(back.ok()) << back.error().message;
+    for (const LayoutBinding& b : doc.layout()->bindings)
+        if (b.instance == c.crank) EXPECT_TRUE(b.path.empty());
+    ASSERT_TRUE(doc.commitLayoutDrag(c.crank, Eigen::Vector2d(20, 0), Eigen::Vector2d(20, 0)).ok());
+    EXPECT_NEAR(occAt(doc, crankOcc).placement.position.x(), poseOf(doc.solveLayout().value(), c.crank).x, 1e-9);
+}

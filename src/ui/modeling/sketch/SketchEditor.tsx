@@ -155,6 +155,13 @@ export interface SketchEditorProps {
   restore?: { data: SketchData; history: SketchData[] } | null;
   /** Called with the sketch data and the editor's undo steps after each change (draft of the unfinished sketch). */
   onDraft?: (draft: { data: SketchData; history: SketchData[] }) => void;
+  /**
+   * Layout of a mechanism (the layout sketch of an assembly, docs/assembly/SKELETON.md): block instances are rigid
+   * bodies whose turns the sketch solver of the part does not follow (step 0 of F3: it reports the joints that need a
+   * turn as conflicting), the kinematics is solved by the assembly. The editor then does not mark constraints as
+   * conflicting or redundant and says where the mechanism is checked.
+   */
+  layoutMode?: boolean;
 }
 
 interface PendingDimension {
@@ -169,7 +176,7 @@ interface PendingDimension {
 }
 
 
-const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, body, onExit, onCancel, ribbonHost = null, restore = null, onDraft }) => {
+const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, body, onExit, onCancel, ribbonHost = null, restore = null, onDraft, layoutMode = false }) => {
   const { t } = useI18n();
   /** Kernel errors in the interface language (docs/ui/APP_SHELL.md, "Сообщения ядра"). */
   const errorText = (e: unknown): string => kernelMessageLine(localizeKernelError(t, e));
@@ -332,7 +339,10 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
     setMessage(null);
   };
 
-  const marks = useMemo(() => highlights(data, solution), [data, solution]);
+  const marks = useMemo(
+    () => highlights(data, layoutMode && solution ? { ...solution, conflicting: [], redundant: [], partiallyRedundant: [] } : solution),
+    [data, solution, layoutMode],
+  );
 
   // ------------------------------------------------------------------ edits
 
@@ -937,8 +947,8 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
     definition,
     dof: solution?.dof ?? -1,
     converged: solution?.converged ?? false,
-    conflicting: solution?.conflicting ?? [],
-    redundant: solution?.redundant ?? [],
+    conflicting: layoutMode ? [] : (solution?.conflicting ?? []),
+    redundant: layoutMode ? [] : (solution?.redundant ?? []),
     constraints: data.constraints.map((c, i) => ({
       type: c.type,
       a: c.a,
@@ -1442,6 +1452,11 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
           </fieldset>
         )}
 
+        {layoutMode && (
+          <p className="sk-layout-note" data-testid="sketch-layout-note">
+            {t('sketch.layoutNote')}
+          </p>
+        )}
         {(marks.conflicting.size > 0 || marks.redundant.size > 0) && (
           <section className="sk-conflicts" data-testid="sketch-conflicts">
             {marks.conflicting.size > 0 && <h2>{t('sketch.conflicting')}</h2>}

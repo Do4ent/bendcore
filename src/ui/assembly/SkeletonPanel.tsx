@@ -5,19 +5,27 @@
  * AssemblyApp through the callbacks.
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import type { SketchData } from '../../wasm/bendcore_modeling_api.mjs';
 import type {
   AssemblyState,
+  LayoutSolutionInfo,
   LayoutSweepResult,
   OccurrenceInfo,
   PartFromSkeletonSpec,
+  PublicationViolationInfo,
   PublicationsInfo,
 } from '../../wasm/bendcore_assembly_api.mjs';
+import { LayoutCanvas } from './LayoutCanvas';
 import { useI18n } from '../app/i18n';
 import type { MessageKey } from '../app/i18n';
 import {
   DEFAULT_SKELETON_PART,
+  levelsFromText,
+  outsideBindings,
   partFromSkeletonSpec,
+  rebindable,
+  skeletonSizeOf,
   publicationsOfKind,
   publishingSources,
   sweepArgs,
@@ -43,8 +51,24 @@ export interface SkeletonPanelProps {
   onLoadLayout: (file: File) => void;
   onDrive: (constraint: number, value: number) => void;
   onSweep: (constraint: number, from: number, to: number, steps: number) => void;
-  onLayoutParts: (thickness: number) => void;
+  onLayoutParts: (thickness: number, options?: { block?: string; levels?: Record<number, number> }) => void;
   onRemoveLayout: () => void;
+  /** The layout sketch as data (asmLayoutGet), for the canvas; null without a layout. */
+  layoutSketch: SketchData | null;
+  /** Opens the sketch editor on the layout (a new one when there is none). */
+  onEditLayout: () => void;
+  onLayoutDragPreview: (instance: number, local: [number, number], target: [number, number]) => Promise<LayoutSolutionInfo>;
+  onLayoutDrag: (instance: number, local: [number, number], target: [number, number]) => Promise<void>;
+  /** A message of the canvas (a refusal of the drag), null: none. */
+  layoutMessage: string | null;
+  onLayoutMessage: (message: string | null) => void;
+  /** Size of a skeleton in mm, or { fit: margin } for the size of the parts. */
+  onSkeletonSize: (definition: number, size: number | { fit: number }) => void;
+  onStrictPublications: (on: boolean) => void;
+  /** Violations of the last check (null: not checked). */
+  violations: PublicationViolationInfo[] | null;
+  onCheckViolations: () => void;
+  onRebind: (definition: number, reference: string, publication?: string) => void;
 }
 
 export const SkeletonPanel: React.FC<SkeletonPanelProps> = (props) => {
@@ -58,6 +82,17 @@ export const SkeletonPanel: React.FC<SkeletonPanelProps> = (props) => {
   const [value, setValue] = useState('');
   const [sweepForm, setSweepForm] = useState({ from: '0', to: '360', steps: '36' });
   const [thickness, setThickness] = useState('5');
+  const [partBlock, setPartBlock] = useState('');
+  const [levelsText, setLevelsText] = useState('');
+  const skeletons = state.definitions.filter((d) => d.skeleton);
+  const chosenSkeleton = skeletons.find((d) => d.id === (occurrence ? occurrence.definition : -1)) ?? skeletons[0];
+  const currentSize = chosenSkeleton ? skeletonSizeOf(chosenSkeleton) : null;
+  const [sizeText, setSizeText] = useState(String(currentSize ?? 100));
+  useEffect(() => {
+    if (currentSize !== null) setSizeText(String(currentSize));
+  }, [currentSize, chosenSkeleton?.id]);
+  const sizeValue = Number(sizeText.replace(',', '.'));
+  const levels = levelsFromText(levelsText);
 
   const sources = publishingSources(state);
   const source = sources.find((s) => s.occurrence === part.source);
@@ -85,6 +120,78 @@ export const SkeletonPanel: React.FC<SkeletonPanelProps> = (props) => {
           }}
         />
       </label>
+
+      {chosenSkeleton && currentSize !== null && (
+        <section data-testid="skeleton-size-section">
+          <h4>{t('assembly.skeleton.size')}</h4>
+          <p>{t('assembly.skeleton.sizeSkeleton', { name: chosenSkeleton.name })}</p>
+          <input data-testid="skeleton-size" value={sizeText} onChange={(e) => setSizeText(e.target.value)} />
+          <button
+            type="button"
+            data-testid="skeleton-size-apply"
+            disabled={!(sizeValue > 0) || !Number.isFinite(sizeValue)}
+            onClick={() => props.onSkeletonSize(chosenSkeleton.id, sizeValue)}
+          >
+            {t('assembly.skeleton.sizeApply')}
+          </button>
+          <button type="button" data-testid="skeleton-size-fit" title={t('assembly.skeleton.sizeFitHint')} onClick={() => props.onSkeletonSize(chosenSkeleton.id, { fit: 0.2 })}>
+            {t('assembly.skeleton.sizeFit')}
+          </button>
+        </section>
+      )}
+
+      <section data-testid="strict-section">
+        <label className="as-field">
+          <input type="checkbox" data-testid="strict-publications" checked={state.strictPublications} onChange={(e) => props.onStrictPublications(e.target.checked)} />
+          {t('assembly.skeleton.strict')}
+        </label>
+        {state.strictPublications && state.publicationViolations !== null && (
+          <p data-testid="violations-count" data-count={state.publicationViolations}>
+            {t('assembly.skeleton.violationsCount', { count: state.publicationViolations })}
+          </p>
+        )}
+        <button type="button" data-testid="violations-check" onClick={props.onCheckViolations}>
+          {t('assembly.skeleton.check')}
+        </button>
+        {props.violations && props.violations.length === 0 && <p data-testid="violations-none">{t('assembly.skeleton.noViolations')}</p>}
+        {props.violations && props.violations.length > 0 && (
+          <div data-testid="violations">
+            {(['direct', 'noPublications'] as const).map((category) => {
+              const rows = props.violations!.filter((v) => v.category === category);
+              if (rows.length === 0) return null;
+              return (
+                <div key={category} data-testid={`violations-${category}`}>
+                  <h5>{t(category === 'direct' ? 'assembly.skeleton.violationDirect' : 'assembly.skeleton.violationNone')}</h5>
+                  <ul>
+                    {rows.map((v) => (
+                      <li key={`${v.definition}-${v.reference}`} data-testid={`violation-${v.definition}-${v.reference}`}>
+                        <span>{t('assembly.skeleton.violationRow', { part: v.definitionName, link: v.referenceName || v.reference, source: v.sourceName })}</span>
+                        {v.suggested && <span>{` — ${t('assembly.skeleton.violationSuggest', { name: v.suggestedName })}`}</span>}
+                        <button
+                          type="button"
+                          data-testid={`rebind-${v.definition}-${v.reference}`}
+                          disabled={!v.suggested}
+                          onClick={() => props.onRebind(v.definition, v.reference, v.suggested || undefined)}
+                        >
+                          {t('assembly.skeleton.rebind')}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            })}
+            <button
+              type="button"
+              data-testid="rebind-all"
+              disabled={rebindable(props.violations).length === 0}
+              onClick={() => rebindable(props.violations!).forEach((v) => props.onRebind(v.definition, v.reference, v.suggested))}
+            >
+              {t('assembly.skeleton.rebindAll')}
+            </button>
+          </div>
+        )}
+      </section>
 
       <h4>{t('assembly.skeleton.publications')}</h4>
       {!occurrence && <p>{t('assembly.skeleton.selectComponent')}</p>}
@@ -232,6 +339,9 @@ export const SkeletonPanel: React.FC<SkeletonPanelProps> = (props) => {
       )}
 
       <h4>{t('assembly.layout.title')}</h4>
+      <button type="button" data-testid={layout ? 'layout-edit' : 'layout-draw'} onClick={props.onEditLayout}>
+        {t(layout ? 'assembly.layout.edit' : 'assembly.layout.draw')}
+      </button>
       <label className="as-field">
         {t('assembly.layout.load')}
         <input
@@ -252,6 +362,24 @@ export const SkeletonPanel: React.FC<SkeletonPanelProps> = (props) => {
               ? t('assembly.layout.info', { blocks: layout.blocks.join(', '), dof: layout.solution.dof })
               : layout.error}
           </p>
+          <p className="as-hint">{t('assembly.layout.canvasHint')}</p>
+          <LayoutCanvas
+            sketch={props.layoutSketch}
+            solution={layout.solution}
+            onPreview={props.onLayoutDragPreview}
+            onCommit={props.onLayoutDrag}
+            onMessage={props.onLayoutMessage}
+          />
+          {props.layoutMessage && (
+            <p className="as-bad" role="alert" data-testid="layout-message">
+              {t('assembly.layout.dragFailed', { message: props.layoutMessage })}
+            </p>
+          )}
+          {outsideBindings(layout).length > 0 && (
+            <p className="as-bad" role="status" data-testid="layout-outside">
+              {t('assembly.layout.outside', { list: outsideBindings(layout).map((b) => `#${b.instance}`).join(', ') })}
+            </p>
+          )}
           {dimension && (
             <>
               <label className="as-field">
@@ -298,8 +426,36 @@ export const SkeletonPanel: React.FC<SkeletonPanelProps> = (props) => {
             {t('assembly.layout.thickness')}
             <input data-testid="layout-thickness" value={thickness} onChange={(e) => setThickness(e.target.value)} />
           </label>
-          <button type="button" data-testid="layout-parts" disabled={!(Number(thickness) > 0)} onClick={() => props.onLayoutParts(Number(thickness))}>
+          <label className="as-field">
+            {t('assembly.layout.levels')}
+            <input data-testid="layout-levels" value={levelsText} onChange={(e) => setLevelsText(e.target.value)} />
+          </label>
+          <button
+            type="button"
+            data-testid="layout-parts"
+            disabled={!(Number(thickness) > 0) || levels === null}
+            onClick={() => (levels && Object.keys(levels).length > 0 ? props.onLayoutParts(Number(thickness), { levels }) : props.onLayoutParts(Number(thickness)))}
+          >
             {t('assembly.layout.parts')}
+          </button>
+          <label className="as-field">
+            {t('assembly.layout.blockPart')}
+            <select data-testid="layout-part-block" value={partBlock} onChange={(e) => setPartBlock(e.target.value)}>
+              <option value="">—</option>
+              {layout.blocks.map((b) => (
+                <option key={b} value={b}>
+                  {b}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            data-testid="layout-part-one"
+            disabled={!partBlock || levels === null}
+            onClick={() => props.onLayoutParts(layout.thickness, { block: partBlock, ...(levels && Object.keys(levels).length > 0 ? { levels } : {}) })}
+          >
+            {t('assembly.layout.partOne')}
           </button>
           <button type="button" data-testid="layout-remove" onClick={props.onRemoveLayout}>
             {t('assembly.layout.remove')}

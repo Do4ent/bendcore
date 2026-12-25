@@ -711,7 +711,7 @@ export interface LayoutInfo {
   blocks: string[];
   dimensions: { constraint: number; type: 'distance' | 'distanceX' | 'distanceY' | 'angle'; value: string; driven: boolean }[];
   thickness: number;
-  bindings: { instance: number; occurrence: number; level: number }[];
+  bindings: { instance: number; occurrence: number; level: number; outside: boolean; path: number[] }[];
   solution?: LayoutSolutionInfo;
   error?: string;
 }

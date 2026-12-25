@@ -468,7 +468,8 @@ Result<LayoutSolution> AssemblyDocument::previewLayoutDrag(SketchEntityId instan
 
 Status AssemblyDocument::moveLayoutComponents(const LayoutSolution& s) {
     for (const LayoutBinding& b : layout_->bindings) {
-        if (!findOccurrence(b.occurrence)) continue;
+        // A component moved into a subassembly stands in the frame of that subassembly: not driven.
+        if (!b.path.empty() || !findOccurrence(b.occurrence)) continue;
         for (const LayoutPose& pose : s.poses)
             if (pose.instance == b.instance)
                 if (auto st = setPlacement(b.occurrence, poseTransform(pose, b.level * layout_->thickness)); !st) return st;
@@ -504,13 +505,7 @@ Result<LayoutSolution> AssemblyDocument::driveLayout(int constraint, double v) {
     if (!s.value().converged)
         return Error{ErrorCode::OperationFailed, "layout: the mechanism does not assemble at " + numberText(v)};
     layout_->data = std::move(solved);
-    for (const LayoutBinding& b : layout_->bindings) {
-        const Occurrence* occ = findOccurrence(b.occurrence);
-        if (!occ) continue;
-        for (const LayoutPose& pose : s.value().poses)
-            if (pose.instance == b.instance)
-                if (auto st = setPlacement(b.occurrence, poseTransform(pose, b.level * layout_->thickness)); !st) return st.error();
-    }
+    if (auto st = moveLayoutComponents(s.value()); !st) return st.error();
     return s;
 }
 
@@ -628,6 +623,10 @@ Result<LayoutPartsReport> AssemblyDocument::updateLayoutParts(std::optional<doub
             const Occurrence* o = findOccurrence(b.occurrence);
             return b.instance == pose.instance && o && o->definition == part->definition;
         });
+        if (old != layout_->bindings.end() && !old->path.empty()) {
+            bindings.push_back(*old);  // moved into a subassembly: kept as it is, not driven
+            continue;
+        }
         LayoutBinding binding;
         binding.instance = pose.instance;
         const auto level = levels.find(pose.instance);
@@ -652,6 +651,7 @@ Result<LayoutPartsReport> AssemblyDocument::updateLayoutParts(std::optional<doub
     }
     for (const LayoutBinding& b : layout_->bindings) {
         if (!onlyBlock.empty() && blockOf(b) != onlyBlock) continue;
+        if (!b.path.empty()) continue;  // a component of a subassembly is not removed with the instance
         const bool kept = std::any_of(bindings.begin(), bindings.end(), [&](const LayoutBinding& n) { return n.occurrence == b.occurrence; });
         if (!kept && findOccurrence(b.occurrence)) {
             if (auto st = removeOccurrence(b.occurrence); !st) return undo(st.error());
