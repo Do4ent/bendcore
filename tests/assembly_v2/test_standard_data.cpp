@@ -186,6 +186,98 @@ TEST(StandardData, BadTablesAreRefusedAsAWhole) {
     EXPECT_EQ(data::generation(), generation);
 }
 
+// ---- positions of springs (F5b): the built-in table is empty, the rows come from a person
+
+namespace {
+
+// Table of one level of the table "spring-position" with the given rows.
+std::string positionTable(const std::vector<json>& rows) {
+    std::ifstream in(std::string(BENDCORE_SOURCE_DIR) + "/data/standards/spring-position.json");
+    json table = json::parse(in);
+    table["rows"] = rows;
+    return table.dump();
+}
+
+json positionRow(const std::string& designation, double F3, double d, double D1, double c1, double s3) {
+    return {{"designation", designation},
+            {"series", "1-1"},
+            {"values", {{"F3", F3}, {"d", d}, {"D1", D1}, {"c1", c1}, {"s3", s3}}},
+            {"verification", {{"verified", false}, {"verifiedBy", nullptr}, {"verifiedAt", nullptr}, {"clause", nullptr}}}};
+}
+
+}  // namespace
+
+TEST(StandardSpringPositions, BuiltInTableIsEmptyAndInventsNothing) {
+    const auto table = data::table("spring-position");
+    ASSERT_TRUE(table != nullptr);
+    EXPECT_EQ(table->kind, "springPosition");
+    EXPECT_TRUE(table->rows.empty());
+    EXPECT_FALSE(table->verification.verified);
+    EXPECT_TRUE(f::springPositions().empty());
+    EXPECT_FALSE(f::springPosition("13766-1").has_value());
+    const auto missing = f::makeSpringAtPosition(f::StandardFamily::CompressionSpring, "13766-1", 6);
+    ASSERT_FALSE(missing.ok());
+    EXPECT_EQ(missing.error().code, bendcore::kernel::ErrorCode::Unsupported);
+    // The products keep their keys d x D1 x n and the geometry of the earlier stages.
+    const auto part = f::makeStandardPart(f::StandardFamily::CompressionSpring, "2x20x6");
+    ASSERT_TRUE(part.ok());
+    EXPECT_NEAR(*part.value().dimension("c1"), 78500.0 * 16 / (8 * 18 * 18 * 18), 1e-9);  // 26.92 N/mm
+}
+
+TEST(StandardSpringPositions, ConsistentRowsLoadAndBuildTheSpring) {
+    const Clean clean;
+    // d = 2, D1 = 20 (D = 18): c1 = G d^4 / (8 D^3) = 26.92 N/mm; the standard prints 26.9 and s3 to 2 digits.
+    const double c1 = 78500.0 * 16 / (8 * 18 * 18 * 18);
+    EXPECT_NEAR(c1, 26.92, 5e-3);
+    const auto report = data::loadTable(DataLevel::User, positionTable({positionRow("13766-1", 80.0, 2, 20, 26.9, 2.97),
+                                                                         positionRow("13766-2", 409.0, 3, 21, 136.3, 3.0)}));
+    ASSERT_TRUE(report.ok) << (report.errors.empty() ? "" : report.errors.front());
+    EXPECT_EQ(report.added, 2);
+    const auto positions = f::springPositions();
+    ASSERT_EQ(positions.size(), 2u);
+    for (const f::SpringPosition& p : positions) {
+        const f::SpringPositionCheck check = f::checkSpringPosition(p);
+        EXPECT_TRUE(check.issues.empty()) << p.designation;
+        EXPECT_LT(std::abs(check.c1Deviation), data::kSpringPositionTolerance);
+        EXPECT_LT(std::abs(check.s3Deviation), data::kSpringPositionTolerance);
+        const double D = p.D1 - p.d;
+        EXPECT_NEAR(check.c1Formula, 78500.0 * std::pow(p.d, 4) / (8 * D * D * D), 1e-12);
+        EXPECT_NEAR(check.s3Formula, p.F3 / p.c1, 1e-12);
+    }
+    EXPECT_EQ(f::springPositionKey(positions[0], 6), "2x20x6");
+    // The spring of the position: the same key, the stiffness of the model is the printed one within the rounding.
+    const auto spring = f::makeSpringAtPosition(f::StandardFamily::CompressionSpring, "13766-1", 6);
+    ASSERT_TRUE(spring.ok()) << spring.error().message;
+    EXPECT_EQ(spring.value().key, "2x20x6");
+    EXPECT_NEAR(*spring.value().dimension("c1"), positions[0].c1, 0.01 * positions[0].c1);
+    // A spring that is not in the table of the family is refused with the list, not invented.
+    EXPECT_FALSE(f::makeSpringAtPosition(f::StandardFamily::CompressionSpring, "13766-1", 99).ok());
+    EXPECT_FALSE(f::makeSpringAtPosition(f::StandardFamily::BallRadial, "13766-1", 6).ok());
+}
+
+TEST(StandardSpringPositions, InconsistentOrIncompleteRowsAreRefused) {
+    const Clean clean;
+    const auto errors = [&](const std::vector<json>& rows) { return data::loadTable(DataLevel::User, positionTable(rows)); };
+    // c1 typed with a wrong digit (263.9 against 26.92), s3 that does not follow F3 / c1, D1 not larger than d.
+    EXPECT_FALSE(errors({positionRow("13766-1", 80.0, 2, 20, 263.9, 0.3)}).ok);
+    EXPECT_FALSE(errors({positionRow("13766-1", 80.0, 2, 20, 26.92, 2.0)}).ok);
+    EXPECT_FALSE(errors({positionRow("13766-1", 80.0, 2, 2, 26.92, 2.97)}).ok);
+    EXPECT_EQ(errors({positionRow("13766-1", 80.0, 2, 20, 26.92, 2.0)}).errors.size(), 1u);
+    json noF3 = positionRow("13766-1", 80.0, 2, 20, 26.92, 2.97);
+    noF3["values"].erase("F3");
+    EXPECT_FALSE(errors({noF3}).ok);
+    json extra = positionRow("13766-1", 80.0, 2, 20, 26.92, 2.97);
+    extra["values"]["x"] = 1;
+    EXPECT_FALSE(errors({extra}).ok);
+    json noSeries = positionRow("13766-1", 80.0, 2, 20, 26.92, 2.97);
+    noSeries.erase("series");
+    EXPECT_FALSE(errors({noSeries}).ok);
+    EXPECT_FALSE(errors({positionRow("13766-1", -80.0, 2, 20, 26.92, 2.97)}).ok);
+    EXPECT_TRUE(f::springPositions().empty());
+    // The rounding of the standard passes, the exact values pass too.
+    EXPECT_TRUE(errors({positionRow("13766-1", 80.0, 2, 20, 26.92, 2.972)}).ok);
+}
+
 TEST(StandardData, MassOfRowsAgainstTheModel) {
     // The built-in rows that a person has filled.
     EXPECT_TRUE(massMismatches().empty()) << massMismatches().front();

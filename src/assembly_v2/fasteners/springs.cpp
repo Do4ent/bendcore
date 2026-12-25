@@ -8,6 +8,8 @@
 #include "families_geometry.hpp"
 #include "table_access.hpp"
 
+#include <cmath>
+
 #include <bendcore/modeling/curves.hpp>
 
 #include <BRepAdaptor_Curve.hxx>
@@ -29,7 +31,7 @@ namespace {
 using kernel::ErrorCode;
 
 // Shear modulus of spring steel (MPa) and the stress at the largest force used to size the pitch.
-constexpr double kShearModulus = 78500.0;
+constexpr double kShearModulus = data::kSpringShearModulus;
 constexpr double kMaxStress = 560.0;
 // Pitch of the closed end coils over the wire diameter (a hair of clearance so that the sweep does
 // not touch itself).
@@ -276,6 +278,62 @@ kernel::Result<StandardPart> makeCompressionSpring(double wire, double meanDiame
     } catch (const Standard_Failure& e) {
         return R::failure(kernel::ErrorCode::OperationFailed, std::string("OCCT failure while building standard part: ") + (e.GetMessageString() ? e.GetMessageString() : ""));
     }
+}
+
+}  // namespace bendcore::assembly_v2::fasteners
+
+namespace bendcore::assembly_v2::fasteners {
+
+namespace {
+
+SpringPosition positionOf(const data::TableRow& r) {
+    return {r.designation, r.series, r.number("F3"), r.number("d"), r.number("D1"), r.number("c1"), r.number("s3"),
+            r.verification.verified};
+}
+
+}  // namespace
+
+std::vector<SpringPosition> springPositions() {
+    std::vector<SpringPosition> out;
+    if (const auto table = data::table("spring-position"))
+        for (const data::TableRow& r : table->rows) out.push_back(positionOf(r));
+    return out;
+}
+
+std::optional<SpringPosition> springPosition(const std::string& designation) {
+    const auto table = data::table("spring-position");
+    const data::TableRow* row = table ? table->find(designation) : nullptr;
+    if (!row) return std::nullopt;
+    return positionOf(*row);
+}
+
+SpringPositionCheck checkSpringPosition(const SpringPosition& position) {
+    SpringPositionCheck out;
+    data::TableRow row;
+    row.values = {{"F3", position.F3}, {"d", position.d}, {"D1", position.D1}, {"c1", position.c1}, {"s3", position.s3}};
+    out.issues = data::springPositionIssues(row);
+    if (position.D1 > position.d && position.d > 0 && position.c1 > 0) {
+        const double D = position.D1 - position.d;
+        out.c1Formula = data::kSpringShearModulus * std::pow(position.d, 4) / (8 * D * D * D);
+        out.s3Formula = position.F3 / position.c1;
+        out.c1Deviation = (position.c1 - out.c1Formula) / out.c1Formula;
+        out.s3Deviation = (position.s3 - out.s3Formula) / out.s3Formula;
+    }
+    return out;
+}
+
+std::string springPositionKey(const SpringPosition& position, int coils) {
+    return detail::numberKey(position.d) + "x" + detail::numberKey(position.D1) + "x" + std::to_string(coils);
+}
+
+kernel::Result<StandardPart> makeSpringAtPosition(StandardFamily family, const std::string& position, int coils) {
+    if (family != StandardFamily::CompressionSpring && family != StandardFamily::ExtensionSpring)
+        return kernel::Result<StandardPart>::failure(kernel::ErrorCode::InvalidInput, "the family is not a spring");
+    const auto found = springPosition(position);
+    if (!found)
+        return kernel::Result<StandardPart>::failure(kernel::ErrorCode::Unsupported,
+                                                     "spring position " + position + " is not in the table spring-position");
+    return makeStandardPart(family, springPositionKey(*found, coils));
 }
 
 }  // namespace bendcore::assembly_v2::fasteners
