@@ -22,7 +22,7 @@
 | `include/bendcore/assembly_v2/standard_data.hpp` | загрузчик: уровни, проверка схемы, версии и отпечатки строк |
 | `scripts/check_standard_data.py` | проверка схем и уникальности |
 
-Старые файлы `data/materials.json` и `data/bending_profiles.json` к этим таблицам не относятся.
+Файл `data/bending_profiles.json` (оснастка трубогибов, не материалы) к этим таблицам не относится. Старый `data/materials.json` (33 записи, другая схема, единицы ГПа, значения без источника) удалён в F5b: ни один файл кода его не читал (`git grep`), установщик Electron не упаковывал каталог `data/` (`package.json`, `build.files` — `dist`, `node_modules`, `package.json`), список марок трубного приложения зашит в `src/ui/TubeDialog.tsx` и `src/ui/NewTubeDialog.tsx`.
 
 | Таблицы | Файлов | Код, который читает |
 |---|---|---|
