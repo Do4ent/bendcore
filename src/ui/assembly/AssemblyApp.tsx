@@ -3070,9 +3070,10 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               state={state}
               activation={activation}
               disabled={state.dragging !== null}
-              onSetTable={(table) => {
+              onSetTable={(change) => {
                 setActivation(null);
-                void run((d) => d.setConfigurationTable(table));
+                // The edit is applied when its turn in the queue comes, to the table as it is then.
+                void run(async (d) => d.setConfigurationTable(change(assemblyTableInput(await d.configurationTable()))));
               }}
               onActivate={(designation) =>
                 void run(async (d) => {

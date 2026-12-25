@@ -12,6 +12,7 @@ import type {
   AssemblyConfigurationTableInfo,
   AssemblyState,
 } from '../../wasm/bendcore_assembly_api.mjs';
+import { editRow, removeColumn, removeRow } from '../modeling/configurationTable';
 import type { RowTable } from '../modeling/configurationTable';
 
 export { addRow, editRow, nextDesignation, removeColumn, removeRow } from '../modeling/configurationTable';
@@ -137,4 +138,40 @@ export function setCell(t: AssemblyTableInput, row: number, column: number, valu
     ...t,
     rows: t.rows.map((r, i) => (i === row ? { ...r, cells: r.cells.map((c, k) => (k === column ? value : c)) } : { ...r, cells: [...r.cells] })),
   };
+}
+
+/**
+ * An edit of the table. The page applies it to the table of the document at the moment the change
+ * runs, not to the one it was made from, so two quick edits keep each other: rows are addressed by
+ * designation and columns by key, an edit of a row or column that no longer exists changes nothing.
+ */
+export type AssemblyTableEdit = (t: AssemblyTableInput) => AssemblyTableInput;
+
+const rowOf = (t: AssemblyTableInput, designation: string): number => t.rows.findIndex((r) => r.designation === designation);
+const columnOf = (t: AssemblyTableInput, key: string): number => t.columns.findIndex((c) => assemblyColumnKey(c) === key);
+
+export function editRowOf(t: AssemblyTableInput, designation: string, field: 'designation' | 'name', value: string): AssemblyTableInput {
+  const i = rowOf(t, designation);
+  return i < 0 ? t : editRow(t, i, field, value);
+}
+
+export function removeRowOf(t: AssemblyTableInput, designation: string): AssemblyTableInput {
+  const i = rowOf(t, designation);
+  return i < 0 ? t : removeRow(t, i);
+}
+
+export function removeColumnOf(t: AssemblyTableInput, key: string): AssemblyTableInput {
+  const k = columnOf(t, key);
+  return k < 0 ? t : removeColumn(t, k);
+}
+
+export function setCellOf(t: AssemblyTableInput, designation: string, key: string, value: string): AssemblyTableInput {
+  const i = rowOf(t, designation);
+  const k = columnOf(t, key);
+  return i < 0 || k < 0 ? t : setCell(t, i, k, value);
+}
+
+/** addColumn that leaves the table unchanged when the column is already there. */
+export function addColumnOnce(t: AssemblyTableInput, column: AssemblyConfigurationColumn): AssemblyTableInput {
+  return columnOf(t, assemblyColumnKey(column)) < 0 ? addColumn(t, column) : t;
 }
