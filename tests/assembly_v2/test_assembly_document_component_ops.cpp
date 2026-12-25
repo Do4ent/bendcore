@@ -478,3 +478,169 @@ TEST(ComponentOps, ReferencesOfSensorsViewsAndFileSurviveRestructuring) {
     EXPECT_TRUE(f.doc.explodedViews()[0].steps[0].nested.empty());
     EXPECT_EQ(f.doc.measurements()[0].saved.a.path, (OccurrencePath{b1}));
 }
+
+// ---------------------------------------------------------------- dissolving leaves no empty definition
+
+TEST(ComponentOps, DissolveRemovesTheDefinitionLeftWithoutOccurrences) {
+    Fixture f;
+    const OccurrenceId b1 = f.addBolt(0, "Болт 1");
+    auto formed = f.doc.formSubassembly({{{b1}}, "Болт-узел", false});
+    ASSERT_TRUE(formed.ok()) << formed.error().message;
+    const std::size_t before = f.doc.liveDefinitionCount();
+    AssemblyHistory history(std::move(f.doc));
+    ASSERT_TRUE(history.dissolveSubassembly({formed.value().occurrence}).ok());
+    EXPECT_EQ(history.document().liveDefinitionCount(), before - 1);
+    EXPECT_FALSE(history.document().hasDefinition(formed.value().definition));
+    auto text = history.document().toJson();
+    ASSERT_TRUE(text.ok()) << text.error().message;
+    auto loaded = AssemblyDocument::fromJson(text.value(), {});
+    ASSERT_TRUE(loaded.ok()) << loaded.error().message;
+    EXPECT_EQ(loaded.value().document.liveDefinitionCount(), before - 1);
+    ASSERT_TRUE(history.undo().ok());
+    EXPECT_EQ(history.document().liveDefinitionCount(), before);
+    EXPECT_TRUE(history.document().hasDefinition(formed.value().definition));
+}
+
+TEST(ComponentOps, DissolveSharedSubassemblyKeepsTheDefinitionCount) {
+    Fixture f;
+    const OccurrenceId b1 = f.addBolt(0, "Болт 1");
+    auto formed = f.doc.formSubassembly({{{b1}}, "Болт-узел", false});
+    ASSERT_TRUE(formed.ok());
+    ASSERT_TRUE(f.doc.addOccurrence(formed.value().definition, Transform::fromTranslation(Vec3(60, 0, 0)), "Второй").ok());
+    const std::size_t before = f.doc.liveDefinitionCount();
+    ASSERT_TRUE(f.doc.dissolveSubassembly({formed.value().occurrence}).ok());
+    // The original stays for the second occurrence; the copy made for dissolving is removed.
+    EXPECT_EQ(f.doc.liveDefinitionCount(), before);
+    EXPECT_TRUE(f.doc.hasDefinition(formed.value().definition));
+}
+
+// ---------------------------------------------------------------- positions of inactive configurations
+
+namespace {
+
+// Rows "01" and "02" without columns; the free bolt stands at x = 0 (base), 50 ("01"), 120 ("02").
+struct ConfiguredBolt {
+    Fixture f;
+    OccurrenceId bolt = 0;
+
+    ConfiguredBolt() {
+        bolt = f.addBolt(0, "Болт");
+        AssemblyConfigurationTable t;
+        t.rows = {{"01", "", {}}, {"02", "", {}}};
+        EXPECT_TRUE(f.doc.setConfigurationTable(t).ok());
+        at("01", 50);
+        at("02", 120);
+        activate("");
+    }
+    void activate(const std::string& name) {
+        auto r = f.doc.activateConfiguration(name);
+        ASSERT_TRUE(r.ok()) << r.error().message;
+    }
+    void at(const std::string& name, double x) {
+        activate(name);
+        EXPECT_TRUE(f.doc.setPlacement(bolt, Transform::fromTranslation(Vec3(x, 0, 0))).ok());
+    }
+};
+
+double boltX(AssemblyDocument& d, const OccurrencePath& path, const std::string& configuration) {
+    auto r = d.activateConfiguration(configuration);
+    EXPECT_TRUE(r.ok()) << (r.ok() ? "" : r.error().message);
+    return world(d, path).position.x();
+}
+
+void expectPositions(AssemblyDocument& d, const OccurrencePath& path, const std::string& what) {
+    EXPECT_NEAR(boltX(d, path, "01"), 50.0, kTol) << what;
+    EXPECT_NEAR(boltX(d, path, "02"), 120.0, kTol) << what;
+    EXPECT_NEAR(boltX(d, path, ""), 0.0, kTol) << what;
+}
+
+}  // namespace
+
+TEST(ComponentOps, InactiveConfigurationPositionsSurviveAFlexibleMoveAndDissolve) {
+    ConfiguredBolt c;
+    expectPositions(c.f.doc, {c.bolt}, "before");
+    auto formed = c.f.doc.formSubassembly({{{c.bolt}}, "Узел", true});
+    ASSERT_TRUE(formed.ok()) << formed.error().message;
+    EXPECT_TRUE(formed.value().lostConfigurations.empty());
+    const OccurrenceId node = formed.value().occurrence;
+    expectPositions(c.f.doc, {node, c.bolt}, "in the flexible subassembly");
+    auto text = c.f.doc.toJson();
+    ASSERT_TRUE(text.ok()) << text.error().message;
+    auto loaded = AssemblyDocument::fromJson(text.value(), {});
+    ASSERT_TRUE(loaded.ok()) << loaded.error().message;
+    expectPositions(loaded.value().document, {node, c.bolt}, "reloaded");
+    ASSERT_TRUE(c.f.doc.dissolveSubassembly({node}).ok());
+    expectPositions(c.f.doc, {c.bolt}, "dissolved");
+}
+
+TEST(ComponentOps, InactiveConfigurationPositionsOfASharedFlexibleSubassemblyAreCopied) {
+    ConfiguredBolt c;
+    auto formed = c.f.doc.formSubassembly({{{c.bolt}}, "Узел", true});
+    ASSERT_TRUE(formed.ok()) << formed.error().message;
+    ASSERT_TRUE(c.f.doc.addOccurrence(formed.value().definition, Transform::fromTranslation(Vec3(0, 200, 0)), "Второй").ok());
+    auto dissolved = c.f.doc.dissolveSubassembly({formed.value().occurrence});
+    ASSERT_TRUE(dissolved.ok()) << dissolved.error().message;
+    ASSERT_EQ(dissolved.value().occurrences.size(), 1u);
+    expectPositions(c.f.doc, {dissolved.value().occurrences[0]}, "copy");
+}
+
+TEST(ComponentOps, MoveIntoARigidSubassemblyNamesTheConfigurationsItCannotKeep) {
+    ConfiguredBolt c;
+    const OccurrenceId other = c.f.addBolt(200, "Другой");
+    auto formed = c.f.doc.formSubassembly({{{other}}, "Жёсткий", false});
+    ASSERT_TRUE(formed.ok()) << formed.error().message;
+    auto moved = c.f.doc.moveOccurrenceTo({c.bolt}, {formed.value().occurrence});
+    ASSERT_TRUE(moved.ok()) << moved.error().message;
+    EXPECT_EQ(moved.value().lostConfigurations, (std::vector<std::string>{"01", "02"}));
+}
+
+TEST(ComponentOps, PlacementAndFixedColumnsOfAMovedComponentBecomePositions) {
+    Fixture f;
+    const OccurrenceId bolt = f.addBolt(0, "Болт");
+    AssemblyConfigurationTable t;
+    t.columns = {{AssemblyColumnKind::Placement, bolt}, {AssemblyColumnKind::Fixed, bolt}};
+    t.rows = {{"01", "", {"50 0 0 0 0 0", "1"}}, {"02", "", {"120 0 0 0 0 0", "0"}}};
+    ASSERT_TRUE(f.doc.setConfigurationTable(t).ok());
+    auto formed = f.doc.formSubassembly({{{bolt}}, "Узел", true});
+    ASSERT_TRUE(formed.ok()) << formed.error().message;
+    const OccurrenceId node = formed.value().occurrence;
+    EXPECT_TRUE(f.doc.configurationTable().columns.empty());
+    auto text = f.doc.toJson();
+    ASSERT_TRUE(text.ok()) << text.error().message;
+    auto loaded = AssemblyDocument::fromJson(text.value(), {});
+    ASSERT_TRUE(loaded.ok()) << loaded.error().message;
+    AssemblyDocument& back = loaded.value().document;
+    expectPositions(back, {node, bolt}, "reloaded");
+    const auto fixedIn = [&](const std::string& name) {
+        EXPECT_TRUE(back.activateConfiguration(name).ok());
+        const auto& poses = back.findOccurrence(node)->flexComponents;
+        auto it = poses.find({bolt});
+        return it != poses.end() && it->second.fixed;
+    };
+    EXPECT_TRUE(fixedIn("01"));
+    EXPECT_FALSE(fixedIn("02"));
+    EXPECT_FALSE(fixedIn(""));
+}
+
+// ---------------------------------------------------------------- assembly features and hole series
+
+TEST(ComponentOps, AssemblyFeatureTargetsFollowAMovedComponent) {
+    Fixture f;
+    AssemblyFeature cutFeature;
+    cutFeature.kind = AssemblyFeatureKind::Cut;
+    cutFeature.targets = {{f.plate}};
+    cutFeature.placement.origin = Vec3(30, 0, 0);
+    cutFeature.width = 8;
+    cutFeature.height = 8;
+    auto id = f.doc.addAssemblyFeature(cutFeature);
+    ASSERT_TRUE(id.ok()) << id.error().message;
+    ASSERT_EQ(f.doc.assemblyFeatureStatus().value()[0].machined, 1);
+    auto formed = f.doc.formSubassembly({{{f.plate}}, "Узел", true});
+    ASSERT_TRUE(formed.ok()) << formed.error().message;
+    const OccurrenceId node = formed.value().occurrence;
+    EXPECT_EQ(f.doc.assemblyFeatures()[0].targets, (std::vector<OccurrencePath>{{node, f.plate}}));
+    EXPECT_EQ(f.doc.assemblyFeatureStatus().value()[0].machined, 1);
+    ASSERT_TRUE(f.doc.dissolveSubassembly({node}).ok());
+    EXPECT_EQ(f.doc.assemblyFeatures()[0].targets, (std::vector<OccurrencePath>{{f.plate}}));
+    EXPECT_EQ(f.doc.assemblyFeatureStatus().value()[0].machined, 1);
+}
