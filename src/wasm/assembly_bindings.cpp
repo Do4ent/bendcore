@@ -1037,6 +1037,7 @@ val externalChangesToJs(const a::AssemblyDocument& doc) {
         x.set("definition", static_cast<double>(c.definition));
         x.set("name", c.name);
         x.set("source", c.source);
+        x.set("kind", std::string(c.kind == a::DefinitionKind::Part ? "part" : "assembly"));
         x.set("state", std::string(a::toString(c.state)));
         x.set("message", c.message);
         list.call<void>("push", x);
@@ -1924,7 +1925,10 @@ a::PartResolver memoryPartResolver() {
         auto doc = m::PartDocument::fromJson(it->second.text, registry());
         if (!doc) return doc.error();
         auto data = configuration.empty() ? a::partDataFromDocument(doc.value()) : a::partDataFromDocument(doc.value(), configuration);
-        if (data) data.value().document = std::make_shared<const std::string>(it->second.text);
+        if (data) {
+            data.value().document = std::make_shared<const std::string>(it->second.text);
+            data.value().sourceHash = a::sourceTextHash(it->second.text);
+        }
         return data;
     };
 }
@@ -1946,6 +1950,13 @@ const PartSource& registerPartSource(const std::string& name, const std::string&
 a::LoadOptions memoryLoadOptions() {
     a::LoadOptions o;
     o.parts = memoryPartResolver();
+    // Text of a registered part document (the "file" of the part): read without parsing, the hash is compared.
+    o.partText = [](const std::string& source) -> k::Result<std::string> {
+        auto it = partSources().find(source);
+        if (it == partSources().end())
+            return k::Error{k::ErrorCode::IoError, "part source '" + source + "' is not registered (registerPartSource)"};
+        return it->second.text;
+    };
     o.assemblies = [](const std::string& source) -> k::Result<std::string> {
         auto it = sources().find(source);
         if (it == sources().end()) {
@@ -4592,6 +4603,30 @@ val asmReloadSubassembly(std::uint32_t handle, std::uint32_t definition) {
         }
         out.set("broken", broken);
         return success(out);
+    });
+}
+
+val replaceReportToJs(const a::ReplaceReport& r) {
+    val out = val::object();
+    out.set("kept", idArray(r.kept));
+    out.set("remapped", idArray(r.remapped));
+    val broken = val::array();
+    for (const auto& [mate, reason] : r.broken) {
+        val b = val::object();
+        b.set("mate", static_cast<double>(mate));
+        b.set("reason", reason);
+        broken.call<void>("push", b);
+    }
+    out.set("broken", broken);
+    return out;
+}
+
+// Reads the registered file of a part again (changed outside, see asmExternalChanges): geometry, mates and the
+// hash of the text; one undo step. {kept, remapped, broken}.
+val asmReloadPart(std::uint32_t handle, std::uint32_t definition) {
+    return withSession(handle, [&](Session& s) {
+        requireNoDrag(s);
+        return success(replaceReportToJs(take(s.history.reloadPart(definition, memoryLoadOptions()))));
     });
 }
 
@@ -7530,6 +7565,7 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmSourceSaved", &asmSourceSaved);
     emscripten::function("asmExternalChanges", &asmExternalChanges);
     emscripten::function("asmReloadSubassembly", &asmReloadSubassembly);
+    emscripten::function("asmReloadPart", &asmReloadPart);
     emscripten::function("asmRemoveOccurrence", &asmRemoveOccurrence);
     emscripten::function("asmSetOccurrence", &asmSetOccurrence);
     emscripten::function("asmSetProperties", &asmSetProperties);

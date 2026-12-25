@@ -2302,6 +2302,9 @@ export class AssemblyKernel {
   /** A trajectory as a sketch curve (docs/assembly/MOTION.md): interpolated splines through fixed points of the plane. */
   traceSketch(spec: TraceSketchSpec): TraceSketchResult;
   registerSource(name: string, text: string): void;
+  /** Time spent in the module by call since the last reset (the opening profile of the page). */
+  callTimings(): { name: string; calls: number; totalMs: number; maxMs: number }[];
+  resetCallTimings(): void;
   importStepSet(files: ProjectFile[], mainName: string): AssemblyDocumentHandle;
   projectInspect(files: ProjectFile[]): ProjectInspection;
   projectRename(files: ProjectFile[], from: string, to: string): ProjectChange;

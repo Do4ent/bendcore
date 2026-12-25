@@ -100,6 +100,9 @@ public:
                                                               const LoadOptions& options = {},
                                                               const SaveOptions& saveOptions = {});
     kernel::Result<SubassemblyCommitReport> reloadSubassembly(DefinitionId id, const LoadOptions& options);
+    // Перечитывание файла детали (шаг «Reload part», AssemblyDocument::reloadPart): геометрия, сопряжения и
+    // хэш файла; отпечаток не изменился — обновляется только хэш.
+    kernel::Result<ReplaceReport> reloadPart(DefinitionId id, const LoadOptions& options);
 
     // Деталь в контексте сборки (docs/assembly/IN_CONTEXT.md): новая деталь на грани, запись правленной детали и
     // перестроение по требованию — шаги отмены («New part in context», «Edit part in context», «Rebuild in context»);

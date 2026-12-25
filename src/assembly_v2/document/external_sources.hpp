@@ -15,4 +15,9 @@ LoadOptions nestedOptions(const LoadOptions& outer, const std::string& dir);
 // Document of an external subassembly by "<path>[#<configuration>]"; sourceHash is set.
 kernel::Result<LoadedAssembly> loadExternal(const std::string& sourceWithConfiguration, const LoadOptions& options);
 
+// Fingerprint of a part shape (counts, area, volume, box) as JSON text, and the first difference of two
+// fingerprints (empty: the geometry is the same within kFingerprintTolerance).
+std::string geometryFingerprint(const TopoDS_Shape& shape, const kernel::TopologyIndex& topology);
+std::string geometryFingerprintDifference(const std::string& saved, const std::string& current);
+
 }  // namespace bendcore::assembly_v2::detail

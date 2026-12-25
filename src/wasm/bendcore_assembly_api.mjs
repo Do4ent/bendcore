@@ -33,6 +33,20 @@ function unwrap(result) {
   return result.value;
 }
 
+// Time the module spent in each call (page measurements of the opening of a file, docs/qa/PERFORMANCE.md, section 11.6).
+const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+const callTimes = new Map();
+function noteCall(name, ms) {
+  const t = callTimes.get(name);
+  if (t) {
+    t.calls += 1;
+    t.totalMs += ms;
+    if (ms > t.maxMs) t.maxMs = ms;
+  } else {
+    callTimes.set(name, { name, calls: 1, totalMs: ms, maxMs: ms });
+  }
+}
+
 export class AssemblyDocumentHandle {
   #module;
   #handle;
@@ -53,7 +67,12 @@ export class AssemblyDocumentHandle {
 
   #call(name, ...args) {
     if (this.#handle === 0) throw new KernelError('Disposed', `${name}() called on a disposed assembly`);
-    return unwrap(this.#module[name](this.#handle, ...args));
+    const started = now();
+    try {
+      return unwrap(this.#module[name](this.#handle, ...args));
+    } finally {
+      noteCall(name, now() - started);
+    }
   }
 
   /** Releases the document, its history and its cached meshes. Idempotent. */
@@ -1184,10 +1203,21 @@ export class AssemblyKernel {
     return new AssemblyDocumentHandle(this.#module, unwrap(this.#module.asmCreate(name)));
   }
 
+  /** Time spent in the module by call since the last reset: [{ name, calls, totalMs, maxMs }]. */
+  callTimings() {
+    return [...callTimes.values()].map((t) => ({ ...t }));
+  }
+
+  resetCallTimings() {
+    callTimes.clear();
+  }
+
   /** Loads an assembly file; returns { document, report }. */
   loadDocument(json, options = {}) {
     if (typeof json !== 'string') throw new KernelError('InvalidInput', 'loadDocument expects a JSON string');
+    const started = now();
     const loaded = unwrap(this.#module.asmLoadWith(json, options));
+    noteCall('asmLoadWith', now() - started);
     return { document: new AssemblyDocumentHandle(this.#module, loaded.handle), report: loaded.report };
   }
 

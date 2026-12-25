@@ -196,6 +196,21 @@ Result<SubassemblyCommitReport> AssemblyHistory::reloadSubassembly(DefinitionId 
     return report;
 }
 
+Result<ReplaceReport> AssemblyHistory::reloadPart(DefinitionId id, const LoadOptions& options) {
+    ReplaceReport report;
+    auto s = apply(
+        "Reload part",
+        [&](AssemblyDocument& d) -> Status {
+            auto r = d.reloadPart(id, options.parts);
+            if (!r) return r.error();
+            report = std::move(r).value();
+            return std::monostate{};
+        },
+        options_.solveAfterEdit);
+    if (!s) return s.error();
+    return report;
+}
+
 void AssemblyHistory::sourceSaved(const std::string& source, std::string_view text) {
     auto mark = [&](AssemblyDocument& d) {
         const auto it = d.pendingSources().find(source);

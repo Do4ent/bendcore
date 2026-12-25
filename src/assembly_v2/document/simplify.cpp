@@ -104,22 +104,20 @@ Result<std::vector<Exclusion>> evaluate(const AssemblyDocument& doc, const std::
         candidates.push_back(i);
     }
     if (!rules.excludeInternal) return out;
-    // Visibility among the remaining parts, on the coarsest level of detail.
+    // Visibility among the remaining parts, on the coarsest level of detail: a software ID buffer along the 26
+    // directions (visibility.hpp); the part that gets no pixel is internal.
     std::vector<std::vector<Triangle>> surfaces(candidates.size());
-    std::vector<Triangle> all;
     for (std::size_t k = 0; k < candidates.size(); ++k) {
         const PlacedOccurrence& p = placed[candidates[k]];
         const auto cache = doc.geometryCache(p.definition);
         if (!cache)
             return Error{ErrorCode::InvalidInput, "part '" + doc.definitionInfo(p.definition).name + "' has no geometry"};
         appendTriangles(cache->lods.back(), p.world, surfaces[k]);
-        all.insert(all.end(), surfaces[k].begin(), surfaces[k].end());
     }
-    const TriangleBvh scene(std::move(all));
+    const std::vector<bool> seen = visibleSurfaces(surfaces);
     for (std::size_t k = 0; k < candidates.size(); ++k) {
         const PlacedOccurrence& p = placed[candidates[k]];
-        if (!listed(rules.keep, p.path) && !visibleFromOutside(scene, surfaces[k], 96))
-            out.push_back({p.path, ExclusionReason::Internal});
+        if (!listed(rules.keep, p.path) && !seen[k]) out.push_back({p.path, ExclusionReason::Internal});
     }
     return out;
 }
@@ -199,14 +197,20 @@ Result<std::vector<bool>> invisibleFaces(const TopoDS_Shape& shape, const TopToo
     if (!index) return index.error();
     std::vector<Triangle> all;
     appendTriangles(mesh.value(), Transform::identity(), all);
-    const TriangleBvh scene(all);
-    std::vector<bool> out(static_cast<std::size_t>(faces.Extent()), false);
+    // Every face is a surface of the ID buffer; the faces that get no pixel are invisible.
+    std::vector<std::vector<Triangle>> surfaces;
+    std::vector<std::size_t> faceOf;
     for (const kernel::FaceSpan& span : mesh.value().faceSpans) {
-        const std::vector<Triangle> surface(all.begin() + span.firstIndex / 3,
-                                            all.begin() + (span.firstIndex + span.indexCount) / 3);
+        std::vector<Triangle> surface(all.begin() + span.firstIndex / 3, all.begin() + (span.firstIndex + span.indexCount) / 3);
         const int i = faces.FindIndex(index.value().faces().at(span.faceIndex).face);
-        if (i > 0 && !surface.empty()) out[static_cast<std::size_t>(i - 1)] = !visibleFromOutside(scene, surface, 64);
+        if (i > 0 && !surface.empty()) {
+            faceOf.push_back(static_cast<std::size_t>(i - 1));
+            surfaces.push_back(std::move(surface));
+        }
     }
+    const std::vector<bool> seen = visibleSurfaces(surfaces);
+    std::vector<bool> out(static_cast<std::size_t>(faces.Extent()), false);
+    for (std::size_t k = 0; k < surfaces.size(); ++k) out[faceOf[k]] = !seen[k];
     return out;
 }
 

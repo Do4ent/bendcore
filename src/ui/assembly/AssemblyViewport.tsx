@@ -26,6 +26,7 @@ import type { MeasureOverlay } from '../kernel/KernelViewport';
 import { shouldReframeInstances } from '../kernel/autoFrame';
 import { InstanceBatches } from './batches';
 import { boxSelectPart } from './boxParts';
+import { openProfile } from './openProfile';
 import { shouldBatch } from './lod';
 import { buildReferenceMesh, referenceMeshHit } from '../kernel/referenceMeshObject';
 import type { MeshPick, ReferenceMeshDisplay } from '../kernel/referenceMeshObject';
@@ -422,6 +423,7 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
         renderer.domElement.parentElement?.setAttribute('data-lod', st.levels.join(','));
       }
       renderer.render(scene, camera);
+      openProfile.mark('frame');
       // Time of the last frame on the page thread (distribution of the batches and draw calls).
       renderer.domElement.parentElement?.setAttribute('data-render-ms', (performance.now() - started).toFixed(1));
       const label = stateRef.current?.label;
@@ -999,6 +1001,7 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
       }
     }
     state.batches.set(items, meshes);
+    if (items.length > 0 || state.instances.size > 0) openProfile.mark('viewportEffect');
     if (!state.framed && (state.instances.size > 0 || items.length > 0)) state.framed = frame(state);
     else if (state.framed && added.length > 0) {
       // An operation added instances (a pattern, fasteners) the camera does not show: show all.

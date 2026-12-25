@@ -55,6 +55,8 @@ import { ClearancePanel, CoaxialityPanel, MassPanel } from './AnalysisPanels';
 import { ComparePanel, SensorsPanel, VisualizationPanel } from './LevelTwoPanels';
 import { MotionPanel } from './MotionPanel';
 import { useMotionStudy } from './useMotionStudy';
+import { openProfile } from './openProfile';
+import type { OpenProfileReport } from './openProfile';
 import { browserVideoFormats } from './videoExport';
 import { ComponentOpsPanel } from './ComponentOpsPanel';
 import type { PendingCopy } from './ComponentOpsPanel';
@@ -248,8 +250,24 @@ declare global {
       fixComponent(id: number): Promise<void>;
       /** Adds a mate (end-to-end tests of the adaptive parts). */
       addMate(spec: MateSpec): Promise<void>;
+      /**
+       * Stages of the last opening of a file (docs/qa/PERFORMANCE.md, section 11.6): the page's own stages and the time
+       * the module spent in each call in the worker (the difference of the two is the passage of the result).
+       */
+      openProfile(): Promise<{ page: OpenProfileReport; worker: { name: string; calls: number; totalMs: number; maxMs: number }[] }>;
+      /** Sets the keyframe animation (a document edit; end-to-end tests of the motion frames). */
+      setAnimation(animation: Parameters<AssemblyDocumentHandle['setAnimation']>[0]): Promise<void>;
       /** Resolves when no kernel call is in flight and the page has rendered the last result. */
       idle(): Promise<void>;
+      /**
+       * PNG frames of the motion run or of the keyframe animation (scripts/render_motion_frames.mjs, docs/assembly/MOTION.md):
+       * `plan` gives the times of the frames at `fps` (ceil(T * fps) + 1, both ends), `frame` draws the state at a time and
+       * returns the canvas as a PNG data URL, read in the same task as the draw call.
+       */
+      motionFrames: {
+        plan(fps: number, source: 'run' | 'animation'): { duration: number; times: number[] };
+        frame(time: number, source: 'run' | 'animation'): Promise<{ png: string; width: number; height: number }>;
+      };
     };
   }
 }
@@ -568,7 +586,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     async (opts: { explode?: { view: number | null; progress: number }; panel?: PanelId; bomMode?: 'flat' | 'structured' } = {}) => {
       const doc = docRef.current;
       if (!doc) return;
-      const st = await doc.state();
+      const st = await openProfile.time('state', () => doc.state());
       if (docRef.current !== doc) return;
       // World meshes of the reference meshes, fetched again when the placement changed.
       const cache = refCacheRef.current;
@@ -588,13 +606,15 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       setState(st);
       const ex = opts.explode ?? explode;
       const view = ex.view !== null && ex.view < st.explodedViews.length ? ex.view : null;
-      const tess = await doc.tessellate({
-        params: MESH_PARAMS,
-        // Cached meshes with levels of detail: lightweight documents and the panel's choice.
-        lod: largeCacheRef.current || st.pendingGeometry > 0,
-        skip: Object.keys(meshesRef.current),
-        ...(view !== null ? { view, progress: ex.progress } : {}),
-      });
+      const tess = await openProfile.time('tessellate', () =>
+        doc.tessellate({
+          params: MESH_PARAMS,
+          // Cached meshes with levels of detail: lightweight documents and the panel's choice.
+          lod: largeCacheRef.current || st.pendingGeometry > 0,
+          skip: Object.keys(meshesRef.current),
+          ...(view !== null ? { view, progress: ex.progress } : {}),
+        }),
+      );
       const used = new Set(tess.occurrences.map((o) => o.mesh).filter((k): k is string => !!k));
       const next: Record<string, KernelMesh> = {};
       for (const k of used) next[k] = tess.meshes[k] ?? meshesRef.current[k];
@@ -679,7 +699,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
           setCoaxiality(null);
           setSelectedCoaxial(null);
           await refreshRef.current(opts);
-          await takeSnapshot(doc).catch(() => undefined);
+          await openProfile.time('snapshot', () => takeSnapshot(doc).catch(() => undefined));
           autoRecoverRef.current = true;
           return true;
         } catch (e) {
@@ -1000,13 +1020,17 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   };
 
   const onOpen = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = await readFiles(e.target.files);
+    openProfile.begin();
+    await kernelRef.current?.root.resetCallTimings();
+    const files = await openProfile.time('readFiles', () => readFiles(e.target.files));
     e.target.value = '';
     if (!kernel || files.length === 0) return;
     try {
-      await registerLibrary(kernel.root);
-      // Every chosen file is available as a subassembly source; the first one is opened.
-      for (const f of files) if (!f.bytes) await registerSource(kernel.root, f.name, f.text);
+      await openProfile.time('registerSources', async () => {
+        await registerLibrary(kernel.root);
+        // Every chosen file is available as a subassembly source; the first one is opened.
+        for (const f of files) if (!f.bytes) await registerSource(kernel.root, f.name, f.text);
+      });
       const opened = files[0].file;
       if (!opened) throw new Error(t('exchange.unknownFormat', { name: files[0].name }));
       const stored = opened.journal ? unpackJournal(opened.journal, opened.text) : null;
@@ -1028,7 +1052,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
         // The report of loading the base (sources that are missing); a snapshot load replaced it.
         report = loadReportRef.current ?? (await r.client.root.loadDocument(opened.text, loadOptionsOf(opened.text))).report;
       } else {
-        const loaded = await kernel.root.loadDocument(opened.text, loadOptionsOf(opened.text));
+        const loaded = await openProfile.time('loadDocument', () => kernel.root.loadDocument(opened.text, loadOptionsOf(opened.text)));
         setLargeCache(loadOptionsOf(opened.text).lightweight);
         setExcluded(null);
         doc = loaded.document;
@@ -1037,7 +1061,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       partsRef.current = [];
       baselineRef.current = restored !== null;
       replaceDocument(doc, opened.text, true, restored?.record ?? null);
-      await run(() => undefined, { explode: { view: null, progress: 0 } });
+      await openProfile.time('refresh', () => run(() => undefined, { explode: { view: null, progress: 0 } }));
       const missing = report.sources.filter((s) => s.status === 'Missing' || s.status === 'AssemblyMissing');
       if (missing.length) setError({ code: t('assembly.sourceError'), message: missing.map((s) => `${s.source}: ${s.message}`).join('; ') });
       else setError(null);
@@ -1314,6 +1338,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     },
     fail,
   });
+  const motionRef = useRef(motion);
+  motionRef.current = motion;
   const videoFormats = useMemo(() => browserVideoFormats(), []);
   const exportVideo = async (format: { mime: string; extension: 'webm' | 'mp4' }) => {
     const blob = await motion.exportVideo(format, state?.animation.fps ?? 30);
@@ -2032,6 +2058,10 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       worldToClient: (x, y, z) => viewportRef.current?.worldToClient(x, y, z) ?? null,
       faceClientPoint: (path, face) => viewportRef.current?.faceClientPoint(path, face) ?? null,
       idle: () => waitIdle(() => [kernelRef.current]),
+      motionFrames: {
+        plan: (fps, source) => motionRef.current!.framePlan(fps, source),
+        frame: (time, source) => motionRef.current!.frameImage(time, source),
+      },
       pickFace: async (path, index) => {
         await onPickRef.current?.({ path, kind: 'face', index, point: [0, 0, 0] } as AssemblyPick);
       },
@@ -2043,6 +2073,10 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       },
       addMate: async (spec) => {
         await run((d) => d.addMate(spec));
+      },
+      openProfile: async () => ({ page: openProfile.report(), worker: (await kernelRef.current?.root.callTimings()) ?? [] }),
+      setAnimation: async (animation) => {
+        await run((d) => d.setAnimation(animation));
       },
       faces: async (path) => {
         const doc = docRef.current;
