@@ -1184,6 +1184,11 @@ export class AssemblyKernel {
     return unwrap(this.#module.asmRegisterPartSource(name, text));
   }
 
+  /** The text of a part document registered by registerPartSource, or null (DefinitionInfo.partSource is its name). */
+  partSourceText(name) {
+    return unwrap(this.#module.asmPartSourceText(name));
+  }
+
   /** A trajectory as a sketch curve: { points, times?, origin?, xAxis?, normal?, tolerance? } -> { points, sketch, ... }. */
   traceSketch(spec) {
     return unwrap(this.#module.asmTraceSketch(traceSpec(spec)));

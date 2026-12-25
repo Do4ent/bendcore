@@ -2816,6 +2816,15 @@ val asmRegisterSource(std::string name, std::string text) {
     return success(val(true));
 }
 
+// The text of a registered part document; null when the name is not registered. (DefinitionInfo.partSource
+// is the name, the project set needs the text.)
+val asmPartSourceText(std::string name) {
+    return guarded([&] {
+        const auto it = partSources().find(name);
+        return success(it == partSources().end() ? val::null() : val(it->second.text));
+    });
+}
+
 // A part document whose configurations components may use: {configurations: [{designation,
 // fullDesignation, name}]}.
 val asmRegisterPartSource(std::string name, std::string text) {
@@ -7506,6 +7515,7 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmRegisterSource", &asmRegisterSource);
     emscripten::function("asmCreate", &asmCreate);
     emscripten::function("asmRegisterPartSource", &asmRegisterPartSource);
+    emscripten::function("asmPartSourceText", &asmPartSourceText);
     emscripten::function("asmDescribeLibraryPart", &libraryPartDescribe);
     emscripten::function("asmApplyLibraryTable", &libraryApplyTable);
     emscripten::function("asmLoad", &asmLoad);

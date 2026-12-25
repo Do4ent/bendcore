@@ -35,7 +35,7 @@ const near = (a, b, rel = 1e-7) => assert.ok(Math.abs(a - b) <= rel * Math.abs(b
 describe('standard parts', () => {
   test('the catalogue lists every family as unverified', () => {
     const catalog = kernel.standardPartCatalog();
-    assert.equal(catalog.length, 31);
+    assert.equal(catalog.length, 32);
     for (const f of catalog) {
       assert.equal(f.verified, false, f.id);
       assert.ok(f.designations.length > 0, f.id);
@@ -134,6 +134,9 @@ describe('standard parts', () => {
     // Applying the table again to the result gives the same document.
     assert.equal(kernel.applyLibraryTable(text, table, source), text);
     kernel.registerPartSource(source, text);
+    // DefinitionInfo.partSource is the name of the source; its text is read by name (the project set needs it).
+    assert.equal(kernel.partSourceText(source), text);
+    assert.equal(kernel.partSourceText('library/нет.part.json'), null);
     const doc = kernel.createDocument('Washers');
     const sizes = { Ш6: [12, 6.4, 1.6], Ш8: [16, 8.4, 1.6], Ш10: [20, 10.5, 2] };
     const expected = [];
@@ -143,6 +146,7 @@ describe('standard parts', () => {
       first = false;
       expected.push((Math.PI / 4) * (D * D - d * d) * s);
     }
+    assert.ok(doc.state().definitions.some((d) => d.partSource === source));
     const volumes = doc.bom().rows.map((r) => r.unitVolume).sort((x, y) => x - y);
     expected.sort((x, y) => x - y);
     for (let k = 0; k < 3; k += 1) near(volumes[k], expected[k]);

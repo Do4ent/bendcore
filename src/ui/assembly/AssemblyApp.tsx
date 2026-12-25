@@ -1218,7 +1218,9 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     addedRef.current = added;
     const text = await doc.save();
     const st = await doc.state();
-    const gathered = gatherProject(st.name, text, st.definitions, partsRef.current, added, userLibraryRef.current.length > 0 ? exportLibrary(userLibraryRef.current) : null);
+    // DefinitionInfo.partSource is the name of a registered source: gatherProject needs its text.
+    const definitions = await Promise.all(st.definitions.map(async (d) => (d.partSource ? { ...d, partSource: await kernel!.root.partSourceText(d.partSource) } : d)));
+    const gathered = gatherProject(st.name, text, definitions, partsRef.current, added, userLibraryRef.current.length > 0 ? exportLibrary(userLibraryRef.current) : null);
     // Parts stored in the assembly get the reference to their document file.
     const files = gathered.bindings.length > 0 ? (await kernel!.root.projectBind(gathered.files, gathered.bindings)).files : gathered.files;
     await applyProjectData(files);
@@ -1267,9 +1269,11 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     baselineRef.current = false;
     replaceDocument(loaded.document, rootText);
     const st = await loaded.document.state();
-    partsRef.current = st.definitions
-      .filter((d) => d.kind === 'part' && d.source && !d.external && d.partSource)
-      .map((d) => ({ definition: d.id, name: d.source.split('#')[0].replace(/^.*\//, ''), text: d.partSource! }));
+    partsRef.current = await Promise.all(
+      st.definitions
+        .filter((d) => d.kind === 'part' && d.source && !d.external && d.partSource)
+        .map(async (d) => ({ definition: d.id, name: d.source.split('#')[0].replace(/^.*\//, ''), text: (await k.partSourceText(d.partSource!)) ?? '' })),
+    );
     await run(() => undefined, { explode: { view: null, progress: 0 } });
     const missing = loaded.report.sources.filter((s) => s.status === 'Missing' || s.status === 'AssemblyMissing' || s.status === 'MissingEmbedded');
     if (missing.length) setError({ code: t('assembly.sourceError'), message: missing.map((s) => `${s.source}: ${s.message}`).join('; ') });

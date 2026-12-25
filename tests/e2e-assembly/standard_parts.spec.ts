@@ -134,6 +134,21 @@ test('the library is exported to a file, cleared and imported back; a table of s
   await page.getByTestId('library-insert').click();
   await expect.poll(async () => (await pageState(page)).state?.occurrences.length).toBe(1);
   expect((await pageState(page)).error).toBeFalsy();
+  // The library goes into the project set as a data file and the packaging takes it.
+  await page.getByTestId('tab-project').click();
+  await page.getByTestId('project-gather').click();
+  await expect(page.locator('[data-testid="project-files"] tr[data-path="library.bclib.json"]')).toBeVisible();
+  const [zip] = await Promise.all([page.waitForEvent('download'), page.getByTestId('project-pack').click()]);
+  const archive = test.info().outputPath('project.zip');
+  await zip.saveAs(archive);
+  expect(fs.readFileSync(archive).includes(Buffer.from('library.bclib.json'))).toBe(true);
+  // The packed project opens again without missing sources: the washer of size Ш8 is there.
+  await page.getByTestId('assembly-new').click();
+  await expect.poll(async () => (await pageState(page)).state?.occurrences.length).toBe(0);
+  await page.getByTestId('project-unpack-input').setInputFiles(archive);
+  await expect.poll(async () => (await pageState(page)).state?.occurrences.length).toBe(1);
+  expect((await pageState(page)).error).toBeNull();
+  await page.getByTestId('tab-standard').click();
   // Export, clear the storage, import the exported file: the same item.
   const [download] = await Promise.all([page.waitForEvent('download'), page.getByTestId('library-export').click()]);
   const exported = path.join(test.info().outputDir, 'library.bclib.json');

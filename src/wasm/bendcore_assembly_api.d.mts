@@ -738,7 +738,7 @@ export interface DefinitionInfo {
   configuration: string;
   /** Pattern features of the part document (for patterns with kind 'feature' and partPattern). */
   partPatterns: { feature: string; label: string; type: string; copies: number }[];
-  /** Registered part document of the definition (registerPartSource), or null. */
+  /** Name of the registered part document of the definition (registerPartSource; its text: partSourceText), or null. */
   partSource: string | null;
   /** Mirrored part (GOST 2.113 execution) and the derived part linking it to the source definition. */
   mirror?: { source: number; plane: string; derived: boolean };
@@ -2311,6 +2311,8 @@ export class AssemblyKernel {
   projectUnpack(bytes: Uint8Array): { root: string; files: ProjectFile[] };
   /** Part document whose configurations components may use. */
   registerPartSource(name: string, text: string): { configurations: PartConfigurationInfo[] };
+  /** The text of a part document registered by registerPartSource, or null. */
+  partSourceText(name: string): string | null;
   /** Checks that a part document is a library part: sizes (configurations) and mate references. */
   describeLibraryPart(text: string): LibraryPartDescription;
   /**
