@@ -125,3 +125,100 @@ test('dimension chain: construction, tolerances, both methods, export', async ({
   await expect(page.getByTestId('chain-editor')).toHaveCount(0);
   expect((await pageState(page)).error).toBeNull();
 });
+
+// Planar chain by hand: three shafts at (0,0), (40,0) and (40,30), the closing link is the diagonal 50 mm. Independent
+// reference (hand calculation): xi = 0.8 and 0.6, T = 0.8*0.1 + 0.6*0.2 = 0.2; the same IT grade for all links with
+// 0.8*IT(40) + 0.6*IT(30) <= 0.2 is IT10 (100 and 84 um: 0.1304 mm), IT11 gives 0.206 mm.
+function planarFile(): string {
+  const script = `
+    import fs from 'fs';
+    const dir = ${JSON.stringify(assemblyDir)};
+    const api = await import(dir + '/bendcore_assembly_api.mjs');
+    const assembly = await api.loadAssembly((await import(dir + '/bendcore_assembly.mjs')).default);
+    const doc = assembly.createDocument('Planar');
+    const data = fs.readFileSync(${JSON.stringify(path.join(root, 'tests/assembly-fixtures/shaft.json'))}, 'utf8');
+    for (const [name, x, y] of [['S0', 0, 0], ['S1', 40, 0], ['S2', 40, 30]])
+      doc.insertPart({ name, format: 'part-json', data, placement: { position: [x, y, 0] } });
+    process.stdout.write(doc.save());
+    doc.dispose();
+  `;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { maxBuffer: 1 << 28, encoding: 'utf8' });
+  if (run.status !== 0) throw new Error(run.stderr);
+  const dir = path.join(root, 'test-results/assembly');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'chain_planar.bcasm.json');
+  fs.writeFileSync(file, run.stdout);
+  return file;
+}
+
+async function pickShaft(page: Page, occurrence: number, button: string) {
+  await page.evaluate(async (occurrence) => {
+    const faces = await window.bendcoreAssembly!.faces([occurrence]);
+    const f = faces.find((e) => e.entity?.type === 'cylinder');
+    if (!f) throw new Error('no cylindrical face');
+    await window.bendcoreAssembly!.pickFace([occurrence], f.index);
+  }, occurrence);
+  await page.getByTestId(button).click();
+}
+
+test('planar dimension chain: manual links, xi, inverse problem applied by the button', async ({ page }) => {
+  const file = planarFile();
+  await page.goto('/');
+  await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
+  await page.getByTestId('open-input').setInputFiles(file);
+  await expect.poll(async () => (await pageState(page)).state?.occurrences.length).toBe(3);
+  const [s0, s1, s2] = (await pageState(page)).state!.occurrences.map((o) => o.id);
+
+  await page.getByTestId('tab-chain').click();
+  await page.getByTestId('chain-type').selectOption('planar');
+  await expect(page.getByTestId('chain-build')).toBeDisabled();
+  await pickShaft(page, s0, 'chain-take-a');
+  await pickShaft(page, s2, 'chain-take-b');
+  await page.getByTestId('chain-empty').click();
+  await expect(page.getByTestId('chain-editor')).toBeVisible();
+  await expect(page.getByTestId('chain-closing')).toContainText('50.0000');
+
+  await pickShaft(page, s0, 'chain-take-from');
+  await pickShaft(page, s1, 'chain-take-to');
+  await page.getByTestId('chain-add-link').click();
+  await pickShaft(page, s1, 'chain-take-from');
+  await pickShaft(page, s2, 'chain-take-to');
+  await page.getByTestId('chain-add-link').click();
+  await expect(page.getByTestId('chain-link')).toHaveCount(2);
+  await expect(page.getByTestId('chain-xi-0')).toContainText('0.8000');
+  await expect(page.getByTestId('chain-xi-1')).toContainText('0.6000');
+
+  const limits = async (i: number, upper: string, lower: string) => {
+    await page.getByTestId(`chain-kind-${i}`).selectOption('limits');
+    await page.getByTestId(`chain-upper-${i}`).fill(upper);
+    await page.getByTestId(`chain-lower-${i}`).fill(lower);
+  };
+  await limits(0, '0.05', '-0.05');
+  await limits(1, '0.1', '-0.1');
+  await page.getByTestId('chain-apply').click();
+  await expect(page.getByTestId('chain-maxMin').locator('td').nth(3)).toHaveText('0.2000');
+  await expect(page.getByTestId('chain-probabilistic').locator('td').nth(3)).toHaveText(Math.sqrt(0.08 ** 2 + 0.12 ** 2).toFixed(4));
+
+  // The angular tolerance of the second link is a term of its own: 30 sin(53.13 deg) * 0.2 deg = 0.0838 mm.
+  await page.getByTestId('chain-angle-upper-1').fill('0.1');
+  await page.getByTestId('chain-angle-lower-1').fill('-0.1');
+  await page.getByTestId('chain-apply').click();
+  await expect(page.getByTestId('chain-angle-term')).toHaveCount(1);
+  await expect(page.getByTestId('chain-maxMin').locator('td').nth(3)).toHaveText((0.2 + 24 * 0.2 * (Math.PI / 180)).toFixed(4));
+  await page.getByTestId('chain-angle-upper-1').fill('');
+  await page.getByTestId('chain-angle-lower-1').fill('');
+  await page.getByTestId('chain-apply').click();
+  await expect(page.getByTestId('chain-angle-term')).toHaveCount(0);
+
+  // Inverse problem: a proposal, applied by the button.
+  await page.getByTestId('chain-distribute-rule').selectOption('sameGrade');
+  await page.getByTestId('chain-distribute-required').fill('0.2');
+  await page.getByTestId('chain-distribute-run').click();
+  await expect(page.getByTestId('chain-distribute-row')).toHaveCount(2);
+  await expect(page.getByTestId('chain-distribute-row').nth(0)).toContainText('js10');
+  await expect(page.getByTestId('chain-distribute-reserve')).toContainText('IT10');
+  await expect(page.getByTestId('chain-distribute-reserve')).toContainText('0.0696');
+  await page.getByTestId('chain-distribute-apply').click();
+  await expect(page.getByTestId('chain-maxMin').locator('td').nth(3)).toHaveText('0.1304');
+  expect((await pageState(page)).error).toBeNull();
+});

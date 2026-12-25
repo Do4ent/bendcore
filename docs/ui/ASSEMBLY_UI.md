@@ -811,7 +811,7 @@ Playwright `tests/e2e-assembly/in_context.spec.ts` (деталь «до гран
 | **Трубопроводы** | `RoutingPanel.tsx` | `../assembly/PIPING.md` | `tests/e2e-assembly/piping.spec.ts` |
 | **Жгуты** | `HarnessPanel.tsx` | `../assembly/HARNESS.md` | `tests/e2e-assembly/harness.spec.ts` |
 | **Рамы** | `FramesPanel.tsx` | `../assembly/FRAMES_IN_ASSEMBLY.md` | `tests/e2e-assembly/frames.spec.ts` |
-| **Размерная цепь** | `ToleranceChainPanel.tsx` | `../assembly/TOLERANCE_CHAINS.md` | `tests/e2e-assembly/tolerance_chain.spec.ts` |
+| **Размерная цепь** (линейная, плоская, угловая; «Назначить допуски», F10) | `ToleranceChainPanel.tsx` | `../assembly/TOLERANCE_CHAINS.md` | `tests/e2e-assembly/tolerance_chain.spec.ts` |
 | **Проект** | `ProjectPanel.tsx` | `../assembly/EXCHANGE.md` | `tests/e2e-assembly/exchange_level2.spec.ts` |
 
 Панель «Стандартные изделия» (`standard-panel`, F5a) дополнительно показывает статус сверки
