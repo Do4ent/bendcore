@@ -35,3 +35,6 @@ foreach(_t calc models)
   target_include_directories(test_generators_${_t} SYSTEM PRIVATE "${BENDCORE_GENERATORS_ROOT}/third_party")
   bendcore_add_test(generators_${_t} test_generators_${_t})
 endforeach()
+# Records written by older formats (an assembly file of the worm drive as format v34 wrote it).
+target_compile_definitions(test_generators_models PRIVATE
+  BENDCORE_GENERATORS_GOLDEN="${BENDCORE_GENERATORS_ROOT}/tests/assembly_v2/golden")

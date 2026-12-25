@@ -155,6 +155,22 @@ public:
         f.links = {{"sketch", profile}, {"pathSketch", path}};
         take(part_.addFeature(std::move(f)));
     }
+    // Helix about +Z from the point (radius, 0, 0): `pitch` per turn, `turns` turns.
+    std::string helix(double radius, double pitch, int turns, bool right) {
+        m::FeatureSpec f;
+        f.type = "Helix";
+        f.options = {{"definition", "pitchTurns"}, {"hand", right ? "right" : "left"}, {"axis", "Z"}};
+        f.parameters = {{"radius", num(radius)}, {"pitch", num(pitch)}, {"turns", std::to_string(turns)}, {"startAngle", "0"}};
+        return take(part_.addFeature(std::move(f)));
+    }
+    // Screw motion of the profile along a helix: the section keeps its orientation about the axis of the helix.
+    void sweepAlongHelix(const std::string& profile, const std::string& helixId) {
+        m::FeatureSpec f;
+        f.type = "Sweep";
+        f.options = {{"mode", "boss"}, {"path", "curve"}, {"orientation", "binormal"}, {"binormal", "axis"}};
+        f.links = {{"sketch", profile}, {"pathCurve", helixId}};
+        take(part_.addFeature(std::move(f)));
+    }
     void gearTeeth(int teeth, double module, double shift, double helixDeg, bool right, double offset, double width, double angleDeg) {
         m::FeatureSpec f;
         f.type = "GearTeeth";
@@ -996,7 +1012,9 @@ TopoDS_Shape threadSolid(const std::array<Point, 4>& section /*(r, z)*/, double 
     return solid;
 }
 
-PartData worm(const detail::WormPair& g) {
+// The worm of the files before the tree model (format v35 and older): one imported body. Rebuilt only
+// to learn which features such a record owns (ownedByPlan).
+PartData wormBrep(const detail::WormPair& g) {
     constexpr double alpha = 20.0 * kPi / 180.0;
     const double m = g.module, pitch = kPi * m, lead = pitch * g.z1;
     const double root = g.df1 / 2, tip = g.da1 / 2, base = root - 0.1 * m;
@@ -1027,7 +1045,47 @@ PartData worm(const detail::WormPair& g) {
     return maker.finish("Червяк");
 }
 
-Plan wormPlan(const detail::WormPair& g) {
+// The worm as operations of the tree: a revolved core, a helix, the trapezoid of the axial section swept
+// along it (one region per start), the ends cut off and the bore.
+PartData worm(const detail::WormPair& g) {
+    constexpr double alpha = 20.0 * kPi / 180.0;
+    const double m = g.module, pitch = kPi * m, lead = pitch * g.z1;
+    const double root = g.df1 / 2, tip = g.da1 / 2, base = root - 0.1 * m;
+    const int turns = static_cast<int>(std::ceil((g.length + 3 * pitch) / lead)) + 1;
+    auto half = [&](double r) { return pitch / 4 - (r - g.d1 / 2) * std::tan(alpha); };
+    // Axial positions of the starts at azimuth 0. A start is the same thread when moved by a lead, so every one
+    // begins below the end face z = 0 (the thread of a start exists only above its first position).
+    std::vector<double> starts;
+    for (int i = 0; i < g.z1; ++i) {
+        double z = wormThreadStart(g) + i * pitch;
+        while (z > -pitch) z -= lead;
+        starts.push_back(z);
+    }
+    const double lowest = *std::min_element(starts.begin(), starts.end()) - half(base) - 1;
+    const double low = lowest, high = (turns + 2) * lead;
+    PartMaker maker;
+    Outline core;
+    core.polygon({{0, low}, {root, low}, {root, high}, {0, high}});
+    maker.revolve(maker.sketch(core, "XZ"));
+    const std::string helix = maker.helix(0.5 * (base + tip), lead, turns, g.rightHand);
+    Outline section;
+    for (const double z : starts)
+        section.polygon({{base, z - half(base)}, {tip, z - half(tip)}, {tip, z + half(tip)}, {base, z + half(base)}});
+    maker.sweepAlongHelix(maker.sketch(section, "XZ"), helix);
+    // The thread length: both ends beyond [0, length] are cut off.
+    Outline ends;
+    ends.polygon({{0, low - 1}, {tip + 1, low - 1}, {tip + 1, 0}, {0, 0}});
+    ends.polygon({{0, g.length}, {tip + 1, g.length}, {tip + 1, high + 1}, {0, high + 1}});
+    maker.revolveCut(maker.sketch(ends, "XZ"));
+    if (g.bore1 > 0) {
+        Outline bore;
+        bore.circle({0, 0}, g.bore1 / 2);
+        maker.extrude(maker.sketch(bore, "XY", 0.0), g.length, true);
+    }
+    return maker.finish("Червяк");
+}
+
+Plan wormPlan(const detail::WormPair& g, bool legacy) {
     Plan plan;
     const double mn = g.module * std::cos(g.gamma);
     // Twist of the wheel profile over the width (about the reference cylinder).
@@ -1040,7 +1098,7 @@ Plan wormPlan(const detail::WormPair& g) {
                           Transform::identity(), false});
     const Quat along(Eigen::AngleAxisd(kPi / 2, Vec3::UnitY()));  // part +Z -> world +X
     const Transform pose(Vec3(-g.length / 2, g.aw, 0), along);
-    plan.parts.push_back({screw, "worm", [g]() { return worm(g); },
+    plan.parts.push_back({screw, "worm", [g, legacy]() { return legacy ? wormBrep(g) : worm(g); },
                           properties(screw + " m" + detail::formatNumber(g.module) + " q" + detail::formatNumber(g.q), "Сталь 40Х"), pose, false});
     addSupported(plan, "Опора колеса", g.bore2, translation(0, 0, -g.width / 2 - kSupport), {wheel, plane(-Vec3::UnitZ(), g.width / 2)},
                  {wheel, cylinder(g.bore2 / 2, Vec3::Zero(), Vec3::UnitZ())});
@@ -1062,7 +1120,7 @@ Plan planFor(GeneratorKind kind, const detail::Params& p, bool legacy = false) {
         case GeneratorKind::BoltedJoint: return boltPlan(detail::calculateBolt(p).joint);
         case GeneratorKind::SpurGear: return spurPlan(detail::calculateSpur(p).pair);
         case GeneratorKind::BevelGear: return bevelPlan(detail::calculateBevel(p).pair);
-        case GeneratorKind::WormGear: return wormPlan(detail::calculateWorm(p).pair);
+        case GeneratorKind::WormGear: return wormPlan(detail::calculateWorm(p).pair, legacy);
     }
     throw detail::InputError("unknown generator");
 }
@@ -1121,7 +1179,8 @@ detail::Owned ownedByPlan(const AssemblyDocument& document, DefinitionId subasse
 // Builds the subassembly from the plan. Only what `previous` says the generator owns is changed; the
 // geometry of parts that stay is replaced in the edited document and in this one (the edited
 // subassembly document writes back the composition and the mates only).
-detail::Owned apply(AssemblyDocument& document, DefinitionId subassembly, Plan& plan, const detail::Owned& previous) {
+detail::Owned apply(AssemblyDocument& document, DefinitionId subassembly, Plan& plan, const detail::Owned& previous,
+                    std::vector<std::string>* notes = nullptr) {
     AssemblyDocument sub = take(document.subassemblyDocument(subassembly));
     detail::Owned owned;
     std::vector<DefinitionId> dropped;  // definitions that may be left without components
@@ -1164,6 +1223,10 @@ detail::Owned apply(AssemblyDocument& document, DefinitionId subassembly, Plan& 
         if (current.partDocument && data.document) {
             auto merged = take(detail::mergeDocument(*current.partDocument, *data.document, was.features));
             if (merged) {
+                if (notes)
+                    for (const auto& [id, why] : merged->broken)
+                        notes->push_back("the generator part '" + p.role + "' keeps the feature '" + id +
+                                         "' of the user, which no longer builds after the rebuild: " + why);
                 data = std::move(merged->data);
                 made = std::move(merged->features);
             }
@@ -1325,7 +1388,8 @@ Result<GeneratorId> createGenerator(AssemblyDocument& document, GeneratorKind ki
     });
 }
 
-Status updateGenerator(AssemblyDocument& document, GeneratorId id, const std::string& paramsJson) {
+Status updateGenerator(AssemblyDocument& document, GeneratorId id, const std::string& paramsJson,
+                       std::vector<std::string>* notes) {
     auto done = guarded(document, [&]() -> bool {
         std::optional<GeneratorRecord> record = recordOf(document, id);
         if (!record) throw detail::InputError("unknown generator " + std::to_string(id));
@@ -1341,9 +1405,11 @@ Status updateGenerator(AssemblyDocument& document, GeneratorId id, const std::st
             Plan stored = planFor(*kind, detail::Params(*kind, record->params), true);
             previous = ownedByPlan(document, o->definition, stored);
         }
-        record->owned = apply(document, o->definition, plan, previous).dump();
+        std::vector<std::string> found;
+        record->owned = apply(document, o->definition, plan, previous, &found).dump();
         record->params = params.canonical();
         take(document.setGenerator(*record));
+        if (notes) *notes = std::move(found);
         return true;
     });
     if (!done) return done.error();

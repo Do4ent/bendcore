@@ -15,7 +15,11 @@
 #include <gp_Trsf.hxx>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <fstream>
+#include <sstream>
 #include <iostream>
 
 namespace g = bendcore::assembly_v2::generators;
@@ -679,4 +683,154 @@ TEST(GeneratorsModels, OldBeltRecordRebuildsIntoTheTransmission) {
     EXPECT_EQ(report.totalDof, 1);
     EXPECT_EQ(m.part("Шкив 1")->id, p1);
     EXPECT_FALSE(m.part("Шкив 1")->fixed);
+}
+
+// ---- the worm as operations of the tree (format v36 and older wrote one imported body)
+
+namespace {
+
+// The worm drive record of tests/assembly_v2/golden/worm_v34.json: written by format v34 (module 2, z2 = 30,
+// everything else by default), no "owned", the worm part is one ImportBody.
+Made loadOldWorm() {
+    std::ifstream in(std::string(BENDCORE_GENERATORS_GOLDEN) + "/worm_v34.json");
+    std::stringstream text;
+    text << in.rdbuf();
+    Made m;
+    auto loaded = a::AssemblyDocument::fromJson(text.str(), {});
+    EXPECT_TRUE(loaded.ok()) << (loaded.ok() ? "" : loaded.error().message);
+    if (!loaded.ok()) return m;
+    m.doc = std::move(loaded.value().document);
+    EXPECT_EQ(m.doc.generators().size(), 1u);
+    EXPECT_TRUE(m.doc.generators().front().owned.empty());
+    m.id = m.doc.generators().front().id;
+    m.sub = m.doc.findOccurrence(m.doc.generators().front().occurrence)->definition;
+    return m;
+}
+
+std::vector<std::string> featureTypes(const Made& m, const std::string& role) {
+    auto document = mm::PartDocument::fromJson(*m.definitionOf(role).partDocument, mm::partRegistry());
+    EXPECT_TRUE(document.ok());
+    std::vector<std::string> types;
+    for (const std::string& id : document.value().featureIds()) types.push_back(document.value().feature(id).value().type);
+    return types;
+}
+
+int solidCount(const TopoDS_Shape& shape) {
+    int n = 0;
+    for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) ++n;
+    return n;
+}
+
+const json kOldWormParams = {{"module", 2}, {"z2", 30}};
+
+}  // namespace
+
+// A file of format v34 has no "owned": the generator part is one ImportBody. A rebuild must replace it by the
+// tree, not keep it next to the tree as an operation of the user (that would double the body).
+TEST(GeneratorsModels, OldWormRecordRebuildsIntoOneBody) {
+    Made m = loadOldWorm();
+    ASSERT_NE(m.id, 0u);
+    ASSERT_EQ(featureTypes(m, "Червяк"), std::vector<std::string>{"ImportBody"});
+    const double was = volumeOf(m.definitionOf("Червяк").shape);
+    EXPECT_GT(was, 1000.0);
+    const auto st = g::updateGenerator(m.doc, m.id, kOldWormParams.dump());
+    ASSERT_TRUE(st.ok()) << st.error().message;
+    const auto types = featureTypes(m, "Червяк");
+    EXPECT_EQ(std::count(types.begin(), types.end(), "ImportBody"), 0);
+    EXPECT_GE(std::count(types.begin(), types.end(), "Sweep"), 1);
+    const TopoDS_Shape& shape = m.definitionOf("Червяк").shape;
+    EXPECT_EQ(solidCount(shape), 1);
+    // The same worm as the old B-rep one.
+    EXPECT_NEAR(volumeOf(shape), was, 1e-3 * was);
+    // A parameter change rebuilds the tree: the module changes the volume by the cube.
+    const auto bigger = g::updateGenerator(m.doc, m.id, json{{"module", 2.5}, {"z2", 30}}.dump());
+    ASSERT_TRUE(bigger.ok()) << bigger.error().message;
+    EXPECT_EQ(solidCount(m.definitionOf("Червяк").shape), 1);
+    EXPECT_NEAR(volumeOf(m.definitionOf("Червяк").shape) / was, std::pow(2.5 / 2.0, 3), 0.06);
+}
+
+// An operation of the user in the worm of an old record stays after the rebuild and still cuts the worm.
+TEST(GeneratorsModels, UserHoleInAnOldWormSurvivesTheRebuild) {
+    Made m = loadOldWorm();
+    ASSERT_NE(m.id, 0u);
+    const std::string role = "Червяк";
+    // The record has no "owned": the update recognises the old ImportBody as generated, the hole as the user's.
+    drillAxialHole(m, role, 3.0, 10.0);
+    ASSERT_EQ(featureTypes(m, role).size(), 3u);
+    const auto st = g::updateGenerator(m.doc, m.id, kOldWormParams.dump());
+    ASSERT_TRUE(st.ok()) << st.error().message;
+    const auto types = featureTypes(m, role);
+    EXPECT_EQ(std::count(types.begin(), types.end(), "ImportBody"), 0);
+    EXPECT_EQ(types[types.size() - 2], "Sketch");
+    EXPECT_EQ(types.back(), "Extrude");
+    const TopoDS_Shape& shape = m.definitionOf(role).shape;
+    EXPECT_EQ(solidCount(shape), 1);
+    auto plain = loadOldWorm();
+    ASSERT_TRUE(g::updateGenerator(plain.doc, plain.id, kOldWormParams.dump()).ok());
+    EXPECT_NEAR(volumeOf(plain.definitionOf(role).shape) - volumeOf(shape), kPi * 9 * 10, 0.5);
+}
+
+// Volume of the worm from the profile alone: the core cylinder of the root diameter plus the thread above it. A thread
+// of the axial trapezoid (20 deg flanks) swept by a screw motion adds 2 pi / p * Integral(w(r) r dr) per unit length,
+// whatever the number of starts, when the length is a whole number of leads.
+double wormVolume(double m, double q, int z1, double length, double bore) {
+    const double pitch = kPi * m, d1 = q * m, root = d1 / 2 - 1.2 * m, tip = d1 / 2 + m, R0 = d1 / 2, t = std::tan(20 * kPi / 180);
+    // Integral of (p/2 - 2 t (r - R0)) r dr from root to tip.
+    const double a = pitch / 2 + 2 * t * R0, b = 2 * t;
+    const double integral = a * (tip * tip - root * root) / 2 - b * (tip * tip * tip - root * root * root) / 3;
+    return kPi * (root * root - bore * bore / 4) * length + 2 * kPi / pitch * integral * length;
+}
+
+TEST(GeneratorsModels, WormTreeStartsHandsAndBore) {
+    struct Case { int z1; const char* hand; double bore; };
+    for (const Case c : {Case{1, "left", 8.0}, Case{4, "right", 0.0}}) {
+        SCOPED_TRACE(std::string(c.hand) + " z1=" + std::to_string(c.z1));
+        const double m = 2, lead = kPi * m * c.z1, length = std::ceil(7 * m * 3 / lead) * lead;
+        Made made = make(GeneratorKind::WormGear, {{"module", m}, {"z1", std::to_string(c.z1)}, {"hand", c.hand}, {"length", length},
+                                                  {"bore1", c.bore}, {"z2", 30}});
+        ASSERT_NE(made.id, 0u);
+        const auto types = featureTypes(made, "Червяк");
+        EXPECT_EQ(std::count(types.begin(), types.end(), "ImportBody"), 0);
+        EXPECT_EQ(std::count(types.begin(), types.end(), "Helix"), 1);
+        EXPECT_EQ(std::count(types.begin(), types.end(), "Sweep"), 1);
+        EXPECT_EQ(solidCount(made.definitionOf("Червяк").shape), 1);
+        const double v = volumeOf(made.definitionOf("Червяк").shape);
+        EXPECT_NEAR(v, wormVolume(m, 10, c.z1, length, c.bore), 1.5e-3 * v);
+        EXPECT_NEAR(extent(made.box("Червяк"), 2), length, 1e-6);
+        EXPECT_NEAR(extent(made.box("Червяк"), 0), 2 * (10 * m / 2 + m), 1e-3);
+    }
+}
+
+// A feature of the user that loses what it refers to in a rebuild stays in the tree and is reported in the notes.
+TEST(GeneratorsModels, UserFeatureThatLosesItsSketchStaysWithANote) {
+    Made m = make(GeneratorKind::WormGear, {{"module", 2}, {"z2", 30}, {"bore1", 10}});
+    ASSERT_NE(m.id, 0u);
+    const std::string role = "Червяк";
+    const a::DefinitionId def = m.part(role)->definition;
+    auto document = mm::PartDocument::fromJson(*m.doc.definition(def).partDocument, mm::partRegistry());
+    ASSERT_TRUE(document.ok()) << document.error().message;
+    const std::vector<std::string> ids = document.value().featureIds();
+    ASSERT_GE(ids.size(), 2u);
+    // The user plugs the bore with the sketch of the bore (the last generated sketch).
+    mm::FeatureSpec cut;
+    cut.type = "Extrude";
+    cut.options = {{"mode", "boss"}, {"extent", "blind"}};
+    cut.parameters = {{"distance", "3"}};
+    cut.links = {{"sketch", ids[ids.size() - 2]}};
+    auto added = document.value().addFeature(std::move(cut));
+    ASSERT_TRUE(added.ok()) << added.error().message;
+    ASSERT_TRUE(document.value().rebuild().failed.empty());
+    auto data = a::partDataFromDocument(static_cast<const mm::PartDocument&>(document.value()));
+    ASSERT_TRUE(data.ok());
+    data.value().document = std::make_shared<const std::string>(document.value().toJson().value());
+    ASSERT_TRUE(m.doc.replacePartGeometry(def, std::move(data).value()).ok());
+    // The solid worm has no bore sketch: the plug of the user loses its sketch.
+    std::vector<std::string> notes;
+    const auto st = g::updateGenerator(m.doc, m.id, json{{"module", 2}, {"z2", 30}, {"bore1", 0}}.dump(), &notes);
+    ASSERT_TRUE(st.ok()) << st.error().message;
+    ASSERT_EQ(notes.size(), 1u);
+    EXPECT_NE(notes[0].find("keeps the feature '" + added.value() + "'"), std::string::npos) << notes[0];
+    const auto types = featureTypes(m, role);
+    EXPECT_EQ(types.back(), "Extrude");
+    EXPECT_EQ(solidCount(m.definitionOf(role).shape), 1);
 }

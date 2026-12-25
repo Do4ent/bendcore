@@ -1589,6 +1589,7 @@ export const KERNEL_TEMPLATES: readonly (readonly [string, string])[] = [
   ['genKeyFit', 'the keyway does not fit the wheel'],
   ['genChainSpan', 'the chain has no straight span: increase the center distance'],
   ['genPointed', 'the sprocket teeth are pointed: the profile does not close'],
+  ['genUserBroken', 'the generator part \'{name}\' keeps the feature \'{id}\' of the user, which no longer builds after the rebuild: {detail}'],
   ['genUserFeatures', 'the generator part does not build with the features of the user: {detail:msg}'],
   ['genOwnedObject', 'owned of a generator must be an object'],
   ['genOwnedVersion', 'owned of a generator needs format version 35'],

@@ -2047,7 +2047,7 @@ export class AssemblyDocumentHandle {
     state: AssemblyState;
   };
   createGenerator(spec: { kind: GeneratorKind; params: string; name?: string }): { generator: number; state: AssemblyState };
-  updateGenerator(spec: { generator: number; params: string }): { state: AssemblyState };
+  updateGenerator(spec: { generator: number; params: string }): { notes: string[]; state: AssemblyState };
   createPipeRoute(spec: { params: string; name?: string }): { route: number; state: AssemblyState };
   updatePipeRoute(spec: { route: number; params?: string }): { state: AssemblyState };
   pipeReport(id: number): PipeReport;

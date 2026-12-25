@@ -36,6 +36,9 @@ PartProperties mergeProperties(const PartProperties& current, const PartProperti
 struct MergedDocument {
     PartData data;                      // geometry of the merged part document
     std::vector<std::string> features;  // ids of the generator features in it
+    // Features of the user that built before the merge and do not build after it (their references
+    // pointed into the replaced generator features): (id, messages). They stay in the tree.
+    std::vector<std::pair<std::string, std::string>> broken;
 };
 
 // Carries the user's features of `oldDocument` (those outside `owned`) over to the generator's new
