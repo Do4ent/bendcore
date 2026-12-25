@@ -1575,6 +1575,8 @@ export const KERNEL_TEMPLATES: readonly (readonly [string, string])[] = [
   ['genBevelWidth', 'the face width must not exceed one third of the outer cone distance'],
   ['genBevelBore', 'the bevel gear bore is too large for the inner root diameter'],
   ['genBevelFace', 'the bevel face width is too large for this pair'],
+  ['genBevelCone', 'the pitch cone angle must stay below 85 degrees: a crown or an internal wheel is not modelled'],
+  ['genBevelSpiral', 'the spiral angle is too large for this face width: the tooth line leaves the pitch cone'],
   ['genLeadAngle', 'the lead angle is above 30 degrees: increase q'],
   ['genWormLength', 'the worm thread length must be between 4 and 40 modules'],
   ['genWormBore', 'the worm bore is too large for the root diameter'],

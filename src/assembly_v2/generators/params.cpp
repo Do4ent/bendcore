@@ -185,7 +185,10 @@ std::vector<Field> fields(GeneratorKind kind) {
                     number("width", "Ширина венца b", "Face width", "mm", 24),
                     number("x1", "Смещение шестерни x1 (колеса −x1)", "Pinion shift x1 (wheel: -x1)", "", 0),
                     number("bore1", "Отверстие шестерни", "Pinion bore", "mm", 16),
-                    number("bore2", "Отверстие колеса", "Wheel bore", "mm", 25)};
+                    number("bore2", "Отверстие колеса", "Wheel bore", "mm", 25),
+                    number("shaftAngle", "Угол между осями Σ", "Shaft angle Sigma", "deg", 90),
+                    number("helix", "Средний угол наклона зуба βm (0 — прямозубая)", "Mean spiral angle (0: straight)", "deg", 0),
+                    choice("hand", "Направление зуба шестерни", "Pinion hand", "right", {"right", "left"})};
         case GeneratorKind::WormGear:
             return {number("module", "Осевой модуль m", "Axial module m", "mm", 4),
                     number("q", "Коэффициент диаметра червяка q", "Worm diameter factor q", "", 10),

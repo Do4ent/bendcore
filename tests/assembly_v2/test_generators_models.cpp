@@ -7,7 +7,11 @@
 
 #include "assembly_document_helpers.hpp"
 
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepAlgoAPI_Common.hxx>
+#include <BRepAlgoAPI_Section.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <Geom_ConicalSurface.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
@@ -349,6 +353,103 @@ TEST(GeneratorsModels, BevelPair) {
     EXPECT_NEAR(extent(m.box("Шестерня коническая"), 0), 72 + 8 * std::cos(delta), 1e-4);
     EXPECT_NEAR(tipWidth(m, "Колесо коническое", kPi + kPi / 36), 144 + 8 * std::sin(delta), 1e-4);
     expectDrive(m, "Шестерня коническая", "Колесо коническое", 2, -1, 5.0);
+}
+
+// Pinion and wheel with the shaft angle of 60 degrees: the wheel axis is turned by sigma, the mates hold, the teeth do not meet.
+TEST(GeneratorsModels, BevelPairWithShaftAngle) {
+    Made m = make(GeneratorKind::BevelGear, {{"z1", 18}, {"z2", 18}, {"shaftAngle", 60}});
+    ASSERT_NE(m.id, 0u);
+    const a::Vec3 axis = m.part("Колесо коническое")->placement.rotation * a::Vec3::UnitZ();
+    EXPECT_NEAR(axis.x(), std::sin(kPi / 3), 1e-12);
+    EXPECT_NEAR(axis.z(), std::cos(kPi / 3), 1e-12);
+    const double delta = kPi / 6;  // both pitch cones
+    EXPECT_NEAR(extent(m.box("Шестерня коническая"), 0), 72 + 8 * std::cos(delta), 1e-4);
+    expectDrive(m, "Шестерня коническая", "Колесо коническое", 1, -1, 5.0);
+}
+
+namespace {
+
+// Edges of the part cut by its pitch cone (apex in the origin, half angle delta): for each edge that runs along the cone
+// (not a circle of one cone distance) the distance of the straight line through its ends in the developed cone from the
+// apex and the sign of the azimuth growth with the cone distance.
+struct ToothLine {
+    double distance;  // of the developed line from the apex
+    double growth;    // d(azimuth) / d(cone distance)
+    double sag;       // largest distance of a middle point from the chord, mm
+    double span;      // cone distance covered
+};
+
+std::vector<ToothLine> toothLines(const TopoDS_Shape& part, double delta) {
+    const occ::handle<Geom_ConicalSurface> cone = new Geom_ConicalSurface(gp_Ax3(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), delta, 0.0);
+    const TopoDS_Face face = BRepBuilderAPI_MakeFace(cone, 0, 2 * kPi, 20, 120, 1e-9).Face();
+    const TopoDS_Shape section = BRepAlgoAPI_Section(part, face).Shape();
+    std::vector<ToothLine> lines;
+    for (TopExp_Explorer ex(section, TopAbs_EDGE); ex.More(); ex.Next()) {
+        const BRepAdaptor_Curve curve(TopoDS::Edge(ex.Current()));
+        const double t0 = curve.FirstParameter(), t1 = curve.LastParameter();
+        std::vector<std::array<double, 2>> developed;  // (R, psi) with psi the developed angle
+        double previous = 0, unwrapped = 0;
+        for (int i = 0; i <= 8; ++i) {
+            const gp_Pnt p = curve.Value(t0 + (t1 - t0) * i / 8);
+            const double azimuth = std::atan2(p.Y(), p.X());
+            if (i == 0) unwrapped = azimuth;
+            else unwrapped += std::remainder(azimuth - previous, 2 * kPi);
+            previous = azimuth;
+            developed.push_back({std::sqrt(p.X() * p.X() + p.Y() * p.Y() + p.Z() * p.Z()), unwrapped * std::sin(delta)});
+        }
+        const auto first = developed.front(), last = developed.back();
+        if (std::abs(last[0] - first[0]) < 1.0) continue;  // a circle of the cone
+        auto xy = [](const std::array<double, 2>& q) { return std::array<double, 2>{q[0] * std::cos(q[1]), q[0] * std::sin(q[1])}; };
+        const auto a = xy(first), b = xy(last);
+        const double length = std::hypot(b[0] - a[0], b[1] - a[1]);
+        ToothLine line;
+        line.distance = std::abs(a[0] * b[1] - a[1] * b[0]) / length;
+        line.growth = (last[1] - first[1]) / (last[0] - first[0]);
+        line.span = std::abs(last[0] - first[0]);
+        line.sag = 0;
+        for (const auto& q : developed) {
+            const auto c = xy(q);
+            line.sag = std::max(line.sag, std::abs((b[0] - a[0]) * (a[1] - c[1]) - (a[0] - c[0]) * (b[1] - a[1])) / length);
+        }
+        lines.push_back(line);
+    }
+    return lines;
+}
+
+}  // namespace
+
+// Tangential teeth: the tooth line is a straight line of the developed pitch cone tangent to the circle rho = Rm sin(beta_m),
+// the hands of the pinion and the wheel are opposite, and the pair turns without the teeth running into each other.
+TEST(GeneratorsModels, SpiralBevelPair) {
+    Made m = make(GeneratorKind::BevelGear, {{"helix", 35}});
+    ASSERT_NE(m.id, 0u);
+    const auto report = g::generatorReport(m.doc, m.id).value();
+    const double rho = report.value("rho"), re = report.value("re");
+    EXPECT_NEAR(rho, (re - 12) * std::sin(35 * kPi / 180), 1e-9);
+    double growth[2] = {0, 0};
+    int k = 0;
+    for (const char* role : {"Шестерня коническая", "Колесо коническое"}) {
+        const double delta = report.value(k == 0 ? "delta1" : "delta2") * kPi / 180;
+        const auto lines = toothLines(m.definitionOf(role).shape, delta);
+        // The edges between two sections (slices) lie exactly on the tooth line; edges clipped by the end cones only near it.
+        double longest = 0;
+        for (const ToothLine& line : lines) longest = std::max(longest, line.span);
+        int full = 0;
+        for (const ToothLine& line : lines) {
+            if (line.span < 0.98 * longest) continue;
+            ++full;
+            EXPECT_NEAR(line.distance, rho, 1e-3 * rho) << role;  // the tooth line touches the circle rho = Rm sin(beta_m)
+            EXPECT_LT(line.sag, 7e-3 * rho) << role;                // and is straight in the developed cone (chords of the slices)
+            if (growth[k] == 0) growth[k] = line.growth;
+            EXPECT_GT(line.growth * growth[k], 0) << "one hand along the whole gear";
+        }
+        EXPECT_GT(full, 20) << role;
+        ++k;
+    }
+    EXPECT_LT(growth[0] * growth[1], 0) << "the wheel has the opposite hand";
+    EXPECT_GT(growth[0], 0) << "a right-hand pinion: the azimuth grows going away from the apex";
+    // The tooth surfaces are the chords of the tooth line: a second-order mismatch of a few mm3 of 65000 remains.
+    expectDrive(m, "Шестерня коническая", "Колесо коническое", 2, -1, 20.0);
 }
 
 TEST(GeneratorsModels, WormDrive) {
