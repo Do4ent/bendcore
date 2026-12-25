@@ -57,3 +57,30 @@ test('pipelines: welded route, bent tube, LRA table and export', async ({ page }
   await expect.poll(async () => (await pageState(page)).error?.message ?? '').toContain('does not fit');
   expect(JSON.parse((await pageState(page)).routes[0].params).bendRadius).toBe(150);
 });
+
+test('pipelines: turn over 90 degrees, stub-in, supports and slope', async ({ page }) => {
+  await page.goto('/');
+  await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
+  await page.getByTestId('tab-routing').click();
+  await expect(page.getByTestId('routing-size').locator('option')).not.toHaveCount(0);
+
+  await page.getByTestId('routing-points').fill('0 0 0\n2000 0 0\n1576 424 0');
+  await page.getByTestId('routing-branches').fill('1 800 0,5 0 0,866025403784 500 38x2');
+  await page.getByTestId('routing-supportSpacing').fill('1000');
+  await page.getByTestId('routing-create').click();
+  await expect.poll(async () => (await pageState(page)).routes.length).toBe(1);
+  let s = await pageState(page);
+  expect(s.error).toBeNull();
+  await page.getByTestId('routing-record').selectOption(String(s.routes[0].id));
+  const spec = page.getByTestId('routing-spec');
+  await expect(spec).toContainText('Отвод 90°');
+  await expect(spec).toContainText('Врезка 38×2 в 57×3,5 под 60°');
+  await expect(spec).toContainText('Опора трубы 57');
+  await expect(page.getByTestId('routing-supportSpacing')).toHaveValue('1000');
+
+  await page.getByTestId('routing-slope').fill('10');
+  await page.getByTestId('routing-apply').click();
+  await expect.poll(async () => JSON.parse((await pageState(page)).routes[0].params).slope).toBe(10);
+  s = await pageState(page);
+  expect(s.error).toBeNull();
+});

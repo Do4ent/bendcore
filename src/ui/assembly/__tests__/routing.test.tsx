@@ -37,3 +37,36 @@ describe('route form', () => {
     expect(first.source.from).toEqual({ component: [1], face: 2 });
   });
 });
+
+describe('route form: slope, supports, avoidance, automatic rebuilding', () => {
+  const ports = {
+    ...emptyRouteForm,
+    source: 'ports' as const,
+    points: '',
+    from: { component: [1], face: 2, label: 'a' },
+    to: { component: [3], face: 4, label: 'b' },
+  };
+
+  it('writes the keys only when they are set and keeps them through the stored parameters', () => {
+    const plain = params(ports);
+    expect(plain).not.toHaveProperty('slope');
+    expect(plain).not.toHaveProperty('supports');
+    expect(plain.source).not.toHaveProperty('avoid');
+    expect(plain.autoUpdate).toBe(true);
+    const first = params({ ...ports, slope: '2,5', supportSpacing: '3000', supportOffset: '150', avoidClearance: '20', autoUpdate: false });
+    expect(first.slope).toBe(2.5);
+    expect(first.supports).toEqual({ spacing: 3000, endOffset: 150 });
+    expect(first.source.avoid).toEqual({ clearance: 20, step: 50 });
+    expect(params(routeFormFromParams(JSON.stringify(first)))).toEqual(first);
+  });
+
+  it('keeps a route stored without autoUpdate switched off', () => {
+    const stored = params(ports);
+    delete stored.autoUpdate;
+    expect(routeFormFromParams(JSON.stringify(stored)).autoUpdate).toBe(false);
+  });
+
+  it('refuses intermediate points with avoidance', () => {
+    expect(paramsFromRouteForm({ ...ports, points: '1 2 3', avoidClearance: '10' })).toEqual({ invalid: { field: 'avoid' } });
+  });
+});
