@@ -4,7 +4,10 @@
 
 #include "internal.hpp"
 
+#include <bendcore/assembly_v2/standard_data.hpp>
+
 #include <algorithm>
+#include <map>
 
 namespace bendcore::assembly_v2::generators::detail {
 
@@ -36,6 +39,37 @@ double wrapFactor(double degrees) {
         if (degrees <= t[i].first)
             return t[i - 1].second + (t[i].second - t[i - 1].second) * (degrees - t[i - 1].first) / (t[i].first - t[i - 1].first);
     return 1.0;
+}
+
+// Power per belt from the table "belt-power-gost1284" (project over user over built-in; the built-in
+// table is empty): linear in the speed n of the small pulley for each diameter of the table, then
+// linear in the diameter. Nothing outside the entered range.
+struct TablePower {
+    double p0 = 0;
+    data::DataLevel level = data::DataLevel::BuiltIn;
+};
+
+std::optional<TablePower> tablePower(const std::string& section, double d1, double n) {
+    const auto table = data::table("belt-power-gost1284");
+    if (!table) return std::nullopt;
+    std::map<double, std::map<double, TablePower>> grid;  // d1 -> n -> P0
+    for (const data::TableRow& r : table->rows)
+        if (r.series == section) grid[r.number("d1")][r.number("n")] = {r.number("p0"), r.level};
+    // Value of a map at x, linear between the neighbours.
+    auto at = [](const auto& points, double x, auto&& value) -> std::optional<TablePower> {
+        auto hi = points.lower_bound(x - 1e-9);
+        if (hi == points.end()) return std::nullopt;
+        if (std::abs(hi->first - x) <= 1e-9) return value(hi->second);
+        if (hi == points.begin()) return std::nullopt;
+        const auto lo = std::prev(hi);
+        const std::optional<TablePower> a = value(lo->second), b = value(hi->second);
+        if (!a || !b) return std::nullopt;
+        const double k = (x - lo->first) / (hi->first - lo->first);
+        return TablePower{a->p0 + k * (b->p0 - a->p0), std::max(a->level, b->level)};
+    };
+    return at(grid, d1, [&](const std::map<double, TablePower>& column) {
+        return at(column, n, [](const TablePower& v) { return std::optional<TablePower>(v); });
+    });
 }
 
 }  // namespace
@@ -89,7 +123,11 @@ VBeltResult calculateVBelt(const Params& p) {
     const double gamma = std::asin(std::min(1.0, std::abs(delta) / (2 * v.a)));
     const double wrapDegrees = 180.0 - 2 * gamma * 180 / kPi;
     const double dmin = std::min(v.d1, v.d2);
-    double p0 = manualP0;
+    // P0: the value of the parameter, else the loaded table of GOST 1284.3, else the estimate.
+    const double smallSpeed = speed * v.d1 / dmin;
+    std::optional<TablePower> tabulated;
+    if (manualP0 == 0) tabulated = tablePower(name, dmin, smallSpeed);
+    double p0 = tabulated ? tabulated->p0 : manualP0;
     // Estimate: useful force = permissible force - bending part - centrifugal part (q v^2).
     if (p0 == 0) p0 = speedV * (s.p0Force - s.p0Bend / dmin - s.massPerMetre * speedV * speedV) / 1000.0;
     if (!(p0 > 0)) throw InputError("the belt cannot transmit power at this speed and diameter");
@@ -104,6 +142,8 @@ VBeltResult calculateVBelt(const Params& p) {
         if (z >= 12) throw InputError("more than 12 belts are needed: choose a larger section or larger pulleys");
     }
     v.belts = z;
+    v.hub1 = readHub(p, "1", v.bore1, v.d1 - 2 * s.grooveH);
+    v.hub2 = readHub(p, "2", v.bore2, v.d2 - 2 * s.grooveH);
 
     Builder b;
     b.report.titleRu = "Расчёт клиноремённой передачи";
@@ -118,10 +158,19 @@ VBeltResult calculateVBelt(const Params& p) {
     b.row("centerDistance", "Межосевое расстояние", "Center distance", v.a, "mm");
     b.row("wrap", "Угол обхвата малого шкива", "Wrap angle of the small pulley", wrapDegrees, "°");
     b.row("width", "Ширина шкива", "Pulley width", v.width(), "mm");
+    hubRows(b, v.hub1, v.bore1, "1");
+    hubRows(b, v.hub2, v.bore2, "2");
     b.section("load", "Нагрузка", "Load");
     b.row("speed", "Скорость ремня", "Belt speed", speedV, "m/s");
     b.row("force", "Окружная сила", "Peripheral force", power * 1000 / speedV, "N");
     b.row("powerPerBelt", "Мощность на один ремень P0", "Power per belt", p0, "kW");
+    if (manualP0 > 0)
+        b.text("p0Source", "Источник P0: значение из параметра", "Source of P0: the value of the parameter", "input");
+    else if (tabulated)
+        b.text("p0Source", "Источник P0: таблица belt-power-gost1284 (уровень)", "Source of P0: table belt-power-gost1284 (level)",
+               data::toString(tabulated->level));
+    else
+        b.text("p0Source", "Источник P0: приближённая оценка", "Source of P0: approximate estimate", "estimate");
     b.row("cAlpha", "Коэффициент угла обхвата Cα", "Wrap factor", ca);
     b.row("cLength", "Коэффициент длины CL", "Length factor", cl);
     b.row("cBelts", "Коэффициент числа ремней Cz", "Belt number factor", cz);
@@ -135,9 +184,9 @@ VBeltResult calculateVBelt(const Params& p) {
     if (v.a < 0.7 * (v.d1 + v.d2) || v.a > 2 * (v.d1 + v.d2))
         b.warn("Межосевое расстояние вне диапазона 0,7…2 суммы диаметров", "The center distance is outside 0.7 to 2 times the sum of the diameters");
     if (speedV * 1000 / v.length > 20) b.warn("Число пробегов ремня больше 20 в секунду", "More than 20 belt runs per second");
-    if (manualP0 == 0)
-        b.review("P0 — приближённая оценка, не таблица ГОСТ 1284.3; задайте значение из стандарта",
-                 "P0 is an approximate estimate, not the GOST 1284.3 table; enter the value of the standard");
+    if (manualP0 == 0 && !tabulated)
+        b.review("P0 — приближённая оценка, не таблица ГОСТ 1284.3; задайте значение из стандарта или загрузите таблицу belt-power-gost1284",
+                 "P0 is an approximate estimate, not the GOST 1284.3 table; enter the value of the standard or load the table belt-power-gost1284");
     b.review("Ряды сечений, длин, профиль канавок и коэффициенты требуют сверки с ГОСТ 1284.1–1284.3 и ГОСТ 20898",
              "Sections, lengths, groove profile and factors need a check against GOST 1284.1-1284.3 and GOST 20898");
     out.report = std::move(b.report);

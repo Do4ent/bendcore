@@ -2,6 +2,8 @@
 
 #include "internal.hpp"
 
+#include <algorithm>
+
 namespace bendcore::assembly_v2::generators::detail {
 
 const std::vector<ChainSize>& chainSizes() {
@@ -54,6 +56,32 @@ ChainResult calculateChain(const Params& p) {
     c.a = center(c.links);
     if (c.links > 400) throw InputError("the chain needs more than 400 links: reduce the center distance");
 
+    // The pitch polygon of the model: joints sit exactly in the tooth spaces and every side is t.
+    const double R1 = pitchDiameter(c.z1) / 2, R2 = pitchDiameter(c.z2) / 2;
+    c.modelA = c.a;
+    for (int pass = 0; pass < 6; ++pass) {
+        const double tangent = kPi / 2 + std::asin(std::clamp((R2 - R1) / c.modelA, -1.0, 1.0));
+        c.k1 = static_cast<int>(std::lround(c.z1 * (1 - tangent / kPi)));
+        c.k2 = static_cast<int>(std::lround(c.z2 * tangent / kPi));
+        if ((c.links - c.k1 - c.k2) % 2 != 0) {
+            // The spans are equal, so k1 + k2 has the parity of the number of links: the sprocket
+            // whose arc is farther from the tangent takes one tooth more or less.
+            const double e1 = (tangent - kPi * (1 - static_cast<double>(c.k1) / c.z1)) * c.z1;
+            const double e2 = (tangent - kPi * c.k2 / c.z2) * c.z2;
+            if (std::abs(e1) >= std::abs(e2)) c.k1 += e1 > 0 ? -1 : 1;
+            else c.k2 += e2 > 0 ? 1 : -1;
+        }
+        c.span = (c.links - c.k1 - c.k2) / 2;
+        c.theta1 = kPi * (1 - static_cast<double>(c.k1) / c.z1);
+        c.theta2 = kPi * c.k2 / c.z2;
+        const double dy = R2 * std::sin(c.theta2) - R1 * std::sin(c.theta1), side = c.span * t;
+        if (c.span < 1 || side <= std::abs(dy)) throw InputError("the chain has no straight span: increase the center distance");
+        c.modelA = R1 * std::cos(c.theta1) - R2 * std::cos(c.theta2) + std::sqrt(side * side - dy * dy);
+    }
+    const double r = 0.5025 * s.roller + 0.05;
+    c.hub1 = readHub(p, "1", c.bore1, std::min(pitchDiameter(c.z1) - 2 * r, pitchDiameter(c.z1) - s.plateHeight));
+    c.hub2 = readHub(p, "2", c.bore2, std::min(pitchDiameter(c.z2) - 2 * r, pitchDiameter(c.z2) - s.plateHeight));
+
     const double v = c.z1 * speed * t / 60000.0;
     const double force = power * 1000 / v;
     const double centrifugal = s.mass * v * v;
@@ -77,6 +105,13 @@ ChainResult calculateChain(const Params& p) {
     b.row("links", "Число звеньев", "Number of links", c.links);
     b.row("centerDistance", "Межосевое расстояние", "Center distance", c.a, "mm");
     b.row("chainLength", "Длина цепи", "Chain length", c.links * t, "mm");
+    b.row("modelCenterDistance", "Межосевое расстояние модели (шарниры во впадинах)", "Center distance of the model (joints in the tooth spaces)",
+          c.modelA, "mm");
+    b.row("seatRadius", "Радиус впадины зуба r (ГОСТ 591)", "Tooth space radius r (GOST 591)", r, "mm");
+    b.row("rootDiameter1", "Диаметр окружности впадин z1", "Root diameter z1", pitchDiameter(c.z1) - 2 * r, "mm");
+    b.row("rootDiameter2", "Диаметр окружности впадин z2", "Root diameter z2", pitchDiameter(c.z2) - 2 * r, "mm");
+    hubRows(b, c.hub1, c.bore1, "1");
+    hubRows(b, c.hub2, c.bore2, "2");
     b.section("load", "Нагрузка", "Load");
     b.row("speed", "Скорость цепи", "Chain speed", v, "m/s");
     b.row("force", "Окружная сила", "Peripheral force", force, "N");
@@ -92,10 +127,10 @@ ChainResult calculateChain(const Params& p) {
     if (std::min(c.z1, c.z2) < 17) b.warn("Меньше 17 зубьев: повышенная неравномерность хода", "Fewer than 17 teeth: uneven motion");
     if (c.a < 30 * t || c.a > 50 * t)
         b.warn("Межосевое расстояние вне рекомендуемых 30…50 шагов", "The center distance is outside the recommended 30 to 50 pitches");
-    b.review("Таблица цепей ПР требует сверки с ГОСТ 13568; толщина пластин принята приближённо; профиль зуба упрощён (ГОСТ 591 не воспроизведён)",
-             "The chain table needs a check against GOST 13568; the plate thickness is approximate; the tooth profile is approximate (not GOST 591)");
-    b.review("Звенья модели расставлены по окружностям длиной z·t; центры шарниров отличаются от точной многоугольной посадки на доли миллиметра",
-             "Model links follow circles of circumference z·t; joint centres differ from the exact polygon seating by fractions of a millimetre");
+    b.review("Таблица цепей ПР требует сверки с ГОСТ 13568; толщина пластин принята приближённо",
+             "The chain table needs a check against GOST 13568; the plate thickness is approximate");
+    b.review("Профиль зуба (радиусы r, r1, углы α, β, наружный диаметр) построен по формулам ГОСТ 591 по памяти и требует сверки; дуга вершины зуба r2 заменена касательной прямой",
+             "The tooth profile (radii r, r1, angles alpha, beta, outer diameter) follows the GOST 591 formulas written from memory and needs a check; the head arc r2 is replaced by a tangent line");
     out.report = std::move(b.report);
     return out;
 }

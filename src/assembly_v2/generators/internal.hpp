@@ -58,6 +58,23 @@ struct Builder {
     void review(std::string ru, std::string en) { report.notes.push_back({"review", std::move(ru), std::move(en)}); }
 };
 
+// ---------------------------------------------------------------- hubs and keyways of wheels
+
+// Hub on the +Z side of a pulley or sprocket (none when the length is 0) and a keyway through the bore.
+struct Hub {
+    double diameter = 0, length = 0;
+    double keyB = 0, keyT2 = 0;  // keyway of the bore (GOST 23360), 0: none
+    bool keyway() const { return keyB > 0; }
+};
+
+// Reads hubDiameter<n>, hubLength<n> and keyway<n>. `rim` is the largest diameter a hub may have (the
+// bottom of the grooves or of the tooth spaces). InputError: only one of diameter and length, a hub
+// that does not fit, a bore without a key size.
+Hub readHub(const Params& p, const std::string& wheel, double bore, double rim);
+// Area of the keyway cross-section outside the bore, mm2.
+double keywayArea(double bore, double b, double t2);
+void hubRows(Builder& b, const Hub& hub, double bore, const std::string& wheel);
+
 // ---------------------------------------------------------------- shaft
 
 struct ShaftStep { double d = 0, length = 0; };
@@ -88,6 +105,7 @@ struct VBelt {
     const BeltSection* section = nullptr;
     double d1 = 0, d2 = 0, length = 0, a = 0, angle1 = 0, angle2 = 0, bore1 = 0, bore2 = 0;
     int belts = 0;
+    Hub hub1, hub2;
     double width() const { return (belts - 1) * section->e + 2 * section->f; }
 };
 struct VBeltResult {
@@ -106,8 +124,14 @@ struct ChainSize {
 struct Chain {
     const ChainSize* size = nullptr;
     int z1 = 0, z2 = 0, links = 0;
-    double a = 0;  // center distance of the model
+    double a = 0;  // center distance of the standard formula
     double bore1 = 0, bore2 = 0;
+    Hub hub1, hub2;
+    // Model: the pitch polygon of the chain. All sides are one pitch: k1 sides on the seats of
+    // sprocket 1 (from angle theta1 counter-clockwise), `span` sides straight, k2 sides on the seats
+    // of sprocket 2 (from -theta2 to theta2), `span` sides back.
+    int k1 = 0, k2 = 0, span = 0;
+    double theta1 = 0, theta2 = 0, modelA = 0;
 };
 struct ChainResult {
     Chain drive;

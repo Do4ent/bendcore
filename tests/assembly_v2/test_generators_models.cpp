@@ -2,11 +2,15 @@
 // of the geometry against formulas, rebuild on a parameter change, the file (format v25).
 
 #include <bendcore/assembly_v2/generators.hpp>
+#include <bendcore/modeling/part_document.hpp>
+#include <bendcore/modeling/part_features.hpp>
 
 #include "assembly_document_helpers.hpp"
 
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
 #include <gp_Quaternion.hxx>
 #include <gp_Trsf.hxx>
 #include <nlohmann/json.hpp>
@@ -142,7 +146,7 @@ TEST(GeneratorsModels, VBeltDriveAndRebuild) {
     EXPECT_NEAR(volumeOf(m.definitionOf("Ремень 1").shape), area * (pitchLength + 2 * kPi * centroid), 1e-2 * area);
     auto report = m.solve();
     EXPECT_LT(report.residualNorm, 1e-7);
-    EXPECT_EQ(report.totalDof, 2);  // the second pulley: spin and orbit
+    EXPECT_EQ(report.totalDof, 1);  // both pulleys turn on fixed supports, coupled by the belt
 
     const a::OccurrenceId pulley = m.part("Шкив 2")->id;
     const std::size_t components = m.subassembly().occurrences.size();
@@ -173,26 +177,27 @@ TEST(GeneratorsModels, ChainDriveWithChainPattern) {
     auto sub = m.doc.subassemblyDocument(m.sub);
     ASSERT_TRUE(sub.ok());
     EXPECT_EQ(sub.value().patterns().size(), 2u);
-    EXPECT_EQ(static_cast<int>(m.subassembly().occurrences.size()), links + 2);
-    // Consecutive link centres are one pitch apart (chord against arc).
-    std::vector<a::Vec3> centres;
-    for (const a::Occurrence& o : m.subassembly().occurrences)
-        if (o.name.rfind("Звёздочка", 0) != 0) centres.push_back(o.placement.position);
-    ASSERT_EQ(static_cast<int>(centres.size()), links);
-    for (const a::Vec3& c : centres) {
-        double nearest = 1e9;
-        for (const a::Vec3& d : centres)
-            if ((c - d).norm() > 1e-6) nearest = std::min(nearest, (c - d).norm());
-        EXPECT_NEAR(nearest, 12.7, 0.15);
+    EXPECT_EQ(static_cast<int>(m.subassembly().occurrences.size()), links + 4);  // two sprockets on supports
+    // The joints (ends of every link) are shared by two links: the chain closes with pitch 12.7 exactly.
+    std::vector<a::Vec3> joints;
+    for (const a::Occurrence& o : m.subassembly().occurrences) {
+        if (o.name.rfind("Звено", 0) != 0) continue;
+        for (const double side : {-6.35, 6.35}) joints.push_back(o.placement.position + o.placement.rotation * a::Vec3(side, 0, 0));
+    }
+    ASSERT_EQ(static_cast<int>(joints.size()), 2 * links);
+    for (const a::Vec3& j : joints) {
+        int partners = 0;
+        for (const a::Vec3& k : joints) partners += (j - k).norm() < 1e-6 ? 1 : 0;
+        EXPECT_EQ(partners, 2) << j.transpose();
     }
     const auto report = m.solve();
     EXPECT_LT(report.residualNorm, 1e-7);
-    EXPECT_EQ(report.totalDof, 2);
+    EXPECT_EQ(report.totalDof, 1);
     auto st = g::updateGenerator(m.doc, m.id, json{{"z1", 17}, {"z2", 25}, {"centerDistance", 300}}.dump());
     ASSERT_TRUE(st.ok()) << st.error().message;
     const int longer = static_cast<int>(g::generatorReport(m.doc, m.id).value().value("links"));
     EXPECT_GT(longer, links);
-    EXPECT_EQ(static_cast<int>(m.subassembly().occurrences.size()), longer + 2);
+    EXPECT_EQ(static_cast<int>(m.subassembly().occurrences.size()), longer + 4);
 }
 
 TEST(GeneratorsModels, Spring) {
@@ -352,4 +357,326 @@ TEST(GeneratorsModels, WormDrive) {
         EXPECT_NEAR(extent(m.box("Колесо червячное"), 0), 128, 1e-3);
         expectDrive(m, "Червяк", "Колесо червячное", 15, std::string(hand) == "right" ? 1 : -1, 25.0);
     }
+}
+
+// ---- manual edits survive a rebuild (format v35)
+
+namespace {
+
+namespace mm = bendcore::modeling;
+
+// A blind hole of radius r and the given depth in the end face z = 0 of a generator part, added to
+// its part document the way a user edits the part.
+void drillAxialHole(Made& m, const std::string& role, double r, double depth) {
+    const a::DefinitionId def = m.part(role)->definition;
+    auto document = mm::PartDocument::fromJson(*m.doc.definition(def).partDocument, mm::partRegistry());
+    ASSERT_TRUE(document.ok()) << document.error().message;
+    mm::SketchBuilder builder;
+    builder.circle(builder.point("0", "0", true), std::to_string(r));
+    mm::FeatureSpec sketch;
+    sketch.type = "Sketch";
+    sketch.options = {{"plane", "XY"}};
+    sketch.sketch = builder.build();
+    auto sketchId = document.value().addFeature(std::move(sketch));
+    ASSERT_TRUE(sketchId.ok()) << sketchId.error().message;
+    mm::FeatureSpec hole;
+    hole.type = "Extrude";
+    hole.options = {{"mode", "cut"}, {"extent", "blind"}};
+    hole.parameters = {{"distance", std::to_string(depth)}};
+    hole.links = {{"sketch", sketchId.value()}};
+    ASSERT_TRUE(document.value().addFeature(std::move(hole)).ok());
+    ASSERT_TRUE(document.value().rebuild().failed.empty());
+    auto data = a::partDataFromDocument(static_cast<const mm::PartDocument&>(document.value()));
+    ASSERT_TRUE(data.ok()) << data.error().message;
+    data.value().document = std::make_shared<const std::string>(document.value().toJson().value());
+    ASSERT_TRUE(m.doc.replacePartGeometry(def, std::move(data).value()).ok());
+}
+
+const a::DocumentMate* mateById(const Made& m, a::MateId id) {
+    for (const a::DocumentMate& mate : m.subassembly().mates)
+        if (mate.id == id) return &mate;
+    return nullptr;
+}
+
+double shaftVolume(double d1, double d2) {
+    // Steps d1x40, d2x100, d1x40 with 1 mm chamfers at the ends (Pappus) and the keyway of d2.
+    const double cylinders = kPi / 4 * (d1 * d1 * 80 + d2 * d2 * 100);
+    const double chamfers = 2 * 2 * kPi * (d1 / 2 - 1.0 / 3) * 0.5;
+    return cylinders - chamfers;
+}
+
+// Volume of the keyway of length 40 in a shaft of diameter d (width b, depth t1): the segment of the
+// circle above the floor, stadium ends.
+double keywayVolume(double d, double b, double t1) {
+    const double R = d / 2, floor = R - t1;
+    double sum = 0;
+    const int n = 4000;
+    for (int i = 0; i < n; ++i) {
+        const double y = -b / 2 + b * (i + 0.5) / n;
+        const double depth = std::sqrt(R * R - y * y) - floor;
+        const double length = 40 - b + 2 * std::sqrt(b * b / 4 - y * y);
+        sum += depth * length * b / n;
+    }
+    return sum;
+}
+
+void checkManualEdits(bool oldRecord) {
+    Made m = make(GeneratorKind::Shaft, {{"steps", "30x40;40x100;30x40"}, {"keyways", "70,40"}, {"chamfer", 1}});
+    ASSERT_NE(m.id, 0u);
+    // A component of the user, mated to the end face of the shaft, a colour, a suppressed generator mate.
+    auto sub = m.doc.subassemblyDocument(m.sub);
+    ASSERT_TRUE(sub.ok()) << sub.error().message;
+    a::AssemblyDocument d = std::move(sub).value();
+    a::PartData cap;
+    cap.shape = bendcore::assembly_v2::testing::box(-10, -10, -5, 20, 20, 5);
+    a::PartProperties capProperties;
+    capProperties.name = "Cap";
+    auto capDef = d.addPart("Cap", std::move(cap), capProperties);
+    ASSERT_TRUE(capDef.ok()) << capDef.error().message;
+    const auto capOcc = d.addOccurrence(capDef.value(), a::Transform::fromTranslation(a::Vec3(0, 0, 0)), "Cap");
+    ASSERT_TRUE(capOcc.ok());
+    const a::OccurrenceId shaftId = m.part("Вал")->id, keyId = m.part("Шпонка 1")->id;
+    const a::Occurrence* shaft = d.findOccurrence(shaftId);
+    a::MateSpec spec;
+    spec.type = a::MateType::Coincident;
+    spec.name = "Cap on the shaft";
+    const auto endFace = bendcore::assembly_v2::testing::findFace(
+        d.definition(shaft->definition).shape, [](const BRepAdaptor_Surface& s, const TopoDS_Face&) {
+            return s.GetType() == GeomAbs_Plane && std::abs(s.Plane().Location().Z()) < 1e-6 &&
+                   std::abs(std::abs(s.Plane().Axis().Direction().Z()) - 1) < 1e-9;
+        });
+    const auto capFace = bendcore::assembly_v2::testing::findFace(
+        d.definition(capDef.value()).shape, [](const BRepAdaptor_Surface& s, const TopoDS_Face& f) {
+            Bnd_Box b;
+            BRepBndLib::Add(f, b);
+            double x0, y0, z0, x1, y1, z1;
+            b.Get(x0, y0, z0, x1, y1, z1);
+            return s.GetType() == GeomAbs_Plane && std::abs(z0) < 1e-3 && std::abs(z1) < 1e-3;
+        });
+    ASSERT_TRUE(endFace && capFace);
+    spec.a.path = {shaftId};
+    spec.a.element = a::ElementRef::face(*endFace);
+    spec.b.path = {capOcc.value()};
+    spec.b.element = a::ElementRef::face(*capFace);
+    const auto userMate = d.addMate(spec);
+    ASSERT_TRUE(userMate.ok()) << userMate.error().message;
+    a::MateId generatorMate = 0;
+    for (const a::DocumentMate& mate : d.mates())
+        if (mate.id != userMate.value() && mate.spec.type == a::MateType::Coincident) generatorMate = mate.id;
+    ASSERT_NE(generatorMate, 0u);
+    ASSERT_TRUE(d.setMateSuppressed(generatorMate, true).ok());
+    ASSERT_TRUE(d.setOccurrenceColor(keyId, bendcore::kernel::AssemblyColor{1.0, 0.0, 0.0}).ok());
+    ASSERT_TRUE(m.doc.commitSubassembly(m.sub, d).ok());
+
+    drillAxialHole(m, "Вал", 3.0, 15.0);
+    a::PartProperties changed = m.definitionOf("Вал").properties;
+    changed.material = "Сталь 40Х";
+    changed.density = 7820;
+    ASSERT_TRUE(m.doc.setProperties(m.part("Вал")->definition, changed).ok());
+
+    if (oldRecord) {
+        json j = json::parse(m.doc.toJson().value());
+        j.at("generators").at(0).erase("owned");
+        auto loaded = a::AssemblyDocument::fromJson(j.dump(), {});
+        ASSERT_TRUE(loaded.ok()) << loaded.error().message;
+        m.doc = std::move(loaded.value().document);
+        ASSERT_TRUE(m.doc.generators().front().owned.empty());
+    }
+
+    const auto st = g::updateGenerator(m.doc, m.id, json{{"steps", "35x40;45x100;35x40"}, {"keyways", "70,40"}, {"chamfer", 1}}.dump());
+    ASSERT_TRUE(st.ok()) << st.error().message;
+
+    ASSERT_NE(m.part("Cap"), nullptr);
+    EXPECT_EQ(m.part("Cap")->id, capOcc.value());
+    EXPECT_EQ(m.part("Вал")->id, shaftId);
+    const a::DocumentMate* kept = mateById(m, userMate.value());
+    ASSERT_NE(kept, nullptr);
+    EXPECT_FALSE(kept->broken()) << kept->brokenReason;
+    ASSERT_NE(mateById(m, generatorMate), nullptr) << "generator mates keep their ids";
+    EXPECT_TRUE(mateById(m, generatorMate)->suppressed);
+    ASSERT_TRUE(m.part("Шпонка 1")->color.has_value());
+    EXPECT_EQ(m.definitionOf("Вал").properties.material, "Сталь 40Х");
+    EXPECT_EQ(m.definitionOf("Вал").properties.density, 7820);
+    // New shaft (keyway of d = 45: b = 14, t1 = 5.5, GOST 23360) less the hole of the user.
+    EXPECT_NEAR(volumeOf(m.definitionOf("Вал").shape), shaftVolume(35, 45) - keywayVolume(45, 14, 5.5) - kPi * 9 * 15, 1.0);
+
+    // A second rebuild keeps the hole as well, and the generator may still be rebuilt back.
+    ASSERT_TRUE(g::updateGenerator(m.doc, m.id, json{{"steps", "30x40;40x100;30x40"}, {"keyways", "70,40"}, {"chamfer", 1}}.dump()).ok());
+    EXPECT_NEAR(volumeOf(m.definitionOf("Вал").shape), shaftVolume(30, 40) - keywayVolume(40, 12, 5.0) - kPi * 9 * 15, 1.0);
+}
+
+}  // namespace
+
+TEST(GeneratorsModels, ManualEditsSurviveARebuild) { checkManualEdits(false); }
+
+TEST(GeneratorsModels, ManualEditsOfARecordOfAnOlderVersionSurvive) { checkManualEdits(true); }
+
+TEST(GeneratorsModels, OwnedSetIsStoredAndDeletedMatesStayDeleted) {
+    Made m = make(GeneratorKind::VBelt);
+    ASSERT_NE(m.id, 0u);
+    const json j = json::parse(m.doc.toJson().value());
+    EXPECT_GE(j.at("version").get<int>(), 35);
+    const json& owned = j.at("generators").at(0).at("owned");
+    EXPECT_EQ(owned.at("parts").at("Шкив 1").at("occurrence").get<a::OccurrenceId>(), m.part("Шкив 1")->id);
+    EXPECT_FALSE(owned.at("mates").empty());
+    auto sub = m.doc.subassemblyDocument(m.sub);
+    ASSERT_TRUE(sub.ok());
+    a::AssemblyDocument d = std::move(sub).value();
+    const std::size_t mates = d.mates().size();
+    ASSERT_GT(mates, 0u);
+    ASSERT_TRUE(d.removeMate(d.mates().front().id).ok());
+    ASSERT_TRUE(m.doc.commitSubassembly(m.sub, d).ok());
+    ASSERT_TRUE(g::updateGenerator(m.doc, m.id, json{{"d2", 280}}.dump()).ok());
+    EXPECT_EQ(m.subassembly().mates.size(), mates - 1);
+    // An older file cannot carry the field.
+    json bad = json::parse(m.doc.toJson().value());
+    bad["version"] = 34;
+    EXPECT_FALSE(a::AssemblyDocument::fromJson(bad.dump(), {}).ok());
+}
+
+// ---- hubs, keyways, the transmission between the wheels and the sprocket tooth (F6a)
+
+namespace {
+
+// Sets the wheel `first` turned by `angle` about its axis, held, and returns how far `second` turned.
+double transmitted(const Made& m, const std::string& first, const std::string& second, double angle) {
+    auto s = m.doc.subassemblyDocument(m.sub);
+    EXPECT_TRUE(s.ok());
+    a::AssemblyDocument d = std::move(s).value();
+    const a::Occurrence one = *m.part(first), two = *m.part(second);
+    a::Transform turned = one.placement;
+    turned.rotation = a::Quat(Eigen::AngleAxisd(angle, a::Vec3::UnitZ())) * one.placement.rotation;
+    EXPECT_TRUE(d.setPlacement(one.id, turned).ok());
+    EXPECT_TRUE(d.setFixed(one.id, true).ok());
+    const auto solved = d.solve();
+    EXPECT_TRUE(solved.ok() && solved.value().residualNorm < 1e-6);
+    const a::Quat now = d.findOccurrence(two.id)->placement.rotation * two.placement.rotation.conjugate();
+    return std::remainder(2 * std::atan2(now.z(), now.w()), 2 * kPi);
+}
+
+double volumeByRole(const json& params, GeneratorKind kind, const std::string& role) {
+    Made m = make(kind, params);
+    return m.id ? volumeOf(m.definitionOf(role).shape) : 0.0;
+}
+
+}  // namespace
+
+TEST(GeneratorsModels, PulleyHubKeywayAndTransmission) {
+    const json plain = {{"d1", 125}, {"d2", 250}};
+    json hubbed = plain;
+    hubbed["hubDiameter1"] = 60;
+    hubbed["hubLength1"] = 30;
+    json keyed = hubbed;
+    keyed["keyway1"] = "key";
+    Made m = make(GeneratorKind::VBelt, keyed);
+    ASSERT_NE(m.id, 0u);
+    const auto rep = g::generatorReport(m.doc, m.id).value();
+    const double width = rep.value("width");
+    const double v0 = volumeByRole(plain, GeneratorKind::VBelt, "Шкив 1");
+    const double v1 = volumeByRole(hubbed, GeneratorKind::VBelt, "Шкив 1");
+    const double v2 = volumeOf(m.definitionOf("Шкив 1").shape);
+    EXPECT_NEAR(v1 - v0, kPi / 4 * (60.0 * 60 - 28.0 * 28) * 30, 1e-6 * v0);
+    // d = 28: b = 8, t2 = 3.3, r = 14.
+    const double area = 8 * (14 + 3.3) - (4 * std::sqrt(14.0 * 14 - 16) + 14.0 * 14 * std::asin(8.0 / 28));
+    EXPECT_NEAR(v1 - v2, area * (width + 30), 1e-6 * v0);
+    const auto report = m.solve();
+    EXPECT_LT(report.residualNorm, 1e-7);
+    EXPECT_EQ(report.totalDof, 1);
+    for (const double angle : {0.4, 1.3}) EXPECT_NEAR(transmitted(m, "Шкив 1", "Шкив 2", angle), angle * 125.0 / 250, 1e-6);
+}
+
+TEST(GeneratorsModels, SprocketToothAndTransmission) {
+    Made m = make(GeneratorKind::Chain, {{"z1", 19}, {"z2", 38}, {"centerDistance", 250}, {"bore1", 28}, {"keyway1", "key"},
+                                         {"hubDiameter1", 45}, {"hubLength1", 20}});
+    ASSERT_NE(m.id, 0u);
+    const double t = 12.7, d1 = 8.51, r = 0.5025 * d1 + 0.05, pitch = t / std::sin(kPi / 19);
+    // Cylindrical faces of the tooth spaces: radius r, axes on the pitch circle, one pitch apart.
+    std::vector<a::Vec3> seats;
+    for (TopExp_Explorer ex(m.definitionOf("Звёздочка 1").shape, TopAbs_FACE); ex.More(); ex.Next()) {
+        const BRepAdaptor_Surface surface(TopoDS::Face(ex.Current()));
+        if (surface.GetType() != GeomAbs_Cylinder || std::abs(surface.Cylinder().Radius() - r) > 1e-9) continue;
+        const gp_Pnt p = surface.Cylinder().Location();
+        seats.emplace_back(p.X(), p.Y(), 0.0);
+    }
+    ASSERT_EQ(seats.size(), 19u);
+    for (const a::Vec3& c : seats) {
+        EXPECT_NEAR(c.norm(), pitch / 2, 1e-9);  // root diameter d_d - 2r
+        double nearest = 1e9;
+        for (const a::Vec3& d : seats)
+            if ((c - d).norm() > 1e-6) nearest = std::min(nearest, (c - d).norm());
+        EXPECT_NEAR(nearest, t, 1e-9);
+    }
+    // The rollers sit in the spaces and the links do not run into the teeth, on both sprockets.
+    int touching = 0;
+    double worst = 0;
+    for (const char* wheel : {"Звёздочка 1", "Звёздочка 2"}) {
+        const a::Vec3 centre = m.part(wheel)->placement.position;
+        const double radius = t / std::sin(kPi / (wheel == std::string("Звёздочка 1") ? 19 : 38)) / 2;
+        for (const a::Occurrence& o : m.subassembly().occurrences) {
+            if (o.name.rfind("Звено", 0) != 0 || (o.placement.position - centre).norm() > radius + t) continue;
+            ++touching;
+            const a::Quat q = o.placement.rotation;
+            gp_Trsf at;
+            at.SetRotation(gp_Quaternion(q.x(), q.y(), q.z(), q.w()));
+            at.SetTranslationPart(gp_Vec(o.placement.position.x(), o.placement.position.y(), o.placement.position.z()));
+            const TopoDS_Shape link = BRepBuilderAPI_Transform(m.doc.definition(o.definition).shape, at, true).Shape();
+            const TopoDS_Shape common = BRepAlgoAPI_Common(placed(m, wheel), link).Shape();
+            worst = std::max(worst, common.IsNull() ? 0.0 : volumeOf(common));
+        }
+    }
+    EXPECT_GT(touching, 20);
+    EXPECT_LT(worst, 1e-3);
+    const auto report = m.solve();
+    EXPECT_LT(report.residualNorm, 1e-7);
+    EXPECT_EQ(report.totalDof, 1);
+    EXPECT_NEAR(transmitted(m, "Звёздочка 1", "Звёздочка 2", 0.7), 0.35, 1e-6);
+}
+
+// A file of an older version (no "owned", the drive held by a distance mate) rebuilds into the new plan.
+TEST(GeneratorsModels, OldBeltRecordRebuildsIntoTheTransmission) {
+    Made m = make(GeneratorKind::VBelt);
+    ASSERT_NE(m.id, 0u);
+    auto sub = m.doc.subassemblyDocument(m.sub);
+    ASSERT_TRUE(sub.ok());
+    a::AssemblyDocument d = std::move(sub).value();
+    // Recreate the layout of format v34: no supports and no gear mate, pulley 1 fixed, two mates between the pulleys.
+    for (const char* support : {"Опора 1", "Опора 2"}) ASSERT_TRUE(d.removeOccurrence(m.part(support)->id).ok());
+    std::vector<a::MateId> gear;
+    for (const a::DocumentMate& mate : d.mates())
+        if (mate.spec.type == a::MateType::Gear) gear.push_back(mate.id);
+    for (const a::MateId id : gear) ASSERT_TRUE(d.removeMate(id).ok());
+    const a::OccurrenceId p1 = m.part("Шкив 1")->id, p2 = m.part("Шкив 2")->id;
+    ASSERT_TRUE(d.setFixed(p1, true).ok());
+    auto frontFace = [&](a::OccurrenceId id) {
+        return bendcore::assembly_v2::testing::findFace(
+            d.definition(d.findOccurrence(id)->definition).shape, [](const BRepAdaptor_Surface& s, const TopoDS_Face& f) {
+                Bnd_Box b;
+                BRepBndLib::Add(f, b);
+                double x0, y0, z0, x1, y1, z1;
+                b.Get(x0, y0, z0, x1, y1, z1);
+                return s.GetType() == GeomAbs_Plane && std::abs(z0) < 1e-3 && std::abs(z1) < 1e-3;
+            });
+    };
+    a::MateSpec flush;
+    flush.type = a::MateType::Coincident;
+    flush.a.path = {p1};
+    flush.a.element = a::ElementRef::face(*frontFace(p1));
+    flush.b.path = {p2};
+    flush.b.element = a::ElementRef::face(*frontFace(p2));
+    flush.alignment = a::Alignment::Aligned;
+    ASSERT_TRUE(d.addMate(flush).ok());
+    ASSERT_TRUE(m.doc.commitSubassembly(m.sub, d).ok());
+    json j = json::parse(m.doc.toJson().value());
+    j.at("generators").at(0).erase("owned");
+    j["version"] = 34;
+    auto loaded = a::AssemblyDocument::fromJson(j.dump(), {});
+    ASSERT_TRUE(loaded.ok()) << loaded.error().message;
+    m.doc = std::move(loaded.value().document);
+    const auto st = g::updateGenerator(m.doc, m.id, json{{"d2", 280}}.dump());
+    ASSERT_TRUE(st.ok()) << st.error().message;
+    const auto report = m.solve();
+    EXPECT_LT(report.residualNorm, 1e-7);
+    EXPECT_EQ(report.totalDof, 1);
+    EXPECT_EQ(m.part("Шкив 1")->id, p1);
+    EXPECT_FALSE(m.part("Шкив 1")->fixed);
 }

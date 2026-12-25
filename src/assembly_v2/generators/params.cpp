@@ -2,6 +2,8 @@
 
 #include "internal.hpp"
 
+#include <bendcore/assembly_v2/keys.hpp>
+
 #include <algorithm>
 #include <cstdio>
 #include <limits>
@@ -92,7 +94,13 @@ std::vector<Field> fields(GeneratorKind kind) {
                     number("serviceFactor", "Коэффициент режима Cp", "Service factor", "", 1.2),
                     number("powerPerBelt", "Мощность на ремень P0 (0 — оценка)", "Power per belt (0: estimate)", "kW", 0),
                     number("bore1", "Отверстие шкива 1", "Bore of pulley 1", "mm", 28),
-                    number("bore2", "Отверстие шкива 2", "Bore of pulley 2", "mm", 35)};
+                    number("bore2", "Отверстие шкива 2", "Bore of pulley 2", "mm", 35),
+                    number("hubDiameter1", "Диаметр ступицы шкива 1 (0 — без ступицы)", "Hub diameter of pulley 1 (0: none)", "mm", 0),
+                    number("hubLength1", "Длина ступицы шкива 1", "Hub length of pulley 1", "mm", 0),
+                    choice("keyway1", "Шпоночный паз шкива 1", "Keyway of pulley 1", "none", {"none", "key"}),
+                    number("hubDiameter2", "Диаметр ступицы шкива 2 (0 — без ступицы)", "Hub diameter of pulley 2 (0: none)", "mm", 0),
+                    number("hubLength2", "Длина ступицы шкива 2", "Hub length of pulley 2", "mm", 0),
+                    choice("keyway2", "Шпоночный паз шкива 2", "Keyway of pulley 2", "none", {"none", "key"})};
         case GeneratorKind::Chain: {
             std::vector<std::string> sizes;
             for (const detail::ChainSize& s : detail::chainSizes()) sizes.emplace_back(s.designation);
@@ -105,7 +113,13 @@ std::vector<Field> fields(GeneratorKind kind) {
                     number("serviceFactor", "Коэффициент эксплуатации Kэ", "Service factor", "", 1.3),
                     number("safety", "Требуемый запас [s]", "Required safety factor", "", 8),
                     number("bore1", "Отверстие звёздочки 1", "Bore of sprocket 1", "mm", 25),
-                    number("bore2", "Отверстие звёздочки 2", "Bore of sprocket 2", "mm", 30)};
+                    number("bore2", "Отверстие звёздочки 2", "Bore of sprocket 2", "mm", 30),
+                    number("hubDiameter1", "Диаметр ступицы звёздочки 1 (0 — без ступицы)", "Hub diameter of sprocket 1 (0: none)", "mm", 0),
+                    number("hubLength1", "Длина ступицы звёздочки 1", "Hub length of sprocket 1", "mm", 0),
+                    choice("keyway1", "Шпоночный паз звёздочки 1", "Keyway of sprocket 1", "none", {"none", "key"}),
+                    number("hubDiameter2", "Диаметр ступицы звёздочки 2 (0 — без ступицы)", "Hub diameter of sprocket 2 (0: none)", "mm", 0),
+                    number("hubLength2", "Длина ступицы звёздочки 2", "Hub length of sprocket 2", "mm", 0),
+                    choice("keyway2", "Шпоночный паз звёздочки 2", "Keyway of sprocket 2", "none", {"none", "key"})};
         }
         case GeneratorKind::Spring:
             return {number("wire", "Диаметр проволоки d", "Wire diameter", "mm", 4),
@@ -287,6 +301,46 @@ Result<std::string> normalizeParams(GeneratorKind kind, const std::string& textV
         return Error{ErrorCode::InvalidInput, e.message};
     }
 }
+
+// ---------------------------------------------------------------- hubs and keyways
+
+namespace detail {
+
+Hub readHub(const Params& p, const std::string& wheel, double bore, double rim) {
+    Hub hub;
+    hub.diameter = p.nonNegative("hubDiameter" + wheel);
+    hub.length = p.nonNegative("hubLength" + wheel);
+    if ((hub.diameter > 0) != (hub.length > 0)) throw InputError("a hub needs both its diameter and its length");
+    if (p.str("keyway" + wheel) == "key") {
+        const auto depths = fasteners::keySeatDepths(bore);
+        if (!depths) throw InputError("there is no key size for this bore (GOST 23360 covers 6 to 110 mm)");
+        hub.keyB = depths.value().b;
+        hub.keyT2 = depths.value().t2;
+    }
+    const double needed = bore + 2 * hub.keyT2 + 4;
+    if (hub.length > 0 && (hub.diameter < needed || hub.diameter > rim)) throw InputError("the hub diameter does not fit the wheel");
+    if (hub.keyway() && needed > rim) throw InputError("the keyway does not fit the wheel");
+    return hub;
+}
+
+double keywayArea(double bore, double b, double t2) {
+    const double r = bore / 2;
+    return b * (r + t2) - ((b / 2) * std::sqrt(r * r - b * b / 4) + r * r * std::asin(b / (2 * r)));
+}
+
+void hubRows(Builder& b, const Hub& hub, double bore, const std::string& wheel) {
+    if (hub.length > 0) {
+        b.row("hubDiameter" + wheel, "Диаметр ступицы " + wheel, "Hub diameter " + wheel, hub.diameter, "mm");
+        b.row("hubLength" + wheel, "Длина ступицы " + wheel, "Hub length " + wheel, hub.length, "mm");
+    }
+    if (hub.keyway()) {
+        b.row("keyWidth" + wheel, "Ширина шпоночного паза " + wheel, "Keyway width " + wheel, hub.keyB, "mm");
+        b.row("keyDepth" + wheel, "Глубина паза во втулке t2 " + wheel, "Keyway depth in the hub t2 " + wheel, hub.keyT2, "mm");
+        b.row("keyArea" + wheel, "Площадь паза " + wheel, "Keyway area " + wheel, keywayArea(bore, hub.keyB, hub.keyT2), "mm²");
+    }
+}
+
+}  // namespace detail
 
 // ---------------------------------------------------------------- report
 

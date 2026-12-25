@@ -29,6 +29,11 @@ Result<GeneratorId> AssemblyDocument::setGenerator(GeneratorRecord record) {
     if (std::none_of(occurrences.begin(), occurrences.end(), [&](const Occurrence& o) { return o.id == record.occurrence; }))
         return Error{ErrorCode::InvalidInput, "the generator has no component"};
     record.params = parsed.dump();
+    if (!record.owned.empty()) {
+        const auto owned = nlohmann::json::parse(record.owned, nullptr, false);
+        if (owned.is_discarded() || !owned.is_object()) return Error{ErrorCode::InvalidInput, "generator parameters must be a JSON object"};
+        record.owned = owned.dump();
+    }
     if (record.id == 0) {
         record.id = nextGenerator_++;
         generators_.push_back(record);

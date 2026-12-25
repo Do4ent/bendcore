@@ -3,6 +3,7 @@
 // are joined by mates, chain links are chain patterns.
 
 #include "internal.hpp"
+#include "ownership.hpp"
 
 #include <bendcore/assembly_v2/fasteners.hpp>
 #include <bendcore/assembly_v2/standard_parts.hpp>
@@ -371,10 +372,21 @@ Plan shaftPlan(const detail::Shaft& s) {
     return plan;
 }
 
+// ---- wheels: hub and keyway
+
+// Keyway on the +X side of the bore through the length z0..z1 (the hub depth t2 above the bore).
+void cutKeyway(PartMaker& maker, const detail::Hub& hub, double bore, double z0, double z1) {
+    if (!hub.keyway()) return;
+    const double x = bore / 2 + hub.keyT2, w = hub.keyB / 2;
+    Outline slot;
+    slot.polygon({{0, -w}, {x, -w}, {x, w}, {0, w}});
+    maker.extrude(maker.sketch(slot, "XY", z0 - 1), z1 - z0 + 2, true);
+}
+
 // ---- belt drive
 
 // Pulley along +Z from z = 0 to the width, pitch diameter d, grooves every e from f.
-PartData pulley(const detail::VBelt& v, double d, double angle, double bore) {
+PartData pulley(const detail::VBelt& v, double d, double angle, double bore, const detail::Hub& hub) {
     const detail::BeltSection& s = *v.section;
     const double t = std::tan(angle * kPi / 360.0), outer = d / 2 + s.grooveB, bottom = d / 2 - s.grooveH, width = v.width();
     std::vector<Point> p{{bore / 2, 0}, {outer, 0}};
@@ -386,11 +398,18 @@ PartData pulley(const detail::VBelt& v, double d, double angle, double bore) {
         p.push_back({outer, z + (s.bp / 2 + s.grooveB * t)});
     }
     p.push_back({outer, width});
-    p.push_back({bore / 2, width});
+    if (hub.length > 0) {
+        p.push_back({hub.diameter / 2, width});
+        p.push_back({hub.diameter / 2, width + hub.length});
+        p.push_back({bore / 2, width + hub.length});
+    } else {
+        p.push_back({bore / 2, width});
+    }
     PartMaker maker;
     Outline profile;
     profile.polygon(p);
     maker.revolve(maker.sketch(profile, "XZ"));
+    cutKeyway(maker, hub, bore, 0, width + hub.length);
     return maker.finish("Шкив");
 }
 
@@ -433,28 +452,45 @@ PartData belt(const detail::VBelt& v) {
     return maker.finish("Ремень");
 }
 
-Plan vbeltPlan(const detail::VBelt& v) {
+// Support washers behind the back face (-Z) of a wheel with the bore of the wheel: the wheel keeps one
+// rotation about its axis (defined with the gear pairs below).
+void addSupported(Plan& plan, const std::string& supportRole, double hole, const Transform& supportPose,
+                  const Side& face, const Side& axis);
+constexpr double kSupport = 5.0;  // thickness of a support washer
+
+// `legacy`: the mates of the plan before format v35 (the pulleys held by a distance mate), used to
+// recognize what an older record owns.
+Plan vbeltPlan(const detail::VBelt& v, bool legacy) {
     Plan plan;
     const detail::BeltSection& s = *v.section;
     const std::string designation = std::string("Ремень ") + s.name + "-" + detail::formatNumber(v.length) + " ГОСТ 1284.1-89";
-    auto pulleyPart = [&](const std::string& role, const std::string& key, double d, double angle, double bore, double x, bool fixed) {
-        plan.parts.push_back({role, key, [v, d, angle, bore]() { return pulley(v, d, angle, bore); },
+    auto pulleyPart = [&](const std::string& role, const std::string& key, double d, double angle, double bore,
+                          const detail::Hub& hub, double x, bool fixed) {
+        plan.parts.push_back({role, key, [v, d, angle, bore, hub]() { return pulley(v, d, angle, bore, hub); },
                               properties("Шкив " + detail::formatNumber(d), "Чугун СЧ20", 7100), translation(x, 0, 0), fixed});
     };
-    pulleyPart("Шкив 1", "pulley1", v.d1, v.angle1, v.bore1, 0, true);
-    pulleyPart("Шкив 2", "pulley2", v.d2, v.angle2, v.bore2, v.a, false);
-    plan.mates.push_back({MateType::Coincident, {"Шкив 1", plane(-Vec3::UnitZ(), 0)}, {"Шкив 2", plane(-Vec3::UnitZ(), 0)}});
-    plan.mates.push_back({MateType::Distance, {"Шкив 1", circle(v.bore1 / 2, Vec3::Zero()), EntityUse::Point},
-                          {"Шкив 2", circle(v.bore2 / 2, Vec3::Zero()), EntityUse::Point}, v.a});
+    pulleyPart("Шкив 1", "pulley1", v.d1, v.angle1, v.bore1, v.hub1, 0, legacy);
+    pulleyPart("Шкив 2", "pulley2", v.d2, v.angle2, v.bore2, v.hub2, v.a, false);
+    const Side axis1{"Шкив 1", cylinder(v.bore1 / 2, Vec3::Zero(), Vec3::UnitZ())};
+    const Side axis2{"Шкив 2", cylinder(v.bore2 / 2, Vec3::Zero(), Vec3::UnitZ())};
+    if (legacy) {
+        plan.mates.push_back({MateType::Coincident, {"Шкив 1", plane(-Vec3::UnitZ(), 0)}, {"Шкив 2", plane(-Vec3::UnitZ(), 0)}});
+        plan.mates.push_back({MateType::Distance, {"Шкив 1", circle(v.bore1 / 2, Vec3::Zero()), EntityUse::Point},
+                              {"Шкив 2", circle(v.bore2 / 2, Vec3::Zero()), EntityUse::Point}, v.a});
+    } else {
+        // The supports fix the line of centres; the belt couples the rotations (open drive: same sense).
+        addSupported(plan, "Опора 1", v.bore1, translation(0, 0, -kSupport), {"Шкив 1", plane(-Vec3::UnitZ(), 0)}, axis1);
+        addSupported(plan, "Опора 2", v.bore2, translation(v.a, 0, -kSupport), {"Шкив 2", plane(-Vec3::UnitZ(), 0)}, axis2);
+        plan.mates.push_back({MateType::Gear, axis1, axis2, v.d2 / v.d1, false, true});
+    }
     const double inner = s.height - s.pitchToTop;
     for (int i = 0; i < v.belts; ++i) {
         const std::string role = "Ремень " + std::to_string(i + 1);
         const double z = s.f + i * s.e;
         plan.parts.push_back({role, "belt", [v]() { return belt(v); }, properties(designation, "Резина", 1250),
                               aboutZ(beltAngle(v), Vec3(0, 0, z)), false});
-        plan.mates.push_back({MateType::Concentric, {"Шкив 1", cylinder(v.bore1 / 2, Vec3::Zero(), Vec3::UnitZ())},
-                              {role, cylinder(v.d1 / 2 - inner, Vec3::Zero(), Vec3::UnitZ())}});
-        plan.mates.push_back({MateType::Concentric, {"Шкив 2", cylinder(v.bore2 / 2, Vec3::Zero(), Vec3::UnitZ())},
+        plan.mates.push_back({MateType::Concentric, axis1, {role, cylinder(v.d1 / 2 - inner, Vec3::Zero(), Vec3::UnitZ())}});
+        plan.mates.push_back({MateType::Concentric, axis2,
                               {role, cylinder(v.d2 / 2 - inner, Vec3(beltSecondCentre(v).u, beltSecondCentre(v).v, 0), Vec3::UnitZ())}});
         const double t = std::tan(std::min(v.angle1, v.angle2) * kPi / 360.0);
         const double half = s.bp / 2 - inner * t;  // half width of the inner face of the belt
@@ -466,35 +502,74 @@ Plan vbeltPlan(const detail::VBelt& v) {
 
 // ---- chain drive
 
-PartData sprocket(const detail::ChainSize& c, int z, double seatRadius, double bore) {
-    const double outer = c.pitch * (0.5 + 1.0 / std::tan(kPi / z)) / 2;
-    const double r = 0.5025 * c.roller + 0.05;
-    const double opening = std::min(std::asin(std::min(1.35 * r / outer, 1.0)), 0.8 * kPi / z);
+// Tooth profile after GOST 591 (from memory): the space of radius r = 0.5025 d1 + 0.05 centred on the
+// pitch circle, seat angle alpha = 55 - 60 / z on each side, flank arcs of radius r1 = 0.8 d1 + r over
+// beta = 18 - 56 / z, then the tangent line to the outer circle (the head arc r2 of the standard is
+// replaced by it).
+PartData sprocket(const detail::ChainSize& c, int z, double bore, const detail::Hub& hub) {
+    const double R = c.pitch / std::sin(kPi / z) / 2;           // pitch circle
+    const double Ra = c.pitch * (0.5 + 1.0 / std::tan(kPi / z)) / 2;  // outer circle
+    const double r = 0.5025 * c.roller + 0.05, r1 = 0.8 * c.roller + r;
+    const double alpha = (55.0 - 60.0 / z) * kPi / 180, beta = (18.0 - 56.0 / z) * kPi / 180;
     const double thickness = 0.93 * c.innerWidth - 0.15;
+    // Seat frame: (radial, side). `s` = +1 for the side of increasing angle, -1 for the other.
+    struct Flank { Point p, centre, q, tip; bool line; };
+    auto flank = [&](double s) {
+        Flank f;
+        f.p = {R - r * std::cos(alpha), s * r * std::sin(alpha)};
+        f.centre = {R + (r1 - r) * std::cos(alpha), -s * (r1 - r) * std::sin(alpha)};
+        auto on = [&](double t) { return Point{f.centre.u - r1 * std::cos(t), f.centre.v + s * r1 * std::sin(t)}; };
+        f.q = on(alpha + beta);
+        f.line = std::hypot(f.q.u, f.q.v) < Ra;
+        if (f.line) {
+            const Point d{std::sin(alpha + beta), s * std::cos(alpha + beta)};
+            const double b = f.q.u * d.u + f.q.v * d.v, c2 = f.q.u * f.q.u + f.q.v * f.q.v - Ra * Ra;
+            const double lambda = -b + std::sqrt(b * b - c2);
+            f.tip = {f.q.u + lambda * d.u, f.q.v + lambda * d.v};
+        } else {
+            double lo = alpha, hi = alpha + beta;  // the flank arc itself reaches the outer circle
+            for (int i = 0; i < 80; ++i) {
+                const double mid = 0.5 * (lo + hi);
+                (std::hypot(on(mid).u, on(mid).v) < Ra ? lo : hi) = mid;
+            }
+            f.q = f.tip = on(lo);
+        }
+        if (std::abs(std::atan2(f.tip.v, f.tip.u)) >= kPi / z - 1e-4)
+            throw Failed{{ErrorCode::OperationFailed, "the sprocket teeth are pointed: the profile does not close"}};
+        return f;
+    };
+    const Flank minus = flank(-1), plus = flank(1);
     Outline o;
     std::vector<int> first, last;
+    const int origin = o.point({0, 0});
     for (int i = 0; i < z; ++i) {
-        const double a = 2 * kPi * i / z;
-        const Point radial{std::cos(a), std::sin(a)}, side{-std::sin(a), std::cos(a)};
-        auto at = [&](double x, double y) { return Point{x * radial.u + y * side.u, x * radial.v + y * side.v}; };
-        const int tip1 = o.point(at(outer * std::cos(opening), -outer * std::sin(opening)));
-        const int seat1 = o.point(at(seatRadius, -r)), seat2 = o.point(at(seatRadius, r));
-        const int centre = o.point(at(seatRadius, 0));
-        const int tip2 = o.point(at(outer * std::cos(opening), outer * std::sin(opening)));
-        o.builder.line(tip1, seat1);
-        o.builder.arc(centre, seat1, seat2, false);
-        o.builder.line(seat2, tip2);
-        first.push_back(tip1);
-        last.push_back(tip2);
+        const double a = 2 * kPi * i / z, ca = std::cos(a), sa = std::sin(a);
+        auto at = [&](Point p) { return o.point({p.u * ca - p.v * sa, p.u * sa + p.v * ca}); };
+        const int tipM = at(minus.tip), pM = at(minus.p), pP = at(plus.p), tipP = at(plus.tip);
+        const int qM = minus.line ? at(minus.q) : tipM, qP = plus.line ? at(plus.q) : tipP;
+        if (minus.line) o.builder.line(tipM, qM);
+        o.builder.arc(at(minus.centre), qM, pM, false);
+        o.builder.arc(at({R, 0}), pM, pP, false);
+        o.builder.arc(at(plus.centre), pP, qP, false);
+        if (plus.line) o.builder.line(qP, tipP);
+        first.push_back(tipM);
+        last.push_back(tipP);
     }
-    for (int i = 0; i < z; ++i) o.builder.line(last[static_cast<std::size_t>(i)], first[static_cast<std::size_t>((i + 1) % z)]);
+    for (int i = 0; i < z; ++i)
+        o.builder.arc(origin, last[static_cast<std::size_t>(i)], first[static_cast<std::size_t>((i + 1) % z)], true);
     o.circle({0, 0}, bore / 2);
     PartMaker maker;
     maker.extrude(maker.sketch(o, "XY", -thickness / 2), thickness);
+    if (hub.length > 0) {
+        Outline boss;
+        boss.circle({0, 0}, hub.diameter / 2);
+        boss.circle({0, 0}, bore / 2);
+        maker.extrude(maker.sketch(boss, "XY", thickness / 2), hub.length);
+    }
+    cutKeyway(maker, hub, bore, -thickness / 2, thickness / 2 + hub.length);
     return maker.finish("Звёздочка");
 }
 
-// Chain link centred at the origin, joints at x = ±t/2, width along Z.
 PartData chainLink(const detail::ChainSize& c, bool inner) {
     const double t = c.pitch, b = c.innerWidth / 2, s = c.plate;
     PartMaker maker;
@@ -528,59 +603,55 @@ PartData chainLink(const detail::ChainSize& c, bool inner) {
     return maker.finish(inner ? "Внутреннее звено" : "Наружное звено");
 }
 
-Plan chainPlan(const detail::Chain& d) {
+Plan chainPlan(const detail::Chain& d, bool legacy) {
     Plan plan;
     const detail::ChainSize c = *d.size;
-    const double t = c.pitch, r1 = d.z1 * t / (2 * kPi), r2 = d.z2 * t / (2 * kPi);
-    // Center distance of the model: the loop around circles of circumference z·t is exactly X·t long.
-    auto length = [&](double a) {
-        const double g = std::asin((r2 - r1) / a);
-        return 2 * a * std::cos(g) + kPi * (r1 + r2) + 2 * g * (r2 - r1);
-    };
-    double lo = std::abs(r2 - r1) + 1e-6, hi = d.links * t;
-    for (int i = 0; i < 100; ++i) {
-        const double mid = 0.5 * (lo + hi);
-        (length(mid) > d.links * t ? hi : lo) = mid;
-    }
-    const double a = lo, g = std::asin((r2 - r1) / a), half = t / 2;
-
-    const Vec3 c2(a, 0, 0);
+    const double t = c.pitch, a = d.modelA, half = t / 2;
+    const double R1 = t / std::sin(kPi / d.z1) / 2, R2 = t / std::sin(kPi / d.z2) / 2;
+    const Vec3 c2(a, 0, 0), z = Vec3::UnitZ();
     auto at = [](double r, double angle) { return Vec3(r * std::cos(angle), r * std::sin(angle), 0); };
-    const double start1 = kPi / 2 + g, sweep1 = kPi - 2 * g, start2 = -kPi / 2 - g, sweep2 = kPi + 2 * g;
-    const Vec3 z = Vec3::UnitZ();
-    std::vector<CurveSegment> curve = {
-        CurveSegment::arc(Vec3::Zero(), z, at(r1, start1), sweep1),
-        CurveSegment::line(at(r1, start1 + sweep1), c2 + at(r2, start2)),
-        CurveSegment::arc(c2, z, c2 + at(r2, start2), sweep2),
-        CurveSegment::line(c2 + at(r2, start2 + sweep2), at(r1, start1)),
-    };
-    // Radius of the joints of a link whose centre runs on the circle r (tangent direction).
-    auto joint = [&](double r) { return r * std::cos(half / r) + half * std::sin(half / r); };
-    const double arc2Start = r1 * sweep1 + a * std::cos(g);
-    const double firstJoint2 = std::ceil(arc2Start / t - 1e-9) * t;
-    const double angle2 = start2 + (firstJoint2 - arc2Start) / r2;
+    // Joints of the pitch polygon: the seats of sprocket 1, the lower span, the seats of sprocket 2,
+    // the upper span. Every side is one pitch long.
+    std::vector<Vec3> joints;
+    for (int i = 0; i <= d.k1; ++i) joints.push_back(at(R1, d.theta1 + 2 * kPi * i / d.z1));
+    const Vec3 lower1 = joints.back(), lower2 = c2 + at(R2, -d.theta2);
+    for (int i = 1; i < d.span; ++i) joints.push_back(lower1 + (lower2 - lower1) * (static_cast<double>(i) / d.span));
+    for (int i = 0; i <= d.k2; ++i) joints.push_back(c2 + at(R2, -d.theta2 + 2 * kPi * i / d.z2));
+    const Vec3 upper2 = joints.back(), upper1 = joints.front();
+    for (int i = 1; i < d.span; ++i) joints.push_back(upper2 + (upper1 - upper2) * (static_cast<double>(i) / d.span));
+    std::vector<CurveSegment> curve;
+    for (std::size_t i = 0; i < joints.size(); ++i) curve.push_back(CurveSegment::line(joints[i], joints[(i + 1) % joints.size()]));
 
-    auto sprocketPart = [&](const std::string& role, const std::string& key, int teeth, double seat, double bore,
+    auto sprocketPart = [&](const std::string& role, const std::string& key, int teeth, double bore, const detail::Hub& hub,
                             const Transform& pose, bool fixed) {
-        plan.parts.push_back({role, key, [c, teeth, seat, bore]() { return sprocket(c, teeth, seat, bore); },
+        plan.parts.push_back({role, key, [c, teeth, bore, hub]() { return sprocket(c, teeth, bore, hub); },
                               properties("Звёздочка z=" + std::to_string(teeth), "Сталь 45"), pose, fixed});
     };
-    sprocketPart("Звёздочка 1", "sprocket1", d.z1, joint(r1), d.bore1, aboutZ(start1, Vec3::Zero()), true);
-    sprocketPart("Звёздочка 2", "sprocket2", d.z2, joint(r2), d.bore2, aboutZ(angle2, c2), false);
+    sprocketPart("Звёздочка 1", "sprocket1", d.z1, d.bore1, d.hub1, aboutZ(d.theta1, Vec3::Zero()), legacy);
+    sprocketPart("Звёздочка 2", "sprocket2", d.z2, d.bore2, d.hub2, aboutZ(-d.theta2, c2), false);
     const double face = (0.93 * c.innerWidth - 0.15) / 2;
-    plan.mates.push_back({MateType::Coincident, {"Звёздочка 1", plane(-z, face)}, {"Звёздочка 2", plane(-z, face)}});
-    plan.mates.push_back({MateType::Distance,
-                          {"Звёздочка 1", circle(d.bore1 / 2, Vec3(0, 0, -face)), EntityUse::Point},
-                          {"Звёздочка 2", circle(d.bore2 / 2, Vec3(0, 0, -face)), EntityUse::Point}, a});
-    // Seeds of the chain patterns: the first inner and the first outer link on the arc of sprocket 1.
-    auto linkPose = [&](double s) {
-        const double angle = start1 + s / r1;
-        return aboutZ(angle + kPi / 2, at(r1, angle));
+    const Side axis1{"Звёздочка 1", cylinder(d.bore1 / 2, Vec3::Zero(), z)};
+    const Side axis2{"Звёздочка 2", cylinder(d.bore2 / 2, Vec3::Zero(), z)};
+    if (legacy) {
+        plan.mates.push_back({MateType::Coincident, {"Звёздочка 1", plane(-z, face)}, {"Звёздочка 2", plane(-z, face)}});
+        plan.mates.push_back({MateType::Distance,
+                              {"Звёздочка 1", circle(d.bore1 / 2, Vec3(0, 0, -face)), EntityUse::Point},
+                              {"Звёздочка 2", circle(d.bore2 / 2, Vec3(0, 0, -face)), EntityUse::Point}, a});
+    } else {
+        // The chain itself is not joined by mates: the drive is the transmission mate between the sprockets.
+        addSupported(plan, "Опора 1", d.bore1, translation(0, 0, -face - kSupport), {"Звёздочка 1", plane(-z, face)}, axis1);
+        addSupported(plan, "Опора 2", d.bore2, translation(a, 0, -face - kSupport), {"Звёздочка 2", plane(-z, face)}, axis2);
+        plan.mates.push_back({MateType::Gear, axis1, axis2, static_cast<double>(d.z2) / d.z1, false, true});
+    }
+    // Seeds of the chain patterns: the first inner and the first outer link of the polygon.
+    auto linkPose = [&](int side) {
+        const Vec3 p = joints[static_cast<std::size_t>(side)], q = joints[static_cast<std::size_t>(side + 1)];
+        return aboutZ(std::atan2((q - p).y(), (q - p).x()), 0.5 * (p + q));
     };
     plan.parts.push_back({"Звено внутреннее", "inner", [c]() { return chainLink(c, true); },
-                          properties(std::string("Звено внутреннее ") + c.designation), linkPose(half), true});
+                          properties(std::string("Звено внутреннее ") + c.designation), linkPose(0), true});
     plan.parts.push_back({"Звено наружное", "outer", [c]() { return chainLink(c, false); },
-                          properties(std::string("Звено наружное ") + c.designation), linkPose(3 * half), true});
+                          properties(std::string("Звено наружное ") + c.designation), linkPose(1), true});
     plan.patterns.push_back({"Звено внутреннее", curve, d.links / 2, half});
     plan.patterns.push_back({"Звено наружное", curve, d.links / 2, 3 * half});
     return plan;
@@ -677,8 +748,6 @@ Plan boltPlan(const detail::BoltJoint& j) {
 // ---- toothed gear pairs
 // Every gear turns on a fixed support washer behind its back face (concentric + coincident: one rotation
 // left); the pair is coupled by the gear mate, so the drive keeps one degree of freedom.
-
-constexpr double kSupport = 5.0;  // thickness of a support washer
 
 PartData supportRing(double hole) { return washerRing(hole + 12, hole, kSupport); }
 
@@ -984,11 +1053,11 @@ Plan wormPlan(const detail::WormPair& g) {
     return plan;
 }
 
-Plan planFor(GeneratorKind kind, const detail::Params& p) {
+Plan planFor(GeneratorKind kind, const detail::Params& p, bool legacy = false) {
     switch (kind) {
         case GeneratorKind::Shaft: return shaftPlan(detail::calculateShaft(p).shaft);
-        case GeneratorKind::VBelt: return vbeltPlan(detail::calculateVBelt(p).drive);
-        case GeneratorKind::Chain: return chainPlan(detail::calculateChain(p).drive);
+        case GeneratorKind::VBelt: return vbeltPlan(detail::calculateVBelt(p).drive, legacy);
+        case GeneratorKind::Chain: return chainPlan(detail::calculateChain(p).drive, legacy);
         case GeneratorKind::Spring: return springPlan(detail::calculateSpring(p).spring, p.positive("washer"));
         case GeneratorKind::BoltedJoint: return boltPlan(detail::calculateBolt(p).joint);
         case GeneratorKind::SpurGear: return spurPlan(detail::calculateSpur(p).pair);
@@ -1000,83 +1069,192 @@ Plan planFor(GeneratorKind kind, const detail::Params& p) {
 
 // ---------------------------------------------------------------- applying a plan
 
-// Parts that already exist get their new geometry in this document (the edited subassembly document
-// writes back the composition only), then the composition is edited as a stand-alone document.
-void rebuildParts(AssemblyDocument& document, DefinitionId subassembly, Plan& plan) {
-    std::map<std::string, DefinitionId> existing;
-    for (const Occurrence& o : document.definition(subassembly).occurrences) existing.emplace(o.name, o.definition);
-    std::set<std::string> done;
-    for (PartPlan& p : plan.parts) {
-        const auto old = existing.find(p.role);
-        if (old == existing.end() || !done.insert(p.definition).second) continue;
-        take(document.replacePartGeometry(old->second, p.build()));
-        check(document.setProperties(old->second, p.properties));
+// Mates of a plan are identified by type, roles and order, so that a rebuild finds "the same" mate.
+std::vector<std::string> mateKeys(const Plan& plan) {
+    std::vector<std::string> keys;
+    std::map<std::string, int> seen;
+    for (const MatePlan& mate : plan.mates) {
+        const std::string base = std::to_string(static_cast<int>(mate.type)) + "|" + mate.a.role + "|" + mate.b.role;
+        keys.push_back(base + "|" + std::to_string(seen[base]++));
     }
+    return keys;
 }
 
-void apply(AssemblyDocument& document, DefinitionId subassembly, Plan& plan) {
-    std::vector<DefinitionId> previous;
-    for (const Occurrence& o : document.definition(subassembly).occurrences) previous.push_back(o.definition);
-    rebuildParts(document, subassembly, plan);
-    AssemblyDocument sub = take(document.subassemblyDocument(subassembly));
-    std::vector<MateId> mates;
-    for (const DocumentMate& mate : sub.mates()) mates.push_back(mate.id);
-    for (const MateId id : mates) check(sub.removeMate(id));
-    std::vector<PatternId> patterns;
-    for (const ComponentPattern& p : sub.patterns()) patterns.push_back(p.id);
-    for (const PatternId id : patterns) check(sub.removePattern(id));
-
-    std::set<std::string> wanted;
-    for (const PartPlan& p : plan.parts) wanted.insert(p.role);
-    std::map<std::string, OccurrenceId> existing;
-    std::vector<OccurrenceId> obsolete;
-    for (const Occurrence& o : sub.definition(sub.root()).occurrences) {
-        if (wanted.count(o.name) && !existing.count(o.name)) existing[o.name] = o.id;
-        else obsolete.push_back(o.id);
+// What a record written before format v35 owns: the components, mates and patterns that the plan of
+// its stored parameters names (matched by role), and the features a fresh build of that plan has.
+detail::Owned ownedByPlan(const AssemblyDocument& document, DefinitionId subassembly, Plan& plan) {
+    const AssemblyDocument sub = take(document.subassemblyDocument(subassembly));
+    detail::Owned owned;
+    std::map<std::string, std::vector<std::string>> features;
+    for (const PartPlan& p : plan.parts) {
+        for (const Occurrence& o : sub.definition(sub.root()).occurrences) {
+            if (o.name != p.role || o.pattern) continue;
+            const Definition& d = sub.definition(o.definition);
+            if (d.partDocument && !features.count(p.definition)) {
+                const PartData built = p.build();
+                features[p.definition] = built.document ? take(detail::featureIdsOf(*built.document)) : std::vector<std::string>{};
+            }
+            owned.parts[p.role] = {o.id, features[p.definition], p.properties, p.fixed};
+            break;
+        }
     }
-    for (const OccurrenceId id : obsolete) check(sub.removeOccurrence(id));
+    auto idOf = [&](const std::string& role) { return owned.parts.count(role) ? owned.parts.at(role).occurrence : OccurrenceId{0}; };
+    const std::vector<std::string> keys = mateKeys(plan);
+    std::set<MateId> taken;
+    for (std::size_t i = 0; i < plan.mates.size(); ++i) {
+        const OccurrenceId a = idOf(plan.mates[i].a.role), b = idOf(plan.mates[i].b.role);
+        for (const DocumentMate& mate : sub.mates()) {
+            if (mate.spec.type != plan.mates[i].type || taken.count(mate.id) || mate.spec.a.path.empty() || mate.spec.b.path.empty() ||
+                mate.spec.a.path[0] != a || mate.spec.b.path[0] != b)
+                continue;
+            owned.mates[keys[i]] = mate.id;
+            taken.insert(mate.id);
+            break;
+        }
+    }
+    for (const PatternPlan& p : plan.patterns)
+        for (const ComponentPattern& c : sub.patterns())
+            if (c.seed == idOf(p.seed)) owned.patterns[p.seed] = c.id;
+    return owned;
+}
 
-    std::map<std::string, DefinitionId> definitions;
+// Builds the subassembly from the plan. Only what `previous` says the generator owns is changed; the
+// geometry of parts that stay is replaced in the edited document and in this one (the edited
+// subassembly document writes back the composition and the mates only).
+detail::Owned apply(AssemblyDocument& document, DefinitionId subassembly, Plan& plan, const detail::Owned& previous) {
+    AssemblyDocument sub = take(document.subassemblyDocument(subassembly));
+    detail::Owned owned;
+    std::vector<DefinitionId> dropped;  // definitions that may be left without components
+
     std::map<std::string, OccurrenceId> ids;
     for (const PartPlan& p : plan.parts) {
-        const auto old = existing.find(p.role);
-        if (old != existing.end()) definitions.emplace(p.definition, sub.findOccurrence(old->second)->definition);
+        const auto old = previous.parts.find(p.role);
+        if (old != previous.parts.end() && sub.findOccurrence(old->second.occurrence)) ids[p.role] = old->second.occurrence;
     }
+    std::set<std::string> wanted;
+    for (const PartPlan& p : plan.parts) wanted.insert(p.role);
+    for (const auto& [role, part] : previous.parts) {
+        if (wanted.count(role)) continue;
+        const Occurrence* o = sub.findOccurrence(part.occurrence);
+        if (!o) continue;
+        dropped.push_back(document.findOccurrence(part.occurrence)->definition);
+        check(sub.removeOccurrence(part.occurrence));
+    }
+
+    // New geometry of the parts that stay, with the features and properties of the user.
+    std::map<std::string, DefinitionId> definitions;  // plan key -> definition of the edited document
+    std::map<DefinitionId, std::vector<std::string>> features;
+    for (const PartPlan& p : plan.parts) {
+        if (!ids.count(p.role)) continue;
+        const DefinitionId def = sub.findOccurrence(ids.at(p.role))->definition;
+        const DefinitionId outer = document.findOccurrence(ids.at(p.role))->definition;
+        if (features.count(def)) {
+            definitions.emplace(p.definition, def);
+            continue;
+        }
+        const detail::OwnedPart& was = previous.parts.at(p.role);
+        const Definition& current = document.definition(outer);
+        if (!current.source.empty()) {  // the user put a part of a file in place of the generator part
+            features[def] = was.features;
+            continue;
+        }
+        definitions.emplace(p.definition, def);
+        PartData data = p.build();
+        std::vector<std::string> made = data.document ? take(detail::featureIdsOf(*data.document)) : std::vector<std::string>{};
+        if (current.partDocument && data.document) {
+            auto merged = take(detail::mergeDocument(*current.partDocument, *data.document, was.features));
+            if (merged) {
+                data = std::move(merged->data);
+                made = std::move(merged->features);
+            }
+        }
+        features[def] = std::move(made);
+        const PartProperties properties = detail::mergeProperties(current.properties, was.properties, p.properties);
+        take(sub.replacePartGeometry(def, data));
+        check(sub.setProperties(def, properties));
+        take(document.replacePartGeometry(outer, std::move(data)));
+        check(document.setProperties(outer, properties));
+    }
+
+    std::set<std::string> created;
     for (PartPlan& p : plan.parts) {
-        if (!definitions.count(p.definition)) definitions[p.definition] = take(sub.addPart(p.definition, p.build(), p.properties));
-        const DefinitionId def = definitions[p.definition];
-        OccurrenceId occurrence = 0;
-        const auto old = existing.find(p.role);
-        if (old != existing.end()) {
-            occurrence = old->second;
-            if (sub.findOccurrence(occurrence)->definition != def) take(sub.replaceOccurrenceDefinition(occurrence, def));
+        const auto old = ids.find(p.role);
+        if (old != ids.end()) {
+            const OccurrenceId occurrence = old->second;
+            const bool userFixed = sub.findOccurrence(occurrence)->fixed;
+            const detail::OwnedPart& was = previous.parts.at(p.role);
             check(sub.setFixed(occurrence, false));
             check(sub.setPlacement(occurrence, p.placement));
+            if (userFixed != was.fixed ? userFixed : p.fixed) check(sub.setFixed(occurrence, true));
         } else {
-            occurrence = take(sub.addOccurrence(def, p.placement, p.role));
+            if (!definitions.count(p.definition)) {
+                PartData data = p.build();
+                std::vector<std::string> made = data.document ? take(detail::featureIdsOf(*data.document)) : std::vector<std::string>{};
+                const DefinitionId def = take(sub.addPart(p.definition, std::move(data), p.properties));
+                definitions[p.definition] = def;
+                features[def] = std::move(made);
+            }
+            const OccurrenceId occurrence = take(sub.addOccurrence(definitions.at(p.definition), p.placement, p.role));
+            if (p.fixed) check(sub.setFixed(occurrence, true));
+            ids[p.role] = occurrence;
+            created.insert(p.role);
         }
-        if (p.fixed) check(sub.setFixed(occurrence, true));
-        ids[p.role] = occurrence;
+        const DefinitionId def = sub.findOccurrence(ids.at(p.role))->definition;
+        owned.parts[p.role] = {ids.at(p.role), features[def], p.properties, p.fixed};
     }
-    auto reference = [&](const Side& side) {
-        const Occurrence* o = sub.findOccurrence(ids.at(side.role));
-        const auto element = side.element(sub.definition(o->definition));
-        if (!element) throw Failed{{ErrorCode::OperationFailed, "the generator part '" + side.role + "' has no element for its mate"}};
-        GeometryRef r;
-        r.path = {o->id};
-        r.element = *element;
-        r.use = side.use;
-        return r;
-    };
-    for (const MatePlan& plan2 : plan.mates) {
+
+    const std::vector<std::string> keys = mateKeys(plan);
+    for (const auto& [key, id] : previous.mates)
+        if (std::find(keys.begin(), keys.end(), key) == keys.end() && sub.findMate(id)) check(sub.removeMate(id));
+    for (std::size_t i = 0; i < plan.mates.size(); ++i) {
+        const MatePlan& planned = plan.mates[i];
+        const auto old = previous.mates.find(keys[i]);
+        const DocumentMate* existing = old == previous.mates.end() ? nullptr : sub.findMate(old->second);
+        if (!existing && old != previous.mates.end() && !created.count(planned.a.role) && !created.count(planned.b.role)) {
+            owned.mates[keys[i]] = old->second;  // deleted by the user: it stays deleted
+            continue;
+        }
+        bool found = true;
+        auto reference = [&](const Side& side) {
+            const Occurrence* o = sub.findOccurrence(ids.at(side.role));
+            const auto element = side.element(sub.definition(o->definition));
+            GeometryRef r;
+            r.path = {o->id};
+            r.use = side.use;
+            if (element) r.element = *element;
+            else found = false;
+            return r;
+        };
         MateSpec spec;
-        spec.type = plan2.type;
-        spec.a = reference(plan2.a);
-        spec.b = reference(plan2.b);
-        spec.value = plan2.value;
-        spec.lockRotation = plan2.lockRotation;
-        spec.internalTangency = plan2.internal;
-        take(sub.addMate(std::move(spec)));
+        spec.type = planned.type;
+        spec.a = reference(planned.a);
+        spec.b = reference(planned.b);
+        spec.value = planned.value;
+        spec.lockRotation = planned.lockRotation;
+        spec.internalTangency = planned.internal;
+        if (!found) {
+            // The user's features removed the element: the old mate stays and is reported as broken.
+            if (existing) owned.mates[keys[i]] = existing->id;
+            else if (previous.parts.empty())
+                throw Failed{{ErrorCode::OperationFailed, "a generator part has no element for its mate"}};
+            continue;
+        }
+        if (existing) {
+            spec.name = existing->spec.name;
+            const MateId id = existing->id;
+            check(sub.editMate(id, std::move(spec)));
+            owned.mates[keys[i]] = id;
+        } else {
+            owned.mates[keys[i]] = take(sub.addMate(std::move(spec)));
+        }
+    }
+
+    std::set<std::string> patterned;
+    for (const PatternPlan& p : plan.patterns) patterned.insert(p.seed);
+    for (const auto& [role, id] : previous.patterns) {
+        const auto& list = sub.patterns();
+        if (!patterned.count(role) && std::any_of(list.begin(), list.end(), [&](const ComponentPattern& c) { return c.id == id; }))
+            check(sub.removePattern(id));
     }
     for (const PatternPlan& p : plan.patterns) {
         ChainPatternSpec spec;
@@ -1085,10 +1263,24 @@ void apply(AssemblyDocument& document, DefinitionId subassembly, Plan& plan) {
         spec.curve.normal = Vec3::UnitZ();
         spec.count = p.count;
         spec.offset = p.offset;
-        take(sub.addChainPattern(spec));
+        const auto old = previous.patterns.find(p.seed);
+        const ComponentPattern* existing = nullptr;
+        for (const ComponentPattern& c : sub.patterns())
+            if (old != previous.patterns.end() && c.id == old->second) existing = &c;
+        if (existing) {
+            if (const auto* was = std::get_if<ChainPatternSpec>(&existing->spec)) spec.skip = was->skip;
+            const PatternId id = existing->id;
+            check(sub.editPattern(id, spec));
+            owned.patterns[p.seed] = id;
+        } else if (old != previous.patterns.end() && !created.count(p.seed)) {
+            owned.patterns[p.seed] = old->second;  // deleted by the user
+        } else {
+            owned.patterns[p.seed] = take(sub.addChainPattern(spec));
+        }
     }
     take(document.commitSubassembly(subassembly, sub));
-    document.removeUnusedDefinitions(std::move(previous));
+    document.removeUnusedDefinitions(std::move(dropped));
+    return owned;
 }
 
 template <class F>
@@ -1128,8 +1320,8 @@ Result<GeneratorId> createGenerator(AssemblyDocument& document, GeneratorKind ki
         const DefinitionId def = take(document.addSubassembly(title));
         const OccurrenceId occurrence = take(document.addOccurrence(def, Transform::identity(), title));
         check(document.setFixed(occurrence, true));
-        apply(document, def, plan);
-        return take(document.setGenerator({0, toString(kind), title, occurrence, params.canonical()}));
+        const detail::Owned owned = apply(document, def, plan, {});
+        return take(document.setGenerator({0, toString(kind), title, occurrence, params.canonical(), owned.dump()}));
     });
 }
 
@@ -1144,7 +1336,12 @@ Status updateGenerator(AssemblyDocument& document, GeneratorId id, const std::st
         const Occurrence* o = document.findOccurrence(record->occurrence);
         if (document.definition(o->definition).kind != DefinitionKind::Assembly)
             throw detail::InputError("the generator component is not a subassembly any more");
-        apply(document, o->definition, plan);
+        detail::Owned previous = detail::Owned::parse(record->owned);
+        if (previous.parts.empty()) {
+            Plan stored = planFor(*kind, detail::Params(*kind, record->params), true);
+            previous = ownedByPlan(document, o->definition, stored);
+        }
+        record->owned = apply(document, o->definition, plan, previous).dump();
         record->params = params.canonical();
         take(document.setGenerator(*record));
         return true;
