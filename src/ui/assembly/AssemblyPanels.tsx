@@ -32,7 +32,7 @@ import type {
   PartProperties,
 } from '../../wasm/bendcore_assembly_api.mjs';
 import type { PartSource } from '../app/editorHost';
-import type { LibraryItem } from './userLibrary';
+import type { LibraryImportReport, LibraryItem } from './userLibrary';
 import { kernelMessageLine, localizeKernelError } from '../app/kernelMessages';
 import { bomTableRows, circleCurve, parseNumberRows } from './assemblyMath';
 import type { V3 } from './assemblyMath';
@@ -743,14 +743,20 @@ export interface LibraryPanelProps {
   onAdd: (fileName: string, text: string) => Promise<void>;
   onRemove: (source: string) => void;
   onInsert: (item: LibraryItem, configuration: string) => void;
+  /** The text of a library file: every item is checked, the report lists the conflicts of the names. */
+  onImport: (text: string, replace: boolean) => Promise<LibraryImportReport>;
+  /** Saves the library as a library file. */
+  onExport: () => void;
 }
 
-export const LibraryPanel: React.FC<LibraryPanelProps> = ({ items, openParts, onAdd, onRemove, onInsert }) => {
+export const LibraryPanel: React.FC<LibraryPanelProps> = ({ items, openParts, onAdd, onRemove, onInsert, onImport, onExport }) => {
   const { t } = useI18n();
   const [source, setSource] = useState('');
   const [size, setSize] = useState('');
   const [open, setOpen] = useState('');
   const [error, setError] = useState('');
+  const [replace, setReplace] = useState(false);
+  const [report, setReport] = useState<LibraryImportReport | null>(null);
   const item = items.find((i) => i.source === source) ?? items[0];
   const configuration = item?.sizes.some((c) => c.designation === size) ? size : item?.sizes[0]?.designation ?? '';
   const add = (fileName: string, text: string) =>
@@ -775,6 +781,57 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({ items, openParts, on
           }}
         />
       </label>
+      <label className="as-field">
+        {t('assembly.library.import')}
+        <input
+          type="file"
+          accept=".json"
+          data-testid="library-import"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (!file) return;
+            void file
+              .text()
+              .then((text) => onImport(text, replace))
+              .then(
+                (r) => {
+                  setError('');
+                  setReport(r);
+                },
+                (err: unknown) => {
+                  setReport(null);
+                  setError(kernelMessageLine(localizeKernelError(t, err)));
+                },
+              );
+          }}
+        />
+      </label>
+      <label className="as-field">
+        <input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} data-testid="library-replace" />{' '}
+        {t('assembly.library.replaceConflicts')}
+      </label>
+      {report && (
+        <div className="as-muted" data-testid="library-import-report">
+          <p>
+            {t('assembly.library.importReport', {
+              added: report.added.length,
+              replaced: report.replaced.length,
+              conflicts: report.conflicts.length,
+              failed: report.failed.length,
+            })}
+          </p>
+          {report.conflicts.length > 0 && <p>{t('assembly.library.importConflicts', { names: report.conflicts.join(', ') })}</p>}
+          {report.failed.map((f) => (
+            <p key={f.source} className="as-warn">
+              {t('assembly.library.importFailed', { source: f.source, message: kernelMessageLine(localizeKernelError(t, { code: f.code ?? 'other', message: f.message })) })}
+            </p>
+          ))}
+        </div>
+      )}
+      <button type="button" disabled={items.length === 0} onClick={onExport} data-testid="library-export">
+        {t('assembly.library.export')}
+      </button>
       {openParts.length > 0 && (
         <div className="as-field">
           <select value={open} onChange={(e) => setOpen(e.target.value)} data-testid="library-open-part">

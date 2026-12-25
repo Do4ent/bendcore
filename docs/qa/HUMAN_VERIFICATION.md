@@ -413,11 +413,11 @@
 
 ## Что не отнесено однозначно
 
-- `data/materials.json` (33 материала) и `data/bending_profiles.json` (профили гибки с названиями
-  производителей): полей сверки и пометок о проверке человеком в них нет, `STANDARD_DATA.md`
-  (раздел 1) относит их вне этапа F5a. В перечень не включены; нужно решение, используются ли эти
-  данные и требуют ли сверки (`src/bendcore/profile_manager.cpp`, `src/ui/NewTubeDialog.tsx` читают
-  профили гибки).
+- `data/bending_profiles.json` (профили гибки с названиями производителей): полей сверки и пометок
+  о проверке человеком в нём нет, `STANDARD_DATA.md` (раздел 1) относит его вне этапа F5a. В перечень
+  не включён; нужно решение, используются ли эти данные и требуют ли сверки
+  (`src/bendcore/profile_manager.cpp`, `src/ui/NewTubeDialog.tsx` читают профили гибки). Старый
+  `data/materials.json` удалён в F5b как не читаемый кодом.
 - Место отметки «сверено» для таблиц стандартов и марок материалов после части 2 этапа F5a — только
   поля `verified`, `verifiedBy`, `verifiedAt`, `clause` в `data/standards/*.json` и `data/materials/*.json`
   (`STANDARD_DATA.md`, `FASTENERS.md`, раздел 1).

@@ -61,6 +61,16 @@ struct StandardTable {
     const TableRow* find(std::string_view key) const;
 };
 
+// Shear modulus of spring steel, MPa (GOST 13765 stiffness formula c1 = G d^4 / (8 D^3)).
+inline constexpr double kSpringShearModulus = 78500.0;
+// Relative tolerance of the self-consistency of a spring position: the standard prints c1 and s3
+// rounded to two or three significant digits, so the printed c1 and s3 = F3 / c1 differ from the
+// exact values by up to about 2 %; 5 % catches a typed digit and still passes every rounded row.
+inline constexpr double kSpringPositionTolerance = 0.05;
+// Violations of the self-consistency of a row of a "springPosition" table (empty: consistent):
+// D1 > d, c1 = G d^4 / (8 (D1 - d)^3) and s3 = F3 / c1 within kSpringPositionTolerance.
+std::vector<std::string> springPositionIssues(const TableRow& row);
+
 // Identifiers of the built-in tables, sorted.
 std::vector<std::string> tableIds();
 // The merged table. The pointer stays valid after later loads. nullptr: no such table.

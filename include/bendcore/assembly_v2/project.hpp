@@ -20,7 +20,7 @@ struct ProjectFile {
     std::string data;
 };
 
-// Data: materials ('bendcore-materials') and standard tables of the project; always packed.
+// Data: materials ('bendcore-materials'), standard tables of the project and the user library ('bendcore-library'); always packed.
 enum class FileKind { Assembly, Part, Drawing, Variables, Geometry, Data, Other };
 const char* toString(FileKind kind) noexcept;
 // By the content of a JSON document ("format"), else by the extension.

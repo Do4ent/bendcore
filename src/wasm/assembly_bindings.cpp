@@ -32,6 +32,7 @@
 #include <bendcore/assembly_v2/piping.hpp>
 #include <bendcore/assembly_v2/tolerance_chains.hpp>
 #include <bendcore/assembly_v2/standard_data.hpp>
+#include <bendcore/assembly_v2/library_table.hpp>
 #include <bendcore/assembly_v2/standard_parts.hpp>
 #include <bendcore/assembly_v2/history.hpp>
 #include <bendcore/assembly_v2/interference.hpp>
@@ -2776,6 +2777,16 @@ val libraryPartDescribe(std::string text) {
     });
 }
 
+// The part document of a library part with its configuration table made of the rows of a library table
+// (format "bendcore-library-table", docs/assembly/FASTENERS.md, 18.2); `source` is the source name of the part.
+val libraryApplyTable(std::string text, std::string table, std::string source) {
+    return guarded([&] {
+        auto out = a::library::applyTable(text, table, source);
+        if (!out) throw KernelFailure(out.error());
+        return success(val(std::move(out).value()));
+    });
+}
+
 val standardPartDescribe(val spec) {
     return guarded([&] {
         const f::StandardPart part = standardPartFromJs(spec);
@@ -2830,6 +2841,15 @@ val asmRegisterSource(std::string name, std::string text) {
     sources()[name] = std::move(text);
     assemblyConfigurations().erase(name);
     return success(val(true));
+}
+
+// The text of a registered part document; null when the name is not registered. (DefinitionInfo.partSource
+// is the name, the project set needs the text.)
+val asmPartSourceText(std::string name) {
+    return guarded([&] {
+        const auto it = partSources().find(name);
+        return success(it == partSources().end() ? val::null() : val(it->second.text));
+    });
 }
 
 // A part document whose configurations components may use: {configurations: [{designation,
@@ -7564,7 +7584,9 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmRegisterSource", &asmRegisterSource);
     emscripten::function("asmCreate", &asmCreate);
     emscripten::function("asmRegisterPartSource", &asmRegisterPartSource);
+    emscripten::function("asmPartSourceText", &asmPartSourceText);
     emscripten::function("asmDescribeLibraryPart", &libraryPartDescribe);
+    emscripten::function("asmApplyLibraryTable", &libraryApplyTable);
     emscripten::function("asmLoad", &asmLoad);
     emscripten::function("asmLoadWith", &asmLoadWith);
     emscripten::function("asmLoadGeometry", &asmLoadGeometry);

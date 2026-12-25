@@ -33,6 +33,14 @@ describe('project file set', () => {
     ]);
   });
 
+  test('the library file goes into the set and an added file of the same path replaces it', () => {
+    const g = gatherProject('A', '{}', [], [], [], '{"format":"bendcore-library"}');
+    expect(g.files.map((f) => f.path)).toEqual(['A.bcasm.json', 'library.bclib.json']);
+    expect(gatherProject('A', '{}', [], [], []).files.map((f) => f.path)).toEqual(['A.bcasm.json']);
+    const own = gatherProject('A', '{}', [], [], [{ path: 'library.bclib.json', data: 'mine' }], '{"format":"bendcore-library"}');
+    expect(own.files.find((f) => f.path === 'library.bclib.json')?.data).toBe('mine');
+  });
+
   test('a picked folder keeps the path below it; the main STEP file names the others', () => {
     expect(pickedPath({ name: 'a.json', webkitRelativePath: 'proj/parts/a.json' })).toBe('parts/a.json');
     expect(pickedPath({ name: 'a.json' })).toBe('a.json');
