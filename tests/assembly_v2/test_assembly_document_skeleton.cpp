@@ -11,6 +11,9 @@
 #include <nlohmann/json.hpp>
 
 #include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <limits>
 
 using namespace bendcore::assembly_v2;
 using namespace bendcore::assembly_v2::testing;
@@ -471,4 +474,555 @@ TEST(AssemblyLayout, BlocksBecomePartsThatFollowTheLayout) {
     auto again = loaded.value().document.updateLayoutParts();
     ASSERT_TRUE(again.ok()) << again.error().message;
     EXPECT_TRUE(again.value().created.empty() && again.value().added.empty() && again.value().moved.empty());
+}
+
+// ---------------------------------------------------------------- F3: size of the skeleton, strict publications
+
+namespace {
+
+double surfaceOf(const TopoDS_Shape& s) {
+    GProp_GProps p;
+    BRepGProp::SurfaceProperties(s, p);
+    return p.Mass();
+}
+
+// A free washer (a 5 mm disc, 2 mm thick) seated on the plane "Top:plane" of the skeleton, 5 mm off its origin.
+OccurrenceId washerOnTop(Skeleton& s) {
+    m::PartDocument washer(m::partRegistry());
+    m::FeatureSpec sk;
+    sk.type = "Sketch";
+    sk.id = "S";
+    sk.options = {{"plane", "XY"}};
+    m::SketchBuilder sb;
+    sb.fixedCircle("0", "0", "5");
+    sk.sketch = sb.build();
+    ok(washer.addFeature(sk));
+    m::FeatureSpec ex;
+    ex.type = "Extrude";
+    ex.id = "Body";
+    ex.links = {{"sketch", "S"}};
+    ex.parameters = {{"distance", "2"}};
+    ok(washer.addFeature(ex));
+    washer.rebuild();
+    auto data = partDataFromDocument(static_cast<const m::PartDocument&>(washer));
+    EXPECT_TRUE(data.ok());
+    const auto wd = s.doc.addPart("Washer", std::move(data).value());
+    EXPECT_TRUE(wd.ok());
+    const auto w = s.doc.addOccurrence(wd.value(), Transform::fromTranslation(Vec3(5, 5, 40)));
+    EXPECT_TRUE(w.ok());
+    const std::uint32_t bottom = horizontalFace(s.doc.definition(wd.value()).shape, 0.0, -1.0);
+    GeometryRef plane;
+    plane.path = {s.id.occurrence};
+    plane.element = ElementRef::named(m::ElementKind::Face, "Top:plane");
+    EXPECT_TRUE(s.doc.addMate(MateSpec::coincident(faceRef(w.value(), bottom), plane, Alignment::AntiAligned)).ok());
+    EXPECT_TRUE(s.doc.solve().ok());
+    return w.value();
+}
+
+Vec3 vertexOf(const AssemblyDocument& doc, DefinitionId def, const std::string& name) {
+    const Definition& d = doc.definition(def);
+    const auto index = d.elementMap->find(m::ElementKind::Vertex, name);
+    EXPECT_TRUE(index.has_value()) << name;
+    const auto& p = d.topology->vertices().at(index.value_or(0)).point;
+    return Vec3(p[0], p[1], p[2]);
+}
+
+}  // namespace
+
+// Reference: the face of a plane is size x size, the edge of an axis is size long; both are symmetric about the
+// origin, so a component mated to the plane does not move (the position is solved to 1e-9), names do not change.
+TEST(AssemblySkeletonSize, PlanesAndAxesGrowAboutTheOriginAndMatesStay) {
+    Skeleton s = skeletonScene();
+    const DefinitionId def = s.id.definition;
+    EXPECT_FALSE(s.doc.definition(def).skeletonSize.has_value());
+    EXPECT_NEAR(surfaceOf(s.doc.definition(def).shape), 100.0 * 100.0, 1e-6);
+    const OccurrenceId washer = washerOnTop(s);
+    const Vec3 seated = occAt(s.doc, washer).placement.position;
+    const Vec3 end = vertexOf(s.doc, def, "Spine:axis:V2");
+    const std::uint32_t revision = s.doc.definition(def).revision;
+
+    ASSERT_TRUE(s.doc.setSkeletonSize(def, 500.0).ok());
+    const Definition& d = s.doc.definition(def);
+    ASSERT_TRUE(d.skeletonSize.has_value());
+    EXPECT_DOUBLE_EQ(*d.skeletonSize, 500.0);
+    EXPECT_NEAR(surfaceOf(d.shape), 500.0 * 500.0, 1e-6);
+    EXPECT_GT(d.revision, revision);
+    EXPECT_TRUE(d.elementMap->find(m::ElementKind::Face, "Top:plane").has_value());
+    EXPECT_TRUE(d.elementMap->find(m::ElementKind::Edge, "Top:plane:E1").has_value());
+    EXPECT_TRUE(d.elementMap->find(m::ElementKind::Edge, "Spine:axis").has_value());
+    // The axis edge is 500 long: its end vertices moved from z = +-50 to +-250 (a mate to a vertex would follow).
+    EXPECT_NEAR(std::abs(vertexOf(s.doc, def, "Spine:axis:V2").z() - vertexOf(s.doc, def, "Spine:axis:V1").z()), 500.0, 1e-9);
+    EXPECT_NEAR(std::abs(end.z()), 50.0, 1e-9);
+    EXPECT_NEAR(std::abs(vertexOf(s.doc, def, "Spine:axis:V2").z()), 250.0, 1e-9);
+    ASSERT_TRUE(s.doc.solve().ok());
+    EXPECT_LE((occAt(s.doc, washer).placement.position - seated).norm(), 1e-9);
+    EXPECT_EQ(s.doc.mates().size(), 1u);
+
+    // Not finite and not positive sizes, and a part that is not a skeleton, are refused.
+    EXPECT_EQ(s.doc.setSkeletonSize(def, 0.0).error().code, ErrorCode::InvalidInput);
+    EXPECT_EQ(s.doc.setSkeletonSize(def, -5.0).error().code, ErrorCode::InvalidInput);
+    EXPECT_EQ(s.doc.setSkeletonSize(def, std::nan("")).error().code, ErrorCode::InvalidInput);
+    EXPECT_EQ(s.doc.setSkeletonSize(s.doc.definition(s.doc.findOccurrence(washer)->definition).id, 200.0).error().code, ErrorCode::InvalidInput);
+    EXPECT_DOUBLE_EQ(*s.doc.definition(def).skeletonSize, 500.0);
+
+    // Editing the skeleton in the context keeps the size: the one place that applies it is replacePartGeometry.
+    setSkeleton(s, {{"W", "50"}});
+    EXPECT_NEAR(surfaceOf(s.doc.definition(def).shape), 500.0 * 500.0, 1e-6);
+    EXPECT_DOUBLE_EQ(*s.doc.definition(def).skeletonSize, 500.0);
+}
+
+TEST(AssemblySkeletonSize, PartDocumentTakesTheHalfSize) {
+    m::PartDocument doc = skeletonDocument();
+    auto small = doc.referenceGeometry(5.0);
+    ASSERT_TRUE(small.ok());
+    EXPECT_NEAR(surfaceOf(small.value().shape()), 10.0 * 10.0, 1e-9);
+    EXPECT_FALSE(doc.referenceGeometry(0.0).ok());
+    EXPECT_FALSE(doc.referenceGeometry(-1.0).ok());
+    EXPECT_FALSE(doc.referenceGeometry(std::numeric_limits<double>::infinity()).ok());
+    EXPECT_NEAR(surfaceOf(doc.referenceGeometry().value().shape()), 100.0 * 100.0, 1e-9);
+}
+
+// Reference: three bars, the box of them is x -50..100, y 0..60, z 0..30; the corner farthest from the origin of the
+// skeleton is (100, 60, 30), at sqrt(14500) = 120.416; twice that with 20 % is 289.0, rounded up to 290 mm. The size is
+// not smaller than the diagonal of the box, sqrt(150^2 + 60^2 + 30^2) = 164.3.
+TEST(AssemblySkeletonSize, FitsTheBoxOfTheParts) {
+    Skeleton s = skeletonScene();
+    const DefinitionId def = s.id.definition;
+    EXPECT_EQ(s.doc.fitSkeletonSize(def).error().code, ErrorCode::InvalidInput);  // nothing to fit to
+    const DefinitionId a = s.doc.addPart("A", {box(0, 0, 0, 100, 10, 10), nullptr}).value();
+    const DefinitionId b = s.doc.addPart("B", {box(0, 0, 0, 10, 60, 10), nullptr}).value();
+    const DefinitionId c = s.doc.addPart("C", {box(-50, 0, 0, 10, 10, 10), nullptr}).value();
+    ASSERT_TRUE(s.doc.addOccurrence(a, Transform::identity()).ok());
+    ASSERT_TRUE(s.doc.addOccurrence(b, Transform::fromTranslation(Vec3(0, 0, 20))).ok());
+    const auto cOcc = s.doc.addOccurrence(c, Transform::identity());
+    ASSERT_TRUE(cOcc.ok());
+    auto fitted = s.doc.fitSkeletonSize(def);
+    ASSERT_TRUE(fitted.ok()) << fitted.error().message;
+    EXPECT_DOUBLE_EQ(fitted.value(), 290.0);
+    EXPECT_GE(fitted.value(), std::sqrt(150.0 * 150.0 + 60.0 * 60.0 + 30.0 * 30.0));
+    EXPECT_NEAR(surfaceOf(s.doc.definition(def).shape), 290.0 * 290.0, 1e-6);
+    // A suppressed part is not counted.
+    ASSERT_TRUE(s.doc.setOccurrenceSuppressed(cOcc.value(), true).ok());
+    ASSERT_TRUE(s.doc.setOccurrenceSuppressed(s.doc.topLevel()[2].id, true).ok());  // B: the farthest corner is then (100, 10, 10)
+    auto smaller = s.doc.fitSkeletonSize(def, 0.0);
+    ASSERT_TRUE(smaller.ok()) << smaller.error().message;
+    EXPECT_DOUBLE_EQ(smaller.value(), 210.0);  // 2 * sqrt(10000 + 100 + 100) = 201.99 -> 210
+    EXPECT_EQ(s.doc.fitSkeletonSize(def, -0.1).error().code, ErrorCode::InvalidInput);
+}
+
+// A skeleton saved and loaded does not become Changed, with and without a source file; the size travels in the file.
+TEST(AssemblySkeletonSize, SurvivesSaveLoadAndReload) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::path(::testing::TempDir()) / "f3_skeleton_size";
+    fs::create_directories(dir);
+    {
+        std::ofstream out(dir / "frame.json", std::ios::binary);
+        out << skeletonDocument().toJson().value();
+    }
+    const LoadOptions options = fileLoadOptions(m::partRegistry(), dir.string());
+    // A skeleton without a source (embedded geometry).
+    Skeleton loose;
+    const DefinitionId looseDef = loose.doc.addSkeleton("Loose", skeletonDocument()).value().definition;
+    ASSERT_TRUE(loose.doc.setSkeletonSize(looseDef, 160.0).ok());
+    AssemblyDocument& doc = loose.doc;
+    const std::string embedded = doc.toJson().value();
+    EXPECT_EQ(json::parse(embedded).at("version").get<int>(), AssemblyDocument::kFormatVersion);
+    auto reloaded = AssemblyDocument::fromJson(embedded, options);
+    ASSERT_TRUE(reloaded.ok()) << reloaded.error().message;
+    for (const SourceDiagnostic& d : reloaded.value().report.sources) EXPECT_NE(d.status, SourceStatus::Changed) << d.message;
+    ASSERT_TRUE(reloaded.value().document.definition(looseDef).skeletonSize.has_value());
+    EXPECT_NEAR(surfaceOf(reloaded.value().document.definition(looseDef).shape), 160.0 * 160.0, 1e-6);
+
+    // With a source: the size is applied to the shape the file gives before the fingerprint is compared.
+    AssemblyDocument fromFile;
+    const DefinitionId def = fromFile.addPartFromSource("Frame", "frame.json", options.parts).value();
+    ASSERT_TRUE(fromFile.addOccurrence(def, Transform::identity(), "Frame").ok());
+    ASSERT_TRUE(fromFile.setSkeletonSize(def, 400.0).ok());
+    const std::string text = fromFile.toJson().value();
+    const json parsed = json::parse(text);
+    bool written = false;
+    for (const auto& d : parsed.at("definitions"))
+        if (d.contains("skeletonSize")) {
+            written = true;
+            EXPECT_DOUBLE_EQ(d.at("skeletonSize").get<double>(), 400.0);
+        }
+    EXPECT_TRUE(written);
+    auto again = AssemblyDocument::fromJson(text, options);
+    ASSERT_TRUE(again.ok()) << again.error().message;
+    ASSERT_FALSE(again.value().report.sources.empty());
+    for (const SourceDiagnostic& d : again.value().report.sources) EXPECT_EQ(d.status, SourceStatus::Loaded) << d.message;
+    EXPECT_NEAR(surfaceOf(again.value().document.definition(def).shape), 400.0 * 400.0, 1e-6);
+    // reloadPart renews the geometry from the file and keeps the size.
+    ASSERT_TRUE(again.value().document.reloadPart(def, options.parts).ok());
+    EXPECT_NEAR(surfaceOf(again.value().document.definition(def).shape), 400.0 * 400.0, 1e-6);
+
+    // A file written before v38 (no key) gets 100; the key in a file of v37 is refused; a value that is not a
+    // positive number is refused.
+    AssemblyDocument plain;
+    const DefinitionId plainDef = plain.addPartFromSource("Frame", "frame.json", options.parts).value();
+    ASSERT_TRUE(plain.addOccurrence(plainDef, Transform::identity(), "Frame").ok());
+    json old = json::parse(plain.toJson().value());
+    for (const auto& d : old.at("definitions")) EXPECT_FALSE(d.contains("skeletonSize"));
+    old["version"] = 37;
+    auto v37 = AssemblyDocument::fromJson(old.dump(), options);
+    ASSERT_TRUE(v37.ok()) << v37.error().message;
+    EXPECT_NEAR(surfaceOf(v37.value().document.definition(plainDef).shape), 100.0 * 100.0, 1e-6);
+    for (const SourceDiagnostic& d : v37.value().report.sources) EXPECT_NE(d.status, SourceStatus::Changed) << d.message;
+    json bad = parsed;
+    bad["version"] = 37;
+    EXPECT_FALSE(AssemblyDocument::fromJson(bad.dump(), options).ok());
+    for (const double v : {0.0, -3.0}) {
+        bad = parsed;
+        for (auto& d : bad["definitions"])
+            if (d.contains("skeletonSize")) d["skeletonSize"] = v;
+        EXPECT_FALSE(AssemblyDocument::fromJson(bad.dump(), options).ok()) << v;
+    }
+    bad = parsed;
+    bad["version"] = AssemblyDocument::kFormatVersion + 1;
+    EXPECT_FALSE(AssemblyDocument::fromJson(bad.dump(), options).ok());
+    EXPECT_GE(AssemblyDocument::kFormatVersion, 38);
+}
+
+namespace {
+
+// The source "Base" (a box built from the skeleton) with a post made on its top face before anything is published:
+// a direct link. Other: a second source with no publications and a post on it.
+struct LinkScene {
+    Skeleton s = skeletonScene();
+    DefinitionId base = 0, post = 0, other = 0, otherPost = 0;
+    OccurrenceId baseOcc = 0, otherOcc = 0;
+    std::string seat;
+};
+
+LinkScene linkScene() {
+    LinkScene l;
+    auto source = l.s.doc.createPartFromSkeleton(boxSpec(l.s, "Base"));
+    EXPECT_TRUE(source.ok());
+    l.base = source.value().definition;
+    l.baseOcc = source.value().occurrence;
+    const std::uint32_t top = horizontalFace(l.s.doc.definition(l.base).shape, 15.0, 1.0);
+    NewPartInContext post;
+    post.name = "Post";
+    post.face = faceRef(l.baseOcc, top);
+    post.width = 4;
+    post.height = 4;
+    post.distance = 5;
+    auto made = l.s.doc.createPartInContext(post);
+    EXPECT_TRUE(made.ok()) << (made.ok() ? "" : made.error().message);
+    l.post = made.value().definition;
+    auto other = l.s.doc.createPartFromSkeleton(boxSpec(l.s, "Other"));
+    EXPECT_TRUE(other.ok());
+    l.other = other.value().definition;
+    l.otherOcc = other.value().occurrence;
+    NewPartInContext second = post;
+    second.name = "Pad";
+    second.face = faceRef(l.otherOcc, horizontalFace(l.s.doc.definition(l.other).shape, 15.0, 1.0));
+    auto pad = l.s.doc.createPartInContext(second);
+    EXPECT_TRUE(pad.ok()) << (pad.ok() ? "" : pad.error().message);
+    l.otherPost = pad.value().definition;
+    return l;
+}
+
+}  // namespace
+
+// Reference: the source publishes the face its post stands on after the post was made: 1 violation "direct" with the
+// publication that covers the face; after the rebind there are none, the volume of the post is the same (4 x 4 x 5)
+// and the part uses published geometry. The other source publishes nothing: 1 violation "noPublications".
+TEST(AssemblyStrictPublications, DirectLinksAreFoundAndRebound) {
+    LinkScene l = linkScene();
+    // Nothing is published yet: both links are direct links to sources that publish nothing.
+    auto before = l.s.doc.publicationViolations();
+    ASSERT_EQ(before.size(), 2u);
+    for (const PublicationViolation& v : before) EXPECT_EQ(v.category, "noPublications");
+
+    const std::uint32_t top = horizontalFace(l.s.doc.definition(l.base).shape, 15.0, 1.0);
+    auto seat = l.s.doc.publishElement(l.base, "Seat", ElementRef::face(top));
+    ASSERT_TRUE(seat.ok()) << seat.error().message;
+    const auto violations = l.s.doc.publicationViolations();
+    ASSERT_EQ(violations.size(), 2u);
+    const PublicationViolation* direct = nullptr;
+    const PublicationViolation* none = nullptr;
+    for (const PublicationViolation& v : violations) (v.category == "direct" ? direct : none) = &v;
+    ASSERT_NE(direct, nullptr);
+    ASSERT_NE(none, nullptr);
+    EXPECT_EQ(direct->definition, l.post);
+    EXPECT_EQ(direct->suggested, seat.value());
+    EXPECT_EQ(direct->suggestedName, "Seat");
+    EXPECT_EQ(direct->sourceName, "Base");
+    EXPECT_EQ(none->definition, l.otherPost);
+    EXPECT_TRUE(none->suggested.empty());
+
+    const double volume = partVolume(l.s.doc, l.post);
+    EXPECT_NEAR(volume, 4.0 * 4.0 * 5.0, 1e-9);
+    // Nothing to rebind to: the other source publishes nothing.
+    EXPECT_EQ(l.s.doc.rebindLink(l.otherPost, none->reference).error().code, ErrorCode::InvalidInput);
+    // A publication of another element is refused.
+    const std::uint32_t bottom = horizontalFace(l.s.doc.definition(l.base).shape, 0.0, -1.0);
+    auto floor = l.s.doc.publishElement(l.base, "Floor", ElementRef::face(bottom));
+    ASSERT_TRUE(floor.ok());
+    auto wrong = l.s.doc.rebindLink(l.post, direct->reference, floor.value());
+    ASSERT_FALSE(wrong.ok());
+    EXPECT_NE(wrong.error().message.find("another element"), std::string::npos) << wrong.error().message;
+    EXPECT_EQ(l.s.doc.rebindLink(l.post, "ExtRef099").error().code, ErrorCode::InvalidInput);
+    EXPECT_EQ(l.s.doc.rebindLink(l.post, direct->reference, "NoSuchPublication").error().code, ErrorCode::InvalidInput);
+    EXPECT_EQ(l.s.doc.publicationViolations().size(), 2u);
+
+    const std::uint32_t revision = l.s.doc.definition(l.post).revision;
+    ASSERT_TRUE(l.s.doc.rebindLink(l.post, direct->reference).ok());
+    EXPECT_EQ(l.s.doc.publicationViolations().size(), 1u);
+    EXPECT_EQ(l.s.doc.definition(l.post).externalLinks[0].publication, seat.value());
+    EXPECT_EQ(l.s.doc.definition(l.post).revision, revision);
+    EXPECT_NEAR(partVolume(l.s.doc, l.post), volume, 1e-9);
+    auto part = l.s.doc.partDocumentOf(l.post);
+    ASSERT_TRUE(part.ok());
+    EXPECT_TRUE(part.value().usesPublishedGeometry());
+    // The link still follows the source after the rebind.
+    setSkeleton(l.s, {{"H", "24"}});
+    ASSERT_TRUE(l.s.doc.rebuildInContext().ok());
+    for (const auto& link : l.s.doc.externalLinks())
+        if (link.definition == l.post) EXPECT_EQ(link.state, m::ExternalLinkState::Current) << link.message;
+    // The second rebind of a linked reference changes nothing.
+    EXPECT_TRUE(l.s.doc.rebindLink(l.post, direct->reference).ok());
+
+    // A link whose source is gone is not a violation.
+    ASSERT_TRUE(l.s.doc.removeOccurrence(l.otherOcc).ok());
+    EXPECT_TRUE(l.s.doc.publicationViolations().empty());
+}
+
+TEST(AssemblyStrictPublications, StrictModeRefusesNewLinksToSourcesThatPublishNothing) {
+    LinkScene l = linkScene();
+    const std::uint32_t top = horizontalFace(l.s.doc.definition(l.base).shape, 15.0, 1.0);
+    ASSERT_TRUE(l.s.doc.publishElement(l.base, "Seat", ElementRef::face(top)).ok());
+    NewPartInContext spec;
+    spec.name = "Cap";
+    spec.width = 3;
+    spec.height = 3;
+    spec.distance = 2;
+    spec.face = faceRef(l.otherOcc, horizontalFace(l.s.doc.definition(l.other).shape, 15.0, 1.0));
+    EXPECT_FALSE(l.s.doc.strictPublications());
+    EXPECT_TRUE(l.s.doc.publicationViolations().size() == 2u);
+    l.s.doc.setStrictPublications(true);
+    auto refused = l.s.doc.createPartInContext(spec);
+    ASSERT_FALSE(refused.ok());
+    EXPECT_NE(refused.error().message.find("Other"), std::string::npos) << refused.error().message;
+    EXPECT_NE(refused.error().message.find("strict publications"), std::string::npos);
+    // The failed attempt left the document as it was; the existing links stay and are reported.
+    EXPECT_EQ(l.s.doc.publicationViolations().size(), 2u);
+    // A published element of a source that publishes is allowed.
+    spec.face = faceRef(l.baseOcc, top);
+    EXPECT_TRUE(l.s.doc.createPartInContext(spec).ok());
+
+    // The flag is saved and read; a file of v37 with the key is refused.
+    const std::string text = l.s.doc.toJson().value();
+    const json parsed = json::parse(text);
+    EXPECT_TRUE(parsed.at("strictPublications").get<bool>());
+    auto loaded = AssemblyDocument::fromJson(text, {});
+    ASSERT_TRUE(loaded.ok()) << loaded.error().message;
+    EXPECT_TRUE(loaded.value().document.strictPublications());
+    json old = parsed;
+    old["version"] = 37;
+    EXPECT_FALSE(AssemblyDocument::fromJson(old.dump(), {}).ok());
+    old.erase("strictPublications");
+    EXPECT_TRUE(AssemblyDocument::fromJson(old.dump(), {}).ok());
+    l.s.doc.setStrictPublications(false);
+    EXPECT_EQ(json::parse(l.s.doc.toJson().value()).count("strictPublications"), 0u);
+}
+
+// ---------------------------------------------------------------- F3: step 0, the part solver on a mechanism
+
+// What the sketch solver of the part document (the one the sketch editor uses) makes of the slider-crank. The
+// layout kinematics is a separate solver (layout.cpp); the editor only has to draw and store the data.
+TEST(AssemblyLayout, PartSketchSolverOnTheSliderCrank) {
+    Crank c = sliderCrank();
+    c.data.constraints[c.driver].driven = true;
+    m::PartDocument doc(m::partRegistry());
+    m::FeatureSpec sk;
+    sk.type = "Sketch";
+    sk.id = "Layout";
+    sk.options = {{"plane", "XY"}};
+    sk.sketch = c.data;
+    ASSERT_TRUE(doc.addFeature(sk).ok());
+    doc.rebuild();
+    auto info = doc.feature("Layout");
+    ASSERT_TRUE(info.ok());
+    const m::FeatureInfo& f = info.value();
+    // The part solver does not turn block instances: the joints that need a turn are reported as conflicting (the
+    // node is not Ok), but the sketch is accepted and nothing stops the editor. The kinematics of the layout holds.
+    EXPECT_NE(f.state, m::FeatureState::Ok);
+    ASSERT_EQ(f.messages.size(), 1u);
+    EXPECT_NE(f.messages[0].find("conflict"), std::string::npos) << f.messages[0];
+    auto kinematics = solveLayoutSketch(c.data);
+    ASSERT_TRUE(kinematics.ok());
+    EXPECT_TRUE(kinematics.value().converged);
+    EXPECT_EQ(kinematics.value().dof, 1);
+    EXPECT_NEAR(poseOf(kinematics.value(), c.slider).x, sliderX(20, 50, std::remainder(poseOf(kinematics.value(), c.crank).angle, 360.0)), 1e-7);
+}
+
+// ---------------------------------------------------------------- F3: drag of the layout, parts of one block
+
+// Reference (crank r = 20, rod l = 60): the pin of the crank at (0, 20), the crank turned by 90 degrees, puts the slider
+// at x = sqrt(3600 - 400) = 56.5685, y = 0. A target out of the circle of the pin, (100, 0), ends at the nearest point
+// of the circle, (20, 0), and the slider at 20 + 60 = 80.
+TEST(AssemblyLayout, DragMovesTheMechanismAndTheComponentsFollow) {
+    Crank c = sliderCrank(20, 60);
+    c.data.constraints[c.driver].driven = true;  // the angle of the crank is free: one degree of freedom
+    AssemblyDocument doc{"Layout"};
+    ASSERT_TRUE(doc.setLayout(c.data).ok());
+    auto parts = doc.updateLayoutParts(4.0);
+    ASSERT_TRUE(parts.ok()) << parts.error().message;
+    const std::string before = doc.toJson().value();
+
+    const Eigen::Vector2d pin(20, 0);
+    auto preview = doc.previewLayoutDrag(c.crank, pin, Eigen::Vector2d(0, 20));
+    ASSERT_TRUE(preview.ok()) << preview.error().message;
+    EXPECT_TRUE(preview.value().converged);
+    EXPECT_EQ(preview.value().dof, 1);
+    EXPECT_NEAR(poseOf(preview.value(), c.slider).x, std::sqrt(3600.0 - 400.0), 1e-6);
+    EXPECT_NEAR(poseOf(preview.value(), c.slider).y, 0.0, 1e-6);
+    EXPECT_NEAR(std::remainder(poseOf(preview.value(), c.crank).angle - 90.0, 360.0), 0.0, 1e-6);
+    EXPECT_EQ(doc.toJson().value(), before) << "the preview must not change the document";
+
+    auto far = doc.previewLayoutDrag(c.crank, pin, Eigen::Vector2d(100, 0));
+    ASSERT_TRUE(far.ok()) << far.error().message;
+    {
+        const LayoutPose& crank = poseOf(far.value(), c.crank);
+        const double a = crank.angle * kPi / 180.0;
+        EXPECT_NEAR(crank.x + 20.0 * std::cos(a), 20.0, 1e-6);
+        EXPECT_NEAR(crank.y + 20.0 * std::sin(a), 0.0, 1e-6);
+        EXPECT_NEAR(poseOf(far.value(), c.slider).x, 80.0, 1e-6);
+    }
+    // The hard constraints hold: the rod is joined to the crank and the slider stays on the ground line.
+    EXPECT_LE(far.value().residual, 1e-9);
+
+    // The drag from the stored state does not jump to the other branch: from 30 degrees to 150 degrees through 90.
+    auto committed = doc.commitLayoutDrag(c.crank, pin, Eigen::Vector2d(0, 20));
+    ASSERT_TRUE(committed.ok()) << committed.error().message;
+    EXPECT_NE(doc.toJson().value(), before);
+    const LayoutPose slider = poseOf(doc.solveLayout().value(), c.slider);
+    EXPECT_NEAR(slider.x, std::sqrt(3600.0 - 400.0), 1e-6);
+    ASSERT_TRUE(doc.layout().has_value());
+    for (const LayoutBinding& b : doc.layout()->bindings)
+        if (b.instance == c.slider) {
+            const Occurrence& o = occAt(doc, b.occurrence);
+            EXPECT_NEAR(o.placement.position.x(), std::sqrt(3600.0 - 400.0), 1e-6);
+            EXPECT_NEAR(o.placement.position.y(), 0.0, 1e-6);
+        }
+    // Dragging on from 90 degrees to 150 degrees: the slider at 20 cos(150) + sqrt(3600 - 400 sin^2(150)) .
+    auto onward = doc.commitLayoutDrag(c.crank, pin, Eigen::Vector2d(20 * std::cos(150 * kPi / 180), 20 * std::sin(150 * kPi / 180)));
+    ASSERT_TRUE(onward.ok()) << onward.error().message;
+    EXPECT_NEAR(poseOf(onward.value(), c.slider).x, sliderX(20, 60, 150), 1e-6);
+
+    // Errors: no instance, not finite, no freedom (the angle is a driving dimension).
+    EXPECT_EQ(doc.previewLayoutDrag(99, pin, Eigen::Vector2d(0, 20)).error().code, ErrorCode::InvalidInput);
+    EXPECT_EQ(doc.previewLayoutDrag(c.crank, pin, Eigen::Vector2d(std::nan(""), 0)).error().code, ErrorCode::InvalidInput);
+    Crank locked = sliderCrank(20, 60);
+    locked.data.constraints[locked.driver].driven = false;
+    AssemblyDocument fixed{"Locked"};
+    ASSERT_TRUE(fixed.setLayout(locked.data).ok());
+    auto none = fixed.previewLayoutDrag(locked.crank, pin, Eigen::Vector2d(0, 20));
+    ASSERT_FALSE(none.ok());
+    EXPECT_EQ(none.error().code, ErrorCode::OperationFailed);
+    EXPECT_NE(none.error().message.find("no freedom"), std::string::npos);
+    AssemblyDocument empty{"Empty"};
+    EXPECT_FALSE(empty.previewLayoutDrag(1, pin, pin).ok());
+}
+
+TEST(AssemblyLayout, PartsOfOneBlockLeaveTheOthersAlone) {
+    Crank c = sliderCrank(20, 60);
+    c.data.constraints[c.driver].driven = true;
+    AssemblyDocument doc{"Layout"};
+    ASSERT_TRUE(doc.setLayout(c.data).ok());
+    auto first = doc.updateLayoutParts(std::nullopt, {}, "Crank");
+    ASSERT_TRUE(first.ok()) << first.error().message;
+    EXPECT_EQ(first.value().created.size(), 1u);
+    EXPECT_EQ(first.value().added.size(), 1u);
+    ASSERT_EQ(doc.layout()->bindings.size(), 1u);
+    EXPECT_EQ(doc.layout()->bindings[0].instance, c.crank);
+    EXPECT_EQ(doc.topLevel().size(), 1u);
+    auto rod = doc.updateLayoutParts(std::nullopt, {{c.rod, 1}}, "Rod");
+    ASSERT_TRUE(rod.ok()) << rod.error().message;
+    ASSERT_EQ(doc.layout()->bindings.size(), 2u) << "the binding of the crank must stay";
+    EXPECT_EQ(doc.topLevel().size(), 2u);
+    OccurrenceId rodOcc = 0, crankOcc = 0;
+    for (const LayoutBinding& b : doc.layout()->bindings) (b.instance == c.rod ? rodOcc : crankOcc) = b.occurrence;
+    EXPECT_NEAR(occAt(doc, rodOcc).placement.position.z(), 1 * 5.0, 1e-12);  // the stored thickness
+    // A level of the crank changes its component only.
+    const Transform rodBefore = occAt(doc, rodOcc).placement;
+    auto crank = doc.updateLayoutParts(std::nullopt, {{c.crank, 2}}, "Crank");
+    ASSERT_TRUE(crank.ok()) << crank.error().message;
+    EXPECT_NEAR(occAt(doc, crankOcc).placement.position.z(), 2 * 5.0, 1e-12);
+    EXPECT_TRUE(occAt(doc, rodOcc).placement == rodBefore);
+    EXPECT_EQ(doc.layout()->bindings.size(), 2u);
+    // All blocks: the slider is added, nothing is duplicated, the levels stay.
+    auto all = doc.updateLayoutParts();
+    ASSERT_TRUE(all.ok()) << all.error().message;
+    EXPECT_EQ(all.value().added.size(), 1u);
+    EXPECT_EQ(doc.layout()->bindings.size(), 3u);
+    EXPECT_EQ(doc.topLevel().size(), 3u);
+    EXPECT_NEAR(occAt(doc, crankOcc).placement.position.z(), 10.0, 1e-12);
+    // Errors: a block that does not exist; the thickness is common.
+    EXPECT_EQ(doc.updateLayoutParts(std::nullopt, {}, "Nothing").error().code, ErrorCode::InvalidInput);
+    EXPECT_EQ(doc.updateLayoutParts(7.0, {}, "Rod").error().code, ErrorCode::InvalidInput);
+    EXPECT_EQ(doc.topLevel().size(), 3u);
+}
+
+// A component of the layout moved into a subassembly (F2) is not driven any more: its binding gets the path, the others
+// follow the drag, the world placement of the moved one does not change; moved back it is driven again.
+TEST(AssemblyLayout, ComponentMovedIntoASubassemblyIsNotDriven) {
+    Crank c = sliderCrank(20, 60);
+    c.data.constraints[c.driver].driven = true;
+    AssemblyDocument doc{"Layout"};
+    ASSERT_TRUE(doc.setLayout(c.data).ok());
+    ASSERT_TRUE(doc.updateLayoutParts(4.0).ok());
+    OccurrenceId crankOcc = 0, sliderOcc = 0;
+    for (const LayoutBinding& b : doc.layout()->bindings) {
+        if (b.instance == c.crank) crankOcc = b.occurrence;
+        if (b.instance == c.slider) sliderOcc = b.occurrence;
+    }
+    const DefinitionId group = doc.addSubassembly("Group").value();
+    const OccurrenceId groupOcc = doc.addOccurrence(group, Transform::identity(), "Group").value();
+    // A fixed component stays at the top level (a rule of F2), so the crank is released first.
+    ASSERT_TRUE(doc.setFixed(crankOcc, false).ok());
+    const Transform world = occAt(doc, crankOcc).placement;
+    auto moved = doc.moveOccurrenceTo({crankOcc}, {groupOcc});
+    ASSERT_TRUE(moved.ok()) << moved.error().message;
+    const LayoutBinding* crankBinding = nullptr;
+    for (const LayoutBinding& b : doc.layout()->bindings)
+        if (b.instance == c.crank) crankBinding = &b;
+    ASSERT_NE(crankBinding, nullptr);
+    EXPECT_EQ(crankBinding->path, (OccurrencePath{groupOcc, crankOcc}));
+
+    // The drag moves the slider and leaves the crank component in the subassembly where it was.
+    auto dragged = doc.commitLayoutDrag(c.crank, Eigen::Vector2d(20, 0), Eigen::Vector2d(0, 20));
+    ASSERT_TRUE(dragged.ok()) << dragged.error().message;
+    EXPECT_NEAR(occAt(doc, sliderOcc).placement.position.x(), std::sqrt(3600.0 - 400.0), 1e-6);
+    const auto crankWorld = doc.occurrenceWorld({groupOcc, crankOcc});
+    ASSERT_TRUE(crankWorld.has_value());
+    EXPECT_LE((crankWorld->position - world.position).norm(), 1e-9);
+    EXPECT_LE(crankWorld->rotation.angularDistance(world.rotation), 1e-9);
+    // Updating the parts keeps the binding and does not add a second component for the crank.
+    const std::size_t top = doc.topLevel().size();
+    ASSERT_TRUE(doc.updateLayoutParts().ok());
+    EXPECT_EQ(doc.topLevel().size(), top);
+    EXPECT_EQ(doc.layout()->bindings.size(), 3u);
+
+    // The path is saved and read; a file of v37 may not have it.
+    const std::string text = doc.toJson().value();
+    auto loaded = AssemblyDocument::fromJson(text, {});
+    ASSERT_TRUE(loaded.ok()) << loaded.error().message;
+    bool found = false;
+    for (const LayoutBinding& b : loaded.value().document.layout()->bindings)
+        if (b.instance == c.crank) found = b.path == (OccurrencePath{groupOcc, crankOcc});
+    EXPECT_TRUE(found);
+    json old = json::parse(text);
+    old["version"] = 37;
+    EXPECT_FALSE(AssemblyDocument::fromJson(old.dump(), {}).ok());
+
+    // Moved back to the top level, the component follows the layout again.
+    auto back = doc.moveOccurrenceTo({groupOcc, crankOcc}, {});
+    ASSERT_TRUE(back.ok()) << back.error().message;
+    for (const LayoutBinding& b : doc.layout()->bindings)
+        if (b.instance == c.crank) EXPECT_TRUE(b.path.empty());
+    ASSERT_TRUE(doc.commitLayoutDrag(c.crank, Eigen::Vector2d(20, 0), Eigen::Vector2d(20, 0)).ok());
+    EXPECT_NEAR(occAt(doc, crankOcc).placement.position.x(), poseOf(doc.solveLayout().value(), c.crank).x, 1e-9);
 }

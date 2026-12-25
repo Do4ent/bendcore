@@ -125,3 +125,11 @@
 .as-file-button { display: inline-flex; gap: 6px; align-items: center; }
 .as-bom-stock td { color: #5a6577; font-size: 12px; }
 .as-bom caption { text-align: left; font-weight: 600; padding-top: 6px; }
+
+/* The sketch editor of the layout and of the contour of a cut (SketchHost): the editor takes the place of the viewport. */
+.as-sketch-main { flex-direction: column; }
+.as-sketch-host { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.as-sketch-hint { margin: 4px 12px; color: var(--kv-muted); }
+.as-sketch-body { display: flex; flex: 1; min-height: 0; }
+.as-layout-canvas { width: 100%; }
+.as-layout-svg { display: block; cursor: grab; }

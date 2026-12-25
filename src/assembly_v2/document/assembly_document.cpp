@@ -1647,6 +1647,8 @@ Result<ReplaceReport> AssemblyDocument::setOccurrenceConfiguration(OccurrenceId 
 Result<ReplaceReport> AssemblyDocument::replacePartGeometry(DefinitionId id, PartData data) {
     if (!hasDefinition(id) || definitions_[id].kind != DefinitionKind::Part)
         return Error{ErrorCode::InvalidInput, "definition " + std::to_string(id) + " is not a part"};
+    if (data.skeleton && definitions_[id].skeletonSize)
+        if (auto st = applySkeletonSize(data, *definitions_[id].skeletonSize); !st) return st.error();
     if (auto c = checkPartData(data); !c) return c.error();
     auto topo = buildTopology(data.shape);
     if (!topo) return topo.error();
@@ -1659,6 +1661,7 @@ Result<ReplaceReport> AssemblyDocument::replacePartGeometry(DefinitionId id, Par
     d.standard = std::move(data.standard);
     if (data.document) d.partDocument = std::move(data.document);
     d.skeleton = data.skeleton;
+    if (!d.skeleton) d.skeletonSize.reset();
     if (data.sourceHash != 0) d.sourceHash = data.sourceHash;
     updateLinkSummary(d);
     d.topology = topo.value();

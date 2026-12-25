@@ -14,6 +14,7 @@ import type {
   HoleSeriesSpec,
   SeriesFastenerSpec,
 } from '../../wasm/bendcore_assembly_api.mjs';
+import type { SketchData } from '../../wasm/bendcore_modeling_api.mjs';
 import type { Remote } from '../worker/wasmClient';
 import { useI18n } from '../app/i18n';
 import type { MessageKey } from '../app/i18n';
@@ -24,10 +25,13 @@ import {
   SERIES_THREADS,
   smartScrews,
   fastenerSpec,
+  contourSketch,
   featureForm,
   featureSpec,
   partTargets,
   pathKey,
+  planeAxes,
+  sketchContour,
   seriesSpec,
   type Contour,
   type FeaturePlane,
@@ -44,9 +48,11 @@ export interface AssemblyFeaturesPanelProps {
   onEdit: (id: string, spec: AssemblyFeatureSpec) => void;
   onSuppress: (id: string, suppressed: boolean) => void;
   onRemove: (id: string) => void;
+  /** Opens the sketch editor on the sketch (JSON text; null: empty); `done` gets the data of "Done". */
+  onOpenSketch: (initial: string | null, hint: string, done: (data: SketchData) => void) => void;
 }
 
-export const AssemblyFeaturesPanel: React.FC<AssemblyFeaturesPanelProps> = ({ state, pick, onAdd, onEdit, onSuppress, onRemove }) => {
+export const AssemblyFeaturesPanel: React.FC<AssemblyFeaturesPanelProps> = ({ state, pick, onAdd, onEdit, onSuppress, onRemove, onOpenSketch }) => {
   const { t } = useI18n();
   const [form, setForm] = useState(DEFAULT_FEATURE);
   const [editing, setEditing] = useState<string | null>(null);
@@ -140,11 +146,30 @@ export const AssemblyFeaturesPanel: React.FC<AssemblyFeaturesPanelProps> = ({ st
               )}
               {form.profile === 'circle' && field('diameter')}
               {form.profile === 'sketch' && (
-                <ContourEditor
-                  contour={form.contour}
-                  kept={form.keptSketch !== null}
-                  onChange={(contour) => setForm({ ...form, contour, keptSketch: null })}
-                />
+                <>
+                  <ContourEditor
+                    contour={form.contour}
+                    kept={form.keptSketch !== null}
+                    onChange={(contour) => setForm({ ...form, contour, keptSketch: null })}
+                  />
+                  <button
+                    type="button"
+                    data-testid="feature-sketch-open"
+                    onClick={() => {
+                      const axes = planeAxes(form.plane);
+                      const hint = t('assembly.features.sketchHint', {
+                        x: t(`assembly.features.axis.${axes.x}` as MessageKey),
+                        y: t(`assembly.features.axis.${axes.y}` as MessageKey),
+                      });
+                      onOpenSketch(form.keptSketch ?? contourSketch(form.contour), hint, (data) => {
+                        const text = JSON.stringify(data);
+                        setForm((f) => ({ ...f, keptSketch: text, contour: sketchContour(text) ?? f.contour }));
+                      });
+                    }}
+                  >
+                    {t('assembly.features.sketchOpen')}
+                  </button>
+                </>
               )}
             </>
           )}

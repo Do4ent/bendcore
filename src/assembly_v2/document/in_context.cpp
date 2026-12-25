@@ -241,6 +241,7 @@ Result<modeling::ExternalReferenceSpec> AssemblyDocument::externalReferenceSpec(
         auto allowed = publicationOfElements(source, elements);
         if (!allowed) return allowed.error();
         publication = allowed.value();
+        if (strictPublications_ && publication.empty()) return strictRefusal(source);
     }
     auto g = publication.empty() ? contextGeometry(hostWorld.value(), source, kind, {}, elements)
                                  : publicationGeometry(hostWorld.value(), source, publication, kind);
@@ -269,7 +270,9 @@ Result<modeling::PartDocument> AssemblyDocument::partDocumentOf(DefinitionId id)
     const Definition& d = definitions_[id];
     if (!d.partDocument)
         return Error{ErrorCode::InvalidInput, "part '" + d.name + "' has no part document: it cannot be edited in context"};
-    return modeling::PartDocument::fromJson(*d.partDocument, modeling::partRegistry());
+    auto part = modeling::PartDocument::fromJson(*d.partDocument, modeling::partRegistry());
+    if (part && d.skeleton && d.skeletonSize) part.value().setReferenceHalfSize(*d.skeletonSize / 2.0);
+    return part;
 }
 
 Result<ExternalRefreshReport> AssemblyDocument::refreshExternalReferences(modeling::PartDocument& part, bool apply) const {
@@ -534,6 +537,7 @@ Result<NewPartInContextResult> AssemblyDocument::createPartInContext(const NewPa
     auto addLink = [&](const GeometryRef& to, std::string& idOut) -> Status {
         auto publication = publicationOfElements(to.path, {to.element});
         if (!publication) return publication.error();
+        if (strictPublications_ && publication.value().empty()) return strictRefusal(to.path);
         auto g = publication.value().empty()
                      ? contextGeometry(placement, to.path, modeling::ExternalGeometryKind::Face, {}, {to.element})
                      : publicationGeometry(placement, to.path, publication.value(), modeling::ExternalGeometryKind::Face);

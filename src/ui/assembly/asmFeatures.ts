@@ -374,3 +374,14 @@ export function fastenerSpec(f: FastenerForm, tapped: boolean, catalog: readonly
   const nut = !tapped && f.nut ? companion(catalog, f.screw, 'hex-nut') : '';
   return { screw: f.screw, nut, headWasher: washer, nutWasher: nut ? washer : '', protrusionPitches, engagement };
 }
+
+/**
+ * Axes of the sketch of a cut on the plane of the operation (docs/assembly/ASSEMBLY_FEATURES.md, 1.1): the keys of the
+ * words the editor hint names ('X', 'Y', 'Z' of the assembly, 'faceX', 'faceY' of the frame of a face).
+ */
+export function planeAxes(plane: FeaturePlane): { x: 'X' | 'Y' | 'faceX'; y: 'Y' | 'Z' | 'faceY' } {
+  if (plane === 'xy') return { x: 'X', y: 'Y' };
+  if (plane === 'xz') return { x: 'X', y: 'Z' };
+  if (plane === 'yz') return { x: 'Y', y: 'Z' };
+  return { x: 'faceX', y: 'faceY' };
+}

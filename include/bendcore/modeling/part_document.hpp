@@ -918,6 +918,11 @@ public:
     Status lockExternalReference(const std::string& id, bool locked);
     // Cuts the link for good: no source, the last geometry stays. InvalidInput: locked or no such reference.
     Status breakExternalReference(const std::string& id);
+    // Makes a direct link a link to the publication `publication` of the source part (docs/assembly/IN_CONTEXT.md,
+    // "Перепривязка"). Only `publication` changes: geometry, stamp and elements stay. The part does not know the
+    // publications of the source: the caller (AssemblyDocument::rebindLink) checks that the publication exists and
+    // covers the same element. One step of undo. InvalidInput: no such reference, locked, broken, empty publication.
+    Status rebindToPublication(const std::string& reference, const std::string& publication);
     // InvalidInput: locked, used by a feature, or no such reference.
     Status removeExternalReference(const std::string& id);
     Status renameExternalReference(const std::string& id, std::string name);
@@ -941,11 +946,17 @@ public:
     std::vector<PublicationInfo> publications() const;
     std::optional<PublicationInfo> publication(const std::string& id) const;
     // Skeleton part (B2): a tree of sketches and datum planes, axes, points and coordinate systems only. Returns
-    // the reference geometry as a named shape: a 100 x 100 mm planar face per datum plane ("<id>:plane"), a
-    // 100 mm edge per datum axis ("<id>:axis") and the curves of every sketch ("<sketch>:E<entity>"), so that
+    // the reference geometry as a named shape: a planar face of 2 x halfSize per datum plane ("<id>:plane"), an
+    // edge of 2 x halfSize per datum axis ("<id>:axis"; halfSize 50 mm gives 100 mm, the default) and the curves of every sketch ("<sketch>:E<entity>"), so that
     // components can be mated to it by element name. InvalidInput: not a skeleton (a feature that builds a body,
-    // a node that is not built, or no plane, axis or sketch).
-    Result<NamedShape> referenceGeometry() const;
+    // a node that is not built, or no plane, axis or sketch, or halfSize that is not finite and positive).
+    // The names of the elements do not depend on halfSize; the planes and axes are symmetric about their
+    // origin, so their anchors and directions do not move when the size changes.
+    Result<NamedShape> referenceGeometry(double halfSize = 50.0) const;
+    // Half size of the plane faces and axis edges of published planes and axes (publications()). Not saved: the
+    // assembly sets it from Definition::skeletonSize, so that a publication stands for the element of the skeleton.
+    void setReferenceHalfSize(double halfSize) noexcept { if (halfSize > 0.0) referenceHalfSize_ = halfSize; }
+    double referenceHalfSize() const noexcept { return referenceHalfSize_; }
     bool isSkeleton() const;
     // true: the part publishes geometry, takes a reference through a publication or uses an external datum axis.
     bool usesPublishedGeometry() const;
@@ -1152,6 +1163,7 @@ private:
     std::vector<SavedMateReference> mateReferences_;
     std::vector<SavedExternalReference> externalReferences_;
     std::vector<SavedPublication> publications_;
+    double referenceHalfSize_ = 50.0;
     std::vector<SavedSeriesLink> seriesLinks_;
     std::vector<std::string> hiddenSurfaces_;  // names of the hidden surface bodies
     std::vector<SavedAnalysis> analyses_;

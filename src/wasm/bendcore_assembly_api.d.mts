@@ -711,9 +711,23 @@ export interface LayoutInfo {
   blocks: string[];
   dimensions: { constraint: number; type: 'distance' | 'distanceX' | 'distanceY' | 'angle'; value: string; driven: boolean }[];
   thickness: number;
-  bindings: { instance: number; occurrence: number; level: number }[];
+  bindings: { instance: number; occurrence: number; level: number; outside: boolean; path: number[] }[];
   solution?: LayoutSolutionInfo;
   error?: string;
+}
+
+/** A direct link to a source that publishes geometry ('direct') or nothing ('noPublications'). */
+export interface PublicationViolationInfo {
+  definition: number;
+  definitionName: string;
+  reference: string;
+  referenceName: string;
+  source: number[];
+  sourceName: string;
+  category: 'direct' | 'noPublications';
+  /** The publication that covers the elements of the link; '' when there is none. */
+  suggested: string;
+  suggestedName: string;
 }
 
 export interface LayoutSweepResult {
@@ -737,6 +751,8 @@ export interface DefinitionInfo {
   kind: 'part' | 'assembly';
   name: string;
   skeleton: boolean;
+  /** Full side of the planes and axes of a skeleton, mm (100 by default); null for a part that is not a skeleton. */
+  skeletonSize: number | null;
   publications: PublicationSummaryInfo[];
   /** Mate references of the part document (not dangling ones). */
   mateReferences: PartMateReferenceInfo[];
@@ -1396,6 +1412,10 @@ export interface AssemblyState {
   /** External links of all parts with their state (the stale icon of the tree). */
   externalLinks: ExternalLinkInfo[];
   layout: LayoutInfo | null;
+  /** Strict publication mode (new links to sources that publish nothing are refused). */
+  strictPublications: boolean;
+  /** Number of direct links that bypass publications; null unless the strict mode is on. */
+  publicationViolations: number | null;
   assemblyFeatures: AssemblyFeatureInfo[];
   holeSeries: HoleSeriesInfo[];
   /** A cycle of the dependency graph with its chain, null without one. */
@@ -2097,7 +2117,21 @@ export class AssemblyDocumentHandle {
   removeLayout(): AssemblyState;
   driveLayout(constraint: number, value: number): AssemblyState;
   sweepLayout(constraint: number, from: number, to: number, steps: number): LayoutSweepResult;
-  layoutParts(thickness?: number): {
+  /** The layout sketch as the JSON text of a sketch (null: no layout). */
+  layoutSketch(): string | null;
+  /** Poses of the layout when the point `local` of the block instance is pulled to `target`; the document and the
+   * history do not change. Rejects when the mechanism has no freedom or does not assemble there. */
+  layoutDragPreview(instance: number, local: [number, number], target: [number, number]): LayoutSolutionInfo;
+  /** The same drag, stored: one history step, the bound components follow. */
+  layoutDrag(instance: number, local: [number, number], target: [number, number]): AssemblyState;
+  /** Full side of a skeleton in mm, or { fit: margin } to cover the parts (margin 0.2 = 20 %, rounded up to 10 mm). */
+  skeletonSize(definition: number, size: number | { fit: number }): { size: number; state: AssemblyState };
+  publicationViolations(): PublicationViolationInfo[];
+  /** Rebinds the direct link to a publication (omitted: the one that covers the elements of the link). */
+  rebindLink(definition: number, reference: string, publication?: string): { violations: PublicationViolationInfo[]; state: AssemblyState };
+  strictPublications(on: boolean): AssemblyState;
+  /** levels: { [instance]: level }; block: work on one block only (the parts and components of the others stay). */
+  layoutParts(thickness?: number, levels?: Record<number, number>, block?: string): {
     created: number[];
     rebuilt: number[];
     added: number[];

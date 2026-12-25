@@ -21,24 +21,23 @@
 #include <gp_Pln.hxx>
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 
 namespace bendcore::modeling {
 
 namespace {
 
-constexpr double kHalfSize = 50.0;  // half size of the faces and edges that stand for infinite datums, mm
-
 bool builtState(FeatureState s) { return s == FeatureState::Ok || s == FeatureState::Warning; }
 
-TopoDS_Shape planeFace(const gp_Pln& plane) {
+TopoDS_Shape planeFace(const gp_Pln& plane, double halfSize) {
     // A direct frame, so that the face normal is the plane axis for left-handed planes as well.
     const gp_Ax3 frame(plane.Location(), plane.Axis().Direction(), plane.XAxis().Direction());
-    return BRepBuilderAPI_MakeFace(gp_Pln(frame), -kHalfSize, kHalfSize, -kHalfSize, kHalfSize).Face();
+    return BRepBuilderAPI_MakeFace(gp_Pln(frame), -halfSize, halfSize, -halfSize, halfSize).Face();
 }
 
-TopoDS_Shape axisEdge(const gp_Ax1& axis) {
-    return BRepBuilderAPI_MakeEdge(gp_Lin(axis), -kHalfSize, kHalfSize).Edge();
+TopoDS_Shape axisEdge(const gp_Ax1& axis, double halfSize) {
+    return BRepBuilderAPI_MakeEdge(gp_Lin(axis), -halfSize, halfSize).Edge();
 }
 
 // The curves of a solved sketch in space: the profile curves, or all curves when the sketch holds construction
@@ -234,10 +233,10 @@ std::vector<PublicationInfo> PartDocument::publications() const {
             if (!f || !builtState(f.value().state)) {
                 info.reason = "the feature '" + p.feature + "' is gone or not built";
             } else if (p.kind == PublicationKind::Plane) {
-                if (f.value().datum && f.value().datum->plane) info.shape = planeFace(*f.value().datum->plane);
+                if (f.value().datum && f.value().datum->plane) info.shape = planeFace(*f.value().datum->plane, referenceHalfSize_);
                 else info.reason = "'" + p.feature + "' is not a datum plane";
             } else if (p.kind == PublicationKind::Axis) {
-                if (f.value().datum && f.value().datum->axis) info.shape = axisEdge(*f.value().datum->axis);
+                if (f.value().datum && f.value().datum->axis) info.shape = axisEdge(*f.value().datum->axis, referenceHalfSize_);
                 else info.reason = "'" + p.feature + "' is not a datum axis";
             } else {
                 if (!f.value().sketchResult) {
@@ -250,7 +249,7 @@ std::vector<PublicationInfo> PartDocument::publications() const {
                     std::vector<TopoDS_Shape> shapes;
                     for (const auto& [id, e] : edges.value()) shapes.push_back(e);
                     info.shape = compoundOf(shapes);
-                    info.plane = planeFace(f.value().sketchResult->placement.plane());
+                    info.plane = planeFace(f.value().sketchResult->placement.plane(), referenceHalfSize_);
                 }
             }
         }
@@ -277,9 +276,11 @@ bool PartDocument::usesPublishedGeometry() const {
     return false;
 }
 
-bool PartDocument::isSkeleton() const { return static_cast<bool>(referenceGeometry()); }
+bool PartDocument::isSkeleton() const { return static_cast<bool>(referenceGeometry(referenceHalfSize_)); }
 
-Result<NamedShape> PartDocument::referenceGeometry() const {
+Result<NamedShape> PartDocument::referenceGeometry(double halfSize) const {
+    if (!std::isfinite(halfSize) || halfSize <= 0.0)
+        return Error{ErrorCode::InvalidInput, "the half size of a skeleton datum must be a finite positive number"};
     static const std::set<std::string> kReference{"Sketch", "DatumPlane", "DatumAxis", "DatumPoint", "DatumCsys"};
     const Error no{ErrorCode::InvalidInput, "the part is not a skeleton"};
     // (name, sub-shape) of every element, in the order of the tree.
@@ -297,7 +298,7 @@ Result<NamedShape> PartDocument::referenceGeometry() const {
         if (info.suppressed) continue;
         if (!kReference.count(info.type) || !builtState(info.state)) return no;
         if (info.type == "DatumPlane" && info.datum && info.datum->plane) {
-            const TopoDS_Shape face = planeFace(*info.datum->plane);
+            const TopoDS_Shape face = planeFace(*info.datum->plane, halfSize);
             shapes.push_back(face);
             named.emplace_back(id + ":plane", face);
             TopTools_IndexedMapOfShape edges;
@@ -305,7 +306,7 @@ Result<NamedShape> PartDocument::referenceGeometry() const {
             for (int i = 1; i <= edges.Extent(); ++i) named.emplace_back(id + ":plane:E" + std::to_string(i), edges(i));
             addVertices(id + ":plane", face);
         } else if (info.type == "DatumAxis" && info.datum && info.datum->axis) {
-            const TopoDS_Shape edge = axisEdge(*info.datum->axis);
+            const TopoDS_Shape edge = axisEdge(*info.datum->axis, halfSize);
             shapes.push_back(edge);
             named.emplace_back(id + ":axis", edge);
             addVertices(id + ":axis", edge);
