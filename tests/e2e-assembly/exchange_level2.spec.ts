@@ -250,6 +250,7 @@ test('STEP file set with PMI: nominal dimensions of the saved measurements are w
   await page.getByTestId('tab-project').click();
   const plain: Download[] = [];
   page.on('download', (d) => plain.push(d));
+  await page.getByTestId('project-step-set-pmi').uncheck();
   await page.getByTestId('project-step-set').click();
   await expect.poll(() => plain.length).toBe(2);
   for (const d of plain) expect(fs.readFileSync((await d.path())!, 'utf8')).not.toContain('DIMENSIONAL_');
