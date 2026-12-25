@@ -336,7 +336,7 @@ export class AssemblyDocumentHandle {
     return this.#call('asmGeneratorCreate', spec);
   }
 
-  /** { generator, params: JSON text } -> { state }: recalculates and rebuilds the parts. */
+  /** { generator, params: JSON text } -> { state, notes }: recalculates and rebuilds the parts; notes: features of the user that no longer build. */
   updateGenerator(spec) {
     return this.#call('asmGeneratorUpdate', spec);
   }

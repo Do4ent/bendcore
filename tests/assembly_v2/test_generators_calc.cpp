@@ -208,6 +208,36 @@ TEST(GeneratorsCalc, BevelPair) {
     EXPECT_NE(refusal(GeneratorKind::BevelGear, {{"width", 60}}).find("width"), std::string::npos);
 }
 
+// Shaft angle and spiral: the cone triangle (law of sines), the apex distance and the tangent circle of the tooth line.
+TEST(GeneratorsCalc, BevelPairWithShaftAngleAndSpiral) {
+    // Sigma = 60, equal tooth numbers: both pitch cones have 30 degrees; Re = m z / (2 sin 30) = m z.
+    const g::Report equal = run(GeneratorKind::BevelGear, {{"module", 4}, {"z1", 18}, {"z2", 18}, {"shaftAngle", 60}});
+    EXPECT_NEAR(equal.value("delta1"), 30, 1e-9);
+    EXPECT_NEAR(equal.value("delta2"), 30, 1e-9);
+    EXPECT_NEAR(equal.value("re"), 4 * 18, 1e-9);
+    EXPECT_NEAR(equal.value("sigma"), 60, 1e-12);
+    // Sigma = 90, u = 2 (the regression of the orthogonal pair): delta1 = atan(0.5).
+    const g::Report orthogonal = run(GeneratorKind::BevelGear, {{"module", 4}, {"z1", 18}, {"z2", 36}});
+    EXPECT_NEAR(orthogonal.value("delta1"), std::atan(0.5) * 180 / kPi, 1e-9);
+    EXPECT_NEAR(orthogonal.value("delta2"), 90 - std::atan(0.5) * 180 / kPi, 1e-9);
+    // Sigma = 120, u = 4/3: tan(delta1) = sin(sigma) / (u + cos(sigma)); the cone distance is the same from both gears.
+    const g::Report obtuse = run(GeneratorKind::BevelGear, {{"module", 3}, {"z1", 18}, {"z2", 24}, {"shaftAngle", 120}, {"width", 12}});
+    const double s = 120 * kPi / 180, d1 = std::atan(std::sin(s) / (24.0 / 18 + std::cos(s)));
+    EXPECT_NEAR(obtuse.value("delta1"), d1 * 180 / kPi, 1e-9);
+    EXPECT_NEAR(obtuse.value("delta1") + obtuse.value("delta2"), 120, 1e-9);
+    EXPECT_NEAR(obtuse.value("re"), 3 * 18 / (2 * std::sin(d1)), 1e-9);
+    EXPECT_NEAR(obtuse.value("re"), 3 * 24 / (2 * std::sin((s - d1))), 1e-9);
+    // Spiral: rho = Rm sin(beta_m), Rm = Re - b / 2.
+    const g::Report spiral = run(GeneratorKind::BevelGear, {{"module", 4}, {"z1", 18}, {"z2", 36}, {"helix", 35}});
+    const double re = 2 * std::sqrt(18.0 * 18 + 36.0 * 36);
+    EXPECT_NEAR(spiral.value("rho"), (re - 12) * std::sin(35 * kPi / 180), 1e-9);
+    EXPECT_NEAR(spiral.value("betaM"), 35, 1e-12);
+    // A crown wheel (delta2 = 90) and a spiral that leaves the cone are refused.
+    EXPECT_NE(refusal(GeneratorKind::BevelGear, {{"z1", 18}, {"z2", 36}, {"shaftAngle", 120}}).find("85 degrees"), std::string::npos);
+    EXPECT_NE(refusal(GeneratorKind::BevelGear, {{"shaftAngle", 10}}).find("shaftAngle"), std::string::npos);
+    EXPECT_NE(refusal(GeneratorKind::BevelGear, {{"helix", 60}}).find("helix"), std::string::npos);
+}
+
 TEST(GeneratorsCalc, WormDrive) {
     const g::Report r = run(GeneratorKind::WormGear, {{"module", 4}, {"q", 10}, {"z1", "2"}, {"z2", 30}});
     EXPECT_NEAR(r.value("aw"), 0.5 * 4 * (10 + 30), 1e-9);

@@ -2634,7 +2634,17 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               kernel={kernel.root}
               records={state.generators}
               onCreate={(kind, params) => void run((d) => d.createGenerator({ kind, params })).then((ok) => ok && setFrameKey((k) => k + 1))}
-              onUpdate={(generator, params) => void run((d) => d.updateGenerator({ generator, params })).then((ok) => ok && setFrameKey((k) => k + 1))}
+              onUpdate={(generator, params) => {
+                const notes: string[] = [];
+                void run(async (d) => {
+                  const r = await d.updateGenerator({ generator, params });
+                  for (const n of r.notes ?? []) notes.push(localizeKernelMessage(t, 'message', n).text ?? n);
+                }).then((ok) => {
+                  if (!ok) return;
+                  setFrameKey((k) => k + 1);
+                  if (notes.length) setNotice(notes.join('; '));
+                });
+              }}
               onDownload={download}
             />
           )}

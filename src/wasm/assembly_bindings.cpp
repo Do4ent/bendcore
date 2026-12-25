@@ -2376,17 +2376,22 @@ val asmGeneratorCreate(std::uint32_t handle, val spec) {
     });
 }
 
-// {generator, params: JSON text} -> {state}.
+// {generator, params: JSON text} -> {state, notes}: notes are the user's features that no longer build.
 val asmGeneratorUpdate(std::uint32_t handle, val spec) {
     return withSession(handle, [&](Session& s) {
         if (s.context) throw InputError("finish editing the part in context first (asmContextClose)");
         if (!isObject(spec)) throw InputError("spec must be an object");
         const a::GeneratorId id = requireId(spec["generator"], "spec.generator");
         const std::string params = requireString(spec["params"], "spec.params");
+        std::vector<std::string> notes;
         edit(s, "Edit generator", [&](a::AssemblyDocument& d) {
-            if (const a::Status st = gen::updateGenerator(d, id, params); !st) throw KernelFailure{st.error()};
+            notes.clear();
+            if (const a::Status st = gen::updateGenerator(d, id, params, &notes); !st) throw KernelFailure{st.error()};
         });
         val out = val::object();
+        val list = val::array();
+        for (const std::string& n : notes) list.call<void>("push", n);
+        out.set("notes", list);
         out.set("state", stateToJs(s));
         return success(out);
     });

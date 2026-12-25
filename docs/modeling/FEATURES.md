@@ -505,6 +505,8 @@ M8 в (10, 20), массив +15 по X, зеркало YZ, массив тел�
 x(t), y(t), z(t) (`EquationCurve`); линия разъёма грани (`SplitLine`, `BRepFeat_SplitShape`), пружина (`Spring`,
 `MakePipeShell` с бинормалью по оси), моделированная резьба метрического профиля ГОСТ 9150 (`ModeledThread`).
 Кривую принимают `Sweep` (траектория и направляющая `curve`, бинормаль `axis`) и `CurvePattern` (`path = curve`).
+Так строится червяк генератора передач (`Helix` + `Sweep` трапеции осевого сечения, одна область эскиза на заход:
+`docs/assembly/GENERATORS.md`, раздел 3.8; объём по профилю совпал с независимой формулой для 1, 2 и 4 заходов).
 Формат файла — v15. Подробно — `docs/modeling/CURVES_LEVEL2.md`. Тесты: `features_curves`, `document_curves2`,
 `wasm_curves_level2`, `curves_level2.spec.ts`.
 

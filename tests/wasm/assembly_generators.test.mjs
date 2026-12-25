@@ -72,6 +72,12 @@ describe('engineering generators', () => {
     assert.ok(near(value(helical, 'aw'), (2 * 60) / (2 * Math.cos((15 * Math.PI) / 180)), 1e-9));
     const bevel = calculate('bevelGear', { z1: 18, z2: 36 });
     assert.ok(near(Math.tan((value(bevel, 'delta1') * Math.PI) / 180), 0.5, 1e-9));
+    // Shaft angle 60 with equal tooth numbers: both pitch cones 30 degrees; a spiral touches the circle rho = Rm sin(beta_m).
+    const angled = calculate('bevelGear', { module: 4, z1: 18, z2: 18, shaftAngle: 60 });
+    assert.ok(near(value(angled, 'delta1'), 30, 1e-9) && near(value(angled, 'delta2'), 30, 1e-9) && near(value(angled, 're'), 72, 1e-9));
+    const spiral = calculate('bevelGear', { module: 4, z1: 18, z2: 36, helix: 35 });
+    assert.ok(near(value(spiral, 'rho'), (value(spiral, 're') - 12) * Math.sin((35 * Math.PI) / 180), 1e-9));
+    assert.throws(() => calculate('bevelGear', { z1: 18, z2: 36, shaftAngle: 120 }), /85 degrees/);
     const worm = calculate('wormGear', { module: 4, q: 10, z2: 30 });
     assert.ok(near(value(worm, 'aw'), 80) && worm.textExport.en.startsWith('Worm gear drive calculation'));
     assert.throws(() => calculate('vbelt', { d1: 20 }), /diameter/);
@@ -108,6 +114,23 @@ describe('engineering generators', () => {
       assert.ok(saved.version >= 35);
       assert.ok(saved.generators[0].owned.parts['Шкив 1'].occurrence > 0);
       doc.updateGenerator({ generator: made.generator, params: json({ ...params, d2: 280 }) });
+    });
+  });
+
+  test('the worm is built by operations of the tree and an update reports the notes of the rebuild', () => {
+    withDoc((doc) => {
+      const made = doc.createGenerator({ kind: 'wormGear', params: json({ module: 2, z2: 30 }) });
+      const saved = JSON.parse(doc.save());
+      const features = (name) => {
+        const definition = saved.definitions.find((d) => d.name === name);
+        return JSON.parse(definition.partDocument).features.map((f) => f.type);
+      };
+      const worm = features('worm');
+      assert.ok(!worm.includes('ImportBody'), worm.join());
+      for (const type of ['Revolve', 'Helix', 'Sweep']) assert.ok(worm.includes(type), `${type} in ${worm.join()}`);
+      const updated = doc.updateGenerator({ generator: made.generator, params: json({ module: 2, z2: 30, bore1: 8 }) });
+      assert.deepEqual(updated.notes, []);
+      assert.equal(JSON.parse(updated.state.generators[0].params).bore1, 8);
     });
   });
 

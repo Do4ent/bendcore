@@ -180,10 +180,17 @@ BevelResult calculateBevel(const Params& p) {
     g.width = p.positive("width");
     g.w1.bore = p.positive("bore1");
     g.w2.bore = p.positive("bore2");
+    g.shaftAngle = inRange(p.num("shaftAngle"), 20, 160, "shaftAngle") * kPi / 180;
+    g.beta = inRange(p.num("helix"), 0, 45, "helix") * kPi / 180;
+    g.rightHand = p.str("hand") == "right";
     const double m = g.module, cStar = 0.2;  // basic rack of bevel gears GOST 13754
-    g.w1.delta = std::atan2(static_cast<double>(g.w1.z), static_cast<double>(g.w2.z));
-    g.w2.delta = kPi / 2 - g.w1.delta;
-    g.re = m * g.w2.z / (2 * std::sin(g.w2.delta));
+    // tan(delta1) = sin(sigma) / (u + cos(sigma)), delta2 = sigma - delta1 (the law of sines of the cone triangle).
+    const double u = static_cast<double>(g.w2.z) / g.w1.z;
+    g.w1.delta = std::atan2(std::sin(g.shaftAngle), u + std::cos(g.shaftAngle));
+    g.w2.delta = g.shaftAngle - g.w1.delta;
+    if (g.w1.delta > 85 * kPi / 180 || g.w2.delta > 85 * kPi / 180)
+        throw InputError("the pitch cone angle must stay below 85 degrees: a crown or an internal wheel is not modelled");
+    g.re = m * g.w1.z / (2 * std::sin(g.w1.delta));
     if (g.width > g.re / 3 + 1e-9) throw InputError("the face width must not exceed one third of the outer cone distance");
     for (BevelWheel* w : {&g.w1, &g.w2}) {
         w->ha = (1 + w->x) * m;
@@ -201,11 +208,19 @@ BevelResult calculateBevel(const Params& p) {
         if (w->bore / 2 > inner - 1.0) throw InputError("the bevel gear bore is too large for the inner root diameter");
     }
 
+    // The tooth line is a straight line of the developed pitch cone tangent to the circle rho = Rm sin(beta_m).
+    const double rm = g.re - g.width / 2, rho = rm * std::sin(g.beta);
+    if (g.beta > 0 && g.re - g.width - 3 * m <= rho)
+        throw InputError("the spiral angle is too large for this face width: the tooth line leaves the pitch cone");
+
     Builder b;
     b.report.titleRu = "Расчёт конической передачи";
     b.report.titleEn = "Bevel gear pair calculation";
-    b.section("geometry", "Геометрия (ГОСТ 19624, межосевой угол 90°)", "Geometry (GOST 19624, shaft angle 90 deg)");
-    b.row("ratio", "Передаточное число u", "Gear ratio u", static_cast<double>(g.w2.z) / g.w1.z);
+    b.section("geometry", "Геометрия (ГОСТ 19624)", "Geometry (GOST 19624)");
+    b.row("ratio", "Передаточное число u", "Gear ratio u", u);
+    b.row("sigma", "Угол между осями Σ", "Shaft angle Sigma", g.shaftAngle * 180 / kPi, "deg");
+    b.row("betaM", "Средний угол наклона зуба βm", "Mean spiral angle", g.beta * 180 / kPi, "deg");
+    b.row("rho", "Радиус окружности касания линии зуба ρ = Rm·sin βm", "Tangent circle of the tooth line rho = Rm sin(beta_m)", rho, "mm");
     b.row("re", "Внешнее конусное расстояние Re", "Outer cone distance Re", g.re, "mm");
     b.row("rm", "Среднее конусное расстояние Rm", "Mean cone distance Rm", g.re - g.width / 2, "mm");
     b.row("mm", "Средний окружной модуль mm", "Mean transverse module", m * (g.re - g.width / 2) / g.re, "mm");
@@ -235,8 +250,8 @@ BevelResult calculateBevel(const Params& p) {
         if (w->z / std::cos(w->delta) < 2 * (1 - w->x) / (std::sin(kAlpha) * std::sin(kAlpha)))
             b.warn("Подрезание зубьев: увеличьте число зубьев или смещение", "Undercut teeth: increase the tooth number or the shift");
     if (g.width > 10 * m) b.warn("Ширина венца больше 10 модулей", "The face width exceeds 10 modules");
-    b.review("Только прямозубая ортогональная передача; профиль — приближение Тредголда на дополнительном конусе; расчёт прочности не выполняется; формулы требуют сверки с ГОСТ 19624",
-             "Orthogonal straight bevel pair only; the profile is the Tredgold approximation on the back cone; no strength calculation; formulas need a check against GOST 19624");
+    b.review("Зуб прямой или тангенциальный (линия зуба — прямая развёртки делительного конуса, касательная к окружности ρ = Rm·sin βm; для βm > 0 в поперечном сечении профиль как у прямого зуба); профиль — приближение Тредголда на дополнительном конусе; расчёт прочности не выполняется; направление зуба «правое» (линия зуба поворачивается против часовой стрелки при удалении от вершины конуса) и формулы требуют сверки с ГОСТ 19624 и ГОСТ 21354",
+             "The tooth is straight or tangential (the tooth line is a straight line of the developed pitch cone tangent to the circle rho = Rm sin(beta_m); for beta_m > 0 the transverse section keeps the profile of the straight tooth); the profile is the Tredgold approximation on the back cone; no strength calculation; the 'right' hand (the tooth line turns counterclockwise going away from the cone apex) and the formulas need a check against GOST 19624 and GOST 21354");
     out.report = std::move(b.report);
     return out;
 }

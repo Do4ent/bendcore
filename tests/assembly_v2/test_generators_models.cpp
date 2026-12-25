@@ -10,7 +10,11 @@
 
 #include <bendcore/kernel/mesh_formats.hpp>
 
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepAlgoAPI_Common.hxx>
+#include <BRepAlgoAPI_Section.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <Geom_ConicalSurface.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRep_Tool.hxx>
@@ -23,7 +27,11 @@
 #include <gp_Trsf.hxx>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <fstream>
+#include <sstream>
 #include <iostream>
 #include <set>
 
@@ -354,6 +362,103 @@ TEST(GeneratorsModels, BevelPair) {
     EXPECT_NEAR(extent(m.box("Шестерня коническая"), 0), 72 + 8 * std::cos(delta), 1e-4);
     EXPECT_NEAR(tipWidth(m, "Колесо коническое", kPi + kPi / 36), 144 + 8 * std::sin(delta), 1e-4);
     expectDrive(m, "Шестерня коническая", "Колесо коническое", 2, -1, 5.0);
+}
+
+// Pinion and wheel with the shaft angle of 60 degrees: the wheel axis is turned by sigma, the mates hold, the teeth do not meet.
+TEST(GeneratorsModels, BevelPairWithShaftAngle) {
+    Made m = make(GeneratorKind::BevelGear, {{"z1", 18}, {"z2", 18}, {"shaftAngle", 60}});
+    ASSERT_NE(m.id, 0u);
+    const a::Vec3 axis = m.part("Колесо коническое")->placement.rotation * a::Vec3::UnitZ();
+    EXPECT_NEAR(axis.x(), std::sin(kPi / 3), 1e-12);
+    EXPECT_NEAR(axis.z(), std::cos(kPi / 3), 1e-12);
+    const double delta = kPi / 6;  // both pitch cones
+    EXPECT_NEAR(extent(m.box("Шестерня коническая"), 0), 72 + 8 * std::cos(delta), 1e-4);
+    expectDrive(m, "Шестерня коническая", "Колесо коническое", 1, -1, 5.0);
+}
+
+namespace {
+
+// Edges of the part cut by its pitch cone (apex in the origin, half angle delta): for each edge that runs along the cone
+// (not a circle of one cone distance) the distance of the straight line through its ends in the developed cone from the
+// apex and the sign of the azimuth growth with the cone distance.
+struct ToothLine {
+    double distance;  // of the developed line from the apex
+    double growth;    // d(azimuth) / d(cone distance)
+    double sag;       // largest distance of a middle point from the chord, mm
+    double span;      // cone distance covered
+};
+
+std::vector<ToothLine> toothLines(const TopoDS_Shape& part, double delta) {
+    const occ::handle<Geom_ConicalSurface> cone = new Geom_ConicalSurface(gp_Ax3(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), delta, 0.0);
+    const TopoDS_Face face = BRepBuilderAPI_MakeFace(cone, 0, 2 * kPi, 20, 120, 1e-9).Face();
+    const TopoDS_Shape section = BRepAlgoAPI_Section(part, face).Shape();
+    std::vector<ToothLine> lines;
+    for (TopExp_Explorer ex(section, TopAbs_EDGE); ex.More(); ex.Next()) {
+        const BRepAdaptor_Curve curve(TopoDS::Edge(ex.Current()));
+        const double t0 = curve.FirstParameter(), t1 = curve.LastParameter();
+        std::vector<std::array<double, 2>> developed;  // (R, psi) with psi the developed angle
+        double previous = 0, unwrapped = 0;
+        for (int i = 0; i <= 8; ++i) {
+            const gp_Pnt p = curve.Value(t0 + (t1 - t0) * i / 8);
+            const double azimuth = std::atan2(p.Y(), p.X());
+            if (i == 0) unwrapped = azimuth;
+            else unwrapped += std::remainder(azimuth - previous, 2 * kPi);
+            previous = azimuth;
+            developed.push_back({std::sqrt(p.X() * p.X() + p.Y() * p.Y() + p.Z() * p.Z()), unwrapped * std::sin(delta)});
+        }
+        const auto first = developed.front(), last = developed.back();
+        if (std::abs(last[0] - first[0]) < 1.0) continue;  // a circle of the cone
+        auto xy = [](const std::array<double, 2>& q) { return std::array<double, 2>{q[0] * std::cos(q[1]), q[0] * std::sin(q[1])}; };
+        const auto a = xy(first), b = xy(last);
+        const double length = std::hypot(b[0] - a[0], b[1] - a[1]);
+        ToothLine line;
+        line.distance = std::abs(a[0] * b[1] - a[1] * b[0]) / length;
+        line.growth = (last[1] - first[1]) / (last[0] - first[0]);
+        line.span = std::abs(last[0] - first[0]);
+        line.sag = 0;
+        for (const auto& q : developed) {
+            const auto c = xy(q);
+            line.sag = std::max(line.sag, std::abs((b[0] - a[0]) * (a[1] - c[1]) - (a[0] - c[0]) * (b[1] - a[1])) / length);
+        }
+        lines.push_back(line);
+    }
+    return lines;
+}
+
+}  // namespace
+
+// Tangential teeth: the tooth line is a straight line of the developed pitch cone tangent to the circle rho = Rm sin(beta_m),
+// the hands of the pinion and the wheel are opposite, and the pair turns without the teeth running into each other.
+TEST(GeneratorsModels, SpiralBevelPair) {
+    Made m = make(GeneratorKind::BevelGear, {{"helix", 35}});
+    ASSERT_NE(m.id, 0u);
+    const auto report = g::generatorReport(m.doc, m.id).value();
+    const double rho = report.value("rho"), re = report.value("re");
+    EXPECT_NEAR(rho, (re - 12) * std::sin(35 * kPi / 180), 1e-9);
+    double growth[2] = {0, 0};
+    int k = 0;
+    for (const char* role : {"Шестерня коническая", "Колесо коническое"}) {
+        const double delta = report.value(k == 0 ? "delta1" : "delta2") * kPi / 180;
+        const auto lines = toothLines(m.definitionOf(role).shape, delta);
+        // The edges between two sections (slices) lie exactly on the tooth line; edges clipped by the end cones only near it.
+        double longest = 0;
+        for (const ToothLine& line : lines) longest = std::max(longest, line.span);
+        int full = 0;
+        for (const ToothLine& line : lines) {
+            if (line.span < 0.98 * longest) continue;
+            ++full;
+            EXPECT_NEAR(line.distance, rho, 1e-3 * rho) << role;  // the tooth line touches the circle rho = Rm sin(beta_m)
+            EXPECT_LT(line.sag, 7e-3 * rho) << role;                // and is straight in the developed cone (chords of the slices)
+            if (growth[k] == 0) growth[k] = line.growth;
+            EXPECT_GT(line.growth * growth[k], 0) << "one hand along the whole gear";
+        }
+        EXPECT_GT(full, 20) << role;
+        ++k;
+    }
+    EXPECT_LT(growth[0] * growth[1], 0) << "the wheel has the opposite hand";
+    EXPECT_GT(growth[0], 0) << "a right-hand pinion: the azimuth grows going away from the apex";
+    // The tooth surfaces are the chords of the tooth line: a second-order mismatch of a few mm3 of 65000 remains.
+    expectDrive(m, "Шестерня коническая", "Колесо коническое", 2, -1, 20.0);
 }
 
 TEST(GeneratorsModels, WormDrive) {
@@ -688,6 +793,156 @@ TEST(GeneratorsModels, OldBeltRecordRebuildsIntoTheTransmission) {
     EXPECT_EQ(report.totalDof, 1);
     EXPECT_EQ(m.part("Шкив 1")->id, p1);
     EXPECT_FALSE(m.part("Шкив 1")->fixed);
+}
+
+// ---- the worm as operations of the tree (format v36 and older wrote one imported body)
+
+namespace {
+
+// The worm drive record of tests/assembly_v2/golden/worm_v34.json: written by format v34 (module 2, z2 = 30,
+// everything else by default), no "owned", the worm part is one ImportBody.
+Made loadOldWorm() {
+    std::ifstream in(std::string(BENDCORE_GENERATORS_GOLDEN) + "/worm_v34.json");
+    std::stringstream text;
+    text << in.rdbuf();
+    Made m;
+    auto loaded = a::AssemblyDocument::fromJson(text.str(), {});
+    EXPECT_TRUE(loaded.ok()) << (loaded.ok() ? "" : loaded.error().message);
+    if (!loaded.ok()) return m;
+    m.doc = std::move(loaded.value().document);
+    EXPECT_EQ(m.doc.generators().size(), 1u);
+    EXPECT_TRUE(m.doc.generators().front().owned.empty());
+    m.id = m.doc.generators().front().id;
+    m.sub = m.doc.findOccurrence(m.doc.generators().front().occurrence)->definition;
+    return m;
+}
+
+std::vector<std::string> featureTypes(const Made& m, const std::string& role) {
+    auto document = mm::PartDocument::fromJson(*m.definitionOf(role).partDocument, mm::partRegistry());
+    EXPECT_TRUE(document.ok());
+    std::vector<std::string> types;
+    for (const std::string& id : document.value().featureIds()) types.push_back(document.value().feature(id).value().type);
+    return types;
+}
+
+int solidCount(const TopoDS_Shape& shape) {
+    int n = 0;
+    for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) ++n;
+    return n;
+}
+
+const json kOldWormParams = {{"module", 2}, {"z2", 30}};
+
+}  // namespace
+
+// A file of format v34 has no "owned": the generator part is one ImportBody. A rebuild must replace it by the
+// tree, not keep it next to the tree as an operation of the user (that would double the body).
+TEST(GeneratorsModels, OldWormRecordRebuildsIntoOneBody) {
+    Made m = loadOldWorm();
+    ASSERT_NE(m.id, 0u);
+    ASSERT_EQ(featureTypes(m, "Червяк"), std::vector<std::string>{"ImportBody"});
+    const double was = volumeOf(m.definitionOf("Червяк").shape);
+    EXPECT_GT(was, 1000.0);
+    const auto st = g::updateGenerator(m.doc, m.id, kOldWormParams.dump());
+    ASSERT_TRUE(st.ok()) << st.error().message;
+    const auto types = featureTypes(m, "Червяк");
+    EXPECT_EQ(std::count(types.begin(), types.end(), "ImportBody"), 0);
+    EXPECT_GE(std::count(types.begin(), types.end(), "Sweep"), 1);
+    const TopoDS_Shape& shape = m.definitionOf("Червяк").shape;
+    EXPECT_EQ(solidCount(shape), 1);
+    // The same worm as the old B-rep one.
+    EXPECT_NEAR(volumeOf(shape), was, 1e-3 * was);
+    // A parameter change rebuilds the tree: the module changes the volume by the cube.
+    const auto bigger = g::updateGenerator(m.doc, m.id, json{{"module", 2.5}, {"z2", 30}}.dump());
+    ASSERT_TRUE(bigger.ok()) << bigger.error().message;
+    EXPECT_EQ(solidCount(m.definitionOf("Червяк").shape), 1);
+    EXPECT_NEAR(volumeOf(m.definitionOf("Червяк").shape) / was, std::pow(2.5 / 2.0, 3), 0.06);
+}
+
+// An operation of the user in the worm of an old record stays after the rebuild and still cuts the worm.
+TEST(GeneratorsModels, UserHoleInAnOldWormSurvivesTheRebuild) {
+    Made m = loadOldWorm();
+    ASSERT_NE(m.id, 0u);
+    const std::string role = "Червяк";
+    // The record has no "owned": the update recognises the old ImportBody as generated, the hole as the user's.
+    drillAxialHole(m, role, 3.0, 10.0);
+    ASSERT_EQ(featureTypes(m, role).size(), 3u);
+    const auto st = g::updateGenerator(m.doc, m.id, kOldWormParams.dump());
+    ASSERT_TRUE(st.ok()) << st.error().message;
+    const auto types = featureTypes(m, role);
+    EXPECT_EQ(std::count(types.begin(), types.end(), "ImportBody"), 0);
+    EXPECT_EQ(types[types.size() - 2], "Sketch");
+    EXPECT_EQ(types.back(), "Extrude");
+    const TopoDS_Shape& shape = m.definitionOf(role).shape;
+    EXPECT_EQ(solidCount(shape), 1);
+    auto plain = loadOldWorm();
+    ASSERT_TRUE(g::updateGenerator(plain.doc, plain.id, kOldWormParams.dump()).ok());
+    EXPECT_NEAR(volumeOf(plain.definitionOf(role).shape) - volumeOf(shape), kPi * 9 * 10, 0.5);
+}
+
+// Volume of the worm from the profile alone: the core cylinder of the root diameter plus the thread above it. A thread
+// of the axial trapezoid (20 deg flanks) swept by a screw motion adds 2 pi / p * Integral(w(r) r dr) per unit length,
+// whatever the number of starts, when the length is a whole number of leads.
+double wormVolume(double m, double q, int z1, double length, double bore) {
+    const double pitch = kPi * m, d1 = q * m, root = d1 / 2 - 1.2 * m, tip = d1 / 2 + m, R0 = d1 / 2, t = std::tan(20 * kPi / 180);
+    // Integral of (p/2 - 2 t (r - R0)) r dr from root to tip.
+    const double a = pitch / 2 + 2 * t * R0, b = 2 * t;
+    const double integral = a * (tip * tip - root * root) / 2 - b * (tip * tip * tip - root * root * root) / 3;
+    return kPi * (root * root - bore * bore / 4) * length + 2 * kPi / pitch * integral * length;
+}
+
+TEST(GeneratorsModels, WormTreeStartsHandsAndBore) {
+    struct Case { int z1; const char* hand; double bore; };
+    for (const Case c : {Case{1, "left", 8.0}, Case{4, "right", 0.0}}) {
+        SCOPED_TRACE(std::string(c.hand) + " z1=" + std::to_string(c.z1));
+        const double m = 2, lead = kPi * m * c.z1, length = std::ceil(7 * m * 3 / lead) * lead;
+        Made made = make(GeneratorKind::WormGear, {{"module", m}, {"z1", std::to_string(c.z1)}, {"hand", c.hand}, {"length", length},
+                                                  {"bore1", c.bore}, {"z2", 30}});
+        ASSERT_NE(made.id, 0u);
+        const auto types = featureTypes(made, "Червяк");
+        EXPECT_EQ(std::count(types.begin(), types.end(), "ImportBody"), 0);
+        EXPECT_EQ(std::count(types.begin(), types.end(), "Helix"), 1);
+        EXPECT_EQ(std::count(types.begin(), types.end(), "Sweep"), 1);
+        EXPECT_EQ(solidCount(made.definitionOf("Червяк").shape), 1);
+        const double v = volumeOf(made.definitionOf("Червяк").shape);
+        EXPECT_NEAR(v, wormVolume(m, 10, c.z1, length, c.bore), 1.5e-3 * v);
+        EXPECT_NEAR(extent(made.box("Червяк"), 2), length, 1e-6);
+        EXPECT_NEAR(extent(made.box("Червяк"), 0), 2 * (10 * m / 2 + m), 1e-3);
+    }
+}
+
+// A feature of the user that loses what it refers to in a rebuild stays in the tree and is reported in the notes.
+TEST(GeneratorsModels, UserFeatureThatLosesItsSketchStaysWithANote) {
+    Made m = make(GeneratorKind::WormGear, {{"module", 2}, {"z2", 30}, {"bore1", 10}});
+    ASSERT_NE(m.id, 0u);
+    const std::string role = "Червяк";
+    const a::DefinitionId def = m.part(role)->definition;
+    auto document = mm::PartDocument::fromJson(*m.doc.definition(def).partDocument, mm::partRegistry());
+    ASSERT_TRUE(document.ok()) << document.error().message;
+    const std::vector<std::string> ids = document.value().featureIds();
+    ASSERT_GE(ids.size(), 2u);
+    // The user plugs the bore with the sketch of the bore (the last generated sketch).
+    mm::FeatureSpec cut;
+    cut.type = "Extrude";
+    cut.options = {{"mode", "boss"}, {"extent", "blind"}};
+    cut.parameters = {{"distance", "3"}};
+    cut.links = {{"sketch", ids[ids.size() - 2]}};
+    auto added = document.value().addFeature(std::move(cut));
+    ASSERT_TRUE(added.ok()) << added.error().message;
+    ASSERT_TRUE(document.value().rebuild().failed.empty());
+    auto data = a::partDataFromDocument(static_cast<const mm::PartDocument&>(document.value()));
+    ASSERT_TRUE(data.ok());
+    data.value().document = std::make_shared<const std::string>(document.value().toJson().value());
+    ASSERT_TRUE(m.doc.replacePartGeometry(def, std::move(data).value()).ok());
+    // The solid worm has no bore sketch: the plug of the user loses its sketch.
+    std::vector<std::string> notes;
+    const auto st = g::updateGenerator(m.doc, m.id, json{{"module", 2}, {"z2", 30}, {"bore1", 0}}.dump(), &notes);
+    ASSERT_TRUE(st.ok()) << st.error().message;
+    ASSERT_EQ(notes.size(), 1u);
+    EXPECT_NE(notes[0].find("keeps the feature '" + added.value() + "'"), std::string::npos) << notes[0];
+    const auto types = featureTypes(m, role);
+    EXPECT_EQ(types.back(), "Extrude");
+    EXPECT_EQ(solidCount(m.definitionOf(role).shape), 1);
 }
 
 // ------------------------------------------------- the wheel of a spur pair after STEP and in glTF

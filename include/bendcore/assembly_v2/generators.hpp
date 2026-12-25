@@ -85,8 +85,11 @@ kernel::Result<Report> calculate(GeneratorKind kind, const std::string& paramsJs
 kernel::Result<GeneratorId> createGenerator(AssemblyDocument& document, GeneratorKind kind,
                                             const std::string& paramsJson, const std::string& name = {});
 // Recalculates and rebuilds the parts of the generator; parts keep their component ids, mates of
-// the subassembly are made again. The document is unchanged on error.
-Status updateGenerator(AssemblyDocument& document, GeneratorId id, const std::string& paramsJson);
+// the subassembly are made again. The document is unchanged on error. `notes` receives what the
+// rebuild breaks without failing: a feature of the user in a generator part that built before and
+// does not build now (it stays in the tree with its message).
+Status updateGenerator(AssemblyDocument& document, GeneratorId id, const std::string& paramsJson,
+                       std::vector<std::string>* notes = nullptr);
 // Report of a stored generator.
 kernel::Result<Report> generatorReport(const AssemblyDocument& document, GeneratorId id);
 

@@ -138,7 +138,7 @@ Result<std::optional<MergedDocument>> mergeDocument(const std::string& oldDocume
     if (!loadedFresh) return loadedFresh.error();
     m::PartDocument& fresh = *loadedFresh.value();
     fresh.rebuild();
-    old.rebuild();
+    const m::RebuildReport before = old.rebuild();
     const std::vector<std::string> next = fresh.featureIds();
 
     // Longest common subsequence of the feature types: which old feature each new one updates.
@@ -218,7 +218,16 @@ Result<std::optional<MergedDocument>> mergeDocument(const std::string& oldDocume
     if (!data) return data.error();
     auto text = old.toJson();
     if (!text) return text.error();
-    MergedDocument out{std::move(data).value(), std::move(generated)};
+    MergedDocument out{std::move(data).value(), std::move(generated), {}};
+    for (const std::string& id : report.failed) {
+        if (std::find(out.features.begin(), out.features.end(), id) != out.features.end() ||
+            std::find(before.failed.begin(), before.failed.end(), id) != before.failed.end())
+            continue;
+        std::string why;
+        if (const auto info = old.feature(id))
+            for (const std::string& s : info.value().messages) why += why.empty() ? s : "; " + s;
+        out.broken.emplace_back(id, why);
+    }
     out.data.document = std::make_shared<const std::string>(std::move(text).value());
     return std::optional<MergedDocument>{std::move(out)};
 }

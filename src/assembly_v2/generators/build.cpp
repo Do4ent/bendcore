@@ -155,6 +155,22 @@ public:
         f.links = {{"sketch", profile}, {"pathSketch", path}};
         take(part_.addFeature(std::move(f)));
     }
+    // Helix about +Z from the point (radius, 0, 0): `pitch` per turn, `turns` turns.
+    std::string helix(double radius, double pitch, int turns, bool right) {
+        m::FeatureSpec f;
+        f.type = "Helix";
+        f.options = {{"definition", "pitchTurns"}, {"hand", right ? "right" : "left"}, {"axis", "Z"}};
+        f.parameters = {{"radius", num(radius)}, {"pitch", num(pitch)}, {"turns", std::to_string(turns)}, {"startAngle", "0"}};
+        return take(part_.addFeature(std::move(f)));
+    }
+    // Screw motion of the profile along a helix: the section keeps its orientation about the axis of the helix.
+    void sweepAlongHelix(const std::string& profile, const std::string& helixId) {
+        m::FeatureSpec f;
+        f.type = "Sweep";
+        f.options = {{"mode", "boss"}, {"path", "curve"}, {"orientation", "binormal"}, {"binormal", "axis"}};
+        f.links = {{"sketch", profile}, {"pathCurve", helixId}};
+        take(part_.addFeature(std::move(f)));
+    }
     void gearTeeth(int teeth, double module, double shift, double helixDeg, bool right, double offset, double width, double angleDeg) {
         m::FeatureSpec f;
         f.type = "GearTeeth";
@@ -813,9 +829,23 @@ Plan spurPlan(const detail::SpurPair& g) {
 struct BevelBody {
     detail::BevelWheel wheel;
     double module, width, re, phase /*azimuth of tooth 1*/;
+    // Tangential tooth: the tooth line is a straight line of the developed pitch cone at the distance rho
+    // from the apex; `turn` is +1 or -1 (the azimuth of the tooth grows or falls with the cone distance), 0 for a straight tooth.
+    double rho = 0, rm = 0, turn = 0;
     // Back face plane: a little beyond the outer root point, so that a flat hub face remains.
     double back() const { return re * std::cos(wheel.delta) + wheel.hf * std::sin(wheel.delta) + 0.3 * module; }
 };
+
+// Azimuth shift of a point of the tooth profile against the mean section. The tooth line on the developed pitch
+// cone is a straight line at the distance rho from the apex, so at the cone distance R its polar angle is
+// acos(rho / R). The same lateral shift R * (acos(rho / R) - acos(rho / Rm)) is applied on the sphere of the radius R
+// to every point of the profile (the gears of a pair then keep fitting); on the circle of the polar angle eps
+// the shift is the azimuth shift / sin(eps), which is psi / sin(delta) on the pitch cone itself.
+double spiralShift(const BevelBody& g, double distance, double sinEps) {
+    if (g.turn == 0) return 0.0;
+    auto line = [&](double r) { return std::acos(std::min(g.rho / r, 0.9999)); };
+    return g.turn * (line(distance) - line(g.rm)) / sinEps;
+}
 
 std::vector<Point> bevelSection(const BevelBody& g, double height) {
     constexpr double alpha = 20.0 * kPi / 180.0;
@@ -847,6 +877,13 @@ std::vector<Point> bevelSection(const BevelBody& g, double height) {
         }
         if (rf < rb) p.push_back(at(rf, mid + rootHalf));
         p.push_back(at(rf, mid + pitch / 2));
+    }
+    if (g.turn != 0) {
+        for (Point& q : p) {
+            const double radius = std::hypot(q.u, q.v), distance = std::hypot(radius, height);
+            const double angle = std::atan2(q.v, q.u) + spiralShift(g, distance, radius / distance);
+            q = {radius * std::cos(angle), radius * std::sin(angle)};
+        }
     }
     return p;
 }
@@ -884,6 +921,33 @@ TopoDS_Shape conicalBody(const std::vector<Point>& low, double zLow, const std::
     return solid;
 }
 
+// Body of a tangential tooth: slices between sections that are turned against each other. A side face of a
+// slice is a ruled surface between two straight segments (the chord of the tooth line), so the faces are made
+// by BRepFill::Face; the sections are planes, the end faces are planar.
+TopoDS_Shape ruledBody(const std::vector<std::vector<Point>>& sections, const std::vector<double>& heights) {
+    const std::size_t n = sections.front().size();
+    auto at = [&](std::size_t k, std::size_t i) { return gp_Pnt(sections[k][i].u, sections[k][i].v, heights[k]); };
+    BRepBuilderAPI_Sewing sewing(1e-6);
+    for (std::size_t k = 0; k + 1 < sections.size(); ++k)
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::size_t j = (i + 1) % n;
+            const TopoDS_Edge low = BRepBuilderAPI_MakeEdge(at(k, i), at(k, j)).Edge();
+            const TopoDS_Edge high = BRepBuilderAPI_MakeEdge(at(k + 1, i), at(k + 1, j)).Edge();
+            sewing.Add(BRepFill::Face(low, high));
+        }
+    for (const std::size_t k : {std::size_t{0}, sections.size() - 1}) {
+        std::vector<gp_Pnt> ring;
+        for (std::size_t i = 0; i < n; ++i) ring.push_back(at(k, i));
+        sewing.Add(planarFace(ring));
+    }
+    sewing.Perform();
+    TopExp_Explorer shell(sewing.SewedShape(), TopAbs_SHELL);
+    if (!shell.More()) throw Failed{{ErrorCode::OperationFailed, "the generator cannot close the gear body"}};
+    TopoDS_Solid solid = BRepBuilderAPI_MakeSolid(TopoDS::Shell(shell.Current())).Solid();
+    BRepLib::OrientClosedSolid(solid);
+    return solid;
+}
+
 PartData bevelGear(const BevelBody& g, const std::string& title) {
     const detail::BevelWheel& w = g.wheel;
     const double sd = std::sin(w.delta), cd = std::cos(w.delta);
@@ -891,7 +955,19 @@ PartData bevelGear(const BevelBody& g, const std::string& title) {
     const double zLow = (g.re - g.width) * cd - w.ha * sd - 1.0;
     if (!(zLow > 0.0)) throw detail::InputError("the bevel face width is too large for this pair");
     const double big = 2 * g.re + 10;
-    const TopoDS_Shape body = conicalBody(bevelSection(g, zLow), zLow, bevelSection(g, zHigh), zHigh);
+    TopoDS_Shape body;
+    if (g.turn == 0) {
+        body = conicalBody(bevelSection(g, zLow), zLow, bevelSection(g, zHigh), zHigh);
+    } else {
+        constexpr int slices = 3;
+        std::vector<std::vector<Point>> sections;
+        std::vector<double> heights;
+        for (int k = 0; k <= slices; ++k) {
+            heights.push_back(zLow + (zHigh - zLow) * k / slices);
+            sections.push_back(bevelSection(g, heights.back()));
+        }
+        body = ruledBody(sections, heights);
+    }
     // Trims: (r, z) profiles revolved about Z, cut in one boolean.
     NCollection_List<TopoDS_Shape> arguments, tools;
     arguments.Append(body);
@@ -926,9 +1002,19 @@ PartData bevelGear(const BevelBody& g, const std::string& title) {
 
 Plan bevelPlan(const detail::BevelPair& g) {
     Plan plan;
-    const std::array<BevelBody, 2> bodies = {BevelBody{g.w1, g.module, g.width, g.re, 0.0},
-                                             BevelBody{g.w2, g.module, g.width, g.re, kPi + kPi / g.w2.z}};
-    const Transform turn = Transform::fromAxisAngle(Vec3::UnitY(), kPi / 2, Vec3::Zero());
+    BevelBody pinionBody{g.w1, g.module, g.width, g.re, 0.0};
+    BevelBody wheelBody{g.w2, g.module, g.width, g.re, kPi + kPi / g.w2.z};
+    if (g.beta > 0) {
+        // The same tooth line on both cones; the wheel frame is the pinion frame turned by sigma, so its azimuth runs the other way.
+        for (BevelBody* b : {&pinionBody, &wheelBody}) {
+            b->rm = g.re - g.width / 2;
+            b->rho = b->rm * std::sin(g.beta);
+        }
+        pinionBody.turn = g.rightHand ? 1.0 : -1.0;
+        wheelBody.turn = -pinionBody.turn;
+    }
+    const std::array<BevelBody, 2> bodies = {pinionBody, wheelBody};
+    const Transform turn = Transform::fromAxisAngle(Vec3::UnitY(), g.shaftAngle, Vec3::Zero());
     const std::array<std::string, 2> roles = {"Шестерня коническая", "Колесо коническое"};
     for (std::size_t i = 0; i < 2; ++i) {
         const BevelBody body = bodies[i];
@@ -996,7 +1082,9 @@ TopoDS_Shape threadSolid(const std::array<Point, 4>& section /*(r, z)*/, double 
     return solid;
 }
 
-PartData worm(const detail::WormPair& g) {
+// The worm of the files before the tree model (format v35 and older): one imported body. Rebuilt only
+// to learn which features such a record owns (ownedByPlan).
+PartData wormBrep(const detail::WormPair& g) {
     constexpr double alpha = 20.0 * kPi / 180.0;
     const double m = g.module, pitch = kPi * m, lead = pitch * g.z1;
     const double root = g.df1 / 2, tip = g.da1 / 2, base = root - 0.1 * m;
@@ -1027,7 +1115,49 @@ PartData worm(const detail::WormPair& g) {
     return maker.finish("Червяк");
 }
 
-Plan wormPlan(const detail::WormPair& g) {
+// The worm as operations of the tree: a revolved core, a helix, the trapezoid of the axial section swept
+// along it (one region per start), the ends cut off and the bore.
+PartData worm(const detail::WormPair& g) {
+    constexpr double alpha = 20.0 * kPi / 180.0;
+    const double m = g.module, pitch = kPi * m, lead = pitch * g.z1;
+    const double root = g.df1 / 2, tip = g.da1 / 2, base = root - 0.1 * m;
+    auto half = [&](double r) { return pitch / 4 - (r - g.d1 / 2) * std::tan(alpha); };
+    // Axial positions of the starts at azimuth 0. A start is the same thread when moved by a lead; the thread exists
+    // only above its first section, so every start begins with the whole first section below the end face z = 0.
+    std::vector<double> starts;
+    for (int i = 0; i < g.z1; ++i) {
+        double z = wormThreadStart(g) + i * pitch;
+        while (z + half(base) > 0) z -= lead;
+        while (z + lead + half(base) <= 0) z += lead;
+        starts.push_back(z);
+    }
+    const double first = *std::min_element(starts.begin(), starts.end());
+    // The last section of every start lies above the other end face z = length.
+    const int turns = static_cast<int>(std::floor((g.length + half(base) - first) / lead)) + 1;
+    const double low = first - half(base) - 1, high = *std::max_element(starts.begin(), starts.end()) + turns * lead + half(base) + 1;
+    PartMaker maker;
+    Outline core;
+    core.polygon({{0, low}, {root, low}, {root, high}, {0, high}});
+    maker.revolve(maker.sketch(core, "XZ"));
+    const std::string helix = maker.helix(0.5 * (base + tip), lead, turns, g.rightHand);
+    Outline section;
+    for (const double z : starts)
+        section.polygon({{base, z - half(base)}, {tip, z - half(tip)}, {tip, z + half(tip)}, {base, z + half(base)}});
+    maker.sweepAlongHelix(maker.sketch(section, "XZ"), helix);
+    // The thread length: both ends beyond [0, length] are cut off.
+    Outline ends;
+    ends.polygon({{0, low - 1}, {tip + 1, low - 1}, {tip + 1, 0}, {0, 0}});
+    ends.polygon({{0, g.length}, {tip + 1, g.length}, {tip + 1, high + 1}, {0, high + 1}});
+    maker.revolveCut(maker.sketch(ends, "XZ"));
+    if (g.bore1 > 0) {
+        Outline bore;
+        bore.circle({0, 0}, g.bore1 / 2);
+        maker.extrude(maker.sketch(bore, "XY", 0.0), g.length, true);
+    }
+    return maker.finish("Червяк");
+}
+
+Plan wormPlan(const detail::WormPair& g, bool legacy) {
     Plan plan;
     const double mn = g.module * std::cos(g.gamma);
     // Twist of the wheel profile over the width (about the reference cylinder).
@@ -1040,7 +1170,7 @@ Plan wormPlan(const detail::WormPair& g) {
                           Transform::identity(), false});
     const Quat along(Eigen::AngleAxisd(kPi / 2, Vec3::UnitY()));  // part +Z -> world +X
     const Transform pose(Vec3(-g.length / 2, g.aw, 0), along);
-    plan.parts.push_back({screw, "worm", [g]() { return worm(g); },
+    plan.parts.push_back({screw, "worm", [g, legacy]() { return legacy ? wormBrep(g) : worm(g); },
                           properties(screw + " m" + detail::formatNumber(g.module) + " q" + detail::formatNumber(g.q), "Сталь 40Х"), pose, false});
     addSupported(plan, "Опора колеса", g.bore2, translation(0, 0, -g.width / 2 - kSupport), {wheel, plane(-Vec3::UnitZ(), g.width / 2)},
                  {wheel, cylinder(g.bore2 / 2, Vec3::Zero(), Vec3::UnitZ())});
@@ -1062,7 +1192,7 @@ Plan planFor(GeneratorKind kind, const detail::Params& p, bool legacy = false) {
         case GeneratorKind::BoltedJoint: return boltPlan(detail::calculateBolt(p).joint);
         case GeneratorKind::SpurGear: return spurPlan(detail::calculateSpur(p).pair);
         case GeneratorKind::BevelGear: return bevelPlan(detail::calculateBevel(p).pair);
-        case GeneratorKind::WormGear: return wormPlan(detail::calculateWorm(p).pair);
+        case GeneratorKind::WormGear: return wormPlan(detail::calculateWorm(p).pair, legacy);
     }
     throw detail::InputError("unknown generator");
 }
@@ -1121,7 +1251,8 @@ detail::Owned ownedByPlan(const AssemblyDocument& document, DefinitionId subasse
 // Builds the subassembly from the plan. Only what `previous` says the generator owns is changed; the
 // geometry of parts that stay is replaced in the edited document and in this one (the edited
 // subassembly document writes back the composition and the mates only).
-detail::Owned apply(AssemblyDocument& document, DefinitionId subassembly, Plan& plan, const detail::Owned& previous) {
+detail::Owned apply(AssemblyDocument& document, DefinitionId subassembly, Plan& plan, const detail::Owned& previous,
+                    std::vector<std::string>* notes = nullptr) {
     AssemblyDocument sub = take(document.subassemblyDocument(subassembly));
     detail::Owned owned;
     std::vector<DefinitionId> dropped;  // definitions that may be left without components
@@ -1164,6 +1295,12 @@ detail::Owned apply(AssemblyDocument& document, DefinitionId subassembly, Plan& 
         if (current.partDocument && data.document) {
             auto merged = take(detail::mergeDocument(*current.partDocument, *data.document, was.features));
             if (merged) {
+                if (notes) {
+                    std::vector<std::string>& warnings = *notes;
+                    for (const auto& [id, why] : merged->broken)
+                        warnings.push_back("the generator part '" + p.role + "' keeps the feature '" + id +
+                                           "' of the user, which no longer builds after the rebuild: " + why);
+                }
                 data = std::move(merged->data);
                 made = std::move(merged->features);
             }
@@ -1325,7 +1462,8 @@ Result<GeneratorId> createGenerator(AssemblyDocument& document, GeneratorKind ki
     });
 }
 
-Status updateGenerator(AssemblyDocument& document, GeneratorId id, const std::string& paramsJson) {
+Status updateGenerator(AssemblyDocument& document, GeneratorId id, const std::string& paramsJson,
+                       std::vector<std::string>* notes) {
     auto done = guarded(document, [&]() -> bool {
         std::optional<GeneratorRecord> record = recordOf(document, id);
         if (!record) throw detail::InputError("unknown generator " + std::to_string(id));
@@ -1341,9 +1479,11 @@ Status updateGenerator(AssemblyDocument& document, GeneratorId id, const std::st
             Plan stored = planFor(*kind, detail::Params(*kind, record->params), true);
             previous = ownedByPlan(document, o->definition, stored);
         }
-        record->owned = apply(document, o->definition, plan, previous).dump();
+        std::vector<std::string> found;
+        record->owned = apply(document, o->definition, plan, previous, &found).dump();
         record->params = params.canonical();
         take(document.setGenerator(*record));
+        if (notes) *notes = std::move(found);
         return true;
     });
     if (!done) return done.error();

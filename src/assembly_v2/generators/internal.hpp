@@ -179,13 +179,16 @@ struct SpurResult {
 };
 SpurResult calculateSpur(const Params& p);
 
-// Orthogonal straight bevel pair (shaft angle 90 degrees).
+// Bevel pair with the shaft angle sigma (90 degrees by default), straight or with tangential teeth.
 struct BevelWheel {
     int z = 0;
     double x = 0, delta = 0, ha = 0, hf = 0, thetaA = 0, deltaA = 0, deltaF = 0, dae = 0, bore = 0;
 };
 struct BevelPair {
     double module = 0, width = 0, re = 0;
+    double shaftAngle = 0;  // sigma, rad
+    double beta = 0;        // mean spiral angle, rad (0: straight teeth)
+    bool rightHand = true;  // hand of the pinion; the wheel has the opposite one
     BevelWheel w1, w2;
 };
 struct BevelResult {
