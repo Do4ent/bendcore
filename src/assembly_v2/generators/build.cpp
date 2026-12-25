@@ -1214,7 +1214,7 @@ detail::Owned apply(AssemblyDocument& document, DefinitionId subassembly, Plan& 
             owned.mates[keys[i]] = old->second;  // deleted by the user: it stays deleted
             continue;
         }
-        bool found = true;
+        std::string missing;  // role of the part whose element is gone
         auto reference = [&](const Side& side) {
             const Occurrence* o = sub.findOccurrence(ids.at(side.role));
             const auto element = side.element(sub.definition(o->definition));
@@ -1222,7 +1222,7 @@ detail::Owned apply(AssemblyDocument& document, DefinitionId subassembly, Plan& 
             r.path = {o->id};
             r.use = side.use;
             if (element) r.element = *element;
-            else found = false;
+            else missing = side.role;
             return r;
         };
         MateSpec spec;
@@ -1232,11 +1232,11 @@ detail::Owned apply(AssemblyDocument& document, DefinitionId subassembly, Plan& 
         spec.value = planned.value;
         spec.lockRotation = planned.lockRotation;
         spec.internalTangency = planned.internal;
-        if (!found) {
+        if (!missing.empty()) {
             // The user's features removed the element: the old mate stays and is reported as broken.
             if (existing) owned.mates[keys[i]] = existing->id;
             else if (previous.parts.empty())
-                throw Failed{{ErrorCode::OperationFailed, "a generator part has no element for its mate"}};
+                throw Failed{{ErrorCode::OperationFailed, "the generator part '" + missing + "' has no element for its mate"}};
             continue;
         }
         if (existing) {
