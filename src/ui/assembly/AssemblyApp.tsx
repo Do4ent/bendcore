@@ -98,7 +98,7 @@ import { clampProgress, eulerToQuaternion, insertionDirection, quaternionToEuler
 import type { V3 } from './assemblyMath';
 import { applyDataLibraries, clearProjectData, setProjectData } from '../app/dataLibrary';
 import { defaultAssemblyBaseUrl, loadAssemblyFrom } from './assemblyLoader';
-import { addToLibrary, browserStorage, libraryItem, readLibrary, removeFromLibrary, type LibraryItem } from './userLibrary';
+import { addToLibrary, browserStorage, exportLibrary, importLibrary, isLibraryFile, libraryFileSources, libraryItem, readLibrary, removeFromLibrary, writeLibrary, type LibraryItem } from './userLibrary';
 import type { MateSuggestion, MatePreview } from '../../wasm/bendcore_assembly_api.mjs';
 import type { DragAssist, DragStart } from './AssemblyViewport';
 import { movedWorld } from './mateAssist';
@@ -947,6 +947,18 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     setUserLibrary(next);
   };
 
+  /** Items of a library file, checked by the kernel; the library is stored first, so a refusal of the storage changes nothing. */
+  const importLibraryFile = async (text: string, replace: boolean) => {
+    if (!kernel) throw new Error('the kernel is not ready');
+    const { items, report } = await importLibrary(text, userLibraryRef.current, kernel.root, { replace });
+    if (report.added.length + report.replaced.length > 0) {
+      writeLibrary(browserStorage(), items);
+      for (const item of items) if (report.added.includes(item.source) || report.replaced.includes(item.source)) await kernel.root.registerPartSource(item.source, item.text);
+      setUserLibrary(items);
+    }
+    return report;
+  };
+
   /** A size of a library part: beside the assembly, mated by references like a part file. */
   const insertLibraryPart = (item: LibraryItem, configuration: string) =>
     void run(async (doc) => {
@@ -1206,7 +1218,9 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     addedRef.current = added;
     const text = await doc.save();
     const st = await doc.state();
-    const gathered = gatherProject(st.name, text, st.definitions, partsRef.current, added);
+    // DefinitionInfo.partSource is the name of a registered source: gatherProject needs its text.
+    const definitions = await Promise.all(st.definitions.map(async (d) => (d.partSource ? { ...d, partSource: await kernel!.root.partSourceText(d.partSource) } : d)));
+    const gathered = gatherProject(st.name, text, definitions, partsRef.current, added, userLibraryRef.current.length > 0 ? exportLibrary(userLibraryRef.current) : null);
     // Parts stored in the assembly get the reference to their document file.
     const files = gathered.bindings.length > 0 ? (await kernel!.root.projectBind(gathered.files, gathered.bindings)).files : gathered.files;
     await applyProjectData(files);
@@ -1235,6 +1249,15 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     };
     await applyProjectData(files);
     await registerLibrary(k);
+    // The library file of the set: its parts are sources before the assembly is loaded.
+    for (const f of kinds) {
+      if (f.kind !== 'data' || !isLibraryFile(textOf(f.path))) continue;
+      try {
+        for (const s of await libraryFileSources(textOf(f.path), k)) await k.registerPartSource(s.source, s.text);
+      } catch (e) {
+        setNotice(t('assembly.library.fileDamaged', { path: f.path, message: e instanceof Error ? e.message : String(e) }));
+      }
+    }
     for (const f of kinds) {
       if (f.path === root) continue;
       if (f.kind === 'part') await k.registerPartSource(f.path, textOf(f.path));
@@ -1246,9 +1269,11 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     baselineRef.current = false;
     replaceDocument(loaded.document, rootText);
     const st = await loaded.document.state();
-    partsRef.current = st.definitions
-      .filter((d) => d.kind === 'part' && d.source && !d.external && d.partSource)
-      .map((d) => ({ definition: d.id, name: d.source.split('#')[0].replace(/^.*\//, ''), text: d.partSource! }));
+    partsRef.current = await Promise.all(
+      st.definitions
+        .filter((d) => d.kind === 'part' && d.source && !d.external && d.partSource)
+        .map(async (d) => ({ definition: d.id, name: d.source.split('#')[0].replace(/^.*\//, ''), text: (await k.partSourceText(d.partSource!)) ?? '' })),
+    );
     await run(() => undefined, { explode: { view: null, progress: 0 } });
     const missing = loaded.report.sources.filter((s) => s.status === 'Missing' || s.status === 'AssemblyMissing' || s.status === 'MissingEmbedded');
     if (missing.length) setError({ code: t('assembly.sourceError'), message: missing.map((s) => `${s.source}: ${s.message}`).join('; ') });
@@ -2466,6 +2491,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
                 onAdd={addLibraryPart}
                 onRemove={(source) => setUserLibrary(removeFromLibrary(browserStorage(), userLibraryRef.current, source))}
                 onInsert={insertLibraryPart}
+                onImport={importLibraryFile}
+                onExport={() => download('library.bclib.json', exportLibrary(userLibraryRef.current), 'application/json')}
               />
             </>
           )}

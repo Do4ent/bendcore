@@ -170,6 +170,101 @@ TEST(StandardBearings, DoubleRowCylindricalRollerBearings) {
     for (const char* k : {"NN3005", "NN3012"}) expectDisjoint(make(F::RollerDoubleRow, k));
 }
 
+// Условная внутренняя геометрия сферического роликового подшипника записана в
+// docs/assembly/FASTENERS.md (15.4); объём ролика — интеграл профиля-дуги в замкнутом виде.
+TEST(StandardBearings, SphericalRollerBearings) {
+    struct Sph {
+        const char* gost;
+        const char* iso;
+        double d, D, B, r;
+    };
+    const std::vector<Sph> rows{{"3505", "22205", 25, 52, 18, 1},    {"3506", "22206", 30, 62, 20, 1},
+                                {"3507", "22207", 35, 72, 23, 1.1},  {"3508", "22208", 40, 80, 23, 1.1},
+                                {"3509", "22209", 45, 85, 23, 1.1},  {"3510", "22210", 50, 90, 23, 1.1},
+                                {"3511", "22211", 55, 100, 25, 1.5}, {"3512", "22212", 60, 110, 28, 1.5},
+                                {"3605", "22305", 25, 62, 24, 1.1},  {"3606", "22306", 30, 72, 27, 1.1},
+                                {"3607", "22307", 35, 80, 31, 1.5},  {"3608", "22308", 40, 90, 33, 1.5},
+                                {"3609", "22309", 45, 100, 36, 1.5}, {"3610", "22310", 50, 110, 40, 2},
+                                {"3611", "22311", 55, 120, 43, 2},   {"3612", "22312", 60, 130, 46, 2.1}};
+    EXPECT_EQ(standardDesignations(F::SphericalRoller).size(), rows.size());
+    const double alpha = 10.0 * kPi / 180;
+    for (const Sph& t : rows) {
+        const StandardPart p = make(F::SphericalRoller, t.gost);
+        EXPECT_EQ(make(F::SphericalRoller, t.iso).properties.designation, p.properties.designation) << t.iso;
+        EXPECT_EQ(p.properties.designation, std::string("Подшипник ") + t.gost + " ГОСТ 5721-75");
+        EXPECT_EQ(p.properties.equivalentDesignation, std::string("Подшипник ") + t.iso + " ISO 15");
+        EXPECT_EQ(p.properties.name, "Подшипник");
+        const Box b = boxOf(p.shape);
+        EXPECT_NEAR(b.x, t.D, 1e-6) << t.gost;
+        EXPECT_NEAR(b.z, t.B, 1e-6) << t.gost;
+        EXPECT_NEAR(radius(p, "Bearing:Bore"), t.d / 2, 1e-9);
+        EXPECT_NEAR(radius(p, "Bearing:Outer"), t.D / 2, 1e-9);
+        // Formulas of the document, 15.4.
+        const double Dw = 0.2 * (t.D - t.d), rc = (t.d + t.D) / 4, e = rc * std::tan(alpha);
+        const double Rr = rc / std::cos(alpha) + Dw / 2, Rs = Rr + 0.01, Rg = Rr + 0.01;
+        const double extra = 0.05;
+        const double Lw = std::min(0.3 * t.B, 2 * ((e - 0.03 * t.B - (Dw / 2 + 0.01) * std::sin(alpha)) / std::cos(alpha) - extra));
+        const int Z = static_cast<int>(std::floor(kPi * 2 * rc / (1.25 * Dw)));
+        EXPECT_EQ(bodies(p.shape).size(), static_cast<std::size_t>(2 * Z + 2)) << t.gost;
+        EXPECT_NEAR(*p.dimension("Z"), Z, 0);
+        EXPECT_NEAR(*p.dimension("Rs"), Rs, 1e-9);
+        // Outer ring: cylinder minus the spherical zone, minus the two rounded edges.
+        const double A = t.D / 2, a = t.d / 2;
+        const double outer = kPi * A * A * t.B - kPi * (Rs * Rs * t.B - t.B * t.B * t.B / 12) - 2 * corner(A, t.r, -1);
+        // Inner ring: the polygon of the profile with chords instead of the groove arcs (Pappus,
+        // 2*pi*integral of r dA), minus the two circular segments between chords and arcs, minus the bore edges.
+        const double cx = rc + (Rr - Dw / 2) * std::cos(alpha), phi = std::asin((Lw / 2 + extra) / Rg);
+        const double nx = std::cos(alpha), ux = std::sin(alpha), nz = -std::sin(alpha), uz = std::cos(alpha);
+        const double cz = t.B / 2 - e + (Rr - Dw / 2) * nz;
+        const auto q = [&](double f) {
+            return std::pair<double, double>{cx + Rg * (-std::cos(f) * nx + std::sin(f) * ux), cz + Rg * (-std::cos(f) * nz + std::sin(f) * uz)};
+        };
+        const auto qa = q(-phi), qb = q(phi);
+        const std::vector<std::pair<double, double>> poly{{a, 0},  {qa.first, 0},      qa,
+                                                          qb,      {qb.first, t.B - qb.second}, {qa.first, t.B - qa.second},
+                                                          {qa.first, t.B}, {a, t.B}};
+        double moment = 0;
+        for (std::size_t i = 0; i < poly.size(); ++i) {
+            const auto& u = poly[i];
+            const auto& v = poly[(i + 1) % poly.size()];
+            moment += (u.first + v.first) * (u.first * v.second - v.first * u.second) / 6;
+        }
+        const Segment sg = segment(Rg, Rg - Rg * std::cos(phi));
+        const double segmentV = 2 * kPi * sg.area * (cx - sg.offset * nx);
+        const double inner = 2 * kPi * std::abs(moment) - 2 * segmentV - 2 * corner(a, t.r, 1);
+        // Barrel roller: V = pi * integral of (c + sqrt(Rr^2 - t^2))^2 dt over [-Lw/2, Lw/2].
+        const double c = Dw / 2 - Rr, h = Lw / 2;
+        const double root = h * std::sqrt(Rr * Rr - h * h) + Rr * Rr * std::asin(h / Rr);
+        const double barrel = kPi * (c * c * 2 * h + 2 * c * root + 2 * h * Rr * Rr - 2 * h * h * h / 3);
+        const double formula = outer + inner + 2 * Z * barrel;
+        EXPECT_NEAR(volume(p.shape), formula, 1e-6 * formula) << t.gost;
+        EXPECT_NEAR(p.properties.mass, formula * 1e-9 * 7810, 1e-6 * p.properties.mass) << t.gost;
+        EXPECT_TRUE(BRepCheck_Analyzer(p.shape).IsValid()) << t.gost;
+        // Raceways: the sphere of the outer ring is centred in the middle of the width.
+        const BRepAdaptor_Surface sph = face(p, "Bearing:OuterRaceway1");
+        ASSERT_EQ(sph.GetType(), GeomAbs_Sphere);
+        EXPECT_NEAR(sph.Sphere().Radius(), Rs, 1e-9);
+        EXPECT_NEAR(sph.Sphere().Location().Z(), t.B / 2, 1e-9);
+        EXPECT_TRUE(p.elementMap->find(ElementKind::Face, "Bearing:InnerRaceway2").has_value());
+        EXPECT_TRUE(p.elementMap->find(ElementKind::Face, "Bearing:Roller" + std::to_string(2 * Z)).has_value());
+        EXPECT_FALSE(p.elementMap->find(ElementKind::Face, "Bearing:Roller" + std::to_string(2 * Z + 1)).has_value());
+        // The rollers lie inside the width of the bearing and inside the sphere of the outer ring.
+        const auto parts = bodies(p.shape);
+        for (std::size_t i = 2; i < parts.size(); ++i) {
+            Bnd_Box bb;
+            BRepBndLib::AddOptimal(parts[i], bb, false, false);
+            double x0, y0, z0, x1, y1, z1;
+            bb.Get(x0, y0, z0, x1, y1, z1);
+            EXPECT_GT(z0, 0) << t.gost;
+            EXPECT_LT(z1, t.B) << t.gost;
+        }
+        ASSERT_EQ(p.mateReferences.size(), 2u);
+        EXPECT_EQ(p.mateReferences[0].name, "Ось");
+        EXPECT_EQ(p.mateReferences[1].name, "Упор");
+    }
+    for (const char* k : {"3505", "3612", "3605"}) expectDisjoint(make(F::SphericalRoller, k));
+}
+
 TEST(StandardBearings, NeedleRollerBearings) {
     const std::vector<Row> rows{{"NA4904", 20, 37, 17, 0.3}, {"NA4905", 25, 42, 17, 0.3}, {"NA4906", 30, 47, 17, 0.3},
                                 {"NA4907", 35, 55, 20, 0.6}, {"NA4908", 40, 62, 22, 0.6}, {"NA4909", 45, 68, 22, 0.6},

@@ -738,7 +738,7 @@ export interface DefinitionInfo {
   configuration: string;
   /** Pattern features of the part document (for patterns with kind 'feature' and partPattern). */
   partPatterns: { feature: string; label: string; type: string; copies: number }[];
-  /** Registered part document of the definition (registerPartSource), or null. */
+  /** Name of the registered part document of the definition (registerPartSource; its text: partSourceText), or null. */
   partSource: string | null;
   /** Mirrored part (GOST 2.113 execution) and the derived part linking it to the source definition. */
   mirror?: { source: number; plane: string; derived: boolean };
@@ -2311,8 +2311,16 @@ export class AssemblyKernel {
   projectUnpack(bytes: Uint8Array): { root: string; files: ProjectFile[] };
   /** Part document whose configurations components may use. */
   registerPartSource(name: string, text: string): { configurations: PartConfigurationInfo[] };
+  /** The text of a part document registered by registerPartSource, or null. */
+  partSourceText(name: string): string | null;
   /** Checks that a part document is a library part: sizes (configurations) and mate references. */
   describeLibraryPart(text: string): LibraryPartDescription;
+  /**
+   * The part document with the configuration table made of the rows of a library table
+   * ("bendcore-library-table"; keys of `values` are variables of the part). `source` is the source name of the part
+   * and the tableId of the table. Errors: an unknown variable (named), another tableId, a size that does not rebuild.
+   */
+  applyLibraryTable(text: string, table: string, source: string): string;
   createDocument(name?: string): AssemblyDocumentHandle;
   loadDocument(json: string, options?: { lightweight?: boolean }): { document: AssemblyDocumentHandle; report: LoadReport };
   /** STEP text or file bytes; bytes are read without a copy of the file in module memory. */

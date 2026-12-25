@@ -4,6 +4,7 @@
  */
 
 import type { DefinitionInfo, ProjectFile, ProjectPackOptions } from '../../wasm/bendcore_assembly_api.mjs';
+import { LIBRARY_FILE_NAME } from './userLibrary';
 
 export interface PartSourceText {
   definition: number;
@@ -34,7 +35,8 @@ export function rootFileName(assemblyName: string): string {
 /**
  * The open assembly with the documents the editor knows: registered sources of its definitions
  * and the part files inserted by hand. `added` (files chosen by the user) replaces files of the
- * same path.
+ * same path. `library` (the text of the library file, exportLibrary) goes into the set as
+ * LIBRARY_FILE_NAME, a data file the packaging takes with the project (docs/assembly/FASTENERS.md, 18.4).
  */
 export function gatherProject(
   assemblyName: string,
@@ -42,6 +44,7 @@ export function gatherProject(
   definitions: DefinitionInfo[],
   parts: PartSourceText[],
   added: ProjectFile[],
+  library: string | null = null,
 ): GatheredProject {
   const root = rootFileName(assemblyName);
   const files = new Map<string, ProjectFile['data']>([[root, text]]);
@@ -65,6 +68,7 @@ export function gatherProject(
     files.set(path, part.text);
     bindings.push({ assembly: root, definition: d.id, file: path });
   }
+  if (library) files.set(LIBRARY_FILE_NAME, library);
   for (const f of added) files.set(f.path, f.data);
   return { root, files: [...files].map(([path, data]) => ({ path, data })), bindings };
 }

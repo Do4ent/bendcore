@@ -1,6 +1,6 @@
 # Таблицы стандартов и база материалов в JSON
 
-Этап F5a (вопросы 25, 49, 50 плана `OPEN_ISSUES_PLAN.md`).
+Этап F5a (вопросы 25, 49, 50 плана `OPEN_ISSUES_PLAN.md`); F5b добавил таблицы `spherical-roller` (ГОСТ 5721) и `spring-position` (позиции пружин, пустая) и схемы библиотеки.
 
 **Состояние.** Программа читает таблицы и материалы из JSON: файлы встраиваются при сборке
 (`cmake/assembly_standard_data.cmake`, native и WASM, без чтения с диска). Источник истины —
@@ -16,13 +16,14 @@
 | Путь | Содержимое |
 |---|---|
 | `data/standards/schema/standard_table.schema.json` | JSON Schema (draft 2020-12) таблицы стандарта |
-| `data/standards/<tableId>.json` | 54 таблицы, 919 строк (таблица ниже); таблица `belt-power-gost1284` пустая |
+| `data/standards/<tableId>.json` | 56 таблиц, 935 строк (таблица ниже); таблицы `belt-power-gost1284` и `spring-position` (позиции пружин ГОСТ 13766–13776, F5b) пустые |
 | `data/materials/schema/material_set.schema.json` | JSON Schema набора материалов |
 | `data/materials/<категория>.json` | 5 файлов, 21 марка: `steel`, `stainless_steel`, `aluminum`, `titanium`, `plastic` |
 | `include/bendcore/assembly_v2/standard_data.hpp` | загрузчик: уровни, проверка схемы, версии и отпечатки строк |
 | `scripts/check_standard_data.py` | проверка схем и уникальности |
+| `data/library/schema/library_table.schema.json`, `library_file.schema.json` | схемы строк библиотеки пользователя (`bendcore-library-table`) и файла библиотеки (`bendcore-library`), F5b; не таблицы стандартов (`FASTENERS.md`, 18) |
 
-Старые файлы `data/materials.json` и `data/bending_profiles.json` к этим таблицам не относятся.
+Файл `data/bending_profiles.json` (оснастка трубогибов, не материалы) к этим таблицам не относится. Старый `data/materials.json` (33 записи, другая схема, единицы ГПа, значения без источника) удалён в F5b: ни один файл кода его не читал (`git grep`), установщик Electron не упаковывал каталог `data/` (`package.json`, `build.files` — `dist`, `node_modules`, `package.json`), список марок трубного приложения зашит в `src/ui/TubeDialog.tsx` и `src/ui/NewTubeDialog.tsx`.
 
 | Таблицы | Файлов | Код, который читает |
 |---|---|---|
@@ -51,8 +52,10 @@
 }
 ```
 
-- `kind`: `standardPart`, `fastener`, `threadPitch`, `key`, `pipe`, `fitting`, `beltPower`. Только таблица
-  `beltPower` может быть пустой (`rows: []`): мощность на ремень P0 по ГОСТ 1284.3 (`GENERATORS.md`, 3.2), строка —
+- `kind`: `standardPart`, `fastener`, `threadPitch`, `key`, `pipe`, `fitting`, `beltPower`, `springPosition`. Только
+  таблицы `beltPower` и `springPosition` могут быть пустыми (`rows: []`). `springPosition` — позиции пружин
+  (`FASTENERS.md`, 15.1): строка — `designation` («13766-12»), `series` (класс и разряд, «1-1») и `values` `F3`, `d`, `D1`, `c1`,
+  `s3`; загрузка проверяет самосогласованность строки (`c1 ≈ G·d⁴/(8(D1−d)³)`, `s3 ≈ F3/c1`, допуск 5 %). `beltPower`: мощность на ремень P0 по ГОСТ 1284.3 (`GENERATORS.md`, 3.2), строка —
   `series` (сечение Z, A–E) и `values` `d1`, `n` (мин⁻¹), `p0` (кВт).
 - `standards[].edition` — год из обозначения в коде (`-89` → 1989); у ISO и DIN без года — `null`.
 - Единицы длины — мм. Без единиц: числа зубьев и витков (`z`, `n` у пружин; `n` у корончатой гайки —
@@ -105,7 +108,10 @@ ctest -R "standard_data|fasteners_checklist_current"
 
 Проверяющий схем есть в двух местах с одним набором ключевых слов: в скрипте и в C++
 (`kernel::jsonSchemaViolations`, им проверяются загружаемые файлы). Неизвестное ключевое слово — ошибка.
-Чек-лист `docs/qa/STANDARD_TABLES_CHECKLIST.md` печатается из встроенных JSON
+`scripts/check_standard_data.py` проверяет и таблицы библиотеки (`tests/assembly-fixtures/library_*table.json`,
+`*.bclib.json`): схему, совпадение `tableId` с `source` детали и то, что каждый ключ `values` — переменная детали; отказ
+на неверном `tableId` проверяет `tests/data/standardData.test.ts`, а `data::loadTable` отвергает такую таблицу
+(`test_library_table.cpp`). Чек-лист `docs/qa/STANDARD_TABLES_CHECKLIST.md` печатается из встроенных JSON
 (`scripts/gen_standard_checklist.sh`): несверенные строки таблиц и материалов по полям, сверенные только
 считаются.
 
@@ -154,7 +160,7 @@ strengthClass?}` (формат сборки 33). `digest` — отпечаток
 
 ## 8. Требует сверки человеком
 
-- Все 54 таблицы и все 21 марка: `verified = false`, значения записаны по памяти.
+- Все 56 таблиц (встроенные `belt-power-gost1284` и `spring-position` пусты — данные вносит человек) и все 21 марка: `verified = false`, значения записаны по памяти.
 - `designation` отсутствует: S235 и S355 (нет группы качества, например JR или J2) и 7 пластиков
   (ABS, PA6, POM-H, PC, PMMA, PTFE, PP — в `name` нет марки).
 - `standard` отсутствует: 6061-T6, 2024-T3, 7075-T6, Ti-6Al-4V, EN AW-6082 T6, EN AW-5083, пластики.

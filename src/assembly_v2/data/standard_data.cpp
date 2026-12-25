@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <map>
 #include <mutex>
 #include <set>
@@ -148,6 +149,11 @@ void checkAgainstBuiltIn(const StandardTable& t, const StandardTable& base, std:
         required = known = {"d1", "n", "p0"};
         series = true;
     }
+    // The same for the positions of springs (GOST 13766...13776): class and grade in `series`.
+    if (base.kind == "springPosition") {
+        required = known = {"F3", "d", "D1", "c1", "s3"};
+        series = true;
+    }
     for (const TableRow& r : base.rows) {
         std::set<std::string> here;
         for (const auto& [k, v] : r.values) here.insert(k), known.insert(k);
@@ -170,6 +176,8 @@ void checkAgainstBuiltIn(const StandardTable& t, const StandardTable& base, std:
         if (series && r.series.empty()) errors.push_back(at + ": series is required");
         if (t.kind == "beltPower" && !r.series.empty() && std::string("Z A B C D E ").find(r.series + " ") == std::string::npos)
             errors.push_back(at + ": series is the belt section Z, A, B, C, D or E");
+        if (t.kind == "springPosition")
+            for (const std::string& issue : springPositionIssues(r)) errors.push_back(at + ": " + issue);
         if (t.tableId == "ball-radial") {
             const int n = std::atoi(r.designation.c_str());
             if (std::to_string(n) != r.designation || n / 100 < 1 || n / 100 > 3 || r.aliases.empty())
@@ -197,6 +205,29 @@ void appendNumber(std::uint64_t& h, const std::string& text) {
 }
 
 }  // namespace
+
+std::vector<std::string> springPositionIssues(const TableRow& row) {
+    std::vector<std::string> out;
+    const double d = row.number("d"), D1 = row.number("D1"), F3 = row.number("F3"), c1 = row.number("c1"), s3 = row.number("s3");
+    if (!(D1 > d)) {
+        out.push_back("values.D1 must be larger than values.d");
+        return out;
+    }
+    const double mean = D1 - d;
+    const double stiffness = kSpringShearModulus * std::pow(d, 4) / (8 * mean * mean * mean);
+    char text[160];
+    if (std::abs(c1 - stiffness) > kSpringPositionTolerance * stiffness) {
+        std::snprintf(text, sizeof text, "values.c1 = %g differs from G d^4 / (8 D^3) = %.4g by more than %g %%", c1, stiffness,
+                      kSpringPositionTolerance * 100);
+        out.push_back(text);
+    }
+    if (std::abs(s3 - F3 / c1) > kSpringPositionTolerance * (F3 / c1)) {
+        std::snprintf(text, sizeof text, "values.s3 = %g differs from F3 / c1 = %.4g by more than %g %%", s3, F3 / c1,
+                      kSpringPositionTolerance * 100);
+        out.push_back(text);
+    }
+    return out;
+}
 
 const char* toString(DataLevel level) noexcept {
     switch (level) {

@@ -12,6 +12,7 @@
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
@@ -21,6 +22,7 @@
 #include <TopoDS_Compound.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Circ.hxx>
+#include <gp_Trsf.hxx>
 
 #include <algorithm>
 #include <cmath>
@@ -205,13 +207,16 @@ std::shared_ptr<const modeling::NamedShape> nameRadialBearing(const TopoDS_Shape
                                                               const std::string& rolling,
                                                               const std::vector<std::string>& extra,
                                                               const modeling::ElementAttributes& attributes,
-                                                              double innerRacewayRadius = 0, double outerRacewayRadius = 0) {
+                                                              double innerRacewayRadius = 0, double outerRacewayRadius = 0,
+                                                              bool shapedRollers = false) {
     std::vector<std::string> required{"Bore", "Outer", "InnerFace1", "InnerFace2", "OuterFace1", "OuterFace2"};
     required.insert(required.end(), extra.begin(), extra.end());
     return namePartFaces(
         shape, bearing_roles::kFeature,
         [&](const PartFace& g) -> FaceRole {
             if (g.body >= 2) {
+                // Barrel rollers: every curved face of a body is its side; the body number orders them.
+                if (shapedRollers && g.type != GeomAbs_Plane) return {rolling, true, static_cast<double>(g.body)};
                 if (g.type == GeomAbs_Sphere || g.type == GeomAbs_Cylinder)
                     return {rolling, true, std::floor(g.centroid.Z() * 1000 + 0.5) * 100 + angleOf(g.centroid)};
                 return {};
@@ -334,6 +339,97 @@ void buildDoubleRow(StandardPart& p, const BearingRow3& R) {
                                       "OuterRaceway1", "Roller1"},
                                      rollingAttributes(s), ri, ro);
     finishBearing(p, s, "");
+}
+
+// Double-row spherical roller bearing GOST 5721 (docs/assembly/FASTENERS.md, 10.1): the outer ring has a
+// spherical raceway of radius Rs centred in the middle of the bearing, the inner ring two raceways (arcs of
+// radius Rg in the meridian plane), two rows of barrel rollers (bodies of revolution with an arc profile of
+// radius Rr). The roller axes are tilted by the contact angle alpha, the rollers of a row lie on the circle
+// of diameter Dpw. The inner geometry is not set by the standard, it is conventional.
+constexpr double kSphericalAlpha = 10.0 * std::numbers::pi / 180.0;
+
+TopoDS_Shape barrelRoller(double Dw, double Lw, double Rr) {
+    const double end = Dw / 2 - Rr + std::sqrt(Rr * Rr - Lw * Lw / 4);
+    if (end <= 0.3 * Dw) partFail(ErrorCode::InvalidInput, "spherical roller barrel is too short");
+    ProfileVertex a{0, -Lw / 2};
+    ProfileVertex b{end, -Lw / 2};
+    b.arc = true;
+    b.viaR = Dw / 2;
+    b.viaZ = 0;
+    return revolveProfile({a, b, {end, Lw / 2}, {0, Lw / 2}}, "spherical roller");
+}
+
+TopoDS_Shape placedRoller(const TopoDS_Shape& roller, double radius, double z, double tilt, double phi) {
+    gp_Trsf rotY, move, rotZ;
+    rotY.SetRotation(gp_Ax1(gp::Origin(), gp::DY()), tilt);
+    move.SetTranslation(gp_Vec(radius, 0, z));
+    rotZ.SetRotation(gp_Ax1(gp::Origin(), gp::DZ()), phi);
+    BRepBuilderAPI_Transform t(roller, rotZ.Multiplied(move).Multiplied(rotY), true);
+    if (!t.IsDone()) partFail(ErrorCode::OperationFailed, "bearing roller failed");
+    return t.Shape();
+}
+
+void buildSpherical(StandardPart& p, const data::TableRow& row) {
+    BearingRow3 R = bearingRow3(row);
+    const std::string gost = row.designation, iso = row.aliases.empty() ? row.designation : row.aliases.front();
+    const double B = R.B, r = R.r, a = kSphericalAlpha, ca = std::cos(a), sa = std::sin(a);
+    const double Dw = 0.2 * (R.D - R.d), rc = (R.d + R.D) / 4, zO = B / 2;
+    const double e = rc * std::tan(a);                    // axial offset of a row from the middle
+    const double Rr = rc / ca + Dw / 2;                   // roller profile radius, tangent to the raceway sphere
+    const double Rs = Rr + kClearance / 2;                // outer raceway sphere
+    const double Rg = Rr + kClearance / 2;                // inner raceway arc, concentric with the roller profile
+    const double extra = kAxialGap;                       // groove beyond the roller end along its axis
+    // The groove of a row ends 0.03 B before the middle plane.
+    const double Lw = std::min(0.3 * B, 2 * ((e - 0.03 * B - (Dw / 2 + kClearance / 2) * sa) / ca - extra));
+    requireRoom(Lw >= 0.5 * Dw, gost);
+    const double edge = std::sqrt(Rs * Rs - B * B / 4);
+    // Roller axis direction u = (sin a, cos a) and the outward normal n = (cos a, -sin a) of row 1 (z below the middle).
+    const double ux = sa, uz = ca, nx = ca, nz = -sa;
+    const double pcX = rc, pcZ = zO - e;
+    // Groove centre and its end points at t = +-(Lw/2 + extra) along the roller axis.
+    const double cx = pcX + (Rr - Dw / 2) * nx, cz = pcZ + (Rr - Dw / 2) * nz;
+    const double phiEnd = std::asin((Lw / 2 + extra) / Rg);
+    auto groove = [&](double phi) { return std::pair<double, double>{cx + Rg * (-std::cos(phi) * nx + std::sin(phi) * ux),
+                                                                  cz + Rg * (-std::cos(phi) * nz + std::sin(phi) * uz)}; };
+    const auto q1a = groove(-phiEnd), q1b = groove(phiEnd), mid = groove(0);
+    requireRoom(R.D / 2 - edge > r && q1a.first - R.d / 2 > r + 0.5 && q1a.second > 0.02 * B && q1b.second < zO - 0.01 * B &&
+                    zO - e - Lw / 2 * ca - Dw / 2 * sa > 0.02 * B,
+                gost);
+    ProfileVertex in0{edge, 0};
+    ProfileVertex in1{edge, B};
+    in1.arc = true;
+    in1.viaR = Rs;
+    in1.viaZ = zO;
+    const TopoDS_Shape outer = revolveProfile({in0, {R.D / 2, 0, r}, {R.D / 2, B, r}, in1}, "bearing outer ring");
+    ProfileVertex g1a{q1a.first, q1a.second};
+    g1a.arc = true;
+    g1a.viaR = mid.first;
+    g1a.viaZ = mid.second;
+    ProfileVertex g2a{q1b.first, B - q1b.second};
+    g2a.arc = true;
+    g2a.viaR = mid.first;
+    g2a.viaZ = B - mid.second;
+    const TopoDS_Shape inner = revolveProfile({{R.d / 2, 0, r},
+                                               {q1a.first, 0},
+                                               g1a,
+                                               {q1b.first, q1b.second},
+                                               g2a,
+                                               {q1a.first, B - q1a.second},
+                                               {q1a.first, B},
+                                               {R.d / 2, B, r}},
+                                              "bearing inner ring");
+    const TopoDS_Shape roller = barrelRoller(Dw, Lw, Rr);
+    const int Z = static_cast<int>(std::floor(kPi * 2 * rc / (1.25 * Dw)));
+    std::vector<TopoDS_Shape> parts{outer, inner};
+    for (int row1 = 0; row1 < 2; ++row1)
+        for (int k = 0; k < Z; ++k)
+            parts.push_back(placedRoller(roller, rc, row1 == 0 ? zO - e : zO + e, row1 == 0 ? a : -a, 2 * kPi * (k + 0.5 * row1) / Z));
+    p.shape = compoundOf(parts);
+    RollingSpec s{"spherical-roller", "ГОСТ 5721-75", gost, iso, R.d, R.D, R.B, R.r, Dw, 2 * rc, Z};
+    p.elementMap = nameRadialBearing(p.shape, R.d, R.D, B, bearing_roles::kRoller,
+                                     {"InnerRaceway1", "InnerRaceway2", "OuterRaceway1", "Roller1"}, rollingAttributes(s), 0, 0, true);
+    finishBearing(p, s, "Подшипник " + iso + " ISO 15");
+    p.dimensions.insert(p.dimensions.end(), {{"Lw", Lw}, {"alpha", 10.0}, {"Rs", Rs}, {"Rr", Rr}, {"Rg", Rg}, {"e", e}});
 }
 
 // Игольчатый NA49: наружное кольцо с двумя бортами, внутреннее гладкое.
@@ -615,6 +711,8 @@ std::vector<StandardFamilyInfo> standardFamilies() {
         {F::SplineShaftInvolute, "spline-involute-shaft", "ГОСТ 6033-80", memory + "; выборка D×m", check},
         {F::SplineHubInvolute, "spline-involute-hub", "ГОСТ 6033-80", memory + "; выборка D×m", check},
         {F::WoodruffKey, "woodruff-key", "ГОСТ 24071-97", memory, check},
+        {F::SphericalRoller, "spherical-roller", "ГОСТ 5721-75 / ISO 15",
+         memory + "; серии 22 и 23, обозначения ГОСТ 3505…3512 и 3605…3612", check},
     };
     for (StandardFamilyInfo& f : families) f.verification = verificationText(data::table(f.id)->verification, check);
     return families;
@@ -663,6 +761,7 @@ kernel::Result<std::vector<std::pair<std::string, double>>> standardDimensions(S
         }
         case F::BallSelfAligning:
         case F::RollerDoubleRow:
+        case F::SphericalRoller:
         case F::NeedleRoller: {
             const auto r = detail::tableRow(family, key);
             if (!r) break;
@@ -752,6 +851,12 @@ kernel::Result<StandardPart> makeStandardPart(StandardFamily family, const std::
             }
             case F::RollerDoubleRow: buildDoubleRow(p, bearingRow3(*detail::tableRow(family, key))); break;
             case F::NeedleRoller: buildNeedle(p, bearingRow3(*detail::tableRow(family, key))); break;
+            case F::SphericalRoller: {
+                const auto t = detail::tableRow(family, key);
+                p.key = t->designation;
+                buildSpherical(p, *t);
+                break;
+            }
             case F::ThrustBall: {
                 const ThrustRow r = thrustRow(*detail::tableRow(family, key));
                 p.key = r.gost;

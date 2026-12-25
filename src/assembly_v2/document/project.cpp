@@ -180,7 +180,7 @@ bool walk(json& doc, const Visitor& visit) {
 // The stem of a file name ends before the document extension.
 std::size_t extensionStart(const std::string& name) {
     const std::string low = lower(name);
-    for (const char* ext : {".bcasm.json", ".bcpart.json", ".bcdrw.json", ".part.json", ".assembly.json", ".drawing.json"})
+    for (const char* ext : {".bcasm.json", ".bcpart.json", ".bcdrw.json", ".bclib.json", ".part.json", ".assembly.json", ".drawing.json"})
         if (endsWith(low, ext) && low.size() > std::string(ext).size()) return name.size() - std::string(ext).size();
     const auto dot = name.find_last_of('.');
     return dot == std::string::npos || dot == 0 ? name.size() : dot;
@@ -253,8 +253,10 @@ FileKind fileKind(const ProjectFile& file) {
         if (format == "bendcore-part") return FileKind::Part;
         if (format == "bendcore-drawing-file" || format == "bendcore-drawing") return FileKind::Drawing;
         if (format == "bendcore-variables") return FileKind::Variables;
-        // Materials and standard tables of the project (docs/assembly/STANDARD_DATA.md).
-        if (format == "bendcore-materials" || format == "bendcore-material-set" || format == "bendcore-standard-table")
+        // Materials and standard tables of the project (docs/assembly/STANDARD_DATA.md) and the user library
+        // of the project (docs/assembly/FASTENERS.md, 18.3): nothing refers to them, the packaging takes them.
+        if (format == "bendcore-materials" || format == "bendcore-material-set" || format == "bendcore-standard-table" ||
+            format == "bendcore-library")
             return FileKind::Data;
     }
     const std::string low = lower(file.path);

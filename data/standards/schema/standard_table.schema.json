@@ -43,7 +43,8 @@
         "key",
         "pipe",
         "fitting",
-        "beltPower"
+        "beltPower",
+        "springPosition"
       ]
     },
     "standards": {

@@ -102,3 +102,73 @@ test('a table of one’s own is checked and loaded, and the inserted part is upd
   await expect(page.getByTestId('standard-update')).toBeDisabled();
   expect((await pageState(page)).error).toBeFalsy();
 });
+
+test('a double-row spherical roller bearing of GOST 5721 is inserted and counted in the BOM', async ({ page }) => {
+  await page.goto('/');
+  await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
+  await page.getByTestId('tab-standard').click();
+  await page.getByTestId('standard-family').selectOption('spherical-roller');
+  await page.getByTestId('standard-size').selectOption('3505');
+  await expect(page.getByTestId('standard-description')).toContainText('ГОСТ 5721-75');
+  await page.getByTestId('standard-insert').click();
+  await expect.poll(async () => (await pageState(page)).state?.occurrences.length).toBe(1);
+  expect((await pageState(page)).error).toBeFalsy();
+  await page.getByTestId('tab-bom').click();
+  await expect(page.getByTestId('bom-table')).toContainText('Подшипник 3505 ГОСТ 5721-75');
+});
+
+test('the library is exported to a file, cleared and imported back; a table of sizes is applied', async ({ page }) => {
+  await page.goto('/');
+  await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
+  await page.getByTestId('tab-standard').click();
+  const fixtures = path.resolve(__dirname, '../assembly-fixtures');
+  // A library file with a washer (variables D, d, s) and a table of three sizes.
+  await page.getByTestId('library-import').setInputFiles(path.join(fixtures, 'library_washer.bclib.json'));
+  await expect(page.getByTestId('library-import-report')).toContainText('Добавлено: 1');
+  await expect(page.getByTestId('library-item')).toContainText('Шайба');
+  await expect(page.getByTestId('library-size').locator('option')).toHaveCount(3);
+  // The same file again: nothing changes, no conflict.
+  await page.getByTestId('library-import').setInputFiles(path.join(fixtures, 'library_washer.bclib.json'));
+  await expect(page.getByTestId('library-import-report')).toContainText('Добавлено: 0, заменено: 0, конфликтов имён: 0');
+  await page.getByTestId('library-size').selectOption('Ш8');
+  await page.getByTestId('library-insert').click();
+  await expect.poll(async () => (await pageState(page)).state?.occurrences.length).toBe(1);
+  expect((await pageState(page)).error).toBeFalsy();
+  // The library goes into the project set as a data file and the packaging takes it.
+  await page.getByTestId('tab-project').click();
+  await page.getByTestId('project-gather').click();
+  await expect(page.locator('[data-testid="project-files"] tr[data-path="library.bclib.json"]')).toBeVisible();
+  const [zip] = await Promise.all([page.waitForEvent('download'), page.getByTestId('project-pack').click()]);
+  const archive = test.info().outputPath('project.zip');
+  await zip.saveAs(archive);
+  expect(fs.readFileSync(archive).includes(Buffer.from('library.bclib.json'))).toBe(true);
+  // The packed project opens again without missing sources: the washer of size Ш8 is there.
+  await page.getByTestId('assembly-new').click();
+  await expect.poll(async () => (await pageState(page)).state?.occurrences.length).toBe(0);
+  await page.getByTestId('project-unpack-input').setInputFiles(archive);
+  await expect.poll(async () => (await pageState(page)).state?.occurrences.length).toBe(1);
+  expect((await pageState(page)).error).toBeNull();
+  await page.getByTestId('tab-standard').click();
+  // Export, clear the storage, import the exported file: the same item.
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByTestId('library-export').click()]);
+  const exported = path.join(test.info().outputDir, 'library.bclib.json');
+  await download.saveAs(exported);
+  await page.evaluate(() => window.localStorage.removeItem('bendcore.userLibrary.v1'));
+  await page.reload();
+  await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
+  await page.getByTestId('tab-standard').click();
+  await expect(page.getByTestId('library-item')).toHaveCount(0);
+  await page.getByTestId('library-import').setInputFiles(exported);
+  await expect(page.getByTestId('library-import-report')).toContainText('Добавлено: 1');
+  await expect(page.getByTestId('library-item')).toContainText('Шайба');
+  await expect(page.getByTestId('library-size').locator('option')).toHaveCount(3);
+  // A part without a table of sizes is refused with the reason, the rest of the file is imported.
+  const bad = path.join(test.info().outputDir, 'bad.bclib.json');
+  const washer = JSON.parse(fs.readFileSync(path.join(fixtures, 'library_washer.bclib.json'), 'utf8'));
+  washer.items[0].table.rows[0].values.width = 3;
+  fs.writeFileSync(bad, JSON.stringify(washer));
+  await page.getByTestId('library-replace').check();
+  await page.getByTestId('library-import').setInputFiles(bad);
+  await expect(page.getByTestId('library-import-report')).toContainText('отклонено: 1');
+  await expect(page.getByTestId('library-import-report')).toContainText('width');
+});
