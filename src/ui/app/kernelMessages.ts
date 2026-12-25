@@ -1574,6 +1574,7 @@ export const KERNEL_TEMPLATES: readonly (readonly [string, string])[] = [
   ['genGearBody', 'the generator cannot close the gear body'],
   ['genBevelTrim', 'the generator cannot trim the bevel gear body'],
   ['genWormThread', 'the generator cannot close the worm thread'],
+  ['genFeatureList', 'a generator part document has no feature list'],
   ['genHubBoth', 'a hub needs both its diameter and its length'],
   ['genKeyBore', 'there is no key size for this bore (GOST 23360 covers 6 to 110 mm)'],
   ['genHubFit', 'the hub diameter does not fit the wheel'],

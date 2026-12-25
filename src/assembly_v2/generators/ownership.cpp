@@ -100,9 +100,18 @@ PartProperties mergeProperties(const PartProperties& current, const PartProperti
 }
 
 Result<std::vector<std::string>> featureIdsOf(const std::string& document) {
-    auto d = load(document);
-    if (!d) return d.error();
-    return d.value()->featureIds();
+    // Read from the text: loading the document would rebuild the part once more (seconds for a gear).
+    const json j = json::parse(document, nullptr, false);
+    const auto features = j.is_object() ? j.find("features") : j.end();
+    if (j.is_discarded() || !j.is_object() || features == j.end() || !features->is_array())
+        return Error{ErrorCode::ParseError, "a generator part document has no feature list"};
+    std::vector<std::string> ids;
+    for (const json& f : *features) {
+        if (!f.is_object() || !f.contains("id") || !f.at("id").is_string())
+            return Error{ErrorCode::ParseError, "a generator part document has no feature list"};
+        ids.push_back(f.at("id").get<std::string>());
+    }
+    return ids;
 }
 
 Result<std::optional<MergedDocument>> mergeDocument(const std::string& oldDocument, const std::string& freshDocument,
