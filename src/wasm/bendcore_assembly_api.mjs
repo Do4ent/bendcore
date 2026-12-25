@@ -33,6 +33,20 @@ function unwrap(result) {
   return result.value;
 }
 
+// Time the module spent in each call (page measurements of the opening of a file, docs/qa/PERFORMANCE.md, section 11.7).
+const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+const callTimes = new Map();
+function noteCall(name, ms) {
+  const t = callTimes.get(name);
+  if (t) {
+    t.calls += 1;
+    t.totalMs += ms;
+    if (ms > t.maxMs) t.maxMs = ms;
+  } else {
+    callTimes.set(name, { name, calls: 1, totalMs: ms, maxMs: ms });
+  }
+}
+
 export class AssemblyDocumentHandle {
   #module;
   #handle;
@@ -53,7 +67,12 @@ export class AssemblyDocumentHandle {
 
   #call(name, ...args) {
     if (this.#handle === 0) throw new KernelError('Disposed', `${name}() called on a disposed assembly`);
-    return unwrap(this.#module[name](this.#handle, ...args));
+    const started = now();
+    try {
+      return unwrap(this.#module[name](this.#handle, ...args));
+    } finally {
+      noteCall(name, now() - started);
+    }
   }
 
   /** Releases the document, its history and its cached meshes. Idempotent. */
@@ -145,7 +164,11 @@ export class AssemblyDocumentHandle {
     this.#call('asmSourceSaved', source, text);
   }
 
-  /** External subassemblies whose registered file changed or that have unsaved edits: [{ definition, name, source, state, message }]. */
+  /**
+   * External subassemblies and parts whose registered file changed (or that have unsaved edits made in place):
+   * [{ definition, name, source, kind: 'part' | 'assembly', state, message }]. A part is compared by the hash of its
+   * file text, nothing is parsed (also in the lightweight mode); a part from a file saved before format v36 is not listed.
+   */
   externalChanges() {
     return this.#call('asmExternalChanges');
   }
@@ -153,6 +176,14 @@ export class AssemblyDocumentHandle {
   /** Reads the registered file of an external subassembly again; the edit made in place is discarded. */
   reloadSubassembly(definition) {
     return this.#call('asmReloadSubassembly', definition);
+  }
+
+  /**
+   * Reads the registered file of a part again (an undo step): geometry, cache, mates and the hash of the file text.
+   * If the geometry is the same only the hash is renewed. Returns { kept, remapped, broken: [{ mate, reason }] }.
+   */
+  reloadPart(definition) {
+    return this.#call('asmReloadPart', definition);
   }
 
   removeOccurrence(id) {
@@ -712,6 +743,15 @@ export class AssemblyDocumentHandle {
     return this.#call('asmShrinkwrap', occurrence, options);
   }
 
+  /**
+   * Wraps the source of a shell made by `shrinkwrap` again with the recorded options (an undo step); the shell keeps its
+   * occurrences and mates. Returns { definition, volume, bodies, solids, facesBefore, facesAfter, featuresRemoved,
+   * replace: { kept, remapped, broken } }. `state().shrinkwraps` tells which shells are stale.
+   */
+  updateShrinkwrap(definition) {
+    return this.#call('asmUpdateShrinkwrap', definition);
+  }
+
   /** {step, parts, definitions, featuresRemoved, excluded} - STEP without excluded parts and small features. */
   exportSupplierStep(options = {}) {
     return this.#call('asmExportSupplierStep', options);
@@ -1198,10 +1238,21 @@ export class AssemblyKernel {
     return new AssemblyDocumentHandle(this.#module, unwrap(this.#module.asmCreate(name)));
   }
 
+  /** Time spent in the module by call since the last reset: [{ name, calls, totalMs, maxMs }]. */
+  callTimings() {
+    return [...callTimes.values()].map((t) => ({ ...t }));
+  }
+
+  resetCallTimings() {
+    callTimes.clear();
+  }
+
   /** Loads an assembly file; returns { document, report }. */
   loadDocument(json, options = {}) {
     if (typeof json !== 'string') throw new KernelError('InvalidInput', 'loadDocument expects a JSON string');
+    const started = now();
     const loaded = unwrap(this.#module.asmLoadWith(json, options));
+    noteCall('asmLoadWith', now() - started);
     return { document: new AssemblyDocumentHandle(this.#module, loaded.handle), report: loaded.report };
   }
 

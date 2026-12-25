@@ -1,12 +1,13 @@
 #pragma once
 
 // Simplification of large assemblies (docs/assembly/LARGE_ASSEMBLIES.md): exclusion rules,
-// visibility from outside by rays, shrinkwrap envelope (union, outer shells, removal of small and
+// visibility from outside by a software ID buffer, shrinkwrap envelope (union, outer shells, removal of small and
 // invisible features with BRepAlgoAPI_Defeaturing) and STEP export for a supplier.
 
 #include <bendcore/assembly_v2/assembly_document.hpp>
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -46,6 +47,10 @@ struct ShrinkwrapResult {
 // Envelope of the parts of a top-level occurrence (0: the whole assembly).
 kernel::Result<ShrinkwrapResult> shrinkwrap(const AssemblyDocument& document, OccurrenceId occurrence,
                                             const ShrinkwrapOptions& options = {});
+// The same for the occurrence at any depth (the shell is in the frame of that occurrence); the occurrence may be
+// suppressed (it is, after replaceWithShrinkwrap). An empty path: the whole assembly.
+kernel::Result<ShrinkwrapResult> shrinkwrapAt(const AssemblyDocument& document, const OccurrencePath& source,
+                                              const ShrinkwrapOptions& options = {});
 
 struct ShrinkwrapReplacement {
     OccurrenceId occurrence = 0;  // the new envelope part; the wrapped occurrence is suppressed
@@ -56,6 +61,40 @@ struct ShrinkwrapReplacement {
 // occurrence (reversible; its mates stay).
 kernel::Result<ShrinkwrapReplacement> replaceWithShrinkwrap(AssemblyDocument& document, OccurrenceId occurrence,
                                                             const ShrinkwrapOptions& options = {});
+
+// ---- stale shells (format v36)
+
+// FNV-1a stamp of the composition under `source`: for every unsuppressed part below it (suppressed branches are not
+// part of the composition) the occurrence path relative to `source`, the definition, its revision and the placement
+// relative to the frame of `source` (quantized to 0.1 um and 1e-7). It is computed without the B-reps, so moving the
+// whole source does not change it, while adding, removing, replacing, suppressing, editing or moving a part inside
+// does. 0: the path does not lead to an occurrence.
+std::uint64_t shrinkwrapStamp(const AssemblyDocument& document, const OccurrencePath& source);
+
+enum class ShrinkwrapState { Current, Stale, SourceMissing };
+const char* toString(ShrinkwrapState state) noexcept;
+
+struct ShrinkwrapStatus {
+    DefinitionId definition = 0;  // the shell
+    std::string name;
+    OccurrencePath source;
+    ShrinkwrapState state = ShrinkwrapState::Current;
+    std::string message;
+};
+
+// State of every shell that has a record. A source that is gone (removed, dissolved) is `SourceMissing`, not an
+// error: the shell stays a part, only the update is refused. Computed from the stamps only (no B-rep is parsed).
+std::vector<ShrinkwrapStatus> shrinkwrapStale(const AssemblyDocument& document);
+
+struct ShrinkwrapUpdate {
+    DefinitionId definition = 0;
+    ShrinkwrapResult result;
+    ReplaceReport replace;  // mates of the shell re-checked against the new geometry
+};
+// Wraps the source again with the recorded options and puts the result into the shell (replacePartGeometry: the
+// occurrences of the shell, their placements and mates stay; the mates are re-checked). The record gets the current
+// stamp. Errors: InvalidInput when the definition has no record or the source is missing.
+kernel::Result<ShrinkwrapUpdate> updateShrinkwrap(AssemblyDocument& document, DefinitionId definition);
 
 struct SupplierOptions {
     SimplifyRules rules;

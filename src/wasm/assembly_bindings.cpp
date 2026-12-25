@@ -1034,10 +1034,14 @@ val editToJs(const Session& s) {
 val externalChangesToJs(const a::AssemblyDocument& doc) {
     val list = val::array();
     for (const a::ExternalSourceChange& c : doc.externalSourceChanges(memoryLoadOptions())) {
+        // A part whose file the page never registered (it came from an assembly file with embedded geometry) is not
+        // "missing": the page has no files, only what it registered.
+        if (c.kind == a::DefinitionKind::Part && c.state == a::ExternalSourceState::Missing) continue;
         val x = val::object();
         x.set("definition", static_cast<double>(c.definition));
         x.set("name", c.name);
         x.set("source", c.source);
+        x.set("kind", std::string(c.kind == a::DefinitionKind::Part ? "part" : "assembly"));
         x.set("state", std::string(a::toString(c.state)));
         x.set("message", c.message);
         list.call<void>("push", x);
@@ -1763,6 +1767,19 @@ val stateToJs(const Session& s) {
         representations.call<void>("push", x);
     }
     out.set("representations", representations);
+    // Shells of the shrinkwrap command: what they wrap and whether the composition changed since (stamps only).
+    val shrinkwraps = val::array();
+    for (const a::ShrinkwrapStatus& st : a::shrinkwrapStale(doc)) {
+        val x = val::object();
+        x.set("definition", static_cast<double>(st.definition));
+        x.set("name", st.name);
+        x.set("source", idArray(st.source));
+        x.set("state", std::string(a::toString(st.state)));
+        x.set("stale", st.state == a::ShrinkwrapState::Stale);
+        x.set("message", st.message);
+        shrinkwraps.call<void>("push", x);
+    }
+    out.set("shrinkwraps", shrinkwraps);
     val mates = val::array();
     for (const a::DocumentMate& mt : doc.mates()) mates.call<void>("push", mateToJs(mt, report, doc.root()));
     out.set("mates", mates);
@@ -1925,7 +1942,10 @@ a::PartResolver memoryPartResolver() {
         auto doc = m::PartDocument::fromJson(it->second.text, registry());
         if (!doc) return doc.error();
         auto data = configuration.empty() ? a::partDataFromDocument(doc.value()) : a::partDataFromDocument(doc.value(), configuration);
-        if (data) data.value().document = std::make_shared<const std::string>(it->second.text);
+        if (data) {
+            data.value().document = std::make_shared<const std::string>(it->second.text);
+            data.value().sourceHash = a::sourceTextHash(it->second.text);
+        }
         return data;
     };
 }
@@ -1947,6 +1967,13 @@ const PartSource& registerPartSource(const std::string& name, const std::string&
 a::LoadOptions memoryLoadOptions() {
     a::LoadOptions o;
     o.parts = memoryPartResolver();
+    // Text of a registered part document (the "file" of the part): read without parsing, the hash is compared.
+    o.partText = [](const std::string& source) -> k::Result<std::string> {
+        auto it = partSources().find(source);
+        if (it == partSources().end())
+            return k::Error{k::ErrorCode::IoError, "part source '" + source + "' is not registered (registerPartSource)"};
+        return it->second.text;
+    };
     o.assemblies = [](const std::string& source) -> k::Result<std::string> {
         auto it = sources().find(source);
         if (it == sources().end()) {
@@ -4615,6 +4642,30 @@ val asmReloadSubassembly(std::uint32_t handle, std::uint32_t definition) {
     });
 }
 
+val replaceReportToJs(const a::ReplaceReport& r) {
+    val out = val::object();
+    out.set("kept", idArray(r.kept));
+    out.set("remapped", idArray(r.remapped));
+    val broken = val::array();
+    for (const auto& [mate, reason] : r.broken) {
+        val b = val::object();
+        b.set("mate", static_cast<double>(mate));
+        b.set("reason", reason);
+        broken.call<void>("push", b);
+    }
+    out.set("broken", broken);
+    return out;
+}
+
+// Reads the registered file of a part again (changed outside, see asmExternalChanges): geometry, mates and the
+// hash of the text; one undo step. {kept, remapped, broken}.
+val asmReloadPart(std::uint32_t handle, std::uint32_t definition) {
+    return withSession(handle, [&](Session& s) {
+        requireNoDrag(s);
+        return success(replaceReportToJs(take(s.history.reloadPart(definition, memoryLoadOptions()))));
+    });
+}
+
 val asmRemoveOccurrence(std::uint32_t handle, std::uint32_t id) {
     return withSession(handle, [&](Session& s) {
         edit(s, "Remove component", [&](a::AssemblyDocument& d) { check(d.removeOccurrence(id)); });
@@ -6083,6 +6134,24 @@ val asmShrinkwrap(std::uint32_t handle, std::uint32_t occurrence, val options) {
     });
 }
 
+// Wraps the source of a shell again with the recorded options; the shell keeps its occurrences and mates.
+val asmUpdateShrinkwrap(std::uint32_t handle, std::uint32_t definition) {
+    return withSession(handle, [&](Session& s) {
+        a::ShrinkwrapUpdate r;
+        edit(s, "Update shrinkwrap", [&](a::AssemblyDocument& d) { r = take(a::updateShrinkwrap(d, definition)); });
+        val out = val::object();
+        out.set("definition", static_cast<double>(r.definition));
+        out.set("volume", r.result.volume);
+        out.set("bodies", static_cast<double>(r.result.bodies));
+        out.set("solids", static_cast<double>(r.result.solids));
+        out.set("facesBefore", static_cast<double>(r.result.facesBefore));
+        out.set("facesAfter", static_cast<double>(r.result.facesAfter));
+        out.set("featuresRemoved", static_cast<double>(r.result.featuresRemoved));
+        out.set("replace", replaceReportToJs(r.replace));
+        return success(out);
+    });
+}
+
 val asmExportSupplierStep(std::uint32_t handle, val options) {
     return withSession(handle, [&](Session& s) {
         a::SupplierOptions o;
@@ -7526,6 +7595,7 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmRemoveRepresentation", &asmRemoveRepresentation);
     emscripten::function("asmEvaluateRules", &asmEvaluateRules);
     emscripten::function("asmShrinkwrap", &asmShrinkwrap);
+    emscripten::function("asmUpdateShrinkwrap", &asmUpdateShrinkwrap);
     emscripten::function("asmExportSupplierStep", &asmExportSupplierStep);
     emscripten::function("asmImportStep", &asmImportStep);
     emscripten::function("asmImportIges", &asmImportIges);
@@ -7552,6 +7622,7 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmSourceSaved", &asmSourceSaved);
     emscripten::function("asmExternalChanges", &asmExternalChanges);
     emscripten::function("asmReloadSubassembly", &asmReloadSubassembly);
+    emscripten::function("asmReloadPart", &asmReloadPart);
     emscripten::function("asmRemoveOccurrence", &asmRemoveOccurrence);
     emscripten::function("asmSetOccurrence", &asmSetOccurrence);
     emscripten::function("asmSetProperties", &asmSetProperties);

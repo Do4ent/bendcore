@@ -24,6 +24,10 @@ export interface LargeAssemblyPanelProps {
   onRemoveRepresentation(id: number): void;
   onShrinkwrap(occurrence: number, rules: SimplifyRules, minFeature: number): void;
   onExportSupplier(rules: SimplifyRules, minFeature: number): void;
+  /** Reads the file of a changed part again (renews its geometry cache). */
+  onReloadPart(definition: number): void;
+  /** Wraps the source of a stale envelope again. */
+  onUpdateShell(definition: number): void;
 }
 
 export const LargeAssemblyPanel: React.FC<LargeAssemblyPanelProps> = (props) => {
@@ -45,6 +49,8 @@ export const LargeAssemblyPanel: React.FC<LargeAssemblyPanelProps> = (props) => 
     props.onPreview(r);
   };
   const count = (reason: Exclusion['reason']) => excluded?.filter((e) => e.reason === reason).length ?? 0;
+  // Part files that changed since the document was saved or opened (compared by the hash of the text, no B-rep parsed).
+  const changedParts = state.externalChanges.filter((c) => c.kind === 'part' && (c.state === 'Changed' || c.state === 'Conflict'));
   return (
     <div className="as-panel" data-testid="large-panel">
       <h2>{t('assembly.large.title')}</h2>
@@ -59,6 +65,19 @@ export const LargeAssemblyPanel: React.FC<LargeAssemblyPanelProps> = (props) => 
         <input type="checkbox" data-testid="large-cache" checked={cache} disabled={disabled} onChange={(e) => props.onCache(e.target.checked)} />
         {t('assembly.large.cache')}
       </label>
+
+      <h3>{t('assembly.large.partFiles')}</h3>
+      <ul className="as-list" data-testid="large-part-files" data-count={changedParts.length}>
+        {changedParts.length === 0 && <li className="as-hint">{t('assembly.large.partFilesNone')}</li>}
+        {changedParts.map((c) => (
+          <li className="as-row" key={c.definition} data-testid={`large-part-change-${c.definition}`} data-state={c.state}>
+            <span className="as-name">{t(c.state === 'Conflict' ? 'assembly.large.partConflict' : 'assembly.large.partChanged', { name: c.name, source: c.source })}</span>
+            <button type="button" data-testid={`large-part-reload-${c.definition}`} disabled={disabled} onClick={() => props.onReloadPart(c.definition)}>
+              {t('assembly.large.updateCache')}
+            </button>
+          </li>
+        ))}
+      </ul>
 
       <h3>{t('assembly.large.representation')}</h3>
       <label className="as-row">
@@ -121,6 +140,21 @@ export const LargeAssemblyPanel: React.FC<LargeAssemblyPanelProps> = (props) => 
       <button type="button" data-testid="large-supplier" disabled={disabled || !valid} onClick={() => props.onExportSupplier(rules, feature)}>
         {t('assembly.large.supplier')}
       </button>
+
+      <h3>{t('assembly.large.shells')}</h3>
+      <ul className="as-list" data-testid="large-shells" data-count={state.shrinkwraps.length}>
+        {state.shrinkwraps.length === 0 && <li className="as-hint">{t('assembly.large.shellsNone')}</li>}
+        {state.shrinkwraps.map((w) => (
+          <li className="as-row" key={w.definition} data-testid={`large-shell-${w.definition}`} data-state={w.state}>
+            <span className="as-name">
+              {t(w.state === 'stale' ? 'assembly.large.shellStale' : w.state === 'sourceMissing' ? 'assembly.large.shellMissing' : 'assembly.large.shellCurrent', { name: w.name })}
+            </span>
+            <button type="button" data-testid={`large-shell-update-${w.definition}`} disabled={disabled || w.state !== 'stale'} onClick={() => props.onUpdateShell(w.definition)}>
+              {t('assembly.large.shellUpdate')}
+            </button>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 };

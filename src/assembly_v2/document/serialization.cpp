@@ -530,6 +530,19 @@ std::string directoryOf(const std::string& source) {
     return std::filesystem::path(source).parent_path().generic_string();
 }
 
+std::string geometryFingerprint(const TopoDS_Shape& shape, const kernel::TopologyIndex& topology) {
+    Definition d;
+    d.shape = shape;
+    d.topology = std::make_shared<const kernel::TopologyIndex>(topology);
+    return fingerprintJson(d).dump();
+}
+
+std::string geometryFingerprintDifference(const std::string& saved, const std::string& current) {
+    const json a = json::parse(saved, nullptr, false), b = json::parse(current, nullptr, false);
+    if (a.is_discarded() || b.is_discarded()) return "fingerprint is not readable";
+    return fingerprintDifference(a, b);
+}
+
 // Цепочка загружаемых внешних подсборок (пути относительно документа верхнего уровня).
 thread_local std::vector<std::string> g_loadStack;
 thread_local std::string g_loadPrefix;
@@ -539,6 +552,7 @@ LoadOptions nestedOptions(const LoadOptions& outer, const std::string& dir) {
     if (outer.parts) o.parts = [p = outer.parts, dir](const std::string& s) { return p(joinSource(dir, s)); };
     if (outer.assemblies)
         o.assemblies = [a = outer.assemblies, dir](const std::string& s) { return a(joinSource(dir, s)); };
+    if (outer.partText) o.partText = [p = outer.partText, dir](const std::string& s) { return p(joinSource(dir, s)); };
     return o;
 }
 
@@ -1063,6 +1077,21 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                       {"properties", propertiesJson(d.properties)},
                       {"color", colorJson(d.color)}};
             if (!d.source.empty()) j["source"] = d.source;
+            // v36: FNV-1a of the source text the geometry was taken from (changes of the file are found by it).
+            if (d.kind == DefinitionKind::Part && !d.source.empty() && d.sourceHash != 0)
+                j["sourceHash"] = std::to_string(d.sourceHash);
+            // v36: what a shrinkwrap shell was made from and its stamp (the stale shell is found by it).
+            if (d.kind == DefinitionKind::Part && d.shrinkwrap)
+                j["shrinkwrap"] = {{"source", d.shrinkwrap->source},
+                                   {"minFeature", d.shrinkwrap->minFeature},
+                                   {"removeInvisible", d.shrinkwrap->removeInvisible},
+                                   {"stamp", std::to_string(d.shrinkwrap->stamp)},
+                                   {"rules",
+                                    {{"minSize", d.shrinkwrap->rules.minSize},
+                                     {"fasteners", d.shrinkwrap->rules.excludeFasteners},
+                                     {"internal", d.shrinkwrap->rules.excludeInternal},
+                                     {"exclude", d.shrinkwrap->rules.exclude},
+                                     {"keep", d.shrinkwrap->rules.keep}}}};
             if (d.frame) j["frame"] = {{"source", d.frame->source}, {"document", d.frame->document}};
             if (d.kind == DefinitionKind::Part) {
                 j["revision"] = d.revision;
@@ -1684,8 +1713,63 @@ private:
             if (!c) report_->warnings.push_back("part '" + def.name + "': " + c.error().message + " (cache ignored)");
             else cache = std::move(c).value();
         }
+        std::uint64_t storedHash = 0;
+        if (d.contains("sourceHash")) {
+            if (version_ < 36) bad("part '" + def.name + "': sourceHash needs format version 36");
+            if (!d.at("sourceHash").is_string()) bad("part '" + def.name + "': sourceHash must be a string");
+            const std::string& hs = d.at("sourceHash").get<std::string>();
+            if (hs.empty() || hs.size() > 20 || hs.find_first_not_of("0123456789") != std::string::npos)
+                bad("part '" + def.name + "': sourceHash must be a decimal number");
+            try {
+                storedHash = std::stoull(hs);
+            } catch (const std::exception&) {
+                bad("part '" + def.name + "': sourceHash out of range");
+            }
+        }
+        if (d.contains("shrinkwrap")) {
+            if (version_ < 36) bad("part '" + def.name + "': shrinkwrap needs format version 36");
+            const json& sw = d.at("shrinkwrap");
+            if (!sw.is_object()) bad("part '" + def.name + "': shrinkwrap must be an object");
+            ShrinkwrapRecord record;
+            auto path = [&](const json& a, const char* what) {
+                std::vector<std::uint32_t> out;
+                if (!a.is_array() || a.empty()) bad(std::string("part '") + def.name + "': shrinkwrap " + what + " is a non-empty array of occurrence ids");
+                for (const json& id : a) out.push_back(uid(id, "occurrence id"));
+                return out;
+            };
+            auto paths = [&](const json& a, const char* what) {
+                std::vector<std::vector<std::uint32_t>> out;
+                if (!a.is_array()) bad(std::string("part '") + def.name + "': shrinkwrap " + what + " must be an array of occurrence paths");
+                for (const json& p : a) out.push_back(path(p, what));
+                return out;
+            };
+            record.source = path(field(sw, "source"), "source");
+            record.minFeature = number(sw, "minFeature");
+            record.removeInvisible = flag(sw, "removeInvisible");
+            if (!std::isfinite(record.minFeature) || record.minFeature < 0.0)
+                bad("part '" + def.name + "': shrinkwrap minFeature must be >= 0");
+            const json& stamp = field(sw, "stamp");
+            const std::string st = stamp.is_string() ? stamp.get<std::string>() : std::string();
+            if (st.empty() || st.size() > 20 || st.find_first_not_of("0123456789") != std::string::npos)
+                bad("part '" + def.name + "': shrinkwrap stamp must be a decimal string");
+            try {
+                record.stamp = std::stoull(st);
+            } catch (const std::exception&) {
+                bad("part '" + def.name + "': shrinkwrap stamp out of range");
+            }
+            const json& rules = field(sw, "rules");
+            record.rules.minSize = number(rules, "minSize");
+            record.rules.excludeFasteners = flag(rules, "fasteners");
+            record.rules.excludeInternal = flag(rules, "internal");
+            record.rules.exclude = paths(field(rules, "exclude"), "rules.exclude");
+            record.rules.keep = paths(field(rules, "keep"), "rules.keep");
+            if (!(record.rules.minSize >= 0.0)) bad("part '" + def.name + "': shrinkwrap rules.minSize must be >= 0");
+            def.shrinkwrap = std::move(record);
+        }
         if (options_.lightweight && cache && d.contains("brep") && !d.contains("pendingPartDocument") &&
             !def.skeleton) {
+            // The source is not read in the lightweight mode: the hash of the file stays as it was saved.
+            def.sourceHash = storedHash;
             def.deferred = std::make_shared<const DeferredGeometry>(
                 text(d, "brep"), d.contains("elementMap") ? d.at("elementMap").dump() : std::string(),
                 d.contains("fingerprint") ? d.at("fingerprint").dump() : std::string());
@@ -1729,9 +1813,14 @@ private:
         diag.source = def.source;
         bool changed = false;
         std::string sourceError;
+        std::uint64_t readHash = 0;  // hash of the source text actually read
         if (!def.source.empty()) {
             Result<PartData> data = options_.parts ? options_.parts(def.source)
                                                    : Result<PartData>(Error{ErrorCode::InvalidInput, "no part resolver"});
+            if (data) readHash = data.value().sourceHash;
+            if (readHash == 0 && options_.partText) {
+                if (auto t = options_.partText(splitConfigurationSource(def.source).first)) readHash = sourceTextHash(t.value());
+            }
             if (d.contains("pendingPartDocument")) {
                 // The unsaved document of the part (edited in the context): it replaces the file of the source.
                 if (version_ < 21) bad("part '" + def.name + "': pendingPartDocument needs format version 21");
@@ -1790,6 +1879,7 @@ private:
                 bad("part '" + def.name + "' has neither a source nor embedded geometry");
             }
         }
+        if (!def.source.empty()) def.sourceHash = readHash != 0 ? readHash : storedHash;
         def.revision = savedRevision + (changed ? 1u : 0u);
         savedRevision_[def.id] = savedRevision;
         if (cache && !changed) {
@@ -3278,6 +3368,7 @@ LoadOptions fileLoadOptions(std::shared_ptr<const modeling::FeatureRegistry> reg
         if (in.bad()) return Error{ErrorCode::IoError, "cannot read '" + p.string() + "'"};
         return text;
     };
+    o.partText = o.assemblies;  // part files are read the same way: relative to the base directory
     return o;
 }
 

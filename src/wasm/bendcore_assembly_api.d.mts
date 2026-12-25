@@ -996,8 +996,32 @@ export interface ExternalSourceChange {
   definition: number;
   name: string;
   source: string;
+  /** A part (its file) or an external subassembly. */
+  kind: 'part' | 'assembly';
   state: ExternalSourceState;
   message: string;
+}
+
+/** State of a shell made by the shrinkwrap command (format v36): the composition of what it wraps changed since, or is gone. */
+export interface ShrinkwrapShell {
+  definition: number;
+  name: string;
+  /** Path of the wrapped occurrence. */
+  source: number[];
+  state: 'current' | 'stale' | 'sourceMissing';
+  stale: boolean;
+  message: string;
+}
+
+export interface ShrinkwrapUpdateInfo {
+  definition: number;
+  volume: number;
+  bodies: number;
+  solids: number;
+  facesBefore: number;
+  facesAfter: number;
+  featuresRemoved: number;
+  replace: { kept: number[]; remapped: number[]; broken: { mate: number; reason: string }[] };
 }
 
 /** State of an external link of a part (docs/assembly/IN_CONTEXT.md). */
@@ -1339,6 +1363,8 @@ export interface AssemblyState {
   /** Lightweight mode: parts whose B-rep is not parsed yet. */
   pendingGeometry: number;
   representations: AssemblyRepresentation[];
+  /** Shells of the shrinkwrap command and whether they are stale (format v36). */
+  shrinkwraps: ShrinkwrapShell[];
   name: string;
   definitions: DefinitionInfo[];
   occurrences: OccurrenceInfo[];
@@ -1906,6 +1932,8 @@ export class AssemblyDocumentHandle {
   removeRepresentation(id: number): boolean;
   evaluateRules(rules: SimplifyRules): Exclusion[];
   shrinkwrap(occurrence: number, options?: { rules?: SimplifyRules; minFeature?: number; removeInvisible?: boolean }): ShrinkwrapInfo;
+  /** Wraps the source of a shell again with the recorded options (an undo step); `state().shrinkwraps` lists the stale ones. */
+  updateShrinkwrap(definition: number): ShrinkwrapUpdateInfo;
   exportSupplierStep(options?: { rules?: SimplifyRules; minFeature?: number }): SupplierExportInfo;
   exportStep(options?: { schema?: 'AP214' | 'AP242'; displayState?: string; stateLayers?: boolean; omitHidden?: boolean }): string;
   /** STEP as a set of files with external references (AP242 by default), the main file first. */
@@ -1934,6 +1962,8 @@ export class AssemblyDocumentHandle {
   externalChanges(): ExternalSourceChange[];
   /** Reads the registered file again; the edit made in place is discarded. */
   reloadSubassembly(definition: number): { removed: number[]; broken: { mate: number; reason: string }[] };
+  /** Reads the registered file of a part again (an undo step); an unchanged geometry renews only the hash of the file. */
+  reloadPart(definition: number): { kept: number[]; remapped: number[]; broken: { mate: number; reason: string }[] };
   insertSubassembly(spec: { source: string; name?: string; placement?: PlacementInput; fixed?: boolean; beside?: boolean }): {
     definition: number;
     occurrence: number;
@@ -2302,6 +2332,9 @@ export class AssemblyKernel {
   /** A trajectory as a sketch curve (docs/assembly/MOTION.md): interpolated splines through fixed points of the plane. */
   traceSketch(spec: TraceSketchSpec): TraceSketchResult;
   registerSource(name: string, text: string): void;
+  /** Time spent in the module by call since the last reset (the opening profile of the page). */
+  callTimings(): { name: string; calls: number; totalMs: number; maxMs: number }[];
+  resetCallTimings(): void;
   importStepSet(files: ProjectFile[], mainName: string): AssemblyDocumentHandle;
   projectInspect(files: ProjectFile[]): ProjectInspection;
   projectRename(files: ProjectFile[], from: string, to: string): ProjectChange;

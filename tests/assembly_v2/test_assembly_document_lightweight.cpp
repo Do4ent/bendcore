@@ -6,8 +6,16 @@
 
 #include <bendcore/assembly_v2/bom.hpp>
 #include <bendcore/assembly_v2/history.hpp>
+#include <bendcore/modeling/basic_features.hpp>
+#include <bendcore/modeling/part_document.hpp>
+#include <bendcore/modeling/part_features.hpp>
+
+#include "../modeling/modeling_document_test_util.hpp"
 
 #include <nlohmann/json.hpp>
+
+#include <filesystem>
+#include <fstream>
 
 using namespace bendcore::assembly_v2;
 using namespace bendcore::assembly_v2::testing;
@@ -176,4 +184,253 @@ TEST(AssemblyLightweight, RepresentationsAreSavedAndUndoable) {
     EXPECT_EQ(back.representations()[0].name, "Representation1");
     ASSERT_TRUE(history.undo().ok());
     EXPECT_TRUE(history.document().representations().empty());
+}
+
+// ---------------------------------------------------------------- changes of part files (format v36)
+
+namespace fs = std::filesystem;
+namespace m = bendcore::modeling;
+
+namespace {
+
+fs::path partDir(const std::string& name) {
+    const fs::path dir = fs::path(BENDCORE_ASSEMBLY_TEST_TMP) / name;
+    fs::remove_all(dir);
+    fs::create_directories(dir / "parts");
+    return dir;
+}
+
+void writeText(const fs::path& p, const std::string& text) {
+    std::ofstream out(p, std::ios::binary | std::ios::trunc);
+    out << text;
+    ASSERT_TRUE(out.good()) << p;
+}
+
+// Cylinder D20 of the given height as a part document.
+std::string shaftText(double height, const std::string& indent = "") {
+    m::PartDocument doc(m::basic::basicRegistry());
+    m::FeatureSpec spec;
+    spec.type = "Cylinder";
+    spec.id = "Shaft";
+    spec.parameters = {{"radius", "10"}, {"height", std::to_string(height)}};
+    EXPECT_TRUE(doc.addFeature(spec).ok());
+    EXPECT_TRUE(doc.rebuild().failed.empty());
+    return indent + doc.toJson().value();
+}
+
+// Bushing (no file) with the shaft of parts/shaft.json mated concentrically.
+struct FileScene {
+    fs::path dir;
+    AssemblyDocument doc{"Files"};
+    DefinitionId bush = 0, shaft = 0;
+    OccurrenceId oBush = 0, oShaft = 0;
+    MateId mate = 0;
+    TopoDS_Shape b = bushing(20, 10, 30);
+
+    explicit FileScene(const std::string& name) : dir(partDir(name)) {
+        writeText(dir / "parts" / "shaft.json", shaftText(50));
+        const LoadOptions opt = options(false);
+        bush = doc.addPart("Bushing", {b, nullptr}).value();
+        shaft = doc.addPartFromSource("Shaft", "parts/shaft.json", opt.parts).value();
+        oBush = doc.addOccurrence(bush, Transform::identity(), "Bushing").value();
+        EXPECT_TRUE(doc.setFixed(oBush, true).ok());
+        oShaft = doc.addOccurrence(shaft, Transform::fromTranslation(Vec3(2, 1, 40)), "Shaft").value();
+        MateSpec spec = MateSpec::concentric(GeometryRef{{oShaft}, ElementRef::named(ElementKind::Face, "Shaft:Side"), EntityUse::Auto},
+                                             faceRef(oBush, cylinderFace(b, 10)));
+        mate = doc.addMate(spec).value();
+        EXPECT_TRUE(doc.solve().ok());
+    }
+    LoadOptions options(bool lightweight) const {
+        LoadOptions o = fileLoadOptions(m::basic::basicRegistry(), dir.string());
+        o.lightweight = lightweight;
+        return o;
+    }
+    std::string save() const {
+        SaveOptions o;
+        o.geometryCache = true;
+        return doc.toJson(o).value();
+    }
+    AssemblyDocument open(const std::string& text, bool lightweight) const {
+        auto r = AssemblyDocument::fromJson(text, options(lightweight));
+        EXPECT_TRUE(r.ok()) << r.error().message;
+        return std::move(r.value().document);
+    }
+};
+
+const ExternalSourceChange* changeOf(const std::vector<ExternalSourceChange>& list, DefinitionId id) {
+    for (const ExternalSourceChange& c : list)
+        if (c.definition == id) return &c;
+    return nullptr;
+}
+
+}  // namespace
+
+TEST(AssemblyPartFiles, HashIsWrittenForPartsWithSourceAndKeptByLightweightOpen) {
+    FileScene s("part_files_hash");
+    EXPECT_GE(AssemblyDocument::kFormatVersion, 36);
+    const std::string file = shaftText(50);
+    const std::string text = s.save();
+    const auto j = nlohmann::json::parse(text);
+    int withHash = 0;
+    for (const auto& d : j.at("definitions")) {
+        if (d.at("name") == "Shaft") {
+            ASSERT_TRUE(d.contains("sourceHash"));
+            EXPECT_TRUE(d.at("sourceHash").is_string());
+            EXPECT_EQ(d.at("sourceHash").get<std::string>(), std::to_string(sourceTextHash(file)));
+            ++withHash;
+        } else {
+            EXPECT_FALSE(d.contains("sourceHash"));  // a part without a file has no hash
+        }
+    }
+    EXPECT_EQ(withHash, 1);
+    // The lightweight open does not read the source: the hash stays and the document is saved byte for byte.
+    const AssemblyDocument light = s.open(text, true);
+    EXPECT_EQ(light.pendingGeometry(), 2u);
+    EXPECT_EQ(light.definitionInfo(s.shaft).sourceHash, sourceTextHash(file));
+    EXPECT_EQ(light.toJson().value(), text);
+    // The file is not changed: nothing is reported and the B-reps are still not parsed.
+    EXPECT_TRUE(light.externalSourceChanges(s.options(true)).empty());
+    const auto all = light.externalSourceChanges(s.options(true), true);
+    ASSERT_NE(changeOf(all, s.shaft), nullptr);
+    EXPECT_EQ(changeOf(all, s.shaft)->state, ExternalSourceState::Unchanged);
+    EXPECT_EQ(changeOf(all, s.shaft)->kind, DefinitionKind::Part);
+    EXPECT_EQ(light.pendingGeometry(), 2u);
+    // The full open takes the hash of the text that was read.
+    EXPECT_EQ(s.open(text, false).definitionInfo(s.shaft).sourceHash, sourceTextHash(file));
+}
+
+TEST(AssemblyPartFiles, ChangedCylinderIsFoundWithoutParsingAndCacheIsRenewed) {
+    FileScene s("part_files_changed");
+    AssemblyHistory history(s.open(s.save(), true));
+    ASSERT_EQ(history.document().pendingGeometry(), 2u);
+    EXPECT_NEAR(history.document().geometryCache(s.shaft)->properties.volume, kPi * 100 * 50, 1e-6);
+    writeText(s.dir / "parts" / "shaft.json", shaftText(80));  // D20 x 50 -> D20 x 80
+    const auto changes = history.document().externalSourceChanges(s.options(true));
+    ASSERT_EQ(changes.size(), 1u);
+    EXPECT_EQ(changes[0].definition, s.shaft);
+    EXPECT_EQ(changes[0].state, ExternalSourceState::Changed);
+    EXPECT_EQ(changes[0].kind, DefinitionKind::Part);
+    EXPECT_EQ(changes[0].source, "parts/shaft.json");
+    // The check read the text only: the B-rep of the bushing is still deferred.
+    EXPECT_EQ(history.document().definitionInfo(s.bush).deferred != nullptr, true);
+    // The cache is renewed by an undoable step; the mate to the replaced geometry is found again.
+    auto report = history.reloadPart(s.shaft, s.options(true));
+    ASSERT_TRUE(report.ok()) << report.error().message;
+    EXPECT_TRUE(report.value().broken.empty());
+    EXPECT_EQ(report.value().kept.size() + report.value().remapped.size(), 1u);
+    const AssemblyDocument& d = history.document();
+    EXPECT_EQ(d.definitionInfo(s.shaft).deferred, nullptr);
+    EXPECT_FALSE(d.findMate(s.mate)->broken());
+    EXPECT_NEAR(d.geometryCache(s.shaft)->properties.volume, kPi * 100 * 80, 1e-6);
+    EXPECT_NEAR(d.definition(s.shaft).cache ? d.definition(s.shaft).cache->properties.volume : kPi * 100 * 80, kPi * 100 * 80, 1e-6);
+    EXPECT_TRUE(d.externalSourceChanges(s.options(true)).empty());
+    // The cache of the renewed part survives a save and a lightweight open.
+    AssemblyDocument again = s.open(d.toJson().value(), true);
+    ASSERT_TRUE(again.geometryCache(s.shaft));
+    EXPECT_NEAR(again.geometryCache(s.shaft)->properties.volume, kPi * 100 * 80, 1e-6);
+    EXPECT_TRUE(again.externalSourceChanges(s.options(true)).empty());
+    // The mate still holds the shaft in the bore after the solve.
+    AssemblyDocument solved = history.document();
+    ASSERT_TRUE(solved.solve().ok());
+    const Transform t = solved.findOccurrence(s.oShaft)->placement;
+    EXPECT_NEAR(t.position.x(), 0.0, 1e-6);
+    EXPECT_NEAR(t.position.y(), 0.0, 1e-6);
+    // Undo returns the old geometry and the old hash: the file is a change again.
+    ASSERT_TRUE(history.undo().ok());
+    EXPECT_NEAR(history.document().geometryCache(s.shaft)->properties.volume, kPi * 100 * 50, 1e-6);
+    ASSERT_EQ(history.document().externalSourceChanges(s.options(true)).size(), 1u);
+}
+
+TEST(AssemblyPartFiles, SameGeometryUpdatesOnlyTheHash) {
+    FileScene s("part_files_same_geometry");
+    AssemblyDocument d = s.open(s.save(), true);
+    const std::uint32_t revision = d.definitionInfo(s.shaft).revision;
+    // Only the text changes (a leading blank): the file hash differs, the geometry does not.
+    writeText(s.dir / "parts" / "shaft.json", shaftText(50, "\n\n"));
+    const auto changes = d.externalSourceChanges(s.options(true));
+    ASSERT_EQ(changes.size(), 1u);
+    EXPECT_EQ(changes[0].state, ExternalSourceState::Changed);
+    auto r = d.reloadPart(s.shaft, s.options(true).parts);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_EQ(d.definitionInfo(s.shaft).revision, revision);
+    EXPECT_EQ(d.definitionInfo(s.shaft).deferred != nullptr, true);  // not even parsed again
+    EXPECT_TRUE(d.externalSourceChanges(s.options(true)).empty());
+}
+
+TEST(AssemblyPartFiles, FilesBeforeV36HaveNoHashAndAreNotReportedAsChanged) {
+    FileScene s("part_files_old");
+    nlohmann::json j = nlohmann::json::parse(s.save());
+    for (auto& d : j["definitions"]) d.erase("sourceHash");
+    j["version"] = 35;
+    AssemblyDocument old = s.open(j.dump(), false);
+    EXPECT_EQ(old.definitionInfo(s.shaft).sourceHash, sourceTextHash(shaftText(50)));  // the full open reads the file
+    AssemblyDocument light = s.open(j.dump(), true);
+    EXPECT_EQ(light.definitionInfo(s.shaft).sourceHash, 0u);
+    writeText(s.dir / "parts" / "shaft.json", shaftText(80));
+    EXPECT_TRUE(light.externalSourceChanges(s.options(true)).empty());  // unknown is not "changed"
+    // A hash in a file that is too old for it is an error.
+    j["definitions"][1]["sourceHash"] = "1";
+    j["version"] = 35;
+    EXPECT_FALSE(AssemblyDocument::fromJson(j.dump(), s.options(false)).ok());
+    j["definitions"][1]["sourceHash"] = 7;
+    j["version"] = AssemblyDocument::kFormatVersion;
+    EXPECT_FALSE(AssemblyDocument::fromJson(j.dump(), s.options(false)).ok());
+}
+
+TEST(AssemblyPartFiles, UnsavedEditsMissingFilesAndSaving) {
+    FileScene s("part_files_states");
+    AssemblyDocument d = s.open(s.save(), true);
+    const std::string path = "parts/shaft.json";
+    d.setPendingSource(path, std::make_shared<const std::string>(shaftText(60)));
+    auto c = d.externalSourceChanges(s.options(true));
+    ASSERT_EQ(c.size(), 1u);
+    EXPECT_EQ(c[0].state, ExternalSourceState::LocalEdits);
+    writeText(s.dir / "parts" / "shaft.json", shaftText(80));
+    c = d.externalSourceChanges(s.options(true));
+    ASSERT_EQ(c.size(), 1u);
+    EXPECT_EQ(c[0].state, ExternalSourceState::Conflict);
+    // Saved from this document: the text is the known one again.
+    ASSERT_TRUE(d.savePendingSources(s.dir.string()).ok());
+    EXPECT_TRUE(d.externalSourceChanges(s.options(true)).empty());
+    fs::remove(s.dir / "parts" / "shaft.json");
+    c = d.externalSourceChanges(s.options(true));
+    ASSERT_EQ(c.size(), 1u);
+    EXPECT_EQ(c[0].state, ExternalSourceState::Missing);
+    // Without a reader of part files parts are not checked at all.
+    LoadOptions none;
+    none.assemblies = s.options(true).assemblies;
+    EXPECT_TRUE(d.externalSourceChanges(none).empty());
+}
+
+TEST(AssemblyPartFiles, ConfigurationsOfOneFileAreReportedSeparately) {
+    const fs::path dir = partDir("part_files_configurations");
+    namespace tu = bendcore::modeling::testutil;
+    m::PartDocument doc(m::partRegistry());
+    EXPECT_TRUE(doc.setVariable("W", "60").ok());
+    tu::add(doc, {"Box", "Body", "", {{"length", "W"}, {"width", "40"}, {"height", "20"}}, {}, {}, false});
+    m::ConfigurationTable t;
+    t.columns = {{m::ConfigurationColumnKind::Variable, "W"}};
+    t.rows = {{"A", "Brick", {"60"}}, {"-01", "Long brick", {"80"}}};
+    t.active = "A";
+    ASSERT_TRUE(doc.setConfigurationTable(t).ok());
+    doc.rebuild();
+    writeText(dir / "parts" / "block.json", doc.toJson().value());
+    const LoadOptions opt = fileLoadOptions(m::partRegistry(), dir.string());
+    AssemblyDocument asmDoc("Cfg");
+    const DefinitionId base = asmDoc.addPartFromSource("Block", "parts/block.json", opt.parts).value();
+    const DefinitionId second = asmDoc.addPartFromSource("Block#-01", "parts/block.json#-01", opt.parts).value();
+    EXPECT_EQ(asmDoc.definitionInfo(base).sourceHash, asmDoc.definitionInfo(second).sourceHash);
+    EXPECT_NE(asmDoc.definitionInfo(base).sourceHash, 0u);
+    EXPECT_TRUE(asmDoc.externalSourceChanges(opt).empty());
+    ASSERT_TRUE(doc.setVariable("W", "61").ok());
+    doc.rebuild();
+    writeText(dir / "parts" / "block.json", doc.toJson().value());
+    const auto c = asmDoc.externalSourceChanges(opt);
+    ASSERT_EQ(c.size(), 2u);
+    for (const ExternalSourceChange& x : c) {
+        EXPECT_EQ(x.state, ExternalSourceState::Changed);
+        EXPECT_EQ(x.source, "parts/block.json");  // without "#configuration"
+    }
+    ASSERT_TRUE(asmDoc.reloadPart(second, opt.parts).ok());
+    EXPECT_EQ(asmDoc.externalSourceChanges(opt).size(), 1u);  // the other configuration is still old
 }

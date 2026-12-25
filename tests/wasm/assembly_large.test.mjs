@@ -105,3 +105,89 @@ test('rules, representation, shrinkwrap and supplier export', () => {
     doc.dispose();
   }
 });
+
+// Part files in the lightweight mode (format v36): the hash of the file text is saved and compared, nothing is parsed.
+function thicker(text) {
+  const doc = JSON.parse(text);
+  doc.features.find((f) => f.id === 'Body').parameters.distance = '30';  // 20 -> 30 mm
+  return JSON.stringify(doc);
+}
+
+test('a changed part file is found by its hash, the cache is renewed by an undo step', () => {
+  const plate = fixture('plate.json');
+  assembly.registerPartSource('large-plate.json', plate);
+  const doc = assembly.createDocument('Files');
+  let text;
+  try {
+    doc.insertPart({ name: 'Plate', format: 'part-json', data: plate, source: 'large-plate.json', fixed: true });
+    text = doc.save({ geometryCache: true });
+  } finally {
+    doc.dispose();
+  }
+  const saved = JSON.parse(text);
+  assert.ok(saved.version >= 36, 'format version 36 or newer');
+  assert.equal(typeof saved.definitions[0].sourceHash, 'string');
+  const { document: light } = assembly.loadDocument(text, { lightweight: true });
+  try {
+    assert.equal(light.state().pendingGeometry, 1);
+    assert.deepEqual(light.externalChanges(), [], 'the file did not change');
+    assembly.registerPartSource('large-plate.json', thicker(plate));  // another editor saved the part
+    const changes = light.externalChanges();
+    assert.equal(changes.length, 1);
+    assert.equal(changes[0].kind, 'part');
+    assert.equal(changes[0].state, 'Changed');
+    assert.equal(changes[0].source, 'large-plate.json');
+    assert.equal(light.state().pendingGeometry, 1, 'the check did not parse the B-rep');
+    assert.equal(light.state().externalChanges.length, 1, 'state() lists it for the page');
+    const report = light.reloadPart(changes[0].definition);
+    assert.deepEqual(report.broken, []);
+    assert.deepEqual(light.externalChanges(), []);
+    assert.equal(light.state().pendingGeometry, 0);
+    const box = Object.values(light.tessellate({ lod: true }).meshes)[0].box;
+    assert.ok(Math.abs(box[5] - box[2] - 30) < 1e-6, `thickness ${box[5] - box[2]}`);
+    // The saved file carries the new hash and the new cache: opened lightweight, the part is not a change.
+    const again = assembly.loadDocument(light.save({ geometryCache: true }), { lightweight: true }).document;
+    try {
+      assert.deepEqual(again.externalChanges(), []);
+    } finally {
+      again.dispose();
+    }
+    light.undo();  // the old cache and the old hash come back: the file is a change again
+    assert.equal(light.externalChanges().length, 1);
+  } finally {
+    light.dispose();
+  }
+});
+
+test('a shrinkwrap shell becomes stale when what it wraps changes and is updated by one undo step', () => {
+  const plate = fixture('plate.json');
+  assembly.registerPartSource('large-plate.json', plate);
+  const doc = assembly.createDocument('Shell');
+  try {
+    const p = doc.insertPart({ name: 'Plate', format: 'part-json', data: plate, source: 'large-plate.json', fixed: true });
+    const wrap = doc.shrinkwrap(p.occurrence, { minFeature: 40 });
+    assert.ok(Math.abs(wrap.volume - 100 * 60 * 20) < 1e-3);
+    const shell = doc.state().occurrences.find((o) => o.id === wrap.occurrence).definition;
+    assert.deepEqual(doc.state().shrinkwraps.map((w) => [w.definition, w.state, w.stale]), [[shell, 'current', false]]);
+    // The part file changes and is read again: the composition under the source is another one.
+    assembly.registerPartSource('large-plate.json', thicker(plate));
+    const change = doc.externalChanges()[0];
+    doc.reloadPart(change.definition);
+    assert.deepEqual(doc.state().shrinkwraps.map((w) => [w.state, w.stale]), [['stale', true]]);
+    const updated = doc.updateShrinkwrap(shell);
+    assert.ok(Math.abs(updated.volume - 100 * 60 * 30) < 1e-3, `updated envelope volume ${updated.volume}`);
+    assert.deepEqual(doc.state().shrinkwraps.map((w) => w.state), ['current']);
+    doc.undo();
+    assert.deepEqual(doc.state().shrinkwraps.map((w) => w.state), ['stale']);
+    // The shell is in the file with its record; a file read again keeps it stale.
+    const back = assembly.loadDocument(doc.save()).document;
+    try {
+      assert.deepEqual(back.state().shrinkwraps.map((w) => w.state), ['stale']);
+    } finally {
+      back.dispose();
+    }
+    assert.throws(() => doc.updateShrinkwrap(999), /not a shrinkwrap shell|unknown|not a part/);
+  } finally {
+    doc.dispose();
+  }
+});

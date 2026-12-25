@@ -26,6 +26,15 @@ test('performance: large assembly in the page', async ({ page }) => {
   const viewport = page.getByTestId('assembly-viewport');
   await expect.poll(async () => (await viewport.getAttribute('data-batches')) ?? '', { timeout: 600_000 }).toMatch(/^\d+,\d+,\d+$/);
   console.log(`[large] open in the page ${(Date.now() - start) / 1000} s; batches ${await viewport.getAttribute('data-batches')}; levels ${await viewport.getAttribute('data-lod')}`);
+  // Stages of the opening (docs/qa/PERFORMANCE.md, section 11.7): the page's own and the time the module spent per call.
+  await expect.poll(async () => (await page.evaluate(() => window.bendcoreAssembly!.openProfile())).page.total, { timeout: 60_000 }).not.toBeNull();
+  const profile = await page.evaluate(() => window.bendcoreAssembly!.openProfile());
+  console.log(`[large] profile total ${profile.page.total!.toFixed(0)} ms`);
+  for (const stage of profile.page.stages) console.log(`[large]   ${stage.name.padEnd(18)} start ${stage.start.toFixed(0).padStart(6)} ms  ${stage.ms.toFixed(0).padStart(6)} ms`);
+  console.log(`[large]   marks ${JSON.stringify(profile.page.marks)}`);
+  for (const call of [...profile.worker].sort((a, b) => b.totalMs - a.totalMs).slice(0, 8))
+    console.log(`[large]   module ${call.name.padEnd(24)} ${call.calls}x ${call.totalMs.toFixed(0).padStart(6)} ms (max ${call.maxMs.toFixed(0)} ms)`);
+  expect(profile.page.stages.map((x) => x.name)).toEqual(expect.arrayContaining(['readFiles', 'loadDocument', 'state', 'tessellate']));
   const box = (await viewport.boundingBox())!;
   // Frames while the view rotates.
   const frames = page.evaluate(

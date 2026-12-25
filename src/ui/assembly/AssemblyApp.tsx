@@ -55,6 +55,8 @@ import { ClearancePanel, CoaxialityPanel, MassPanel } from './AnalysisPanels';
 import { ComparePanel, SensorsPanel, VisualizationPanel } from './LevelTwoPanels';
 import { MotionPanel } from './MotionPanel';
 import { useMotionStudy } from './useMotionStudy';
+import { openProfile } from './openProfile';
+import type { OpenProfileReport } from './openProfile';
 import { browserVideoFormats } from './videoExport';
 import { ComponentOpsPanel } from './ComponentOpsPanel';
 import type { PendingCopy } from './ComponentOpsPanel';
@@ -93,7 +95,7 @@ import type { MeshGeometry } from '../../wasm/bendcore_kernel_api.mjs';
 import { useViewTools } from '../kernel/useViewTools';
 import type { ViewTools } from '../kernel/useViewTools';
 import type { MeasureResult } from '../kernel/viewTools';
-import type { AssemblyBoxResult, AssemblyPick, AssemblyPickMode, AssemblyViewportHandle, PartHighlight } from './AssemblyViewport';
+import type { AssemblyBoxResult, AssemblyPick, AssemblyPickMode, AssemblyViewportHandle, PartHighlight, ViewCamera } from './AssemblyViewport';
 import { clampProgress, eulerToQuaternion, insertionDirection, quaternionToEuler } from './assemblyMath';
 import type { V3 } from './assemblyMath';
 import { applyDataLibraries, clearProjectData, setProjectData } from '../app/dataLibrary';
@@ -248,8 +250,28 @@ declare global {
       fixComponent(id: number): Promise<void>;
       /** Adds a mate (end-to-end tests of the adaptive parts). */
       addMate(spec: MateSpec): Promise<void>;
+      /**
+       * Stages of the last opening of a file (docs/qa/PERFORMANCE.md, section 11.7): the page's own stages and the time
+       * the module spent in each call in the worker (the difference of the two is the passage of the result).
+       */
+      openProfile(): Promise<{ page: OpenProfileReport; worker: { name: string; calls: number; totalMs: number; maxMs: number }[] }>;
+      /** Changes the configuration of a component (a document edit; end-to-end tests of the stale envelopes). */
+      setConfiguration(id: number, configuration: string): Promise<void>;
+      /** Puts the camera of the view where the test wants it (end-to-end tests of the box selection and of the frames). */
+      setViewCamera(camera: ViewCamera): void;
+      /** Sets the keyframe animation (a document edit; end-to-end tests of the motion frames). */
+      setAnimation(animation: Parameters<AssemblyDocumentHandle['setAnimation']>[0]): Promise<void>;
       /** Resolves when no kernel call is in flight and the page has rendered the last result. */
       idle(): Promise<void>;
+      /**
+       * PNG frames of the motion run or of the keyframe animation (scripts/render_motion_frames.mjs, docs/assembly/MOTION.md):
+       * `plan` gives the times of the frames at `fps` (ceil(T * fps) + 1, both ends), `frame` draws the state at a time and
+       * returns the canvas as a PNG data URL, read in the same task as the draw call.
+       */
+      motionFrames: {
+        plan(fps: number, source: 'run' | 'animation'): { duration: number; times: number[] };
+        frame(time: number, source: 'run' | 'animation'): Promise<{ png: string; width: number; height: number }>;
+      };
     };
   }
 }
@@ -563,12 +585,15 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     setError({ code: err.code ?? 'Error', message: err.detail ?? err.message ?? String(e) });
   };
 
+  /** State read by the last refresh of a document; the snapshot after an edit reuses it (no second read). */
+  const freshStateRef = useRef<{ doc: AssemblyDoc; st: Awaited<ReturnType<AssemblyDoc['state']>> } | null>(null);
+
   /** Re-reads the document: state, placements, new meshes; BOM when its panel is open. */
   const refresh = useCallback(
     async (opts: { explode?: { view: number | null; progress: number }; panel?: PanelId; bomMode?: 'flat' | 'structured' } = {}) => {
       const doc = docRef.current;
       if (!doc) return;
-      const st = await doc.state();
+      const st = await openProfile.time('state', () => doc.state());
       if (docRef.current !== doc) return;
       // World meshes of the reference meshes, fetched again when the placement changed.
       const cache = refCacheRef.current;
@@ -586,15 +611,18 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       if (docRef.current !== doc) return;
       setRefGeoms(geoms);
       setState(st);
+      freshStateRef.current = { doc, st };
       const ex = opts.explode ?? explode;
       const view = ex.view !== null && ex.view < st.explodedViews.length ? ex.view : null;
-      const tess = await doc.tessellate({
-        params: MESH_PARAMS,
-        // Cached meshes with levels of detail: lightweight documents and the panel's choice.
-        lod: largeCacheRef.current || st.pendingGeometry > 0,
-        skip: Object.keys(meshesRef.current),
-        ...(view !== null ? { view, progress: ex.progress } : {}),
-      });
+      const tess = await openProfile.time('tessellate', () =>
+        doc.tessellate({
+          params: MESH_PARAMS,
+          // Cached meshes with levels of detail: lightweight documents and the panel's choice.
+          lod: largeCacheRef.current || st.pendingGeometry > 0,
+          skip: Object.keys(meshesRef.current),
+          ...(view !== null ? { view, progress: ex.progress } : {}),
+        }),
+      );
       const used = new Set(tess.occurrences.map((o) => o.mesh).filter((k): k is string => !!k));
       const next: Record<string, KernelMesh> = {};
       for (const k of used) next[k] = tess.meshes[k] ?? meshesRef.current[k];
@@ -638,19 +666,24 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   );
 
   const takeSnapshot = useCallback(async (doc: AssemblyDoc) => {
-    const text = await doc.save();
+    const text = await openProfile.time('snapshot.save', () => doc.save());
     if (docRef.current !== doc) return;
     snapshotRef.current = text;
-    const st = await doc.state();
+    // The refresh that follows an edit has just read the state; read it again only when it did not.
+    const fresh = freshStateRef.current;
+    freshStateRef.current = null;
+    const st = fresh && fresh.doc === doc ? fresh.st : await openProfile.time('snapshot.state', () => doc.state());
     if (docRef.current !== doc) return;
     if (baselineRef.current) {
       baselineRef.current = false;
       savedRef.current = text;
     }
-    journal.commit(text, JSON.stringify(st.history));
-    hostRef.current.onChange?.(
-      { kind: 'assembly', name: `${(st.edit.depth > 0 ? st.edit.root : st.name) || 'assembly'}.bcasm.json`, text, parts: partsRef.current, journal: packJournal(journal.record(), text) },
-      text !== savedRef.current,
+    await openProfile.time('snapshot.journal', () => journal.commit(text, JSON.stringify(st.history)));
+    await openProfile.time('snapshot.host', () =>
+      hostRef.current.onChange?.(
+        { kind: 'assembly', name: `${(st.edit.depth > 0 ? st.edit.root : st.name) || 'assembly'}.bcasm.json`, text, parts: partsRef.current, journal: packJournal(journal.record(), text) },
+        text !== savedRef.current,
+      ),
     );
   }, []);
 
@@ -670,6 +703,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
         const doc = docRef.current;
         if (!doc) return false;
         try {
+          freshStateRef.current = null;
           await action(doc);
           setError(null);
           setInterference(null);
@@ -945,6 +979,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     const next = addToLibrary(browserStorage(), userLibraryRef.current, item);
     await kernel.root.registerPartSource(item.source, item.text);
     setUserLibrary(next);
+    // A part inserted from this library item before is compared with the new text of its file (state.externalChanges).
+    if (docRef.current) await run(() => undefined);
   };
 
   /** Items of a library file, checked by the kernel; the library is stored first, so a refusal of the storage changes nothing. */
@@ -1012,13 +1048,17 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   };
 
   const onOpen = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = await readFiles(e.target.files);
+    openProfile.begin();
+    await kernelRef.current?.root.resetCallTimings();
+    const files = await openProfile.time('readFiles', () => readFiles(e.target.files));
     e.target.value = '';
     if (!kernel || files.length === 0) return;
     try {
-      await registerLibrary(kernel.root);
-      // Every chosen file is available as a subassembly source; the first one is opened.
-      for (const f of files) if (!f.bytes) await registerSource(kernel.root, f.name, f.text);
+      await openProfile.time('registerSources', async () => {
+        await registerLibrary(kernel.root);
+        // Every chosen file is available as a subassembly source; the first one is opened.
+        for (const f of files) if (!f.bytes) await registerSource(kernel.root, f.name, f.text);
+      });
       const opened = files[0].file;
       if (!opened) throw new Error(t('exchange.unknownFormat', { name: files[0].name }));
       const stored = opened.journal ? unpackJournal(opened.journal, opened.text) : null;
@@ -1040,7 +1080,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
         // The report of loading the base (sources that are missing); a snapshot load replaced it.
         report = loadReportRef.current ?? (await r.client.root.loadDocument(opened.text, loadOptionsOf(opened.text))).report;
       } else {
-        const loaded = await kernel.root.loadDocument(opened.text, loadOptionsOf(opened.text));
+        const loaded = await openProfile.time('loadDocument', () => kernel.root.loadDocument(opened.text, loadOptionsOf(opened.text)));
         setLargeCache(loadOptionsOf(opened.text).lightweight);
         setExcluded(null);
         doc = loaded.document;
@@ -1049,7 +1089,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       partsRef.current = [];
       baselineRef.current = restored !== null;
       replaceDocument(doc, opened.text, true, restored?.record ?? null);
-      await run(() => undefined, { explode: { view: null, progress: 0 } });
+      await openProfile.time('refresh', () => run(() => undefined, { explode: { view: null, progress: 0 } }));
       const missing = report.sources.filter((s) => s.status === 'Missing' || s.status === 'AssemblyMissing');
       if (missing.length) setError({ code: t('assembly.sourceError'), message: missing.map((s) => `${s.source}: ${s.message}`).join('; ') });
       else setError(null);
@@ -1169,18 +1209,45 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   const onReloadSource = (definition: number) => {
     void run((d) => d.reloadSubassembly(definition));
   };
+  /** The file of a part changed: its geometry, cache and mates are renewed as one undo step. */
+  const onReloadPart = (definition: number) => {
+    void run((d) => d.reloadPart(definition));
+  };
 
   // A file of an external subassembly changed in another open editor: its text replaces the registered one.
   const [laterSources, setLaterSources] = useState<string[]>([]);
+  const registeredPartsRef = useRef(new Map<string, string>());
   const siblingKey = (siblingFiles ?? []).map((f) => `${f.name}\n${f.text.length}\n${hashText(f.text)}`).join('\u0000');
+  const partsKey = (partLibrary ?? []).map((p) => `${p.name}\n${p.text.length}\n${hashText(p.text)}`).join('\u0000');
   useEffect(() => {
-    if (!kernel || !state || !siblingFiles?.length) return;
+    if (!kernel || !state || (!siblingFiles?.length && !partLibrary?.length)) return;
     const sources = [...new Set(state.definitions.filter((d) => d.external && d.assemblySource).map((d) => d.assemblySource!))];
-    const stem = (n: string) => n.replace(/^.*[\\/]/, '').replace(/(\.bcasm)?\.json$/i, '');
+    const stem = (n: string) => n.replace(/^.*[\\/]/, '').replace(/(\.bcasm|\.part)?\.json$/i, '');
     let changed = false;
     void (async () => {
+      // Part files: the open part documents (and the files of the library) replace the registered text of the part of
+      // the same name; the change of the file is then found by the hash (state.externalChanges) and offered as an update.
+      for (const def of state.definitions) {
+        const src = def.partSource;
+        if (!src) continue;
+        const open = (partLibrary ?? []).find((p) => stem(p.name) === stem(src));
+        if (!open) continue;
+        // The text registered so far: what this effect registered last, else the text the part was inserted from.
+        const known = registeredPartsRef.current.get(src) ?? partsRef.current.find((p) => p.definition === def.id)?.text;
+        if (known === open.text) {
+          registeredPartsRef.current.set(src, open.text);
+          continue;
+        }
+        registeredPartsRef.current.set(src, open.text);
+        try {
+          await kernel.root.registerPartSource(src, open.text);
+          changed = true;
+        } catch {
+          /* not a part document: ignored */
+        }
+      }
       for (const src of sources) {
-        const sib = siblingFiles.find((f) => stem(f.name) === stem(src));
+        const sib = (siblingFiles ?? []).find((f) => stem(f.name) === stem(src));
         if (!sib) continue;
         const known = registeredRef.current.get(src);
         if (known === sib.text) continue;
@@ -1195,7 +1262,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       if (changed) await run(() => undefined);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [siblingKey, kernel, state?.definitions.length]);
+  }, [siblingKey, partsKey, kernel, state?.definitions.length]);
 
   // ---------------------------------------------------------------- project files (docs/assembly/EXCHANGE.md)
   const [projectSet, setProjectSet] = useState<ProjectSet | null>(null);
@@ -1339,6 +1406,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     },
     fail,
   });
+  const motionRef = useRef(motion);
+  motionRef.current = motion;
   const videoFormats = useMemo(() => browserVideoFormats(), []);
   const exportVideo = async (format: { mime: string; extension: 'webm' | 'mp4' }) => {
     const blob = await motion.exportVideo(format, state?.animation.fps ?? 30);
@@ -2057,6 +2126,10 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       worldToClient: (x, y, z) => viewportRef.current?.worldToClient(x, y, z) ?? null,
       faceClientPoint: (path, face) => viewportRef.current?.faceClientPoint(path, face) ?? null,
       idle: () => waitIdle(() => [kernelRef.current]),
+      motionFrames: {
+        plan: (fps, source) => motionRef.current!.framePlan(fps, source),
+        frame: (time, source) => motionRef.current!.frameImage(time, source),
+      },
       pickFace: async (path, index) => {
         await onPickRef.current?.({ path, kind: 'face', index, point: [0, 0, 0] } as AssemblyPick);
       },
@@ -2068,6 +2141,14 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       },
       addMate: async (spec) => {
         await run((d) => d.addMate(spec));
+      },
+      setViewCamera: (camera) => viewportRef.current?.setCamera(camera),
+      setConfiguration: async (id, configuration) => {
+        await run((d) => d.setOccurrence(id, { configuration }));
+      },
+      openProfile: async () => ({ page: openProfile.report(), worker: (await kernelRef.current?.root.callTimings()) ?? [] }),
+      setAnimation: async (animation) => {
+        await run((d) => d.setAnimation(animation));
       },
       faces: async (path) => {
         const doc = docRef.current;
@@ -2256,11 +2337,17 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
           {state.externalChanges
             .filter((c) => (c.state === 'Changed' || c.state === 'Conflict' || c.state === 'Missing') && !laterSources.includes(c.source))
             .map((c) => (
-              <span key={c.definition} data-testid={`external-change-${c.definition}`} data-state={c.state}>
-                {t(`assembly.edit.change.${c.state}`, { name: c.name, source: c.source })}{' '}
+              <span key={c.definition} data-testid={`external-change-${c.definition}`} data-state={c.state} data-kind={c.kind}>
+                {c.kind === 'part'
+                  ? t(c.state === 'Conflict' ? 'assembly.large.partConflict' : 'assembly.large.partChanged', { name: c.name, source: c.source })
+                  : t(`assembly.edit.change.${c.state}`, { name: c.name, source: c.source })}{' '}
                 {c.state !== 'Missing' && (
-                  <button type="button" data-testid={`reload-${c.definition}`} onClick={() => onReloadSource(c.definition)}>
-                    {t('assembly.edit.reload')}
+                  <button
+                    type="button"
+                    data-testid={`reload-${c.definition}`}
+                    onClick={() => (c.kind === 'part' ? onReloadPart(c.definition) : onReloadSource(c.definition))}
+                  >
+                    {c.kind === 'part' ? t('assembly.large.updateCache') : t('assembly.edit.reload')}
                   </button>
                 )}
                 <button type="button" data-testid={`later-${c.definition}`} onClick={() => setLaterSources((l) => [...l, c.source])}>
@@ -2826,6 +2913,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               onSaveRepresentation={(name, rules) => void run((d) => d.setRepresentation({ name, rules }))}
               onRemoveRepresentation={(id) => void run((d) => d.removeRepresentation(id))}
               onShrinkwrap={(occurrence, rules, minFeature) => void run((d) => d.shrinkwrap(occurrence, { rules, minFeature }))}
+              onReloadPart={onReloadPart}
+              onUpdateShell={(definition) => void run((d) => d.updateShrinkwrap(definition))}
               onExportSupplier={(rules, minFeature) =>
                 void run(async (d) => {
                   const r = await d.exportSupplierStep({ rules, minFeature });

@@ -25,13 +25,13 @@ import { rayPlane } from './assemblyMath';
 import type { MeasureOverlay } from '../kernel/KernelViewport';
 import { shouldReframeInstances } from '../kernel/autoFrame';
 import { InstanceBatches } from './batches';
+import { boxSelectPart } from './boxParts';
+import { openProfile } from './openProfile';
 import { shouldBatch } from './lod';
 import { buildReferenceMesh, referenceMeshHit } from '../kernel/referenceMeshObject';
 import type { MeshPick, ReferenceMeshDisplay } from '../kernel/referenceMeshObject';
 import type { V3 } from './assemblyMath';
 import {
-  boxFaces,
-  boxEdges,
   boxKind,
   defaultFilter,
   edgeAllowed,
@@ -418,9 +418,12 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
       if (batches.update(camera, renderer.domElement.clientHeight)) {
         const st = batches.stats;
         renderer.domElement.parentElement?.setAttribute('data-batches', `${st.items},${st.drawn},${st.culled}`);
+        // Edge segments of the drawn instanced parts (the culled ones are not counted).
+        renderer.domElement.parentElement?.setAttribute('data-batch-edges', String(st.edges));
         renderer.domElement.parentElement?.setAttribute('data-lod', st.levels.join(','));
       }
       renderer.render(scene, camera);
+      openProfile.mark('frame');
       // Time of the last frame on the page thread (distribution of the batches and draw calls).
       renderer.domElement.parentElement?.setAttribute('data-render-ms', (performance.now() - started).toFixed(1));
       const label = stateRef.current?.label;
@@ -725,23 +728,19 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
       const kind = boxKind(start, { x: e.clientX });
       const rect = normalizeRect(start, { x: e.clientX, y: e.clientY });
       const result: AssemblyBoxResult = { faces: [], edges: [], components: [] };
-      // The box test needs the parts themselves, also the instanced ones.
-      for (const key of [...state.batched.keys()]) materialise(key);
+      // The mesh and the world matrix are all the test needs, so the instanced parts keep their instancing
+      // (nothing is created for them); their box is tested first.
       for (const inst of state.instances.values()) {
         const mesh = meshesRef.current[inst.meshKey];
         if (!mesh) continue;
         inst.group.updateMatrixWorld();
-        const m = inst.group.matrixWorld;
-        const proj = (x: number, y: number, z: number) => project(new THREE.Vector3(x, y, z).applyMatrix4(m));
-        if (mode === 'face') {
-          for (const index of boxFaces(mesh, proj, rect, kind, cb.current.filter)) result.faces.push({ path: inst.path, index });
-        } else if (mode === 'edge') {
-          for (const index of boxEdges(mesh, proj, rect, kind, cb.current.filter)) result.edges.push({ path: inst.path, index });
-        } else if (mode === 'component') {
-          const total = mesh.faceSpans.length / 3;
-          const found = boxFaces(mesh, proj, rect, kind).length;
-          if (total > 0 && (kind === 'inside' ? found === total : found > 0)) result.components.push(inst.path);
-        }
+        boxSelectPart(result, mode, inst.path, mesh, inst.group.matrixWorld, project, rect, kind, cb.current.filter, false);
+      }
+      const matrix = new THREE.Matrix4();
+      for (const part of state.batched.values()) {
+        const mesh = part.mesh ? meshesRef.current[part.mesh] : undefined;
+        if (!mesh) continue;
+        boxSelectPart(result, mode, part.path, mesh, matrix.fromArray(part.world.matrix), project, rect, kind, cb.current.filter, true);
       }
       cb.current.onBoxSelect?.(result, selectOp(e), kind);
     };
@@ -942,8 +941,10 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
     if (!state) return;
     // Large assemblies: parts without a state of their own are drawn instanced.
     const batching = (activeOccurrence === null || activeOccurrence === undefined) && shouldBatch(parts.map((p) => p.mesh));
-    const own = new Set<string>(selected.map((r) => pathKey(r.path)));
-    for (const k of Object.keys(highlights)) own.add(k);
+    // A part with a selected face or edge needs its own objects (draw groups, overlay lines); a selected or
+    // highlighted component as a whole keeps its instancing and is coloured per instance.
+    const own = new Set<string>(selected.filter((r) => r.index !== undefined).map((r) => pathKey(r.path)));
+    const wholeSelected = new Set<string>(selected.filter((r) => r.index === undefined).map((r) => pathKey(r.path)));
     for (const [k, v] of Object.entries(display ?? {})) if (v.opacity < 1 || v.style !== 'shaded') own.add(k);
     const items = [];
     state.batched.clear();
@@ -958,7 +959,16 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
         if (shownState && !shownState.visible) continue;
         const c = part.color;
         const base = c ? new THREE.Color(c[0], c[1], c[2]).getHex() : BASE_COLOR;
-        items.push({ key, path: part.path, meshKey: part.mesh, matrix: part.world.matrix, color: partColors?.[key] ?? shownState?.color ?? base });
+        const mark = highlights[key] ?? (wholeSelected.has(key) ? 'selected' : undefined);
+        items.push({
+          key,
+          path: part.path,
+          meshKey: part.mesh,
+          matrix: part.world.matrix,
+          color: mark ? HIGHLIGHT_COLORS[mark] : partColors?.[key] ?? shownState?.color ?? base,
+          // The display state "shaded" hides the edges, as it does for the parts with their own objects.
+          edges: !(shownState && shownState.style === 'shaded'),
+        });
         continue;
       }
       wanted.add(key);
@@ -991,6 +1001,7 @@ const AssemblyViewport: React.FC<AssemblyViewportProps> = ({
       }
     }
     state.batches.set(items, meshes);
+    if (items.length > 0 || state.instances.size > 0) openProfile.mark('viewportEffect');
     if (!state.framed && (state.instances.size > 0 || items.length > 0)) state.framed = frame(state);
     else if (state.framed && added.length > 0) {
       // An operation added instances (a pattern, fasteners) the camera does not show: show all.

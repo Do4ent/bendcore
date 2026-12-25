@@ -6,7 +6,10 @@
 // the video of the animation is recorded in the browser (WebM).
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import { execFile } from 'child_process';
+import fs from 'fs';
 import path from 'path';
+import { inflateSync } from 'zlib';
 
 const root = path.resolve(__dirname, '../..');
 const fixture = path.join(root, 'tests/assembly-fixtures/block.json');
@@ -191,4 +194,144 @@ test('motion: motor on the distance mate, graphs, collision report, keyframes, p
 
   // The motor is one undo step; the study and the animation edits too.
   await expect.poll(async () => (await pageState(page)).state!.history.undoLabel).toBeTruthy();
+});
+
+// ---- PNG frames of the animation by scripts/render_motion_frames.mjs (docs/assembly/MOTION.md, section 7)
+
+/** Size from the IHDR chunk of a PNG file. */
+function pngSize(buf: Buffer): { width: number; height: number } {
+  expect(buf.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+  expect(buf.subarray(12, 16).toString('ascii')).toBe('IHDR');
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+}
+
+/** RGBA pixels of an 8-bit RGB/RGBA PNG (the five filters, no interlace): the test needs no PNG package. */
+function decodePng(buf: Buffer): { width: number; height: number; rgba: Uint8Array } {
+  const { width, height } = pngSize(buf);
+  const colorType = buf[25];
+  expect(buf[24]).toBe(8);
+  expect([2, 6]).toContain(colorType);
+  expect(buf[28]).toBe(0);
+  const bpp = colorType === 6 ? 4 : 3;
+  const idat: Buffer[] = [];
+  for (let at = 8; at < buf.length; ) {
+    const length = buf.readUInt32BE(at);
+    if (buf.subarray(at + 4, at + 8).toString('ascii') === 'IDAT') idat.push(buf.subarray(at + 8, at + 8 + length));
+    at += 12 + length;
+  }
+  const raw = inflateSync(Buffer.concat(idat));
+  const stride = width * bpp;
+  const out = new Uint8Array(height * stride);
+  for (let y = 0; y < height; ++y) {
+    const filter = raw[y * (stride + 1)];
+    for (let x = 0; x < stride; ++x) {
+      const value = raw[y * (stride + 1) + 1 + x];
+      const left = x >= bpp ? out[y * stride + x - bpp] : 0;
+      const up = y > 0 ? out[(y - 1) * stride + x] : 0;
+      const upLeft = y > 0 && x >= bpp ? out[(y - 1) * stride + x - bpp] : 0;
+      let predictor = 0;
+      if (filter === 1) predictor = left;
+      else if (filter === 2) predictor = up;
+      else if (filter === 3) predictor = (left + up) >> 1;
+      else if (filter === 4) {
+        const p = left + up - upLeft;
+        const pa = Math.abs(p - left);
+        const pb = Math.abs(p - up);
+        const pc = Math.abs(p - upLeft);
+        predictor = pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft;
+      }
+      out[y * stride + x] = (value + predictor) & 255;
+    }
+  }
+  const rgba = new Uint8Array(width * height * 4);
+  for (let i = 0; i < width * height; ++i) {
+    rgba[i * 4] = out[i * bpp];
+    rgba[i * 4 + 1] = out[i * bpp + 1];
+    rgba[i * 4 + 2] = out[i * bpp + 2];
+    rgba[i * 4 + 3] = bpp === 4 ? out[i * bpp + 3] : 255;
+  }
+  return { width, height, rgba };
+}
+
+/** Centroid (x, y) of the pixels that differ from the corner pixel (the background), and their number. */
+function centroidOfModel(png: { width: number; height: number; rgba: Uint8Array }): { x: number; y: number; count: number } {
+  const [r, g, b] = [png.rgba[0], png.rgba[1], png.rgba[2]];
+  let sx = 0;
+  let sy = 0;
+  let n = 0;
+  for (let y = 0; y < png.height; ++y)
+    for (let x = 0; x < png.width; ++x) {
+      const i = (y * png.width + x) * 4;
+      if (Math.abs(png.rgba[i] - r) + Math.abs(png.rgba[i + 1] - g) + Math.abs(png.rgba[i + 2] - b) > 24) {
+        sx += x;
+        sy += y;
+        ++n;
+      }
+    }
+  return { x: sx / Math.max(n, 1), y: sy / Math.max(n, 1), count: n };
+}
+
+test('motion frames: the script writes the PNG files of the animation, size of the canvas, uniform motion', async ({ page, baseURL }, info) => {
+  test.setTimeout(420_000);
+  await page.goto('/');
+  await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
+  await page.getByTestId('insert-part-input').setInputFiles(fixture);
+  await expect.poll(async () => (await pageState(page)).state?.occurrences.length).toBe(1);
+  const id = (await pageState(page)).state!.occurrences[0].id;
+  // The block 80 x 60 x 20 slides along x by 400 mm in 2 s, symmetrically about the axis of the fixed camera (it looks
+  // along +y from 1200 mm): the motion is parallel to the screen plane and uniform.
+  const T = 2;
+  const FPS = 4;
+  const camera = { position: [0, -1200, 10] as [number, number, number], target: [0, 0, 10] as [number, number, number], up: [0, 0, 1] as [number, number, number], fov: 35 };
+  const key = (time: number, x: number) => ({
+    time,
+    label: `t${time}`,
+    ease: 'linear' as const,
+    placements: [{ occurrence: id, placement: { position: [x - 40, -30, 0] as [number, number, number], rotation: [0, 0, 0, 1] as [number, number, number, number] } }],
+    visibility: [{ occurrence: id, visible: true }],
+    camera,
+    explode: { view: -1, progress: 0 },
+  });
+  await page.evaluate(([a, b, fps]) => window.bendcoreAssembly!.setAnimation({ fps: fps as number, keyframes: [a, b] as never }), [key(0, -200), key(T, 200), FPS] as const);
+  await expect.poll(async () => (await pageState(page)).state!.animation.keyframes.length).toBe(2);
+  const download = page.waitForEvent('download', { timeout: 60_000 });
+  await page.getByTestId('save').click();
+  const saved = await (await download).path();
+  expect(saved).not.toBeNull();
+  const assemblyFile = info.outputPath('motion.bcasm.json');
+  fs.copyFileSync(saved!, assemblyFile);
+
+  const out = info.outputPath('frames');
+  const summary = await new Promise<string>((resolve, reject) => {
+    execFile(
+      'node',
+      [path.join(root, 'scripts/render_motion_frames.mjs'), '--assembly', assemblyFile, '--out', out, '--url', baseURL!],
+      { cwd: root, env: process.env, timeout: 360_000, maxBuffer: 1 << 24 },
+      (error, stdout, stderr) => (error ? reject(new Error(`${error.message}\n${stderr}`)) : resolve(stdout.trim().split('\n').pop()!)),
+    );
+  });
+  const result = JSON.parse(summary) as { frames: number; width: number; height: number; fps: number; duration: number };
+  expect(result.frames).toBe(Math.ceil(T * FPS) + 1);
+  expect(result.duration).toBeCloseTo(T, 9);
+  const files = fs.readdirSync(out).filter((f) => /^frame_\d+\.png$/.test(f)).sort();
+  expect(files).toHaveLength(Math.ceil(T * FPS) + 1);
+  expect(files[0]).toBe('frame_0001.png');
+  // Every PNG has the size of the canvas (IHDR): the one the script's page reports for its canvas. The layout of that
+  // page may differ from this one (notices, panels), so the size of this page's canvas is not the reference.
+  for (const f of files) expect(pngSize(fs.readFileSync(path.join(out, f)))).toEqual({ width: result.width, height: result.height });
+  expect(result.width).toBeGreaterThan(300);
+  expect(result.height).toBeGreaterThan(300);
+
+  // The centroid of the pixels of the block: uniform steps, and the middle frame is the half-sum of the extreme ones.
+  const centres = files.map((f) => centroidOfModel(decodePng(fs.readFileSync(path.join(out, f)))));
+  for (const c of centres) expect(c.count).toBeGreaterThan(500);
+  const first = centres[0].x;
+  const last = centres[centres.length - 1].x;
+  expect(Math.abs(last - first)).toBeGreaterThan(100);
+  const mid = centres[Math.floor(centres.length / 2)].x;
+  console.log(`[frames] ${files.length} files ${result.width}x${result.height}; centroid x of the first, middle, last frame ${first.toFixed(1)}, ${mid.toFixed(1)}, ${last.toFixed(1)} px (half-sum ${((first + last) / 2).toFixed(1)}); step ${((last - first) / (files.length - 1)).toFixed(2)} px`);
+  expect(Math.abs(mid - (first + last) / 2)).toBeLessThanOrEqual(2);
+  centres.forEach((c, k) => expect(Math.abs(c.x - (first + ((last - first) * k) / (centres.length - 1)))).toBeLessThanOrEqual(5));
+  // The camera does not move and the block stays at the same height of the screen.
+  for (const c of centres) expect(Math.abs(c.y - centres[0].y)).toBeLessThanOrEqual(2);
 });

@@ -3212,6 +3212,7 @@ export const KERNEL_TEMPLATES: readonly (readonly [string, string])[] = [
   ['hsNoNames', 'hole series: part \'{name}\' has no element names'],
   ['hsLink', 'a hole series link needs a series id and the role clearance or tapped'],
   ['hsFileLink', 'hole series link of \'{name}\' is not valid'],
+  ['swGone', 'the component wrapped by \'{name}\' is gone'],
   ['sfStandard', 'smart fastener: \'{name}\' is not a bolt or screw standard'],
   ['sfPartStandard', 'smart fastener: \'{name}\' is not a standard of this part'],
   ['sfNut', 'smart fastener: all holes of the series are through: choose a nut'],

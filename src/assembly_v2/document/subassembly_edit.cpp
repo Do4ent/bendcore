@@ -89,26 +89,31 @@ void AssemblyDocument::sourceSaved(const std::string& source, std::string_view t
     pendingSources_.erase(source);
     const std::uint64_t hash = sourceTextHash(text);
     for (Definition& d : definitions_)
-        if (d.kind == DefinitionKind::Assembly && !d.external && !d.source.empty() &&
-            splitConfigurationSource(d.source).first == source)
-            d.sourceHash = hash;
+        if (!d.removed && !d.external && !d.source.empty() && splitConfigurationSource(d.source).first == source)
+            d.sourceHash = hash;  // an external subassembly or a part with the same file
 }
 
 std::vector<ExternalSourceChange> AssemblyDocument::externalSourceChanges(const LoadOptions& options,
                                                                           bool includeUnchanged) const {
     std::vector<ExternalSourceChange> out;
     for (const Definition& d : definitions_) {
-        if (d.kind != DefinitionKind::Assembly || d.external || d.source.empty()) continue;
+        if (d.removed || d.external || d.source.empty()) continue;
+        const bool part = d.kind == DefinitionKind::Part;
+        // Parts: the file is read as text only (never parsed); without a reader, or when the saved file has no
+        // hash (format before v36), there is nothing to compare with: the part is not reported.
+        if (part && (!options.partText || d.sourceHash == 0)) continue;
         ExternalSourceChange c;
         c.definition = d.id;
         c.name = d.name;
+        c.kind = d.kind;
         c.source = splitConfigurationSource(d.source).first;
         const bool local = pendingSources_.count(c.source) > 0;
         bool changed = false;
-        if (!options.assemblies) {
+        const AssemblySourceReader& reader = part ? options.partText : options.assemblies;
+        if (!reader) {
             c.state = ExternalSourceState::Missing;
             c.message = "no reader for subassembly documents";
-        } else if (auto text = options.assemblies(c.source); !text) {
+        } else if (auto text = reader(c.source); !text) {
             c.state = ExternalSourceState::Missing;
             c.message = "cannot read '" + c.source + "': " + text.error().message;
         } else {
