@@ -2860,9 +2860,11 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
                 setProjectSet({ root, files, inspection: await k.projectInspect(files), changed: [] });
                 await openProjectSet(k, files, root);
               })}
-              onExportStepSet={() => void onProject(async () => {
+              onExportStepSet={(pmi) => void onProject(async () => {
                 const stem = rootFileName(state.name).replace(/\.bcasm\.json$/, '');
-                for (const f of await docRef.current!.exportStepSet({ stem })) downloadData(f.name, f.data, 'application/step');
+                const { files, warnings } = await docRef.current!.exportStepSetReport({ stem, pmi });
+                for (const f of files) downloadData(f.name, f.data, 'application/step');
+                if (warnings.length) setNotice(warnings.join('; '));
               })}
               onImportStepSet={(files) => void onProject(async (k) => {
                 const main = stepSetMain(files);

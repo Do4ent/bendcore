@@ -4,6 +4,7 @@
 import { expect, test } from '@playwright/test';
 import type { Download, Page } from '@playwright/test';
 import fs from 'fs';
+import { execFileSync } from 'child_process';
 import path from 'path';
 
 const root = path.resolve(__dirname, '../..');
@@ -86,4 +87,121 @@ test('pack and unpack, references, STEP file set, STEP by display state and glTF
   await expect(page.getByTestId('project-display-state')).toHaveValue('Open');
   const step = await downloadOf(page, 'project-step-state');
   expect(step.bytes.toString()).toContain("PRESENTATION_LAYER_ASSIGNMENT('Open'");
+});
+
+// ---------------------------------------------------------------- project folder (F9, question 44)
+
+/**
+ * A folder handle in the page: files of the in-memory map `window.__folderFiles` (path -> text), the
+ * writes and removals are logged in `window.__folderLog`. The real dialog of the browser is not driven
+ * in headless runs, so the picker returns this handle.
+ */
+const FAKE_PICKER = `
+  window.__folderFiles = window.__folderFiles || {};
+  window.__folderLog = { writes: [], removed: [] };
+  function entryOf(prefix, name, files) {
+    const path = prefix + name;
+    return {
+      kind: 'file', name,
+      async getFile() {
+        const text = files[path];
+        return { name, text: async () => text, arrayBuffer: async () => new TextEncoder().encode(text).buffer };
+      },
+      async createWritable() {
+        return { async write(data) { files[path] = typeof data === 'string' ? data : new TextDecoder().decode(data); window.__folderLog.writes.push(path); }, async close() {} };
+      },
+    };
+  }
+  function directoryOf(name, prefix, files) {
+    return {
+      kind: 'directory', name,
+      async *values() {
+        const seen = new Set();
+        for (const path of Object.keys(files)) {
+          if (!path.startsWith(prefix)) continue;
+          const rest = path.slice(prefix.length);
+          const slash = rest.indexOf('/');
+          if (slash < 0) yield entryOf(prefix, rest, files);
+          else if (!seen.has(rest.slice(0, slash))) { seen.add(rest.slice(0, slash)); yield directoryOf(rest.slice(0, slash), prefix + rest.slice(0, slash) + '/', files); }
+        }
+      },
+      async getDirectoryHandle(child) { return directoryOf(child, prefix + child + '/', files); },
+      async getFileHandle(child) { return entryOf(prefix, child, files); },
+      async removeEntry(child) { delete files[prefix + child]; window.__folderLog.removed.push(prefix + child); },
+      async queryPermission() { return 'granted'; },
+      async requestPermission() { return 'granted'; },
+    };
+  }
+  window.showDirectoryPicker = async () => directoryOf('project', '', window.__folderFiles);
+`;
+
+/** The files of a ZIP (stored or deflated), read with Python's zipfile. */
+function unzip(archive: string): Record<string, string> {
+  const script = 'import sys, json, zipfile\nz = zipfile.ZipFile(sys.argv[1])\nprint(json.dumps({n: z.read(n).decode("utf-8") for n in z.namelist()}))';
+  return JSON.parse(execFileSync('python3', ['-I', '-c', script, archive], { encoding: 'utf8', maxBuffer: 1 << 28 }));
+}
+
+test('project folder: open, rename a part, write exactly the two changed files, old file removed only after confirmation', async ({ page }, info) => {
+  await page.addInitScript(FAKE_PICKER);
+  await page.goto('/');
+  await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
+  await page.getByTestId('insert-part-input').setInputFiles(fixture('block.json'));
+  await expect.poll(async () => (await occurrences(page))?.length).toBe(1);
+  await page.getByTestId('insert-part-input').setInputFiles(fixture('shaft.json'));
+  await expect.poll(async () => (await occurrences(page))?.length).toBe(2);
+  const names = await occurrences(page);
+  await page.getByTestId('tab-project').click();
+  await page.getByTestId('project-gather').click();
+  const zip = await downloadOf(page, 'project-pack');
+  const files = unzip(zip.path);
+  expect(Object.keys(files)).toEqual(expect.arrayContaining(['block.json', 'shaft.json']));
+  expect(Object.keys(files).filter((p) => p.endsWith('.bcasm.json'))).toHaveLength(1);
+
+  // The folder is on the page; the assembly is emptied and reopened from the folder.
+  await page.evaluate((f) => { (window as unknown as { __folderFiles: Record<string, string> }).__folderFiles = f; }, files);
+  await page.getByTestId('assembly-new').click();
+  await expect.poll(async () => (await occurrences(page))?.length).toBe(0);
+  await page.getByTestId('tab-project').click();
+  await page.getByTestId('project-open-folder').click();
+  await expect.poll(async () => occurrences(page)).toEqual(names);
+  expect((await pageState(page)).error).toBeNull();
+  await expect(page.getByTestId('project-folder-name')).toContainText('project');
+  await expect(page.getByTestId('project-write-folder')).toBeDisabled();
+
+  // Rename the part file: the new file and the assembly (with the new reference) are the changed ones.
+  const row = page.locator('[data-testid="project-files"] tr[data-path="block.json"]');
+  await row.locator('input').fill('plate.json');
+  await row.getByRole('button').click();
+  await expect(page.getByTestId('project-write-folder')).toBeEnabled();
+  await page.getByTestId('project-write-folder').click();
+  await expect.poll(async () => page.evaluate(() => (window as unknown as { __folderLog: { writes: string[] } }).__folderLog.writes.length)).toBe(2);
+  const log = await page.evaluate(() => (window as unknown as { __folderLog: { writes: string[]; removed: string[] } }).__folderLog);
+  expect([...log.writes].sort()).toEqual(['plate.json', Object.keys(files).find((p) => p.endsWith('.bcasm.json'))!].sort());
+  const folder = await page.evaluate(() => (window as unknown as { __folderFiles: Record<string, string> }).__folderFiles);
+  expect(folder['plate.json']).toBe(files['block.json']);
+  expect(folder[Object.keys(files).find((p) => p.endsWith('.bcasm.json'))!]).toContain('plate.json');
+  // The old file is still there and is only offered for removal.
+  expect(folder['block.json']).toBeDefined();
+  expect(log.removed).toEqual([]);
+  await expect(page.getByTestId('project-obsolete')).toContainText('block.json');
+  await page.getByTestId('project-obsolete-ask').click();
+  await page.getByTestId('project-obsolete-keep').click();
+  expect(await page.evaluate(() => (window as unknown as { __folderFiles: Record<string, string> }).__folderFiles['block.json'])).toBeDefined();
+  await page.getByTestId('project-obsolete-ask').click();
+  await page.getByTestId('project-obsolete-confirm').click();
+  await expect.poll(async () => page.evaluate(() => (window as unknown as { __folderLog: { removed: string[] } }).__folderLog.removed)).toEqual(['block.json']);
+  await expect(page.getByTestId('project-obsolete')).toHaveCount(0);
+  info.annotations.push({ type: 'note', description: 'the real folder dialog is not driven in headless runs' });
+});
+
+test('project folder: without showDirectoryPicker there are no folder buttons and the file path stays', async ({ page }) => {
+  await page.addInitScript('delete window.showDirectoryPicker;');
+  await page.goto('/');
+  await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
+  await page.getByTestId('tab-project').click();
+  await expect(page.getByTestId('project-panel')).toBeVisible();
+  await expect(page.getByTestId('project-open-folder')).toHaveCount(0);
+  await expect(page.getByTestId('project-write-folder')).toHaveCount(0);
+  await expect(page.getByTestId('project-folder-input')).toHaveCount(1);
+  await expect(page.getByTestId('project-files-input')).toHaveCount(1);
 });

@@ -251,6 +251,7 @@ export const LONG_OPERATIONS: Record<string, string> = {
   interference: 'interference',
   exportStep: 'export',
   exportStepSet: 'export',
+  exportStepSetReport: 'export',
   importStepSet: 'load',
   projectPack: 'export',
   projectUnpack: 'load',

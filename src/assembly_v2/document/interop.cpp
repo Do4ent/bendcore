@@ -132,15 +132,22 @@ Result<std::string> AssemblyDocument::exportStepDisplay(const DisplayExportOptio
 }
 
 Result<std::vector<kernel::StepFile>> AssemblyDocument::exportStepSet(const std::string& stem,
-                                                                      const kernel::AssemblyWriteOptions& options) const {
-    auto x = toXcaf();
+                                                                      const kernel::AssemblyWriteOptions& options, bool pmi,
+                                                                      std::vector<std::string>* warnings) const {
+    if (pmi && options.schema != kernel::StepSchema::AP242)
+        return Error{ErrorCode::InvalidInput, "PMI (dimensions) can be written only with the STEP AP242 schema"};
+    PmiExport exported;
+    auto x = toXcaf(nullptr, pmi ? &exported : nullptr);
     if (!x) return x.error();
+    if (warnings) *warnings = std::move(exported.warnings);
     return kernel::writeStepAssemblySet(x.value(), stem, options);
 }
 
 Result<AssemblyDocument> AssemblyDocument::importStepSet(const std::vector<kernel::StepFile>& files,
-                                                         const std::string& mainName) {
-    auto x = kernel::readStepAssemblySet(files, mainName);
+                                                         const std::string& mainName, bool pmi) {
+    kernel::StepSetReadOptions read;
+    read.pmi = pmi;
+    auto x = kernel::readStepAssemblySet(files, mainName, read);
     if (!x) return x.error();
     return fromXcaf(x.value());
 }

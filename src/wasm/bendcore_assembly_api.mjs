@@ -81,6 +81,15 @@ export class AssemblyDocumentHandle {
 
   /** STEP as a set of files with external references, the main file first: [{ name, data }]. */
   exportStepSet(options = {}) {
+    return this.#call('asmExportStepSet', options).files;
+  }
+
+  /**
+   * The same with the notes of the export: { files, warnings }. `options.pmi` writes the saved
+   * measurements of the parts as AP242 dimensions (nominal values); `warnings` names the parts
+   * whose dimensions could not be written.
+   */
+  exportStepSetReport(options = {}) {
     return this.#call('asmExportStepSet', options);
   }
 
@@ -1125,9 +1134,9 @@ export class AssemblyKernel {
   }
 
   /** Text of an external subassembly document by its source name (insertSubassembly, loadDocument). */
-  /** Document from a STEP file set ([{ path, data }], mainName the main file). */
-  importStepSet(files, mainName) {
-    return new AssemblyDocumentHandle(this.#module, unwrap(this.#module.asmImportStepSet(files, mainName)));
+  /** Document from a STEP file set ([{ path, data }], mainName the main file); `options.pmi` (default true) reads the dimensions into DefinitionInfo.importedDimensions. */
+  importStepSet(files, mainName, options = {}) {
+    return new AssemblyDocumentHandle(this.#module, unwrap(this.#module.asmImportStepSet(files, mainName, options)));
   }
 
   /** Files of a project ([{ path, data }]) with their kinds and every reference between them. */

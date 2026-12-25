@@ -46,7 +46,8 @@ add_library(bendcore_modeling_document STATIC
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/mate_references.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/external_references.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/publications.cpp
-  ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/analyses.cpp)
+  ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/analyses.cpp
+  ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/pmi_export.cpp)
 target_compile_features(bendcore_modeling_document PUBLIC cxx_std_20)
 target_include_directories(bendcore_modeling_document PUBLIC "${BENDCORE_MODELING_DOC_ROOT}/include")
 target_include_directories(bendcore_modeling_document PRIVATE "${BENDCORE_MODELING_DOC_ROOT}/third_party")

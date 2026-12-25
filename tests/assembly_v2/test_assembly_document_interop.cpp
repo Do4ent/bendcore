@@ -8,7 +8,15 @@
 #include <bendcore/kernel/mesh_formats.hpp>
 #include <bendcore/kernel/xcaf_io.hpp>
 #include <bendcore/modeling/basic_features.hpp>
+#include <bendcore/modeling/naming.hpp>
 #include <bendcore/modeling/part_document.hpp>
+
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
+#include <GeomAbs_SurfaceType.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
 
 #include <nlohmann/json.hpp>
 
@@ -392,3 +400,137 @@ TEST(AssemblyInterop, StepByDisplayState) {
 }
 
 }  // namespace
+
+// ------------------------------------------------------------------------------- PMI in a STEP set
+
+namespace {
+
+// Plate 80 x 60 x 20 with a through hole of diameter 12, as a part document with the saved
+// measurement "Width" between its faces x = 0 and x = 80.
+struct PmiPlate {
+    modeling::PartDocument document{modeling::partRegistry()};
+    static constexpr double volume = 80.0 * 60.0 * 20.0 - kPi * 36.0 * 20.0;
+};
+
+PmiPlate makePmiPlate(bool withMeasurement = true) {
+    PmiPlate plate;
+    modeling::PartDocument& doc = plate.document;
+    modeling::FeatureSpec box;
+    box.type = "Box";
+    box.id = "Base";
+    box.parameters = {{"length", "80"}, {"width", "60"}, {"height", "20"}};
+    EXPECT_TRUE(doc.addFeature(box).ok());
+    EXPECT_TRUE(doc.rebuild().failed.empty());
+    modeling::NamedShape shape = doc.finalShape();
+    TopoDS_Shape top;
+    for (TopExp_Explorer e(shape.shape(), TopAbs_FACE); e.More(); e.Next()) {
+        BRepAdaptor_Surface s(TopoDS::Face(e.Current()), false);
+        if (s.GetType() == GeomAbs_Plane && std::abs(s.Plane().Axis().Direction().Z()) > 0.9 && s.Plane().Location().Z() > 10.0)
+            top = e.Current();
+    }
+    auto topRef = modeling::makeReference(shape, top);
+    EXPECT_TRUE(topRef.ok());
+    modeling::FeatureSpec hole;
+    hole.type = "Hole";
+    hole.id = "Bore";
+    hole.parameters = {{"diameter", "12"}, {"x", "40"}, {"y", "30"}, {"z", "20"}};
+    hole.references = {{"face", {topRef.value()}}};
+    hole.options = {{"end", "through"}};
+    EXPECT_TRUE(doc.addFeature(hole).ok());
+    EXPECT_TRUE(doc.rebuild().failed.empty());
+    if (!withMeasurement) return plate;
+    shape = doc.finalShape();
+    std::vector<modeling::TopoReference> sides;
+    for (TopExp_Explorer e(shape.shape(), TopAbs_FACE); e.More(); e.Next()) {
+        BRepAdaptor_Surface s(TopoDS::Face(e.Current()), false);
+        if (s.GetType() == GeomAbs_Plane && std::abs(s.Plane().Axis().Direction().X()) > 0.9) {
+            auto r = modeling::makeReference(shape, e.Current());
+            EXPECT_TRUE(r.ok());
+            sides.push_back(r.value());
+        }
+    }
+    EXPECT_EQ(sides.size(), 2u);
+    EXPECT_TRUE(doc.addMeasurement(modeling::MeasurementType::Distance, sides[0], sides[1], "Width").ok());
+    // The wall of the bore: its radius (6) is written as the diameter 12.
+    TopoDS_Shape wall;
+    for (TopExp_Explorer e(shape.shape(), TopAbs_FACE); e.More(); e.Next()) {
+        if (BRepAdaptor_Surface(TopoDS::Face(e.Current()), false).GetType() == GeomAbs_Cylinder) wall = e.Current();
+    }
+    auto wallRef = modeling::makeReference(shape, wall);
+    EXPECT_TRUE(wallRef.ok());
+    EXPECT_TRUE(doc.addMeasurement(modeling::MeasurementType::Radius, wallRef.value(), std::nullopt, "Bore").ok());
+    return plate;
+}
+
+DefinitionId addPlate(AssemblyDocument& doc, modeling::PartDocument& part, const std::string& name) {
+    auto data = partDataFromDocument(static_cast<const modeling::PartDocument&>(part));
+    EXPECT_TRUE(data.ok());
+    data.value().document = std::make_shared<const std::string>(part.toJson().value());
+    return doc.addPart(name, data.value()).value();
+}
+
+double volumeOfShape(const TopoDS_Shape& shape) {
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(shape, props);
+    return props.Mass();
+}
+
+}  // namespace
+
+TEST(AssemblyInterop, StepSetWritesTheNominalDimensionsOfTheSavedMeasurements) {
+    PmiPlate plate = makePmiPlate();
+    AssemblyDocument doc("Unit");
+    const DefinitionId def = addPlate(doc, plate.document, "Plate");
+    ASSERT_TRUE(doc.addOccurrence(def, Transform::identity(), "plate"));
+    // The measurement is the stored one: 80 between the end faces, the hole is Ø12 by construction.
+    ASSERT_NEAR(volumeOfShape(doc.definition(def).shape), PmiPlate::volume, 1e-6 * PmiPlate::volume);
+
+    std::vector<std::string> warnings;
+    const auto set = doc.exportStepSet("unit", {k::StepSchema::AP242}, true, &warnings);
+    ASSERT_TRUE(set) << set.error().message;
+    EXPECT_TRUE(warnings.empty()) << (warnings.empty() ? "" : warnings.front());
+    const auto back = AssemblyDocument::importStepSet(set.value(), "unit.stp");
+    ASSERT_TRUE(back) << back.error().message;
+    const Definition* imported = nullptr;
+    for (const Definition& d : back.value().definitions())
+        if (d.kind == DefinitionKind::Part) imported = &d;
+    ASSERT_NE(imported, nullptr);
+    EXPECT_NEAR(volumeOfShape(imported->shape), PmiPlate::volume, 1e-6 * PmiPlate::volume);
+    ASSERT_EQ(imported->importedDimensions.size(), 2u);  // the two saved measurements, nothing else is invented
+    std::map<k::PmiDimensionType, double> byType;
+    for (const ImportedDimension& d : imported->importedDimensions) {
+        byType[d.type] = d.value;
+        EXPECT_FALSE(d.tolerance);  // the part stores no tolerances
+    }
+    ASSERT_TRUE(byType.count(k::PmiDimensionType::LinearDistance));
+    ASSERT_TRUE(byType.count(k::PmiDimensionType::Diameter));
+    EXPECT_NEAR(byType[k::PmiDimensionType::LinearDistance], 80.0, 1e-6);
+    EXPECT_NEAR(byType[k::PmiDimensionType::Diameter], 12.0, 1e-6);
+    const auto placed = back.value().placedParts();
+    ASSERT_TRUE(placed);
+    EXPECT_EQ(placed.value().size(), 1u);
+
+    // Without the option the result is what it was: no dimension in the files, none read back.
+    const auto plain = doc.exportStepSet("unit", {k::StepSchema::AP242});
+    ASSERT_TRUE(plain) << plain.error().message;
+    for (const k::StepFile& f : plain.value()) EXPECT_EQ(f.data.find("DIMENSIONAL_"), std::string::npos) << f.name;
+    const auto plainBack = AssemblyDocument::importStepSet(plain.value(), "unit.stp");
+    ASSERT_TRUE(plainBack) << plainBack.error().message;
+    for (const Definition& d : plainBack.value().definitions()) EXPECT_TRUE(d.importedDimensions.empty());
+    // PMI needs AP242.
+    EXPECT_EQ(doc.exportStepSet("unit", {k::StepSchema::AP214}, true).error().code, ErrorCode::InvalidInput);
+}
+
+TEST(AssemblyInterop, StepSetPmiOfAPartWithoutMeasurementsIsEmptyAndUnchanged) {
+    PmiPlate plate = makePmiPlate(false);
+    AssemblyDocument doc("Unit");
+    ASSERT_TRUE(doc.addOccurrence(addPlate(doc, plate.document, "Plate"), Transform::identity(), "plate"));
+    std::vector<std::string> warnings;
+    const auto withPmi = doc.exportStepSet("unit", {k::StepSchema::AP242}, true, &warnings);
+    const auto without = doc.exportStepSet("unit", {k::StepSchema::AP242});
+    ASSERT_TRUE(withPmi) << withPmi.error().message;
+    ASSERT_TRUE(without);
+    EXPECT_TRUE(warnings.empty());
+    ASSERT_EQ(withPmi.value().size(), without.value().size());
+    for (std::size_t i = 0; i < withPmi.value().size(); ++i) EXPECT_EQ(withPmi.value()[i].name, without.value()[i].name);
+}

@@ -37,7 +37,7 @@ export interface ProjectPanelProps {
   onOpenSet: () => void;
   onPack: (options: ProjectPackOptions) => void;
   onUnpack: (file: File) => void;
-  onExportStepSet: () => void;
+  onExportStepSet: (pmi: boolean) => void;
   onImportStepSet: (files: ProjectFile[]) => void;
   onExportStepState: (displayState: string, stateLayers: boolean) => void;
   onExportGltf: (binary: boolean) => void;
@@ -55,6 +55,7 @@ export const ProjectPanel: React.FC<ProjectPanelProps> = (props) => {
   const [allowMissing, setAllowMissing] = useState(false);
   const [display, setDisplay] = useState('');
   const [layers, setLayers] = useState(true);
+  const [pmi, setPmi] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
 
   const add = async (list: FileList | null) => {
@@ -241,7 +242,11 @@ export const ProjectPanel: React.FC<ProjectPanelProps> = (props) => {
       </label>
 
       <h4>{t('assembly.project.exchange')}</h4>
-      <button type="button" data-testid="project-step-set" disabled={disabled} onClick={props.onExportStepSet}>
+      <label className="as-field">
+        <input type="checkbox" checked={pmi} data-testid="project-step-set-pmi" onChange={(e) => setPmi(e.target.checked)} />
+        {t('assembly.project.stepSetPmi')}
+      </label>
+      <button type="button" data-testid="project-step-set" disabled={disabled} onClick={() => props.onExportStepSet(pmi)}>
         {t('assembly.project.stepSet')}
       </button>
       <label className="as-field">
@@ -258,6 +263,22 @@ export const ProjectPanel: React.FC<ProjectPanelProps> = (props) => {
           }}
         />
       </label>
+      {state.definitions.some((d) => d.importedDimensions?.length) && (
+        <table className="as-table" data-testid="project-imported-dimensions">
+          <caption>{t('assembly.project.importedDims')}</caption>
+          <tbody>
+            {state.definitions.flatMap((d) =>
+              (d.importedDimensions ?? []).map((dim, i) => (
+                <tr key={`${d.id}:${i}`} data-type={dim.type}>
+                  <td>{d.name}</td>
+                  <td>{t(`assembly.project.dim.${dim.type}` as MessageKey)}</td>
+                  <td>{dim.value}{dim.type === 'angle' ? '°' : ' mm'}</td>
+                </tr>
+              )),
+            )}
+          </tbody>
+        </table>
+      )}
       <label className="as-field">
         {t('assembly.project.displayState')}
         <select value={displayState} data-testid="project-display-state" onChange={(e) => setDisplay(e.target.value)}>
