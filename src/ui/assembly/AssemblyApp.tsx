@@ -253,6 +253,8 @@ declare global {
       pickFace(path: number[], index: number): Promise<void>;
       /** Moves a free component to `position` (a document edit; for the end-to-end tests of the context links). */
       moveComponent(id: number, position: [number, number, number]): Promise<void>;
+      /** The layout sketch as the document keeps it (JSON text; null without a layout; end-to-end tests of the editor). */
+      layoutSketch(): Promise<string | null>;
       /** Fixes a component (end-to-end tests of the adaptive parts). */
       fixComponent(id: number): Promise<void>;
       /** Adds a mate (end-to-end tests of the adaptive parts). */
@@ -2173,6 +2175,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       moveComponent: async (id, position) => {
         await run((d) => d.setOccurrence(id, { placement: { position } }));
       },
+      layoutSketch: async () => (await docRef.current?.layoutSketch()) ?? null,
       fixComponent: async (id) => {
         await run((d) => d.setComponent([id], { fixed: true }));
       },

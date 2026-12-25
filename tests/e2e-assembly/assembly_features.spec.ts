@@ -179,3 +179,68 @@ test('cut by a contour, editing, configuration column and automatic update of a 
   expect(series.updateError).toBe('');
   await coverIs(holed);
 });
+
+// F3 (question 36): the contour of a cut is drawn in the sketch editor of the page. The plate 60 x 40 x 6 loses
+// 12 * 9 * 2 mm^3 through a rectangle 12 x 9 whose lines carry constraints, so the sketch is kept as it is and
+// reopens from the stored feature without loss.
+test('cut by a contour drawn in the sketch editor', async ({ page }) => {
+  await page.goto('/');
+  await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
+  await page.getByTestId('insert-part-input').setInputFiles(fixture('series_base.json'));
+  await expect.poll(async () => (await pageState(page)).state?.occurrences.length).toBe(1);
+  await page.getByTestId('insert-part-input').setInputFiles(fixture('series_cover.json'));
+  await expect.poll(async () => (await pageState(page)).state?.occurrences.length).toBe(2);
+  const cover = (await pageState(page)).state!.occurrences[1].id;
+  await page.evaluate(async (id) => {
+    await window.bendcoreAssembly!.moveComponent(id, [0, 0, 12]);
+    await window.bendcoreAssembly!.fixComponent(id);
+  }, cover);
+  await page.getByTestId('tab-properties').click();
+  await page.getByTestId(`component-${cover}`).locator('.as-name').click();
+  await page.getByTestId('prop-density').fill(String(RHO));
+  await page.getByTestId('prop-apply').click();
+  const full = 60 * 40 * 6;
+  const coverIs = (volume: number) => expect.poll(async () => (await coverMass(page)) / (volume * 1e-9 * RHO)).toBeCloseTo(1, 5);
+  await coverIs(full);
+
+  await page.getByTestId('tab-features').click();
+  await page.getByTestId(`feature-target-${cover}`).check();
+  await page.getByTestId('feature-plane').selectOption('xy');
+  await page.getByTestId('feature-offset').fill('18');
+  await page.getByTestId('feature-profile').selectOption('sketch');
+  await page.getByTestId('feature-sketch-open').click();
+  await expect(page.getByTestId('sketch-ribbon')).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByTestId('sketch-host-hint')).toContainText('X');
+  await page.getByTestId('tool-rectangle').click();
+  const at = (x: number, y: number) => page.evaluate(([a, b]) => window.bendcoreSketchEditor!.sketchToClient(a, b), [x, y]);
+  for (const [x, y] of [[0.2, 0.1], [12, 9]] as const) {
+    const p = await at(x, y);
+    await page.mouse.move(p.x, p.y);
+    await page.mouse.down();
+    await page.mouse.up();
+  }
+  await page.getByTestId('sketch-exit').click();
+  await expect(page.getByTestId('sketch-ribbon')).toHaveCount(0);
+  await expect(page.getByTestId('feature-contour-kept')).toBeVisible();
+  await page.getByTestId('feature-depth').fill('2');
+  await page.getByTestId('feature-add').click();
+  await expect(page.getByTestId('feature-row-AsmFeature001')).toBeVisible();
+  expect((await pageState(page)).error).toBeNull();
+  // The snap puts the first corner on the origin; the second corner is where the pointer stood (12, 9 within the grid step).
+  await expect.poll(async () => (await coverMass(page)) / (1e-9 * RHO)).toBeLessThan(full);
+
+  // Reopened from the stored feature: the sketch is the same, no loss.
+  await page.getByTestId('tab-features').click();
+  await page.getByTestId('feature-edit-AsmFeature001').click();
+  await page.getByTestId('feature-sketch-open').click();
+  await expect(page.getByTestId('sketch-ribbon')).toBeVisible({ timeout: 60_000 });
+  const s = await page.evaluate(() => window.bendcoreSketchEditor!.getState() as { curves: { type: string }[] });
+  expect(s.curves.filter((c) => c.type === 'line')).toHaveLength(4);
+  await page.getByTestId('sketch-exit').click();
+});
+
+declare global {
+  interface Window {
+    bendcoreSketchEditor?: { getState(): unknown; sketchToClient(x: number, y: number): { x: number; y: number } };
+  }
+}

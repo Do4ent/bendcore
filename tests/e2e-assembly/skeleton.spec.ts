@@ -5,6 +5,7 @@
 // x = r cos t + sqrt(l^2 - r^2 sin^2 t).
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import fs from 'fs';
 import path from 'path';
 
 const root = path.resolve(__dirname, '../..');
@@ -20,8 +21,25 @@ async function pageState(page: Page) {
       occurrences: s.state?.occurrences ?? [],
       definitions: s.state?.definitions ?? [],
       layout: s.state?.layout ?? null,
+      strictPublications: s.state?.strictPublications ?? false,
     };
   });
+}
+
+declare global {
+  interface Window {
+    bendcoreSketchEditor?: { getState(): unknown; sketchToClient(x: number, y: number): { x: number; y: number } };
+    bendcoreLayoutCanvas?: { sketchToClient(x: number, y: number): { x: number; y: number }; poses(): { instance: number; x: number; y: number; angle: number }[] };
+  }
+}
+
+const sketchAt = (page: Page, x: number, y: number) => page.evaluate(([a, b]) => window.bendcoreSketchEditor!.sketchToClient(a, b), [x, y]);
+
+async function sketchClick(page: Page, x: number, y: number) {
+  const p = await sketchAt(page, x, y);
+  await page.mouse.move(p.x, p.y);
+  await page.mouse.down();
+  await page.mouse.up();
 }
 
 test('skeleton, published geometry, a part from the skeleton and a layout mechanism', async ({ page }) => {
@@ -85,4 +103,78 @@ test('skeleton, published geometry, a part from the skeleton and a layout mechan
     })
     .toBeCloseTo(x, 5);
   expect((await pageState(page)).error).toBeNull();
+});
+
+// F3: the size of the planes of a skeleton, "fit to the parts", strict publications.
+test('size of a skeleton, fit to the parts and the strict publication mode', async ({ page }) => {
+  await page.goto('/');
+  await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
+  await page.getByTestId('tab-skeleton').click();
+  await page.getByTestId('skeleton-input').setInputFiles(fixture('skeleton.json'));
+  await expect.poll(async () => (await pageState(page)).occurrences.length).toBe(1);
+  const sizeOf = async () => (await pageState(page)).definitions.find((d) => d.skeleton)!.skeletonSize;
+  expect(await sizeOf()).toBeNull();
+  await page.getByTestId('skeleton-size').fill('500');
+  await page.getByTestId('skeleton-size-apply').click();
+  await expect.poll(sizeOf).toBe(500);
+  await page.getByTestId('skeleton-size-fit').click();
+  await expect(page.getByTestId('error')).toHaveCount(1); // no parts yet: the refusal is shown, the size stays
+  expect(await sizeOf()).toBe(500);
+
+  await page.getByTestId('strict-publications').check();
+  await expect.poll(async () => (await pageState(page)).strictPublications).toBe(true);
+  await page.getByTestId('violations-check').click();
+  await expect(page.getByTestId('violations-none')).toBeVisible();
+});
+
+// F3: a layout drawn in the browser, reopened, then dragged by a block: the bound components follow.
+test('layout drawn in the sketch editor and a block dragged on the canvas', async ({ page }) => {
+  await page.goto('/');
+  await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
+  await page.getByTestId('tab-skeleton').click();
+
+  // Draw: the editor opens in the page, a segment is put, "Done" gives it to the document.
+  await page.getByTestId('layout-draw').click();
+  await expect(page.getByTestId('sketch-ribbon')).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByTestId('sketch-layout-note')).toBeVisible();
+  await page.getByTestId('tool-line').click();
+  await sketchClick(page, 0, 0);
+  await sketchClick(page, 30, 0);
+  await page.keyboard.press('Escape');
+  await page.getByTestId('sketch-exit').click();
+  await expect(page.getByTestId('sketch-ribbon')).toHaveCount(0);
+  await expect.poll(async () => (await pageState(page)).layout !== null).toBe(true);
+  const stored = JSON.parse((await page.evaluate(() => window.bendcoreAssembly!.layoutSketch()))!);
+  expect(stored.geometry.filter((g: { type: string }) => g.type === 'line')).toHaveLength(1);
+  await page.getByTestId('layout-remove').click();
+  await expect.poll(async () => (await pageState(page)).layout).toBeNull();
+
+  // The slider-crank with the angle released: one degree of freedom, three parts, a drag of the crank pin.
+  const data = JSON.parse(fs.readFileSync(fixture('slider_crank_layout.json'), 'utf8'));
+  data.constraints.find((c: { type: string }) => c.type === 'angle').driven = true;
+  await page.getByTestId('layout-input').setInputFiles({ name: 'crank.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)) });
+  await expect(page.getByTestId('layout-info')).toHaveAttribute('data-dof', '1');
+  await page.getByTestId('layout-thickness').fill('4');
+  await page.getByTestId('layout-parts').click();
+  await expect.poll(async () => (await pageState(page)).occurrences.length).toBe(3);
+  const before = await pageState(page);
+  const crank = before.layout!.bindings[0].instance;
+  const slider = before.layout!.bindings[2].occurrence;
+
+  await expect(page.getByTestId('layout-canvas')).toBeVisible();
+  const pin = { x: 20 * Math.cos(Math.PI / 6), y: 20 * Math.sin(Math.PI / 6) };
+  const from = await page.evaluate(([x, y]) => window.bendcoreLayoutCanvas!.sketchToClient(x, y), [pin.x, pin.y]);
+  const to = await page.evaluate(() => window.bendcoreLayoutCanvas!.sketchToClient(0, 20));
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 5 });
+  await page.mouse.move(to.x, to.y, { steps: 5 });
+  await page.mouse.up();
+  await expect
+    .poll(async () => (await pageState(page)).occurrences.find((o) => o.id === slider)!.placement.position[0])
+    .toBeCloseTo(Math.sqrt(2500 - 400), 4);
+  const after = await pageState(page);
+  expect(after.error).toBeNull();
+  expect(after.layout!.bindings[0].instance).toBe(crank);
+  expect(await page.getByTestId(`layout-block-${crank}`).getAttribute('data-angle')).not.toBeNull();
 });
