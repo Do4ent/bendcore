@@ -140,6 +140,7 @@ TEST(AssemblyExplode, NestedRotationAndSimultaneousSteps) {
     rotate.axis = Vec3::UnitZ();
     rotate.angle = 180 * kDeg;
     rotate.nested = {{node, in2}};
+    rotate.frame = ExplodeFrame::World;  // the pivot is given in the world
     ExplodeStep lift;
     lift.occurrences = {node};
     lift.direction = Vec3::UnitZ();
@@ -672,4 +673,279 @@ TEST(AssemblyExplode, NestedFlexiblePosesAreKeptInExecutionsOfEmbeddedSubassembl
             EXPECT_NEAR(b[3] - b[0], 20.0, 1e-9);
             EXPECT_NEAR(b[4] - b[1], 10.0, 1e-9);
         }
+}
+
+// ---------------------------------------------------------------- v34: steps in the parent frame
+
+namespace {
+
+// Subassembly at T(100, 0, 0)·Rz90 with a 2 x 2 x 2 cube placed at `local` inside it.
+struct Turned {
+    AssemblyDocument doc{"Turned"};
+    OccurrenceId node = 0, inner = 0;
+
+    explicit Turned(const Vec3& local) {
+        const DefinitionId cube = doc.addPart("Cube", {box(0, 0, 0, 2, 2, 2), nullptr}).value();
+        const DefinitionId sub = doc.addSubassembly("Node").value();
+        inner = doc.addOccurrence(cube, Transform::fromTranslation(local), "Cube", sub).value();
+        node = doc.addOccurrence(sub,
+                                 Transform::fromTranslation(Vec3(100, 0, 0)) *
+                                     Transform::fromAxisAngle(Vec3::UnitZ(), 90 * kDeg, Vec3::Zero()),
+                                 "Node")
+                   .value();
+    }
+
+    // The origin and the axes of the cube in the world at the full progress of the view.
+    Transform exploded(const ExplodedView& view) {
+        auto top = explodedPlacements(doc, view, view.fullProgress());
+        auto nested = explodedNestedMotions(doc, view, view.fullProgress());
+        EXPECT_TRUE(top.ok() && nested.ok());
+        const auto placed = doc.placedParts(&top.value(), &nested.value()).value();
+        for (const PlacedOccurrence& p : placed)
+            if (p.path == OccurrencePath{node, inner}) return p.world;
+        ADD_FAILURE() << "no cube";
+        return Transform::identity();
+    }
+};
+
+ExplodedView oneStep(const ExplodeStep& step) {
+    ExplodedView view;
+    view.name = "V";
+    view.steps.push_back(step);
+    return view;
+}
+
+void expectRotation(const Transform& t, const Vec3& x, const Vec3& y, const Vec3& z) {
+    expectVecNear(t.rotation * Vec3::UnitX(), x, 1e-9);
+    expectVecNear(t.rotation * Vec3::UnitY(), y, 1e-9);
+    expectVecNear(t.rotation * Vec3::UnitZ(), z, 1e-9);
+}
+
+}  // namespace
+
+TEST(AssemblyExplode, NestedStepsActInTheParentFrame) {
+    Turned a(Vec3(10, 0, 0));
+    ExplodeStep linear;
+    linear.nested = {{a.node, a.inner}};
+    linear.direction = Vec3::UnitX();
+    linear.distance = 5;
+    // Local X of the subassembly is the world Y: the part origin goes from (100, 10, 0) to (100, 15, 0).
+    expectVecNear(a.exploded(oneStep(linear)).position, Vec3(100, 15, 0), 1e-9);
+    const auto lines = explodeLines(a.doc, oneStep(linear), 1.0);
+    ASSERT_TRUE(lines.ok()) << lines.error().message;
+    ASSERT_EQ(lines.value().size(), 1u);
+    // The cube centre is (1, 1, 1) in the part, (11, 1, 1) locally, (99, 11, 1) in the world.
+    expectVecNear(lines.value()[0].points.front(), Vec3(99, 11, 1), 1e-9);
+    expectVecNear(lines.value()[0].points.back(), Vec3(99, 16, 1), 1e-9);
+    linear.frame = ExplodeFrame::World;
+    expectVecNear(a.exploded(oneStep(linear)).position, Vec3(105, 10, 0), 1e-9);
+
+    Turned b(Vec3(0, 10, 0));
+    ExplodeStep rotate;
+    rotate.nested = {{b.node, b.inner}};
+    rotate.kind = ExplodeKind::Rotate;
+    rotate.axis = Vec3::UnitX();
+    rotate.angle = 90 * kDeg;
+    rotate.distance = 0;
+    const Transform t = b.exploded(oneStep(rotate));
+    expectVecNear(t.position, Vec3(100, 0, 10), 1e-9);
+    // [[0,0,1],[1,0,0],[0,1,0]]
+    expectRotation(t, Vec3::UnitY(), Vec3::UnitZ(), Vec3::UnitX());
+}
+
+// The frame follows an exploded parent, and the steps of both frames of one path compose.
+TEST(AssemblyExplode, ParentFrameStepsFollowTheExplodedParent) {
+    Turned a(Vec3(10, 0, 0));
+    ExplodeStep lift;
+    lift.occurrences = {a.node};
+    lift.direction = Vec3::UnitZ();
+    lift.distance = 7;
+    ExplodeStep world;
+    world.nested = {{a.node, a.inner}};
+    world.frame = ExplodeFrame::World;
+    world.direction = Vec3::UnitX();
+    world.distance = 3;
+    ExplodeStep local = world;
+    local.frame = ExplodeFrame::Parent;
+    local.distance = 5;
+    ExplodedView view = oneStep(lift);
+    view.steps.push_back(world);
+    view.steps.push_back(local);
+    expectVecNear(a.exploded(view).position, Vec3(103, 15, 7), 1e-9);
+}
+
+// Moving a component between levels keeps its exploded motion in the world.
+TEST(AssemblyExplode, MovedComponentsKeepTheirExplodedMotion) {
+    Turned a(Vec3(10, 0, 0));
+    ExplodeStep linear;
+    linear.nested = {{a.node, a.inner}};
+    linear.direction = Vec3::UnitX();
+    linear.distance = 5;
+    a.doc.addExplodedView(oneStep(linear));
+    ASSERT_TRUE(a.doc.moveOccurrenceTo({a.node, a.inner}, {}).ok());
+    {
+        const ExplodedView& v = a.doc.explodedViews()[0];
+        ASSERT_EQ(v.steps.size(), 1u);
+        auto top = explodedPlacements(a.doc, v, 1.0);
+        ASSERT_TRUE(top.ok()) << top.error().message;
+        expectVecNear(top.value().at(a.inner).position, Vec3(100, 15, 0), 1e-9);
+    }
+    ASSERT_TRUE(a.doc.moveOccurrenceTo({a.inner}, {a.node}).ok()) << "back";
+    expectVecNear(a.exploded(a.doc.explodedViews()[0]).position, Vec3(100, 15, 0), 1e-9);
+}
+
+// ---------------------------------------------------------------- v34: radial reference point
+
+TEST(AssemblyExplode, RadialStepFromTheCentreOfMass) {
+    AssemblyDocument doc("L");
+    // L-shaped part: x 0..40 x y 0..10 and x 0..10 x y 10..40, 10 high. Box centre (20, 20), centre of
+    // mass (9500/700, 9500/700).
+    const TopoDS_Shape shape = fuse(box(0, 0, 0, 40, 10, 10), box(0, 10, 0, 10, 30, 10));
+    const DefinitionId def = doc.addPart("L", {shape, nullptr}).value();
+    const OccurrenceId part = doc.addOccurrence(def, Transform::identity(), "L").value();
+    ExplodeStep step;
+    step.kind = ExplodeKind::Radial;
+    step.occurrences = {part};
+    step.pivot = Vec3(0, 20, 0);
+    step.axis = Vec3::UnitZ();
+    step.distance = 50;
+    auto box0 = explodedPlacements(doc, oneStep(step), 1.0);
+    ASSERT_TRUE(box0.ok());
+    expectVecNear(box0.value().at(part).position, Vec3(50, 0, 0), 1e-6);
+    step.reference = ExplodeReference::MassCenter;
+    auto mass = explodedPlacements(doc, oneStep(step), 1.0);
+    ASSERT_TRUE(mass.ok()) << mass.error().message;
+    const Vec3 v(9500.0 / 700.0, 9500.0 / 700.0 - 20.0, 0.0);
+    expectVecNear(mass.value().at(part).position, v.normalized() * 50, 1e-6);
+    const auto lines = explodeLines(doc, oneStep(step), 1.0);
+    ASSERT_TRUE(lines.ok());
+    expectVecNear(lines.value()[0].points.front(), Vec3(9500.0 / 700.0, 9500.0 / 700.0, 5), 1e-6);
+    // The automatic radial explode uses the centre of mass.
+    AutoExplodeOptions radial;
+    radial.mode = AutoExplodeOptions::Mode::Radial;
+    radial.pivot = Vec3(0, 20, 0);
+    auto view = autoExplodedView(doc, radial);
+    ASSERT_TRUE(view.ok()) << view.error().message;
+    EXPECT_EQ(view.value().steps[0].reference, ExplodeReference::MassCenter);
+}
+
+// ---------------------------------------------------------------- v34: file
+
+TEST(AssemblyExplode, FileKeepsFrameAndReferenceAndOldFilesReadWorld) {
+    Turned a(Vec3(10, 0, 0));
+    ExplodeStep linear;
+    linear.nested = {{a.node, a.inner}};
+    linear.direction = Vec3::UnitX();
+    linear.distance = 5;
+    ExplodeStep radial;
+    radial.occurrences = {a.node};
+    radial.kind = ExplodeKind::Radial;
+    radial.distance = 5;
+    radial.reference = ExplodeReference::MassCenter;
+    ExplodedView view = oneStep(linear);
+    view.steps.push_back(radial);
+    a.doc.addExplodedView(view);
+    const std::string text = a.doc.toJson().value();
+    EXPECT_GE(AssemblyDocument::kFormatVersion, 34);
+    auto loaded = AssemblyDocument::fromJson(text, {});
+    ASSERT_TRUE(loaded.ok()) << loaded.error().message;
+    const ExplodedView& v = loaded.value().document.explodedViews()[0];
+    EXPECT_EQ(v.steps[0].frame, ExplodeFrame::Parent);
+    EXPECT_EQ(v.steps[1].reference, ExplodeReference::MassCenter);
+    EXPECT_EQ(loaded.value().document.toJson().value(), text);
+
+    // A file without the keys (v33 and older): world frame, box centre.
+    std::string old = text;
+    for (const std::string key : {"\"frame\": \"parent\"", "\"reference\": \"massCenter\""}) {
+        const std::size_t at = old.find(key);
+        ASSERT_NE(at, std::string::npos) << key << old;
+        old.replace(at, key.size(), "\"unused\": 0");
+    }
+    const std::string current = "\"version\": " + std::to_string(AssemblyDocument::kFormatVersion);
+    old.replace(old.find(current), current.size(), "\"version\": 33");
+    auto before = AssemblyDocument::fromJson(old, {});
+    ASSERT_TRUE(before.ok()) << before.error().message;
+    EXPECT_EQ(before.value().document.explodedViews()[0].steps[0].frame, ExplodeFrame::World);
+    EXPECT_EQ(before.value().document.explodedViews()[0].steps[1].reference, ExplodeReference::BoxCenter);
+}
+
+// ---------------------------------------------------------------- v34: automatic explode without intersections
+
+namespace {
+
+std::array<double, 6> boxOf(const std::vector<PlacedOccurrence>& placed, OccurrenceId id) {
+    for (const PlacedOccurrence& p : placed)
+        if (p.path == OccurrencePath{id}) return bounds(p.shape);
+    ADD_FAILURE() << "no part";
+    return {};
+}
+
+bool boxesOverlap(const std::array<double, 6>& a, const std::array<double, 6>& b) {
+    for (int k = 0; k < 3; ++k)
+        if (std::min(a[k + 3], b[k + 3]) - std::max(a[k], b[k]) <= 1e-6) return false;
+    return true;
+}
+
+// A block mated on a plate and a loose slab above it at z = `level`.
+struct Stacked {
+    Block m;
+    OccurrenceId slab = 0;
+
+    explicit Stacked(double level, double height) {
+        const TopoDS_Shape plate = box(0, 0, 0, 100, 100, 10);
+        const TopoDS_Shape block = box(0, 0, 0, 20, 20, 20);
+        EXPECT_TRUE(m.doc.addMate(MateSpec::coincident(faceRef(m.block, horizontalFace(block, 0, -1)),
+                                                       faceRef(m.plate, horizontalFace(plate, 10, 1)), Alignment::AntiAligned))
+                        .ok());
+        const DefinitionId def = m.doc.addPart("Slab", {box(0, 0, 0, 20, 20, height), nullptr}).value();
+        slab = m.doc.addOccurrence(def, Transform::fromTranslation(Vec3(40, 40, level)), "Slab").value();
+    }
+
+    void expectClean(const ExplodedView& view) {
+        auto top = explodedPlacements(m.doc, view, view.fullProgress());
+        ASSERT_TRUE(top.ok());
+        const auto placed = m.doc.placedParts(&top.value()).value();
+        const auto p = boxOf(placed, m.plate), b = boxOf(placed, m.block), s = boxOf(placed, slab);
+        EXPECT_FALSE(boxesOverlap(p, b));
+        EXPECT_FALSE(boxesOverlap(p, s));
+        EXPECT_FALSE(boxesOverlap(b, s));
+    }
+};
+
+}  // namespace
+
+TEST(AssemblyExplode, AutoExplodeRemovesIntersectionsInTheExplodedState) {
+    // Block 10..30, slab 45..55. With a gap of 20 the block goes to 30..50 and the slab stays.
+    Stacked s(45, 10);
+    AutoExplodeOptions options;
+    options.gap = 20;
+    auto plain = autoExplodedView(s.m.doc, options);
+    ASSERT_TRUE(plain.ok()) << plain.error().message;
+    {
+        auto top = explodedPlacements(s.m.doc, plain.value(), plain.value().fullProgress());
+        const auto placed = s.m.doc.placedParts(&top.value()).value();
+        ASSERT_TRUE(boxesOverlap(boxOf(placed, s.m.block), boxOf(placed, s.slab)));
+    }
+    options.avoidCollisions = true;
+    std::vector<ExplodePathCollision> collisions;
+    auto view = autoExplodedView(s.m.doc, options, &collisions);
+    ASSERT_TRUE(view.ok()) << view.error().message;
+    s.expectClean(view.value());
+    for (const ExplodePathCollision& c : collisions) EXPECT_FALSE(c.final);
+}
+
+TEST(AssemblyExplode, AutoExplodeReportsAnIntersectionOnTheWay) {
+    // The slab 40..42 lies across the way of the block, which ends above it.
+    Stacked s(40, 2);
+    AutoExplodeOptions options;
+    options.gap = 20;
+    options.avoidCollisions = true;
+    std::vector<ExplodePathCollision> collisions;
+    auto view = autoExplodedView(s.m.doc, options, &collisions);
+    ASSERT_TRUE(view.ok()) << view.error().message;
+    s.expectClean(view.value());
+    ASSERT_FALSE(collisions.empty());
+    EXPECT_FALSE(collisions[0].final);
+    EXPECT_GT(collisions[0].progress, 0.0);
+    EXPECT_LT(collisions[0].progress, view.value().fullProgress());
 }

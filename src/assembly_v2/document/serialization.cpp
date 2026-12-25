@@ -1211,7 +1211,10 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                         nested.push_back(std::move(p));
                     }
                     step["nested"] = std::move(nested);
+                    if (s.frame == ExplodeFrame::Parent) step["frame"] = toString(s.frame);
                 }
+                if (s.kind == ExplodeKind::Radial && s.reference == ExplodeReference::MassCenter)
+                    step["reference"] = toString(s.reference);
                 steps.push_back(std::move(step));
             }
             json view = {{"name", v.name}, {"steps", std::move(steps)}};
@@ -2364,6 +2367,20 @@ private:
                     step.pivot = vecFrom(field(s, "pivot"));
                     step.axis = vecFrom(field(s, "axis"));
                     if (step.kind == ExplodeKind::Rotate) step.angle = number(s, "angle");
+                }
+                // v34: files without the keys keep the world frame and the box centre.
+                step.frame = ExplodeFrame::World;
+                if (s.contains("frame")) {
+                    if (version_ < 34) bad("exploded view '" + view.name + "': the frame of a step needs format version 34");
+                    const auto frame = explodeFrameFromString(text(s, "frame"));
+                    if (!frame) bad("exploded view '" + view.name + "': unknown step frame '" + text(s, "frame") + "'");
+                    step.frame = *frame;
+                }
+                if (s.contains("reference")) {
+                    if (version_ < 34) bad("exploded view '" + view.name + "': the reference of a step needs format version 34");
+                    const auto reference = explodeReferenceFromString(text(s, "reference"));
+                    if (!reference) bad("exploded view '" + view.name + "': unknown step reference '" + text(s, "reference") + "'");
+                    step.reference = *reference;
                 }
                 view.steps.push_back(std::move(step));
             }
