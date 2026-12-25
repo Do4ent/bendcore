@@ -2313,6 +2313,12 @@ export class AssemblyKernel {
   registerPartSource(name: string, text: string): { configurations: PartConfigurationInfo[] };
   /** Checks that a part document is a library part: sizes (configurations) and mate references. */
   describeLibraryPart(text: string): LibraryPartDescription;
+  /**
+   * The part document with the configuration table made of the rows of a library table
+   * ("bendcore-library-table"; keys of `values` are variables of the part). `source` is the source name of the part
+   * and the tableId of the table. Errors: an unknown variable (named), another tableId, a size that does not rebuild.
+   */
+  applyLibraryTable(text: string, table: string, source: string): string;
   createDocument(name?: string): AssemblyDocumentHandle;
   loadDocument(json: string, options?: { lightweight?: boolean }): { document: AssemblyDocumentHandle; report: LoadReport };
   /** STEP text or file bytes; bytes are read without a copy of the file in module memory. */

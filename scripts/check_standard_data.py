@@ -106,12 +106,87 @@ def load(folder, schema_name):
     return documents
 
 
+def library_schema(name):
+    return json.loads((ROOT / "data" / "library" / "schema" / name).read_text(encoding="utf-8"))
+
+
+def spring_position_issues(row):
+    """The same rules as data::springPositionIssues: D1 > d, c1 = G d^4 / (8 D^3), s3 = F3 / c1 (5 %)."""
+    v = row.get("values", {})
+    if not all(k in v for k in ("F3", "d", "D1", "c1", "s3")):
+        return ["values: F3, d, D1, c1 and s3 are required"]
+    if not v["D1"] > v["d"]:
+        return ["values.D1 must be larger than values.d"]
+    out = []
+    c1 = 78500.0 * v["d"] ** 4 / (8 * (v["D1"] - v["d"]) ** 3)
+    if abs(v["c1"] - c1) > 0.05 * c1:
+        out.append("values.c1 = %g differs from G d^4 / (8 D^3) = %.4g by more than 5 %%" % (v["c1"], c1))
+    if abs(v["s3"] - v["F3"] / v["c1"]) > 0.05 * (v["F3"] / v["c1"]):
+        out.append("values.s3 = %g differs from F3 / c1 = %.4g by more than 5 %%" % (v["s3"], v["F3"] / v["c1"]))
+    return out
+
+
+def check_library_table(table, name, variables, source):
+    """A library table against its schema, the part it belongs to and the variables of that part."""
+    schema = library_schema("library_table.schema.json")
+    errors.extend(validate(table, schema, schema, name))
+    if source is not None and table.get("tableId") != source:
+        errors.append("%s: tableId %r is not the source %r of the part" % (name, table.get("tableId"), source))
+    if variables is not None:
+        for row in table.get("rows", []):
+            errors.extend("%s: row %s: %r is not a variable of the part" % (name, row.get("designation"), k)
+                          for k in row.get("values", {}) if k not in variables)
+
+
+def part_variables(text, name):
+    try:
+        part = json.loads(text)
+    except ValueError as e:
+        errors.append("%s: the part is not JSON: %s" % (name, e))
+        return None
+    if part.get("format") != "bendcore-part":
+        errors.append("%s: the part has the format %r" % (name, part.get("format")))
+        return None
+    return {v.get("name") for v in part.get("variables", [])}
+
+
+def check_library_files():
+    """Library tables and library files: the fixtures of the tests and data/library (the schemas are
+    format "bendcore-library-table" and "bendcore-library", not the standard tables)."""
+    files = sorted((ROOT / "tests" / "assembly-fixtures").glob("library_*table.json"))
+    files += sorted((ROOT / "data" / "library").glob("*.json"))
+    libraries = sorted((ROOT / "tests" / "assembly-fixtures").glob("*.bclib.json"))
+    checked = 0
+    for f in files:
+        name = str(f.relative_to(ROOT))
+        doc = json.loads(f.read_text(encoding="utf-8"))
+        if doc.get("format") == "bendcore-library-table":
+            check_library_table(doc, name, None, None)
+            checked += 1
+    schema = library_schema("library_file.schema.json")
+    for f in libraries:
+        name = str(f.relative_to(ROOT))
+        doc = json.loads(f.read_text(encoding="utf-8"))
+        errors.extend(validate(doc, schema, schema, name))
+        for i, item in enumerate(doc.get("items", [])):
+            variables = part_variables(item.get("text", ""), "%s.items[%d]" % (name, i))
+            if "table" in item:
+                check_library_table(item["table"], "%s.items[%d].table" % (name, i), variables, item.get("source"))
+        checked += 1
+    return checked
+
+
 def check():
     standards = load("data/standards", "standard_table.schema.json")
     materials = load("data/materials", "material_set.schema.json")
     for name, doc in standards.items():
         if Path(name).stem != doc.get("tableId"):
             errors.append("%s: the file name must be the tableId" % name)
+        if doc.get("kind") == "springPosition":
+            for row in doc.get("rows", []):
+                errors.extend("%s: row %s: %s" % (name, row.get("designation"), m) for m in spring_position_issues(row))
+                if not row.get("series"):
+                    errors.append("%s: row %s: series (class and grade) is required" % (name, row.get("designation")))
     ids = collections.Counter(m.get("id") for doc in materials.values() for m in doc.get("materials", []))
     errors.extend("data/materials: duplicate id %s" % i for i, n in ids.items() if n > 1)
     for name, doc in materials.items():
@@ -121,6 +196,7 @@ def check():
     grades = [m for d in materials.values() for m in d.get("materials", [])]
     print("standards: %d tables, %d rows, %d verified" % (
         len(standards), len(rows), sum(r.get("verification", {}).get("verified") is True for r in rows)))
+    print("library: %d files checked" % check_library_files())
     print("materials: %d files, %d grades, %d verified, %d with designation" % (
         len(materials), len(grades), sum(m.get("verified") is True for m in grades), sum("designation" in m for m in grades)))
 

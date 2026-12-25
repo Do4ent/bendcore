@@ -1099,6 +1099,15 @@ export class AssemblyKernel {
     return unwrap(this.#module.asmDescribeLibraryPart(text));
   }
 
+  /**
+   * The part document of a library part with its configuration table made of the rows of a library
+   * table (format "bendcore-library-table"); `source` is the source name of the part, `table` must name it.
+   * Throws for an unknown variable (named in the message), another tableId or a size that does not rebuild.
+   */
+  applyLibraryTable(text, table, source) {
+    return unwrap(this.#module.asmApplyLibraryTable(text, table, source));
+  }
+
   /** Built-in material library: [{ id, name, category, density (kg/m3), color, source, verified, ... }]. */
   materials() {
     return unwrap(this.#module.asmMaterialLibrary());

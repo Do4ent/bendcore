@@ -106,6 +106,57 @@ describe('standard parts', () => {
       (e) => e.code === 'InvalidInput');
   });
 
+  test('the spherical roller bearing of GOST 5721 is in the catalogue under both designations', () => {
+    const family = kernel.standardPartCatalog().find((f) => f.id === 'spherical-roller');
+    assert.ok(family);
+    assert.equal(family.designations.length, 16);
+    const a = kernel.describeStandardPart({ family: 'spherical-roller', designation: '3505' });
+    const b = kernel.describeStandardPart({ family: 'spherical-roller', designation: '22205' });
+    assert.equal(a.designation, 'Подшипник 3505 ГОСТ 5721-75');
+    assert.equal(a.equivalentDesignation, 'Подшипник 22205 ISO 15');
+    assert.equal(b.designation, a.designation);
+    assert.deepEqual(a.mateReferences, ['Ось', 'Упор']);
+    assert.equal(a.dimensions.D, 52);
+    assert.equal(a.dimensions.B, 18);
+    assert.ok(a.mass > 0);
+  });
+
+  test('a library table makes the sizes of a washer: volumes pi/4 (D^2 - d^2) s, errors name the variable', () => {
+    const fixtures = path.join(repo, 'tests/assembly-fixtures');
+    const part = fs.readFileSync(path.join(fixtures, 'library_washer.json'), 'utf8');
+    const table = fs.readFileSync(path.join(fixtures, 'library_washer_table.json'), 'utf8');
+    const source = 'library/Шайба.part.json';
+    assert.throws(() => kernel.describeLibraryPart(part), /configuration table/);
+    const text = kernel.applyLibraryTable(part, table, source);
+    const info = kernel.describeLibraryPart(text);
+    assert.deepEqual(info.configurations.map((c) => c.designation), ['Ш6', 'Ш8', 'Ш10']);
+    assert.deepEqual(info.mateReferences, ['Ось', 'Упор']);
+    // Applying the table again to the result gives the same document.
+    assert.equal(kernel.applyLibraryTable(text, table, source), text);
+    kernel.registerPartSource(source, text);
+    const doc = kernel.createDocument('Washers');
+    const sizes = { Ш6: [12, 6.4, 1.6], Ш8: [16, 8.4, 1.6], Ш10: [20, 10.5, 2] };
+    const expected = [];
+    let first = true;
+    for (const [configuration, [D, d, s]] of Object.entries(sizes)) {
+      doc.insertPart({ name: 'Шайба', data: text, source, configuration, fixed: first, beside: !first });
+      first = false;
+      expected.push((Math.PI / 4) * (D * D - d * d) * s);
+    }
+    const volumes = doc.bom().rows.map((r) => r.unitVolume).sort((x, y) => x - y);
+    expected.sort((x, y) => x - y);
+    for (let k = 0; k < 3; k += 1) near(volumes[k], expected[k]);
+    doc.dispose();
+    // An unknown variable is an error that names the key and the row; another tableId is refused.
+    const wrongKey = JSON.parse(table);
+    wrongKey.rows[1].values.width = 3;
+    assert.throws(() => kernel.applyLibraryTable(part, JSON.stringify(wrongKey), source), /"width"/);
+    assert.throws(() => kernel.applyLibraryTable(part, table, 'library/Втулка.part.json'), /tableId/);
+    const standard = JSON.parse(table);
+    standard.format = 'bendcore-standard-table';
+    assert.throws(() => kernel.applyLibraryTable(part, JSON.stringify(standard), source), /format/);
+  });
+
   test('a part with configurations and mate references is a library part and is inserted by size', () => {
     const fixtures = path.join(repo, 'tests/assembly-fixtures');
     const text = fs.readFileSync(path.join(fixtures, 'library_block.json'), 'utf8');

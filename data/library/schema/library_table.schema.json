@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bendcore/schema/library_table.schema.json",
+  "title": "bendcore library size table",
+  "description": "Sizes of a part of the user library: the rows become the configuration table of the part (docs/assembly/FASTENERS.md, 18.2). Not a standard table: data/standards/schema/standard_table.schema.json is a different format and a different loader. The keys of values are variables of the part (checked by scripts/check_standard_data.py and by library::applyTable).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "formatVersion",
+    "tableId",
+    "rows"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "format": {
+      "const": "bendcore-library-table"
+    },
+    "formatVersion": {
+      "const": 1
+    },
+    "tableId": {
+      "type": "string",
+      "pattern": "^library/[^#]+\\.part\\.json$",
+      "description": "The source name of the part the table belongs to"
+    },
+    "note": {
+      "type": "string"
+    },
+    "rows": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/row"
+      },
+      "x-uniqueKeys": [
+        "designation"
+      ]
+    }
+  },
+  "$defs": {
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "verified",
+        "verifiedBy",
+        "verifiedAt",
+        "clause"
+      ],
+      "properties": {
+        "verified": {
+          "type": "boolean"
+        },
+        "verifiedBy": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "verifiedAt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "clause": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        }
+      },
+      "if": {
+        "properties": {
+          "verified": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "verifiedBy": {
+            "type": "string"
+          },
+          "verifiedAt": {
+            "type": "string"
+          },
+          "clause": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "designation",
+        "values",
+        "verification"
+      ],
+      "properties": {
+        "designation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string"
+        },
+        "values": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "number"
+          }
+        },
+        "verification": {
+          "$ref": "#/$defs/verification"
+        }
+      }
+    }
+  }
+}
