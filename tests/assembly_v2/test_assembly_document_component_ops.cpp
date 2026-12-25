@@ -7,6 +7,9 @@
 #include "assembly_document_helpers.hpp"
 
 #include <bendcore/assembly_v2/history.hpp>
+#include <bendcore/assembly_v2/trace.hpp>
+
+#include <nlohmann/json.hpp>
 
 using namespace bendcore::assembly_v2;
 using namespace bendcore::assembly_v2::testing;
@@ -643,4 +646,71 @@ TEST(ComponentOps, AssemblyFeatureTargetsFollowAMovedComponent) {
     ASSERT_TRUE(f.doc.dissolveSubassembly({node}).ok());
     EXPECT_EQ(f.doc.assemblyFeatures()[0].targets, (std::vector<OccurrencePath>{{f.plate}}));
     EXPECT_EQ(f.doc.assemblyFeatureStatus().value()[0].machined, 1);
+}
+
+namespace {
+
+// A pipeline and a harness record whose ports and support points name the component `path`.
+void addRoutes(AssemblyDocument& d, OccurrenceId anchor, const OccurrencePath& path) {
+    const nlohmann::json port = {{"component", path}, {"face", 0}};
+    ASSERT_TRUE(d.setPipeRoute({0, "Труба", anchor, nlohmann::json{{"from", port}}.dump()}).ok());
+    ASSERT_TRUE(d.setHarness({0, "Жгут", anchor, nlohmann::json{{"nodes", {{{"name", "n"}, {"at", port}}}}}.dump()}).ok());
+}
+
+std::vector<OccurrencePath> routePaths(const AssemblyDocument& d) {
+    return {nlohmann::json::parse(d.pipeRoutes().at(0).params).at("from").at("component").get<OccurrencePath>(),
+            nlohmann::json::parse(d.harnesses().at(0).params).at("nodes").at(0).at("at").at("component").get<OccurrencePath>()};
+}
+
+}  // namespace
+
+TEST(ComponentOps, RouteAndHarnessReferencesFollowTheMovedComponent) {
+    Fixture f;
+    const OccurrenceId b = f.addBolt(60.0, "Болт 1");
+    addRoutes(f.doc, f.plate, {b});
+    const auto before = trace::resolvePort(f.doc, {std::nullopt, std::nullopt, {b}, horizontalFace(f.boltShape, 0, -1), ""});
+    ASSERT_TRUE(before.ok()) << before.error().message;
+    auto formed = f.doc.formSubassembly({{{b}}, "Узел", false});
+    ASSERT_TRUE(formed.ok()) << formed.error().message;
+    const OccurrencePath nested{formed.value().occurrence, b};
+    for (const OccurrencePath& p : routePaths(f.doc)) EXPECT_EQ(p, nested);
+    const auto after = trace::resolvePort(f.doc, {std::nullopt, std::nullopt, nested, horizontalFace(f.boltShape, 0, -1), ""});
+    ASSERT_TRUE(after.ok()) << after.error().message;
+    EXPECT_NEAR((after.value().first - before.value().first).norm(), 0.0, kTol);
+    // A path that was not rewritten (an old file) is refused with a message, not resolved silently.
+    const auto stale = trace::resolvePort(f.doc, {std::nullopt, std::nullopt, {b}, horizontalFace(f.boltShape, 0, -1), ""});
+    ASSERT_FALSE(stale.ok());
+    EXPECT_NE(stale.error().message.find("another level"), std::string::npos) << stale.error().message;
+    ASSERT_TRUE(f.doc.dissolveSubassembly({formed.value().occurrence}).ok());
+    for (const OccurrencePath& p : routePaths(f.doc)) EXPECT_EQ(p, OccurrencePath{b});
+}
+
+TEST(ComponentOps, DissolvingASharedSubassemblyRebindsTheReferencesToTheCopies) {
+    Fixture f;
+    const OccurrenceId b = f.addBolt(60.0, "Болт 1");
+    auto formed = f.doc.formSubassembly({{{b}}, "Узел", true});
+    ASSERT_TRUE(formed.ok()) << formed.error().message;
+    const OccurrenceId first = formed.value().occurrence;
+    ASSERT_TRUE(f.doc.addOccurrence(formed.value().definition, Transform::fromTranslation(Vec3(0, 100, 0)), "Узел 2").ok());
+    addRoutes(f.doc, f.plate, {first, b});
+    f.mateBolt({first, b}, 60.0, {f.plate}, f.doc);
+    const Transform want = world(f.doc, {first, b});
+    auto dissolved = f.doc.dissolveSubassembly({first});
+    ASSERT_TRUE(dissolved.ok()) << dissolved.error().message;
+    ASSERT_TRUE(dissolved.value().copied);
+    ASSERT_EQ(dissolved.value().occurrences.size(), 1u);
+    const OccurrencePath copy{dissolved.value().occurrences.front()};
+    for (const OccurrencePath& p : routePaths(f.doc)) EXPECT_EQ(p, copy);
+    for (const DocumentMate& m : f.doc.mates()) EXPECT_EQ(m.spec.a.path, copy) << "mate " << m.id;
+    expectSame(world(f.doc, copy), want, "copy");
+}
+
+TEST(ComponentOps, AConnectorOfTheWiringStaysAtTheTopLevel) {
+    Fixture f;
+    const OccurrenceId b = f.addBolt(60.0, "Разъём");
+    ASSERT_TRUE(f.doc.setConnector({0, "X1", "xlr3", b}).ok());
+    auto formed = f.doc.formSubassembly({{{b}}, "Узел", false});
+    ASSERT_FALSE(formed.ok());
+    EXPECT_NE(formed.error().message.find("connector"), std::string::npos) << formed.error().message;
+    EXPECT_EQ(f.doc.connectors().size(), 1u);
 }

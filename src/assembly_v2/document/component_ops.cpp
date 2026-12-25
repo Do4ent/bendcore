@@ -7,6 +7,8 @@
 
 #include <bendcore/assembly_v2/assembly_document.hpp>
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <set>
@@ -298,6 +300,84 @@ struct ComponentOps {
         if (startsWith(p, r.oldPath)) p = concat(r.newPath, tail(p, r.oldPath.size()));
     }
 
+    // The component paths inside the parameters of a pipeline route or a harness (keys "component" with an
+    // array of ids: ports, the 3D sketch, the points of branches and junctions).
+    template <class Fn>
+    static bool forEachJsonPath(nlohmann::json& j, const Fn& fn) {
+        bool changed = false;
+        if (j.is_object() || j.is_array())
+            for (auto& item : j.items()) {
+                nlohmann::json& v = item.value();
+                if (j.is_object() && item.key() == "component" && v.is_array() &&
+                    std::all_of(v.begin(), v.end(), [](const nlohmann::json& id) { return id.is_number_unsigned(); })) {
+                    OccurrencePath p = v.get<OccurrencePath>();
+                    const OccurrencePath before = p;
+                    fn(p);
+                    if (p != before) {
+                        v = p;
+                        changed = true;
+                    }
+                } else {
+                    changed = forEachJsonPath(v, fn) || changed;
+                }
+            }
+        return changed;
+    }
+
+    // Every stored component path that starts at the root: sensors, measurements, display states,
+    // assembly features, hole series, pipeline routes and harnesses (mates and exploded views apart).
+    template <class Fn>
+    static void forEachStoredPath(Doc& d, const Fn& fn) {
+        for (AssemblySensor& s : d.sensors_) {
+            for (OccurrencePath& p : s.a) fn(p);
+            for (OccurrencePath& p : s.b) fn(p);
+        }
+        for (SavedAssemblyMeasurement& m : d.measurements_) {
+            fn(m.a.path);
+            if (m.b) fn(m.b->path);
+        }
+        for (DisplayState& st : d.displayStates_)
+            for (DisplayEntry& e : st.entries) fn(e.path);
+        for (AssemblyFeature& f : d.features_) {
+            for (OccurrencePath& p : f.targets) fn(p);
+            for (GeometryRef& g : f.edges) fn(g.path);
+            if (f.placement.face) fn(f.placement.face->path);
+        }
+        for (HoleSeries& h : d.series_) {
+            for (OccurrencePath& p : h.spec.parts) fn(p);
+            if (h.spec.start.face) fn(h.spec.start.face->path);
+            for (HoleSeriesMember& m : h.members) fn(m.path);
+        }
+        const auto params = [&](std::string& text) {
+            nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
+            if (!j.is_discarded() && forEachJsonPath(j, fn)) text = j.dump();
+        };
+        for (PipeRouteRecord& r : d.pipeRoutes_) params(r.params);
+        for (HarnessRecord& r : d.harnesses_) params(r.params);
+    }
+
+    // The components of a dissolved shared subassembly are copies with new ids: the references of the
+    // parents to the components of this occurrence follow the copies.
+    static void remapCopies(Doc& d, const OccurrencePath& path, const std::map<OccurrenceId, OccurrenceId>& ids) {
+        const auto remapFrom = [&](OccurrencePath& p, const OccurrencePath& sub) {
+            if (p.size() > sub.size() && startsWith(p, sub))
+                if (auto it = ids.find(p[sub.size()]); it != ids.end()) p[sub.size()] = it->second;
+        };
+        // Mate lists of the root and of every definition above the subassembly, relative to each.
+        for (std::size_t level = 0; level < path.size(); ++level) {
+            const DefinitionId container = level == 0 ? d.root() : d.findOccurrence(path[level - 1])->definition;
+            const OccurrencePath rel = tail(path, level);
+            for (auto& [c, list] : lists(d))
+                if (c == container)
+                    for (DocumentMate& m : *list)
+                        for (std::size_t k = 0; k < m.spec.sideCount(); ++k) remapFrom(m.spec.side(k).path, rel);
+        }
+        forEachStoredPath(d, [&](OccurrencePath& p) { remapFrom(p, path); });
+        for (ExplodedView& v : d.views_)
+            for (ExplodeStep& s : v.steps)
+                for (OccurrencePath& p : s.nested) remapFrom(p, path);
+    }
+
     // Rewrites the references to a moved component in mate lists, sensors, measurements and exploded views.
     static void rewriteReferences(Doc& d, const Rewrite& r, MoveToParentReport& report) {
         std::set<MateId> dropped;
@@ -324,27 +404,7 @@ struct ComponentOps {
         }
         report.dropped.assign(dropped.begin(), dropped.end());
         if (!dropped.empty()) d.eraseMatesIf([&](const DocumentMate& m) { return dropped.count(m.id) > 0; });
-        for (AssemblySensor& s : d.sensors_) {
-            for (OccurrencePath& p : s.a) rewriteAbsolute(p, r);
-            for (OccurrencePath& p : s.b) rewriteAbsolute(p, r);
-        }
-        for (SavedAssemblyMeasurement& m : d.measurements_) {
-            rewriteAbsolute(m.a.path, r);
-            if (m.b) rewriteAbsolute(m.b->path, r);
-        }
-        for (DisplayState& st : d.displayStates_)
-            for (DisplayEntry& e : st.entries) rewriteAbsolute(e.path, r);
-        const auto rewriteRef = [&](GeometryRef& g) { rewriteAbsolute(g.path, r); };
-        for (AssemblyFeature& f : d.features_) {
-            for (OccurrencePath& p : f.targets) rewriteAbsolute(p, r);
-            for (GeometryRef& g : f.edges) rewriteRef(g);
-            if (f.placement.face) rewriteRef(*f.placement.face);
-        }
-        for (HoleSeries& h : d.series_) {
-            for (OccurrencePath& p : h.spec.parts) rewriteAbsolute(p, r);
-            if (h.spec.start.face) rewriteRef(*h.spec.start.face);
-            for (HoleSeriesMember& m : h.members) rewriteAbsolute(m.path, r);
-        }
+        forEachStoredPath(d, [&](OccurrencePath& p) { rewriteAbsolute(p, r); });
         for (ExplodedView& v : d.views_) rewriteSteps(v, r);
     }
 
@@ -607,6 +667,10 @@ struct ComponentOps {
         if (!destRoot && !destFlexible && cap.flexibleSource && !cap.isPart)
             return Error{ErrorCode::InvalidInput, "'" + xo->name + "' is a flexible subassembly: it can move only into a flexible subassembly or the top level"};
 
+        if (!destRoot && std::any_of(d.connectors_.begin(), d.connectors_.end(),
+                                     [&](const ConnectorRecord& r) { return r.occurrence == x; }))
+            return Error{ErrorCode::InvalidInput, "'" + xo->name + "' is a connector of the harness wiring: connectors stay at the top level"};
+
         const Transform parentWorld = destRoot ? Transform::identity() : d.worldPlacement(newParent).value();
         const Transform newLocal = parentWorld.inverse() * cap.world;
 
@@ -855,6 +919,7 @@ struct ComponentOps {
                 keys[k] = pose;
             }
             o->flexComponents = std::move(keys);
+            remapCopies(d, path, ids);
             const auto remap = [&](OccurrencePath k) {
                 if (!k.empty())
                     if (auto it = ids.find(k[0]); it != ids.end()) k[0] = it->second;

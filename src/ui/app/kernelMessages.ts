@@ -3223,6 +3223,8 @@ export const KERNEL_TEMPLATES: readonly (readonly [string, string])[] = [
   ['v34DrawingProgress', 'assemblyExplode: the progress must not be negative'],
   ['v34DrawingIndex', 'assemblyExplode: the view index must not be negative'],
   ['v34DrawingVersion', 'the exploded view of the assembly needs format version 3'],
+  ['v34PortMoved', 'the component of a port was moved to another level or removed: choose it again'],
+  ['v34ConnectorTop', '\'{name}\' is a connector of the harness wiring: connectors stay at the top level'],
   ['v34DrawingGone', 'exploded view \'{name}\' is not in the assembly: the drawing shows the assembled state'],
   ['afColumnParameter', 'assembly feature: a configuration column sets the parameter \'{name}\', remove the column first'],
   ['afNoParameter', 'assembly feature {id} has no parameter \'{name}\''],
