@@ -89,4 +89,70 @@ describe('pipelines', () => {
       assert.equal(file.pipeRoutes.length, 1);
     });
   });
+
+  test('a turn over 90 degrees, a set-on branch and supports', () => {
+    withDoc((doc) => {
+      const c = Math.SQRT1_2;
+      const params = route({
+        source: { type: 'points', points: [[0, 0, 0], [2000, 0, 0], [2000 - 600 * c, 600 * c, 0]] },
+        branches: [{ segment: 0, at: 800, direction: [0.5, 0, Math.sqrt(3) / 2], length: 500, size: '38x2' }],
+        supports: { spacing: 1000, endOffset: 200 },
+        slope: 0,
+      });
+      const { route: id } = doc.createPipeRoute({ params });
+      const report = doc.pipeReport(id);
+      const tangent = 75 * Math.tan((135 * Math.PI) / 360);
+      const exit = 28.5 / Math.sin(Math.PI / 3);
+      assert.ok(near(report.axisLength, 2600 - 2 * tangent + (75 * 3 * Math.PI) / 4 + 500 - exit));
+      assert.ok(report.rows.some((r) => r.name.startsWith('Врезка') && r.quantity === 1));
+      assert.ok(report.supports > 0);
+      assert.equal(report.rows.find((r) => r.name.startsWith('Опора')).quantity, report.supports);
+    });
+  });
+
+  test('avoidance of a route by ports finds a path', () => {
+    withDoc((doc) => {
+      const source = {
+        type: 'ports',
+        from: { point: [0, 0, 0], direction: [1, 0, 0] },
+        to: { point: [1000, 500, 0], direction: [-1, 0, 0] },
+        lead: 150,
+        avoid: { clearance: 10, step: 50 },
+      };
+      const { route: id } = doc.createPipeRoute({ params: route({ source }) });
+      const length = doc.pipeReport(id).trace.reduce((s, p, i, t) => (i ? s + Math.hypot(...p.map((v, k) => v - t[i - 1][k])) : 0), 0);
+      assert.ok(near(length, 1500));
+    });
+  });
+
+  test('a route follows the port of another one in the same undo step', () => {
+    withDoc((doc) => {
+      const first = (length) => route({ source: { type: 'points', points: [[0, 0, 0], [length, 0, 0]] } });
+      const { route: a, state } = doc.createPipeRoute({ params: first(1000) });
+      const pipe = [state.occurrences[0].id, state.occurrences[0].children[0].id];
+      const second = (face) =>
+        route({
+          source: { type: 'ports', from: { component: pipe, face }, to: { point: [2000, 0, 0], direction: [-1, 0, 0] }, lead: 100 },
+        });
+      let b;
+      for (let face = 0; face < 6 && b === undefined; face++) {
+        try {
+          const made = doc.createPipeRoute({ params: second(face) });
+          if (near(doc.pipeReport(made.route).trace[0][0], 1000)) b = made.route;
+          else doc.undo();
+        } catch {
+          // not an end face of the pipe
+        }
+      }
+      assert.ok(b !== undefined);
+      assert.ok(near(doc.pipeReport(b).pipeLength, 1000));
+      doc.updatePipeRoute({ route: a, params: first(800) });
+      assert.ok(near(doc.pipeReport(b).pipeLength, 1200));
+      const record = doc.state().pipeRoutes.find((r) => r.id === b);
+      assert.equal(record.stale, false);
+      assert.equal(record.updateError, '');
+      doc.undo();
+      assert.ok(near(doc.pipeReport(b).pipeLength, 1000));
+    });
+  });
 });
