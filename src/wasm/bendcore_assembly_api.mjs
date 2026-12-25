@@ -638,8 +638,8 @@ export class AssemblyDocumentHandle {
   }
 
   /**
-   * Explode by the mates ({ mode: 'mates' | 'radial', gap, minDistance, pivot, axis, distance, name }) → the view;
-   * it is not added: pass it to addExplodedView.
+   * Explode by the mates ({ mode: 'mates' | 'radial', gap, minDistance, pivot, axis, distance, name,
+   * avoidCollisions }) → the view with `pathCollisions`; it is not added: pass it to addExplodedView.
    */
   autoExplodedView(options = {}) {
     return this.#call('asmAutoExplodedView', options);

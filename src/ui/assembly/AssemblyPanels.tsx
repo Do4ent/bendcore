@@ -1065,6 +1065,8 @@ export interface ExplodeStepDraft {
   axis?: V3;
   angle?: number;
   distance: number;
+  frame?: 'world' | 'parent';
+  reference?: 'boxCenter' | 'massCenter';
 }
 
 export interface ExplodePanelProps {
@@ -1081,7 +1083,14 @@ export interface ExplodePanelProps {
   onAddView: (view: { name: string; sequential: boolean; steps: ExplodeStepDraft[] }) => void;
   onRemoveView: (index: number) => void;
   /** Explode by the mates or radially from the Z axis through the pivot. */
-  onAutoView?: (options: { mode: 'mates' | 'radial'; gap: number; distance: number; pivot: V3 }) => void;
+  onAutoView?: (options: {
+    mode: 'mates' | 'radial';
+    gap: number;
+    distance: number;
+    pivot: V3;
+    axis: V3;
+    avoidCollisions: boolean;
+  }) => void;
   onPlay?: (mode: 'explode' | 'assemble' | null) => void;
   onShowLines?: (index: number, show: boolean) => void;
   onAnimation?: (index: number, animation: { duration: number; easing: 'linear' | 'easeInOut' }) => void;
@@ -1122,6 +1131,9 @@ export const ExplodePanel: React.FC<ExplodePanelProps> = ({
   const [sequential, setSequential] = useState(true);
   const [gap, setGap] = useState('10');
   const [duration, setDuration] = useState('4');
+  const [frame, setFrame] = useState<'world' | 'parent'>('parent');
+  const [reference, setReference] = useState<'boxCenter' | 'massCenter'>('massCenter');
+  const [avoid, setAvoid] = useState(true);
   const [name, setName] = useState(() => t('assembly.explode.defaultName'));
   const current = view !== null ? state.explodedViews[view] : null;
   const full = current ? current.fullProgress ?? current.steps.length : 0;
@@ -1139,12 +1151,14 @@ export const ExplodePanel: React.FC<ExplodePanelProps> = ({
     return names.join(' / ');
   };
   const pivotV3 = (): V3 => [num(pivot[0]), num(pivot[1]), num(pivot[2])];
-  const draft = (extra: { occurrences: number[]; nested?: number[][] }): ExplodeStepDraft =>
-    kind === 'linear'
-      ? { ...extra, kind, direction: DIRECTIONS[direction], distance: num(distance) }
+  const draft = (extra: { occurrences: number[]; nested?: number[][] }): ExplodeStepDraft => {
+    const own = extra.nested ? { ...extra, frame } : extra;
+    return kind === 'linear'
+      ? { ...own, kind, direction: DIRECTIONS[direction], distance: num(distance) }
       : kind === 'rotate'
-        ? { ...extra, kind, pivot: pivotV3(), axis: DIRECTIONS[direction], angle: num(angle), distance: num(distance) }
-        : { ...extra, kind, pivot: pivotV3(), axis: DIRECTIONS[direction], distance: num(distance) };
+        ? { ...own, kind, pivot: pivotV3(), axis: DIRECTIONS[direction], angle: num(angle), distance: num(distance) }
+        : { ...own, kind, pivot: pivotV3(), axis: DIRECTIONS[direction], distance: num(distance), reference };
+  };
   const describe = (s: ExplodeStepDraft) => {
     const names = [...s.occurrences.map(nameOf), ...(s.nested ?? []).map(nestedName)].join(', ');
     if (s.kind === 'rotate')
@@ -1229,17 +1243,25 @@ export const ExplodePanel: React.FC<ExplodePanelProps> = ({
             {t('assembly.explode.gap')}
             <input value={gap} onChange={(e) => setGap(e.target.value)} data-testid="explode-gap" />
           </label>
+          <label className="as-field">
+            <input type="checkbox" checked={avoid} onChange={(e) => setAvoid(e.target.checked)} data-testid="explode-avoid" />
+            {t('assembly.explode.avoid')}
+          </label>
           <button
             type="button"
             data-testid="explode-auto-mates"
-            onClick={() => onAutoView({ mode: 'mates', gap: num(gap), distance: num(distance), pivot: pivotV3() })}
+            onClick={() =>
+              onAutoView({ mode: 'mates', gap: num(gap), distance: num(distance), pivot: pivotV3(), axis: DIRECTIONS[direction], avoidCollisions: avoid })
+            }
           >
             {t('assembly.explode.autoMates')}
           </button>
           <button
             type="button"
             data-testid="explode-auto-radial"
-            onClick={() => onAutoView({ mode: 'radial', gap: num(gap), distance: num(distance), pivot: pivotV3() })}
+            onClick={() =>
+              onAutoView({ mode: 'radial', gap: num(gap), distance: num(distance), pivot: pivotV3(), axis: DIRECTIONS[direction], avoidCollisions: avoid })
+            }
           >
             {t('assembly.explode.autoRadial')}
           </button>
@@ -1286,6 +1308,28 @@ export const ExplodePanel: React.FC<ExplodePanelProps> = ({
         <label className="as-field">
           {t('assembly.explode.angle')}
           <input value={angle} onChange={(e) => setAngle(e.target.value)} data-testid="explode-angle" />
+        </label>
+      )}
+      {selectedNested !== null && (
+        <label className="as-field">
+          {t('assembly.explode.frame')}
+          <select value={frame} onChange={(e) => setFrame(e.target.value as 'world' | 'parent')} data-testid="explode-frame">
+            <option value="parent">{t('assembly.explode.frameParent')}</option>
+            <option value="world">{t('assembly.explode.frameWorld')}</option>
+          </select>
+        </label>
+      )}
+      {kind === 'radial' && (
+        <label className="as-field">
+          {t('assembly.explode.reference')}
+          <select
+            value={reference}
+            onChange={(e) => setReference(e.target.value as 'boxCenter' | 'massCenter')}
+            data-testid="explode-reference"
+          >
+            <option value="massCenter">{t('assembly.explode.referenceMass')}</option>
+            <option value="boxCenter">{t('assembly.explode.referenceBox')}</option>
+          </select>
         </label>
       )}
       <label className="as-field">
