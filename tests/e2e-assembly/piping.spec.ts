@@ -58,7 +58,7 @@ test('pipelines: welded route, bent tube, LRA table and export', async ({ page }
   expect(JSON.parse((await pageState(page)).routes[0].params).bendRadius).toBe(150);
 });
 
-test('pipelines: turn over 90 degrees, stub-in, supports and slope', async ({ page }) => {
+test('pipelines: turn over 90 degrees, set-on branch, supports and slope', async ({ page }) => {
   await page.goto('/');
   await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
   await page.getByTestId('tab-routing').click();

@@ -221,7 +221,7 @@ struct Planner {
     const RouteSpec& spec;
     RoutePlan plan;
     std::map<ItemKind, int> counters;
-    // Holes of stub-ins of the current segment, by the distance of the crossing from the segment start.
+    // Holes of set-on branches of the current segment, by the distance of the crossing from the segment start.
     struct PendingHole {
         double at = 0.0, from = 0.0, to = 0.0;  // footprint along the run
         Vec3 side = Vec3::UnitX();
@@ -252,7 +252,7 @@ struct Planner {
 
     // Supports on a straight piece of pipe from `from` along `dir`.
     void supports(const PipeSize& p, const Vec3& from, const Vec3& dir, double length,
-                  const std::vector<std::pair<double, double>>& stubs = {}) {
+                  const std::vector<std::pair<double, double>>& setOns = {}) {
         if (!spec.supports) return;
         const double e = spec.supports->endOffset, width = supportWidth(p.D);
         if (e < width / 2 - kLen) throw bad("the support end offset must be at least " + num(width / 2) + " mm (half of the support width)");
@@ -267,7 +267,7 @@ struct Planner {
         down = down.norm() > 1e-3 ? Vec3(down.normalized()) : perpendicular(dir);
         for (int i = 0; i < n; ++i) {
             const double at = n == 1 ? length / 2 : e + span * i / (n - 1);
-            for (const auto& [lo, hi] : stubs)
+            for (const auto& [lo, hi] : setOns)
                 if (at + width / 2 > lo && at - width / 2 < hi) supportOnHole = true;
             RouteItem item;
             item.kind = ItemKind::Support;
@@ -283,7 +283,7 @@ struct Planner {
         }
     }
 
-    // `start`: the distance of `from` from the start of the current segment (holes of stub-ins); NaN: a branch.
+    // `start`: the distance of `from` from the start of the current segment (holes of set-on branches); NaN: a branch.
     void straight(const PipeSize& p, const Vec3& from, const Vec3& dir, double length,
                   double start = std::numeric_limits<double>::quiet_NaN()) {
         if (length < -kLen) throw bad("the fittings do not fit into the segment: " + num(-length) + " mm short");
@@ -297,17 +297,17 @@ struct Planner {
         item.origin = from;
         item.z = dir;
         item.x = perpendicular(dir);
-        std::vector<std::pair<double, double>> stubs;
+        std::vector<std::pair<double, double>> setOns;
         for (PendingHole& h : holes) {
             if (std::isnan(start) || h.from < start - kLen || h.to > start + length + kLen) continue;
             const Vec3 y = item.z.cross(item.x);
             item.holes.push_back({h.at - start, Vec3(h.side.dot(item.x), h.side.dot(y), h.side.dot(item.z)), h.radius});
-            stubs.emplace_back(h.from - start, h.to - start);
+            setOns.emplace_back(h.from - start, h.to - start);
             h.placed = true;
         }
         if (!item.holes.empty()) item.name += ", с отверстием под врезку";
         add(std::move(item));
-        supports(p, from, dir, length, stubs);
+        supports(p, from, dir, length, setOns);
     }
 
     void flange(const PipeSize& p, const Vec3& end, const Vec3& outward) {
@@ -507,7 +507,7 @@ void fittingsPlan(Planner& g, const std::vector<Vec3>& t) {
 
         double pos = cutIn;  // end of the last fitting along the segment
         g.holes.clear();
-        // Stub-ins do not cut the run: their holes go into the pipe that covers them.
+        // Set-on branches do not cut the run: their holes go into the pipe that covers them.
         double runD = p.D, runS = p.s;
         for (const Feature& f : features) {
             if (f.reducer) {
@@ -539,7 +539,7 @@ void fittingsPlan(Planner& g, const std::vector<Vec3>& t) {
                 if (q.D > p.D + kLen) throw bad("the branch of a tee cannot be larger than the run");
                 const Vec3 centre = t[i] + dir * b.at;
                 if (std::abs(phi - 90) > slopeTolerance(spec.slope)) {
-                    // Stub-in: the branch starts where its axis leaves the surface of the run.
+                    // Set-on branch: it starts where its axis leaves the surface of the run.
                     const double sine = std::sqrt(1 - cosine * cosine);
                     const double exit = p.D / 2 / sine;
                     const Vec3 end = centre + side * b.length;
@@ -563,11 +563,11 @@ void fittingsPlan(Planner& g, const std::vector<Vec3>& t) {
                     g.add(std::move(item));
                     const std::string name = "Врезка " + sizeName(q, spec.pipe.standard) + " в " + sizeName(p, spec.pipe.standard) +
                                              " под " + angle + "°";
-                    auto stub = std::find_if(g.plan.stubs.begin(), g.plan.stubs.end(), [&](const auto& x) { return x.first == name; });
-                    if (stub == g.plan.stubs.end()) g.plan.stubs.emplace_back(name, 1);
-                    else ++stub->second;
+                    auto found = std::find_if(g.plan.setOns.begin(), g.plan.setOns.end(), [&](const auto& x) { return x.first == name; });
+                    if (found == g.plan.setOns.end()) g.plan.setOns.emplace_back(name, 1);
+                    else ++found->second;
                     g.plan.notes.push_back({"Ответвление под " + angle + "° выполняется врезкой: седловой торец и отверстие в магистрали",
-                                            "The branch at " + angle + " degrees is a stub-in: saddle cut end and a hole in the run"});
+                                            "The branch at " + angle + " degrees is a set-on branch: saddle cut end and a hole in the run"});
                     g.plan.axisLength += b.length - exit;
                     continue;
                 }
@@ -681,7 +681,7 @@ void fittingsPlan(Planner& g, const std::vector<Vec3>& t) {
             g.straight(p, t[i] + dir * pos, dir, length - cut - pos, pos);
         }
         for (const Planner::PendingHole& h : g.holes)
-            if (!h.placed) throw bad("a stub-in does not fit between the fittings of segment " + std::to_string(i + 1));
+            if (!h.placed) throw bad("a set-on branch does not fit between the fittings of segment " + std::to_string(i + 1));
         g.plan.axisLength += length;
     }
 }
@@ -774,7 +774,7 @@ Result<RoutePlan> planRoute(const RouteSpec& spec, const std::vector<Vec3>& trac
                                     "Pipes shorter than two support end offsets have no supports"});
         if (g.supportOnHole)
             g.plan.notes.push_back({"Опора попадает на врезку: измените шаг или отступ опор",
-                                    "A support falls on a stub-in: change the support spacing or end offset"});
+                                    "A support falls on a set-on branch: change the support spacing or end offset"});
         return std::move(g.plan);
     } catch (const Error& e) {
         return e;

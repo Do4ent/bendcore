@@ -1669,7 +1669,7 @@ export const KERNEL_TEMPLATES: readonly (readonly [string, string])[] = [
   ['pipeReducerPair', 'GOST 17378 has no reducer {a} - {b}'],
   ['pipeNoReducer', 'GOST 17378 has no reducer for the diameter {a}'],
   ['pipeTurn', 'the elbows of a turn of {a} degrees need {b} mm of each segment next to the corner'],
-  ['pipeStubFit', 'a stub-in does not fit between the fittings of segment {a}'],
+  ['pipeSetOnFit', 'a set-on branch does not fit between the fittings of segment {a}'],
   ['pipePointArray', '{name} must be an array of points'],
   ['pipeClearance', 'the clearance must not be negative'],
   ['pipeGridStep', 'the grid step must be at least 1 mm'],

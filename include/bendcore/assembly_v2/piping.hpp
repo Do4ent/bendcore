@@ -77,7 +77,7 @@ struct PipeSpec {
 struct BranchSpec {
     int segment = 0;          // segment of the trace (0-based)
     double at = 0.0;          // distance from the start point of the segment to the tee centre, mm
-    // 90 degrees to the segment: a tee of GOST 17376; 30..90 degrees: a stub-in (saddle cut end of the
+    // 90 degrees to the segment: a tee of GOST 17376; 30..90 degrees: a set-on branch (saddle cut end of the
     // branch, hole in the run, no fitting); less than 30 degrees is refused.
     Vec3 direction = Vec3::UnitZ();
     double length = 0.0;      // from the tee centre to the branch end, mm
@@ -146,7 +146,7 @@ std::vector<Vec3> routeBetweenPorts(const Vec3& a, const Vec3& dirA, const Vec3&
 
 enum class ItemKind { Pipe, BentPipe, Elbow, Tee, Reducer, Cap, Flange, Support };
 
-// Hole of a stub-in in a straight pipe, in the frame of the pipe.
+// Hole of a set-on branch in a straight pipe, in the frame of the pipe.
 struct Hole {
     double z = 0.0;          // position of the crossing of the axes along the pipe, mm
     Vec3 direction = Vec3::UnitX();
@@ -165,7 +165,7 @@ struct RouteItem {
     double C = 0.0, M = 0.0;   // tee
     FlangeRow flange;
     double nominalAngle = 0.0;  // elbow: the angle of the designation
-    // Straight pipe: holes of stub-ins. Stub-in branch (runD > 0): the saddle end on the run of diameter
+    // Straight pipe: holes of set-on branches. Set-on branch (runD > 0): the saddle end on the run of diameter
     // runD at branchAngle degrees; the pipe starts where its axis leaves the run.
     std::vector<Hole> holes;
     double runD = 0.0;
@@ -189,7 +189,7 @@ struct RoutePlan {
     std::vector<RouteItem> items;
     std::optional<LraTable> lra;             // bent mode
     std::vector<std::pair<std::string, std::string>> notes;  // RU, EN
-    std::vector<std::pair<std::string, int>> stubs;          // stub-in designations and their quantity
+    std::vector<std::pair<std::string, int>> setOns;          // set-on branch designations and their quantity
     int supports = 0;
 };
 

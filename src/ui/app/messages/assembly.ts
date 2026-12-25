@@ -1528,7 +1528,7 @@ export const assemblyEn: Record<keyof typeof assemblyRu, string> = {
   'assembly.routing.end.none': 'Open',
   'assembly.routing.end.flange': 'Flange',
   'assembly.routing.end.cap': 'Cap',
-  'assembly.routing.branches': 'Branches (90° tee, 30–90° stub-in): "segment distance dx dy dz length [size|-] [none|flange|cap]"',
+  'assembly.routing.branches': 'Branches (90° tee, 30–90° set-on branch): "segment distance dx dy dz length [size|-] [none|flange|cap]"',
   'assembly.routing.reducers': 'Reducers: "segment distance size"',
   'assembly.routing.create': 'Build',
   'assembly.routing.apply': 'Apply',

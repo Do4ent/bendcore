@@ -90,7 +90,7 @@ describe('pipelines', () => {
     });
   });
 
-  test('a turn over 90 degrees, a stub-in and supports', () => {
+  test('a turn over 90 degrees, a set-on branch and supports', () => {
     withDoc((doc) => {
       const c = Math.SQRT1_2;
       const params = route({

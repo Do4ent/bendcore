@@ -94,7 +94,7 @@ TopoDS_Shape straightTube(double D, double s, double length) {
     return BRepPrimAPI_MakePrism(annulus(Vec3::Zero(), Vec3::UnitZ(), D, s), gp_Vec(0, 0, length)).Shape();
 }
 
-// Straight pipe with the holes of stub-ins.
+// Straight pipe with the holes of set-on branches.
 TopoDS_Shape pipeModel(const RouteItem& t) {
     TopoDS_Shape shape = straightTube(t.D, t.s, t.length);
     for (const Hole& h : t.holes) {
@@ -106,7 +106,7 @@ TopoDS_Shape pipeModel(const RouteItem& t) {
     return shape;
 }
 
-// Branch of a stub-in: the tube from the crossing of the axes, cut by the outer cylinder of the run.
+// Branch of a set-on branch: the tube from the crossing of the axes, cut by the outer cylinder of the run.
 TopoDS_Shape saddleModel(const RouteItem& t) {
     const double phi = t.branchAngle * kPi / 180, exit = t.runD / 2 / std::sin(phi);
     const gp_Vec back(0, 0, -exit);
@@ -294,7 +294,7 @@ PipelineSpec specificationOf(const RoutePlan& plan) {
         if (pipe) out.pipeLength += i->length;
         out.mass += masses[key];
     }
-    for (const auto& [name, quantity] : plan.stubs) out.rows.push_back({name, quantity, 0.0, 0.0});
+    for (const auto& [name, quantity] : plan.setOns) out.rows.push_back({name, quantity, 0.0, 0.0});
     return out;
 }
 

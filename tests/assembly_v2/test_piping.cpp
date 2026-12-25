@@ -365,7 +365,7 @@ TEST(PipingDocument, RouteAlongSketch3D) {
     EXPECT_NEAR(report.value().plan.trace.front().z(), 100, 1e-9);
 }
 
-// ---- F8: turns over 90 degrees, stub-ins, slope, supports, avoidance, automatic rebuilding
+// ---- F8: turns over 90 degrees, set-on branches, slope, supports, avoidance, automatic rebuilding
 
 TEST(PipingRoute, TurnOver90IsTwoElbowsInOnePlane) {
     const double c = std::sqrt(0.5), R = 75;
@@ -400,7 +400,7 @@ double volume(const TopoDS_Shape& s) {
     return props.Mass();
 }
 
-TEST(PipingDocument, StubInBranches) {
+TEST(PipingDocument, SetOnBranches) {
     for (const double degrees : {60.0, 45.0})
         for (const std::string size : {"38x2", "57x3.5"}) {
             const double q = degrees * kPi / 180, R = 28.5;
