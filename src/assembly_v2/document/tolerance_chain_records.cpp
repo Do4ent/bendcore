@@ -25,6 +25,15 @@ Status checkTolerance(const ChainTolerance& t) {
 
 }  // namespace
 
+const char* toString(ChainType type) noexcept {
+    switch (type) {
+        case ChainType::Linear: return "linear";
+        case ChainType::Planar: return "planar";
+        case ChainType::Angular: return "angular";
+    }
+    return "linear";
+}
+
 Status AssemblyDocument::checkToleranceChain(ToleranceChain& chain) const {
     if (!std::isfinite(chain.risk) || chain.risk <= 0.0) return fail("tolerance chain: the risk coefficient t must be positive");
     if (chain.required) {

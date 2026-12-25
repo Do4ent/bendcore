@@ -147,15 +147,6 @@ const char* toString(ChainProblemCode code) noexcept {
     return "noLinks";
 }
 
-const char* toString(ChainType type) noexcept {
-    switch (type) {
-        case ChainType::Linear: return "linear";
-        case ChainType::Planar: return "planar";
-        case ChainType::Angular: return "angular";
-    }
-    return "linear";
-}
-
 Result<std::vector<PartDimension>> partDimensions(const std::string& documentText,
                                                   std::shared_ptr<const modeling::FeatureRegistry> registry) {
     auto doc = modeling::PartDocument::fromJson(documentText, std::move(registry));
