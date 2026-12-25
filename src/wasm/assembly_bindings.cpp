@@ -3202,6 +3202,7 @@ val chainToJs(const a::ToleranceChain& c) {
     o.set("a", refToJs(c.a));
     o.set("b", refToJs(c.b));
     o.set("risk", c.risk);
+    o.set("type", std::string(a::toString(c.type)));
     if (c.required) {
         val r = val::object();
         r.set("upper", c.required->upper);
@@ -3220,6 +3221,7 @@ val chainToJs(const a::ToleranceChain& c) {
         x.set("tolerance", toleranceToJs(l.tolerance));
         x.set("lambda", l.law.lambda);
         x.set("alpha", l.law.alpha);
+        if (l.angle) x.set("angle", toleranceToJs(*l.angle));
         links.call<void>("push", x);
     }
     o.set("links", links);
@@ -3233,6 +3235,12 @@ a::ToleranceChain chainFromJs(const val& v) {
     c.a = refFromJs(v["a"], "chain.a");
     c.b = refFromJs(v["b"], "chain.b");
     c.risk = optionalNumber(v, "risk", 3.0, "chain");
+    {
+        const std::string type = optionalString(v, "type", "linear", "chain");
+        if (type == "planar") c.type = a::ChainType::Planar;
+        else if (type == "angular") c.type = a::ChainType::Angular;
+        else if (type != "linear") throw InputError("chain.type must be linear, planar or angular");
+    }
     if (present(v["required"]))
         c.required = a::ChainRequirement{optionalNumber(v["required"], "upper", 0.0, "chain.required"),
                                          optionalNumber(v["required"], "lower", 0.0, "chain.required")};
@@ -3250,6 +3258,7 @@ a::ToleranceChain chainFromJs(const val& v) {
         l.tolerance = toleranceFromJs(x["tolerance"], what + ".tolerance");
         l.law.lambda = optionalNumber(x, "lambda", 1.0 / 9.0, what);
         l.law.alpha = optionalNumber(x, "alpha", 0.0, what);
+        if (present(x["angle"])) l.angle = toleranceFromJs(x["angle"], what + ".angle");
         c.links.push_back(std::move(l));
     }
     return c;
@@ -3270,6 +3279,8 @@ val chainEvaluationToJs(const a::ChainEvaluation& e) {
     o.set("nominal", e.nominal);
     o.set("sumNominal", e.sumNominal);
     o.set("closureError", e.closureError);
+    o.set("type", std::string(a::toString(e.type)));
+    o.set("unit", e.unit);
     val links = val::array();
     for (const a::ChainLinkResult& l : e.links) {
         val x = val::object();
@@ -3283,9 +3294,23 @@ val chainEvaluationToJs(const a::ChainEvaluation& e) {
         x.set("tolerance", l.tolerance);
         x.set("shareMaxMin", l.shareMaxMin);
         x.set("shareProbabilistic", l.shareProbabilistic);
+        x.set("coefficient", l.coefficient);
         links.call<void>("push", x);
     }
     o.set("links", links);
+    val angleTerms = val::array();
+    for (const a::ChainAngleTerm& t : e.angleTerms) {
+        val x = val::object();
+        x.set("link", t.link);
+        x.set("coefficient", t.coefficient);
+        x.set("upper", t.upper);
+        x.set("lower", t.lower);
+        x.set("tolerance", t.tolerance);
+        x.set("shareMaxMin", t.shareMaxMin);
+        x.set("shareProbabilistic", t.shareProbabilistic);
+        angleTerms.call<void>("push", x);
+    }
+    o.set("angleTerms", angleTerms);
     val problems = val::array();
     for (const a::ChainProblem& p : e.problems) {
         val x = val::object();
@@ -3330,6 +3355,8 @@ val asmChains(std::uint32_t handle) {
 val asmChainBuild(std::uint32_t handle, val spec) {
     return withSession(handle, [&](Session& s) {
         if (!isObject(spec)) throw InputError("spec must be an object");
+        if (optionalString(spec, "type", "linear", "spec") != "linear")
+            throw InputError("automatic construction is only for linear chains: add the links of a planar or angular chain by hand");
         const a::ToleranceChain c = take(a::buildToleranceChain(s.active(), refFromJs(spec["a"], "spec.a"),
                                                                 refFromJs(spec["b"], "spec.b"), {registry()}));
         val out = val::object();
@@ -3386,6 +3413,83 @@ val asmChainRemove(std::uint32_t handle, val idValue) {
         const std::string id = requireString(idValue, "id");
         edit(s, "Remove tolerance chain", [&](a::AssemblyDocument& d) { check(d.removeToleranceChain(id)); }, false);
         return success(val::object());
+    });
+}
+
+// Inverse problem, nothing is written: {id, method: "maxMin" | "probabilistic", rule: "equal" | "sameGrade",
+// requiredT?: mm, fixed?: [link numbers], fields?: {linkNumber: "H" | "h" | "js"}} -> proposal per link.
+val asmChainDistribute(std::uint32_t handle, val spec) {
+    return withSession(handle, [&](Session& s) {
+        if (!isObject(spec)) throw InputError("spec must be an object");
+        const a::ToleranceChain& c = storedChain(s.active(), requireString(spec["id"], "spec.id"));
+        if (c.type == a::ChainType::Angular) throw InputError("the distribution of tolerances is for linear and planar chains");
+        const std::string methodName = optionalString(spec, "method", "maxMin", "spec");
+        const std::string ruleName = optionalString(spec, "rule", "equal", "spec");
+        if (methodName != "maxMin" && methodName != "probabilistic") throw InputError("spec.method must be maxMin or probabilistic");
+        if (ruleName != "equal" && ruleName != "sameGrade") throw InputError("spec.rule must be equal or sameGrade");
+        // The nominals and coefficients come from the model; a link without a tolerance is still measurable.
+        a::ToleranceChain probe = c;
+        for (a::ChainLink& l : probe.links)
+            if (l.tolerance.kind == a::ChainToleranceKind::None) l.tolerance = {a::ChainToleranceKind::Contact, "", 0.0, 0.0};
+        const a::ChainEvaluation m = a::evaluateToleranceChain(s.active(), probe);
+        if (!m.ok()) throw InputError("the chain has problems: " + std::string(a::toString(m.problems[0].code)) + " " + m.problems[0].detail);
+        std::vector<bool> fixed(c.links.size(), false);
+        if (present(spec["fixed"]))
+            for (const val& n : arrayItems(spec["fixed"], "spec.fixed")) {
+                const std::size_t k = static_cast<std::size_t>(requireId(n, "spec.fixed[]"));
+                if (k < 1 || k > fixed.size()) throw InputError("spec.fixed: no link " + std::to_string(k));
+                fixed[k - 1] = true;
+            }
+        std::vector<a::DistributeLink> links;
+        for (std::size_t i = 0; i < c.links.size(); ++i) {
+            a::DistributeLink l;
+            l.nominal = m.links[i].nominal;
+            l.coefficient = std::abs(m.links[i].coefficient);
+            l.lambda = c.links[i].law.lambda;
+            l.fixed = fixed[i] || c.links[i].tolerance.kind == a::ChainToleranceKind::Contact;
+            l.field = "js";
+            if (present(spec["fields"])) {
+                const val f = spec["fields"][std::to_string(i + 1)];
+                if (present(f)) l.field = requireString(f, "spec.fields");
+            }
+            if (l.fixed) {
+                double up = 0.0, lo = 0.0;
+                if (c.links[i].tolerance.kind != a::ChainToleranceKind::None) {
+                    up = m.links[i].upper;
+                    lo = m.links[i].lower;
+                }
+                l.fixedUpper = up;
+                l.fixedLower = lo;
+            }
+            links.push_back(l);
+        }
+        double required = 0.0;
+        if (present(spec["requiredT"])) required = requireNumber(spec["requiredT"], "spec.requiredT");
+        else if (c.required) required = c.required->upper - c.required->lower;
+        else throw InputError("the closing link has no required tolerance: pass spec.requiredT");
+        const a::DistributeResult r = take(a::distributeTolerance(
+            required, links, methodName == "maxMin" ? a::DistributeMethod::MaxMin : a::DistributeMethod::Probabilistic,
+            ruleName == "equal" ? a::DistributeRule::Equal : a::DistributeRule::SameGrade, c.risk));
+        val out = val::object();
+        out.set("grade", r.grade);
+        out.set("unitCount", r.unitCount);
+        out.set("achieved", r.achieved);
+        out.set("reserve", r.reserve);
+        out.set("requiredT", required);
+        val list = val::array();
+        for (const a::DistributeProposal& p : r.links) {
+            val x = val::object();
+            x.set("fixed", p.fixed);
+            x.set("nominal", p.nominal);
+            x.set("coefficient", p.coefficient);
+            x.set("tolerance", p.tolerance);
+            x.set("upper", p.upper);
+            x.set("lower", p.lower);
+            x.set("class", p.cls);
+            list.call<void>("push", x);
+        }
+        out.set("links", list);
+        return success(out);
     });
 }
 
@@ -7795,6 +7899,7 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmChainAdd", &asmChainAdd);
     emscripten::function("asmChainEdit", &asmChainEdit);
     emscripten::function("asmChainRemove", &asmChainRemove);
+    emscripten::function("asmChainDistribute", &asmChainDistribute);
     emscripten::function("asmChainReport", &asmChainReport);
     emscripten::function("asmEditSensor", &asmEditSensor);
     emscripten::function("asmRemoveSensor", &asmRemoveSensor);

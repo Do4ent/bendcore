@@ -2143,7 +2143,9 @@ public:
     // v36 - F4: "sourceHash" of part definitions with a source (FNV-1a of the file text, decimal string: changes of
     // the part files are found without reading them into the model, also in the lightweight mode) and "shrinkwrap"
     // of definitions made by the shrinkwrap command (the record that tells when the shell is stale).
-    static constexpr int kFormatVersion = 36;
+    // v39 - F10: "type" of a tolerance chain ("planar" or "angular"; no key - a linear chain) and "angle" of a chain link
+    // (the angular tolerance of the direction of a planar link, degrees: a tolerance object like "tolerance").
+    static constexpr int kFormatVersion = 39;
 
     // ---- деталь в контексте сборки (B1a, docs/assembly/IN_CONTEXT.md)
     // Новая деталь в сборке: плоская грань `face` компонента задаёт плоскость эскиза, деталь ставится на месте

@@ -3,6 +3,7 @@
 
 #include <bendcore/assembly_v2/occt_entities.hpp>
 #include <bendcore/assembly_v2/tolerance_chains.hpp>
+#include "chain_internal.hpp"
 #include <bendcore/drawing_v2/tolerances.hpp>
 #include <bendcore/modeling/part_document.hpp>
 #include <bendcore/modeling/part_sketch.hpp>
@@ -81,20 +82,6 @@ Result<Closing> closingAxis(const AssemblyDocument& doc, const GeometryRef& a, c
     return c;
 }
 
-Result<double> toleranceDeviations(const ChainTolerance& t, double nominal, double& upper, double& lower) {
-    upper = lower = 0.0;
-    if (t.kind == ChainToleranceKind::Limits) {
-        upper = t.upper;
-        lower = t.lower;
-    } else if (t.kind == ChainToleranceKind::Class) {
-        auto d = drawing_v2::annotations::limitDeviations(nominal, t.cls);
-        if (!d) return d.error();
-        upper = d.value().upperUm / 1000.0;
-        lower = d.value().lowerUm / 1000.0;
-    }
-    return upper - lower;
-}
-
 // ---- construction
 
 struct Node {
@@ -154,8 +141,19 @@ const char* toString(ChainProblemCode code) noexcept {
         case ChainProblemCode::NoTolerance: return "noTolerance";
         case ChainProblemCode::BadTolerance: return "badTolerance";
         case ChainProblemCode::NotClosed: return "notClosed";
+        case ChainProblemCode::NotCoplanar: return "notCoplanar";
+        case ChainProblemCode::UnsupportedElement: return "unsupportedElement";
     }
     return "noLinks";
+}
+
+const char* toString(ChainType type) noexcept {
+    switch (type) {
+        case ChainType::Linear: return "linear";
+        case ChainType::Planar: return "planar";
+        case ChainType::Angular: return "angular";
+    }
+    return "linear";
 }
 
 Result<std::vector<PartDimension>> partDimensions(const std::string& documentText,
@@ -355,6 +353,8 @@ Result<ToleranceChain> buildToleranceChain(const AssemblyDocument& doc, Geometry
 }
 
 ChainEvaluation evaluateToleranceChain(const AssemblyDocument& doc, const ToleranceChain& chain) {
+    if (chain.type == ChainType::Planar) return detail::evaluatePlanarChain(doc, chain);
+    if (chain.type == ChainType::Angular) return detail::evaluateAngularChain(doc, chain);
     ChainEvaluation out;
     auto closing = closingAxis(doc, chain.a, chain.b);
     if (!closing) {
@@ -399,7 +399,7 @@ ChainEvaluation evaluateToleranceChain(const AssemblyDocument& doc, const Tolera
         if (tolerance.kind == ChainToleranceKind::None) {
             out.problems.push_back({ChainProblemCode::NoTolerance, index, {}});
         } else {
-            auto t = toleranceDeviations(tolerance, r.nominal, r.upper, r.lower);
+            auto t = detail::toleranceDeviations(tolerance, r.nominal, r.upper, r.lower);
             if (!t) out.problems.push_back({ChainProblemCode::BadTolerance, index, t.error().message});
             else r.tolerance = t.value();
         }
@@ -421,5 +421,23 @@ ChainEvaluation evaluateToleranceChain(const AssemblyDocument& doc, const Tolera
                                                chain.required->lower, chain.required->upper);
     return out;
 }
+
+namespace detail {
+
+Result<double> toleranceDeviations(const ChainTolerance& t, double nominal, double& upper, double& lower) {
+    upper = lower = 0.0;
+    if (t.kind == ChainToleranceKind::Limits) {
+        upper = t.upper;
+        lower = t.lower;
+    } else if (t.kind == ChainToleranceKind::Class) {
+        auto d = drawing_v2::annotations::limitDeviations(nominal, t.cls);
+        if (!d) return d.error();
+        upper = d.value().upperUm / 1000.0;
+        lower = d.value().lowerUm / 1000.0;
+    }
+    return upper - lower;
+}
+
+}  // namespace detail
 
 }  // namespace bendcore::assembly_v2

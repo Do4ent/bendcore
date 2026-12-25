@@ -1467,11 +1467,13 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
                               {"lambda", l.law.lambda}, {"alpha", l.law.alpha}};
                     if (l.mate != 0) o["mate"] = l.mate;
                     if (!l.dimension.empty()) o["dimension"] = l.dimension;
+                    if (l.angle) o["angle"] = toleranceJson(*l.angle);
                     links.push_back(std::move(o));
                 }
                 json o = {{"id", c.id}, {"name", c.name}, {"a", refJson(c.a)}, {"b", refJson(c.b)},
                           {"risk", c.risk}, {"links", std::move(links)}};
                 if (c.required) o["required"] = {{"upper", c.required->upper}, {"lower", c.required->lower}};
+                if (c.type != ChainType::Linear) o["type"] = toString(c.type);
                 list.push_back(std::move(o));
             }
             doc["toleranceChains"] = std::move(list);
@@ -2981,6 +2983,13 @@ private:
                 c.risk = number(e, "risk");
                 if (e.contains("required"))
                     c.required = ChainRequirement{number(e.at("required"), "upper"), number(e.at("required"), "lower")};
+                if (e.contains("type")) {
+                    if (version_ < 39) bad("tolerance chain type needs format version 39");
+                    const std::string type = text(e, "type");
+                    if (type == "planar") c.type = ChainType::Planar;
+                    else if (type == "angular") c.type = ChainType::Angular;
+                    else if (type != "linear") bad("unknown tolerance chain type '" + type + "'");
+                }
                 for (const json& o : field(e, "links")) {
                     ChainLink l;
                     l.name = text(o, "name");
@@ -2992,6 +3001,10 @@ private:
                     l.to = readOne(field(o, "to"));
                     l.tolerance = readChainTolerance(field(o, "tolerance"));
                     l.law = {number(o, "lambda"), number(o, "alpha")};
+                    if (o.contains("angle")) {
+                        if (version_ < 39) bad("angular tolerance of a chain link needs format version 39");
+                        l.angle = readChainTolerance(o.at("angle"));
+                    }
                     c.links.push_back(std::move(l));
                 }
                 for (const ToleranceChain& other : doc_->toleranceChains_)

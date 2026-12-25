@@ -999,6 +999,11 @@ export class AssemblyDocumentHandle {
     this.#call('asmChainRemove', id);
   }
 
+  /** Inverse problem (no write): { id, method, rule, requiredT?, fixed?, fields? } -> proposal per link. */
+  chainDistribute(spec) {
+    return this.#call('asmChainDistribute', spec);
+  }
+
   /** { id, format: 'csv' | 'svg' | 'dxf', russian } -> { text }. */
   chainReport(spec) {
     return this.#call('asmChainReport', spec);

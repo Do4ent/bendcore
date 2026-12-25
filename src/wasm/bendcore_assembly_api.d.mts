@@ -101,13 +101,18 @@ export interface ChainLink {
   tolerance: ChainTolerance;
   lambda: number;
   alpha: number;
+  /** Planar chains: tolerance of the direction of the link, degrees (kind limits or contact). */
+  angle?: ChainTolerance;
 }
+export type ChainType = 'linear' | 'planar' | 'angular';
 export interface ToleranceChain {
   id?: string;
   name?: string;
   a: GeometryRef;
   b: GeometryRef;
   risk: number;
+  /** Absent on write: linear. Planar and angular chains have manual links only. */
+  type?: ChainType;
   required?: { upper: number; lower: number };
   links: ChainLink[];
 }
@@ -128,9 +133,29 @@ export interface ChainLinkResult {
   tolerance: number;
   shareMaxMin: number;
   shareProbabilistic: number;
+  /** Signed influence coefficient xi (linear: +-1). */
+  coefficient: number;
+}
+/** Planar chains: the angular tolerance of a link as a term of its own (xi' in mm per radian, limits in degrees). */
+export interface ChainAngleTerm {
+  link: number;
+  coefficient: number;
+  upper: number;
+  lower: number;
+  tolerance: number;
+  shareMaxMin: number;
+  shareProbabilistic: number;
 }
 export interface ChainProblem {
-  code: 'noLinks' | 'dangling' | 'notParallel' | 'noTolerance' | 'badTolerance' | 'notClosed';
+  code:
+    | 'noLinks'
+    | 'dangling'
+    | 'notParallel'
+    | 'noTolerance'
+    | 'badTolerance'
+    | 'notClosed'
+    | 'notCoplanar'
+    | 'unsupportedElement';
   link: number;
   detail: string;
 }
@@ -139,12 +164,46 @@ export interface ChainEvaluation {
   nominal: number;
   sumNominal: number;
   closureError: number;
+  type: ChainType;
+  /** Unit of the nominals and deviations: mm or deg. */
+  unit: 'mm' | 'deg';
   links: ChainLinkResult[];
+  angleTerms: ChainAngleTerm[];
   problems: ChainProblem[];
   maxMin?: ChainMethodResult;
   probabilistic?: ChainMethodResult;
   sigma?: number;
   outPercent?: number;
+}
+
+export interface ChainDistributeSpec {
+  id: string;
+  method?: 'maxMin' | 'probabilistic';
+  rule?: 'equal' | 'sameGrade';
+  /** Tolerance of the closing link, mm; default - the required one of the chain. */
+  requiredT?: number;
+  /** Link numbers (from 1) whose tolerances are kept. Contact links are always kept. */
+  fixed?: number[];
+  /** Field letter per link number: 'H' | 'h' | 'js' (default js). */
+  fields?: Record<string, 'H' | 'h' | 'js'>;
+}
+export interface ChainProposal {
+  fixed: boolean;
+  nominal: number;
+  coefficient: number;
+  tolerance: number;
+  upper: number;
+  lower: number;
+  /** 'js10'; empty for fixed links and the rule equal. */
+  class: string;
+}
+export interface ChainDistribution {
+  grade: number;
+  unitCount: number;
+  achieved: number;
+  reserve: number;
+  requiredT: number;
+  links: ChainProposal[];
 }
 
 export interface SensorSpec {
@@ -2278,6 +2337,8 @@ export class AssemblyDocumentHandle {
   addChain(chain: ToleranceChain): { id: string };
   editChain(id: string, chain: ToleranceChain): void;
   removeChain(id: string): void;
+  /** Inverse problem: proposal of tolerances of the links, nothing is written (apply with editChain). */
+  chainDistribute(spec: ChainDistributeSpec): ChainDistribution;
   chainReport(spec: { id: string; format: 'csv' | 'svg' | 'dxf'; russian?: boolean }): { text: string };
   /** Runs the motion study on a copy of the document; the document is not changed. */
   runMotion(options?: MotionOptions): MotionResult;

@@ -44,6 +44,7 @@ import type {
   MateSpec,
   OccurrenceInfo,
   PlacedPart,
+  ChainDistribution,
   ChainLink,
   SensorReport,
   SolveReport,
@@ -2776,13 +2777,20 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               pick={chainPick}
               revision={state}
               onRead={async () => (docRef.current ? (await docRef.current.chains()).chains : [])}
-              onBuild={async (a, b, empty) => {
+              onBuild={async (a, b, empty, type) => {
                 let id: string | null = null;
                 const ok = await run(async (d) => {
-                  const chain = empty ? { a, b, risk: 3, links: [] } : (await d.buildChain({ a, b })).chain;
+                  const chain = empty ? { a, b, risk: 3, type, links: [] } : (await d.buildChain({ a, b })).chain;
                   id = (await d.addChain(chain)).id;
                 });
                 return ok ? id : null;
+              }}
+              onDistribute={async (spec) => {
+                let out: ChainDistribution | null = null;
+                const ok = await run(async (d) => {
+                  out = await d.chainDistribute(spec);
+                });
+                return ok ? out : null;
               }}
               onEdit={(id, chain) => void run((d) => d.editChain(id, chain))}
               onRemove={(id) => void run((d) => d.removeChain(id))}
