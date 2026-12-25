@@ -1295,10 +1295,12 @@ detail::Owned apply(AssemblyDocument& document, DefinitionId subassembly, Plan& 
         if (current.partDocument && data.document) {
             auto merged = take(detail::mergeDocument(*current.partDocument, *data.document, was.features));
             if (merged) {
-                if (notes)
+                if (notes) {
+                    std::vector<std::string>& warnings = *notes;
                     for (const auto& [id, why] : merged->broken)
-                        notes->push_back("the generator part '" + p.role + "' keeps the feature '" + id +
-                                         "' of the user, which no longer builds after the rebuild: " + why);
+                        warnings.push_back("the generator part '" + p.role + "' keeps the feature '" + id +
+                                           "' of the user, which no longer builds after the rebuild: " + why);
+                }
                 data = std::move(merged->data);
                 made = std::move(merged->features);
             }
