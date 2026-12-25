@@ -174,6 +174,22 @@ struct DistributeResult {
 kernel::Result<DistributeResult> distributeTolerance(double requiredT, const std::vector<DistributeLink>& links,
                                                      DistributeMethod method, DistributeRule rule, double risk);
 
+struct DistributeChainOptions {
+    DistributeMethod method = DistributeMethod::MaxMin;
+    DistributeRule rule = DistributeRule::Equal;
+    std::optional<double> requiredT;     // tolerance of the closing link, mm; empty - the required one of the chain
+    std::vector<bool> fixed;             // per link; missing entries are free. Contact links are always kept.
+    std::vector<std::string> fields;     // per link: "H", "h" or "js"; missing or empty entries are "js"
+};
+
+// The inverse problem for a stored linear or planar chain: nominals and coefficients are measured in the model.
+// The angular tolerances of the links of a planar chain are kept: their contribution is subtracted from the
+// required tolerance like that of a fixed link and is included in `achieved` and `reserve`. The result has one
+// proposal per link. Errors: an angular chain, a chain with problems (links without a tolerance are measurable),
+// no required tolerance, and those of distributeTolerance.
+kernel::Result<DistributeResult> distributeChainTolerance(const AssemblyDocument& doc, const ToleranceChain& chain,
+                                                          const DistributeChainOptions& options);
+
 // ---- report
 
 // CSV (comma separated, UTF-8) of the table of the chain; russian: headers in Russian with a comma decimal mark

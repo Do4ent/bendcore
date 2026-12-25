@@ -177,4 +177,49 @@ Result<DistributeResult> distributeTolerance(double requiredT, const std::vector
     return out;
 }
 
+Result<DistributeResult> distributeChainTolerance(const AssemblyDocument& doc, const ToleranceChain& chain,
+                                                 const DistributeChainOptions& options) {
+    if (chain.type == ChainType::Angular) return invalid("the distribution of tolerances is for linear and planar chains");
+    // A link without a tolerance is still measurable: the nominals and coefficients come from the model.
+    ToleranceChain probe = chain;
+    for (ChainLink& l : probe.links)
+        if (l.tolerance.kind == ChainToleranceKind::None) l.tolerance = {ChainToleranceKind::Contact, "", 0.0, 0.0};
+    const ChainEvaluation m = evaluateToleranceChain(doc, probe);
+    if (!m.ok())
+        return invalid("the chain has problems: " + std::string(toString(m.problems[0].code)) + " " + m.problems[0].detail);
+    double required = 0.0;
+    if (options.requiredT) required = *options.requiredT;
+    else if (chain.required) required = chain.required->upper - chain.required->lower;
+    else return invalid("the closing link has no required tolerance: pass spec.requiredT");
+
+    std::vector<DistributeLink> links;
+    for (std::size_t i = 0; i < chain.links.size(); ++i) {
+        DistributeLink l;
+        l.nominal = m.links[i].nominal;
+        l.coefficient = std::abs(m.links[i].coefficient);
+        l.lambda = chain.links[i].law.lambda;
+        l.fixed = (i < options.fixed.size() && options.fixed[i]) || chain.links[i].tolerance.kind == ChainToleranceKind::Contact;
+        if (i < options.fields.size() && !options.fields[i].empty()) l.field = options.fields[i];
+        if (l.fixed && chain.links[i].tolerance.kind != ChainToleranceKind::None) {
+            l.fixedUpper = m.links[i].upper;
+            l.fixedLower = m.links[i].lower;
+        }
+        links.push_back(std::move(l));
+    }
+    // The angular tolerance of a link is a term of the chain that is not distributed: a fixed pseudo-link whose
+    // tolerance is its contribution |xi'| T_angle (mm) with the dispersion of its link.
+    for (const ChainAngleTerm& t : m.angleTerms) {
+        DistributeLink l;
+        l.fixed = true;
+        l.lambda = chain.links[std::size_t(t.link)].law.lambda;
+        l.fixedUpper = t.tolerance / 2.0;
+        l.fixedLower = -t.tolerance / 2.0;
+        links.push_back(std::move(l));
+    }
+    auto r = distributeTolerance(required, links, options.method, options.rule, chain.risk);
+    if (!r) return r;
+    r.value().links.resize(chain.links.size());
+    return r;
+}
+
 }  // namespace bendcore::assembly_v2

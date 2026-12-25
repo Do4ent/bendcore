@@ -189,6 +189,12 @@ test('planar chain of three shafts: xi, angular tolerance, inverse problem, form
     near(applied.maxMin.tolerance, d.achieved, 1e-9);
     assert.throws(() => doc.chainDistribute({ id, rule: 'sameGrade', requiredT: 0.0001 }), /smallest reachable/);
 
+    // An edit without "type" keeps the type of the stored chain.
+    const untyped = { ...chain };
+    delete untyped.type;
+    doc.editChain(id, untyped);
+    assert.equal(doc.chains().chains[0].chain.type, 'planar');
+
     // Planar reports have the columns xi and Unit; format v39+ and undo.
     assert.ok(doc.chainReport({ id, format: 'csv' }).text.includes(',xi,Unit,'));
     const saved = doc.save();

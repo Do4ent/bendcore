@@ -131,6 +131,15 @@ ChainEvaluation evaluatePlanarChain(const AssemblyDocument& doc, const Tolerance
         n = (pts[1] - pts[0]).cross(pts[2] - pts[0]).normalized();
     }
 
+    // The sign of the normal is canonical (the largest component positive), not that of the axis entity: the sign of
+    // the angular term of a link with asymmetric limits does not depend on how an axis happens to be oriented.
+    {
+        int k = 0;
+        for (int i = 1; i < 3; ++i)
+            if (std::abs(n[i]) > std::abs(n[k]) + 1e-9) k = i;
+        if (n[k] < 0.0) n = -n;
+    }
+
     // Every axis along n, every point at one height along n.
     bool planeOk = true;
     double height = 0.0;
@@ -253,8 +262,12 @@ ChainEvaluation evaluateAngularChain(const AssemblyDocument& doc, const Toleranc
         if (isAxis(e)) anyLine = true;
     }
     if (!supported) return out;
-    // A straight line has no sense: its angle is defined modulo 180 degrees; plane normals only are oriented.
-    const double modulus = anyLine ? 180.0 : 360.0;
+    // A straight line has no sense: an angle with a line is defined modulo 180 degrees; an angle between two plane
+    // normals is oriented and lies in [0, 360). The closure of a chain with a line anywhere is taken modulo 180.
+    const double chainModulus = anyLine ? 180.0 : 360.0;
+    const auto pairModulus = [&](std::size_t from, std::size_t to) {
+        return isAxis(el.list[from]) || isAxis(el.list[to]) ? 180.0 : 360.0;
+    };
 
     // Reference plane: the normal of the plane spanned by the directions of the closing link, else of the first link
     // with non-parallel directions, else any plane through the direction of the closing link.
@@ -277,7 +290,7 @@ ChainEvaluation evaluateAngularChain(const AssemblyDocument& doc, const Toleranc
         }
     if (!planeOk) return out;
 
-    out.nominal = angleAbout(el.list[0].direction, el.list[1].direction, n, modulus);
+    out.nominal = angleAbout(el.list[0].direction, el.list[1].direction, n, pairModulus(0, 1));
     std::vector<ChainTerm> terms;
     double sum = 0.0;
     for (std::size_t i = 0; i < chain.links.size(); ++i) {
@@ -285,16 +298,16 @@ ChainEvaluation evaluateAngularChain(const AssemblyDocument& doc, const Toleranc
         ChainLinkResult r;
         r.name = l.name;
         r.kind = l.kind;
-        r.nominal = angleAbout(el.list[2 + 2 * i].direction, el.list[3 + 2 * i].direction, n, modulus);
+        r.nominal = angleAbout(el.list[2 + 2 * i].direction, el.list[3 + 2 * i].direction, n, pairModulus(2 + 2 * i, 3 + 2 * i));
         sum += r.nominal;
         linkTolerance(l, int(i), r, true, out);
         terms.push_back({1, r.upper, r.lower, l.law.lambda, l.law.alpha, 1.0});
         out.links.push_back(std::move(r));
     }
     out.sumNominal = sum;
-    double err = std::fmod(out.nominal - sum, modulus);
-    if (err > modulus / 2.0) err -= modulus;
-    if (err <= -modulus / 2.0) err += modulus;
+    double err = std::fmod(out.nominal - sum, chainModulus);
+    if (err > chainModulus / 2.0) err -= chainModulus;
+    if (err <= -chainModulus / 2.0) err += chainModulus;
     out.closureError = err;
     if (out.problems.empty() && !chain.links.empty() && std::abs(err) > kClosureTolerance)
         out.problems.push_back({ChainProblemCode::NotClosed, -1, {}});

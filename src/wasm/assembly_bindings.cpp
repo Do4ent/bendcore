@@ -3402,7 +3402,9 @@ val asmChainAdd(std::uint32_t handle, val spec) {
 val asmChainEdit(std::uint32_t handle, val idValue, val spec) {
     return withSession(handle, [&](Session& s) {
         const std::string id = requireString(idValue, "id");
-        const a::ToleranceChain c = chainFromJs(spec);
+        a::ToleranceChain c = chainFromJs(spec);
+        // A chain without "type" keeps the type of the stored one: an edit never changes it silently.
+        if (!present(spec["type"])) c.type = storedChain(s.active(), id).type;
         edit(s, "Edit tolerance chain", [&](a::AssemblyDocument& d) {
             check(d.editToleranceChain(id, c));
             for (const a::ChainLink& l : storedChain(d, id).links) {
@@ -3429,54 +3431,29 @@ val asmChainDistribute(std::uint32_t handle, val spec) {
     return withSession(handle, [&](Session& s) {
         if (!isObject(spec)) throw InputError("spec must be an object");
         const a::ToleranceChain& c = storedChain(s.active(), requireString(spec["id"], "spec.id"));
-        if (c.type == a::ChainType::Angular) throw InputError("the distribution of tolerances is for linear and planar chains");
         const std::string methodName = optionalString(spec, "method", "maxMin", "spec");
         const std::string ruleName = optionalString(spec, "rule", "equal", "spec");
         if (methodName != "maxMin" && methodName != "probabilistic") throw InputError("spec.method must be maxMin or probabilistic");
         if (ruleName != "equal" && ruleName != "sameGrade") throw InputError("spec.rule must be equal or sameGrade");
-        // The nominals and coefficients come from the model; a link without a tolerance is still measurable.
-        a::ToleranceChain probe = c;
-        for (a::ChainLink& l : probe.links)
-            if (l.tolerance.kind == a::ChainToleranceKind::None) l.tolerance = {a::ChainToleranceKind::Contact, "", 0.0, 0.0};
-        const a::ChainEvaluation m = a::evaluateToleranceChain(s.active(), probe);
-        if (!m.ok()) throw InputError("the chain has problems: " + std::string(a::toString(m.problems[0].code)) + " " + m.problems[0].detail);
-        std::vector<bool> fixed(c.links.size(), false);
+        a::DistributeChainOptions options;
+        options.method = methodName == "maxMin" ? a::DistributeMethod::MaxMin : a::DistributeMethod::Probabilistic;
+        options.rule = ruleName == "equal" ? a::DistributeRule::Equal : a::DistributeRule::SameGrade;
+        options.fixed.assign(c.links.size(), false);
+        options.fields.assign(c.links.size(), "");
         if (present(spec["fixed"]))
             for (const val& n : arrayItems(spec["fixed"], "spec.fixed")) {
                 const std::size_t k = static_cast<std::size_t>(requireId(n, "spec.fixed[]"));
-                if (k < 1 || k > fixed.size()) throw InputError("spec.fixed: no link " + std::to_string(k));
-                fixed[k - 1] = true;
+                if (k < 1 || k > options.fixed.size()) throw InputError("spec.fixed: no link " + std::to_string(k));
+                options.fixed[k - 1] = true;
             }
-        std::vector<a::DistributeLink> links;
-        for (std::size_t i = 0; i < c.links.size(); ++i) {
-            a::DistributeLink l;
-            l.nominal = m.links[i].nominal;
-            l.coefficient = std::abs(m.links[i].coefficient);
-            l.lambda = c.links[i].law.lambda;
-            l.fixed = fixed[i] || c.links[i].tolerance.kind == a::ChainToleranceKind::Contact;
-            l.field = "js";
-            if (present(spec["fields"])) {
+        if (present(spec["fields"]))
+            for (std::size_t i = 0; i < c.links.size(); ++i) {
                 const val f = spec["fields"][std::to_string(i + 1)];
-                if (present(f)) l.field = requireString(f, "spec.fields");
+                if (present(f)) options.fields[i] = requireString(f, "spec.fields");
             }
-            if (l.fixed) {
-                double up = 0.0, lo = 0.0;
-                if (c.links[i].tolerance.kind != a::ChainToleranceKind::None) {
-                    up = m.links[i].upper;
-                    lo = m.links[i].lower;
-                }
-                l.fixedUpper = up;
-                l.fixedLower = lo;
-            }
-            links.push_back(l);
-        }
-        double required = 0.0;
-        if (present(spec["requiredT"])) required = requireNumber(spec["requiredT"], "spec.requiredT");
-        else if (c.required) required = c.required->upper - c.required->lower;
-        else throw InputError("the closing link has no required tolerance: pass spec.requiredT");
-        const a::DistributeResult r = take(a::distributeTolerance(
-            required, links, methodName == "maxMin" ? a::DistributeMethod::MaxMin : a::DistributeMethod::Probabilistic,
-            ruleName == "equal" ? a::DistributeRule::Equal : a::DistributeRule::SameGrade, c.risk));
+        if (present(spec["requiredT"])) options.requiredT = requireNumber(spec["requiredT"], "spec.requiredT");
+        const a::DistributeResult r = take(a::distributeChainTolerance(s.active(), c, options));
+        const double required = options.requiredT ? *options.requiredT : (c.required ? c.required->upper - c.required->lower : 0.0);
         val out = val::object();
         out.set("grade", r.grade);
         out.set("unitCount", r.unitCount);

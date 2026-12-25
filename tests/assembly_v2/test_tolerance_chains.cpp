@@ -616,20 +616,20 @@ TEST(ToleranceChainsF10, DistributeSameGradeAgainstIso286) {
 
 TEST(ToleranceChainsF10, DistributeSameGradeProbabilisticAndErrors) {
     const std::vector<DistributeLink> three = {{100, 1.0}, {30, 1.0}, {60, 1.0}};
-    // t = 3, lambda = 1/9: the condition is sqrt(sum IT^2) <= T_delta. Own table of IT for the three intervals (um):
-    // IT10 140/84/120 -> 0.1999 mm... computed here, IT11 220/130/190 -> 0.3203 mm... computed here.
-    const auto root = [](double a, double b, double c) { return std::sqrt(a * a + b * b + c * c) / 1000.0; };
-    const double it10 = root(140, 84, 120), it11 = root(220, 130, 190), it12 = root(350, 210, 300);
+    // t = 3, lambda = 1/9: the condition is sqrt(sum IT^2) <= T_delta. ISO 286 values for 100, 30 and 60 mm (um):
+    // IT10 140/84/120, IT11 220/130/190 -> sqrt(101400) = 318.43 um fits 0.35 mm; IT12 350/210/300 -> sqrt(256600) =
+    // 506.6 um does not.
     auto r = distributeTolerance(0.35, three, DistributeMethod::Probabilistic, DistributeRule::SameGrade, 3.0);
     ASSERT_TRUE(r.ok());
-    EXPECT_LE(it11, 0.35);
-    EXPECT_GT(it12, 0.35);
     EXPECT_EQ(r.value().grade, 11);
-    EXPECT_NEAR(r.value().achieved, it11, 1e-9);
-    EXPECT_NEAR(r.value().reserve, 0.35 - it11, 1e-9);
-    EXPECT_GT(it10, 0.0);
-    // The probabilistic sum is used, not the arithmetic one: the arithmetic sum of IT11 is 0.54 > 0.35.
-    EXPECT_GT(0.540, 0.35);
+    EXPECT_NEAR(r.value().achieved, 0.318434, 1e-6);
+    EXPECT_NEAR(r.value().reserve, 0.35 - 0.318434, 1e-6);
+    // The same required tolerance with max-min: IT10 (344 um) is the last grade whose arithmetic sum fits, so the
+    // probabilistic sum really is the one that is used above.
+    auto arithmetic = distributeTolerance(0.35, three, DistributeMethod::MaxMin, DistributeRule::SameGrade, 3.0);
+    ASSERT_TRUE(arithmetic.ok());
+    EXPECT_EQ(arithmetic.value().grade, 10);
+    EXPECT_NEAR(arithmetic.value().achieved, 0.344, 1e-9);
     // Over 500 mm is refused, deliberately.
     auto big = distributeTolerance(1.0, {{600, 1.0}, {30, 1.0}}, DistributeMethod::MaxMin, DistributeRule::SameGrade, 3.0);
     ASSERT_FALSE(big.ok());
@@ -641,7 +641,8 @@ TEST(ToleranceChainsF10, DistributeSameGradeProbabilisticAndErrors) {
     // A grade not defined for a small nominal is skipped (IT14 and coarser for sizes up to 1 mm).
     auto small = distributeTolerance(0.5, {{0.5, 1.0}, {0.8, 1.0}}, DistributeMethod::MaxMin, DistributeRule::SameGrade, 3.0);
     ASSERT_TRUE(small.ok());
-    EXPECT_LE(small.value().grade, 13);
+    EXPECT_EQ(small.value().grade, 13);  // IT14 and coarser are undefined up to 1 mm; IT13 up to 3 mm is 140 um
+    EXPECT_NEAR(small.value().achieved, 0.28, 1e-9);
     EXPECT_FALSE(distributeTolerance(0.0, three, DistributeMethod::MaxMin, DistributeRule::Equal, 3.0).ok());
 }
 
@@ -693,7 +694,7 @@ TEST(ToleranceChainsF10, FormatV39) {
     EXPECT_FALSE(chains[0].links[0].angle.has_value());
 
     // A file of an older version with the new fields is refused; an old file without them reads as before.
-    for (const int version : {30, 38}) {
+    for (const int version : {30, 37, 38}) {
         auto old = json;
         old["version"] = version;
         EXPECT_FALSE(AssemblyDocument::fromJson(old.dump(), {}).ok()) << version;
@@ -725,4 +726,188 @@ TEST(ToleranceChainsF10, ReportOfPlanarAndAngularChains) {
     EXPECT_NE(csv.find(",0.8000,mm,"), std::string::npos);
     auto svg = toleranceChainSheet(c, e, ChainSheetFormat::Svg, false);
     ASSERT_TRUE(svg.ok()) << svg.error().message;
+}
+
+// ---- review items: mixed angular chains, points, validation, the angular term in the inverse problem
+
+TEST(ToleranceChainsF10, AngularMixedAxisAndPlaneNormalKeepTheModulusOfEachLink) {
+    // Axis at 0 degrees, the top-face normal of a plate turned by 100 degrees, an axis at 150 degrees. Links touching
+    // an axis are lines (modulo 180); the chain closes modulo 180.
+    AssemblyDocument doc{"Mixed"};
+    const TopoDS_Shape rod = cylinder(0, 0, 0, 5, 10);
+    const TopoDS_Shape plate = box(-20, -20, 0, 40, 40, 10);
+    const DefinitionId rodDef = doc.addPart("Rod", {rod, {}, {}, {}, {}, {}, false}).value();
+    const DefinitionId plateDef = doc.addPart("Plate", {plate, {}, {}, {}, {}, {}, false}).value();
+    const auto turn = [](double deg) { return Transform::fromAxisAngle(Vec3::UnitY(), deg * std::acos(-1.0) / 180.0); };
+    const OccurrenceId r0 = doc.addOccurrence(rodDef, turn(0)).value();
+    const OccurrenceId p1 = doc.addOccurrence(plateDef, turn(100)).value();
+    const OccurrenceId r2 = doc.addOccurrence(rodDef, turn(150)).value();
+    const GeometryRef a{{r0}, ElementRef::face(cylinderFace(rod, 5)), EntityUse::Auto, std::nullopt};
+    const GeometryRef b{{r2}, ElementRef::face(cylinderFace(rod, 5)), EntityUse::Auto, std::nullopt};
+    const GeometryRef n{{p1}, ElementRef::face(horizontalFace(plate, 10, 1)), EntityUse::Auto, std::nullopt};
+    ToleranceChain c;
+    c.type = ChainType::Angular;
+    c.a = a;
+    c.b = b;
+    c.links = {manual(doc, a, n, 0.1, -0.1), manual(doc, n, b, 0.1, -0.1)};
+    const ChainEvaluation e = evaluateToleranceChain(doc, c);
+    ASSERT_TRUE(e.ok()) << (e.problems.empty() ? "" : e.problems[0].detail);
+    EXPECT_NEAR(e.nominal, 150.0, 1e-9);
+    EXPECT_NEAR(e.links[0].nominal, 100.0, 1e-9);
+    EXPECT_NEAR(e.links[1].nominal, 50.0, 1e-9);
+    EXPECT_NEAR(e.closureError, 0.0, 1e-9);
+    // The line a with the normal turned the other way round: 100 + 180 = 280 degrees is the same line angle, 100.
+    const OccurrenceId p2 = doc.addOccurrence(plateDef, turn(280)).value();
+    ToleranceChain flipped = c;
+    const GeometryRef n2{{p2}, ElementRef::face(horizontalFace(plate, 10, 1)), EntityUse::Auto, std::nullopt};
+    flipped.links = {manual(doc, a, n2, 0.1, -0.1), manual(doc, n2, b, 0.1, -0.1)};
+    const ChainEvaluation f = evaluateToleranceChain(doc, flipped);
+    ASSERT_TRUE(f.ok());
+    EXPECT_NEAR(f.links[0].nominal, 100.0, 1e-9);  // not 280: a line has no sense
+    EXPECT_NEAR(f.links[1].nominal, 50.0, 1e-9);
+}
+
+TEST(ToleranceChainsF10, PlanarAndAngularChainsWithPoints) {
+    // Planar chain of points only: the circle centres on the top of three rods (z = 10), the plane from three points.
+    Rods r({at(0, 0), at(40, 0), at(40, 30)});
+    const auto centre = [&](std::size_t i) {
+        for (std::uint32_t k = 0; k < 16; ++k) {
+            const GeometryRef ref{{r.occ[i]}, ElementRef::edge(k), EntityUse::Point, std::nullopt};
+            auto e = r.doc.worldEntity(ref);
+            if (e && e.value().type == EntityType::Point && std::abs(e.value().point.z() - 10.0) < 1e-9) return ref;
+        }
+        ADD_FAILURE() << "no circle edge at z = 10";
+        return r.axis(i);
+    };
+    ToleranceChain c;
+    c.type = ChainType::Planar;
+    c.a = centre(0);
+    c.b = centre(2);
+    c.links = {manual(r.doc, centre(0), centre(1), 0.05, -0.05), manual(r.doc, centre(1), centre(2), 0.1, -0.1)};
+    const ChainEvaluation e = evaluateToleranceChain(r.doc, c);
+    ASSERT_TRUE(e.ok()) << (e.problems.empty() ? "" : e.problems[0].detail);
+    EXPECT_NEAR(e.nominal, 50.0, 1e-9);
+    EXPECT_NEAR(e.links[0].coefficient, 0.8, 1e-12);
+    EXPECT_NEAR(e.calculation.maxMin.tolerance, 0.2, 1e-12);
+    // The canonical normal is +Z whatever the sign of the points' plane.
+    EXPECT_NEAR(e.axis[0], 0.8, 1e-12);
+    // A fourth point off the plane of the first three is not coplanar.
+    Rods raised({at(0, 0), at(40, 0), at(40, 30), at(0, 30, 3)});
+    const auto top = [&](std::size_t i) {
+        for (std::uint32_t k = 0; k < 16; ++k) {
+            const GeometryRef ref{{raised.occ[i]}, ElementRef::edge(k), EntityUse::Point, std::nullopt};
+            auto en = raised.doc.worldEntity(ref);
+            if (en && en.value().type == EntityType::Point && en.value().point.z() > 9.0) return ref;  // the upper circle
+        }
+        ADD_FAILURE() << "no upper circle edge";
+        return raised.axis(i);
+    };
+    ToleranceChain off = c;
+    off.a = top(0);
+    off.b = top(2);
+    off.links = {manual(raised.doc, top(0), top(1), 0.05, -0.05), manual(raised.doc, top(1), top(3), 0.05, -0.05),
+                 manual(raised.doc, top(3), top(2), 0.05, -0.05)};
+    const ChainEvaluation o = evaluateToleranceChain(raised.doc, off);
+    ASSERT_FALSE(o.ok());
+    EXPECT_EQ(o.problems[0].code, ChainProblemCode::NotCoplanar);
+}
+
+TEST(ToleranceChainsF10, AngularChainWithAPointIsUnsupported) {
+    Rods r({at(0, 0), at(40, 0)});
+    const auto centre = [&](std::size_t i) {
+        for (std::uint32_t k = 0; k < 16; ++k) {
+            const GeometryRef ref{{r.occ[i]}, ElementRef::edge(k), EntityUse::Point, std::nullopt};
+            auto e = r.doc.worldEntity(ref);
+            if (e && e.value().type == EntityType::Point) return ref;
+        }
+        return r.axis(i);
+    };
+    ToleranceChain c;
+    c.type = ChainType::Angular;
+    c.a = r.axis(0);
+    c.b = r.axis(1);
+    c.links = {manual(r.doc, r.axis(0), centre(1), 0.1, -0.1)};
+    const ChainEvaluation e = evaluateToleranceChain(r.doc, c);
+    ASSERT_FALSE(e.ok());
+    EXPECT_EQ(e.problems[0].code, ChainProblemCode::UnsupportedElement);
+    EXPECT_EQ(e.problems[0].link, 0);
+}
+
+TEST(ToleranceChainsF10, AngularToleranceOfALinkIsValidated) {
+    Rods r({at(0, 0), at(40, 0)});
+    ToleranceChain c = planar(r, 0, 1);
+    c.links = {manual(r.doc, r.axis(0), r.axis(1), 0.05, -0.05)};
+    for (const ChainTolerance& bad : {limits(-0.1, 0.1), limits(std::nan(""), 0.0), ChainTolerance{ChainToleranceKind::Class, "", 0, 0},
+                                      ChainTolerance{ChainToleranceKind::Class, "h7", 0, 0}}) {
+        ToleranceChain t = c;
+        t.links[0].angle = bad;
+        EXPECT_FALSE(r.doc.addToleranceChain(t).ok());
+    }
+    ToleranceChain linear = c;
+    linear.type = ChainType::Linear;
+    linear.links[0].angle = limits(0.1, -0.1);
+    EXPECT_FALSE(r.doc.addToleranceChain(linear).ok());
+    ToleranceChain good = c;
+    good.links[0].angle = limits(0.1, -0.1);
+    EXPECT_TRUE(r.doc.addToleranceChain(good).ok());
+}
+
+TEST(ToleranceChainsF10, PlanarAngularTermDoesNotDependOnTheAxisSign) {
+    // The same asymmetric angular tolerance gives the same closing deviations whichever way the axes point: the sign of
+    // the normal of the plane is canonical.
+    const auto run = [](const Transform& flip) {
+        // The first rod turned by 180 degrees about X keeps its place but its axis points the other way (-Z).
+        Rods q({flip, at(40, 0), at(40, 30)});
+        ToleranceChain c = planar(q, 0, 2);
+        c.links = {manual(q.doc, q.axis(0), q.axis(1), 0.05, -0.05), manual(q.doc, q.axis(1), q.axis(2), 0.1, -0.1)};
+        c.links[1].angle = limits(0.3, -0.1);
+        return evaluateToleranceChain(q.doc, c);
+    };
+    const ChainEvaluation a = run(Transform::identity());
+    const ChainEvaluation b = run(Transform::fromAxisAngle(Vec3::UnitX(), std::acos(-1.0), Vec3::Zero()));
+    ASSERT_TRUE(a.ok() && b.ok());
+    EXPECT_NEAR(a.calculation.maxMin.upper, b.calculation.maxMin.upper, 1e-9);
+    EXPECT_NEAR(a.calculation.maxMin.lower, b.calculation.maxMin.lower, 1e-9);
+    // xi' = (n x v).d = -24 mm/rad with n = +Z: ES = 0.8*0.05 + 0.6*0.1 + (-24)*(-0.1 deg in rad), EI = ... + (-24)*(0.3 deg).
+    const double rad = std::acos(-1.0) / 180.0;
+    EXPECT_NEAR(a.calculation.maxMin.upper, 0.04 + 0.06 + 24.0 * 0.1 * rad, 1e-9);
+    EXPECT_NEAR(a.calculation.maxMin.lower, -0.04 - 0.06 - 24.0 * 0.3 * rad, 1e-9);
+}
+
+TEST(ToleranceChainsF10, AngularTermIsSubtractedInTheInverseProblem) {
+    Rods r({at(0, 0), at(40, 0), at(40, 30)});
+    ToleranceChain c = planar(r, 0, 2);
+    c.links = {manual(r.doc, r.axis(0), r.axis(1), 0.05, -0.05), manual(r.doc, r.axis(1), r.axis(2), 0.1, -0.1)};
+    c.required = ChainRequirement{0.1, -0.1};  // T = 0.2
+    DistributeChainOptions options;
+    auto plain = distributeChainTolerance(r.doc, c, options);
+    ASSERT_TRUE(plain.ok()) << plain.error().message;
+    ASSERT_EQ(plain.value().links.size(), 2u);
+    EXPECT_NEAR(plain.value().links[0].tolerance, 0.2 / 1.4, 1e-12);
+    EXPECT_NEAR(plain.value().reserve, 0.0, 1e-12);
+    // With +-0.1 degree on the second link its term 24 * 0.2 deg = 0.083776 mm is kept: 0.2 - 0.083776 = 0.116224 left.
+    c.links[1].angle = limits(0.1, -0.1);
+    auto kept = distributeChainTolerance(r.doc, c, options);
+    ASSERT_TRUE(kept.ok());
+    ASSERT_EQ(kept.value().links.size(), 2u);  // the term is not a proposal
+    const double term = 24.0 * 0.2 * std::acos(-1.0) / 180.0;
+    EXPECT_NEAR(kept.value().links[0].tolerance, (0.2 - term) / 1.4, 1e-12);
+    EXPECT_NEAR(kept.value().achieved, 0.2, 1e-12);  // proposals + the angular term
+    EXPECT_NEAR(kept.value().reserve, 0.0, 1e-12);
+    // Same grade: the term is counted in the sum and in the reserve.
+    options.rule = DistributeRule::SameGrade;
+    auto grade = distributeChainTolerance(r.doc, c, options);
+    ASSERT_TRUE(grade.ok());
+    // IT10 (100 and 84 um) would need 0.0800 + 0.0504 + 0.0838 = 0.2142 mm > 0.2: IT9 (62 and 52 um) is the grade.
+    EXPECT_EQ(grade.value().grade, 9);
+    EXPECT_NEAR(grade.value().achieved, 0.8 * 0.062 + 0.6 * 0.052 + term, 1e-9);
+    EXPECT_NEAR(grade.value().reserve, 0.2 - grade.value().achieved, 1e-12);
+    // An angular chain and a missing required tolerance are refused.
+    ToleranceChain angular = c;
+    angular.type = ChainType::Angular;
+    EXPECT_FALSE(distributeChainTolerance(r.doc, angular, options).ok());
+    c.required.reset();
+    EXPECT_FALSE(distributeChainTolerance(r.doc, c, options).ok());
+    options.requiredT = 0.2;
+    EXPECT_TRUE(distributeChainTolerance(r.doc, c, options).ok());
 }
