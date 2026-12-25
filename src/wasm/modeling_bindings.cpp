@@ -26,6 +26,7 @@
 #include <bendcore/modeling/mold.hpp>
 #include <bendcore/modeling/naming.hpp>
 #include <bendcore/modeling/part_document.hpp>
+#include <bendcore/modeling/pmi_export.hpp>
 #include <bendcore/modeling/weldments.hpp>
 #include <bendcore/modeling/part_features.hpp>
 #include <bendcore/modeling/surfaces.hpp>
@@ -2571,21 +2572,12 @@ std::optional<k::AssemblyColor> partMaterialColor(const m::PartDocument& doc) {
 }
 
 // Element {kind, index} of the final shape -> element of the kernel TopologyIndex that the PMI
-// writer takes (the two numberings are built independently, so go through the sub-shape).
+// writer takes (bendcore/modeling/pmi_export.hpp, shared with the assembly document).
 k::PmiElement pmiElement(const m::NamedShape& shape, const k::TopologyIndex& index, m::ElementKind kind,
                          std::size_t position, const std::string& what) {
-    if (position >= shape.count(kind)) throw InputError(what + ": element " + std::to_string(position) + " does not exist");
-    const TopoDS_Shape& sub = shape.element(kind, position);
-    std::optional<std::uint32_t> found;
-    k::PmiElement e;
-    switch (kind) {
-        case m::ElementKind::Face: found = index.faceIndex(sub); e.kind = k::PmiElementKind::Face; break;
-        case m::ElementKind::Edge: found = index.edgeIndex(sub); e.kind = k::PmiElementKind::Edge; break;
-        case m::ElementKind::Vertex: found = index.vertexIndex(sub); e.kind = k::PmiElementKind::Vertex; break;
-    }
-    if (!found) throw InputError(what + ": the element is not part of the exported shape");
-    e.index = *found;
-    return e;
+    auto element = m::pmiElementOf(shape, index, kind, position, what);
+    if (!element) throw InputError(element.error().message);
+    return element.value();
 }
 
 k::PmiElement pmiElementFromJs(const m::NamedShape& shape, const k::TopologyIndex& index, const val& ref,
@@ -2621,20 +2613,10 @@ k::PmiData pmiFromJs(m::PartDocument& doc, const m::NamedShape& shape, const val
     const std::vector<m::MeasurementInfo> measurements = doc.measurements();
     auto dimensionOf = [&](const m::MeasurementInfo& info, const val& entry) {
         const std::string what = "options.pmi.dimensions[" + info.saved.id + "]";
-        if (info.dangling) throw InputError(what + ": the measurement is dangling (" + info.reason + ")");
-        k::PmiDimension d;
         const bool asDiameter = isObject(entry) && optionalBool(entry, "diameter", false, what);
-        switch (info.saved.type) {
-            case m::MeasurementType::Distance: d.type = k::PmiDimensionType::LinearDistance; break;
-            case m::MeasurementType::Angle: d.type = k::PmiDimensionType::Angle; break;
-            case m::MeasurementType::Radius: d.type = asDiameter ? k::PmiDimensionType::Diameter : k::PmiDimensionType::Radius; break;
-            case m::MeasurementType::Length: d.type = k::PmiDimensionType::Length; break;
-            case m::MeasurementType::Area: throw InputError(what + ": an area is not a dimension");
-        }
-        d.value = d.type == k::PmiDimensionType::Diameter ? info.diameter : info.value;
-        if (!(d.value > 0.0)) throw InputError(what + ": the value is not positive");
-        d.elements.push_back(pmiElement(shape, index, info.saved.a.kind, info.indexA, what + ".a"));
-        if (info.saved.b) d.elements.push_back(pmiElement(shape, index, info.saved.b->kind, info.indexB, what + ".b"));
+        auto base = m::pmiDimensionOf(info, shape, index, asDiameter, what);
+        if (!base) throw InputError(base.error().message);
+        k::PmiDimension d = std::move(base).value();
         if (isObject(entry)) {
             const bool hasClass = present(entry["class"]);
             const bool hasUpper = present(entry["upper"]);
@@ -2660,10 +2642,9 @@ k::PmiData pmiFromJs(m::PartDocument& doc, const m::NamedShape& shape, const val
 
     const val dims = spec["dimensions"];
     if (!present(dims) || (dims.isString() && dims.as<std::string>() == "all")) {
-        for (const m::MeasurementInfo& info : measurements) {
-            if (info.dangling || info.saved.type == m::MeasurementType::Area) continue;
-            pmi.dimensions.push_back(dimensionOf(info, val::undefined()));
-        }
+        auto all = m::pmiDimensionsOf(measurements, shape, index);
+        if (!all) throw InputError(all.error().message);
+        pmi.dimensions = std::move(all).value();
     } else if (dims.isArray()) {
         const auto n = dims["length"].as<std::size_t>();
         for (std::size_t i = 0; i < n; ++i) {

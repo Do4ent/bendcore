@@ -1,0 +1,142 @@
+{
+ "features": [
+  {
+   "id": "Base",
+   "label": "Base",
+   "links": {},
+   "options": {},
+   "parameters": {
+    "height": "20",
+    "length": "80",
+    "width": "60",
+    "x": "0",
+    "y": "0",
+    "z": "0"
+   },
+   "references": {},
+   "suppressed": false,
+   "type": "Box"
+  },
+  {
+   "id": "Bore",
+   "label": "Bore",
+   "links": {},
+   "options": {
+    "drillPoint": "true",
+    "end": "through",
+    "type": "simple"
+   },
+   "parameters": {
+    "cbDepth": "3",
+    "cbDiameter": "10",
+    "csAngle": "90",
+    "csDiameter": "10",
+    "depth": "10",
+    "diameter": "12",
+    "drillAngle": "118",
+    "x": "40",
+    "y": "30",
+    "z": "20"
+   },
+   "references": {
+    "face": [
+     {
+      "kind": "face",
+      "name": "Base:Top",
+      "signature": {
+       "center": [
+        40.0,
+        29.999999999999993,
+        20.0
+       ],
+       "direction": [
+        0.0,
+        0.0,
+        1.0
+       ],
+       "geometry": "Plane",
+       "size": 4799.999999999999
+      }
+     }
+    ]
+   },
+   "suppressed": false,
+   "type": "Hole"
+  }
+ ],
+ "format": "bendcore-part",
+ "measurements": [
+  {
+   "a": {
+    "kind": "face",
+    "name": "Base:Left",
+    "signature": {
+     "center": [
+      0.0,
+      30.0,
+      10.0
+     ],
+     "direction": [
+      -1.0,
+      -0.0,
+      0.0
+     ],
+     "geometry": "Plane",
+     "size": 1200.0
+    }
+   },
+   "b": {
+    "kind": "face",
+    "name": "Base:Right",
+    "signature": {
+     "center": [
+      80.0,
+      30.0,
+      10.0
+     ],
+     "direction": [
+      1.0,
+      -0.0,
+      -0.0
+     ],
+     "geometry": "Plane",
+     "size": 1200.0
+    }
+   },
+   "id": "Measure001",
+   "label": "Width",
+   "type": "distance",
+   "unit": "mm",
+   "value": 80.0
+  },
+  {
+   "a": {
+    "kind": "face",
+    "name": "Bore:Wall",
+    "signature": {
+     "center": [
+      40.0,
+      30.000000000000004,
+      10.0
+     ],
+     "direction": [
+      0.0,
+      0.0,
+      1.0
+     ],
+     "geometry": "Cylinder",
+     "radius": 6.0,
+     "size": 753.9822368615503
+    }
+   },
+   "id": "Measure002",
+   "label": "Bore",
+   "type": "radius",
+   "unit": "mm",
+   "value": 6.0
+  }
+ ],
+ "rollback": null,
+ "variables": [],
+ "version": 6
+}

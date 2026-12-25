@@ -268,7 +268,8 @@ OCCT, и вход всегда проходит через файл. Три вх
 ## PMI и сетки с цветом
 
 `AssemblyDefinition::pmi` (`PmiData`) — размеры, допуски формы и расположения, базы детали;
-пишется `writeStepAssembly` только в протоколе AP242 (иначе `InvalidInput`), обратно не читается.
+пишется `writeStepAssembly` только в протоколе AP242 (иначе `InvalidInput`); обратно `readStepAssembly`
+его не читает, `readStepAssemblySet` читает размеры по опции (см. «STEP с внешними ссылками»).
 `include/bendcore/kernel/mesh_formats.hpp` — `exportGltf` (GLB или .gltf со встроенным буфером)
 и `exportObj` (OBJ в мм и .mtl) через `RWGltf_CafWriter` и `RWObj_CafWriter`. Подробно —
 `docs/modeling/EXCHANGE_LEVEL2.md`.
@@ -331,3 +332,15 @@ ctest --test-dir build-occt -R '^kernel_(xcaf|iges)' --output-on-failure
 памяти через временный каталог (MEMFS в WebAssembly); отсутствующий внешний файл — `IoError`. Писатель не
 задаёт имя `NEXT_ASSEMBLY_USAGE_OCCURRENCE`, поэтому атрибуты вхождений наносятся по порядку компонентов
 родительского изделия (имена определений в наборе уникальны). Тесты — `test_kernel_step_set`.
+
+**PMI в наборе (F9, вопрос 45).** Многофайловый писатель OCCT таблицу GD&T не пишет, поэтому
+`writeStepAssemblySet` пишет набор как раньше, а файл каждой детали с непустым `pmi` заменяет текстом
+`writeStepAssembly` (AP242) однодетального документа под тем же именем `stem_<имя>.stp`; главный файл ссылается
+на него по `DOCUMENT_FILE`, чтение подменённого внешнего файла проверено тестом
+`StepSet.PmiOfAPartSurvivesTheSetWithoutLosingTheRest` (объём `80·60·20 − π·36·20`, имя `PRODUCT`, `id`,
+описание, цвет, слой на месте). Не найден файл детали в результате — `OperationFailed`, молча PMI не
+теряется. С PMI схема только AP242 (`InvalidInput`). Прежний отказ `Unsupported` («PMI cannot be written into a STEP
+file set») снят. `readStepAssemblySet(files, main, {pmi: true})` включает `SetGDTMode` и кладёт размеры в
+`AssemblyDefinition::pmi` детали, на элементы которой они ссылаются: тип, номинал (мм; угол в градусах),
+отклонения при наличии, элементы — индексы `TopologyIndex` формы определения; допуски формы и базы не читаются,
+размеры другого вида и ссылающиеся на несколько деталей пропускаются. Без опции чтение как раньше.

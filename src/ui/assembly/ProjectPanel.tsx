@@ -9,6 +9,7 @@ import type { AssemblyState, ProjectFile, ProjectInspection, ProjectPackOptions 
 import { useI18n } from '../app/i18n';
 import type { MessageKey } from '../app/i18n';
 import { readProjectFiles } from './projectFiles';
+import { folderPickerAvailable } from './projectFolder';
 
 export interface ProjectSet {
   root: string;
@@ -26,11 +27,17 @@ export interface ProjectPanelProps {
   onGather: (added: ProjectFile[]) => void;
   onRename: (from: string, to: string) => void;
   onRetarget: (oldTarget: string, newTarget: string) => void;
+  /** The opened project folder and its files the set no longer holds; null without a folder. */
+  folder?: { name: string; obsolete: string[] } | null;
+  onOpenFolder?: () => void;
+  onWriteFolder?: () => void;
+  /** Removes the obsolete files from the folder; the panel has asked for a confirmation. */
+  onRemoveObsolete?: () => void;
   onSaveChanged: () => void;
   onOpenSet: () => void;
   onPack: (options: ProjectPackOptions) => void;
   onUnpack: (file: File) => void;
-  onExportStepSet: () => void;
+  onExportStepSet: (pmi: boolean) => void;
   onImportStepSet: (files: ProjectFile[]) => void;
   onExportStepState: (displayState: string, stateLayers: boolean) => void;
   onExportGltf: (binary: boolean) => void;
@@ -48,6 +55,8 @@ export const ProjectPanel: React.FC<ProjectPanelProps> = (props) => {
   const [allowMissing, setAllowMissing] = useState(false);
   const [display, setDisplay] = useState('');
   const [layers, setLayers] = useState(true);
+  const [pmi, setPmi] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
 
   const add = async (list: FileList | null) => {
     if (!list?.length) return;
@@ -65,6 +74,16 @@ export const ProjectPanel: React.FC<ProjectPanelProps> = (props) => {
       <button type="button" data-testid="project-gather" disabled={disabled} onClick={() => props.onGather(added)}>
         {t('assembly.project.gather')}
       </button>
+      {folderPickerAvailable() && props.onOpenFolder && (
+        <>
+          <button type="button" data-testid="project-open-folder" disabled={disabled} onClick={props.onOpenFolder}>
+            {t('assembly.project.openFolder')}
+          </button>
+          {props.folder && (
+            <p className="as-muted" data-testid="project-folder-name">{t('assembly.project.folder', { name: props.folder.name })}</p>
+          )}
+        </>
+      )}
       <label className="as-field">
         {t('assembly.project.addFiles')}
         <input type="file" multiple data-testid="project-files-input" onChange={(e) => { void add(e.target.files); e.target.value = ''; }} />
@@ -154,6 +173,38 @@ export const ProjectPanel: React.FC<ProjectPanelProps> = (props) => {
           <button type="button" data-testid="project-save-changed" disabled={disabled || set.changed.length === 0} onClick={props.onSaveChanged}>
             {t('assembly.project.saveChanged', { count: set.changed.length })}
           </button>
+          {folderPickerAvailable() && props.folder && props.onWriteFolder && (
+            <button type="button" data-testid="project-write-folder" disabled={disabled || set.changed.length === 0} onClick={props.onWriteFolder}>
+              {t('assembly.project.writeFolder', { count: set.changed.length })}
+            </button>
+          )}
+          {props.folder && props.folder.obsolete.length > 0 && props.onRemoveObsolete && (
+            <div className="as-hint" data-testid="project-obsolete" role="status">
+              <div>{t('assembly.project.obsolete', { count: props.folder.obsolete.length })}</div>
+              <ul>
+                {props.folder.obsolete.map((p) => <li key={p}>{p}</li>)}
+              </ul>
+              {!confirmRemove ? (
+                <button type="button" data-testid="project-obsolete-ask" disabled={disabled} onClick={() => setConfirmRemove(true)}>
+                  {t('assembly.project.obsoleteRemove')}
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    data-testid="project-obsolete-confirm"
+                    disabled={disabled}
+                    onClick={() => { setConfirmRemove(false); props.onRemoveObsolete!(); }}
+                  >
+                    {t('assembly.project.obsoleteConfirm', { count: props.folder.obsolete.length })}
+                  </button>
+                  <button type="button" data-testid="project-obsolete-keep" onClick={() => setConfirmRemove(false)}>
+                    {t('assembly.project.obsoleteKeep')}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
           <button type="button" data-testid="project-open-set" disabled={disabled} onClick={props.onOpenSet}>
             {t('assembly.project.openSet', { file: set.root })}
           </button>
@@ -191,7 +242,11 @@ export const ProjectPanel: React.FC<ProjectPanelProps> = (props) => {
       </label>
 
       <h4>{t('assembly.project.exchange')}</h4>
-      <button type="button" data-testid="project-step-set" disabled={disabled} onClick={props.onExportStepSet}>
+      <label className="as-field">
+        <input type="checkbox" checked={pmi} data-testid="project-step-set-pmi" onChange={(e) => setPmi(e.target.checked)} />
+        {t('assembly.project.stepSetPmi')}
+      </label>
+      <button type="button" data-testid="project-step-set" disabled={disabled} onClick={() => props.onExportStepSet(pmi)}>
         {t('assembly.project.stepSet')}
       </button>
       <label className="as-field">
@@ -208,6 +263,22 @@ export const ProjectPanel: React.FC<ProjectPanelProps> = (props) => {
           }}
         />
       </label>
+      {state.definitions.some((d) => d.importedDimensions?.length) && (
+        <table className="as-table" data-testid="project-imported-dimensions">
+          <caption>{t('assembly.project.importedDims')}</caption>
+          <tbody>
+            {state.definitions.flatMap((d) =>
+              (d.importedDimensions ?? []).map((dim, i) => (
+                <tr key={`${d.id}:${i}`} data-type={dim.type}>
+                  <td>{d.name}</td>
+                  <td>{t(`assembly.project.dim.${dim.type}` as MessageKey)}</td>
+                  <td>{dim.value}{dim.type === 'angle' ? '°' : ' mm'}</td>
+                </tr>
+              )),
+            )}
+          </tbody>
+        </table>
+      )}
       <label className="as-field">
         {t('assembly.project.displayState')}
         <select value={displayState} data-testid="project-display-state" onChange={(e) => setDisplay(e.target.value)}>

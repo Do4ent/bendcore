@@ -722,6 +722,14 @@ export interface LayoutSweepResult {
   steps: { value: number; solution: LayoutSolutionInfo }[];
 }
 
+export interface ImportedDimensionInfo {
+  type: 'distance' | 'angle' | 'diameter' | 'radius' | 'length';
+  value: number;
+  /** Deviations of the file, when it has them (mm, degrees for an angle). */
+  upper?: number;
+  lower?: number;
+}
+
 export interface DefinitionInfo {
   id: number;
   /** A subassembly made of the members of a frame part. */
@@ -740,6 +748,8 @@ export interface DefinitionInfo {
   partPatterns: { feature: string; label: string; type: string; copies: number }[];
   /** Name of the registered part document of the definition (registerPartSource; its text: partSourceText), or null. */
   partSource: string | null;
+  /** Dimensions of the PMI of a part imported from a STEP set (nominal values, mm or degrees); not saved with the assembly. */
+  importedDimensions?: ImportedDimensionInfo[];
   /** Mirrored part (GOST 2.113 execution) and the derived part linking it to the source definition. */
   mirror?: { source: number; plane: string; derived: boolean };
   hasPartDocument?: boolean;
@@ -1937,7 +1947,9 @@ export class AssemblyDocumentHandle {
   exportSupplierStep(options?: { rules?: SimplifyRules; minFeature?: number }): SupplierExportInfo;
   exportStep(options?: { schema?: 'AP214' | 'AP242'; displayState?: string; stateLayers?: boolean; omitHidden?: boolean }): string;
   /** STEP as a set of files with external references (AP242 by default), the main file first. */
-  exportStepSet(options?: { stem?: string; schema?: 'AP214' | 'AP242' }): StepSetFile[];
+  exportStepSet(options?: { stem?: string; schema?: 'AP214' | 'AP242'; pmi?: boolean }): StepSetFile[];
+  /** The same with the notes: `warnings` names the parts whose dimensions (`pmi`) could not be written. */
+  exportStepSetReport(options?: { stem?: string; schema?: 'AP214' | 'AP242'; pmi?: boolean }): { files: StepSetFile[]; warnings: string[] };
   exportFile(format: ExportFormat, options?: ExportOptions): Uint8Array;
   massProperties(): AssemblyMassProperties;
   insertPart(spec: InsertPartSpec): { definition: number; occurrence: number; referenceMates?: ReferenceMateReport };
@@ -2335,7 +2347,7 @@ export class AssemblyKernel {
   /** Time spent in the module by call since the last reset (the opening profile of the page). */
   callTimings(): { name: string; calls: number; totalMs: number; maxMs: number }[];
   resetCallTimings(): void;
-  importStepSet(files: ProjectFile[], mainName: string): AssemblyDocumentHandle;
+  importStepSet(files: ProjectFile[], mainName: string, options?: { pmi?: boolean }): AssemblyDocumentHandle;
   projectInspect(files: ProjectFile[]): ProjectInspection;
   projectRename(files: ProjectFile[], from: string, to: string): ProjectChange;
   projectRetarget(files: ProjectFile[], oldTarget: string, newTarget: string): ProjectChange;

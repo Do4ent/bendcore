@@ -6,9 +6,17 @@
 #include <bendcore/modeling/part_features.hpp>
 
 #include "assembly_document_helpers.hpp"
+#include "gltf_test_util.hpp"
+
+#include <bendcore/kernel/mesh_formats.hpp>
 
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRep_Tool.hxx>
+#include <GeomAbs_SurfaceType.hxx>
+#include <TopExp.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <gp_Quaternion.hxx>
@@ -17,6 +25,7 @@
 
 #include <chrono>
 #include <iostream>
+#include <set>
 
 namespace g = bendcore::assembly_v2::generators;
 namespace a = bendcore::assembly_v2;
@@ -679,4 +688,121 @@ TEST(GeneratorsModels, OldBeltRecordRebuildsIntoTheTransmission) {
     EXPECT_EQ(report.totalDof, 1);
     EXPECT_EQ(m.part("Шкив 1")->id, p1);
     EXPECT_FALSE(m.part("Шкив 1")->fixed);
+}
+
+// ------------------------------------------------- the wheel of a spur pair after STEP and in glTF
+
+namespace {
+
+double involute(double a) { return std::tan(a) - a; }
+
+// Area of the section of a straight-toothed gear without a bore, x = 0 (docs/assembly/GENERATORS.md):
+// the root circle plus the teeth. The thickness of one tooth at radius r is
+// s(r) = r (s_p / r_p + 2 (inv a_p - inv a_r)), a_r = acos(r_b / r), integrated by Simpson's rule from
+// the root to the tip circle; the rack profile is the standard one (alpha = 20 degrees, ha* = 1, c* = 0.25).
+double gearSectionArea(double m, int z) {
+    const double alpha = 20.0 * kPi / 180.0;
+    const double rp = m * z / 2, rb = rp * std::cos(alpha);
+    const double rf = m * (z - 2.5) / 2, ra = m * (z + 2) / 2;
+    const double sp = kPi * m / 2;
+    const auto thickness = [&](double r) { return r * (sp / rp + 2 * (involute(alpha) - involute(std::acos(rb / r)))); };
+    const int n = 4000;  // even
+    const double lo = std::max(rf, rb), h = (ra - lo) / n;
+    double sum = thickness(lo) + thickness(ra);
+    for (int i = 1; i < n; ++i) sum += thickness(lo + i * h) * (i % 2 ? 4 : 2);
+    // Below the base circle the flank is not an involute: the radial part is the tooth thickness at rb.
+    const double radial = lo > rf ? thickness(lo) * (lo - rf) : 0.0;
+    return kPi * rf * rf + z * (sum * h / 3 + radial);
+}
+
+struct WheelFacts {
+    double radius = 0.0;  // largest distance of a vertex from the axis
+    double zLo = 1e300, zHi = -1e300;
+    int tipFaces = 0;     // cylindrical faces of the tip radius: one tip land per tooth
+};
+
+WheelFacts wheelFacts(const TopoDS_Shape& shape, double tipRadius) {
+    WheelFacts f;
+    TopTools_IndexedMapOfShape vertices, faces;
+    TopExp::MapShapes(shape, TopAbs_VERTEX, vertices);
+    TopExp::MapShapes(shape, TopAbs_FACE, faces);
+    for (int i = 1; i <= vertices.Extent(); ++i) {
+        const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(vertices(i)));
+        f.radius = std::max(f.radius, std::hypot(p.X(), p.Y()));
+        f.zLo = std::min(f.zLo, p.Z());
+        f.zHi = std::max(f.zHi, p.Z());
+    }
+    for (int i = 1; i <= faces.Extent(); ++i) {
+        const BRepAdaptor_Surface s(TopoDS::Face(faces(i)), false);
+        if (s.GetType() == GeomAbs_Cylinder && std::abs(s.Cylinder().Radius() - tipRadius) < 1e-6) ++f.tipFaces;
+    }
+    return f;
+}
+
+}  // namespace
+
+TEST(GeneratorsModels, WheelKeepsModuleTeethAndWidthThroughStepAndGltf) {
+    namespace t = bendcore::assembly_v2::testing;
+    const double module = 3, width = 30, bore2 = 40;
+    const int z2 = 60;
+    Made m = make(GeneratorKind::SpurGear, {{"module", module}, {"z1", 20}, {"z2", z2}, {"width", width}, {"bore1", 20}, {"bore2", bore2}});
+    ASSERT_NE(m.id, 0u);
+
+    const auto step = m.doc.exportStep({bendcore::kernel::StepSchema::AP242});
+    ASSERT_TRUE(step.ok()) << step.error().message;
+    auto back = a::AssemblyDocument::importStep(step.value());
+    ASSERT_TRUE(back.ok()) << back.error().message;
+    const a::Definition* wheel = nullptr;
+    const std::string wheelName = m.definitionOf("Колесо").name;
+    for (const a::Definition& d : back.value().definitions())
+        if (d.kind == a::DefinitionKind::Part && d.name == wheelName) wheel = &d;
+    ASSERT_NE(wheel, nullptr);
+
+    // Module and teeth: the tip circle of the vertices is m (z + 2) in diameter, one tip land per tooth.
+    const double da = module * (z2 + 2);
+    const WheelFacts facts = wheelFacts(wheel->shape, da / 2);
+    EXPECT_NEAR(2 * facts.radius, da, 1e-6);
+    EXPECT_EQ(facts.tipFaces, z2);
+    // Width.
+    EXPECT_NEAR(facts.zHi - facts.zLo, width, 1e-6);
+    // Volume against the integral of the involute tooth thickness (1 % for the root fillets and the
+    // tip chamfers), not against the model before the export.
+    const double expected = width * (gearSectionArea(module, z2) - kPi * bore2 * bore2 / 4);
+    std::cout << "wheel volume " << volumeOf(wheel->shape) << " mm3, integral " << expected << " mm3\n";
+    EXPECT_NEAR(volumeOf(wheel->shape), expected, 0.01 * expected);
+    // The exchange keeps the model's own volume.
+    EXPECT_NEAR(volumeOf(wheel->shape), volumeOf(m.definitionOf("Колесо").shape), 1e-6 * expected);
+
+    // glTF of the generated assembly and of the one read back: a node per occurrence, a mesh per part
+    // definition, the declared bounds in metres.
+    for (const a::AssemblyDocument* doc : {&m.doc, &back.value()}) {
+        const auto placed = doc->placedParts();
+        ASSERT_TRUE(placed.ok()) << placed.error().message;
+        const auto x = doc->toXcaf();
+        ASSERT_TRUE(x.ok()) << x.error().message;
+        bendcore::kernel::GltfExportOptions options;
+        options.binary = false;
+        options.hierarchy = true;
+        const auto text = bendcore::kernel::exportGltf(x.value(), options);
+        ASSERT_TRUE(text.ok()) << text.error().message;
+        const json g = json::parse(text.value());
+        const auto nodes = t::gltfMeshNodes(g);
+        EXPECT_EQ(nodes.size(), placed.value().size());
+        std::set<a::DefinitionId> definitions;
+        for (const a::PlacedOccurrence& p : placed.value()) definitions.insert(p.definition);
+        EXPECT_EQ(g["meshes"].size(), definitions.size());
+        // The wheel is the node whose mesh is across about da: its axis (Z of the model) is the Y of the file.
+        int found = 0;
+        for (const t::GltfMeshNode& n : nodes) {
+            const t::GltfBounds b = t::gltfMeshBounds(g, n.mesh);
+            if (std::max(b.extent(0), b.extent(2)) < 0.5 * da / 1000) continue;
+            ++found;
+            EXPECT_NEAR(b.extent(1), width / 1000, 1e-6);
+            for (const int axis : {0, 2}) {
+                EXPECT_LE(b.extent(axis), da / 1000 + 1e-6);
+                EXPECT_GE(b.extent(axis), da * std::cos(kPi / z2) / 1000 - 1e-6);
+            }
+        }
+        EXPECT_EQ(found, 1);
+    }
 }

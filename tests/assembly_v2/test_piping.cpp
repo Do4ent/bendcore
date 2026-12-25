@@ -5,9 +5,12 @@
 #include <bendcore/assembly_v2/bom.hpp>
 #include <bendcore/assembly_v2/history.hpp>
 #include <bendcore/assembly_v2/piping.hpp>
+#include <bendcore/kernel/mesh_formats.hpp>
 #include <bendcore/modeling/part_document.hpp>
 #include <bendcore/modeling/part_features.hpp>
 #include <bendcore/tubegeom.hpp>
+
+#include "gltf_test_util.hpp"
 #if __has_include(<bendcore/drawing_v2/specification.hpp>)
 #include <bendcore/drawing_v2/specification.hpp>
 #endif
@@ -658,6 +661,84 @@ TEST(PipingDocument, FollowsItsPortsInOneUndoStep) {
         EXPECT_FALSE(p::refreshStaleRoutes(old));
         EXPECT_NEAR(pipe(old), 900, 1e-6);
         EXPECT_TRUE(p::routeStatus(old, id.value()).stale);
+    }
+}
+
+
+// ---------------------------------------------------------------------------- glTF of a pipeline
+
+double volumeOfShape(const TopoDS_Shape& shape) {
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(shape, props);
+    return props.Mass();
+}
+
+// The pipeline written as glTF (docs/assembly/EXCHANGE.md, section 2): one node with a mesh per
+// component (tubes, elbows and supports), the origins in metres with Y up, the declared bounds of the
+// tubes equal to their outer diameter and length, and the volumes of the solids are the analytic ones.
+TEST(PipingDocument, GltfCarriesEveryComponentInMetresWithTheRightSize) {
+    namespace t = bendcore::assembly_v2::testing;
+    json j = route({{0, 0, 0}, {1000, 0, 0}, {1000, 500, 0}, {1000, 500, 800}});
+    j["supports"] = {{"spacing", 1000}, {"endOffset", 100}};
+    AssemblyDocument doc("T");
+    ASSERT_TRUE(p::createRoute(doc, j.dump()));
+    const auto placed = doc.placedParts();
+    ASSERT_TRUE(placed) << placed.error().message;
+    // 3 tubes and 2 elbows (checked below by name) and the supports.
+    ASSERT_GT(placed.value().size(), 5u);
+
+    const auto x = doc.toXcaf();
+    ASSERT_TRUE(x) << x.error().message;
+    bendcore::kernel::GltfExportOptions options;
+    options.binary = false;
+    options.hierarchy = true;
+    const auto text = bendcore::kernel::exportGltf(x.value(), options);
+    ASSERT_TRUE(text) << text.error().message;
+    const json g = json::parse(text.value());
+    const auto nodes = t::gltfMeshNodes(g);
+    ASSERT_EQ(nodes.size(), placed.value().size());  // supports included
+
+    // The origin of every node is the origin of a component: millimetres -> metres, Z up -> Y up.
+    for (const PlacedOccurrence& part : placed.value()) {
+        const auto want = t::toGltf(part.world.position.x(), part.world.position.y(), part.world.position.z());
+        const bool found = std::any_of(nodes.begin(), nodes.end(), [&](const t::GltfMeshNode& n) {
+            const auto o = n.origin();
+            return std::abs(o[0] - want[0]) + std::abs(o[1] - want[1]) + std::abs(o[2] - want[2]) < 1e-9;
+        });
+        EXPECT_TRUE(found) << part.pathName;
+    }
+
+    // Solids: a straight part is pi/4 (D^2 - d^2) L, an elbow is the same section swept by Pappus
+    // through R theta (centroid of the ring section on the axis: the path of the centroid is R theta).
+    const double D = 57, d = 50, R = 75, section = kPi / 4 * (D * D - d * d);
+    std::vector<double> straight, elbow;
+    for (const PlacedOccurrence& part : placed.value()) {
+        const std::string name = doc.definition(part.definition).name;
+        if (name.find("Труба") != std::string::npos) straight.push_back(volumeOfShape(part.shape));
+        if (name.find("Отвод") != std::string::npos) elbow.push_back(volumeOfShape(part.shape));
+    }
+    std::sort(straight.begin(), straight.end());
+    ASSERT_EQ(straight.size(), 3u);
+    ASSERT_EQ(elbow.size(), 2u);
+    EXPECT_NEAR(straight[0], section * 350, 1e-6 * section * 350);
+    EXPECT_NEAR(straight[1], section * 725, 1e-6 * section * 725);
+    EXPECT_NEAR(straight[2], section * 925, 1e-6 * section * 925);
+    for (double v : elbow) EXPECT_NEAR(v, section * R * kPi / 2, 1e-6 * section * R * kPi / 2);
+
+    // The bounds the file declares for a straight part: D by D across, L along, in metres.
+    for (const double length : {350.0, 725.0, 925.0}) {
+        int matches = 0;
+        for (const t::GltfMeshNode& node : nodes) {
+            const t::GltfBounds b = t::gltfMeshBounds(g, node.mesh);
+            std::array<double, 3> e{b.extent(0), b.extent(1), b.extent(2)};
+            std::sort(e.begin(), e.end());
+            // Along the axis the bounds are exact; across them the mesh of the cylinder is a polygon inscribed
+            // in the circle, so the declared width is within the sag of the tessellation (0.1 %) below D.
+            if (std::abs(e[2] - length / 1000) < 1e-6 * length / 1000 && e[0] <= D / 1000 + 1e-9 && e[0] > 0.999 * D / 1000 &&
+                e[1] <= D / 1000 + 1e-9 && e[1] > 0.999 * D / 1000)
+                ++matches;
+        }
+        EXPECT_EQ(matches, 1) << "straight part of " << length << " mm";
     }
 }
 

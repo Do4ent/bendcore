@@ -127,6 +127,58 @@ describe('exchange of level 2', () => {
     }
   });
 
+  test('STEP file set with PMI: nominal dimensions of the saved measurements, read back, nothing without the option', () => {
+    // plate_pmi.json: 80 x 60 x 20 plate with a bore of diameter 12 and two saved measurements
+    // (the distance between the end faces, the radius of the bore wall).
+    const doc = assembly.createDocument('Unit');
+    try {
+      doc.insertPart({ name: 'Plate', format: 'part-json', data: fixture('plate_pmi.json'), fixed: true });
+      const expectedVolume = 80 * 60 * 20 - Math.PI * 36 * 20;
+      assert.ok(Math.abs(doc.massProperties().volume - expectedVolume) < 1e-6 * expectedVolume);
+
+      const report = doc.exportStepSetReport({ stem: 'unit', pmi: true });
+      assert.deepEqual(report.warnings, []);
+      assert.equal(report.files[0].name, 'unit.stp');
+      const partFile = report.files.find((f) => f.name !== 'unit.stp');
+      assert.ok(/DIMENSIONAL_(LOCATION|SIZE)/.test(partFile.data), 'the part file carries the dimensions');
+      assert.ok(partFile.data.includes("PRODUCT('Plate'"), 'the product name is kept');
+
+      const back = assembly.importStepSet(report.files.map((f) => ({ path: f.name, data: f.data })), 'unit.stp');
+      try {
+        const part = back.state().definitions.find((d) => d.kind === 'part');
+        const byType = Object.fromEntries(part.importedDimensions.map((d) => [d.type, d.value]));
+        assert.equal(part.importedDimensions.length, 2);
+        assert.ok(Math.abs(byType.distance - 80) < 1e-6, `distance ${byType.distance}`);
+        assert.ok(Math.abs(byType.diameter - 12) < 1e-6, `diameter ${byType.diameter}`);
+        const after = back.massProperties();
+        assert.ok(Math.abs(after.volume - expectedVolume) < 1e-6 * expectedVolume);
+        assert.deepEqual(back.state().occurrences.map((o) => o.placement.position), [[0, 0, 0]]);
+      } finally {
+        back.dispose();
+      }
+
+      // Without the option the result is what it was: no dimension in the files and none read back.
+      const plain = doc.exportStepSet({ stem: 'unit' });
+      assert.ok(plain.every((f) => !f.data.includes('DIMENSIONAL_')));
+      const again = assembly.importStepSet(plain.map((f) => ({ path: f.name, data: f.data })), 'unit.stp');
+      try {
+        assert.ok(again.state().definitions.every((d) => !d.importedDimensions || d.importedDimensions.length === 0));
+        // And the import may leave the dimensions out.
+        const skipped = assembly.importStepSet(report.files.map((f) => ({ path: f.name, data: f.data })), 'unit.stp', { pmi: false });
+        try {
+          assert.ok(skipped.state().definitions.every((d) => !d.importedDimensions));
+        } finally {
+          skipped.dispose();
+        }
+      } finally {
+        again.dispose();
+      }
+      assert.throws(() => doc.exportStepSet({ stem: 'unit', schema: 'AP214', pmi: true }), /AP242/);
+    } finally {
+      doc.dispose();
+    }
+  });
+
   test('STEP file set with external references and STEP by display state', () => {
     const { doc } = project();
     try {
