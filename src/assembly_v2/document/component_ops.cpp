@@ -348,6 +348,18 @@ struct ComponentOps {
             if (h.spec.start.face) fn(h.spec.start.face->path);
             for (HoleSeriesMember& m : h.members) fn(m.path);
         }
+        // Shells of the shrinkwrap command: the wrapped occurrence and the paths of its rules.
+        for (Definition& def : d.definitions_)
+            if (def.shrinkwrap) {
+                fn(def.shrinkwrap->source);
+                for (OccurrencePath& p : def.shrinkwrap->rules.exclude) fn(p);
+                for (OccurrencePath& p : def.shrinkwrap->rules.keep) fn(p);
+            }
+        // Simplified representations (rules of exclusion by hand).
+        for (SimplifiedRepresentation& r : d.representations_) {
+            for (OccurrencePath& p : r.rules.exclude) fn(p);
+            for (OccurrencePath& p : r.rules.keep) fn(p);
+        }
         const auto params = [&](std::string& text) {
             nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
             if (!j.is_discarded() && forEachJsonPath(j, fn)) text = j.dump();

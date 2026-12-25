@@ -1181,18 +1181,45 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   const onReloadSource = (definition: number) => {
     void run((d) => d.reloadSubassembly(definition));
   };
+  /** The file of a part changed: its geometry, cache and mates are renewed as one undo step. */
+  const onReloadPart = (definition: number) => {
+    void run((d) => d.reloadPart(definition));
+  };
 
   // A file of an external subassembly changed in another open editor: its text replaces the registered one.
   const [laterSources, setLaterSources] = useState<string[]>([]);
+  const registeredPartsRef = useRef(new Map<string, string>());
   const siblingKey = (siblingFiles ?? []).map((f) => `${f.name}\n${f.text.length}\n${hashText(f.text)}`).join('\u0000');
+  const partsKey = (partLibrary ?? []).map((p) => `${p.name}\n${p.text.length}\n${hashText(p.text)}`).join('\u0000');
   useEffect(() => {
-    if (!kernel || !state || !siblingFiles?.length) return;
+    if (!kernel || !state || (!siblingFiles?.length && !partLibrary?.length)) return;
     const sources = [...new Set(state.definitions.filter((d) => d.external && d.assemblySource).map((d) => d.assemblySource!))];
-    const stem = (n: string) => n.replace(/^.*[\\/]/, '').replace(/(\.bcasm)?\.json$/i, '');
+    const stem = (n: string) => n.replace(/^.*[\\/]/, '').replace(/(\.bcasm|\.part)?\.json$/i, '');
     let changed = false;
     void (async () => {
+      // Part files: the open part documents (and the files of the library) replace the registered text of the part of
+      // the same name; the change of the file is then found by the hash (state.externalChanges) and offered as an update.
+      for (const def of state.definitions) {
+        const src = def.partSource;
+        if (!src) continue;
+        const open = (partLibrary ?? []).find((p) => stem(p.name) === stem(src));
+        if (!open) continue;
+        // The text registered so far: what this effect registered last, else the text the part was inserted from.
+        const known = registeredPartsRef.current.get(src) ?? partsRef.current.find((p) => p.definition === def.id)?.text;
+        if (known === open.text) {
+          registeredPartsRef.current.set(src, open.text);
+          continue;
+        }
+        registeredPartsRef.current.set(src, open.text);
+        try {
+          await kernel.root.registerPartSource(src, open.text);
+          changed = true;
+        } catch {
+          /* not a part document: ignored */
+        }
+      }
       for (const src of sources) {
-        const sib = siblingFiles.find((f) => stem(f.name) === stem(src));
+        const sib = (siblingFiles ?? []).find((f) => stem(f.name) === stem(src));
         if (!sib) continue;
         const known = registeredRef.current.get(src);
         if (known === sib.text) continue;
@@ -1207,7 +1234,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       if (changed) await run(() => undefined);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [siblingKey, kernel, state?.definitions.length]);
+  }, [siblingKey, partsKey, kernel, state?.definitions.length]);
 
   // ---------------------------------------------------------------- project files (docs/assembly/EXCHANGE.md)
   const [projectSet, setProjectSet] = useState<ProjectSet | null>(null);
@@ -2265,11 +2292,17 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
           {state.externalChanges
             .filter((c) => (c.state === 'Changed' || c.state === 'Conflict' || c.state === 'Missing') && !laterSources.includes(c.source))
             .map((c) => (
-              <span key={c.definition} data-testid={`external-change-${c.definition}`} data-state={c.state}>
-                {t(`assembly.edit.change.${c.state}`, { name: c.name, source: c.source })}{' '}
+              <span key={c.definition} data-testid={`external-change-${c.definition}`} data-state={c.state} data-kind={c.kind}>
+                {c.kind === 'part'
+                  ? t(c.state === 'Conflict' ? 'assembly.large.partConflict' : 'assembly.large.partChanged', { name: c.name, source: c.source })
+                  : t(`assembly.edit.change.${c.state}`, { name: c.name, source: c.source })}{' '}
                 {c.state !== 'Missing' && (
-                  <button type="button" data-testid={`reload-${c.definition}`} onClick={() => onReloadSource(c.definition)}>
-                    {t('assembly.edit.reload')}
+                  <button
+                    type="button"
+                    data-testid={`reload-${c.definition}`}
+                    onClick={() => (c.kind === 'part' ? onReloadPart(c.definition) : onReloadSource(c.definition))}
+                  >
+                    {c.kind === 'part' ? t('assembly.large.updateCache') : t('assembly.edit.reload')}
                   </button>
                 )}
                 <button type="button" data-testid={`later-${c.definition}`} onClick={() => setLaterSources((l) => [...l, c.source])}>
@@ -2833,6 +2866,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               onSaveRepresentation={(name, rules) => void run((d) => d.setRepresentation({ name, rules }))}
               onRemoveRepresentation={(id) => void run((d) => d.removeRepresentation(id))}
               onShrinkwrap={(occurrence, rules, minFeature) => void run((d) => d.shrinkwrap(occurrence, { rules, minFeature }))}
+              onReloadPart={onReloadPart}
+              onUpdateShell={(definition) => void run((d) => d.updateShrinkwrap(definition))}
               onExportSupplier={(rules, minFeature) =>
                 void run(async (d) => {
                   const r = await d.exportSupplierStep({ rules, minFeature });

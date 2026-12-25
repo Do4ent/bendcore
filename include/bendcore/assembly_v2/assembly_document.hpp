@@ -938,6 +938,18 @@ struct AdaptiveSummary {
 // Сводки адаптивных параметров из текста документа детали (пусто — их нет или текст не разбирается).
 std::vector<AdaptiveSummary> adaptiveSummaries(std::string_view partDocumentText);
 
+// Record of a part made by the shrinkwrap command (format v36, docs/assembly/LARGE_ASSEMBLIES.md, section 5): the
+// occurrence that was wrapped, the options of the wrap and the stamp of its composition. A shell whose stamp differs
+// from the current one of the source is stale (simplify.hpp: shrinkwrapStale, updateShrinkwrap).
+struct ShrinkwrapRecord {
+    OccurrencePath source;  // the wrapped occurrence; follows moves and dissolves like every stored path (component_ops)
+    SimplifyRules rules;    // rules of the wrap (their paths follow too)
+    double minFeature = 0.0;
+    bool removeInvisible = true;
+    std::uint64_t stamp = 0;  // shrinkwrapStamp of the source at the time of the wrap or of the last update
+    bool operator==(const ShrinkwrapRecord&) const = default;
+};
+
 struct Definition {
     DefinitionId id = 0;
     DefinitionKind kind = DefinitionKind::Part;
@@ -957,6 +969,7 @@ struct Definition {
     std::vector<PartMateReference> mateReferences;  // mate references of the part (format v13)
     std::vector<StockPiece> stock;  // lengthwise stock of the part (format v31)
     std::optional<StandardSource> standard;  // standard part (format v33)
+    std::optional<ShrinkwrapRecord> shrinkwrap;  // shell made by the shrinkwrap command (format v36)
     // Subassembly made of the members of a frame part (format v31): where it came from.
     struct FrameOrigin {
         std::string source;    // path of the frame part document, may be empty
@@ -1989,6 +2002,16 @@ public:
     // nestedMotions — движения (мировая СК, применяются после положения детали) вложенных вхождений
     // вместе с их составом (explodedNestedMotions): по префиксам пути сначала внешнее, затем внутреннее.
     // includeSkeletons: also list the reference geometry of skeleton components (the viewport draws it).
+    // Parts under the occurrence `under` (any depth) in the frame of the document. The occurrence itself and its
+    // ancestors are taken also when suppressed (a shrinkwrapped source is suppressed); parts the suppressed
+    // occurrences below it hide stay hidden. Not found path: InvalidInput.
+    kernel::Result<std::vector<PlacedOccurrence>> placedPartsUnder(const OccurrencePath& under,
+                                                                   PlacedGeometry geometry = PlacedGeometry::Placements) const;
+    // World placement of the occurrence at `path` as the document frames it (no explode, no overrides); empty if the
+    // path does not lead to an occurrence.
+    std::optional<Transform> occurrenceWorld(const OccurrencePath& path) const;
+    // Sets or clears the shrinkwrap record of a part (the document does not check the source: it may be gone).
+    Status setShrinkwrap(DefinitionId id, std::optional<ShrinkwrapRecord> record);
     kernel::Result<std::vector<PlacedOccurrence>> placedParts(
         const std::map<OccurrenceId, Transform>* overrides = nullptr,
         const std::map<OccurrencePath, Transform>* nestedMotions = nullptr, bool includeSkeletons = false,
@@ -2362,7 +2385,8 @@ private:
                        const std::map<OccurrenceId, Transform>* overrides,
                        const std::map<OccurrencePath, Transform>* nested, const Transform& carry,
                        const Occurrence* flexible, const Transform& flexibleWorld, std::size_t flexibleDepth,
-                       PlacedGeometry geometry, std::vector<PlacedOccurrence>& out) const;
+                       PlacedGeometry geometry, std::vector<PlacedOccurrence>& out,
+                       const OccurrencePath* under = nullptr) const;
     kernel::Result<std::uint32_t> resolveIndex(const GeometryRef& ref) const;
     // Элемент детали в мировых координатах и его индекс; ошибка — причина висячей ссылки.
     kernel::Result<TopoDS_Shape> worldElementOf(const GeometryRef& ref) const;

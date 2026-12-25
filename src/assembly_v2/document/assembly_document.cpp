@@ -1710,9 +1710,19 @@ void AssemblyDocument::collectPlaced(DefinitionId def, const Transform& world, O
                                      const std::string& prefix, const std::map<OccurrenceId, Transform>* overrides,
                                      const std::map<OccurrencePath, Transform>* nested, const Transform& carry,
                                      const Occurrence* flexible, const Transform& flexibleWorld, std::size_t flexibleDepth,
-                                     PlacedGeometry geometry, std::vector<PlacedOccurrence>& out) const {
+                                     PlacedGeometry geometry, std::vector<PlacedOccurrence>& out,
+                                     const OccurrencePath* under) const {
     for (const Occurrence& o : definitions_[def].occurrences) {
-        if (o.suppressed) continue;
+        // Only the branch to `under` and what is below it; `under` and its ancestors count when suppressed.
+        bool reveal = false;
+        if (under) {
+            const std::size_t depth = path.size() + 1;
+            const std::size_t n = std::min(depth, under->size());
+            if (!std::equal(path.begin(), path.begin() + static_cast<std::ptrdiff_t>(std::min(path.size(), n)), under->begin())) continue;
+            if (depth <= under->size() && (*under)[depth - 1] != o.id) continue;
+            reveal = depth <= under->size();
+        }
+        if (o.suppressed && !reveal) continue;
         Transform w = world * o.placement;
         if (path.empty() && overrides) {
             auto it = overrides->find(o.id);
@@ -1764,7 +1774,7 @@ void AssemblyDocument::collectPlaced(DefinitionId def, const Transform& world, O
             }
             out.push_back(std::move(p));
         } else {
-            collectPlaced(d.id, w, path, name, overrides, nested, c, fl, flw, flDepth, geometry, out);
+            collectPlaced(d.id, w, path, name, overrides, nested, c, fl, flw, flDepth, geometry, out, under);
         }
         path.pop_back();
     }
@@ -1785,6 +1795,58 @@ Result<std::vector<PlacedOccurrence>> AssemblyDocument::placedParts(
     if (geometry == PlacedGeometry::Shapes && !features_.empty())
         if (auto st = machine(out, nullptr, nullptr); !st) return st.error();
     return out;
+}
+
+Result<std::vector<PlacedOccurrence>> AssemblyDocument::placedPartsUnder(const OccurrencePath& under,
+                                                                         PlacedGeometry geometry) const {
+    if (!occurrenceWorld(under)) return Error{ErrorCode::InvalidInput, "no occurrence at the given path"};
+    std::vector<PlacedOccurrence> out;
+    OccurrencePath path;
+    try {
+        collectPlaced(root(), Transform::identity(), path, {}, nullptr, nullptr, Transform::identity(), nullptr,
+                      Transform::identity(), 0, geometry, out, &under);
+    } catch (const Standard_Failure& e) {
+        return Error{ErrorCode::OperationFailed, std::string("OCCT exception while placing parts: ") + e.what()};
+    }
+    std::erase_if(out, [&](const PlacedOccurrence& p) {
+        return p.skeleton || p.path.size() < under.size() || !std::equal(under.begin(), under.end(), p.path.begin());
+    });
+    if (geometry == PlacedGeometry::Shapes && !features_.empty())
+        if (auto st = machine(out, nullptr, nullptr); !st) return st.error();
+    return out;
+}
+
+std::optional<Transform> AssemblyDocument::occurrenceWorld(const OccurrencePath& path) const {
+    if (path.empty()) return std::nullopt;
+    Transform world = Transform::identity();
+    DefinitionId container = root();
+    const Occurrence* top = nullptr;
+    for (std::size_t i = 0; i < path.size(); ++i) {
+        const Occurrence* o = nullptr;
+        for (const Occurrence& x : definitions_[container].occurrences)
+            if (x.id == path[i]) o = &x;
+        if (!o) return std::nullopt;
+        if (i == 0) top = o;
+        world = world * o->placement;
+        container = o->definition;
+        if (i + 1 < path.size() && definitions_[container].kind != DefinitionKind::Assembly) return std::nullopt;
+    }
+    // A part of a flexible subassembly stands where the flexible occurrence puts it, not where its definition does.
+    if (path.size() > 1 && top->flexible && definitions_[container].kind == DefinitionKind::Part)
+        world = top->placement * flexiblePlacementOf(*top, OccurrencePath(path.begin() + 1, path.end()));
+    return world;
+}
+
+Status AssemblyDocument::setShrinkwrap(DefinitionId id, std::optional<ShrinkwrapRecord> record) {
+    if (!hasDefinition(id) || definitions_[id].kind != DefinitionKind::Part)
+        return Status::failure(ErrorCode::InvalidInput, "definition " + std::to_string(id) + " is not a part");
+    if (record) {
+        if (record->source.empty()) return Status::failure(ErrorCode::InvalidInput, "the shrinkwrap source path is empty");
+        if (!std::isfinite(record->minFeature) || record->minFeature < 0.0)
+            return Status::failure(ErrorCode::InvalidInput, "the smallest feature size must be >= 0");
+    }
+    definitions_[id].shrinkwrap = std::move(record);
+    return std::monostate{};
 }
 
 }  // namespace bendcore::assembly_v2

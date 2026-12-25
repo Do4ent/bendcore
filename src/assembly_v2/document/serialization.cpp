@@ -1080,6 +1080,18 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
             // v36: FNV-1a of the source text the geometry was taken from (changes of the file are found by it).
             if (d.kind == DefinitionKind::Part && !d.source.empty() && d.sourceHash != 0)
                 j["sourceHash"] = std::to_string(d.sourceHash);
+            // v36: what a shrinkwrap shell was made from and its stamp (the stale shell is found by it).
+            if (d.kind == DefinitionKind::Part && d.shrinkwrap)
+                j["shrinkwrap"] = {{"source", d.shrinkwrap->source},
+                                   {"minFeature", d.shrinkwrap->minFeature},
+                                   {"removeInvisible", d.shrinkwrap->removeInvisible},
+                                   {"stamp", std::to_string(d.shrinkwrap->stamp)},
+                                   {"rules",
+                                    {{"minSize", d.shrinkwrap->rules.minSize},
+                                     {"fasteners", d.shrinkwrap->rules.excludeFasteners},
+                                     {"internal", d.shrinkwrap->rules.excludeInternal},
+                                     {"exclude", d.shrinkwrap->rules.exclude},
+                                     {"keep", d.shrinkwrap->rules.keep}}}};
             if (d.frame) j["frame"] = {{"source", d.frame->source}, {"document", d.frame->document}};
             if (d.kind == DefinitionKind::Part) {
                 j["revision"] = d.revision;
@@ -1713,6 +1725,46 @@ private:
             } catch (const std::exception&) {
                 bad("part '" + def.name + "': sourceHash out of range");
             }
+        }
+        if (d.contains("shrinkwrap")) {
+            if (version_ < 36) bad("part '" + def.name + "': shrinkwrap needs format version 36");
+            const json& sw = d.at("shrinkwrap");
+            if (!sw.is_object()) bad("part '" + def.name + "': shrinkwrap must be an object");
+            ShrinkwrapRecord record;
+            auto path = [&](const json& a, const char* what) {
+                std::vector<std::uint32_t> out;
+                if (!a.is_array() || a.empty()) bad(std::string("part '") + def.name + "': shrinkwrap " + what + " is a non-empty array of occurrence ids");
+                for (const json& id : a) out.push_back(uid(id, "occurrence id"));
+                return out;
+            };
+            auto paths = [&](const json& a, const char* what) {
+                std::vector<std::vector<std::uint32_t>> out;
+                if (!a.is_array()) bad(std::string("part '") + def.name + "': shrinkwrap " + what + " must be an array of occurrence paths");
+                for (const json& p : a) out.push_back(path(p, what));
+                return out;
+            };
+            record.source = path(field(sw, "source"), "source");
+            record.minFeature = number(sw, "minFeature");
+            record.removeInvisible = flag(sw, "removeInvisible");
+            if (!std::isfinite(record.minFeature) || record.minFeature < 0.0)
+                bad("part '" + def.name + "': shrinkwrap minFeature must be >= 0");
+            const json& stamp = field(sw, "stamp");
+            const std::string st = stamp.is_string() ? stamp.get<std::string>() : std::string();
+            if (st.empty() || st.size() > 20 || st.find_first_not_of("0123456789") != std::string::npos)
+                bad("part '" + def.name + "': shrinkwrap stamp must be a decimal string");
+            try {
+                record.stamp = std::stoull(st);
+            } catch (const std::exception&) {
+                bad("part '" + def.name + "': shrinkwrap stamp out of range");
+            }
+            const json& rules = field(sw, "rules");
+            record.rules.minSize = number(rules, "minSize");
+            record.rules.excludeFasteners = flag(rules, "fasteners");
+            record.rules.excludeInternal = flag(rules, "internal");
+            record.rules.exclude = paths(field(rules, "exclude"), "rules.exclude");
+            record.rules.keep = paths(field(rules, "keep"), "rules.keep");
+            if (!(record.rules.minSize >= 0.0)) bad("part '" + def.name + "': shrinkwrap rules.minSize must be >= 0");
+            def.shrinkwrap = std::move(record);
         }
         if (options_.lightweight && cache && d.contains("brep") && !d.contains("pendingPartDocument") &&
             !def.skeleton) {

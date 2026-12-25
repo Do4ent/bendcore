@@ -6,7 +6,10 @@
 
 #include <bendcore/assembly_v2/fasteners.hpp>
 #include <bendcore/assembly_v2/bom.hpp>
+#include <bendcore/assembly_v2/history.hpp>
 #include <bendcore/assembly_v2/simplify.hpp>
+
+#include <nlohmann/json.hpp>
 #include <bendcore/modeling/part_features.hpp>
 #include <bendcore/kernel/tessellation.hpp>
 
@@ -419,4 +422,191 @@ TEST(AssemblyHiddenParts, ResolutionIsTheLimitOfTheGap) {
     EXPECT_TRUE(visibleSurfaces({housing, cube}, kVisibilityResolution)[1]);
     EXPECT_FALSE(visibleSurfaces({housing, cube}, 16)[1]);
     EXPECT_TRUE(visibleSurfaces({housing, cube}, 64)[1]);  // 1.56 mm a pixel: the tunnel holds 2 or 3 centres
+}
+
+// ---- stale shrinkwrap shells (format v36, docs/assembly/LARGE_ASSEMBLIES.md, section 5)
+
+namespace {
+
+constexpr double kBrick = 10.0 * 20.0 * 30.0;  // the volume a * b * c of one brick
+
+// Subassembly "Unit" of two separate bricks 10 x 20 x 30 (a gap of 10 mm along x), one occurrence of it at the top level.
+struct Unit {
+    AssemblyDocument doc{"Unit"};
+    DefinitionId sub = 0, brick = 0;
+    OccurrenceId first = 0, second = 0, unit = 0;
+    Unit() {
+        sub = doc.addSubassembly("Unit").value();
+        brick = doc.addPart("Brick", {box(0, 0, 0, 10, 20, 30), nullptr}).value();
+        first = doc.addOccurrence(brick, Transform::identity(), "b1", sub).value();
+        second = doc.addOccurrence(brick, Transform::fromTranslation(Vec3(20, 0, 0)), "b2", sub).value();
+        unit = doc.addOccurrence(sub, Transform::fromTranslation(Vec3(0, 0, 100)), "Unit:1").value();
+    }
+    double shellVolume(DefinitionId d) const { return volumeOf(doc.definition(d).shape); }
+};
+
+const ShrinkwrapStatus* statusOf(const std::vector<ShrinkwrapStatus>& all, DefinitionId d) {
+    for (const ShrinkwrapStatus& s : all)
+        if (s.definition == d) return &s;
+    return nullptr;
+}
+
+}  // namespace
+
+TEST(AssemblyShrinkwrapStale, ThirdBrickMakesItStaleAndTheUpdateWrapsAllThree) {
+    Unit u;
+    const auto r = replaceWithShrinkwrap(u.doc, u.unit);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    const DefinitionId shell = r.value().definition;
+    EXPECT_NEAR(u.shellVolume(shell), 2 * kBrick, 1e-6);
+    ASSERT_TRUE(u.doc.definition(shell).shrinkwrap.has_value());
+    EXPECT_EQ(u.doc.definition(shell).shrinkwrap->source, (OccurrencePath{u.unit}));
+    // Only the shells that have a record are listed; a fresh shell is current.
+    ASSERT_NE(statusOf(shrinkwrapStale(u.doc), shell), nullptr);
+    EXPECT_EQ(statusOf(shrinkwrapStale(u.doc), shell)->state, ShrinkwrapState::Current);
+    EXPECT_EQ(shrinkwrapStale(u.doc).size(), 1u);
+    // The whole subassembly moves and turns: not stale.
+    ASSERT_TRUE(u.doc.setPlacement(u.unit, Transform::fromAxisAngle(Vec3(1, 2, 3), 0.7, Vec3(500, -40, 12))).ok());
+    EXPECT_EQ(statusOf(shrinkwrapStale(u.doc), shell)->state, ShrinkwrapState::Current);
+    // A third brick is added to the subassembly: stale (no B-rep was parsed to find out: the stamps differ).
+    const std::uint64_t before = u.doc.definition(shell).shrinkwrap->stamp;
+    ASSERT_TRUE(u.doc.addOccurrence(u.brick, Transform::fromTranslation(Vec3(40, 0, 0)), "b3", u.sub).ok());
+    const auto stale = shrinkwrapStale(u.doc);
+    EXPECT_EQ(statusOf(stale, shell)->state, ShrinkwrapState::Stale);
+    EXPECT_NE(shrinkwrapStamp(u.doc, {u.unit}), before);
+    // The update keeps the occurrence and the definition, gives the volume of the three bricks and renews the stamp.
+    const OccurrenceId shellOccurrence = r.value().occurrence;
+    const std::uint32_t revision = u.doc.definitionInfo(shell).revision;
+    const auto up = updateShrinkwrap(u.doc, shell);
+    ASSERT_TRUE(up.ok()) << up.error().message;
+    EXPECT_NEAR(u.shellVolume(shell), 3 * kBrick, 1e-6);
+    EXPECT_NEAR(up.value().result.volume, 3 * kBrick, 1e-6);
+    EXPECT_EQ(u.doc.definitionInfo(shell).revision, revision + 1);
+    ASSERT_NE(u.doc.findOccurrence(shellOccurrence), nullptr);
+    EXPECT_EQ(u.doc.findOccurrence(shellOccurrence)->definition, shell);
+    EXPECT_EQ(statusOf(shrinkwrapStale(u.doc), shell)->state, ShrinkwrapState::Current);
+}
+
+TEST(AssemblyShrinkwrapStale, EveryChangeOfTheCompositionIsSeen) {
+    Unit u;
+    const DefinitionId shell = replaceWithShrinkwrap(u.doc, u.unit).value().definition;
+    auto state = [&] { return statusOf(shrinkwrapStale(u.doc), shell)->state; };
+    ASSERT_EQ(state(), ShrinkwrapState::Current);
+    // A part inside moves by a micrometre-scale step it can be told from.
+    ASSERT_TRUE(u.doc.setPlacement(u.second, Transform::fromTranslation(Vec3(21, 0, 0))).ok());
+    EXPECT_EQ(state(), ShrinkwrapState::Stale);
+    ASSERT_TRUE(updateShrinkwrap(u.doc, shell).ok());
+    ASSERT_EQ(state(), ShrinkwrapState::Current);
+    // A part inside is suppressed: stale; the update wraps the one that is left.
+    ASSERT_TRUE(u.doc.setOccurrenceSuppressed(u.second, true).ok());
+    EXPECT_EQ(state(), ShrinkwrapState::Stale);
+    ASSERT_TRUE(updateShrinkwrap(u.doc, shell).ok());
+    EXPECT_NEAR(u.shellVolume(shell), kBrick, 1e-6);
+    // A different part is put in place of one (replace): stale.
+    const DefinitionId thick = u.doc.addPart("Thick", {box(0, 0, 0, 10, 20, 60), nullptr}).value();
+    ASSERT_TRUE(u.doc.replaceOccurrenceDefinition(u.first, thick).ok());
+    EXPECT_EQ(state(), ShrinkwrapState::Stale);
+    ASSERT_TRUE(updateShrinkwrap(u.doc, shell).ok());
+    EXPECT_NEAR(u.shellVolume(shell), 2 * kBrick, 1e-6);
+    // A part that is not under the source (another top-level part) changes nothing.
+    ASSERT_TRUE(u.doc.addOccurrence(u.brick, Transform::fromTranslation(Vec3(500, 0, 0)), "Other").ok());
+    EXPECT_EQ(state(), ShrinkwrapState::Current);
+}
+
+TEST(AssemblyShrinkwrapStale, SourceFollowsMovesAndGoneSourceIsAStateNotAFailure) {
+    Unit u;
+    const DefinitionId shell = replaceWithShrinkwrap(u.doc, u.unit).value().definition;
+    // The source goes into a subassembly and comes back: the record follows the path, the stamp stays valid.
+    auto formed = u.doc.formSubassembly({{{u.unit}}, "Node", false});
+    ASSERT_TRUE(formed.ok()) << formed.error().message;
+    EXPECT_EQ(u.doc.definition(shell).shrinkwrap->source, (OccurrencePath{formed.value().occurrence, u.unit}));
+    EXPECT_EQ(statusOf(shrinkwrapStale(u.doc), shell)->state, ShrinkwrapState::Current);
+    // It can be wrapped again from the new place, and a third brick found there is seen.
+    ASSERT_TRUE(u.doc.addOccurrence(u.brick, Transform::fromTranslation(Vec3(40, 0, 0)), "b3", u.sub).ok());
+    EXPECT_EQ(statusOf(shrinkwrapStale(u.doc), shell)->state, ShrinkwrapState::Stale);
+    ASSERT_TRUE(updateShrinkwrap(u.doc, shell).ok());
+    EXPECT_NEAR(u.shellVolume(shell), 3 * kBrick, 1e-6);
+    ASSERT_TRUE(u.doc.dissolveSubassembly({formed.value().occurrence}).ok());
+    EXPECT_EQ(u.doc.definition(shell).shrinkwrap->source, (OccurrencePath{u.unit}));
+    EXPECT_EQ(statusOf(shrinkwrapStale(u.doc), shell)->state, ShrinkwrapState::Current);
+    // The source is removed: a state that tells so, the shell stays and the update is refused with a message.
+    ASSERT_TRUE(u.doc.removeOccurrence(u.unit).ok());
+    const auto gone = shrinkwrapStale(u.doc);
+    ASSERT_NE(statusOf(gone, shell), nullptr);
+    EXPECT_EQ(statusOf(gone, shell)->state, ShrinkwrapState::SourceMissing);
+    EXPECT_FALSE(statusOf(gone, shell)->message.empty());
+    const auto refused = updateShrinkwrap(u.doc, shell);
+    ASSERT_FALSE(refused.ok());
+    EXPECT_EQ(refused.error().code, bendcore::kernel::ErrorCode::InvalidInput);
+    EXPECT_NEAR(u.shellVolume(shell), 3 * kBrick, 1e-6);
+    // Not a shell at all.
+    EXPECT_FALSE(updateShrinkwrap(u.doc, u.brick).ok());
+}
+
+TEST(AssemblyShrinkwrapStale, RecordIsSavedAndStaleStateSurvivesTheFile) {
+    Unit u;
+    ShrinkwrapOptions options;
+    options.rules.minSize = 3.0;
+    options.rules.keep = {{u.unit, u.first}};
+    options.minFeature = 0.5;
+    options.removeInvisible = false;
+    const DefinitionId shell = replaceWithShrinkwrap(u.doc, u.unit, options).value().definition;
+    ASSERT_TRUE(u.doc.addOccurrence(u.brick, Transform::fromTranslation(Vec3(40, 0, 0)), "b3", u.sub).ok());
+    EXPECT_GE(AssemblyDocument::kFormatVersion, 36);
+    const std::string text = u.doc.toJson().value();
+    const auto j = nlohmann::json::parse(text);
+    bool found = false;
+    for (const auto& d : j.at("definitions"))
+        if (d.contains("shrinkwrap")) {
+            found = true;
+            EXPECT_EQ(d.at("shrinkwrap").at("source"), nlohmann::json::array({u.unit}));
+            EXPECT_TRUE(d.at("shrinkwrap").at("stamp").is_string());
+            EXPECT_DOUBLE_EQ(d.at("shrinkwrap").at("minFeature").get<double>(), 0.5);
+            EXPECT_FALSE(d.at("shrinkwrap").at("removeInvisible").get<bool>());
+        }
+    EXPECT_TRUE(found);
+    auto loaded = AssemblyDocument::fromJson(text, {});
+    ASSERT_TRUE(loaded.ok()) << loaded.error().message;
+    const AssemblyDocument& back = loaded.value().document;
+    ASSERT_TRUE(back.definition(shell).shrinkwrap.has_value());
+    EXPECT_EQ(*back.definition(shell).shrinkwrap, *u.doc.definition(shell).shrinkwrap);
+    EXPECT_EQ(statusOf(shrinkwrapStale(back), shell)->state, ShrinkwrapState::Stale);  // the file keeps it stale
+    EXPECT_EQ(back.toJson().value(), text);
+    // Files older than v36 do not have the key; a malformed one is an error.
+    auto bad = nlohmann::json::parse(text);
+    for (auto& d : bad["definitions"])
+        if (d.contains("shrinkwrap")) {
+            auto old = bad;
+            old["version"] = 35;
+            EXPECT_FALSE(AssemblyDocument::fromJson(old.dump(), {}).ok());
+            d["shrinkwrap"]["source"] = nlohmann::json::array();
+            break;
+        }
+    EXPECT_FALSE(AssemblyDocument::fromJson(bad.dump(), {}).ok());
+    // The rules of the record follow the moves of components as the stored paths do.
+    auto formed = u.doc.formSubassembly({{{u.unit}}, "Node", false});
+    ASSERT_TRUE(formed.ok());
+    const OccurrenceId node = formed.value().occurrence;
+    EXPECT_EQ(u.doc.definition(shell).shrinkwrap->rules.keep[0], (OccurrencePath{node, u.unit, u.first}));
+}
+
+TEST(AssemblyShrinkwrapStale, UpdateIsOneUndoStep) {
+    Unit u;
+    const DefinitionId shell = replaceWithShrinkwrap(u.doc, u.unit).value().definition;
+    AssemblyHistory history(std::move(u.doc));
+    ASSERT_TRUE(history.apply("third", [&](AssemblyDocument& d) {
+                    return d.addOccurrence(u.brick, Transform::fromTranslation(Vec3(40, 0, 0)), "b3", u.sub).ok()
+                               ? Status(std::monostate{})
+                               : Status(bendcore::kernel::Error{bendcore::kernel::ErrorCode::OperationFailed, "add"});
+                }).ok());
+    EXPECT_EQ(statusOf(shrinkwrapStale(history.document()), shell)->state, ShrinkwrapState::Stale);
+    ASSERT_TRUE(history.apply("update", [&](AssemblyDocument& d) {
+                    auto r = updateShrinkwrap(d, shell);
+                    return r.ok() ? Status(std::monostate{}) : Status(r.error());
+                }).ok());
+    EXPECT_EQ(statusOf(shrinkwrapStale(history.document()), shell)->state, ShrinkwrapState::Current);
+    EXPECT_NEAR(volumeOf(history.document().definition(shell).shape), 3 * kBrick, 1e-6);
+    ASSERT_TRUE(history.undo().ok());
+    EXPECT_EQ(statusOf(shrinkwrapStale(history.document()), shell)->state, ShrinkwrapState::Stale);
+    EXPECT_NEAR(volumeOf(history.document().definition(shell).shape), 2 * kBrick, 1e-6);
 }

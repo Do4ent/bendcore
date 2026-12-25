@@ -164,7 +164,11 @@ export class AssemblyDocumentHandle {
     this.#call('asmSourceSaved', source, text);
   }
 
-  /** External subassemblies whose registered file changed or that have unsaved edits: [{ definition, name, source, state, message }]. */
+  /**
+   * External subassemblies and parts whose registered file changed (or that have unsaved edits made in place):
+   * [{ definition, name, source, kind: 'part' | 'assembly', state, message }]. A part is compared by the hash of its
+   * file text, nothing is parsed (also in the lightweight mode); a part from a file saved before format v36 is not listed.
+   */
   externalChanges() {
     return this.#call('asmExternalChanges');
   }
@@ -172,6 +176,14 @@ export class AssemblyDocumentHandle {
   /** Reads the registered file of an external subassembly again; the edit made in place is discarded. */
   reloadSubassembly(definition) {
     return this.#call('asmReloadSubassembly', definition);
+  }
+
+  /**
+   * Reads the registered file of a part again (an undo step): geometry, cache, mates and the hash of the file text.
+   * If the geometry is the same only the hash is renewed. Returns { kept, remapped, broken: [{ mate, reason }] }.
+   */
+  reloadPart(definition) {
+    return this.#call('asmReloadPart', definition);
   }
 
   removeOccurrence(id) {
@@ -729,6 +741,15 @@ export class AssemblyDocumentHandle {
   /** Envelope of a top-level occurrence ({rules, minFeature, removeInvisible}); the original is suppressed. */
   shrinkwrap(occurrence, options = {}) {
     return this.#call('asmShrinkwrap', occurrence, options);
+  }
+
+  /**
+   * Wraps the source of a shell made by `shrinkwrap` again with the recorded options (an undo step); the shell keeps its
+   * occurrences and mates. Returns { definition, volume, bodies, solids, facesBefore, facesAfter, featuresRemoved,
+   * replace: { kept, remapped, broken } }. `state().shrinkwraps` tells which shells are stale.
+   */
+  updateShrinkwrap(definition) {
+    return this.#call('asmUpdateShrinkwrap', definition);
   }
 
   /** {step, parts, definitions, featuresRemoved, excluded} - STEP without excluded parts and small features. */
