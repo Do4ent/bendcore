@@ -373,6 +373,20 @@ struct ComponentOps {
             for (OccurrencePath& p : r.rules.exclude) fn(p);
             for (OccurrencePath& p : r.rules.keep) fn(p);
         }
+        // Components bound to the layout sketch: a binding holds the id of a top-level component; a component moved into
+        // a subassembly leaves the binding with its path (it is not driven any more), one moved back is driven again.
+        if (d.layout_)
+            for (LayoutBinding& b : d.layout_->bindings) {
+                OccurrencePath p = b.path.empty() ? OccurrencePath{b.occurrence} : b.path;
+                fn(p);
+                if (p.size() == 1) {
+                    b.occurrence = p[0];
+                    b.path.clear();
+                } else if (!p.empty()) {
+                    b.path = p;
+                    b.occurrence = p.back();
+                }
+            }
         const auto params = [&](std::string& text) {
             nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
             if (!j.is_discarded() && forEachJsonPath(j, fn)) text = j.dump();

@@ -874,6 +874,14 @@ Playwright `tests/e2e-assembly/in_context.spec.ts` (деталь «до гран
 (`layout-input`, `layout-info` с `data-dof`, `layout-dimension`, `layout-value`, `layout-drive`, `layout-sweep`,
 `layout-parts`, `layout-remove`). Скелет рисуется с прозрачностью 0,18.
 
+F3: размер скелета (`skeleton-size`, `skeleton-size-apply`, `skeleton-size-fit`), строгая публикация
+(`strict-publications`, `violations-count`, `violations-check`, `violations`, `rebind-<определение>-<ссылка>`,
+`rebind-all`), графическая компоновка: `layout-draw` / `layout-edit` открывают редактор эскиза на месте окна сборки
+(`assembly-sketch`, `sketch-host`; модуль моделирования грузится при первом открытии), холст `layout-canvas` с блоками
+`layout-block-<экземпляр>` (`data-x`, `data-y`, `data-angle`) и перетаскиванием, `layout-outside`, `layout-levels`,
+`layout-part-block`, `layout-part-one`, сообщение `layout-message`. Кнопка «Эскиз…» (`feature-sketch-open`) в панели
+операций сборки открывает тот же редактор для контура выреза. Подробности — `../assembly/SKELETON.md`, раздел 9.
+
 ## Операции сборки и серии отверстий (F7)
 
 Панель «Операции сборки» (`features-panel`): «Откуда резать» (`feature-plane`: грань, XY, XZ, YZ; смещение

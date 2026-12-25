@@ -485,9 +485,45 @@ export class AssemblyDocumentHandle {
     return this.#call('asmLayoutSweep', constraint, from, to, steps);
   }
 
-  /** Creates or updates the block parts and components -> { created, rebuilt, added, moved, removed, state }. */
-  layoutParts(thickness) {
-    return this.#call('asmLayoutParts', thickness ?? null);
+  /** Creates or updates the block parts and components -> { created, rebuilt, added, moved, removed, state }.
+   * levels: { [instance]: level }; block: one block only (the others are not touched). */
+  layoutParts(thickness, levels, block) {
+    return this.#call('asmLayoutParts', thickness ?? null, levels ?? null, block ?? null);
+  }
+
+  /** The layout sketch as the JSON text of a sketch, null without a layout. */
+  layoutSketch() {
+    return this.#call('asmLayoutGet');
+  }
+
+  /** Poses with the point `local` ([x, y] in the block frame) of the block instance pulled to `target`; changes nothing. */
+  layoutDragPreview(instance, local, target) {
+    return this.#call('asmLayoutDragPreview', instance, local[0], local[1], target[0], target[1]);
+  }
+
+  /** The same drag as one step of the history -> state. */
+  layoutDrag(instance, local, target) {
+    return this.#call('asmLayoutDrag', instance, local[0], local[1], target[0], target[1]);
+  }
+
+  /** Size of a skeleton, mm, or { fit: margin } -> { size, state }. */
+  skeletonSize(definition, size) {
+    return this.#call('asmSkeletonSize', definition, size);
+  }
+
+  /** Direct links of the parts to sources that publish geometry ('direct') or nothing ('noPublications'). */
+  publicationViolations() {
+    return this.#call('asmPublicationViolations');
+  }
+
+  /** Rebinds a direct link to a publication (omitted: the covering one) -> { violations, state }. */
+  rebindLink(definition, reference, publication) {
+    return this.#call('asmRebindLink', definition, reference, publication ?? null);
+  }
+
+  /** Strict publication mode on or off -> state. */
+  strictPublications(on) {
+    return this.#call('asmStrictPublications', on);
   }
 
   /** Marks a variable of the part being edited in context as adaptive (the assembly drives its value) or clears the mark;

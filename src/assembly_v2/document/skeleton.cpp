@@ -4,7 +4,11 @@
 #include <bendcore/modeling/part_features.hpp>
 #include <bendcore/modeling/part_sketch.hpp>
 
+#include <BRepBndLib.hxx>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
+#include <Bnd_Box.hxx>
 #include <BRep_Builder.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <TopoDS_Iterator.hxx>
@@ -59,6 +63,66 @@ std::string rebuildFailures(const modeling::PartDocument& part, const modeling::
 }  // namespace
 
 // ---------------------------------------------------------------- skeleton
+
+Status applySkeletonSize(PartData& data, double size) {
+    if (!data.skeleton || !data.document) return Error{ErrorCode::InvalidInput, "the size applies to a skeleton that has its document"};
+    if (!std::isfinite(size) || size <= 0.0) return Error{ErrorCode::InvalidInput, "the size of a skeleton must be finite and positive"};
+    auto part = modeling::PartDocument::fromJson(*data.document, modeling::partRegistry());
+    if (!part) return part.error();
+    auto reference = static_cast<const modeling::PartDocument&>(part.value()).referenceGeometry(size / 2.0);
+    if (!reference) return reference.error();
+    data.shape = reference.value().shape();
+    data.elementMap = std::make_shared<const modeling::NamedShape>(std::move(reference).value());
+    return std::monostate{};
+}
+
+Status AssemblyDocument::setSkeletonSize(DefinitionId id, double size) {
+    if (!hasDefinition(id) || definitions_[id].kind != DefinitionKind::Part || !definitions_[id].skeleton)
+        return Error{ErrorCode::InvalidInput, "definition " + std::to_string(id) + " is not a skeleton"};
+    if (!std::isfinite(size) || size <= 0.0) return Error{ErrorCode::InvalidInput, "the size of a skeleton must be finite and positive"};
+    auto part = partDocumentOf(id);
+    if (!part) return part.error();
+    auto data = partDataFromDocument(part.value());
+    if (!data) return data.error();
+    const std::optional<double> before = definitions_[id].skeletonSize;
+    definitions_[id].skeletonSize = size;
+    auto replaced = replacePartGeometry(id, std::move(data).value());
+    if (!replaced) {
+        definitions_[id].skeletonSize = before;
+        return replaced.error();
+    }
+    return std::monostate{};
+}
+
+Result<double> AssemblyDocument::fitSkeletonSize(DefinitionId id, double margin) {
+    if (!hasDefinition(id) || definitions_[id].kind != DefinitionKind::Part || !definitions_[id].skeleton)
+        return Error{ErrorCode::InvalidInput, "definition " + std::to_string(id) + " is not a skeleton"};
+    if (!std::isfinite(margin) || margin < 0.0) return Error{ErrorCode::InvalidInput, "the margin must be finite and not negative"};
+    auto placed = placedParts(nullptr, nullptr, true);
+    if (!placed) return placed.error();
+    Bnd_Box box;
+    std::optional<Vec3> origin;
+    for (const PlacedOccurrence& p : placed.value()) {
+        if (p.skeleton) {
+            if (p.definition == id && !origin) origin = p.world.position;
+            continue;
+        }
+        if (!p.shape.IsNull()) BRepBndLib::AddOptimal(p.shape, box, false, false);
+    }
+    if (box.IsVoid()) return Error{ErrorCode::InvalidInput, "there are no parts to fit the skeleton to"};
+    if (!origin) return Error{ErrorCode::InvalidInput, "the skeleton is not placed in the assembly"};
+    double lo[3], hi[3];
+    box.Get(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+    double radius = 0.0;
+    for (int corner = 0; corner < 8; ++corner) {
+        const Vec3 c((corner & 1) ? hi[0] : lo[0], (corner & 2) ? hi[1] : lo[1], (corner & 4) ? hi[2] : lo[2]);
+        radius = std::max(radius, (c - *origin).norm());
+    }
+    // The tolerance of the sum keeps an exact multiple of 10 from growing by one step.
+    const double size = std::max(10.0, std::ceil(2.0 * radius * (1.0 + margin) / 10.0 - 1e-9) * 10.0);
+    if (auto st = setSkeletonSize(id, size); !st) return st.error();
+    return size;
+}
 
 Result<SkeletonResult> AssemblyDocument::addSkeleton(const std::string& name, const modeling::PartDocument& document) {
     if (auto reference = document.referenceGeometry(); !reference)
@@ -235,6 +299,106 @@ Result<std::string> AssemblyDocument::publicationOfElements(const OccurrencePath
     }
     return Error{ErrorCode::InvalidInput, "the part '" + d.name + "' publishes its geometry: only published elements can be referenced (published: " +
                                               (names.empty() ? std::string("none") : names) + ")"};
+}
+
+// ---------------------------------------------------------------- strict publications
+
+namespace {
+
+std::vector<ElementRef> linkElements(const ExternalLinkSummary& l) {
+    std::vector<ElementRef> out;
+    for (const std::string& n : l.elementNames) out.push_back(ElementRef::named(l.kind == "face" ? ElementKind::Face : ElementKind::Edge, n));
+    return out;
+}
+
+}  // namespace
+
+Error AssemblyDocument::strictRefusal(const OccurrencePath& source) const {
+    auto def = terminalDefinition(source);
+    const std::string name = def ? geom(def.value()).name : std::string("?");
+    return Error{ErrorCode::InvalidInput, "strict publications: the source '" + name + "' publishes nothing, so no new link to it can be made (publish its geometry first)"};
+}
+
+std::vector<PublicationViolation> AssemblyDocument::publicationViolations() const {
+    std::vector<PublicationViolation> out;
+    for (const Definition& d : definitions_) {
+        if (d.removed || d.kind != DefinitionKind::Part) continue;
+        for (const ExternalLinkSummary& l : d.externalLinks) {
+            if (!l.publication.empty() || l.broken || l.sourcePath.empty()) continue;
+            auto source = terminalDefinition(l.sourcePath);
+            if (!source) continue;
+            const Definition& sd = geom(source.value());
+            if (sd.kind != DefinitionKind::Part) continue;
+            PublicationViolation v;
+            v.definition = d.id;
+            v.definitionName = d.name;
+            v.reference = l.reference;
+            v.referenceName = l.name;
+            v.sourcePath = l.sourcePath;
+            v.sourceName = sd.name;
+            v.category = sd.publications.empty() ? "noPublications" : "direct";
+            if (!sd.publications.empty()) {
+                if (auto cover = publicationOfElements(l.sourcePath, linkElements(l)); cover && !cover.value().empty()) {
+                    v.suggested = cover.value();
+                    for (const PublicationSummary& p : sd.publications)
+                        if (p.id == v.suggested) v.suggestedName = p.name;
+                }
+            }
+            out.push_back(std::move(v));
+        }
+    }
+    return out;
+}
+
+Status AssemblyDocument::rebindLink(DefinitionId host, const std::string& reference, const std::string& publication) {
+    if (!hasDefinition(host) || definitions_[host].kind != DefinitionKind::Part)
+        return Error{ErrorCode::InvalidInput, "definition " + std::to_string(host) + " is not a part"};
+    auto part = partDocumentOf(host);
+    if (!part) return part.error();
+    std::optional<modeling::SavedExternalReference> link;
+    for (const modeling::ExternalReferenceInfo& r : part.value().externalReferences())
+        if (r.saved.id == reference) link = r.saved;
+    if (!link) return Error{ErrorCode::InvalidInput, "part '" + definitions_[host].name + "' has no external reference '" + reference + "'"};
+    if (link->locked) return Error{ErrorCode::InvalidInput, "the external reference '" + reference + "' is locked"};
+    if (link->broken || link->sourcePath.empty()) return Error{ErrorCode::InvalidInput, "the external reference '" + reference + "' is broken"};
+    if (!link->publication.empty() && publication.empty()) return std::monostate{};
+    auto source = terminalDefinition(link->sourcePath);
+    if (!source) return source.error();
+    const Definition& sd = geom(source.value());
+    std::string chosen = publication;
+    if (chosen.empty()) {
+        if (sd.publications.empty())
+            return Error{ErrorCode::InvalidInput, "the source '" + sd.name + "' publishes nothing: there is no publication to rebind to"};
+        std::vector<ElementRef> elements;
+        for (const modeling::TopoReference& e : link->elements)
+            elements.push_back(ElementRef::named(link->kind == modeling::ExternalGeometryKind::Face ? ElementKind::Face : ElementKind::Edge, e.name));
+        auto cover = publicationOfElements(link->sourcePath, elements);
+        if (!cover) return cover.error();
+        chosen = cover.value();
+    }
+    auto hostWorld = worldPlacement(link->hostPath);
+    if (!hostWorld) return hostWorld.error();
+    auto g = publicationGeometry(hostWorld.value(), link->sourcePath, chosen, link->kind);
+    if (!g) return g.error();
+    // The publication must stand for the element the link already holds.
+    const bool face = link->kind == modeling::ExternalGeometryKind::Face;
+    GProp_GProps now, was;
+    if (link->shape.IsNull()) return Error{ErrorCode::InvalidInput, "the external reference '" + reference + "' has no geometry"};
+    if (face) {
+        BRepGProp::SurfaceProperties(g.value().shape, now);
+        BRepGProp::SurfaceProperties(link->shape, was);
+    } else {
+        BRepGProp::LinearProperties(g.value().shape, now);
+        BRepGProp::LinearProperties(link->shape, was);
+    }
+    const double size = std::max(1.0, std::abs(was.Mass()));
+    const double shift = now.CentreOfMass().Distance(was.CentreOfMass());
+    if (std::abs(now.Mass() - was.Mass()) > 1e-6 * size || shift > 1e-6 * std::max(1.0, std::sqrt(size)))
+        return Error{ErrorCode::InvalidInput, "the publication '" + chosen + "' of '" + sd.name + "' stands for another element than the link '" + reference +
+                                                  "' (" + (face ? "area" : "length") + " " + numberText(now.Mass()) + " against " + numberText(was.Mass()) +
+                                                  "; an out of date link is to be updated first)"};
+    if (auto st = part.value().rebindToPublication(reference, chosen); !st) return st;
+    return storePartDocument(host, part.value());
 }
 
 Result<modeling::ExternalReferenceSpec> AssemblyDocument::publicationReferenceSpec(const OccurrencePath& host, const OccurrencePath& source,

@@ -369,6 +369,10 @@ kernel::Result<TopoDS_Shape> canonicalPartShape(const TopoDS_Shape& shape);
 // исполнением — его полное обозначение, наименование и материал
 // (PartDocument::effectiveProperties); пусто, если документ их не задаёт.
 kernel::Result<PartData> partDataFromDocument(const modeling::PartDocument& document);
+// Rebuilds the shape and the element map of a skeleton from data.document with planes and axes of the given full
+// size, mm (format v38). The one place that applies Definition::skeletonSize: replacePartGeometry and the loader
+// call it. InvalidInput: data is not a skeleton, has no document, or the size is not finite and positive.
+Status applySkeletonSize(PartData& data, double size);
 // Исполнение `configuration` документа детали (пусто — базовые значения): делает его активным,
 // перестраивает, возвращает форму и свойства исполнения: полное обозначение, наименование,
 // материал (наименование материала библиотеки) и плотность. Ошибки InvalidInput: нет такого
@@ -1000,6 +1004,10 @@ struct Definition {
     std::vector<PublicationSummary> publications;
     // Skeleton (B2): reference geometry only; not in the BOM, mass, interference, collision and STEP export.
     bool skeleton = false;
+    // Full side of the faces and length of the axes that stand for the planes and axes of a skeleton, mm
+    // (format v38; docs/assembly/SKELETON.md). Not set: kDefaultSkeletonSize. Applied by every replacement of the
+    // geometry of the skeleton (replacePartGeometry, reloadPart, load of a skeleton that has a source).
+    std::optional<double> skeletonSize;
     std::optional<kernel::AssemblyColor> color;
     std::vector<kernel::FaceColor> faceColors;
     // Сборка:
@@ -1418,6 +1426,11 @@ struct LayoutBinding {
     modeling::SketchEntityId instance = 0;
     OccurrenceId occurrence = 0;
     int level = 0;  // the part stands at z = level * thickness
+    // Path of the component when it was moved into a subassembly (format v38; docs/assembly/SKELETON.md, the
+    // component operations of docs/assembly/COMPONENT_OPERATIONS.md rewrite it like the other stored paths).
+    // Empty: the component is at the top level and follows the layout. Not empty: the pose of the layout is in the
+    // frame of the assembly, not of the subassembly, so the component is not driven (the page says so).
+    OccurrencePath path;
 };
 
 struct LayoutBlockPart {
@@ -1618,6 +1631,21 @@ struct ExternalLinkStatus {
     ExternalLinkSummary link;
     modeling::ExternalLinkState state = modeling::ExternalLinkState::Current;
     std::string message;
+};
+
+// A direct link (no publication) to a source part that should be referenced through publications (format v38,
+// docs/assembly/SKELETON.md, "Строгая публикация"). category: "direct" - the source publishes geometry and the link
+// bypasses it; "noPublications" - the source publishes nothing.
+struct PublicationViolation {
+    DefinitionId definition = 0;  // the part that holds the link
+    std::string definitionName;
+    std::string reference;        // "ExtRef001"
+    std::string referenceName;
+    OccurrencePath sourcePath;
+    std::string sourceName;
+    std::string category;
+    std::string suggested;        // id of the publication that covers the elements of the link; "" - none or ambiguous
+    std::string suggestedName;
 };
 
 class AssemblyDocument {
@@ -2143,6 +2171,8 @@ public:
     // v36 - F4: "sourceHash" of part definitions with a source (FNV-1a of the file text, decimal string: changes of
     // the part files are found without reading them into the model, also in the lightweight mode) and "shrinkwrap"
     // of definitions made by the shrinkwrap command (the record that tells when the shell is stale).
+    // v38 - F3: "skeletonSize" of skeleton part definitions (full side of the planes and axes, mm; absent: 100) and
+    // "strictPublications" of the document (report of direct links to sources that publish geometry).
     // v39 - F10: "type" of a tolerance chain ("planar" or "angular"; no key - a linear chain) and "angle" of a chain link
     // (the angular tolerance of the direction of a planar link, degrees: a tolerance object like "tolerance").
     static constexpr int kFormatVersion = 39;
@@ -2194,6 +2224,16 @@ public:
     ExternalLinkStatus externalLinkStatus(DefinitionId definition, const ExternalLinkSummary& link) const;
 
     // ---- skeleton, published geometry, copy of geometry (B2, docs/assembly/SKELETON.md)
+    // Size of the planes and axes of a skeleton, mm (format v38). The shape is rebuilt from the document of the
+    // part (replacePartGeometry): names of the elements stay, the mates are revalidated by names; components
+    // mated to planes and axes do not move (they are symmetric about the origin), those mated to vertices or
+    // ends of edges do. InvalidInput: not a skeleton, size not finite and positive.
+    static constexpr double kDefaultSkeletonSize = 100.0;
+    Status setSkeletonSize(DefinitionId id, double size);
+    // Size that covers the common bounding box of the unsuppressed parts that are not skeletons: twice the
+    // farthest distance of a corner of the box from the origin of the skeleton, times (1 + margin), rounded up to
+    // 10 mm. Applies it (setSkeletonSize) and returns it. InvalidInput: no such parts, margin < 0.
+    kernel::Result<double> fitSkeletonSize(DefinitionId id, double margin = 0.2);
     // Adds the skeleton part (a document of sketches and datums only) as a fixed component at the origin.
     // InvalidInput: the document is not a skeleton or does not build.
     kernel::Result<SkeletonResult> addSkeleton(const std::string& name, const modeling::PartDocument& document);
@@ -2218,6 +2258,20 @@ public:
     // A new part from a published skeleton sketch (and plane), placed like the skeleton and fixed.
     kernel::Result<NewPartFromSkeletonResult> createPartFromSkeleton(const NewPartFromSkeleton& spec);
 
+    // Strict publication mode (format v38): new links to a source that publishes nothing are refused (error with the
+    // name of the source); links that exist stay and are listed by publicationViolations.
+    bool strictPublications() const noexcept { return strictPublications_; }
+    void setStrictPublications(bool on) noexcept { strictPublications_ = on; }
+    // Direct links of the parts to sources that publish geometry ("direct") or publish nothing ("noPublications").
+    // Computed without the flag. Broken links and links whose source path does not resolve are not listed.
+    std::vector<PublicationViolation> publicationViolations() const;
+    // Makes the direct link `reference` of the part `host` a link to a publication of its source (empty: the one that
+    // covers all elements of the link). The geometry of the link is not touched: the publication must cover the same
+    // element (area and centre of mass of a face, length of edges, 1e-6). InvalidInput: no such link, locked, broken,
+    // the source does not resolve, no (covering) publication, another element. The part is committed like a
+    // renamed publication (the revision does not grow).
+    Status rebindLink(DefinitionId host, const std::string& reference, const std::string& publication = "");
+
     // ---- layout sketch (B2)
     const std::optional<LayoutSketch>& layout() const noexcept { return layout_; }
     // Sets (or replaces) the layout sketch data; the block parts and components are updated by updateLayoutParts.
@@ -2229,11 +2283,24 @@ public:
     // components follow. OperationFailed: the mechanism does not assemble at the value (nothing changes).
     kernel::Result<LayoutSolution> driveLayout(int constraint, double value);
     kernel::Result<LayoutSweep> sweepLayout(int constraint, double from, double to, int steps) const;
+    // Drag (format-independent, F3): the point `local` of the block instance `instance` (in the frame of the block)
+    // is pulled to `target` (the frame of the sketch) with the constraints held (1e-7). The mechanism moves from its
+    // current positions, so a branch does not change; a target out of reach gives the nearest reachable point.
+    // previewLayoutDrag leaves the document as it is. commitLayoutDrag stores the positions in the sketch and moves
+    // the bound components. OperationFailed: no freedom (0 degrees of freedom) or the mechanism does not assemble at
+    // the target (nothing changes). InvalidInput: no such instance, no layout, not finite numbers.
+    kernel::Result<LayoutSolution> previewLayoutDrag(modeling::SketchEntityId instance, const Eigen::Vector2d& local,
+                                                     const Eigen::Vector2d& target) const;
+    kernel::Result<LayoutSolution> commitLayoutDrag(modeling::SketchEntityId instance, const Eigen::Vector2d& local,
+                                                    const Eigen::Vector2d& target);
     // Creates a part per block and a component per instance (first call), then keeps them in step with the layout:
     // rebuilds changed blocks, moves components, adds components for new instances and removes those of deleted
     // ones. InvalidInput: no layout, thickness <= 0, a block with no closed profile, a scaled instance.
+    // `onlyBlock` (F3): works on the instances of that block only; the parts, components and bindings of the other
+    // blocks are not touched (the thickness is then the stored one). InvalidInput: no such block or no instance.
     kernel::Result<LayoutPartsReport> updateLayoutParts(std::optional<double> thickness = std::nullopt,
-                                                        const std::map<modeling::SketchEntityId, int>& levels = {});
+                                                        const std::map<modeling::SketchEntityId, int>& levels = {},
+                                                        const std::string& onlyBlock = "");
 
     // ---- assembly features (B3, format v24, docs/assembly/ASSEMBLY_FEATURES.md). They change the shapes
     // of the components in this assembly only (placedParts, BOM, mass, interference, STEP, drawings), never
@@ -2334,6 +2401,8 @@ private:
     // "" when the source part publishes nothing; else the id of the one publication that covers all elements.
     // InvalidInput: the elements are not published.
     kernel::Result<std::string> publicationOfElements(const OccurrencePath& source, const std::vector<ElementRef>& elements) const;
+    // The refusal of a new direct link in the strict publication mode (names the source).
+    kernel::Error strictRefusal(const OccurrencePath& source) const;
     kernel::Result<ContextGeometry> contextGeometry(const Transform& hostWorld, const OccurrencePath& source,
                                                     modeling::ExternalGeometryKind kind,
                                                     const std::vector<modeling::TopoReference>& stored,
@@ -2453,6 +2522,9 @@ private:
     std::vector<SimplifiedRepresentation> representations_;
     std::uint32_t nextRepresentation_ = 1;
     std::optional<LayoutSketch> layout_;
+    bool strictPublications_ = false;
+    // Places the components bound to the layout at the poses of `s` (setPlacement).
+    Status moveLayoutComponents(const LayoutSolution& s);
     std::vector<DocumentMate> mates_;
     std::vector<MateFolder> mateFolders_;
     MateFolderId nextMateFolder_ = 1;

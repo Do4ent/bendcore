@@ -14,7 +14,7 @@
  */
 
 import { localizeKernelMessage } from '../app/kernelMessages';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AssemblyDocumentHandle,
   AssemblyKernel,
@@ -24,6 +24,7 @@ import type {
   NewPartInContextSpec,
   LayoutSweepResult,
   PublicationsInfo,
+  PublicationViolationInfo,
   CopyComponentsReport,
   DissolveReport,
   FormSubassemblyReport,
@@ -69,6 +70,10 @@ import { ContextPanel } from './ContextPanel';
 import { AssemblyFeaturesPanel, HoleSeriesPanel } from './AssemblyFeaturesPanel';
 import type { OpsPick } from './asmFeatures';
 import { SkeletonPanel } from './SkeletonPanel';
+import type { SketchData } from '../../wasm/bendcore_modeling_api.mjs';
+import { parseSketch } from './sketchData';
+// The sketch editor and the modeling module behind it are loaded when the first editor opens.
+const SketchHost = lazy(() => import('./SketchHost'));
 import { GeneratorsPanel } from './GeneratorsPanel';
 import { HarnessPanel } from './HarnessPanel';
 import { FramesPanel } from './FramesPanel';
@@ -249,6 +254,8 @@ declare global {
       pickFace(path: number[], index: number): Promise<void>;
       /** Moves a free component to `position` (a document edit; for the end-to-end tests of the context links). */
       moveComponent(id: number, position: [number, number, number]): Promise<void>;
+      /** The layout sketch as the document keeps it (JSON text; null without a layout; end-to-end tests of the editor). */
+      layoutSketch(): Promise<string | null>;
       /** Fixes a component (end-to-end tests of the adaptive parts). */
       fixComponent(id: number): Promise<void>;
       /** Adds a mate (end-to-end tests of the adaptive parts). */
@@ -735,6 +742,34 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     },
     [takeSnapshot],
   );
+
+  // ---- sketch editor of the layout and of the cut contour (docs/ui/SKETCH_EDITOR.md, "Из сборки")
+  /** The open editor: the sketch to start from, what it is for and what "Done" does with the data. */
+  const [sketchSession, setSketchSession] = useState<{
+    purpose: 'layout' | 'cut';
+    initial: string | null;
+    hint: string | null;
+    done: (data: SketchData) => void;
+  } | null>(null);
+  const [sketchRibbonHost, setSketchRibbonHost] = useState<HTMLDivElement | null>(null);
+  /** The layout sketch as the document keeps it (read when the skeleton panel is open and the layout changes). */
+  const [layoutText, setLayoutText] = useState<string | null>(null);
+  const [layoutMessage, setLayoutMessage] = useState<string | null>(null);
+  const [violations, setViolations] = useState<PublicationViolationInfo[] | null>(null);
+  const hasLayout = Boolean(state?.layout);
+  useEffect(() => {
+    let cancelled = false;
+    if (!hasLayout || panel !== 'skeleton') {
+      setLayoutText(null);
+      return undefined;
+    }
+    void Promise.resolve(docRef.current?.layoutSketch())
+      .then((text) => !cancelled && setLayoutText(text ?? null))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [state, hasLayout, panel]);
 
   // ---- materials and standard tables (docs/assembly/STANDARD_DATA.md)
   const [outdatedParts, setOutdatedParts] = useState(0);
@@ -1841,7 +1876,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
 
   // ---------------------------------------------------------------- keyboard
 
-  useHotkeys(active, {
+  useHotkeys(active && !sketchSession, {
     undo: () =>
       void run(async (d) => {
         if ((await d.state()).history.canUndo) await d.undo();
@@ -2141,6 +2176,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       moveComponent: async (id, position) => {
         await run((d) => d.setOccurrence(id, { placement: { position } }));
       },
+      layoutSketch: async () => (await docRef.current?.layoutSketch()) ?? null,
       fixComponent: async (id) => {
         await run((d) => d.setComponent([id], { fixed: true }));
       },
@@ -2273,6 +2309,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       <Ribbon
         title={t('assembly.title')}
         testId="assembly-ribbon"
+        className={sketchSession ? 'pm-ribbon-hidden' : undefined}
         quick={ribbon.quick}
         tabs={ribbon.tabs}
         status={
@@ -2386,7 +2423,23 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
           </button>
         </div>
       )}
-      <div className="kv-main">
+      <div className="pm-sketch-ribbon" ref={setSketchRibbonHost} />
+      {sketchSession && (
+        <div className="kv-main as-sketch-main" data-testid="assembly-sketch" data-purpose={sketchSession.purpose}>
+          <Suspense fallback={<p data-testid="sketch-host-loading">{t('assembly.skeleton.sketchLoading')}</p>}>
+            <SketchHost
+              initial={sketchSession.initial}
+              ribbonHost={sketchRibbonHost}
+              layoutMode={sketchSession.purpose === 'layout'}
+              hint={sketchSession.hint}
+              onDone={sketchSession.done}
+              onCancel={() => setSketchSession(null)}
+              onFailed={(message) => setError({ code: 'SketchHost', message })}
+            />
+          </Suspense>
+        </div>
+      )}
+      <div className="kv-main" style={sketchSession ? { display: 'none' } : undefined}>
         <aside className="pm-left">
           {state && (
             <AssemblyTree
@@ -3097,6 +3150,17 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               onEdit={(id, spec) => void run((d) => d.editAssemblyFeature(id, spec))}
               onSuppress={(id, suppressed) => void run((d) => d.suppressAssemblyFeature(id, suppressed))}
               onRemove={(id) => void run((d) => d.removeAssemblyFeature(id))}
+              onOpenSketch={(initial, hint, done) =>
+                setSketchSession({
+                  purpose: 'cut',
+                  initial,
+                  hint,
+                  done: (data) => {
+                    setSketchSession(null);
+                    done(data);
+                  },
+                })
+              }
             />
           )}
           {panel === 'series' && state && kernel && (
@@ -3167,7 +3231,39 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
                   found = await d.sweepLayout(constraint, from, to, steps);
                 }).then((ok) => ok && setLayoutSweep(found));
               }}
-              onLayoutParts={(thickness) => void run((d) => d.layoutParts(thickness)).then((ok) => ok && setFrameKey((k) => k + 1))}
+              onLayoutParts={(thickness, options) =>
+                void run((d) => d.layoutParts(thickness, options?.levels, options?.block)).then((ok) => ok && setFrameKey((k) => k + 1))
+              }
+              layoutSketch={layoutText ? parseSketch(layoutText) : null}
+              onEditLayout={() =>
+                setSketchSession({
+                  purpose: 'layout',
+                  initial: layoutText,
+                  hint: t('assembly.layout.sketchHint'),
+                  done: (data) => {
+                    setSketchSession(null);
+                    setLayoutSweep(null);
+                    void run((d) => d.setLayout(JSON.stringify(data))).then((ok) => ok && setFrameKey((k) => k + 1));
+                  },
+                })
+              }
+              onLayoutDragPreview={(instance, local, target) => docRef.current!.layoutDragPreview(instance, local, target)}
+              onLayoutDrag={async (instance, local, target) => {
+                const ok = await run((d) => d.layoutDrag(instance, local, target));
+                if (ok) setFrameKey((k) => k + 1);
+              }}
+              layoutMessage={layoutMessage}
+              onLayoutMessage={setLayoutMessage}
+              onSkeletonSize={(definition, size) => void run((d) => d.skeletonSize(definition, size)).then((ok) => ok && setFrameKey((k) => k + 1))}
+              onStrictPublications={(on) => void run((d) => d.strictPublications(on))}
+              violations={violations}
+              onCheckViolations={() => void run(async (d) => setViolations(await d.publicationViolations()))}
+              onRebind={(definition, reference, publication) =>
+                void run(async (d) => {
+                  const r = await d.rebindLink(definition, reference, publication);
+                  setViolations(r.violations);
+                })
+              }
               onRemoveLayout={() => {
                 setLayoutSweep(null);
                 void run((d) => d.removeLayout());

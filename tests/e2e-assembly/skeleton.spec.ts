@@ -5,6 +5,7 @@
 // x = r cos t + sqrt(l^2 - r^2 sin^2 t).
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import fs from 'fs';
 import path from 'path';
 
 const root = path.resolve(__dirname, '../..');
@@ -20,8 +21,27 @@ async function pageState(page: Page) {
       occurrences: s.state?.occurrences ?? [],
       definitions: s.state?.definitions ?? [],
       layout: s.state?.layout ?? null,
+      strictPublications: s.state?.strictPublications ?? false,
     };
   });
+}
+
+declare global {
+  interface Window {
+    bendcoreSketchEditor?: { getState(): unknown; sketchToClient(x: number, y: number): { x: number; y: number } };
+    bendcoreLayoutCanvas?: { sketchToClient(x: number, y: number): { x: number; y: number }; poses(): { instance: number; x: number; y: number; angle: number }[] };
+  }
+}
+
+const sketchAt = (page: Page, x: number, y: number) => page.evaluate(([a, b]) => window.bendcoreSketchEditor!.sketchToClient(a, b), [x, y]);
+
+async function sketchClick(page: Page, x: number, y: number, shift = false) {
+  const p = await sketchAt(page, x, y);
+  await page.mouse.move(p.x, p.y);
+  if (shift) await page.keyboard.down('Shift');
+  await page.mouse.down();
+  await page.mouse.up();
+  if (shift) await page.keyboard.up('Shift');
 }
 
 test('skeleton, published geometry, a part from the skeleton and a layout mechanism', async ({ page }) => {
@@ -85,4 +105,96 @@ test('skeleton, published geometry, a part from the skeleton and a layout mechan
     })
     .toBeCloseTo(x, 5);
   expect((await pageState(page)).error).toBeNull();
+});
+
+// F3: the size of the planes of a skeleton, "fit to the parts", strict publications.
+test('size of a skeleton, fit to the parts and the strict publication mode', async ({ page }) => {
+  await page.goto('/');
+  await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
+  await page.getByTestId('tab-skeleton').click();
+  await page.getByTestId('skeleton-input').setInputFiles(fixture('skeleton.json'));
+  await expect.poll(async () => (await pageState(page)).occurrences.length).toBe(1);
+  const sizeOf = async () => (await pageState(page)).definitions.find((d) => d.skeleton)!.skeletonSize;
+  expect(await sizeOf()).toBe(100);
+  await page.getByTestId('skeleton-size').fill('500');
+  await page.getByTestId('skeleton-size-apply').click();
+  await expect.poll(sizeOf).toBe(500);
+  await page.getByTestId('skeleton-size-fit').click();
+  await expect(page.getByTestId('error')).toHaveCount(1); // no parts yet: the refusal is shown, the size stays
+  expect(await sizeOf()).toBe(500);
+
+  await page.getByTestId('strict-publications').click();
+  await expect.poll(async () => (await pageState(page)).strictPublications).toBe(true);
+  await page.getByTestId('violations-check').click();
+  await expect(page.getByTestId('violations-none')).toBeVisible();
+});
+
+// F3: a layout drawn in the browser, reopened, then dragged by a block: the bound components follow.
+test('layout drawn in the sketch editor and a block dragged on the canvas', async ({ page }) => {
+  // The modeling module is the second WASM module of the page: nothing of it is requested before the first editor opens.
+  const modelingRequests: string[] = [];
+  page.on('request', (r) => {
+    if (/\/modeling(-mt)?\//.test(new URL(r.url()).pathname)) modelingRequests.push(r.url());
+  });
+  await page.goto('/');
+  await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
+  await page.getByTestId('tab-skeleton').click();
+  await page.getByTestId('layout-draw').waitFor();
+  expect(modelingRequests).toEqual([]);
+
+  // Draw: the editor opens in the page, a segment is put, "Done" gives it to the document.
+  await page.getByTestId('layout-draw').click();
+  await expect(page.getByTestId('sketch-ribbon')).toBeVisible({ timeout: 60_000 });
+  expect(modelingRequests.length).toBeGreaterThan(0);
+  await expect(page.getByTestId('sketch-layout-note')).toBeVisible();
+  // A rectangle becomes a block (the way of the part modeler), and an instance of it is put at (60, -40).
+  await page.getByTestId('tool-rectangle').click();
+  await sketchClick(page, 10.2, 10.1);
+  await sketchClick(page, 30.2, 25.1);
+  await page.getByTestId('tool-select').click();
+  await sketchClick(page, 20.2, 10.1);
+  for (const [x, y] of [[30.2, 17.6], [20.2, 25.1], [10.2, 17.6]]) await sketchClick(page, x, y, true);
+  await page.getByTestId('sketch-make-block').click();
+  await page.getByTestId('tool-insert-block').click();
+  await sketchClick(page, 60, -40);
+  await page.getByTestId('sketch-exit').click();
+  await expect(page.getByTestId('sketch-ribbon')).toHaveCount(0);
+  await expect.poll(async () => (await pageState(page)).layout !== null).toBe(true);
+  const stored = JSON.parse((await page.evaluate(() => window.bendcoreAssembly!.layoutSketch()))!);
+  expect(stored.blocks).toHaveLength(1);
+  expect(stored.geometry.filter((g: { type: string }) => g.type === 'block-instance').length).toBeGreaterThanOrEqual(1);
+  await page.getByTestId('layout-remove').click();
+  await expect.poll(async () => (await pageState(page)).layout).toBeNull();
+
+  // The slider-crank with the angle released: one degree of freedom, three parts, a drag of the crank pin.
+  const data = JSON.parse(fs.readFileSync(fixture('slider_crank_layout.json'), 'utf8'));
+  data.constraints.find((c: { type: string }) => c.type === 'angle').driven = true;
+  await page.getByTestId('layout-input').setInputFiles({ name: 'crank.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)) });
+  await expect(page.getByTestId('layout-info')).toHaveAttribute('data-dof', '1');
+  await page.getByTestId('layout-thickness').fill('4');
+  await page.getByTestId('layout-parts').click();
+  await expect.poll(async () => (await pageState(page)).occurrences.length).toBe(3);
+  const before = await pageState(page);
+  const crank = before.layout!.bindings[0].instance;
+  const slider = before.layout!.bindings[2].occurrence;
+
+  await expect(page.getByTestId('layout-canvas')).toBeVisible();
+  // The pin of the crank, 20 mm from its origin, at the pose the canvas shows (the released angle is not the drawn 30 degrees).
+  const pose = (await page.evaluate(() => window.bendcoreLayoutCanvas!.poses())).find((p) => p.instance === crank)!;
+  const turn = (pose.angle * Math.PI) / 180;
+  const pin = { x: pose.x + 20 * Math.cos(turn), y: pose.y + 20 * Math.sin(turn) };
+  const from = await page.evaluate(([x, y]) => window.bendcoreLayoutCanvas!.sketchToClient(x, y), [pin.x, pin.y]);
+  const to = await page.evaluate(() => window.bendcoreLayoutCanvas!.sketchToClient(0, 20));
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 5 });
+  await page.mouse.move(to.x, to.y, { steps: 5 });
+  await page.mouse.up();
+  await expect
+    .poll(async () => (await pageState(page)).occurrences.find((o) => o.id === slider)!.placement.position[0])
+    .toBeCloseTo(Math.sqrt(2500 - 400), 4);
+  const after = await pageState(page);
+  expect(after.error).toBeNull();
+  expect(after.layout!.bindings[0].instance).toBe(crank);
+  expect(await page.getByTestId(`layout-block-${crank}`).getAttribute('data-angle')).not.toBeNull();
 });

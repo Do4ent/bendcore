@@ -1136,6 +1136,9 @@ val layoutToJs(const a::AssemblyDocument& doc) {
         x.set("instance", static_cast<double>(b.instance));
         x.set("occurrence", static_cast<double>(b.occurrence));
         x.set("level", b.level);
+        // A component moved into a subassembly is not driven by the layout (its pose would be in the wrong frame).
+        x.set("outside", !b.path.empty());
+        x.set("path", idArray(b.path));
         bindings.call<void>("push", x);
     }
     out.set("bindings", bindings);
@@ -1753,6 +1756,7 @@ val stateToJs(const Session& s) {
         }
         x.set("external", d.external);
         x.set("skeleton", d.skeleton);
+        x.set("skeletonSize", d.skeleton ? val(d.skeletonSize.value_or(a::AssemblyDocument::kDefaultSkeletonSize)) : val::null());
         val publications = val::array();
         for (const a::PublicationSummary& pub : d.publications) {
             val j = val::object();
@@ -1893,6 +1897,9 @@ val stateToJs(const Session& s) {
     out.set("context", contextToJs(s));
     out.set("externalLinks", externalLinksToJs(doc));
     out.set("layout", layoutToJs(doc));
+    out.set("strictPublications", doc.strictPublications());
+    // The count is computed only when the mode is on (the report is a pass over the links of every part).
+    out.set("publicationViolations", doc.strictPublications() ? val(static_cast<double>(doc.publicationViolations().size())) : val::null());
     out.set("assemblyFeatures", assemblyFeaturesToJs(doc));
     out.set("holeSeries", holeSeriesToJs(doc));
     out.set("dependencyCycle", dependencyCycleToJs(doc));
@@ -7693,13 +7700,55 @@ val asmLayoutSweep(std::uint32_t handle, std::uint32_t constraint, double from, 
     });
 }
 
-// Creates or updates the parts of the layout; thickness null keeps the current one.
-val asmLayoutParts(std::uint32_t handle, val thickness) {
+// The layout sketch as JSON text of a sketch data object (null: no layout). The state carries names and dimensions only.
+val asmLayoutGet(std::uint32_t handle) {
+    return withSession(handle, [&](Session& s) {
+        const a::AssemblyDocument& doc = s.active();
+        if (!doc.layout()) return success(val::null());
+        return success(val(m::sketchDataToJson(doc.layout()->data)));
+    });
+}
+
+// Drag of a block instance: the point (lx, ly) of the block frame goes to (tx, ty) of the sketch. The preview changes
+// nothing and writes no step of the history; asmLayoutDrag is one step ("Drag layout").
+val asmLayoutDragPreview(std::uint32_t handle, std::uint32_t instance, double lx, double ly, double tx, double ty) {
+    return withSession(handle, [&](Session& s) {
+        const a::LayoutSolution solution =
+            take(s.active().previewLayoutDrag(instance, Eigen::Vector2d(lx, ly), Eigen::Vector2d(tx, ty)));
+        return success(layoutSolutionToJs(solution));
+    });
+}
+
+val asmLayoutDrag(std::uint32_t handle, std::uint32_t instance, double lx, double ly, double tx, double ty) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, "Drag layout", [&](a::AssemblyDocument& d) {
+            take(d.commitLayoutDrag(instance, Eigen::Vector2d(lx, ly), Eigen::Vector2d(tx, ty)));
+        });
+        return success(stateToJs(s));
+    });
+}
+
+// Creates or updates the parts of the layout; thickness null keeps the current one. levels: {"<instance>": level} or
+// null; block: the name of one block (the others are not touched) or null.
+val asmLayoutParts(std::uint32_t handle, val thickness, val levels, val block) {
     return withSession(handle, [&](Session& s) {
         std::optional<double> t;
         if (present(thickness)) t = requireNumber(thickness, "thickness");
+        std::map<m::SketchEntityId, int> byInstance;
+        if (present(levels)) {
+            if (!isObject(levels)) throw InputError("levels must be an object {instance: level}");
+            const val keys = val::global("Object").call<val>("keys", levels);
+            for (unsigned i = 0; i < keys["length"].as<unsigned>(); ++i) {
+                const std::string key = keys[i].as<std::string>();
+                const double level = requireNumber(levels[key], "levels." + key);
+                if (key.empty() || key.find_first_not_of("0123456789") != std::string::npos || level != std::floor(level) || std::abs(level) > 1000)
+                    throw InputError("levels must map an instance number to an integer level");
+                byInstance[static_cast<m::SketchEntityId>(std::stoul(key))] = static_cast<int>(level);
+            }
+        }
+        const std::string only = present(block) ? requireString(block, "block") : std::string();
         a::LayoutPartsReport r;
-        edit(s, "Layout parts", [&](a::AssemblyDocument& d) { r = take(d.updateLayoutParts(t)); });
+        edit(s, "Layout parts", [&](a::AssemblyDocument& d) { r = take(d.updateLayoutParts(t, byInstance, only)); });
         val out = val::object();
         out.set("created", idArray(r.created));
         out.set("rebuilt", idArray(r.rebuilt));
@@ -7708,6 +7757,68 @@ val asmLayoutParts(std::uint32_t handle, val thickness) {
         out.set("removed", idArray(r.removed));
         out.set("state", stateToJs(s));
         return success(out);
+    });
+}
+
+// ---- size of a skeleton, strict publications (docs/assembly/SKELETON.md)
+
+// size: the full side in mm (number) or {fit: margin} (the size that covers the parts, margin 0.2 = 20 %).
+val asmSkeletonSize(std::uint32_t handle, std::uint32_t definition, val size) {
+    return withSession(handle, [&](Session& s) {
+        double applied = 0.0;
+        if (isObject(size)) {
+            if (!present(size["fit"])) throw InputError("size must be a number or {fit: margin}");
+            const double margin = requireNumber(size["fit"], "size.fit");
+            edit(s, "Fit skeleton size", [&](a::AssemblyDocument& d) { applied = take(d.fitSkeletonSize(definition, margin)); });
+        } else {
+            applied = requireNumber(size, "size");
+            edit(s, "Skeleton size", [&](a::AssemblyDocument& d) { check(d.setSkeletonSize(definition, applied)); });
+        }
+        val out = val::object();
+        out.set("size", applied);
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
+val publicationViolationsToJs(const a::AssemblyDocument& doc) {
+    val list = val::array();
+    for (const a::PublicationViolation& v : doc.publicationViolations()) {
+        val x = val::object();
+        x.set("definition", static_cast<double>(v.definition));
+        x.set("definitionName", v.definitionName);
+        x.set("reference", v.reference);
+        x.set("referenceName", v.referenceName);
+        x.set("source", idArray(v.sourcePath));
+        x.set("sourceName", v.sourceName);
+        x.set("category", v.category);
+        x.set("suggested", v.suggested);
+        x.set("suggestedName", v.suggestedName);
+        list.call<void>("push", x);
+    }
+    return list;
+}
+
+val asmPublicationViolations(std::uint32_t handle) {
+    return withSession(handle, [&](Session& s) { return success(publicationViolationsToJs(s.active())); });
+}
+
+// publication: null / '' - the one that covers the elements of the link.
+val asmRebindLink(std::uint32_t handle, std::uint32_t definition, std::string reference, val publication) {
+    return withSession(handle, [&](Session& s) {
+        const std::string pub = present(publication) ? requireString(publication, "publication") : std::string();
+        edit(s, "Rebind link to a publication", [&](a::AssemblyDocument& d) { check(d.rebindLink(definition, reference, pub)); }, false);
+        val out = val::object();
+        out.set("violations", publicationViolationsToJs(s.active()));
+        out.set("state", stateToJs(s));
+        return success(out);
+    });
+}
+
+val asmStrictPublications(std::uint32_t handle, bool on) {
+    return withSession(handle, [&](Session& s) {
+        edit(s, on ? "Strict publications on" : "Strict publications off", [&](a::AssemblyDocument& d) { d.setStrictPublications(on); }, false);
+        return success(stateToJs(s));
     });
 }
 
@@ -7816,6 +7927,13 @@ EMSCRIPTEN_BINDINGS(bendcore_assembly) {
     emscripten::function("asmLayoutDrive", &asmLayoutDrive);
     emscripten::function("asmLayoutSweep", &asmLayoutSweep);
     emscripten::function("asmLayoutParts", &asmLayoutParts);
+    emscripten::function("asmLayoutGet", &asmLayoutGet);
+    emscripten::function("asmLayoutDragPreview", &asmLayoutDragPreview);
+    emscripten::function("asmLayoutDrag", &asmLayoutDrag);
+    emscripten::function("asmSkeletonSize", &asmSkeletonSize);
+    emscripten::function("asmPublicationViolations", &asmPublicationViolations);
+    emscripten::function("asmRebindLink", &asmRebindLink);
+    emscripten::function("asmStrictPublications", &asmStrictPublications);
     emscripten::function("asmRetargetMate", &asmRetargetMate);
     emscripten::function("asmMatesOf", &asmMatesOf);
     emscripten::function("asmAddMateFolder", &asmAddMateFolder);

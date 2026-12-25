@@ -717,3 +717,32 @@ TEST(AssemblyDocumentIo, ImportedStepAssemblySavesTheSameText) {
     ASSERT_TRUE(loaded.ok());
     EXPECT_EQ(loaded.value().document.toJson().value(), text);
 }
+
+// Format v38 (F3): "skeletonSize" of skeleton parts and "strictPublications" of the document. A file of v37 and older
+// has neither and is read as before (size 100, the mode off); the keys are refused in a file older than v38.
+TEST(AssemblyDocumentIo, MigrationFromVersion37HasNoSkeletonSizeAndNoStrictMode) {
+    ShaftFiles m("migration_v37");
+    EXPECT_GE(AssemblyDocument::kFormatVersion, 38);
+    const std::string text = m.doc.toJson().value();
+    auto j = nlohmann::json::parse(text);
+    EXPECT_FALSE(j.contains("strictPublications"));
+    j["version"] = 37;
+    auto old = AssemblyDocument::fromJson(j.dump(), m.options());
+    ASSERT_TRUE(old.ok()) << old.error().message;
+    EXPECT_EQ(old.value().report.fileVersion, 37);
+    EXPECT_TRUE(old.value().report.migrated);
+    EXPECT_FALSE(old.value().document.strictPublications());
+    expectSamePlacements(m.doc, old.value().document, 1e-12);
+    auto strict = j;
+    strict["strictPublications"] = true;
+    EXPECT_FALSE(AssemblyDocument::fromJson(strict.dump(), m.options()).ok());
+    strict["version"] = AssemblyDocument::kFormatVersion;
+    auto current = AssemblyDocument::fromJson(strict.dump(), m.options());
+    ASSERT_TRUE(current.ok()) << current.error().message;
+    EXPECT_TRUE(current.value().document.strictPublications());
+    strict["strictPublications"] = "yes";
+    EXPECT_FALSE(AssemblyDocument::fromJson(strict.dump(), m.options()).ok());
+    strict["version"] = AssemblyDocument::kFormatVersion + 1;
+    strict["strictPublications"] = true;
+    EXPECT_FALSE(AssemblyDocument::fromJson(strict.dump(), m.options()).ok());
+}
