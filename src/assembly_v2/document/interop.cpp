@@ -135,7 +135,7 @@ Result<std::vector<kernel::StepFile>> AssemblyDocument::exportStepSet(const std:
                                                                       const kernel::AssemblyWriteOptions& options, bool pmi,
                                                                       std::vector<std::string>* warnings) const {
     if (pmi && options.schema != kernel::StepSchema::AP242)
-        return Error{ErrorCode::InvalidInput, "PMI (dimensions) can be written only with the STEP AP242 schema"};
+        return Error{ErrorCode::InvalidInput, "PMI (dimensions and tolerances) can be written only with the STEP AP242 schema"};
     PmiExport exported;
     auto x = toXcaf(nullptr, pmi ? &exported : nullptr);
     if (!x) return x.error();

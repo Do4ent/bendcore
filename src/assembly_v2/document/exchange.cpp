@@ -107,7 +107,7 @@ kernel::PmiData partPmi(const modeling::PartDocument& document, const std::strin
         return none;
     }
     std::vector<std::string> skipped;
-    auto dimensions = modeling::pmiDimensionsOf(measurements, named, b, &skipped, true);
+    auto dimensions = modeling::pmiDimensionsOf(measurements, named, b, &skipped, true, "measurement");
     if (!dimensions) {
         warnings.push_back("part '" + name + "': PMI not written: " + dimensions.error().message);
         return none;

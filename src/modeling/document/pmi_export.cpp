@@ -74,7 +74,8 @@ bool isWholeCircle(const MeasurementInfo& info, const NamedShape& shape) {
 
 k::Result<std::vector<k::PmiDimension>> pmiDimensionsOf(const std::vector<MeasurementInfo>& measurements,
                                                         const NamedShape& shape, const k::TopologyIndex& index,
-                                                        std::vector<std::string>* skipped, bool wholeCirclesAsDiameter) {
+                                                        std::vector<std::string>* skipped, bool wholeCirclesAsDiameter,
+                                                        const std::string& scope) {
     using R = k::Result<std::vector<k::PmiDimension>>;
     std::vector<k::PmiDimension> out;
     for (const MeasurementInfo& info : measurements) {
@@ -84,7 +85,7 @@ k::Result<std::vector<k::PmiDimension>> pmiDimensionsOf(const std::vector<Measur
         }
         if (info.saved.type == MeasurementType::Area) continue;
         const bool asDiameter = wholeCirclesAsDiameter && isWholeCircle(info, shape);
-        auto d = pmiDimensionOf(info, shape, index, asDiameter, "options.pmi.dimensions[" + info.saved.id + "]");
+        auto d = pmiDimensionOf(info, shape, index, asDiameter, scope + "[" + info.saved.id + "]");
         if (!d) return R(d.error());
         out.push_back(std::move(d).value());
     }

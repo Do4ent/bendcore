@@ -205,3 +205,53 @@ test('project folder: without showDirectoryPicker there are no folder buttons an
   await expect(page.getByTestId('project-folder-input')).toHaveCount(1);
   await expect(page.getByTestId('project-files-input')).toHaveCount(1);
 });
+
+// ---------------------------------------------------------------- PMI in the STEP set (F9, question 45)
+
+test('STEP file set with PMI: nominal dimensions of the saved measurements are written and read back', async ({ page }, info) => {
+  await page.goto('/');
+  await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
+  // plate_pmi.json: 80 x 60 x 20 plate with a bore of diameter 12 and two saved measurements.
+  await page.getByTestId('insert-part-input').setInputFiles(fixture('plate_pmi.json'));
+  await expect.poll(async () => (await occurrences(page))?.length).toBe(1);
+  await page.getByTestId('tab-project').click();
+
+  const downloads: Download[] = [];
+  page.on('download', (d) => downloads.push(d));
+  await page.getByTestId('project-step-set-pmi').check();
+  await page.getByTestId('project-step-set').click();
+  await expect.poll(() => downloads.length).toBe(2);  // the main file and the plate
+  const set: string[] = [];
+  const texts: string[] = [];
+  for (const d of downloads) {
+    const to = info.outputPath(d.suggestedFilename());
+    await d.saveAs(to);
+    set.push(to);
+    texts.push(fs.readFileSync(to, 'utf8'));
+  }
+  page.removeAllListeners('download');
+  expect(texts.filter((t) => /DIMENSIONAL_(LOCATION|SIZE)/.test(t))).toHaveLength(1);
+
+  await page.getByTestId('assembly-new').click();
+  await expect.poll(async () => (await occurrences(page))?.length).toBe(0);
+  await page.getByTestId('tab-project').click();
+  await page.getByTestId('project-step-set-input').setInputFiles(set);
+  await expect.poll(async () => (await occurrences(page))?.length).toBe(1);
+  expect((await pageState(page)).error).toBeNull();
+  const rows = page.locator('[data-testid="project-imported-dimensions"] tr');
+  await expect(rows).toHaveCount(2);
+  await expect(page.locator('[data-testid="project-imported-dimensions"] tr[data-type="distance"]')).toContainText('80');
+  await expect(page.locator('[data-testid="project-imported-dimensions"] tr[data-type="diameter"]')).toContainText('12');
+
+  // Without the option no dimension is written.
+  await page.getByTestId('assembly-new').click();
+  await page.getByTestId('insert-part-input').setInputFiles(fixture('plate_pmi.json'));
+  await expect.poll(async () => (await occurrences(page))?.length).toBe(1);
+  await page.getByTestId('tab-project').click();
+  const plain: Download[] = [];
+  page.on('download', (d) => plain.push(d));
+  await page.getByTestId('project-step-set').click();
+  await expect.poll(() => plain.length).toBe(2);
+  for (const d of plain) expect(fs.readFileSync((await d.path())!, 'utf8')).not.toContain('DIMENSIONAL_');
+  page.removeAllListeners('download');
+});

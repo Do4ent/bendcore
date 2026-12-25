@@ -37,11 +37,12 @@ bool isWholeCircle(const MeasurementInfo& info, const NamedShape& shape);
 // Every measurement that is a dimension: dangling ones and areas are skipped (named in `skipped`
 // when given, with the reason), any other error is returned. With `wholeCirclesAsDiameter` a radius
 // measurement of a whole circle (isWholeCircle) is a Diameter dimension, the rest stay as in
-// pmiDimensionOf (a radius).
+// pmiDimensionOf (a radius). Messages name a measurement as `scope[id]`.
 kernel::Result<std::vector<kernel::PmiDimension>> pmiDimensionsOf(const std::vector<MeasurementInfo>& measurements,
                                                                   const NamedShape& shape,
                                                                   const kernel::TopologyIndex& index,
                                                                   std::vector<std::string>* skipped = nullptr,
-                                                                  bool wholeCirclesAsDiameter = false);
+                                                                  bool wholeCirclesAsDiameter = false,
+                                                                  const std::string& scope = "options.pmi.dimensions");
 
 }  // namespace bendcore::modeling

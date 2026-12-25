@@ -1271,6 +1271,28 @@ AssemblyDocument withUniqueNames(AssemblyDocument doc) {
     return doc;
 }
 
+// The multi-file writer has no GD&T pass: a part with PMI is written again as a document of its own
+// (name, PRODUCT id, colours and layers as in the set) under the file name the main file refers to.
+Result<bool> rewritePmiParts(const AssemblyDocument& named, const std::string& stem, const AssemblyWriteOptions& options,
+                             std::vector<StepFile>& files) {
+    for (const AssemblyDefinition& d : named.definitions) {
+        if (d.kind != DefinitionKind::Part || d.pmi.empty()) continue;
+        AssemblyDocument single;
+        single.definitions.push_back(d);
+        single.roots = {0};
+        auto text = writeStepAssembly(single, options);
+        if (!text) return Result<bool>::failure(text.error().code, "part '" + d.name + "': " + text.error().message);
+        const std::string fileName = stem + "_" + d.name + ".stp";
+        const auto file = std::find_if(files.begin(), files.end(), [&](const StepFile& f) { return f.name == fileName; });
+        if (file == files.end()) {
+            return Result<bool>::failure(ErrorCode::OperationFailed, "STEP file set: the file of part '" + d.name + "' (" + fileName +
+                                                                         ") was not written, its PMI cannot be attached");
+        }
+        file->data = std::move(text).value();
+    }
+    return true;
+}
+
 bool isPlainFileName(const std::string& name) {
     return !name.empty() && name != "." && name != ".." && name.find('/') == std::string::npos &&
            name.find('\\') == std::string::npos && name.find('\0') == std::string::npos;
@@ -1332,25 +1354,7 @@ Result<std::vector<StepFile>> writeStepAssemblySet(const AssemblyDocument& docum
             if ((a.name == mainName) != (b.name == mainName)) return a.name == mainName;
             return a.name < b.name;
         });
-        // The multi-file writer has no GD&T pass: a part with PMI is written again as a document of
-        // its own (name, PRODUCT id, colours and layers as in the set) under the file name the main
-        // file refers to.
-        for (std::size_t i = 0; i < named.definitions.size(); ++i) {
-            const AssemblyDefinition& d = named.definitions[i];
-            if (d.kind != DefinitionKind::Part || d.pmi.empty()) continue;
-            AssemblyDocument single;
-            single.definitions.push_back(d);
-            single.roots = {0};
-            auto text = writeStepAssembly(single, options);
-            if (!text) return R::failure(text.error().code, "part '" + d.name + "': " + text.error().message);
-            const std::string fileName = stem + "_" + d.name + ".stp";
-            const auto file = std::find_if(out.begin(), out.end(), [&](const StepFile& f) { return f.name == fileName; });
-            if (file == out.end()) {
-                return R::failure(ErrorCode::OperationFailed, "STEP file set: the file of part '" + d.name + "' (" + fileName +
-                                                                  ") was not written, its PMI cannot be attached");
-            }
-            file->data = std::move(text).value();
-        }
+        if (auto rewritten = rewritePmiParts(named, stem, options, out); !rewritten) return R(rewritten.error());
         if (out.empty() || out.front().name != mainName) {
             return R::failure(ErrorCode::IoError, "STEPCAFControl_Writer wrote no main file");
         }
@@ -1362,8 +1366,7 @@ Result<std::vector<StepFile>> writeStepAssemblySet(const AssemblyDocument& docum
     }
 }
 
-Result<AssemblyDocument> readStepAssemblySet(const std::vector<StepFile>& files, const std::string& mainName,
-                                             const StepSetReadOptions& options) {
+Result<AssemblyDocument> readStepAssemblySet(const std::vector<StepFile>& files, const std::string& mainName, const StepSetReadOptions& options) {
     using R = Result<AssemblyDocument>;
     try {
         std::set<std::string> names;
