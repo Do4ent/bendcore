@@ -1,10 +1,10 @@
 # Обмен и файлы сборки, уровень 2 (этап D3)
 
-Формат сборки этим этапом не менялся (текущий v28): этап добавляет операции над файлами и обмен.
+Формат сборки этим этапом не менялся (F9 тоже формат не менял): этап добавляет операции над файлами и обмен.
 
 Подсборки трубопроводов (E1) и генераторов (D2a, D2b) лежат внутри файла сборки, поэтому упаковка сохраняет
 их вместе с трассами `pipeRoutes`, а glTF и STEP выводят их трубы, фитинги и колёса как обычные детали
-(упаковка и STEP набором проверены в `test_piping`, `PipingDocument.PackAndExchangeKeepThePipeline`; glTF трубопровода отдельным тестом не проверялся).
+(упаковка и STEP набором проверены в `test_piping`, `PipingDocument.PackAndExchangeKeepThePipeline`; glTF трубопровода — `PipingDocument.GltfCarriesEveryComponentInMetresWithTheRightSize`, F9).
 
 ## 1. Набор файлов проекта (`bendcore::assembly_v2::project`)
 
@@ -89,8 +89,9 @@ mt) даёт каждому узлу отдельную запись меша п
 ## 4. JS API и страница
 
 `AssemblyKernel`: `projectInspect`, `projectRename`, `projectRetarget`, `projectBind`, `projectPack`,
-`projectUnpack`, `importStepSet`. Документ: `exportStepSet`, `exportStep({displayState, stateLayers,
-omitHidden})`, `exportFile('gltf' | 'glb')`.
+`projectUnpack`, `importStepSet(files, main, {pmi})`. Документ: `exportStepSet({stem, schema, pmi})` (массив файлов),
+`exportStepSetReport(...)` (`{files, warnings}`), `exportStep({displayState, stateLayers, omitHidden})`,
+`exportFile('gltf' | 'glb')`. `DefinitionInfo.importedDimensions` — размеры, прочитанные при импорте набора.
 
 Панель «Проект» ленты: состав (открытая сборка, документы вставленных деталей и подсборок, добавленные
 файлы или папка), таблица ссылок с заменой пути, переименование, сохранение изменённых файлов, открытие
@@ -133,7 +134,22 @@ omitHidden})`, `exportFile('gltf' | 'glb')`.
   (исходная удалена) → открытие: те же пути компонентов, положения (1e-12) и объём `π·100·50 + 4·π·16·20`;
   переименование и замена пути; разбор glTF как JSON: 8 узлов, 2 меша (1 и 4 использования), начала узлов
   в мировых координатах; STEP набором и по состоянию.
-- `tests/wasm/assembly_exchange_level2.test.mjs`, `tests/e2e-assembly/exchange_level2.spec.ts`.
+- `tests/assembly_v2/test_assembly_document_interop.cpp`, PMI (F9): `StepSetWritesTheNominalDimensionsOfTheSavedMeasurements` —
+  пластина 80×60×20 с отверстием Ø12 как документ детали с двумя сохранёнными измерениями (расстояние между
+  торцами и радиус стенки отверстия): после записи набора с `pmi` и `importStepSet` у определения два размера —
+  расстояние 80 и диаметр 12 (1e-6), без допусков; объём `80·60·20 − π·36·20` (1e-6), положение компонента
+  сохранено; без опции в файлах нет `DIMENSIONAL_*`, чтение размеров не даёт; AP214 с PMI — `InvalidInput`.
+  `StepSetPmiOfAPartWithoutMeasurementsIsEmptyAndUnchanged` — деталь без измерений идёт без PMI и без предупреждений.
+  Фикстура `tests/assembly-fixtures/plate_pmi.json` (документ детали v31 с этими измерениями) записана
+  библиотекой документа модели из той же пластины (`Box` 80×60×20 и `Hole` Ø12); скрипт `make_parts.mjs` её не
+  строит.
+- Проверка обмена трубопровода и колёс генератора (F9, вопрос 46): `tests/assembly_v2/test_piping.cpp`
+  (`PipingDocument.GltfCarriesEveryComponentInMetresWithTheRightSize`, `docs/assembly/PIPING.md`, раздел 12) и
+  `tests/assembly_v2/test_generators_models.cpp` (`GeneratorsModels.WheelKeepsModuleTeethAndWidthThroughStepAndGltf`,
+  `docs/assembly/GENERATORS.md`, раздел 6); разбор glTF — `tests/assembly_v2/gltf_test_util.hpp`.
+- `tests/wasm/assembly_exchange_level2.test.mjs` (в том числе набор с PMI из `plate_pmi.json`),
+  `tests/e2e-assembly/exchange_level2.spec.ts` (папка проекта с поддельным `showDirectoryPicker` через
+  `addInitScript`, без API кнопок нет; набор с PMI: загрузка, флажок, импорт, таблица размеров 80 и Ø12).
 
 Требует проверки человеком: открытие glTF и набора STEP в сторонних программах (сторонних читателей в
 репозитории нет).
