@@ -172,6 +172,8 @@ TEST(ToleranceChains, BuiltThroughMatesAndDimensionsWithDirections) {
     EXPECT_EQ(e.links[0].direction, -1);
     EXPECT_EQ(e.links[2].direction, -1);
     EXPECT_EQ(e.links[4].direction, 1);
+    EXPECT_EQ(e.links[0].coefficient, -1.0);  // linear links: xi = direction
+    EXPECT_EQ(e.links[4].coefficient, 1.0);
 }
 
 TEST(ToleranceChains, ThreeLinkHandCalculation) {

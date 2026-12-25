@@ -393,6 +393,7 @@ ChainEvaluation evaluateToleranceChain(const AssemblyDocument& doc, const Tolera
         }
         const double step = *q - *p;
         r.direction = step < -kPositionTolerance ? -1 : 1;
+        r.coefficient = r.direction;
         r.nominal = std::abs(step);
         out.sumNominal += step;
         ChainTolerance tolerance = l.tolerance;
