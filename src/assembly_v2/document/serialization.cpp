@@ -1394,8 +1394,10 @@ Result<std::string> AssemblyDocument::toJson(const SaveOptions& options) const {
         }
         if (const std::vector<GeneratorRecord> records = generators(); !records.empty()) {
             json list = json::array();
-            for (const GeneratorRecord& g : records)
+            for (const GeneratorRecord& g : records) {
                 list.push_back({{"id", g.id}, {"kind", g.kind}, {"name", g.name}, {"occurrence", g.occurrence}, {"params", json::parse(g.params)}});
+                if (!g.owned.empty()) list.back()["owned"] = json::parse(g.owned);
+            }
             doc["generators"] = std::move(list);
         }
         if (const std::vector<PipeRouteRecord> routes = pipeRoutes(); !routes.empty()) {
@@ -2836,6 +2838,11 @@ private:
             r.occurrence = uid(field(g, "occurrence"), "generator occurrence");
             if (!field(g, "params").is_object()) bad("generator parameters must be an object");
             r.params = field(g, "params").dump();
+            if (g.contains("owned")) {
+                if (version_ < 35) bad("owned of a generator needs format version 35");
+                if (!g.at("owned").is_object()) bad("owned of a generator must be an object");
+                r.owned = g.at("owned").dump();
+            }
             for (const GeneratorRecord& other : doc_->generators_)
                 if (other.id == r.id) bad("repeated generator id");
             doc_->nextGenerator_ = std::max<GeneratorId>(doc_->nextGenerator_, r.id + 1);

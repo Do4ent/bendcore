@@ -16,6 +16,7 @@ add_library(bendcore_generators STATIC
   ${BENDCORE_GENERATORS_ROOT}/src/assembly_v2/generators/spring.cpp
   ${BENDCORE_GENERATORS_ROOT}/src/assembly_v2/generators/bolt.cpp
   ${BENDCORE_GENERATORS_ROOT}/src/assembly_v2/generators/gears.cpp
+  ${BENDCORE_GENERATORS_ROOT}/src/assembly_v2/generators/ownership.cpp
   ${BENDCORE_GENERATORS_ROOT}/src/assembly_v2/generators/build.cpp)
 target_compile_features(bendcore_generators PUBLIC cxx_std_20)
 target_include_directories(bendcore_generators PUBLIC "${BENDCORE_GENERATORS_ROOT}/include")

@@ -59,6 +59,9 @@ struct GeneratorRecord {
     std::string name;
     OccurrenceId occurrence = 0;
     std::string params;
+    // Format v35: what the generator owns in the subassembly (a JSON object: components by role, mates,
+    // patterns, features of the part documents, written properties). Empty: a record written before v35.
+    std::string owned;
 };
 // Pipeline route stored in the document (format v28, docs/assembly/PIPING.md): the parameters (a JSON
 // object) of the trace that made the subassembly `occurrence`.
@@ -2091,7 +2094,9 @@ public:
     // «Обновить стандартные изделия».
     // v34 - F2: frame of nested explode steps ("frame": "parent"), reference point of radial steps
     // ("reference": "massCenter").
-    static constexpr int kFormatVersion = 34;
+    // v35 - F6a: "owned" of generator records: manual edits of generator parts survive a rebuild
+    // (docs/assembly/GENERATORS.md).
+    static constexpr int kFormatVersion = 35;
 
     // ---- деталь в контексте сборки (B1a, docs/assembly/IN_CONTEXT.md)
     // Новая деталь в сборке: плоская грань `face` компонента задаёт плоскость эскиза, деталь ставится на месте

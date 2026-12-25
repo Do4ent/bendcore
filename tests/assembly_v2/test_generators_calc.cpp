@@ -1,6 +1,8 @@
 // Calculations of the engineering generators against independent formulas.
 
 #include <bendcore/assembly_v2/generators.hpp>
+#include <bendcore/assembly_v2/keys.hpp>
+#include <bendcore/assembly_v2/standard_data.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -216,4 +218,72 @@ TEST(GeneratorsCalc, WormDrive) {
     EXPECT_NEAR(r.value("lead"), 2 * kPi * 4, 1e-9);
     EXPECT_NEAR(r.value("ratio"), 15, 1e-12);
     EXPECT_NE(refusal(GeneratorKind::WormGear, {{"q", 6}, {"z1", "4"}}).find("lead angle"), std::string::npos);
+}
+
+// P0 from a table of the user (the built-in table is empty): the node values, linear interpolation
+// between them, the estimate outside; z = ceil(P Cp / (P0 Ca CL Cz)). The numbers are test data,
+// not values of GOST 1284.3.
+TEST(GeneratorsCalc, BeltPowerFromALoadedTable) {
+    namespace data = bendcore::assembly_v2::data;
+    ASSERT_NE(data::table("belt-power-gost1284"), nullptr);
+    EXPECT_TRUE(data::table("belt-power-gost1284")->rows.empty()) << "the values are entered by a person";
+    const json defaults = json::object();
+    const g::Report estimate = run(GeneratorKind::VBelt, defaults);
+    EXPECT_EQ(estimate.find("p0Source")->text, "estimate");
+
+    auto row = [](double d1, double n, double p0) {
+        return json{{"designation", "A-" + std::to_string(static_cast<int>(d1)) + "-" + std::to_string(static_cast<int>(n))},
+                    {"series", "A"}, {"values", {{"d1", d1}, {"n", n}, {"p0", p0}}},
+                    {"verification", {{"verified", false}, {"verifiedBy", nullptr}, {"verifiedAt", nullptr}, {"clause", nullptr}}}};
+    };
+    const json table = {{"format", "bendcore-standard-table"}, {"formatVersion", 1}, {"tableId", "belt-power-gost1284"},
+                        {"family", "belt-power"}, {"kind", "beltPower"},
+                        {"standards", json::array({{{"designation", "test"}, {"edition", nullptr}}})},
+                        {"units", {{"length", "mm"}}}, {"tableVersion", 1}, {"source", "test"},
+                        {"verification", {{"verified", false}, {"verifiedBy", nullptr}, {"verifiedAt", nullptr}, {"clause", nullptr}}},
+                        {"rows", json::array({row(100, 1000, 1.0), row(100, 2000, 1.8), row(140, 1000, 1.6), row(140, 2000, 2.8)})}};
+    const data::LoadReport loaded = data::loadTable(data::DataLevel::User, table.dump());
+    ASSERT_TRUE(loaded.ok) << (loaded.errors.empty() ? "" : loaded.errors.front());
+
+    auto p0 = [](double d1, double d2, double speed) {
+        return run(GeneratorKind::VBelt, {{"d1", d1}, {"d2", d2}, {"speed", speed}, {"power", 4}});
+    };
+    EXPECT_DOUBLE_EQ(p0(100, 200, 1000).value("powerPerBelt"), 1.0);                                  // a node
+    EXPECT_NEAR(p0(100, 200, 1500).value("powerPerBelt"), 1.4, 1e-12);                               // between speeds
+    EXPECT_NEAR(p0(125, 250, 1500).value("powerPerBelt"), 1.4 + (2.2 - 1.4) * 25.0 / 40.0, 1e-12);   // between diameters
+    // The small pulley decides: driven by the large one the small pulley turns faster.
+    EXPECT_NEAR(p0(200, 100, 750).value("powerPerBelt"), 1.4, 1e-12);
+    const g::Report r = p0(125, 250, 1500);
+    EXPECT_EQ(r.find("p0Source")->text, "user");
+    const double each = r.value("powerPerBelt") * r.value("cAlpha") * r.value("cLength");
+    int z = 1;
+    while (z * each * (z == 1 ? 1.0 : z <= 3 ? 0.95 : z <= 6 ? 0.9 : 0.85) < 4 * 1.2) ++z;
+    EXPECT_EQ(static_cast<int>(r.value("belts")), z);
+    EXPECT_EQ(p0(125, 250, 2500).find("p0Source")->text, "estimate") << "outside the table";
+    EXPECT_EQ(p0(180, 250, 1500).find("p0Source")->text, "estimate") << "outside the table";
+    const g::Report manual = run(GeneratorKind::VBelt, {{"powerPerBelt", 2.0}});
+    EXPECT_EQ(manual.find("p0Source")->text, "input");
+    EXPECT_DOUBLE_EQ(manual.value("powerPerBelt"), 2.0);
+    data::clearLevel(data::DataLevel::User);
+    EXPECT_EQ(run(GeneratorKind::VBelt, defaults).find("p0Source")->text, "estimate");
+}
+
+// Keyways of wheel hubs: GOST 23360 sizes and the area of the slot outside the bore.
+TEST(GeneratorsCalc, HubKeywayDimensions) {
+    const g::Report r = run(GeneratorKind::VBelt, {{"d1", 125}, {"d2", 250}, {"bore1", 28}, {"bore2", 35}, {"keyway1", "key"},
+                                                   {"keyway2", "key"}, {"hubDiameter1", 60}, {"hubLength1", 30}});
+    EXPECT_EQ(r.value("keyWidth1"), 8);
+    EXPECT_EQ(r.value("keyDepth1"), 3.3);
+    EXPECT_EQ(r.value("keyWidth2"), 10);
+    EXPECT_EQ(r.value("keyDepth2"), 3.3);
+    // Rectangle from the axis to r + t2 less the part of the disc: integrated numerically.
+    double area = 0;
+    const int n = 20000;
+    for (int i = 0; i < n; ++i) {
+        const double y = -4 + 8.0 * (i + 0.5) / n;
+        area += (14 + 3.3 - std::sqrt(14 * 14 - y * y)) * 8.0 / n;
+    }
+    EXPECT_NEAR(r.value("keyArea1"), area, 1e-6);
+    EXPECT_NE(refusal(GeneratorKind::VBelt, {{"hubDiameter1", 60}}).find("hub"), std::string::npos);
+    EXPECT_NE(refusal(GeneratorKind::VBelt, {{"hubDiameter1", 30}, {"hubLength1", 20}}).find("hub"), std::string::npos);
 }
