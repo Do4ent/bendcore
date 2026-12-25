@@ -1810,6 +1810,8 @@ val stateToJs(const Session& s) {
             y.set("pivot", jsVec(st.pivot));
             y.set("axis", jsVec(st.axis));
             y.set("angle", st.angle * 180.0 / kPi);  // degrees
+            y.set("frame", std::string(a::toString(st.frame)));
+            y.set("reference", std::string(a::toString(st.reference)));
             steps.call<void>("push", y);
         }
         x.set("steps", steps);

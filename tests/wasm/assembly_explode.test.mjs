@@ -209,6 +209,7 @@ describe('format v34: step frame, radial reference, automatic explode', () => {
     withPair((doc, base, second) => {
       // The second block turned by 90 degrees about Z goes into a subassembly: its local X is the world Y.
       doc.moveComponents({ components: [[second]], kind: 'rotate', axis: 'z', point: [200, 0, 0], angle: 90, solve: false });
+      doc.setOccurrence(second, { fixed: false });
       const formed = doc.formSubassembly({ components: [[second]], name: 'Node', flexible: false });
       doc.moveComponents({ components: [[formed.occurrence]], kind: 'rotate', axis: 'z', point: [0, 0, 0], angle: 90, solve: false });
       const nested = [formed.occurrence, second];

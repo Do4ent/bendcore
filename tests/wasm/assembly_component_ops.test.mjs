@@ -285,6 +285,7 @@ test('positions of inactive configurations follow the component; a rigid parent 
     assert.deepEqual(dissolved.lostConfigurations, []);
     assert.equal(doc.state().definitions.length, definitions - 1, 'no empty definition is left');
     expectX([shaft], 'dissolved');
+    doc.setOccurrence(block, { fixed: false });
     const rigid = doc.formSubassembly({ components: [[block]], name: 'Rigid', flexible: false });
     const moved = doc.moveToParent({ source: [shaft], parent: [rigid.occurrence] });
     assert.deepEqual(moved.lostConfigurations, ['01', '02']);
