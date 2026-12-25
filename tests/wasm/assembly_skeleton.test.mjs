@@ -99,13 +99,13 @@ describe('skeleton and layout', () => {
     withDoc((doc) => {
       const skeleton = doc.addSkeleton({ name: 'Frame', document: fixture('skeleton.json') });
       const sizeOf = (state) => state.definitions.find((d) => d.id === skeleton.definition).skeletonSize;
-      assert.equal(sizeOf(skeleton.state), null, 'a file without a size keeps the default');
+      assert.equal(sizeOf(skeleton.state), 100, 'a file without a size shows the default');
       const set = doc.skeletonSize(skeleton.definition, 500);
       assert.equal(set.size, 500);
       assert.equal(sizeOf(set.state), 500);
       assert.equal(set.state.history.undoLabel, 'Skeleton size');
       doc.undo();
-      assert.equal(sizeOf(doc.state()), null, 'one undo step');
+      assert.equal(sizeOf(doc.state()), 100, 'one undo step');
       doc.redo();
       assert.equal(sizeOf(doc.state()), 500);
       assert.throws(() => doc.skeletonSize(skeleton.definition, -1), /finite and positive/);
@@ -135,6 +135,7 @@ describe('skeleton and layout', () => {
       const crank = parts.state.layout.bindings[0];
       const slider = parts.state.layout.bindings[2];
       assert.ok(crank.instance !== slider.instance);
+      const startX = parts.state.occurrences.find((o) => o.id === slider.occurrence).placement.position[0];
       assert.equal(crank.outside, false);
       assert.deepEqual(crank.path, []);
 
@@ -152,7 +153,7 @@ describe('skeleton and layout', () => {
       assert.ok(near(occurrence.placement.position[0], Math.sqrt(2100), 1e-5), 'the slider component follows');
       doc.undo();
       const undone = doc.state().occurrences.find((o) => o.id === slider.occurrence);
-      assert.ok(near(undone.placement.position[0], sliderX(30), 1e-5), 'one undo step returns the slider');
+      assert.ok(near(undone.placement.position[0], startX, 1e-9), 'one undo step returns the slider');
 
       assert.throws(() => doc.layoutDragPreview(9999, [0, 0], [1, 1]), /no block instance/);
       assert.throws(() => doc.layoutDragPreview(crank.instance, [0, 0], [Number.NaN, 1]), /finite/);
@@ -162,17 +163,17 @@ describe('skeleton and layout', () => {
   test('parts of one block with levels leave the other blocks alone; the thickness is common', () => {
     withDoc((doc) => {
       doc.setLayout(fixture('slider_crank_layout.json'));
-      const made = doc.layoutParts(4, null, 'Rod');
+      const made = doc.layoutParts(null, null, 'Rod');
       assert.equal(made.added.length, 1);
       assert.equal(made.state.layout.bindings.length, 1);
-      const rest = doc.layoutParts(4);
+      const rest = doc.layoutParts(null);
       assert.equal(rest.added.length, 2, 'the other two blocks come later');
       assert.equal(rest.state.layout.bindings.length, 3);
       assert.throws(() => doc.layoutParts(7, null, 'Rod'), /thickness is common/);
-      assert.throws(() => doc.layoutParts(4, null, 'Nope'), /Nope/);
-      assert.throws(() => doc.layoutParts(4, { x: 1 }), /levels/);
+      assert.throws(() => doc.layoutParts(null, null, 'Nope'), /Nope/);
+      assert.throws(() => doc.layoutParts(null, { x: 1 }), /levels/);
       const crank = rest.state.layout.bindings[0].instance;
-      const leveled = doc.layoutParts(4, { [crank]: 2 });
+      const leveled = doc.layoutParts(null, { [crank]: 2 });
       assert.ok(leveled.state.layout.bindings.length === 3);
     });
   });

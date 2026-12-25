@@ -99,16 +99,18 @@ const SketchHost: React.FC<SketchHostProps> = ({ initial, ribbonHost, layoutMode
       )}
       {!ready && !failure && <p data-testid="sketch-host-loading">{t('assembly.skeleton.sketchLoading')}</p>}
       {ready && (
-        <SketchEditor
-          doc={ready.doc}
-          kernel={ready.client.root}
-          featureId={ready.featureId}
-          body={null}
-          onExit={onDone}
-          onCancel={onCancel}
-          ribbonHost={ribbonHost}
-          layoutMode={layoutMode}
-        />
+        <div className="as-sketch-body">
+          <SketchEditor
+            doc={ready.doc}
+            kernel={ready.client.root}
+            featureId={ready.featureId}
+            body={null}
+            onExit={onDone}
+            onCancel={onCancel}
+            ribbonHost={ribbonHost}
+            layoutMode={layoutMode}
+          />
+        </div>
       )}
     </div>
   );

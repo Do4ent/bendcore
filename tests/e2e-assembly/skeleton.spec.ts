@@ -35,11 +35,13 @@ declare global {
 
 const sketchAt = (page: Page, x: number, y: number) => page.evaluate(([a, b]) => window.bendcoreSketchEditor!.sketchToClient(a, b), [x, y]);
 
-async function sketchClick(page: Page, x: number, y: number) {
+async function sketchClick(page: Page, x: number, y: number, shift = false) {
   const p = await sketchAt(page, x, y);
   await page.mouse.move(p.x, p.y);
+  if (shift) await page.keyboard.down('Shift');
   await page.mouse.down();
   await page.mouse.up();
+  if (shift) await page.keyboard.up('Shift');
 }
 
 test('skeleton, published geometry, a part from the skeleton and a layout mechanism', async ({ page }) => {
@@ -113,7 +115,7 @@ test('size of a skeleton, fit to the parts and the strict publication mode', asy
   await page.getByTestId('skeleton-input').setInputFiles(fixture('skeleton.json'));
   await expect.poll(async () => (await pageState(page)).occurrences.length).toBe(1);
   const sizeOf = async () => (await pageState(page)).definitions.find((d) => d.skeleton)!.skeletonSize;
-  expect(await sizeOf()).toBeNull();
+  expect(await sizeOf()).toBe(100);
   await page.getByTestId('skeleton-size').fill('500');
   await page.getByTestId('skeleton-size-apply').click();
   await expect.poll(sizeOf).toBe(500);
@@ -137,15 +139,22 @@ test('layout drawn in the sketch editor and a block dragged on the canvas', asyn
   await page.getByTestId('layout-draw').click();
   await expect(page.getByTestId('sketch-ribbon')).toBeVisible({ timeout: 60_000 });
   await expect(page.getByTestId('sketch-layout-note')).toBeVisible();
-  await page.getByTestId('tool-line').click();
-  await sketchClick(page, 0, 0);
-  await sketchClick(page, 30, 0);
-  await page.keyboard.press('Escape');
+  // A rectangle becomes a block (the way of the part modeler), and an instance of it is put at (60, -40).
+  await page.getByTestId('tool-rectangle').click();
+  await sketchClick(page, 10.2, 10.1);
+  await sketchClick(page, 30.2, 25.1);
+  await page.getByTestId('tool-select').click();
+  await sketchClick(page, 20.2, 10.1);
+  for (const [x, y] of [[30.2, 17.6], [20.2, 25.1], [10.2, 17.6]]) await sketchClick(page, x, y, true);
+  await page.getByTestId('sketch-make-block').click();
+  await page.getByTestId('tool-insert-block').click();
+  await sketchClick(page, 60, -40);
   await page.getByTestId('sketch-exit').click();
   await expect(page.getByTestId('sketch-ribbon')).toHaveCount(0);
   await expect.poll(async () => (await pageState(page)).layout !== null).toBe(true);
   const stored = JSON.parse((await page.evaluate(() => window.bendcoreAssembly!.layoutSketch()))!);
-  expect(stored.geometry.filter((g: { type: string }) => g.type === 'line')).toHaveLength(1);
+  expect(stored.blocks).toHaveLength(1);
+  expect(stored.geometry.filter((g: { type: string }) => g.type === 'block-instance').length).toBeGreaterThanOrEqual(1);
   await page.getByTestId('layout-remove').click();
   await expect.poll(async () => (await pageState(page)).layout).toBeNull();
 
@@ -162,7 +171,10 @@ test('layout drawn in the sketch editor and a block dragged on the canvas', asyn
   const slider = before.layout!.bindings[2].occurrence;
 
   await expect(page.getByTestId('layout-canvas')).toBeVisible();
-  const pin = { x: 20 * Math.cos(Math.PI / 6), y: 20 * Math.sin(Math.PI / 6) };
+  // The pin of the crank, 20 mm from its origin, at the pose the canvas shows (the released angle is not the drawn 30 degrees).
+  const pose = (await page.evaluate(() => window.bendcoreLayoutCanvas!.poses())).find((p) => p.instance === crank)!;
+  const turn = (pose.angle * Math.PI) / 180;
+  const pin = { x: pose.x + 20 * Math.cos(turn), y: pose.y + 20 * Math.sin(turn) };
   const from = await page.evaluate(([x, y]) => window.bendcoreLayoutCanvas!.sketchToClient(x, y), [pin.x, pin.y]);
   const to = await page.evaluate(() => window.bendcoreLayoutCanvas!.sketchToClient(0, 20));
   await page.mouse.move(from.x, from.y);

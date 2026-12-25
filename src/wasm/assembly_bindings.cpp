@@ -7601,7 +7601,7 @@ val asmLayoutGet(std::uint32_t handle) {
     return withSession(handle, [&](Session& s) {
         const a::AssemblyDocument& doc = s.active();
         if (!doc.layout()) return success(val::null());
-        return success(val(take(m::sketchDataToJson(doc.layout()->data))));
+        return success(val(m::sketchDataToJson(doc.layout()->data)));
     });
 }
 

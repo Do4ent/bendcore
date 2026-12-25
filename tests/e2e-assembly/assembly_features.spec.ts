@@ -219,6 +219,16 @@ test('cut by a contour drawn in the sketch editor', async ({ page }) => {
     await page.mouse.down();
     await page.mouse.up();
   }
+  // The rectangle as the editor holds it: its width and height are the reference of the removed volume.
+  await expect.poll(() => page.evaluate(() => (window.bendcoreSketchEditor!.getState() as { points: unknown[] }).points.length)).toBeGreaterThanOrEqual(4);
+  const box = await page.evaluate(() => {
+    const pts = (window.bendcoreSketchEditor!.getState() as { points: { x: number; y: number }[] }).points;
+    const xs = pts.map((p) => p.x);
+    const ys = pts.map((p) => p.y);
+    return { w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
+  });
+  expect(box.w).toBeGreaterThan(5);
+  expect(box.h).toBeGreaterThan(5);
   await page.getByTestId('sketch-exit').click();
   await expect(page.getByTestId('sketch-ribbon')).toHaveCount(0);
   await expect(page.getByTestId('feature-contour-kept')).toBeVisible();
@@ -226,16 +236,15 @@ test('cut by a contour drawn in the sketch editor', async ({ page }) => {
   await page.getByTestId('feature-add').click();
   await expect(page.getByTestId('feature-row-AsmFeature001')).toBeVisible();
   expect((await pageState(page)).error).toBeNull();
-  // The snap puts the first corner on the origin; the second corner is where the pointer stood (12, 9 within the grid step).
-  await expect.poll(async () => (await coverMass(page)) / (1e-9 * RHO)).toBeLessThan(full);
+  await coverIs(full - box.w * box.h * 2);
 
   // Reopened from the stored feature: the sketch is the same, no loss.
   await page.getByTestId('tab-features').click();
   await page.getByTestId('feature-edit-AsmFeature001').click();
   await page.getByTestId('feature-sketch-open').click();
   await expect(page.getByTestId('sketch-ribbon')).toBeVisible({ timeout: 60_000 });
-  const s = await page.evaluate(() => window.bendcoreSketchEditor!.getState() as { curves: { type: string }[] });
-  expect(s.curves.filter((c) => c.type === 'line')).toHaveLength(4);
+  const lines = () => page.evaluate(() => (window.bendcoreSketchEditor!.getState() as { curves: { type: string }[] }).curves.filter((c) => c.type === 'line').length);
+  await expect.poll(lines).toBe(4);
   await page.getByTestId('sketch-exit').click();
 });
 
