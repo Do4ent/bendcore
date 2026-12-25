@@ -3,11 +3,15 @@
 // (docs/assembly/EXPLODE.md; раздел 7 docs/assembly/ASSEMBLY_DOCUMENT.md).
 
 #include <bendcore/assembly_v2/assembly_document.hpp>
+#include <bendcore/assembly_v2/collision.hpp>
 #include <bendcore/assembly_v2/motion.hpp>
+#include <bendcore/kernel/mass_properties.hpp>
 
 #include <BRepBndLib.hxx>
 #include <Bnd_Box.hxx>
 #include <Standard_Failure.hxx>
+#include <TopLoc_Location.hxx>
+#include <gp_Trsf.hxx>
 
 #include <algorithm>
 #include <cmath>
@@ -74,6 +78,37 @@ public:
         return boxCenter(box);
     }
 
+    // Centre of mass of the assembled occurrence: parts weighted by volume and density (1000 kg/m^3
+    // without a material) or by the mass of a purchased part.
+    Result<Vec3> massCenter(const OccurrencePath& path) {
+        if (auto s = load(); !s) return s.error();
+        Vec3 sum = Vec3::Zero();
+        double total = 0.0;
+        for (const Item& it : items_) {
+            if (!startsWith(it.path, path)) continue;
+            const PartProperties& pr = document_.definition(it.definition).properties;
+            const double density = pr.density && *pr.density > 0.0 ? *pr.density : 1000.0;
+            auto m = kernel::computeMassProperties(kernel::Shape(it.shape), density);
+            if (!m) return Error{m.error().code, "centre of mass of " + occName(path.back()) + ": " + m.error().message};
+            double mass = m.value().mass;
+            Vec3 c(m.value().centerOfMass[0], m.value().centerOfMass[1], m.value().centerOfMass[2]);
+            if (pr.massOverride) {
+                mass = *pr.massOverride;
+                if (pr.centerOfMassOverride)
+                    c = it.world.applyToPoint(
+                        Vec3((*pr.centerOfMassOverride)[0], (*pr.centerOfMassOverride)[1], (*pr.centerOfMassOverride)[2]));
+            }
+            sum += c * mass;
+            total += mass;
+        }
+        if (!(total > 0.0)) return center(path);
+        return Vec3(sum / total);
+    }
+
+    Result<Vec3> point(const OccurrencePath& path, ExplodeReference reference) {
+        return reference == ExplodeReference::MassCenter ? massCenter(path) : center(path);
+    }
+
     // Half-sizes of the box along the world axes.
     Result<Vec3> size(const OccurrencePath& path) {
         if (auto s = load(); !s) return s.error();
@@ -90,6 +125,9 @@ private:
     struct Item {
         OccurrencePath path;
         Bnd_Box box;
+        TopoDS_Shape shape;
+        DefinitionId definition = 0;
+        Transform world;
     };
 
     static Vec3 boxCenter(const Bnd_Box& box) {
@@ -107,6 +145,9 @@ private:
                 if (p.shape.IsNull()) continue;
                 Item it;
                 it.path = p.path;
+                it.shape = p.shape;
+                it.definition = p.definition;
+                it.world = p.world;
                 BRepBndLib::AddOptimal(p.shape, it.box, false, false);
                 if (!it.box.IsVoid()) items_.push_back(std::move(it));
             }
@@ -122,8 +163,10 @@ private:
     bool loaded_ = false;
 };
 
-// Rigid motion of one occurrence by the step at fraction f; `ref` — its reference point (Radial).
-Result<Transform> stepMotion(const ExplodeStep& step, double f, std::size_t s, References& refs, const OccurrencePath& path) {
+// Rigid motion of one occurrence by the step at fraction f, in the coordinates of the step's parameters;
+// `toFrame` maps assembled world points into them (identity for world steps).
+Result<Transform> stepMotion(const ExplodeStep& step, double f, std::size_t s, References& refs, const OccurrencePath& path,
+                             const Transform& toFrame = Transform::identity()) {
     switch (step.kind) {
         case ExplodeKind::Linear:
             return Transform::fromTranslation(step.direction.normalized() * (step.distance * f));
@@ -136,10 +179,10 @@ Result<Transform> stepMotion(const ExplodeStep& step, double f, std::size_t s, R
             return t;
         }
         case ExplodeKind::Radial: {
-            auto c = refs.center(path);
+            auto c = refs.point(path, step.reference);
             if (!c) return Error{ErrorCode::InvalidInput, "explode step " + std::to_string(s) + ": " + c.error().message};
             const Vec3 a = step.axis.normalized();
-            Vec3 v = c.value() - step.pivot;
+            Vec3 v = toFrame.applyToPoint(c.value()) - step.pivot;
             v -= a * a.dot(v);
             const double n = v.norm();
             if (!(n > 1e-9))
@@ -149,6 +192,31 @@ Result<Transform> stepMotion(const ExplodeStep& step, double f, std::size_t s, R
         }
     }
     return Error{ErrorCode::InvalidInput, "unknown explode step kind"};
+}
+
+// Where the parent of a nested occurrence stands in the exploded view: the exploded top-level
+// placement, then the motions of the nested prefixes (outer ones first, as placedParts applies them).
+Transform explodedParent(const AssemblyDocument& document, const OccurrencePath& path,
+                         const std::map<OccurrenceId, Transform>& top, const std::map<OccurrencePath, Transform>& nested) {
+    const OccurrencePath parent(path.begin(), path.end() - 1);
+    const Occurrence* t = document.findOccurrence(path[0]);
+    Transform pose = top.at(path[0]) * t->placement.inverse() * document.worldPlacement(parent).value();
+    for (std::size_t n = 2; n < path.size(); ++n)
+        if (auto it = nested.find(OccurrencePath(path.begin(), path.begin() + static_cast<std::ptrdiff_t>(n))); it != nested.end())
+            pose = it->second * pose;
+    return pose;
+}
+
+// World motion of the nested path by one step; `parent` - the exploded pose of its parent.
+Result<Transform> nestedMotion(const AssemblyDocument& document, const ExplodeStep& step, double f, std::size_t s,
+                               References& refs, const OccurrencePath& path, const Transform& parent) {
+    if (step.frame == ExplodeFrame::World) return stepMotion(step, f, s, refs, path);
+    const OccurrencePath parentPath(path.begin(), path.end() - 1);
+    auto m = stepMotion(step, f, s, refs, path, document.worldPlacement(parentPath).value().inverse());
+    if (!m) return m.error();
+    Transform world = parent * m.value() * parent.inverse();
+    world.rotation.normalize();
+    return world;
 }
 
 }  // namespace
@@ -166,6 +234,24 @@ const char* toString(ExplodeKind kind) noexcept {
 
 std::optional<ExplodeKind> explodeKindFromString(std::string_view text) noexcept {
     for (auto k : {ExplodeKind::Linear, ExplodeKind::Rotate, ExplodeKind::Radial})
+        if (text == toString(k)) return k;
+    return std::nullopt;
+}
+
+const char* toString(ExplodeFrame frame) noexcept { return frame == ExplodeFrame::World ? "world" : "parent"; }
+
+std::optional<ExplodeFrame> explodeFrameFromString(std::string_view text) noexcept {
+    for (auto k : {ExplodeFrame::World, ExplodeFrame::Parent})
+        if (text == toString(k)) return k;
+    return std::nullopt;
+}
+
+const char* toString(ExplodeReference reference) noexcept {
+    return reference == ExplodeReference::MassCenter ? "massCenter" : "boxCenter";
+}
+
+std::optional<ExplodeReference> explodeReferenceFromString(std::string_view text) noexcept {
+    for (auto k : {ExplodeReference::BoxCenter, ExplodeReference::MassCenter})
         if (text == toString(k)) return k;
     return std::nullopt;
 }
@@ -269,13 +355,13 @@ Result<std::map<OccurrenceId, Transform>> explodedPlacements(const AssemblyDocum
 Result<std::map<OccurrencePath, Transform>> explodedNestedMotions(const AssemblyDocument& document,
                                                                   const ExplodedView& view, double progress) {
     if (!std::isfinite(progress)) return Error{ErrorCode::InvalidInput, "progress must be finite"};
-    std::map<OccurrencePath, Transform> out;
-    References refs(document);
+    // The steps of every path, in step order. The map puts a prefix before the paths that extend it.
+    std::map<OccurrencePath, std::vector<std::size_t>> steps;
+    bool parentFrames = false;
     for (std::size_t s = 0; s < view.steps.size(); ++s) {
         const ExplodeStep& step = view.steps[s];
         if (step.nested.empty()) continue;
         if (auto c = checkStep(step, s); !c) return c.error();
-        const double f = stepFraction(view, s, progress);
         for (const OccurrencePath& path : step.nested) {
             if (path.size() < 2)
                 return Error{ErrorCode::InvalidInput, "explode step " + std::to_string(s) +
@@ -285,7 +371,22 @@ Result<std::map<OccurrencePath, Transform>> explodedNestedMotions(const Assembly
             if (document.parentOf(path[0]) != std::optional<DefinitionId>(document.root()))
                 return Error{ErrorCode::InvalidInput, "explode step " + std::to_string(s) + ": " + occName(path[0]) +
                                                           " is not a top-level occurrence"};
-            auto d = stepMotion(step, f, s, refs, path);
+            steps[path].push_back(s);
+            parentFrames = parentFrames || step.frame == ExplodeFrame::Parent;
+        }
+    }
+    std::map<OccurrenceId, Transform> top;
+    if (parentFrames) {
+        auto t = explodedPlacements(document, view, progress);
+        if (!t) return t.error();
+        top = std::move(t).value();
+    }
+    std::map<OccurrencePath, Transform> out;
+    References refs(document);
+    for (const auto& [path, own] : steps) {
+        const Transform parent = parentFrames ? explodedParent(document, path, top, out) : Transform::identity();
+        for (std::size_t s : own) {
+            auto d = nestedMotion(document, view.steps[s], stepFraction(view, s, progress), s, refs, path, parent);
             if (!d) return d.error();
             auto it = out.find(path);
             if (it == out.end()) out[path] = d.value();
@@ -312,9 +413,23 @@ Result<std::vector<ExplodeLine>> explodeLines(const AssemblyDocument& document, 
         for (OccurrenceId id : st.occurrences) add({id});
         for (const OccurrencePath& p : st.nested) add(p);
     }
+    auto top = explodedPlacements(document, view, progress);
+    if (!top) return top.error();
+    auto nested = explodedNestedMotions(document, view, progress);
+    if (!nested) return nested.error();
     std::vector<ExplodeLine> out;
     for (const OccurrencePath& item : items) {
-        auto c0 = refs.center(item);
+        // The line starts in the reference point of the first radial step of the item, else in the box centre.
+        ExplodeReference reference = ExplodeReference::BoxCenter;
+        for (const ExplodeStep& st : view.steps) {
+            if (st.kind != ExplodeKind::Radial) continue;
+            if ((item.size() == 1 && std::find(st.occurrences.begin(), st.occurrences.end(), item[0]) != st.occurrences.end()) ||
+                std::find(st.nested.begin(), st.nested.end(), item) != st.nested.end()) {
+                reference = st.reference;
+                break;
+            }
+        }
+        auto c0 = refs.point(item, reference);
         if (!c0) return c0.error();
         ExplodeLine line;
         line.path = item;
@@ -328,14 +443,13 @@ Result<std::vector<ExplodeLine>> explodeLines(const AssemblyDocument& document, 
         }
         line.points.push_back(c0.value());
         Vec3 p = c0.value();
-        // The top-level motions come first, then the motions of the nested path (see placedParts).
-        for (int pass = 0; pass < 2; ++pass) {
-            if (pass == 1 && item.size() < 2) break;
+        // The top-level motions come first, then the motions of the nested prefixes (see placedParts).
+        for (std::size_t len = 1; len <= item.size(); ++len) {
+            const OccurrencePath prefix(item.begin(), item.begin() + static_cast<std::ptrdiff_t>(len));
             for (std::size_t s = 0; s < view.steps.size(); ++s) {
                 const ExplodeStep& st = view.steps[s];
-                bool hit;
-                if (pass == 0) hit = std::find(st.occurrences.begin(), st.occurrences.end(), item[0]) != st.occurrences.end();
-                else hit = std::find(st.nested.begin(), st.nested.end(), item) != st.nested.end();
+                const bool hit = len == 1 ? std::find(st.occurrences.begin(), st.occurrences.end(), item[0]) != st.occurrences.end()
+                                          : std::find(st.nested.begin(), st.nested.end(), prefix) != st.nested.end();
                 if (!hit) continue;
                 if (auto c = checkStep(st, s); !c) return c.error();
                 const double f = stepFraction(view, s, progress);
@@ -343,10 +457,12 @@ Result<std::vector<ExplodeLine>> explodeLines(const AssemblyDocument& document, 
                 int segments = 1;
                 if (st.kind == ExplodeKind::Rotate)
                     segments = std::max(1, static_cast<int>(std::ceil(options.arcSegments * std::abs(st.angle * f) / (2.0 * kPi))));
-                const OccurrencePath key = pass == 0 ? OccurrencePath{item[0]} : item;
+                const Transform parent =
+                    len == 1 ? Transform::identity() : explodedParent(document, prefix, top.value(), nested.value());
                 Vec3 end = p;
                 for (int k = 1; k <= segments; ++k) {
-                    auto d = stepMotion(st, f * k / segments, s, refs, key);
+                    auto d = len == 1 ? stepMotion(st, f * k / segments, s, refs, prefix)
+                                      : nestedMotion(document, st, f * k / segments, s, refs, prefix, parent);
                     if (!d) return d.error();
                     end = d.value().applyToPoint(p);
                     line.points.push_back(end);
@@ -389,7 +505,184 @@ std::vector<double> explodeAnimationFrames(const ExplodedView& view, int fps, bo
 
 // ---------------------------------------------------------------- automatic explode
 
-Result<ExplodedView> autoExplodedView(const AssemblyDocument& document, const AutoExplodeOptions& options) {
+namespace {
+
+// Intersections of the parts of an exploded view: pairs that already intersect in the assembled state
+// (threads, interference fits) are not counted.
+class ExplodeClashes {
+public:
+    static Result<ExplodeClashes> build(const AssemblyDocument& document) {
+        auto scene = CollisionScene::build(document);
+        if (!scene) return scene.error();
+        auto base = scene.value().findContacts();
+        if (!base) return base.error();
+        ExplodeClashes out(std::move(scene).value());
+        for (const CollisionContact& c : base.value()) out.ignored_.insert(std::minmax(c.a, c.b));
+        try {
+            for (std::size_t i = 0; i < out.scene_.partCount(); ++i) {
+                Bnd_Box box;
+                BRepBndLib::AddOptimal(out.scene_.part(i).shape, box, false, false);
+                out.boxes_.push_back(box);
+            }
+        } catch (const Standard_Failure& e) {
+            return Error{ErrorCode::OperationFailed, std::string("OCCT exception while measuring parts: ") + e.what()};
+        }
+        return out;
+    }
+
+    // Ignores a pair that no distance can separate.
+    void ignore(std::size_t i, std::size_t j) { ignored_.insert(std::minmax(i, j)); }
+    OccurrenceId topOf(std::size_t i) const { return scene_.part(i).path[0]; }
+    const OccurrencePath& path(std::size_t i) const { return scene_.part(i).path; }
+
+    static gp_Trsf trsf(const Transform& t) {
+        gp_Trsf out;
+        const Mat3 r = t.rotation.toRotationMatrix();
+        out.SetValues(r(0, 0), r(0, 1), r(0, 2), t.position.x(), r(1, 0), r(1, 1), r(1, 2), t.position.y(), r(2, 0), r(2, 1),
+                      r(2, 2), t.position.z());
+        return out;
+    }
+
+    // Box of a part moved with its top-level occurrence.
+    Bnd_Box movedBox(const std::map<OccurrenceId, Transform>& motion, std::size_t i) const {
+        return boxes_[i].Transformed(trsf(motion.at(topOf(i))));
+    }
+
+    // Colliding pairs at the motions (of the top-level occurrences, from the assembled state).
+    Result<std::vector<std::pair<std::size_t, std::size_t>>> at(const std::map<OccurrenceId, Transform>& motion) const {
+        std::vector<std::pair<std::size_t, std::size_t>> out;
+        try {
+            for (std::size_t i = 0; i < scene_.partCount(); ++i)
+                for (std::size_t j = i + 1; j < scene_.partCount(); ++j) {
+                    if (!scene_.testable(i, j) || ignored_.count({i, j})) continue;
+                    const Transform& a = motion.at(topOf(i));
+                    const Transform& b = motion.at(topOf(j));
+                    // The same motion keeps the assembled relation of the pair.
+                    if ((a.position - b.position).norm() < 1e-9 && a.rotation.angularDistance(b.rotation) < 1e-9) continue;
+                    if (movedBox(motion, i).IsOut(movedBox(motion, j))) continue;
+                    auto hit = scene_.shapesOverlap(scene_.part(i).shape.Moved(TopLoc_Location(trsf(a))),
+                                                    scene_.part(j).shape.Moved(TopLoc_Location(trsf(b))), nullptr, false);
+                    if (!hit) return hit.error();
+                    if (hit.value()) out.emplace_back(i, j);
+                }
+        } catch (const Standard_Failure& e) {
+            return Error{ErrorCode::OperationFailed, std::string("OCCT exception while testing the exploded parts: ") + e.what()};
+        }
+        return out;
+    }
+
+private:
+    explicit ExplodeClashes(CollisionScene scene) : scene_(std::move(scene)) {}
+    CollisionScene scene_;
+    std::vector<Bnd_Box> boxes_;
+    std::set<std::pair<std::size_t, std::size_t>> ignored_;
+};
+
+Result<std::map<OccurrenceId, Transform>> topMotions(const AssemblyDocument& document, const ExplodedView& view,
+                                                     double progress) {
+    auto top = explodedPlacements(document, view, progress);
+    if (!top) return top.error();
+    for (const Occurrence& o : document.topLevel()) {
+        Transform& t = top.value()[o.id];
+        t = t * o.placement.inverse();
+    }
+    return top;
+}
+
+double boxExtremum(const Bnd_Box& box, const Vec3& d, bool maximum) {
+    double x0, y0, z0, x1, y1, z1;
+    box.Get(x0, y0, z0, x1, y1, z1);
+    double out = 0.0;
+    const double lo[3] = {x0, y0, z0};
+    const double hi[3] = {x1, y1, z1};
+    for (int k = 0; k < 3; ++k) out += d[k] * ((d[k] >= 0.0) == maximum ? hi[k] : lo[k]);
+    return out;
+}
+
+// Increases the distances of `view` until the exploded state is free of intersections, then looks for
+// intersections on the way.
+Status avoidExplodeCollisions(const AssemblyDocument& document, ExplodedView& view, double gap,
+                              std::vector<ExplodePathCollision>* report) {
+    auto clashes = ExplodeClashes::build(document);
+    if (!clashes) return Status::failure(clashes.error().code, clashes.error().message);
+    ExplodeClashes& test = clashes.value();
+    const auto fail = [](const Error& e) { return Status::failure(e.code, e.message); };
+    const auto left = [&](std::size_t i, std::size_t j) {
+        if (report) report->push_back({test.path(i), test.path(j), view.fullProgress(), true});
+        test.ignore(i, j);
+    };
+    constexpr int kIterations = 200;
+    for (int iteration = 0;; ++iteration) {
+        auto motion = topMotions(document, view, view.fullProgress());
+        if (!motion) return fail(motion.error());
+        auto hits = test.at(motion.value());
+        if (!hits) return fail(hits.error());
+        if (hits.value().empty()) break;
+        const auto [i, j] = hits.value().front();
+        if (iteration >= kIterations) {
+            for (const auto& [a, b] : hits.value()) left(a, b);
+            break;
+        }
+        const OccurrenceId a = test.topOf(i);
+        const OccurrenceId b = test.topOf(j);
+        const auto moves = [](const ExplodeStep& st, OccurrenceId id) {
+            return std::find(st.occurrences.begin(), st.occurrences.end(), id) != st.occurrences.end();
+        };
+        if (view.steps.front().kind == ExplodeKind::Radial) {
+            // One distance for all: growing it spreads the occurrences apart around the axis.
+            ExplodeStep& st = view.steps.front();
+            if ((!moves(st, a) && !moves(st, b)) || iteration >= kIterations / 4) {
+                left(i, j);
+                continue;
+            }
+            st.distance += std::max(gap, 1.0) * (1.0 + iteration / 8);
+            continue;
+        }
+        // The last step (the deepest child) that moves exactly one of the two.
+        bool separated = false;
+        for (std::size_t s = view.steps.size(); s-- > 0 && !separated;) {
+            ExplodeStep& st = view.steps[s];
+            if (moves(st, a) == moves(st, b)) continue;
+            const std::size_t mover = moves(st, a) ? i : j;
+            const std::size_t other = mover == i ? j : i;
+            const Vec3 d = st.direction.normalized();
+            const double push = boxExtremum(test.movedBox(motion.value(), other), d, true) -
+                                boxExtremum(test.movedBox(motion.value(), mover), d, false) + gap;
+            st.distance += std::max(push, std::max(gap, 1.0));
+            separated = true;
+        }
+        if (!separated) left(i, j);
+    }
+    if (!report) return ok();
+    const std::size_t stages = view.sequential ? view.steps.size() : 1;
+    const int samples = view.sequential ? 10 : 20;
+    std::set<std::pair<OccurrencePath, OccurrencePath>> seen;
+    for (const ExplodePathCollision& c : *report) seen.insert({c.a, c.b});
+    for (std::size_t stage = 0; stage < stages; ++stage)
+        for (int k = 1; k <= samples; ++k) {
+            const double progress = static_cast<double>(stage) + static_cast<double>(k) / samples;
+            if (stage + 1 == stages && k == samples) break;  // the exploded state is done above
+            auto motion = topMotions(document, view, progress);
+            if (!motion) return fail(motion.error());
+            auto hits = test.at(motion.value());
+            if (!hits) return fail(hits.error());
+            for (const auto& [i, j] : hits.value())
+                if (seen.insert({test.path(i), test.path(j)}).second)
+                    report->push_back({test.path(i), test.path(j), progress, false});
+        }
+    return ok();
+}
+
+}  // namespace
+
+Result<ExplodedView> autoExplodedView(const AssemblyDocument& document, const AutoExplodeOptions& options,
+                                      std::vector<ExplodePathCollision>* collisions) {
+    if (collisions) collisions->clear();
+    const auto finish = [&](ExplodedView out) -> Result<ExplodedView> {
+        if (options.avoidCollisions)
+            if (auto s = avoidExplodeCollisions(document, out, options.gap, collisions); !s) return s.error();
+        return out;
+    };
     if (!(options.gap >= 0.0) || !std::isfinite(options.gap) || !(options.minDistance >= 0.0))
         return Error{ErrorCode::InvalidInput, "gap and minimum distance must not be negative"};
     References refs(document);
@@ -420,14 +713,17 @@ Result<ExplodedView> autoExplodedView(const AssemblyDocument& document, const Au
         step.pivot = options.pivot;
         step.axis = a;
         step.distance = options.radialDistance;
+        step.reference = ExplodeReference::MassCenter;
         for (OccurrenceId id : nodes) {
-            Vec3 v = center[id] - options.pivot;
+            auto mass = refs.massCenter({id});
+            if (!mass) return mass.error();
+            Vec3 v = mass.value() - options.pivot;
             v -= a * a.dot(v);
             if (v.norm() > 1e-9) step.occurrences.push_back(id);
         }
         if (step.occurrences.empty()) return Error{ErrorCode::InvalidInput, "every occurrence lies on the radial axis"};
         view.steps.push_back(std::move(step));
-        return view;
+        return finish(std::move(view));
     }
 
     // Graph of the mates between top-level occurrences.
@@ -530,7 +826,7 @@ Result<ExplodedView> autoExplodedView(const AssemblyDocument& document, const Au
         view.steps.push_back(std::move(step));
     }
     if (view.steps.empty()) return Error{ErrorCode::InvalidInput, "the assembly has a single occurrence: nothing to explode"};
-    return view;
+    return finish(std::move(view));
 }
 
 // ---------------------------------------------------------------- display states

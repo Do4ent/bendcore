@@ -1055,12 +1055,15 @@ struct FormSubassemblyReport {
     bool flexible = false;
     std::vector<MateId> internalMates;  // сопряжения между выбранными: перенесены внутрь определения
     std::vector<MateId> externalMates;  // сопряжения с остальными: ссылки идут через новое вхождение
+    // Configurations whose stored positions the new parent cannot express (see MoveToParentReport).
+    std::vector<std::string> lostConfigurations;
 };
 
 struct DissolveReport {
     std::vector<OccurrenceId> occurrences;  // компоненты подсборки в родителе
     std::vector<MateId> mates;              // сопряжения подсборки, перенесённые в родителя
     bool copied = false;  // определение осталось у других вхождений или внешнее: компоненты — копии с новыми ID
+    std::vector<std::string> lostConfigurations;  // see MoveToParentReport
 };
 
 // Перенос вхождения на другой уровень дерева: мировое положение сохраняется (для выбранного
@@ -1070,6 +1073,10 @@ struct MoveToParentReport {
     Transform placement;                 // положение в новом родителе
     std::vector<MateId> rewritten;       // сопряжения с переписанными ссылками
     std::vector<MateId> dropped;         // сопряжения, ссылки которых новое положение не выражает: удалены
+    // Inactive configurations (designations, "" - the base values) in which the component stood (or was
+    // fixed) differently and the new parent cannot keep that: a rigid subassembly has one position for
+    // all configurations.
+    std::vector<std::string> lostConfigurations;
 };
 
 struct CopyComponentsSpec {
@@ -1160,6 +1167,16 @@ enum class ExplodeKind { Linear, Rotate, Radial };
 const char* toString(ExplodeKind kind) noexcept;
 std::optional<ExplodeKind> explodeKindFromString(std::string_view text) noexcept;
 
+// Coordinate system of the parameters of a step for its nested occurrences: the world, or the parent
+// assembly of the occurrence (the step follows the subassembly). Top-level occurrences: always world.
+enum class ExplodeFrame { World, Parent };
+const char* toString(ExplodeFrame frame) noexcept;
+std::optional<ExplodeFrame> explodeFrameFromString(std::string_view text) noexcept;
+// Reference point of a radial step: the centre of the box or the centre of mass of the occurrence.
+enum class ExplodeReference { BoxCenter, MassCenter };
+const char* toString(ExplodeReference reference) noexcept;
+std::optional<ExplodeReference> explodeReferenceFromString(std::string_view text) noexcept;
+
 struct ExplodeStep {
     std::vector<OccurrenceId> occurrences;  // вхождения верхнего уровня
     // Linear: направление переноса (мировая СК, ненулевое). Rotate, Radial: не используется.
@@ -1175,6 +1192,8 @@ struct ExplodeStep {
     Vec3 pivot = Vec3::Zero();
     Vec3 axis = Vec3::UnitZ();
     double angle = 0.0;  // Rotate: угол поворота, рад (знак — правый винт вдоль axis)
+    ExplodeFrame frame = ExplodeFrame::Parent;                // files without the key: World
+    ExplodeReference reference = ExplodeReference::BoxCenter;  // Radial; files without the key: BoxCenter
 };
 
 enum class ExplodeEasing { Linear, EaseInOut };
@@ -2073,7 +2092,8 @@ public:
     // ("featureSuppression", "featureParameter" with "parameter"), "autoUpdate" of hole series.
     // v33 - F5a: standard part definitions record their table, designation and table version ("standard"), command
     // «Обновить стандартные изделия».
-    // v34 - F2: exploded views and transfer of components (docs/assembly/EXPLODE.md).
+    // v34 - F2: frame of nested explode steps ("frame": "parent"), reference point of radial steps
+    // ("reference": "massCenter").
     // v35 - F6a: "owned" of generator records: manual edits of generator parts survive a rebuild
     // (docs/assembly/GENERATORS.md).
     static constexpr int kFormatVersion = 35;
@@ -2475,6 +2495,17 @@ struct AutoExplodeOptions {
     Vec3 axis = Vec3::UnitZ();
     double radialDistance = 50.0;
     std::string name = "Auto";
+    // Increase the distances until the parts do not intersect in the exploded state (the pairs that
+    // already intersect in the assembled state - threads, interference fits - are not counted).
+    bool avoidCollisions = false;
+};
+
+// An intersection left by autoExplodedView with avoidCollisions: on the way (progress between 0 and the
+// full one) or in the exploded state (`final`), where no distance removes it.
+struct ExplodePathCollision {
+    OccurrencePath a, b;  // parts
+    double progress = 0.0;
+    bool final = false;
 };
 
 // Разнесённый вид, построенный по сопряжениям: опорное вхождение — первое закреплённое (иначе первое);
@@ -2485,7 +2516,9 @@ struct AutoExplodeOptions {
 // разведены на gap. Вхождения без сопряжений с графом — радиально от центра опорного.
 // Radial: один шаг ExplodeKind::Radial для всех вхождений, кроме лежащих на оси.
 // Ошибки InvalidInput: нет неподавленных вхождений верхнего уровня / геометрии.
-kernel::Result<ExplodedView> autoExplodedView(const AssemblyDocument& document, const AutoExplodeOptions& options = {});
+// `collisions` (may be null) receives what avoidCollisions could not remove; it is not stored in the view.
+kernel::Result<ExplodedView> autoExplodedView(const AssemblyDocument& document, const AutoExplodeOptions& options = {},
+                                              std::vector<ExplodePathCollision>* collisions = nullptr);
 
 // Линия разноса: путь опорной точки (центр габаритного ящика собранного вхождения) от собранного
 // положения до положения при progress, ломаная в мировой СК. Тип линии чертежа — ГОСТ 2.303,

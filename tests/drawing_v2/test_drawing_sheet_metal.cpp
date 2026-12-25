@@ -308,13 +308,13 @@ TEST(SheetMetalDrawing, FlatOnlySheetAndFileRoundTrip) {
     ASSERT_TRUE(rep.ok()) << rep.error().message;
     EXPECT_TRUE(view(d, "U").bendLines.empty());
     const std::string text = d.toJson().value();
-    // Формат чертежа остаётся версией 2: новые поля необязательны.
-    EXPECT_NE(text.find("\"version\": 2"), std::string::npos);
+    // The new fields are optional; the file carries the current format version.
+    EXPECT_NE(text.find("\"version\": " + std::to_string(DrawingDocument::kFormatVersion)), std::string::npos);
     EXPECT_NE(text.find("\"flat\""), std::string::npos);
     int ver = 0;
     auto loaded = DrawingDocument::fromJson(text, &ver);
     ASSERT_TRUE(loaded.ok()) << loaded.error().message;
-    EXPECT_EQ(ver, 2);
+    EXPECT_EQ(ver, DrawingDocument::kFormatVersion);
     EXPECT_EQ(loaded.value().toJson().value(), text);
     const ViewDef& lv = loaded.value().sheets()[0].views[0];
     EXPECT_EQ(lv.kind, ViewKind::Flat);

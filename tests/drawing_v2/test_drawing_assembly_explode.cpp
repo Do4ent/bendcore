@@ -129,3 +129,58 @@ TEST(DrawingAssemblyExplode, ViewsDrawTheLinesDashDotThin) {
     }
     EXPECT_EQ(dashDot, 1u);
 }
+
+// Format v3: the drawing file keeps the exploded view; older files load without it.
+TEST(DrawingAssemblyExplode, FileKeepsTheViewByNameThenIndex) {
+    OccurrenceId cover = 0;
+    auto doc = twoBoxes(cover);
+    ExplodedView view;
+    view.name = "Up";
+    view.steps.push_back({{cover}, AVec3::UnitZ(), 40.0});
+    ExplodedView other = view;
+    other.name = "Far";
+    other.steps[0].distance = 100.0;
+    doc->addExplodedView(other);
+    doc->addExplodedView(view);
+
+    DrawingDocument d;
+    d.model().kind = ModelKind::Assembly;
+    d.model().path = "a.bcasm.json";
+    SheetDef sheet;
+    sheet.id = "S1";
+    d.sheets().push_back(sheet);
+    d.settings().assemblyExplode = AssemblyExplodeSetting{"Up", 0, std::nullopt};
+    EXPECT_GE(DrawingDocument::kFormatVersion, 3);
+    const std::string text = d.toJson().value();
+    auto loaded = DrawingDocument::fromJson(text);
+    ASSERT_TRUE(loaded.ok()) << loaded.error().message;
+    const auto setting = loaded.value().settings().assemblyExplode;
+    ASSERT_TRUE(setting.has_value());
+
+    // Found by name although the stored index points at another view: the lid rises by 40 mm.
+    std::vector<std::string> warnings;
+    const AssemblySnapshotOptions options = assemblyExplodeOptions(*doc, setting, warnings);
+    EXPECT_TRUE(warnings.empty()) << warnings.front();
+    auto snap = snapshotAssembly(doc, options);
+    ASSERT_TRUE(snap.ok()) << snap.error().message;
+    EXPECT_NEAR(topOf(snap.value()), 60.0, 1e-6);
+
+    // Renamed view: the index is used. No such name and index: assembled, with a warning.
+    auto renamed = assemblyExplodeOptions(*doc, AssemblyExplodeSetting{"Gone", 1, 0.5}, warnings);
+    EXPECT_EQ(renamed.explodedView, std::optional<std::uint32_t>(1));
+    EXPECT_NEAR(renamed.progress, 0.5, 0);
+    EXPECT_TRUE(warnings.empty());
+    auto missing = assemblyExplodeOptions(*doc, AssemblyExplodeSetting{"Gone", 7, std::nullopt}, warnings);
+    EXPECT_FALSE(missing.explodedView.has_value());
+    EXPECT_EQ(warnings.size(), 1u);
+
+    // A v2 file has no such key and loads assembled.
+    d.settings().assemblyExplode.reset();
+    std::string v2 = d.toJson().value();
+    const std::string current = "\"version\": " + std::to_string(DrawingDocument::kFormatVersion);
+    ASSERT_NE(v2.find(current), std::string::npos);
+    v2.replace(v2.find(current), current.size(), "\"version\": 2");
+    auto old = DrawingDocument::fromJson(v2);
+    ASSERT_TRUE(old.ok()) << old.error().message;
+    EXPECT_FALSE(old.value().settings().assemblyExplode.has_value());
+}

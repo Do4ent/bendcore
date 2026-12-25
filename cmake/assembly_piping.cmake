@@ -33,6 +33,10 @@ endif()
 
 add_executable(test_piping ${BENDCORE_PIPING_ROOT}/tests/assembly_v2/test_piping.cpp)
 target_link_libraries(test_piping PRIVATE bendcore_piping GTest::gtest GTest::gtest_main)
+# The component operations rewrite the references of routes: their test resolves a port of a route.
+if(TARGET test_assembly_document_component_ops)
+  target_link_libraries(test_assembly_document_component_ops PRIVATE bendcore_piping)
+endif()
 if(TARGET bendcore_drawing_annotations)
   target_link_libraries(test_piping PRIVATE bendcore_drawing_annotations)
 endif()

@@ -7,7 +7,7 @@
  * imported from and exported to CSV.
  */
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import type {
   AssemblyConfigurationColumn,
   AssemblyConfigurationTableInfo,
@@ -17,26 +17,30 @@ import type {
 import { caption, useI18n } from '../app/i18n';
 import type { MessageKey } from '../app/i18n';
 import {
-  addColumn,
+  addColumnOnce,
   addRow,
   assemblyColumnFromKey,
   assemblyColumnKey,
   assemblyTableInput,
   availableAssemblyColumns,
-  editRow,
+  editRowOf,
   featureNumber,
-  removeColumn,
-  removeRow,
-  setCell,
+  removeColumnOf,
+  removeRowOf,
+  setCellOf,
 } from './configurationTable';
-import type { AssemblyTableInput } from './configurationTable';
+import type { AssemblyTableEdit, AssemblyTableInput } from './configurationTable';
+
+/** An edit of one row, addressed by its designation at the time the edit is applied. */
+type RowEdit = (t: AssemblyTableInput, designation: string) => AssemblyTableInput;
 
 export interface AssemblyConfigurationPanelProps {
   table: AssemblyConfigurationTableInfo | null;
   state: AssemblyState;
   activation: ConfigurationActivation | null;
   disabled: boolean;
-  onSetTable(table: AssemblyTableInput): void;
+  /** Applies the edit to the current table of the document. */
+  onSetTable(edit: AssemblyTableEdit): void;
   onActivate(designation: string): void;
   onUndo(): void;
   onImportCsv(text: string): void;
@@ -61,8 +65,12 @@ const AssemblyConfigurationPanel: React.FC<AssemblyConfigurationPanelProps> = ({
   const { t } = useI18n();
   const [newColumn, setNewColumn] = useState('');
   const [decimal, setDecimal] = useState<'.' | ','>(',');
+  // Designations renamed here: an edit made before the new table arrives still finds its row.
+  const renamed = useRef(new Map<string, string>());
   if (!table) return null;
   const input = assemblyTableInput(table);
+  const editOfRow = (designation: string, edit: RowEdit) =>
+    onSetTable((t) => edit(t, t.rows.some((r) => r.designation === designation) ? designation : renamed.current.get(designation) ?? designation));
   const candidates = availableAssemblyColumns(input, state);
   const occurrenceName = (id: number) => state.occurrences.find((o) => o.id === id)?.name ?? `#${id}`;
   const mateName = (id: number) => {
@@ -126,7 +134,7 @@ const AssemblyConfigurationPanel: React.FC<AssemblyConfigurationPanelProps> = ({
                     aria-label={t('assembly.config.removeColumn', { column: label(c) })}
                     data-testid={`asm-config-remove-col-${k}`}
                     disabled={disabled}
-                    onClick={() => onSetTable(removeColumn(input, k))}
+                    onClick={() => onSetTable((t) => removeColumnOf(t, assemblyColumnKey(c)))}
                   >
                     ×
                   </button>
@@ -177,7 +185,12 @@ const AssemblyConfigurationPanel: React.FC<AssemblyConfigurationPanelProps> = ({
                     disabled={disabled}
                     data-testid={`asm-config-designation-${i}`}
                     title={r.fullDesignation}
-                    onBlur={(e) => e.target.value !== r.designation && onSetTable(editRow(input, i, 'designation', e.target.value))}
+                    onBlur={(e) => {
+                      const value = e.target.value;
+                      if (value === r.designation) return;
+                      editOfRow(r.designation, (t, d) => editRowOf(t, d, 'designation', value));
+                      renamed.current.set(r.designation, value);
+                    }}
                   />
                 </td>
                 <td>
@@ -186,13 +199,16 @@ const AssemblyConfigurationPanel: React.FC<AssemblyConfigurationPanelProps> = ({
                     key={`n${i}=${r.name}`}
                     disabled={disabled}
                     data-testid={`asm-config-name-${i}`}
-                    onBlur={(e) => e.target.value !== r.name && onSetTable(editRow(input, i, 'name', e.target.value))}
+                    onBlur={(e) => {
+                      const value = e.target.value;
+                      if (value !== r.name) editOfRow(r.designation, (t, d) => editRowOf(t, d, 'name', value));
+                    }}
                   />
                 </td>
                 {input.columns.map((c, k) => {
                   const value = r.cells[k] ?? '';
                   const testid = `asm-config-cell-${i}-${k}`;
-                  const change = (v: string) => onSetTable(setCell(input, i, k, v));
+                  const change = (v: string) => editOfRow(r.designation, (t, d) => setCellOf(t, d, assemblyColumnKey(c), v));
                   if (c.kind === 'suppression' || c.kind === 'featureSuppression') {
                     return (
                       <td key={assemblyColumnKey(c)}>
@@ -252,7 +268,7 @@ const AssemblyConfigurationPanel: React.FC<AssemblyConfigurationPanelProps> = ({
                     aria-label={t('assembly.config.removeRow', { designation: r.designation })}
                     data-testid={`asm-config-remove-row-${i}`}
                     disabled={disabled}
-                    onClick={() => onSetTable(removeRow(input, i))}
+                    onClick={() => editOfRow(r.designation, removeRowOf)}
                   >
                     ×
                   </button>
@@ -263,7 +279,7 @@ const AssemblyConfigurationPanel: React.FC<AssemblyConfigurationPanelProps> = ({
         </table>
       </div>
       <div className="pm-config-actions">
-        <button type="button" data-testid="asm-config-add-row" disabled={disabled} onClick={() => onSetTable(addRow(input))}>
+        <button type="button" data-testid="asm-config-add-row" disabled={disabled} onClick={() => onSetTable((t) => addRow(t))}>
           {t('assembly.config.addRow')}
         </button>
         <select
@@ -285,7 +301,7 @@ const AssemblyConfigurationPanel: React.FC<AssemblyConfigurationPanelProps> = ({
           disabled={disabled || !newColumn}
           onClick={() => {
             const c = assemblyColumnFromKey(newColumn);
-            if (c) onSetTable(addColumn(input, c));
+            if (c) onSetTable((t) => addColumnOnce(t, c));
             setNewColumn('');
           }}
         >

@@ -7,6 +7,8 @@
 
 #include <bendcore/assembly_v2/assembly_document.hpp>
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <set>
@@ -278,6 +280,9 @@ struct ComponentOps {
         // The moved occurrence is still in its old parent while the references are rewritten.
         OccurrenceId moved = 0;
         DefinitionId newParentDefinition = 0;
+        // World poses of the old and the new parent (identity for the top level).
+        Transform oldParentWorld = Transform::identity();
+        Transform newParentWorld = Transform::identity();
     };
 
     // relTo for the new path of a move (the moved occurrence already belongs to its new parent).
@@ -293,6 +298,84 @@ struct ComponentOps {
 
     static void rewriteAbsolute(OccurrencePath& p, const Rewrite& r) {
         if (startsWith(p, r.oldPath)) p = concat(r.newPath, tail(p, r.oldPath.size()));
+    }
+
+    // The component paths inside the parameters of a pipeline route or a harness (keys "component" with an
+    // array of ids: ports, the 3D sketch, the points of branches and junctions).
+    template <class Fn>
+    static bool forEachJsonPath(nlohmann::json& j, const Fn& fn) {
+        bool changed = false;
+        if (j.is_object() || j.is_array())
+            for (auto& item : j.items()) {
+                nlohmann::json& v = item.value();
+                if (j.is_object() && item.key() == "component" && v.is_array() &&
+                    std::all_of(v.begin(), v.end(), [](const nlohmann::json& id) { return id.is_number_unsigned(); })) {
+                    OccurrencePath p = v.get<OccurrencePath>();
+                    const OccurrencePath before = p;
+                    fn(p);
+                    if (p != before) {
+                        v = p;
+                        changed = true;
+                    }
+                } else {
+                    changed = forEachJsonPath(v, fn) || changed;
+                }
+            }
+        return changed;
+    }
+
+    // Every stored component path that starts at the root: sensors, measurements, display states,
+    // assembly features, hole series, pipeline routes and harnesses (mates and exploded views apart).
+    template <class Fn>
+    static void forEachStoredPath(Doc& d, const Fn& fn) {
+        for (AssemblySensor& s : d.sensors_) {
+            for (OccurrencePath& p : s.a) fn(p);
+            for (OccurrencePath& p : s.b) fn(p);
+        }
+        for (SavedAssemblyMeasurement& m : d.measurements_) {
+            fn(m.a.path);
+            if (m.b) fn(m.b->path);
+        }
+        for (DisplayState& st : d.displayStates_)
+            for (DisplayEntry& e : st.entries) fn(e.path);
+        for (AssemblyFeature& f : d.features_) {
+            for (OccurrencePath& p : f.targets) fn(p);
+            for (GeometryRef& g : f.edges) fn(g.path);
+            if (f.placement.face) fn(f.placement.face->path);
+        }
+        for (HoleSeries& h : d.series_) {
+            for (OccurrencePath& p : h.spec.parts) fn(p);
+            if (h.spec.start.face) fn(h.spec.start.face->path);
+            for (HoleSeriesMember& m : h.members) fn(m.path);
+        }
+        const auto params = [&](std::string& text) {
+            nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
+            if (!j.is_discarded() && forEachJsonPath(j, fn)) text = j.dump();
+        };
+        for (PipeRouteRecord& r : d.pipeRoutes_) params(r.params);
+        for (HarnessRecord& r : d.harnesses_) params(r.params);
+    }
+
+    // The components of a dissolved shared subassembly are copies with new ids: the references of the
+    // parents to the components of this occurrence follow the copies.
+    static void remapCopies(Doc& d, const OccurrencePath& path, const std::map<OccurrenceId, OccurrenceId>& ids) {
+        const auto remapFrom = [&](OccurrencePath& p, const OccurrencePath& sub) {
+            if (p.size() > sub.size() && startsWith(p, sub))
+                if (auto it = ids.find(p[sub.size()]); it != ids.end()) p[sub.size()] = it->second;
+        };
+        // Mate lists of the root and of every definition above the subassembly, relative to each.
+        for (std::size_t level = 0; level < path.size(); ++level) {
+            const DefinitionId container = level == 0 ? d.root() : d.findOccurrence(path[level - 1])->definition;
+            const OccurrencePath rel = tail(path, level);
+            for (auto& [c, list] : lists(d))
+                if (c == container)
+                    for (DocumentMate& m : *list)
+                        for (std::size_t k = 0; k < m.spec.sideCount(); ++k) remapFrom(m.spec.side(k).path, rel);
+        }
+        forEachStoredPath(d, [&](OccurrencePath& p) { remapFrom(p, path); });
+        for (ExplodedView& v : d.views_)
+            for (ExplodeStep& s : v.steps)
+                for (OccurrencePath& p : s.nested) remapFrom(p, path);
     }
 
     // Rewrites the references to a moved component in mate lists, sensors, measurements and exploded views.
@@ -321,36 +404,213 @@ struct ComponentOps {
         }
         report.dropped.assign(dropped.begin(), dropped.end());
         if (!dropped.empty()) d.eraseMatesIf([&](const DocumentMate& m) { return dropped.count(m.id) > 0; });
-        for (AssemblySensor& s : d.sensors_) {
-            for (OccurrencePath& p : s.a) rewriteAbsolute(p, r);
-            for (OccurrencePath& p : s.b) rewriteAbsolute(p, r);
-        }
-        for (SavedAssemblyMeasurement& m : d.measurements_) {
-            rewriteAbsolute(m.a.path, r);
-            if (m.b) rewriteAbsolute(m.b->path, r);
-        }
-        for (DisplayState& st : d.displayStates_)
-            for (DisplayEntry& e : st.entries) rewriteAbsolute(e.path, r);
-        for (ExplodedView& v : d.views_)
-            for (ExplodeStep& s : v.steps) {
-                if (r.oldPath.size() == 1) {
-                    auto it = std::find(s.occurrences.begin(), s.occurrences.end(), r.oldPath[0]);
-                    if (it != s.occurrences.end()) {
-                        s.occurrences.erase(it);
-                        if (r.newPath.size() == 1) s.occurrences.push_back(r.newPath[0]);
-                        else s.nested.push_back(r.newPath);
-                    }
-                }
-                for (OccurrencePath& p : s.nested) rewriteAbsolute(p, r);
-                for (auto it = s.nested.begin(); it != s.nested.end();) {
-                    if (it->size() == 1) {
-                        s.occurrences.push_back((*it)[0]);
-                        it = s.nested.erase(it);
-                    } else {
-                        ++it;
-                    }
+        forEachStoredPath(d, [&](OccurrencePath& p) { rewriteAbsolute(p, r); });
+        for (ExplodedView& v : d.views_) rewriteSteps(v, r);
+    }
+
+    // The parameters of a step as they act in the world on an occurrence whose parent stands at `parent`.
+    static ExplodeStep inWorld(ExplodeStep s, const Transform& parent) {
+        s.direction = parent.rotation * s.direction;
+        s.axis = parent.rotation * s.axis;
+        s.pivot = parent.applyToPoint(s.pivot);
+        return s;
+    }
+
+    static bool sameMotion(const ExplodeStep& a, const ExplodeStep& b) {
+        constexpr double tol = 1e-9;
+        if (a.kind == ExplodeKind::Linear) return (a.direction - b.direction).norm() < tol;
+        return (a.axis - b.axis).norm() < tol && (a.pivot - b.pivot).norm() < tol;
+    }
+
+    // Exploded-view steps of the moved component: it keeps its motion in the world. When the frame of
+    // its step would now turn the motion (a turned new or old parent), the component gets a step of
+    // its own with the world parameters.
+    static void rewriteSteps(ExplodedView& v, const Rewrite& r) {
+        for (std::size_t i = 0; i < v.steps.size(); ++i) {
+            ExplodeStep& s = v.steps[i];
+            const bool wasTop = r.oldPath.size() == 1 &&
+                                std::find(s.occurrences.begin(), s.occurrences.end(), r.oldPath[0]) != s.occurrences.end();
+            const bool wasNested =
+                r.oldPath.size() > 1 && std::find(s.nested.begin(), s.nested.end(), r.oldPath) != s.nested.end();
+            // Entries below the moved component keep their parents' world poses: only the path changes.
+            for (OccurrencePath& p : s.nested)
+                if (p != r.oldPath) rewriteAbsolute(p, r);
+            if (!wasTop && !wasNested) continue;
+
+            const bool local = s.frame == ExplodeFrame::Parent;
+            const ExplodeStep world = wasNested && local ? inWorld(s, r.oldParentWorld) : s;
+            const bool nowNested = r.newPath.size() > 1;
+            const ExplodeStep now = nowNested && local ? inWorld(s, r.newParentWorld) : s;
+            const bool keeps = sameMotion(world, now);
+
+            if (wasTop) s.occurrences.erase(std::find(s.occurrences.begin(), s.occurrences.end(), r.oldPath[0]));
+            else s.nested.erase(std::find(s.nested.begin(), s.nested.end(), r.oldPath));
+            ExplodeStep* target = &s;
+            if (!keeps) {
+                const bool alone = s.occurrences.empty() && s.nested.empty();
+                ExplodeStep own = world;
+                own.frame = ExplodeFrame::World;
+                own.occurrences.clear();
+                own.nested.clear();
+                if (alone) {
+                    s = std::move(own);
+                } else {
+                    v.steps.insert(v.steps.begin() + static_cast<std::ptrdiff_t>(i) + 1, std::move(own));
+                    target = &v.steps[++i];
                 }
             }
+            if (nowNested) target->nested.push_back(r.newPath);
+            else target->occurrences.push_back(r.newPath[0]);
+        }
+    }
+
+    // ---- stored positions of the inactive configurations
+
+    // The column value a configuration gives to a Fixed or Placement column of `id`, applied to a
+    // probe copy of the document (the cell of the row, else the base value).
+    static std::optional<Occurrence> columnState(const Doc& d, Doc& probe, const std::string& key, OccurrenceId id) {
+        std::optional<Occurrence> out;
+        const auto row = d.configurations_.rowOf(key);
+        for (std::size_t k = 0; k < d.configurations_.columns.size(); ++k) {
+            const AssemblyConfigurationColumn& c = d.configurations_.columns[k];
+            if (c.target != id || (c.kind != AssemblyColumnKind::Fixed && c.kind != AssemblyColumnKind::Placement)) continue;
+            std::string value = row ? d.configurations_.rows[*row].cells[k] : std::string();
+            if (value.empty() && k < d.configurationBase_.size()) value = d.configurationBase_[k];
+            if (value.empty()) continue;
+            if (!out) *probe.findOccurrenceMutable(id) = *d.findOccurrence(id);
+            ConfigurationActivation report;
+            if (auto w = probe.writeColumnValue(c, value, {}, report); !w) continue;  // validated on setting the table
+            out = *probe.findOccurrence(id);
+        }
+        return out;
+    }
+
+    static bool hasPositionColumn(const Doc& d, OccurrenceId id) {
+        return std::any_of(d.configurations_.columns.begin(), d.configurations_.columns.end(), [&](const AssemblyConfigurationColumn& c) {
+            return c.target == id && (c.kind == AssemblyColumnKind::Fixed || c.kind == AssemblyColumnKind::Placement);
+        });
+    }
+
+    // The top-level occurrence `id` as configuration `key` places it: stored position, then columns.
+    static Occurrence topIn(const Doc& d, Doc& probe, const std::string& key, OccurrenceId id) {
+        Occurrence o = *d.findOccurrence(id);
+        if (auto it = d.configurationPlacements_.find(key); it != d.configurationPlacements_.end())
+            if (auto p = it->second.find(id); p != it->second.end()) o.placement = p->second;
+        if (auto it = d.configurationFlexPlacements_.find(key); it != d.configurationFlexPlacements_.end())
+            if (auto f = it->second.find(id); f != it->second.end())
+                for (const auto& [path, pose] : f->second) o.flexComponents[path] = pose;
+        if (auto c = columnState(d, probe, key, id)) {
+            for (std::size_t k = 0; k < d.configurations_.columns.size(); ++k) {
+                const AssemblyConfigurationColumn& col = d.configurations_.columns[k];
+                if (col.target != id) continue;
+                if (col.kind == AssemblyColumnKind::Placement) o.placement = c->placement;
+                if (col.kind == AssemblyColumnKind::Fixed) o.fixed = c->fixed;
+            }
+        }
+        return o;
+    }
+
+    // Position of the moved component and of its parts in an inactive configuration.
+    struct KeptState {
+        std::string key;  // designation, "" - the base values
+        Transform world;  // the component
+        std::vector<Leaf> leaves;
+    };
+
+    static std::vector<KeptState> keptStates(const Doc& d, const OccurrencePath& source, const Captured& cap) {
+        const OccurrenceId topId = source[0];
+        std::set<std::string> keys;
+        for (const auto& [key, placements] : d.configurationPlacements_)
+            if (placements.count(topId)) keys.insert(key);
+        for (const auto& [key, flex] : d.configurationFlexPlacements_)
+            if (flex.count(topId)) keys.insert(key);
+        if (hasPositionColumn(d, topId)) {
+            keys.insert(std::string());
+            for (const AssemblyConfiguration& row : d.configurations_.rows) keys.insert(row.designation);
+        }
+        keys.erase(d.configurations_.active);
+        std::vector<KeptState> out;
+        if (keys.empty()) return out;
+        Doc probe = d;
+        const Occurrence* current = d.findOccurrence(topId);
+        for (const std::string& key : keys) {
+            const Occurrence top = topIn(d, probe, key, topId);
+            KeptState k;
+            k.key = key;
+            const OccurrencePath below = tail(source, 1);
+            const auto poseOf = [&](const OccurrencePath& rel) {
+                auto it = top.flexComponents.find(rel);
+                if (it != top.flexComponents.end()) return it->second;
+                FlexiblePose pose;
+                pose.placement = d.flexiblePlacementOf(*current, rel);
+                return pose;
+            };
+            k.world = top.placement * chain(d, below);
+            for (const Leaf& l : cap.leaves) {
+                Leaf state = l;
+                if (top.flexible && !(source.size() == 1 && cap.isPart)) {
+                    const FlexiblePose pose = poseOf(concat(below, l.rel));
+                    state.world = top.placement * pose.placement;
+                    state.fixed = pose.fixed;
+                } else {
+                    state.world = k.world * chain(d, l.rel);
+                    if (source.size() == 1 && cap.isPart) state.fixed = top.fixed;
+                }
+                k.leaves.push_back(std::move(state));
+            }
+            if (cap.isPart && !k.leaves.empty()) k.world = k.leaves[0].world;
+            out.push_back(std::move(k));
+        }
+        return out;
+    }
+
+    // Writes the kept positions under the new path; returns what the new parent cannot express.
+    static std::vector<std::string> restoreStates(Doc& d, const std::vector<KeptState>& states, const OccurrencePath& newAbs) {
+        std::vector<std::string> lost;
+        if (states.empty()) return lost;
+        const OccurrenceId x = newAbs.back();
+        const bool destRoot = newAbs.size() == 1;
+        const Occurrence destTop = *d.findOccurrence(newAbs[0]);
+        Doc probe = d;
+        for (const KeptState& k : states) {
+            if (destRoot) {
+                const Occurrence* o = d.findOccurrence(x);
+                d.configurationPlacements_[k.key][x] = k.world;
+                if (o->flexible) {
+                    auto& poses = d.configurationFlexPlacements_[k.key][x];
+                    for (const Leaf& l : k.leaves) {
+                        FlexiblePose pose;
+                        pose.placement = k.world.inverse() * l.world;
+                        pose.placement.rotation.normalize();
+                        pose.fixed = l.fixed;
+                        poses[l.rel] = pose;
+                    }
+                } else if (!k.leaves.empty() && d.definitions_[o->definition].kind == DefinitionKind::Part &&
+                           k.leaves[0].fixed != o->fixed) {
+                    lost.push_back(k.key);
+                }
+                continue;
+            }
+            const Occurrence top = topIn(d, probe, k.key, newAbs[0]);
+            if (destTop.flexible) {
+                d.configurationPlacements_[k.key].emplace(newAbs[0], top.placement);
+                auto& poses = d.configurationFlexPlacements_[k.key][newAbs[0]];
+                for (const Leaf& l : k.leaves) {
+                    FlexiblePose pose;
+                    pose.placement = top.placement.inverse() * l.world;
+                    pose.placement.rotation.normalize();
+                    pose.fixed = l.fixed;
+                    poses[concat(tail(newAbs, 1), l.rel)] = pose;
+                }
+                continue;
+            }
+            const Transform component = top.placement * chain(d, tail(newAbs, 1));
+            const bool differs = std::any_of(k.leaves.begin(), k.leaves.end(), [&](const Leaf& l) {
+                return l.fixed || poseDeviation(component * chain(d, l.rel), l.world) > kKeepTolerance;
+            });
+            if (differs) lost.push_back(k.key);
+        }
+        return lost;
     }
 
     static void dropConfigurationPositions(Doc& d, OccurrenceId id) {
@@ -407,11 +667,20 @@ struct ComponentOps {
         if (!destRoot && !destFlexible && cap.flexibleSource && !cap.isPart)
             return Error{ErrorCode::InvalidInput, "'" + xo->name + "' is a flexible subassembly: it can move only into a flexible subassembly or the top level"};
 
+        if (!destRoot && std::any_of(d.connectors_.begin(), d.connectors_.end(),
+                                     [&](const ConnectorRecord& r) { return r.occurrence == x; }))
+            return Error{ErrorCode::InvalidInput, "'" + xo->name + "' is a connector of the harness wiring: connectors stay at the top level"};
+
         const Transform parentWorld = destRoot ? Transform::identity() : d.worldPlacement(newParent).value();
         const Transform newLocal = parentWorld.inverse() * cap.world;
 
+        // The stored positions of the inactive configurations are read before the structure changes.
+        d.captureConfiguration();
+        const std::vector<KeptState> states = keptStates(d, source, cap);
+        const Transform oldParentWorld = oldParent.empty() ? Transform::identity() : d.worldPlacement(oldParent).value();
+
         MoveToParentReport report;
-        rewriteReferences(d, {source, newAbs, x, pnew}, report);
+        rewriteReferences(d, {source, newAbs, x, pnew, oldParentWorld, parentWorld}, report);
 
         // Structure.
         Occurrence moved = *xo;
@@ -458,6 +727,20 @@ struct ComponentOps {
                              "moving '" + xo->name + "' would change the position of a component inside it: make the target subassembly flexible"};
 
         dropConfigurationPositions(d, x);
+        report.lostConfigurations = restoreStates(d, states, newAbs);
+        if (!destRoot) {
+            // Fixed and Placement columns exist for top-level occurrences only: their values are
+            // now kept as stored positions.
+            for (std::size_t k = d.configurations_.columns.size(); k-- > 0;) {
+                const AssemblyConfigurationColumn& c = d.configurations_.columns[k];
+                if (c.target != x || (c.kind != AssemblyColumnKind::Fixed && c.kind != AssemblyColumnKind::Placement)) continue;
+                d.configurations_.columns.erase(d.configurations_.columns.begin() + static_cast<std::ptrdiff_t>(k));
+                for (AssemblyConfiguration& row : d.configurations_.rows)
+                    if (k < row.cells.size()) row.cells.erase(row.cells.begin() + static_cast<std::ptrdiff_t>(k));
+                if (k < d.configurationBase_.size())
+                    d.configurationBase_.erase(d.configurationBase_.begin() + static_cast<std::ptrdiff_t>(k));
+            }
+        }
         d.pruneConfigurationColumns();
         report.path = newAbs;
         report.placement = moved.placement;
@@ -510,12 +793,15 @@ struct ComponentOps {
         if (flexible)
             if (auto s = d.setOccurrenceFlexible(occ.value(), true); !s) return s.error();
         const OccurrencePath target = concat(prefix, {occ.value()});
+        std::set<std::string> lost;
         for (const OccurrencePath& p : spec.components) {
             auto r = move(d, p, target);
             if (!r) return r.error();
+            lost.insert(r.value().lostConfigurations.begin(), r.value().lostConfigurations.end());
         }
 
         FormSubassemblyReport report;
+        report.lostConfigurations.assign(lost.begin(), lost.end());
         report.occurrence = occ.value();
         report.definition = def.value();
         report.flexible = flexible;
@@ -607,6 +893,7 @@ struct ComponentOps {
                     return Error{ErrorCode::InvalidInput, "'" + no->name + "' is referenced by rigid mate " + std::to_string(m.id)};
 
         DissolveReport report;
+        const DefinitionId original = no->definition;
         DefinitionId sub = no->definition;
         std::size_t uses = 0;
         for (const Definition& def : d.definitions_)
@@ -632,6 +919,25 @@ struct ComponentOps {
                 keys[k] = pose;
             }
             o->flexComponents = std::move(keys);
+            remapCopies(d, path, ids);
+            const auto remap = [&](OccurrencePath k) {
+                if (!k.empty())
+                    if (auto it = ids.find(k[0]); it != ids.end()) k[0] = it->second;
+                return k;
+            };
+            for (auto& [key, flex] : d.configurationFlexPlacements_) {
+                auto it = flex.find(n);
+                if (it == flex.end()) continue;
+                std::map<OccurrencePath, FlexiblePose> remapped;
+                for (const auto& [path, pose] : it->second) remapped[remap(path)] = pose;
+                it->second = std::move(remapped);
+            }
+            // Without other users the source definition goes away: its table columns follow the copies.
+            if (uses == 1 && !derived)
+                for (AssemblyConfigurationColumn& c : d.configurations_.columns)
+                    if (c.kind == AssemblyColumnKind::Suppression || c.kind == AssemblyColumnKind::Configuration ||
+                        c.kind == AssemblyColumnKind::Color)
+                        if (auto it = ids.find(c.target); it != ids.end()) c.target = it->second;
             report.copied = true;
         }
 
@@ -656,6 +962,17 @@ struct ComponentOps {
             auto r = move(d, concat(path, {y}), prefix);
             if (!r) return r.error();
             report.occurrences.push_back(y);
+            for (const std::string& key : r.value().lostConfigurations)
+                if (std::find(report.lostConfigurations.begin(), report.lostConfigurations.end(), key) ==
+                    report.lostConfigurations.end())
+                    report.lostConfigurations.push_back(key);
+        }
+        // Assembly features that machined the whole subassembly machine its components now.
+        for (AssemblyFeature& f : d.features_) {
+            auto it = std::find(f.targets.begin(), f.targets.end(), path);
+            if (it == f.targets.end()) continue;
+            it = f.targets.erase(it);
+            for (OccurrenceId y : members) it = f.targets.insert(it, concat(prefix, {y})) + 1;
         }
         MateList& after = pd == d.root() ? d.mates_ : d.definitions_[pd].mates;
         for (DocumentMate& m : rigid) {
@@ -690,6 +1007,7 @@ struct ComponentOps {
                 for (auto it = top.flexComponents.begin(); it != top.flexComponents.end();)
                     it = pathHas(it->first, n) ? top.flexComponents.erase(it) : std::next(it);
         dropConfigurationPositions(d, n);
+        d.removeUnusedDefinitions({original, sub});
         syncAllFlexible(d);
         d.pruneConfigurationColumns();
         return report;

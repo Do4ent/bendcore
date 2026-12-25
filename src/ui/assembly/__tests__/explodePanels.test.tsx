@@ -66,7 +66,7 @@ describe('ExplodePanel', () => {
     fireEvent.click(screen.getByTestId('explode-create'));
     const view = onAddView.mock.calls[0][0];
     expect(view.steps[0]).toEqual({ occurrences: [1], kind: 'linear', direction: [0, 0, 1], distance: 50 });
-    expect(view.steps[1]).toEqual({ occurrences: [1], kind: 'radial', pivot: [0, 0, 0], axis: [0, 0, 1], distance: 50 });
+    expect(view.steps[1]).toEqual({ occurrences: [1], kind: 'radial', pivot: [0, 0, 0], axis: [0, 0, 1], distance: 50, reference: 'massCenter' });
   });
 
   it('automatic explode, animation and the lines of the shown view', () => {
@@ -93,7 +93,7 @@ describe('ExplodePanel', () => {
     );
     fireEvent.change(screen.getByTestId('explode-gap'), { target: { value: '12' } });
     fireEvent.click(screen.getByTestId('explode-auto-mates'));
-    expect(onAutoView).toHaveBeenCalledWith({ mode: 'mates', gap: 12, distance: 50, pivot: [0, 0, 0] });
+    expect(onAutoView).toHaveBeenCalledWith({ mode: 'mates', gap: 12, distance: 50, pivot: [0, 0, 0], axis: [0, 0, 1], avoidCollisions: true });
     fireEvent.click(screen.getByTestId('explode-auto-radial'));
     expect(onAutoView.mock.calls[1][0].mode).toBe('radial');
     fireEvent.click(screen.getByTestId('explode-play'));

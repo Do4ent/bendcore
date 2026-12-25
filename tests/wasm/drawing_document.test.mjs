@@ -417,6 +417,60 @@ describe('bendcore_drawing_wasm', () => {
     expectKernelError(() => drawing.describe(), 'Disposed', 'disposed');
   });
 
+  // Format v3: the drawing file keeps the exploded view of its assembly. The shaft of the unit goes
+  // 100 mm up, so the front view grows by exactly 100 mm of the model.
+  test(
+    'exploded assembly view is kept in the drawing file, follows undo and redo; a v2 file opens assembled',
+    { skip: fs.existsSync(path.join(argument('assembly-module', path.join(moduleDir, '../wasm_assembly')), 'bendcore_assembly.mjs')) ? false : 'no assembly module (--assembly-module)' },
+    async () => {
+      const dir = argument('assembly-module', path.join(moduleDir, '../wasm_assembly'));
+      const glue = await import(pathToFileURL(path.join(dir, 'bendcore_assembly.mjs')).href);
+      const asmApi = await import(pathToFileURL(path.join(dir, 'bendcore_assembly_api.mjs')).href);
+      const { buildShaftUnit } = await import(pathToFileURL(path.join(repo, 'tests/assembly-fixtures/shaft_unit.mjs')).href);
+      const unit = JSON.parse(buildShaftUnit(await asmApi.loadAssembly(glue.default)));
+      const shaft = unit.occurrences.find((o) => o.name.startsWith('Вал'));
+      unit.explodedViews = [{ name: 'Up', steps: [{ occurrences: [shaft.id], direction: [0, 0, 1], distance: 100 }] }];
+      const model = JSON.stringify(unit);
+      const drawing = kernel.createFromAssembly(model, { path: 'shaft_unit.bcasm.json' });
+      const height = (d, id) => {
+        const v = view(d.sheetPicture('S1'), id);
+        return (v.bounds.maxY - v.bounds.minY) / v.factor;
+      };
+      try {
+        const V = drawing.addView('S1', { kind: 'base', standard: 'front' });
+        const assembled = height(drawing, V);
+        drawing.setAssemblyExplode({ view: 0 });
+        assert.ok(Math.abs(height(drawing, V) - assembled - 100) < 0.05, `${assembled} -> ${height(drawing, V)}`);
+        drawing.undo();
+        assert.equal(drawing.describe().assemblyExplode, null);
+        assert.ok(Math.abs(height(drawing, V) - assembled) < 0.05);
+        drawing.redo();
+        assert.deepEqual(drawing.describe().assemblyExplode, { name: 'Up', view: 0 });
+        assert.ok(Math.abs(height(drawing, V) - assembled - 100) < 0.05);
+
+        const file = JSON.parse(drawing.save());
+        assert.ok(file.version >= 3);
+        assert.deepEqual(file.settings.assemblyExplode, { name: 'Up', index: 0 });
+        const loaded = kernel.load(JSON.stringify(file), model);
+        try {
+          assert.ok(Math.abs(height(loaded.drawing, V) - assembled - 100) < 0.05);
+        } finally {
+          (loaded.drawing).dispose();
+        }
+        delete file.settings.assemblyExplode;
+        file.version = 2;
+        const old = kernel.load(JSON.stringify(file), model);
+        try {
+          assert.ok(Math.abs(height(old.drawing, V) - assembled) < 0.05);
+        } finally {
+          (old.drawing).dispose();
+        }
+      } finally {
+        drawing.dispose();
+      }
+    },
+  );
+
   // Positions ГОСТ 2.109 on the drawing of the shaft unit (tests/assembly-fixtures/shaft_unit.mjs,
   // made with the assembly module): two parts and three kinds of standard items — five positions.
   const assemblyDir = argument('assembly-module', path.join(moduleDir, '../wasm_assembly'));

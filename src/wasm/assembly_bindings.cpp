@@ -1818,6 +1818,8 @@ val stateToJs(const Session& s) {
             y.set("pivot", jsVec(st.pivot));
             y.set("axis", jsVec(st.axis));
             y.set("angle", st.angle * 180.0 / kPi);  // degrees
+            y.set("frame", std::string(a::toString(st.frame)));
+            y.set("reference", std::string(a::toString(st.reference)));
             steps.call<void>("push", y);
         }
         x.set("steps", steps);
@@ -5344,6 +5346,7 @@ val asmFormSubassembly(std::uint32_t handle, val spec) {
         out.set("flexible", rep.flexible);
         out.set("internalMates", idArray(rep.internalMates));
         out.set("externalMates", idArray(rep.externalMates));
+        out.set("lostConfigurations", stringArray(rep.lostConfigurations));
         return success(out);
     });
 }
@@ -5358,6 +5361,7 @@ val asmDissolveSubassembly(std::uint32_t handle, val path) {
         out.set("occurrences", idArray(rep.occurrences));
         out.set("mates", idArray(rep.mates));
         out.set("copied", rep.copied);
+        out.set("lostConfigurations", stringArray(rep.lostConfigurations));
         return success(out);
     });
 }
@@ -5375,6 +5379,7 @@ val asmMoveToParent(std::uint32_t handle, val spec) {
         out.set("placement", transformToJs(rep.placement));
         out.set("rewritten", idArray(rep.rewritten));
         out.set("dropped", idArray(rep.dropped));
+        out.set("lostConfigurations", stringArray(rep.lostConfigurations));
         return success(out);
     });
 }
@@ -5636,6 +5641,17 @@ a::ExplodedView explodedViewFromJs(const a::AssemblyDocument& doc, const val& sp
             step.axis.normalize();
             if (step.kind == a::ExplodeKind::Rotate) step.angle = requireNumber(st["angle"], what + ".angle") * kPi / 180.0;
         }
+        // New steps: nested occurrences move in the frame of their parent, radial steps from the centre of
+        // mass. The views returned to the page carry both keys, so editing a view keeps those of its steps.
+        const std::string frame = optionalString(st, "frame", "parent", what);
+        const auto fr = a::explodeFrameFromString(frame);
+        if (!fr) throw InputError(what + ".frame: unknown frame '" + frame + "' (world, parent)");
+        step.frame = *fr;
+        const std::string reference =
+            optionalString(st, "reference", step.kind == a::ExplodeKind::Radial ? "massCenter" : "boxCenter", what);
+        const auto ref = a::explodeReferenceFromString(reference);
+        if (!ref) throw InputError(what + ".reference: unknown reference '" + reference + "' (boxCenter, massCenter)");
+        step.reference = *ref;
         if (step.occurrences.empty() && step.nested.empty())
             throw InputError(what + ".occurrences or .nested must not be empty");
         view.steps.push_back(std::move(step));
@@ -5681,6 +5697,8 @@ val explodedViewToJs(const a::ExplodedView& v) {
         y.set("pivot", jsVec(st.pivot));
         y.set("axis", jsVec(st.axis));
         y.set("angle", st.angle * 180.0 / kPi);
+        y.set("frame", std::string(a::toString(st.frame)));
+        y.set("reference", std::string(a::toString(st.reference)));
         steps.call<void>("push", y);
     }
     x.set("steps", steps);
@@ -5694,8 +5712,9 @@ val explodedViewToJs(const a::ExplodedView& v) {
     return x;
 }
 
-// Explode by the mates: {mode?: 'mates' | 'radial', gap?, minDistance?, pivot?, axis?, distance?, name?} → the
-// view (not added: pass it to addExplodedView).
+// Explode by the mates: {mode?: 'mates' | 'radial', gap?, minDistance?, pivot?, axis?, distance?, name?,
+// avoidCollisions?} → the view (not added: pass it to addExplodedView) with `pathCollisions`
+// [{a, b, progress, final}]: the intersections avoidCollisions could not remove.
 val asmAutoExplodedView(std::uint32_t handle, val options) {
     return withSession(handle, [&](Session& s) {
         a::AutoExplodeOptions o;
@@ -5709,8 +5728,21 @@ val asmAutoExplodedView(std::uint32_t handle, val options) {
             o.axis = optionalVec3(options, "axis", o.axis, "options");
             o.radialDistance = optionalNumber(options, "distance", o.radialDistance, "options");
             o.name = optionalString(options, "name", o.name, "options");
+            o.avoidCollisions = optionalBool(options, "avoidCollisions", false, "options");
         }
-        return success(explodedViewToJs(take(a::autoExplodedView(s.history.document(), o))));
+        std::vector<a::ExplodePathCollision> collisions;
+        val view = explodedViewToJs(take(a::autoExplodedView(s.history.document(), o, &collisions)));
+        val list = val::array();
+        for (const a::ExplodePathCollision& c : collisions) {
+            val x = val::object();
+            x.set("a", idArray(c.a));
+            x.set("b", idArray(c.b));
+            x.set("progress", c.progress);
+            x.set("final", c.final);
+            list.call<void>("push", x);
+        }
+        view.set("pathCollisions", list);
+        return success(view);
     });
 }
 

@@ -1501,9 +1501,15 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       setSelComponents([]);
       setSelectedNested(null);
       setSelectedComponent(r.occurrence);
-      setNotice(t('assembly.ops.sub.formed', { inner: r.internalMates.length, outer: r.externalMates.length }));
+      setNotice(withLost(t('assembly.ops.sub.formed', { inner: r.internalMates.length, outer: r.externalMates.length }), r.lostConfigurations));
     });
   };
+
+  // Appends the configurations whose positions the new parent could not keep.
+  const withLost = (message: string, lost: string[]) =>
+    lost.length === 0
+      ? message
+      : `${message}. ${t('assembly.ops.lostConfigurations', { list: lost.map((k) => k || t('assembly.config.base')).join(', ') })}`;
 
   const onDissolveSubassembly = (path: number[]) => {
     let report: DissolveReport | null = null;
@@ -1515,7 +1521,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       setSelComponents([]);
       setSelectedNested(null);
       setSelectedComponent(null);
-      setNotice(t('assembly.ops.sub.dissolved', { n: r.occurrences.length, m: r.mates.length }));
+      setNotice(withLost(t('assembly.ops.sub.dissolved', { n: r.occurrences.length, m: r.mates.length }), r.lostConfigurations));
     });
   };
 
@@ -1528,7 +1534,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       const r = report as MoveToParentReport;
       setSelectedNested(r.path.length > 1 ? r.path : null);
       setSelectedComponent(r.path[0]);
-      setNotice(t('assembly.ops.level.moved', { n: r.rewritten.length, m: r.dropped.length }));
+      setNotice(withLost(t('assembly.ops.level.moved', { n: r.rewritten.length, m: r.dropped.length }), r.lostConfigurations));
     });
   };
 
@@ -2732,15 +2738,22 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               }}
               onAutoView={(options) => {
                 let index = -1;
+                let collisions = 0;
                 void run(async (d) => {
                   const auto = await d.autoExplodedView({
                     mode: options.mode,
                     gap: options.gap,
                     distance: options.distance,
-                    ...(options.mode === 'radial' ? { pivot: options.pivot } : {}),
+                    avoidCollisions: options.avoidCollisions,
+                    ...(options.mode === 'radial' ? { pivot: options.pivot, axis: options.axis } : {}),
                   });
+                  collisions = auto.pathCollisions.length;
                   index = await d.addExplodedView(auto);
-                }).then((ok) => ok && onExplode(index, 0));
+                }).then((ok) => {
+                  if (!ok) return;
+                  onExplode(index, 0);
+                  if (collisions > 0) setNotice(t('assembly.explode.collisions', { n: collisions }));
+                });
               }}
               onAddView={(view) => {
                 let index = -1;
@@ -3057,9 +3070,10 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               state={state}
               activation={activation}
               disabled={state.dragging !== null}
-              onSetTable={(table) => {
+              onSetTable={(change) => {
                 setActivation(null);
-                void run((d) => d.setConfigurationTable(table));
+                // The edit is applied when its turn in the queue comes, to the table as it is then.
+                void run(async (d) => d.setConfigurationTable(change(assemblyTableInput(await d.configurationTable()))));
               }}
               onActivate={(designation) =>
                 void run(async (d) => {

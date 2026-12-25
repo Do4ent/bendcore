@@ -211,6 +211,17 @@ struct AssemblySnapshotOptions {
 Result<ModelSnapshot> snapshotAssembly(std::shared_ptr<const assembly_v2::AssemblyDocument> document,
                                        const AssemblySnapshotOptions& options);
 
+// The exploded view an assembly drawing shows, as kept in the drawing file (format v3).
+struct AssemblyExplodeSetting {
+    std::string name;                // name of the view in the assembly document
+    std::uint32_t index = 0;         // its index when it was chosen (used when the name is not found)
+    std::optional<double> progress;  // empty - the full course of the view
+};
+// Snapshot options of the stored view: found by name (the one at `index` first), then by index. A view
+// that no longer exists gives the assembled state and a warning.
+AssemblySnapshotOptions assemblyExplodeOptions(const assembly_v2::AssemblyDocument& document,
+                                               const std::optional<AssemblyExplodeSetting>& setting, std::vector<std::string>& warnings);
+
 using ModelLoader = std::function<Result<ModelSnapshot>(const ModelLink&)>;
 
 // Загрузка модели по ModelLink::path относительно baseDirectory: деталь — JSON документа
@@ -531,6 +542,8 @@ struct DrawingSettings {
     // Масса деталей в графе «Примечание» спецификации сборки (SpecificationSettings::massInNote
     // документа спецификации сеанса берётся отсюда — настройка хранится в файле чертежа).
     bool specificationMassInNote = false;
+    // Assembly drawing drawn exploded (v3); empty - the assembled state.
+    std::optional<AssemblyExplodeSetting> assemblyExplode;
 };
 
 // ---------------------------------------------------------------- результат обновления
@@ -679,7 +692,8 @@ public:
     // Версия 2: модель — объект {kind, path, resultHash, revision, properties}, формат листа —
     // объект; версия 1 (миграция при чтении): модель — строка пути + "modelKind", формат —
     // строка «A3L»/«A4P», ссылки размеров — только имена.
-    static constexpr int kFormatVersion = 2;
+    // v3 - settings.assemblyExplode: the exploded view of an assembly drawing.
+    static constexpr int kFormatVersion = 3;
 
     ModelLink& model() { return model_; }
     const ModelLink& model() const { return model_; }

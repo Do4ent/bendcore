@@ -95,6 +95,7 @@ test('rotation step, lines, animation, automatic explode, display state, level-2
   await expect.poll(async () => (await pageState(page)).state?.explodedViews.length).toBe(2);
   await expect.poll(async () => (await pageState(page)).explode.view).toBe(1);
   expect((await pageState(page)).state!.explodedViews[1].steps[0].kind).toBe('radial');
+  expect((await pageState(page)).state!.explodedViews[1].steps[0].reference).toBe('massCenter');
   await page.getByTestId('explode-slider').fill('1');
   await expect.poll(async () => positionOf(await pageState(page), second.id).some((v, k) => Math.abs(v - p0[k]) > 1)).toBe(true);
 

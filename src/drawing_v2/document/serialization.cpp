@@ -467,6 +467,10 @@ Result<std::string> DrawingDocument::toJson() const {
     if (settings_.specificationMassInNote) j["settings"]["specificationMassInNote"] = true;
     if (settings_.zones.enabled || settings_.zones.fieldLength != kZoneFieldLength)
         j["settings"]["zones"] = {{"enabled", settings_.zones.enabled}, {"fieldLength", settings_.zones.fieldLength}};
+    if (const auto& e = settings_.assemblyExplode) {
+        j["settings"]["assemblyExplode"] = {{"name", e->name}, {"index", e->index}};
+        if (e->progress) j["settings"]["assemblyExplode"]["progress"] = *e->progress;
+    }
     json sheets = json::array();
     for (const SheetDef& s : sheets_) {
         json js;
@@ -678,6 +682,21 @@ Result<DrawingDocument> DrawingDocument::fromJson(std::string_view text, int* lo
                 d.settings_.group.headers = g.value("headers", std::map<std::string, std::string>{});
             }
             d.settings_.specificationMassInNote = flag(s, "specificationMassInNote", false);
+            if (s.contains("assemblyExplode")) {
+                if (version < 3) fail("the exploded view of the assembly needs format version 3");
+                const json& e = s.at("assemblyExplode");
+                if (!e.is_object()) fail("'assemblyExplode' must be an object");
+                AssemblyExplodeSetting setting;
+                setting.name = str(e, "name");
+                const int index = integer(e, "index", 0);
+                if (index < 0) fail("assemblyExplode: the view index must not be negative");
+                setting.index = static_cast<std::uint32_t>(index);
+                if (e.contains("progress")) {
+                    setting.progress = num(e, "progress", 0.0);
+                    if (!(*setting.progress >= 0.0)) fail("assemblyExplode: the progress must not be negative");
+                }
+                d.settings_.assemblyExplode = std::move(setting);
+            }
             if (s.contains("zones")) {
                 const json& z = s.at("zones");
                 if (!z.is_object()) fail("'zones' must be an object");

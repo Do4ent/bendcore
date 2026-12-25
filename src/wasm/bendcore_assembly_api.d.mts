@@ -863,6 +863,8 @@ export interface FormSubassemblyReport {
   flexible: boolean;
   internalMates: number[];
   externalMates: number[];
+  /** See MoveToParentReport.lostConfigurations. */
+  lostConfigurations: string[];
 }
 
 export interface DissolveReport {
@@ -870,6 +872,7 @@ export interface DissolveReport {
   mates: number[];
   /** The components are copies (the definition stays for other occurrences or comes from a file). */
   copied: boolean;
+  lostConfigurations: string[];
 }
 
 export interface MoveToParentReport {
@@ -877,6 +880,8 @@ export interface MoveToParentReport {
   placement: Placement;
   rewritten: number[];
   dropped: number[];
+  /** Inactive configurations ('' - base values) whose positions the rigid new parent cannot keep. */
+  lostConfigurations: string[];
 }
 
 /** A mate of a copy that still needs new references on its free sides. */
@@ -929,6 +934,10 @@ export interface ExplodeStep {
   axis?: Vec3;
   /** rotate: degrees. */
   angle?: number;
+  /** Coordinate system of direction, pivot and axis for nested occurrences. Default of a new step: 'parent'. */
+  frame?: 'world' | 'parent';
+  /** radial: the reference point. Default of a new step: 'massCenter'. */
+  reference?: 'boxCenter' | 'massCenter';
 }
 
 export interface ExplodeAnimation {
@@ -2123,7 +2132,11 @@ export class AssemblyDocumentHandle {
     axis?: Vec3;
     distance?: number;
     name?: string;
-  }): ExplodedView;
+    /** Increase the distances until the exploded parts do not intersect. */
+    avoidCollisions?: boolean;
+  }): ExplodedView & {
+    pathCollisions: { a: number[]; b: number[]; progress: number; final: boolean }[];
+  };
   explodeLines(options: { view: number; progress?: number; extension?: number; arcSegments?: number }): ExplodeLine[];
   explodeAnimation(options: { view: number; fps?: number; assemble?: boolean }): {
     frames: number[];

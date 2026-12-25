@@ -257,3 +257,39 @@ test('alignment by faces moves the component and adds no mate', () => {
     doc.dispose();
   }
 });
+
+// v34: the positions of the inactive configurations survive restructuring. The shaft stands at
+// x = 40 (base), 90 (01), 160 (02) before and after forming and dissolving a flexible subassembly.
+test('positions of inactive configurations follow the component; a rigid parent names what it cannot keep', () => {
+  const { doc, shaft, block } = build('Configured');
+  try {
+    doc.setConfigurationTable({ columns: [], rows: [{ designation: '01', name: '', cells: [] }, { designation: '02', name: '', cells: [] }], active: '' });
+    for (const [name, dx] of [['01', 50], ['02', 70]]) {
+      doc.activateConfiguration(name);
+      doc.moveComponents({ components: [[shaft]], kind: 'translate', delta: [dx, 0, 0], solve: false });
+    }
+    doc.activateConfiguration('');
+    const x = (path, name) => {
+      doc.activateConfiguration(name);
+      return poses(doc).get(path.join('/')).position[0];
+    };
+    const expectX = (path, what) => {
+      for (const [name, want] of [['01', 90], ['02', 160], ['', 40]]) assert.ok(near(x(path, name), want, 1e-9), `${what} ${name}`);
+    };
+    expectX([shaft], 'before');
+    const formed = doc.formSubassembly({ components: [[shaft]], name: 'Node', flexible: true });
+    assert.deepEqual(formed.lostConfigurations, []);
+    expectX([formed.occurrence, shaft], 'flexible');
+    const definitions = doc.state().definitions.length;
+    const dissolved = doc.dissolveSubassembly([formed.occurrence]);
+    assert.deepEqual(dissolved.lostConfigurations, []);
+    assert.equal(doc.state().definitions.length, definitions - 1, 'no empty definition is left');
+    expectX([shaft], 'dissolved');
+    doc.setOccurrence(block, { fixed: false });
+    const rigid = doc.formSubassembly({ components: [[block]], name: 'Rigid', flexible: false });
+    const moved = doc.moveToParent({ source: [shaft], parent: [rigid.occurrence] });
+    assert.deepEqual(moved.lostConfigurations, ['01', '02']);
+  } finally {
+    doc.dispose();
+  }
+});

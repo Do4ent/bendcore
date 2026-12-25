@@ -120,3 +120,32 @@ test('assembly configurations: grid, activation, BOM per configuration, CSV and 
   expect(s.configuration.active).toBe('-01');
   expect((await pageState(page)).error).toBeNull();
 });
+
+test('two cell edits made before the table comes back both stay', async ({ page }) => {
+  await page.goto('/');
+  await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
+  await page.getByTestId('insert-part-input').setInputFiles(fixture);
+  await expect.poll(async () => (await pageState(page)).state?.occurrences.length).toBe(1);
+  await page.getByTestId('insert-part-input').setInputFiles(fixture);
+  await expect.poll(async () => (await pageState(page)).state?.occurrences.length).toBe(2);
+  const [first, second] = (await pageState(page)).state!.occurrences;
+  await page.getByTestId('tab-configurations').click();
+  for (const [k, id] of [first.id, second.id].entries()) {
+    await page.getByTestId('asm-config-new-col').selectOption(`suppression:${id}`);
+    await page.getByTestId('asm-config-add-col').click();
+    await expect(page.getByTestId(`asm-config-col-${k}`)).toBeVisible();
+  }
+  await page.getByTestId('asm-config-add-row').click();
+  await expect(page.getByTestId('asm-config-cell-0-1')).toBeVisible();
+  // Both changes are made in one task of the page: the second one cannot see the table of the first.
+  await page.evaluate(() => {
+    for (const id of ['asm-config-cell-0-0', 'asm-config-cell-0-1']) {
+      const select = document.querySelector<HTMLSelectElement>(`[data-testid="${id}"]`)!;
+      select.value = '1';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  });
+  await expect(page.getByTestId('asm-config-cell-0-0')).toHaveValue('1');
+  await expect(page.getByTestId('asm-config-cell-0-1')).toHaveValue('1');
+  expect((await pageState(page)).error).toBeNull();
+});

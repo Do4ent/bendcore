@@ -336,6 +336,27 @@ Result<std::vector<ModelMeasurement>> assemblyMeasurements(const assembly_v2::As
 
 }  // namespace
 
+AssemblySnapshotOptions assemblyExplodeOptions(const assembly_v2::AssemblyDocument& document,
+                                               const std::optional<AssemblyExplodeSetting>& setting,
+                                               std::vector<std::string>& warnings) {
+    AssemblySnapshotOptions out;
+    if (!setting) return out;
+    const auto& views = document.explodedViews();
+    const auto named = [&](std::size_t i) { return i < views.size() && views[i].name == setting->name; };
+    std::optional<std::size_t> found;
+    if (named(setting->index)) found = setting->index;
+    for (std::size_t i = 0; !found && i < views.size(); ++i)
+        if (named(i)) found = i;
+    if (!found && setting->index < views.size()) found = setting->index;
+    if (!found) {
+        warnings.push_back("exploded view '" + setting->name + "' is not in the assembly: the drawing shows the assembled state");
+        return out;
+    }
+    out.explodedView = static_cast<std::uint32_t>(*found);
+    if (setting->progress) out.progress = *setting->progress;
+    return out;
+}
+
 Result<ModelSnapshot> snapshotAssembly(std::shared_ptr<const assembly_v2::AssemblyDocument> document) {
     return snapshotAssembly(std::move(document), AssemblySnapshotOptions{});
 }

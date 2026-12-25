@@ -636,9 +636,14 @@ TEST(PipingDocument, FollowsItsPortsInOneUndoStep) {
     group.name = "Узел";
     const auto formed = history.formSubassembly(group);
     ASSERT_TRUE(formed) << formed.error().message;
+    // The reference of the port follows the component into the subassembly (F2), the route stays built.
     status = p::routeStatus(history.document(), id.value());
-    EXPECT_TRUE(status.stale);
-    EXPECT_NE(status.error.find("another level"), std::string::npos) << status.error;
+    EXPECT_FALSE(status.stale) << status.error;
+    const json stored = json::parse(history.document().pipeRoutes().front().params);
+    const OccurrencePath nested{formed.value().occurrence, b.value()};
+    EXPECT_TRUE(stored.dump().find("\"component\":" + json(nested).dump()) != std::string::npos)
+        << stored.dump();
+    EXPECT_NEAR(pipe(history.document()), 900, 1e-6);
 
     // Routes stored without the key, and routes with it off, stay as built.
     for (const bool keyless : {true, false}) {

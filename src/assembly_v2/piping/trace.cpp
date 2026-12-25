@@ -33,6 +33,10 @@ Result<std::pair<Vec3, Vec3>> resolvePort(const AssemblyDocument& document, cons
         if (!(port.direction->norm() > 1e-9)) return bad("the direction of a port is zero");
         return std::pair<Vec3, Vec3>{*port.point, port.direction->normalized()};
     }
+    // worldPlacement takes any occurrence for the first id of a path: a path that no longer starts at the
+    // top level must be refused here.
+    if (document.parentOf(port.component.front()) != document.root())
+        return bad("the component of a port was moved to another level or removed: choose it again");
     const auto world = document.worldPlacement(port.component);
     if (!world) return world.error();
     const Occurrence* o = document.findOccurrence(port.component.front());
