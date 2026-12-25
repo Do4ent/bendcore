@@ -161,8 +161,8 @@ struct AssemblyDefinition {
     std::optional<std::string> productId;
     std::string description;  // PRODUCT description
     // Part only: semantic PMI of the part. Written by writeStepAssembly() with
-    // StepSchema::AP242 (other schemas cannot carry it: InvalidInput); never read back by
-    // readStepAssembly(). IGES does not carry PMI: writeIgesAssembly() returns Unsupported.
+    // StepSchema::AP242 (other schemas cannot carry it: InvalidInput); read back only by
+    // readStepAssemblySet() with StepSetReadOptions::pmi. IGES does not carry PMI: writeIgesAssembly() returns Unsupported.
     PmiData pmi;
 };
 
@@ -213,16 +213,24 @@ struct StepFile {
 };
 
 // The first file of the result is the main file `<stem>.stp`; the others are the external part
-// files `<stem>_N.stp`. Names, colours and layers are written; PRODUCT id and description and
-// PMI are not (the multi-file writer has no attribute pass), PMI is refused (Unsupported).
-// Errors as writeStepAssembly(); a stem that is not a plain file name -> InvalidInput.
+// files `<stem>_<product name>.stp`. Names, colours, layers, PRODUCT id and description are written.
+// The multi-file writer has no GD&T pass, so the file of a part with PMI is written again by
+// writeStepAssembly() (AP242 only) under the same name. Errors as writeStepAssembly(); a stem
+// that is not a plain file name -> InvalidInput.
 Result<std::vector<StepFile>> writeStepAssemblySet(const AssemblyDocument& document, const std::string& stem,
                                                    const AssemblyWriteOptions& options = {});
+
+struct StepSetReadOptions {
+    // Read the dimensions of the GD&T table into AssemblyDefinition::pmi of the parts they refer
+    // to (nominal value, type, tolerances; datums and geometric tolerances are not read).
+    bool pmi = false;
+};
 
 // Reads the file `mainName` of the set with every file it refers to. Errors: InvalidInput (no
 // such file, a name with directories or a repeated name), ParseError, and a part whose external
 // file is not in the set -> IoError naming the file.
-Result<AssemblyDocument> readStepAssemblySet(const std::vector<StepFile>& files, const std::string& mainName);
+Result<AssemblyDocument> readStepAssemblySet(const std::vector<StepFile>& files, const std::string& mainName,
+                                             const StepSetReadOptions& options = {});
 
 // ------------------------------------------------------------------------------- IGES
 // IGES 5.3 through IGESCAFControl (docs/kernel/XCAF_IO.md, "IGES"). Names and colours are

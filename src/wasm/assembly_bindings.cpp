@@ -447,6 +447,17 @@ m::ElementKind kindFromString(const std::string& s, const std::string& what) {
     throw InputError(what + ": unknown element kind '" + s + "' (face, edge, vertex)");
 }
 
+const char* importedDimensionName(k::PmiDimensionType type) {
+    switch (type) {
+        case k::PmiDimensionType::LinearDistance: return "distance";
+        case k::PmiDimensionType::Angle: return "angle";
+        case k::PmiDimensionType::Diameter: return "diameter";
+        case k::PmiDimensionType::Radius: return "radius";
+        case k::PmiDimensionType::Length: return "length";
+    }
+    return "distance";
+}
+
 const char* kindName(m::ElementKind k) {
     switch (k) {
         case m::ElementKind::Face: return "face";
@@ -1673,6 +1684,21 @@ val stateToJs(const Session& s) {
             partPatterns.call<void>("push", y);
         }
         x.set("partPatterns", partPatterns);
+        // Dimensions of the PMI of an imported STEP part (not saved with the assembly).
+        if (!d.importedDimensions.empty()) {
+            val dims = val::array();
+            for (const a::ImportedDimension& dim : d.importedDimensions) {
+                val y = val::object();
+                y.set("type", std::string(importedDimensionName(dim.type)));
+                y.set("value", dim.value);
+                if (dim.tolerance) {
+                    y.set("upper", dim.tolerance->upper);
+                    y.set("lower", dim.tolerance->lower);
+                }
+                dims.call<void>("push", y);
+            }
+            x.set("importedDimensions", dims);
+        }
         {
             const auto [path, configuration] = a::splitConfigurationSource(d.source);
             x.set("configuration", configuration);
@@ -4327,34 +4353,45 @@ val asmProjectUnpack(val bytes) {
     });
 }
 
-// STEP file set: {stem, schema} → [{name, data}], the main file first.
+// STEP file set: {stem, schema, pmi} → {files: [{name, data}] (the main file first), warnings: [text]};
+// `pmi` writes the saved measurements of the parts as AP242 dimensions (nominal values).
 val asmExportStepSet(std::uint32_t handle, val options) {
     return withSession(handle, [&](Session& s) {
         k::AssemblyWriteOptions o;
         o.schema = k::StepSchema::AP242;
         std::string stem = "assembly";
+        bool pmi = false;
         if (present(options)) {
             stem = optionalString(options, "stem", stem, "options");
             const std::string schema = optionalString(options, "schema", "AP242", "options");
             if (schema == "AP214") o.schema = k::StepSchema::AP214;
             else if (schema != "AP242") throw InputError("options.schema must be AP214 or AP242");
+            pmi = optionalBool(options, "pmi", false, "options");
         }
+        std::vector<std::string> warnings;
         val list = val::array();
-        for (const k::StepFile& f : take(s.history.document().exportStepSet(stem, o))) {
+        for (const k::StepFile& f : take(s.history.document().exportStepSet(stem, o, pmi, &warnings))) {
             val x = val::object();
             x.set("name", f.name);
             x.set("data", f.data);
             list.call<void>("push", x);
         }
-        return success(list);
+        val out = val::object();
+        out.set("files", list);
+        val notes = val::array();
+        for (const std::string& w : warnings) notes.call<void>("push", w);
+        out.set("warnings", notes);
+        return success(out);
     });
 }
 
-val asmImportStepSet(val list, std::string mainName) {
+// Files [{path, data}] of a STEP set and the main file; `options.pmi` (default true) reads the dimensions.
+val asmImportStepSet(val list, std::string mainName, val options) {
     return guarded([&] {
         std::vector<k::StepFile> files;
         for (const pj::ProjectFile& f : projectFilesFromJs(list)) files.push_back({f.path, f.data});
-        return success(val(addSession(take(a::AssemblyDocument::importStepSet(files, mainName)))));
+        const bool pmi = present(options) ? optionalBool(options, "pmi", true, "options") : true;
+        return success(val(addSession(take(a::AssemblyDocument::importStepSet(files, mainName, pmi)))));
     });
 }
 

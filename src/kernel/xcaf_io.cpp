@@ -634,6 +634,9 @@ public:
     XcafToDocument(const TempXcafDocument& xcaf, const StepAttributes& attributes, AssemblyDocument& out)
         : shapes_(xcaf.shapes()), colors_(xcaf.colors()), layers_(xcaf.layers()), attributes_(attributes), out_(out) {}
 
+    // Also reads the dimensions of the GD&T table into AssemblyDefinition::pmi of the parts.
+    void readPmi(const Handle(XCAFDoc_DimTolTool)& dimTols) { dimTols_ = dimTols; }
+
     Result<std::size_t> convert(const TDF_Label& label) {
         using R = Result<std::size_t>;
         const std::string entry = labelEntry(label);
@@ -711,6 +714,11 @@ public:
                 return Result<std::size_t>(faces.error());
             }
             def.faceColors = std::move(faces).value();
+            if (!dimTols_.IsNull()) {
+                auto pmi = pmiOfPart(def.shape);
+                if (!pmi) return R(pmi.error());
+                def.pmi = std::move(pmi).value();
+            }
         }
         const std::size_t index = out_.definitions.size();
         out_.definitions.push_back(std::move(def));
@@ -720,6 +728,69 @@ public:
     }
 
 private:
+    // Dimensions of the GD&T table whose elements are all sub-shapes of `part`. Only dimensions
+    // (nominal value, type, tolerances) are read; datums and geometric tolerances are not.
+    Result<PmiData> pmiOfPart(const Shape& part) const {
+        using R = Result<PmiData>;
+        PmiData pmi;
+        NCollection_Sequence<TDF_Label> labels;
+        dimTols_->GetDimensionLabels(labels);
+        if (labels.Length() == 0) return pmi;
+        auto index = TopologyIndex::build(part);
+        if (!index) return R(index.error());
+        auto elementOf = [&](const TDF_Label& label) -> std::optional<PmiElement> {
+            const TopoDS_Shape sub = XCAFDoc_ShapeTool::GetShape(label);
+            if (sub.IsNull()) return std::nullopt;
+            PmiElement e;
+            std::optional<std::uint32_t> found;
+            switch (sub.ShapeType()) {
+                case TopAbs_FACE: e.kind = PmiElementKind::Face; found = index.value().faceIndex(sub); break;
+                case TopAbs_EDGE: e.kind = PmiElementKind::Edge; found = index.value().edgeIndex(sub); break;
+                case TopAbs_VERTEX: e.kind = PmiElementKind::Vertex; found = index.value().vertexIndex(sub); break;
+                default: return std::nullopt;
+            }
+            if (!found) return std::nullopt;
+            e.index = *found;
+            return e;
+        };
+        for (int i = 1; i <= labels.Length(); ++i) {
+            Handle(XCAFDoc_Dimension) attr;
+            if (!labels.Value(i).FindAttribute(XCAFDoc_Dimension::GetID(), attr)) continue;
+            const Handle(XCAFDimTolObjects_DimensionObject) object = attr->GetObject();
+            if (object.IsNull()) continue;
+            PmiDimension d;
+            switch (object->GetType()) {
+                case XCAFDimTolObjects_DimensionType_Location_LinearDistance: d.type = PmiDimensionType::LinearDistance; break;
+                case XCAFDimTolObjects_DimensionType_Location_Angular: d.type = PmiDimensionType::Angle; break;
+                case XCAFDimTolObjects_DimensionType_Size_Diameter: d.type = PmiDimensionType::Diameter; break;
+                case XCAFDimTolObjects_DimensionType_Size_Radius: d.type = PmiDimensionType::Radius; break;
+                case XCAFDimTolObjects_DimensionType_Size_CurveLength: d.type = PmiDimensionType::Length; break;
+                default: continue;  // other kinds of dimensions have no counterpart in PmiData
+            }
+            NCollection_Sequence<TDF_Label> first, second;
+            XCAFDoc_DimTolTool::GetRefShapeLabel(labels.Value(i), first, second);
+            bool inPart = first.Length() > 0;
+            for (int k = 1; k <= first.Length() && inPart; ++k) {
+                const auto e = elementOf(first.Value(k));
+                if (e) d.elements.push_back(*e); else inPart = false;
+            }
+            for (int k = 1; k <= second.Length() && inPart; ++k) {
+                const auto e = elementOf(second.Value(k));
+                if (e) d.elements.push_back(*e); else inPart = false;
+            }
+            const std::size_t wanted =
+                (d.type == PmiDimensionType::LinearDistance || d.type == PmiDimensionType::Angle) ? 2 : 1;
+            if (!inPart || d.elements.size() != wanted) continue;  // refers to another part, or not a plain dimension
+            const double unit = d.type == PmiDimensionType::Angle ? 180.0 / M_PI : 1.0;
+            d.value = object->GetValue() * unit;
+            const double upper = object->GetUpperTolValue() * unit;
+            const double lower = -object->GetLowerTolValue() * unit;  // XCAF keeps the magnitude below nominal
+            if (upper != 0.0 || lower != 0.0) d.tolerance = PmiTolerance{upper, lower};
+            pmi.dimensions.push_back(std::move(d));
+        }
+        return pmi;
+    }
+
     // Colours of sub-shape labels: a face label gives that face; a solid, shell or compound
     // label gives all its faces, unless a face has its own colour.
     Result<std::vector<FaceColor>> faceColorsOf(const TDF_Label& label, const Shape& part) {
@@ -769,6 +840,7 @@ private:
     Handle(XCAFDoc_ShapeTool) shapes_;
     Handle(XCAFDoc_ColorTool) colors_;
     Handle(XCAFDoc_LayerTool) layers_;
+    Handle(XCAFDoc_DimTolTool) dimTols_;  // set by readPmi()
     const StepAttributes& attributes_;
     AssemblyDocument& out_;
     std::map<std::string, std::size_t> done_;
@@ -1199,6 +1271,28 @@ AssemblyDocument withUniqueNames(AssemblyDocument doc) {
     return doc;
 }
 
+// The multi-file writer has no GD&T pass: a part with PMI is written again as a document of its own
+// (name, PRODUCT id, colours and layers as in the set) under the file name the main file refers to.
+Result<bool> rewritePmiParts(const AssemblyDocument& named, const std::string& stem, const AssemblyWriteOptions& options,
+                             std::vector<StepFile>& files) {
+    for (const AssemblyDefinition& d : named.definitions) {
+        if (d.kind != DefinitionKind::Part || d.pmi.empty()) continue;
+        AssemblyDocument single;
+        single.definitions.push_back(d);
+        single.roots = {0};
+        auto text = writeStepAssembly(single, options);
+        if (!text) return Result<bool>::failure(text.error().code, "part '" + d.name + "': " + text.error().message);
+        const std::string fileName = stem + "_" + d.name + ".stp";
+        const auto file = std::find_if(files.begin(), files.end(), [&](const StepFile& f) { return f.name == fileName; });
+        if (file == files.end()) {
+            return Result<bool>::failure(ErrorCode::OperationFailed, "STEP file set: the file of part '" + d.name + "' (" + fileName +
+                                                                         ") was not written, its PMI cannot be attached");
+        }
+        file->data = std::move(text).value();
+    }
+    return true;
+}
+
 bool isPlainFileName(const std::string& name) {
     return !name.empty() && name != "." && name != ".." && name.find('/') == std::string::npos &&
            name.find('\\') == std::string::npos && name.find('\0') == std::string::npos;
@@ -1213,8 +1307,11 @@ Result<std::vector<StepFile>> writeStepAssemblySet(const AssemblyDocument& docum
         if (!isPlainFileName(stem)) return R::failure(ErrorCode::InvalidInput, "STEP file set: bad file name '" + stem + "'");
         auto checked = checkStructure(document);
         if (!checked) return R(checked.error());
-        for (const AssemblyDefinition& d : document.definitions) {
-            if (!d.pmi.empty()) return R::failure(ErrorCode::Unsupported, "PMI cannot be written into a STEP file set");
+        bool hasPmi = false;
+        for (const AssemblyDefinition& d : document.definitions) hasPmi = hasPmi || !d.pmi.empty();
+        if (hasPmi && options.schema != StepSchema::AP242) {
+            return R::failure(ErrorCode::InvalidInput,
+                              "PMI (dimensions and tolerances) can be written only with the STEP AP242 schema");
         }
         TempXcafDocument xcaf;
         const AssemblyDocument named = withUniqueNames(document);
@@ -1257,6 +1354,7 @@ Result<std::vector<StepFile>> writeStepAssemblySet(const AssemblyDocument& docum
             if ((a.name == mainName) != (b.name == mainName)) return a.name == mainName;
             return a.name < b.name;
         });
+        if (auto rewritten = rewritePmiParts(named, stem, options, out); !rewritten) return R(rewritten.error());
         if (out.empty() || out.front().name != mainName) {
             return R::failure(ErrorCode::IoError, "STEPCAFControl_Writer wrote no main file");
         }
@@ -1268,7 +1366,7 @@ Result<std::vector<StepFile>> writeStepAssemblySet(const AssemblyDocument& docum
     }
 }
 
-Result<AssemblyDocument> readStepAssemblySet(const std::vector<StepFile>& files, const std::string& mainName) {
+Result<AssemblyDocument> readStepAssemblySet(const std::vector<StepFile>& files, const std::string& mainName, const StepSetReadOptions& options) {
     using R = Result<AssemblyDocument>;
     try {
         std::set<std::string> names;
@@ -1297,6 +1395,7 @@ Result<AssemblyDocument> readStepAssemblySet(const std::vector<StepFile>& files,
             reader.SetNameMode(true);
             reader.SetColorMode(true);
             reader.SetLayerMode(true);
+            reader.SetGDTMode(options.pmi);
             const IFSelect_ReturnStatus status = reader.ReadFile(dir.file(mainName).c_str());
             if (status != IFSelect_RetDone) {
                 return R::failure(ErrorCode::ParseError,
@@ -1319,6 +1418,7 @@ Result<AssemblyDocument> readStepAssemblySet(const std::vector<StepFile>& files,
             AssemblyDocument out;
             const StepAttributes attributes = collectStepAttributes(reader, xcaf.shapes());
             XcafToDocument converter(xcaf, attributes, out);
+            if (options.pmi) converter.readPmi(xcaf.dimTols());
             for (int i = 1; i <= free.Length(); ++i) {
                 auto root = converter.convert(free.Value(i));
                 if (!root) return R(root.error());

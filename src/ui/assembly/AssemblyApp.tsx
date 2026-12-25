@@ -135,6 +135,8 @@ import { DisplayStatesPanel } from './DisplayStatesPanel';
 import { ProjectPanel } from './ProjectPanel';
 import type { ProjectSet } from './ProjectPanel';
 import { gatherProject, rootFileName, stepSetMain } from './projectFiles';
+import { folderRoot, obsoletePaths, pickAndReadFolder, removeObsolete, writeChanged } from './projectFolder';
+import type { OpenedFolder } from './projectFolder';
 import type { PartDisplay } from './AssemblyViewport';
 import Ribbon from '../app/Ribbon';
 import { Icon } from '../icons';
@@ -1267,6 +1269,8 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   // ---------------------------------------------------------------- project files (docs/assembly/EXCHANGE.md)
   const [projectSet, setProjectSet] = useState<ProjectSet | null>(null);
   const addedRef = useRef<ProjectSet['files']>([]);
+  // The opened project folder (File System Access API); null with the file picker path.
+  const [projectFolder, setProjectFolder] = useState<OpenedFolder | null>(null);
 
   /** A project action: errors go to the error line, the set is the current one. */
   const onProject = async (action: (k: Remote<AssemblyKernel>, set: ProjectSet | null) => Promise<unknown>) => {
@@ -2941,6 +2945,29 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               onGather={(added) => void onProject(async () => { await gatherSet(added); })}
               onRename={(from, to) => void onProject((k, set) => changeSet(k, set, k.projectRename(set!.files, from, to), from === set!.root ? to : set!.root))}
               onRetarget={(oldTarget, newTarget) => void onProject((k, set) => changeSet(k, set, k.projectRetarget(set!.files, oldTarget, newTarget), set!.root))}
+              folder={projectFolder ? { name: projectFolder.handle.name, obsolete: projectSet ? obsoletePaths(projectFolder, projectSet.files) : [] } : null}
+              onOpenFolder={() => void onProject(async (k) => {
+                const picked = await pickAndReadFolder();
+                if (!picked) return;
+                const root = folderRoot(await k.projectInspect(picked.files));
+                if (!root) throw new Error(t('assembly.project.folderNoAssembly'));
+                addedRef.current = picked.files.filter((f) => f.path !== root);
+                setProjectFolder(picked.folder);
+                setProjectSet({ root, files: picked.files, inspection: await k.projectInspect(picked.files), changed: [] });
+                await openProjectSet(k, picked.files, root);
+              })}
+              onWriteFolder={() => void onProject(async (_k, set) => {
+                if (!projectFolder || !set) return;
+                const written = await writeChanged(projectFolder, set.files, set.changed);
+                setProjectSet({ ...set, changed: set.changed.filter((p) => !written.includes(p)) });
+                setNotice(t('assembly.project.folderWritten', { count: written.length }));
+              })}
+              onRemoveObsolete={() => void onProject(async (_k, set) => {
+                if (!projectFolder || !set) return;
+                const removed = await removeObsolete(projectFolder, obsoletePaths(projectFolder, set.files));
+                setProjectSet({ ...set });
+                setNotice(t('assembly.project.folderRemoved', { count: removed.length }));
+              })}
               onSaveChanged={() => {
                 for (const f of projectSet?.files ?? []) {
                   if (projectSet!.changed.includes(f.path)) downloadData(f.path.replace(/^.*\//, ''), f.data, 'application/json');
@@ -2955,12 +2982,15 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
               onUnpack={(file) => void onProject(async (k) => {
                 const { root, files } = await k.projectUnpack(new Uint8Array(await file.arrayBuffer()));
                 addedRef.current = files.filter((f) => f.path !== root);
+                setProjectFolder(null);
                 setProjectSet({ root, files, inspection: await k.projectInspect(files), changed: [] });
                 await openProjectSet(k, files, root);
               })}
-              onExportStepSet={() => void onProject(async () => {
+              onExportStepSet={(pmi) => void onProject(async () => {
                 const stem = rootFileName(state.name).replace(/\.bcasm\.json$/, '');
-                for (const f of await docRef.current!.exportStepSet({ stem })) downloadData(f.name, f.data, 'application/step');
+                const { files, warnings } = await docRef.current!.exportStepSetReport({ stem, pmi });
+                for (const f of files) downloadData(f.name, f.data, 'application/step');
+                if (warnings.length) setNotice(warnings.join('; '));
               })}
               onImportStepSet={(files) => void onProject(async (k) => {
                 const main = stepSetMain(files);

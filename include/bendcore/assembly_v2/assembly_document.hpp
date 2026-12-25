@@ -938,6 +938,14 @@ struct AdaptiveSummary {
 // Сводки адаптивных параметров из текста документа детали (пусто — их нет или текст не разбирается).
 std::vector<AdaptiveSummary> adaptiveSummaries(std::string_view partDocumentText);
 
+// A dimension of the PMI of an imported STEP part: kind, nominal value (mm, degrees for an angle)
+// and the tolerances when the file has them.
+struct ImportedDimension {
+    kernel::PmiDimensionType type = kernel::PmiDimensionType::LinearDistance;
+    double value = 0.0;
+    std::optional<kernel::PmiTolerance> tolerance;
+};
+
 // Record of a part made by the shrinkwrap command (format v36, docs/assembly/LARGE_ASSEMBLIES.md, section 5): the
 // occurrence that was wrapped, the options of the wrap and the stamp of its composition. A shell whose stamp differs
 // from the current one of the source is stale (simplify.hpp: shrinkwrapStale, updateShrinkwrap).
@@ -980,6 +988,9 @@ struct Definition {
     // written to the file and no component refers to it.
     bool removed = false;
     std::optional<MirrorLink> mirror;  // new mirrored part (format v9)
+    // Dimensions read from a STEP file set with PMI (nominal values; importStepSet). They are not
+    // stored in the assembly file (the format does not change): they describe the import.
+    std::vector<ImportedDimension> importedDimensions;
     std::shared_ptr<const std::string> partDocument;  // PartData::document (у детали без источника пишется в файл, v15)
     // Внешние ссылки документа детали (сводка partDocument), B1a.
     std::vector<ExternalLinkSummary> externalLinks;
@@ -2258,7 +2269,13 @@ public:
     // ---- обмен STEP (структура, имена, цвета, положения; сопряжения в STEP не пишутся)
     // `componentPaths` (optional): for every definition of the result, for every component, the
     // occurrence path of that component relative to the definition.
-    kernel::Result<kernel::AssemblyDocument> toXcaf(std::vector<std::vector<OccurrencePath>>* componentPaths = nullptr) const;
+    // `pmi` (optional): fills AssemblyDefinition::pmi of the parts with saved measurements (nominal
+    // dimensions, bendcore/modeling/pmi_export.hpp); what could not be written is named in `pmi->warnings`.
+    struct PmiExport {
+        std::vector<std::string> warnings;
+    };
+    kernel::Result<kernel::AssemblyDocument> toXcaf(std::vector<std::vector<OccurrencePath>>* componentPaths = nullptr,
+                                                    PmiExport* pmi = nullptr) const;
     static kernel::Result<AssemblyDocument> fromXcaf(const kernel::AssemblyDocument& xcaf);
     kernel::Result<std::string> exportStep(const kernel::AssemblyWriteOptions& options = {}) const;
     static kernel::Result<AssemblyDocument> importStep(std::string_view step);
@@ -2269,10 +2286,15 @@ public:
                                                   const kernel::AssemblyWriteOptions& options = {}) const;
     kernel::Result<kernel::AssemblyDocument> toXcafDisplay(const DisplayExportOptions& display) const;
     // STEP as a set of files with external references (the main file is the first), and back.
+    // `pmi`: the saved measurements of the parts go to the files as AP242 dimensions (nominal values;
+    // the schema must be AP242); `warnings` names the parts whose PMI could not be written.
     kernel::Result<std::vector<kernel::StepFile>> exportStepSet(const std::string& stem,
-                                                                const kernel::AssemblyWriteOptions& options = {}) const;
+                                                                const kernel::AssemblyWriteOptions& options = {},
+                                                                bool pmi = false,
+                                                                std::vector<std::string>* warnings = nullptr) const;
+    // `pmi`: the dimensions of the files go to Definition::importedDimensions.
     static kernel::Result<AssemblyDocument> importStepSet(const std::vector<kernel::StepFile>& files,
-                                                          const std::string& mainName);
+                                                          const std::string& mainName, bool pmi = true);
 
 private:
     friend class JsonLoader;

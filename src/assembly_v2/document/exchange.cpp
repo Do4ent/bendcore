@@ -8,6 +8,10 @@
 #include <bendcore/kernel/material.hpp>
 #include <bendcore/kernel/step_io.hpp>
 #include <bendcore/modeling/part_document.hpp>
+#include <bendcore/modeling/pmi_export.hpp>
+
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
 
 #include <Standard_Failure.hxx>
 #include <gp_Quaternion.hxx>
@@ -49,9 +53,90 @@ Result<Transform> fromLocation(const TopLoc_Location& location) {
     return t;
 }
 
+// ---------------------------------------------------------------- PMI of parts
+
+namespace {
+
+double volumeOf(const TopoDS_Shape& shape) {
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(shape, props);
+    return props.Mass();
+}
+
+// Size of an element: area of a face, length of an edge, 0 for a vertex.
+double sizeOf(const TopoDS_Shape& element) {
+    GProp_GProps props;
+    if (element.ShapeType() == TopAbs_FACE) BRepGProp::SurfaceProperties(element, props);
+    else if (element.ShapeType() == TopAbs_EDGE) BRepGProp::LinearProperties(element, props);
+    else return 0.0;
+    return props.Mass();
+}
+
+bool close(double a, double b) { return std::abs(a - b) <= 1e-7 * std::max({1.0, std::abs(a), std::abs(b)}); }
+
+// Nominal dimensions of the saved measurements of a part, in the element numbering of the shape the
+// assembly holds. The measurements were found on the final shape of a part document rebuilt here; they
+// are valid for `shape` only when that rebuild is the same body (the element numbering follows the
+// structure of the shape), which is checked by the counts of the elements, the volume and the size of
+// every element a dimension refers to. Otherwise the part goes without PMI and `warning` says why.
+kernel::PmiData partPmi(const modeling::PartDocument& document, const std::string& name, const TopoDS_Shape& shape,
+                        std::vector<std::string>& warnings) {
+    kernel::PmiData none;
+    const modeling::NamedShape named = document.finalShape();
+    if (named.isNull()) return none;
+    const std::vector<modeling::MeasurementInfo> measurements = document.measurements();
+    const auto isDimension = [](const modeling::MeasurementInfo& m) {
+        return !m.dangling && m.saved.type != modeling::MeasurementType::Area;
+    };
+    if (std::none_of(measurements.begin(), measurements.end(), isDimension)) {
+        for (const modeling::MeasurementInfo& m : measurements)
+            if (m.dangling) warnings.push_back("part '" + name + "': " + m.saved.id + " is dangling (" + m.reason + "), not written");
+        return none;
+    }
+    auto own = kernel::TopologyIndex::build(kernel::Shape(shape));
+    auto rebuilt = kernel::TopologyIndex::build(kernel::Shape(named.shape()));
+    if (!own || !rebuilt) {
+        warnings.push_back("part '" + name + "': PMI not written, the topology of the part cannot be indexed");
+        return none;
+    }
+    const auto& a = own.value();
+    const auto& b = rebuilt.value();
+    if (a.faces().size() != b.faces().size() || a.edges().size() != b.edges().size() ||
+        a.vertices().size() != b.vertices().size() || !close(volumeOf(shape), volumeOf(named.shape()))) {
+        warnings.push_back("part '" + name + "': PMI not written, the part in the assembly is not the body its measurements were made on");
+        return none;
+    }
+    std::vector<std::string> skipped;
+    auto dimensions = modeling::pmiDimensionsOf(measurements, named, b, &skipped, true, "measurement");
+    if (!dimensions) {
+        warnings.push_back("part '" + name + "': PMI not written: " + dimensions.error().message);
+        return none;
+    }
+    for (const kernel::PmiDimension& d : dimensions.value()) {
+        for (const kernel::PmiElement& e : d.elements) {
+            const auto element = [&](const kernel::TopologyIndex& t) -> TopoDS_Shape {
+                if (e.kind == kernel::PmiElementKind::Face) return t.faces().at(e.index).face;
+                if (e.kind == kernel::PmiElementKind::Edge) return t.edges().at(e.index).edge;
+                return t.vertices().at(e.index).vertex;
+            };
+            const TopoDS_Shape x = element(a), y = element(b);
+            if (!close(sizeOf(x), sizeOf(y))) {
+                warnings.push_back("part '" + name + "': PMI not written, an element of a dimension differs in the assembly body");
+                return none;
+            }
+        }
+    }
+    for (const std::string& w : skipped) warnings.push_back("part '" + name + "': " + w);
+    kernel::PmiData pmi;
+    pmi.dimensions = std::move(dimensions).value();
+    return pmi;
+}
+
+}  // namespace
+
 // ---------------------------------------------------------------- XCAF
 
-Result<kernel::AssemblyDocument> AssemblyDocument::toXcaf(std::vector<std::vector<OccurrencePath>>* pathsOut) const {
+Result<kernel::AssemblyDocument> AssemblyDocument::toXcaf(std::vector<std::vector<OccurrencePath>>* pathsOut, PmiExport* pmi) const {
     // Только достижимые от корня определения, в порядке обхода в глубину.
     std::map<DefinitionId, std::size_t> index;
     std::vector<DefinitionId> order;
@@ -82,6 +167,11 @@ Result<kernel::AssemblyDocument> AssemblyDocument::toXcaf(std::vector<std::vecto
                 return Error{ErrorCode::InvalidInput, "part '" + d.name + "' has no geometry: " + d.loadError};
             x.shape = kernel::Shape(d.shape);
             x.faceColors = d.faceColors;
+            if (pmi && d.partDocument && !d.skeleton) {
+                auto part = partDocumentOf(id);
+                if (part) x.pmi = partPmi(part.value(), d.name, d.shape, pmi->warnings);
+                else pmi->warnings.push_back("part '" + d.name + "': PMI not written: " + part.error().message);
+            }
         }
         for (const Occurrence& o : d.occurrences) {
             // A skeleton is reference geometry, not a component of the product.
@@ -144,6 +234,10 @@ Result<kernel::AssemblyDocument> AssemblyDocument::toXcaf(std::vector<std::vecto
                 kernel::AssemblyDefinition copy = out.definitions[index];
                 copy.shape = kernel::Shape(it->second->shape);
                 copy.faceColors.clear();  // the faces of the machined body are not those of the part
+                if (!copy.pmi.empty() && pmi) {
+                    pmi->warnings.push_back("part '" + copy.name + "': PMI not written, the component is machined by an assembly feature");
+                }
+                copy.pmi = {};  // the elements of the dimensions belong to the body before machining
                 out.definitions.push_back(std::move(copy));
                 return out.definitions.size() - 1;
             }
@@ -222,6 +316,8 @@ Result<AssemblyDocument> AssemblyDocument::fromXcaf(const kernel::AssemblyDocume
             if (!id) return Error{id.error().code, "part '" + d.name + "': " + id.error().message};
             map[i] = id.value();
             doc.definitions_[map[i]].faceColors = d.faceColors;
+            for (const kernel::PmiDimension& dim : d.pmi.dimensions)
+                doc.definitions_[map[i]].importedDimensions.push_back({dim.type, dim.value, dim.tolerance});
         } else {
             map[i] = doc.addSubassembly(d.name).value();
         }
