@@ -130,7 +130,7 @@ TEST(LargeAssemblyPerformance, TenThousandOccurrencesFiveHundredParts) {
     t0 = std::chrono::steady_clock::now();
     const auto hidden = evaluateRules(doc, internal);
     ASSERT_TRUE(hidden.ok()) << hidden.error().message;
-    std::cout << "[large] internal parts by rays " << seconds(t0) << " s, excluded " << hidden.value().size() << "\n";
+    std::cout << "[large] internal parts by the ID buffer " << seconds(t0) << " s, excluded " << hidden.value().size() << "\n";
     SimplifyRules rules;
     rules.minSize = 20.0;
     t0 = std::chrono::steady_clock::now();

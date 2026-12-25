@@ -95,7 +95,7 @@ import type { MeshGeometry } from '../../wasm/bendcore_kernel_api.mjs';
 import { useViewTools } from '../kernel/useViewTools';
 import type { ViewTools } from '../kernel/useViewTools';
 import type { MeasureResult } from '../kernel/viewTools';
-import type { AssemblyBoxResult, AssemblyPick, AssemblyPickMode, AssemblyViewportHandle, PartHighlight } from './AssemblyViewport';
+import type { AssemblyBoxResult, AssemblyPick, AssemblyPickMode, AssemblyViewportHandle, PartHighlight, ViewCamera } from './AssemblyViewport';
 import { clampProgress, eulerToQuaternion, insertionDirection, quaternionToEuler } from './assemblyMath';
 import type { V3 } from './assemblyMath';
 import { applyDataLibraries, clearProjectData, setProjectData } from '../app/dataLibrary';
@@ -255,6 +255,8 @@ declare global {
        * the module spent in each call in the worker (the difference of the two is the passage of the result).
        */
       openProfile(): Promise<{ page: OpenProfileReport; worker: { name: string; calls: number; totalMs: number; maxMs: number }[] }>;
+      /** Puts the camera of the view where the test wants it (end-to-end tests of the box selection and of the frames). */
+      setViewCamera(camera: ViewCamera): void;
       /** Sets the keyframe animation (a document edit; end-to-end tests of the motion frames). */
       setAnimation(animation: Parameters<AssemblyDocumentHandle['setAnimation']>[0]): Promise<void>;
       /** Resolves when no kernel call is in flight and the page has rendered the last result. */
@@ -658,19 +660,21 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
   );
 
   const takeSnapshot = useCallback(async (doc: AssemblyDoc) => {
-    const text = await doc.save();
+    const text = await openProfile.time('snapshot.save', () => doc.save());
     if (docRef.current !== doc) return;
     snapshotRef.current = text;
-    const st = await doc.state();
+    const st = await openProfile.time('snapshot.state', () => doc.state());
     if (docRef.current !== doc) return;
     if (baselineRef.current) {
       baselineRef.current = false;
       savedRef.current = text;
     }
-    journal.commit(text, JSON.stringify(st.history));
-    hostRef.current.onChange?.(
-      { kind: 'assembly', name: `${(st.edit.depth > 0 ? st.edit.root : st.name) || 'assembly'}.bcasm.json`, text, parts: partsRef.current, journal: packJournal(journal.record(), text) },
-      text !== savedRef.current,
+    await openProfile.time('snapshot.journal', () => journal.commit(text, JSON.stringify(st.history)));
+    await openProfile.time('snapshot.host', () =>
+      hostRef.current.onChange?.(
+        { kind: 'assembly', name: `${(st.edit.depth > 0 ? st.edit.root : st.name) || 'assembly'}.bcasm.json`, text, parts: partsRef.current, journal: packJournal(journal.record(), text) },
+        text !== savedRef.current,
+      ),
     );
   }, []);
 
@@ -699,7 +703,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
           setCoaxiality(null);
           setSelectedCoaxial(null);
           await refreshRef.current(opts);
-          await openProfile.time('snapshot', () => takeSnapshot(doc).catch(() => undefined));
+          await takeSnapshot(doc).catch(() => undefined);
           autoRecoverRef.current = true;
           return true;
         } catch (e) {
@@ -2101,6 +2105,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       addMate: async (spec) => {
         await run((d) => d.addMate(spec));
       },
+      setViewCamera: (camera) => viewportRef.current?.setCamera(camera),
       openProfile: async () => ({ page: openProfile.report(), worker: (await kernelRef.current?.root.callTimings()) ?? [] }),
       setAnimation: async (animation) => {
         await run((d) => d.setAnimation(animation));
