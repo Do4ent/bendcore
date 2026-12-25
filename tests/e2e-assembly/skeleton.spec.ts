@@ -123,7 +123,7 @@ test('size of a skeleton, fit to the parts and the strict publication mode', asy
   await expect(page.getByTestId('error')).toHaveCount(1); // no parts yet: the refusal is shown, the size stays
   expect(await sizeOf()).toBe(500);
 
-  await page.getByTestId('strict-publications').check();
+  await page.getByTestId('strict-publications').click();
   await expect.poll(async () => (await pageState(page)).strictPublications).toBe(true);
   await page.getByTestId('violations-check').click();
   await expect(page.getByTestId('violations-none')).toBeVisible();
@@ -131,13 +131,21 @@ test('size of a skeleton, fit to the parts and the strict publication mode', asy
 
 // F3: a layout drawn in the browser, reopened, then dragged by a block: the bound components follow.
 test('layout drawn in the sketch editor and a block dragged on the canvas', async ({ page }) => {
+  // The modeling module is the second WASM module of the page: nothing of it is requested before the first editor opens.
+  const modelingRequests: string[] = [];
+  page.on('request', (r) => {
+    if (/\/modeling(-mt)?\//.test(new URL(r.url()).pathname)) modelingRequests.push(r.url());
+  });
   await page.goto('/');
   await expect.poll(async () => (await pageState(page)).status, { timeout: 120_000 }).toBe('ready');
   await page.getByTestId('tab-skeleton').click();
+  await page.getByTestId('layout-draw').waitFor();
+  expect(modelingRequests).toEqual([]);
 
   // Draw: the editor opens in the page, a segment is put, "Done" gives it to the document.
   await page.getByTestId('layout-draw').click();
   await expect(page.getByTestId('sketch-ribbon')).toBeVisible({ timeout: 60_000 });
+  expect(modelingRequests.length).toBeGreaterThan(0);
   await expect(page.getByTestId('sketch-layout-note')).toBeVisible();
   // A rectangle becomes a block (the way of the part modeler), and an instance of it is put at (60, -40).
   await page.getByTestId('tool-rectangle').click();
