@@ -400,6 +400,8 @@ export interface DrawingDescription {
   dissolvedAssemblies: string[];
   /** Mass of the parts in the "Note" column of the specification (assembly only). */
   specificationMassInNote: boolean;
+  /** The exploded view of an assembly drawing kept in the file (view: index used, null when it is gone). */
+  assemblyExplode: { name: string; view: number | null } | null;
   group: GroupDrawingInfo;
   groupSpecification: { enabled: boolean; layout: GroupSpecLayout; columnHeaders: string[] } | null;
   sheets: SheetInfo[];

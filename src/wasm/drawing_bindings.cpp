@@ -351,7 +351,7 @@ struct Session {
     // Views in parallel with pthreads (bendcore::wasm::viewCacheThreads, wasm_threads.hpp).
     std::unique_ptr<vw::ViewCache> cache = std::make_unique<vw::ViewCache>(64, bendcore::wasm::viewCacheThreads());
     std::optional<dd::ModelSnapshot> shown;  // the model state the drawing shows (last update)
-    // Assembly drawn exploded (setAssemblyExplode): the view and progress of the snapshot; not part of the drawing file.
+    // Assembly drawn exploded (setAssemblyExplode): the snapshot options of DrawingSettings::assemblyExplode.
     dd::AssemblySnapshotOptions explode;
     dd::UpdateReport lastReport;
     dd::DrawingHistory history{100};  // undo/redo of the drawing edits (transactions)
@@ -870,6 +870,10 @@ json describe(Session& s) {
             {"textFont", dv::toString(s.doc.settings().textFont)},
             {"dissolvedAssemblies", s.spec ? json(s.spec->settings().dissolved) : json::array()},
             {"specificationMassInNote", s.doc.settings().specificationMassInNote},
+            {"assemblyExplode", s.doc.settings().assemblyExplode
+                                    ? json({{"name", s.doc.settings().assemblyExplode->name},
+                                            {"view", s.explode.explodedView ? json(*s.explode.explodedView) : json(nullptr)}})
+                                    : json(nullptr)},
             {"group", groupJson(s)},
             {"groupSpecification", s.spec ? json({{"enabled", s.spec->settings().group.enabled},
                                                   {"layout", an::toString(s.spec->settings().group.layout)},
@@ -952,7 +956,10 @@ std::string loadDrawing(std::string drawingJson, std::string modelJson) {
         const std::string kind = doc.model().kind == dd::ModelKind::Part ? "part" : "assembly";
         auto s = sessionForModel(kind, modelJson, json::object());
         s->doc = std::move(doc);
+        std::string warning;
+        if (s->assembly) s->explode = dd::assemblyExplodeOptions(*s->assembly, s->doc.settings().assemblyExplode, &warning);
         initialise(*s, false);
+        if (!warning.empty()) s->lastReport.warnings.push_back(warning);
         const json report = updateReportJson(s->lastReport);
         const std::uint32_t h = registerSession(std::move(s));
         return {{"handle", h}, {"report", report}};
@@ -1155,16 +1162,27 @@ std::string setAssemblyExplode(std::uint32_t handle, std::string text) {
             if (!j.at("progress").is_number()) throw InputError("options.progress must be a number");
             options.progress = j.at("progress").get<double>();
         }
+        std::optional<dd::AssemblyExplodeSetting> setting;
+        if (options.explodedView) {
+            const auto& views = s.assembly->explodedViews();
+            if (*options.explodedView < views.size()) {
+                setting = dd::AssemblyExplodeSetting{views[*options.explodedView].name, *options.explodedView, std::nullopt};
+                if (options.progress >= 0.0) setting->progress = options.progress;
+            }
+        }
         const dd::AssemblySnapshotOptions backup = s.explode;
         dd::DrawingEditState before = dd::captureEditState(s.doc);
+        const auto previous = s.doc.settings().assemblyExplode;
         try {
             s.explode = options;
+            s.doc.settings().assemblyExplode = setting;
             const dd::ModelSnapshot snap = currentSnapshot(s);
             json rep = updateReportJson(runUpdate(s, snap));
             s.history.record(std::move(before), "setAssemblyExplode");
             return rep;
         } catch (...) {
             s.explode = backup;
+            s.doc.settings().assemblyExplode = previous;
             throw;
         }
     });
@@ -2498,14 +2516,21 @@ std::string undoRedo(std::uint32_t handle, bool undo) {
         // The model before the step, to put back when the step cannot be applied.
         const std::string partNow = hasStep && s.kind == dd::ModelKind::Part && !step->second.partBefore.empty() ? take(s.part->toJson()) : std::string();
         const std::optional<dd::ModelSnapshot> shownNow = s.shown;
+        const dd::AssemblySnapshotOptions explodeNow = s.explode;
         const auto revert = [&] {
             (void)(undo ? s.history.redo(s.doc) : s.history.undo(s.doc));
+            s.explode = explodeNow;
             if (!partNow.empty()) replacePart(s, partNow);
             s.shown = shownNow;
             if (auto r = s.doc.update(*s.shown, *s.cache, s.spec ? s.spec->specification() : nullptr); r) s.lastReport = r.value();
         };
         try {
             if (hasStep) applyModelStep(s, step->second, !undo);
+            // Undo and redo restore the exploded view of the drawing together with its settings.
+            if (label == "setAssemblyExplode" && s.assembly) {
+                s.explode = dd::assemblyExplodeOptions(*s.assembly, s.doc.settings().assemblyExplode, nullptr);
+                s.shown = currentSnapshot(s);
+            }
             dd::UpdateReport rep = runUpdate(s, *s.shown);
             return {{"label", label}, {"warnings", rep.warnings}, {"dangling", rep.dangling}, {"history", historyJson(s)}};
         } catch (...) {
