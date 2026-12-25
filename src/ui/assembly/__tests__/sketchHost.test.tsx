@@ -8,15 +8,15 @@ import type { I18n } from '../../app/i18n';
 import SketchHost from '../SketchHost';
 import { parseSketch, EMPTY_SKETCH } from '../sketchData';
 
-// The editor itself is tested with the part modeler; here it is a stub with the two exits.
+// The editor itself is tested with the part modeler; here a probe with the two exits stands in.
 jest.mock('../../modeling/sketch/SketchEditor', () => {
-  const Stub = (props: { featureId: string; layoutMode?: boolean; onExit: (d: unknown) => void; onCancel: () => void }) => (
-    <div data-testid="editor-stub" data-feature={props.featureId} data-layout={String(Boolean(props.layoutMode))}>
-      <button data-testid="stub-done" onClick={() => props.onExit({ points: [{ x: '1', y: '2', fixed: true }], geometry: [], constraints: [], regions: [] })} />
-      <button data-testid="stub-cancel" onClick={props.onCancel} />
+  const Probe = (props: { featureId: string; layoutMode?: boolean; onExit: (d: unknown) => void; onCancel: () => void }) => (
+    <div data-testid="editor-probe" data-feature={props.featureId} data-layout={String(Boolean(props.layoutMode))}>
+      <button data-testid="probe-done" onClick={() => props.onExit({ points: [{ x: '1', y: '2', fixed: true }], geometry: [], constraints: [], regions: [] })} />
+      <button data-testid="probe-cancel" onClick={props.onCancel} />
     </div>
   );
-  return { __esModule: true, default: Stub };
+  return { __esModule: true, default: Probe };
 });
 
 const i18n: I18n = { lang: 'en', setLang: () => undefined, t: (k, p) => translate('en', k, p) };
@@ -37,11 +37,11 @@ describe('SketchHost', () => {
     const { unmount } = render(wrap(<SketchHost initial={initial} ribbonHost={null} layoutMode loadModeling={m.load} onDone={done} onCancel={jest.fn()} hint="X axis" />));
     expect(m.load).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('sketch-host').getAttribute('data-state')).toBe('loading');
-    await waitFor(() => expect(screen.getByTestId('editor-stub')).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId('editor-probe')).toBeTruthy());
     expect(m.doc.addFeature).toHaveBeenCalledWith({ type: 'Sketch', options: { plane: 'XY' }, sketch: JSON.parse(initial) });
-    expect(screen.getByTestId('editor-stub').getAttribute('data-layout')).toBe('true');
+    expect(screen.getByTestId('editor-probe').getAttribute('data-layout')).toBe('true');
     expect(screen.getByTestId('sketch-host-hint').textContent).toBe('X axis');
-    fireEvent.click(screen.getByTestId('stub-done'));
+    fireEvent.click(screen.getByTestId('probe-done'));
     expect(done).toHaveBeenCalledWith({ points: [{ x: '1', y: '2', fixed: true }], geometry: [], constraints: [], regions: [] });
     // The module and the document are released with the editor.
     unmount();
@@ -54,9 +54,9 @@ describe('SketchHost', () => {
     const done = jest.fn();
     const cancel = jest.fn();
     render(wrap(<SketchHost initial={null} ribbonHost={null} loadModeling={m.load} onDone={done} onCancel={cancel} />));
-    await waitFor(() => expect(screen.getByTestId('editor-stub')).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId('editor-probe')).toBeTruthy());
     expect(m.doc.addFeature).toHaveBeenCalledWith({ type: 'Sketch', options: { plane: 'XY' }, sketch: EMPTY_SKETCH });
-    fireEvent.click(screen.getByTestId('stub-cancel'));
+    fireEvent.click(screen.getByTestId('probe-cancel'));
     expect(cancel).toHaveBeenCalled();
     expect(done).not.toHaveBeenCalled();
   });
