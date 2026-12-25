@@ -29,7 +29,10 @@ import {
   removeRowOf,
   setCellOf,
 } from './configurationTable';
-import type { AssemblyTableEdit } from './configurationTable';
+import type { AssemblyTableEdit, AssemblyTableInput } from './configurationTable';
+
+/** An edit of one row, addressed by its designation at the time the edit is applied. */
+type RowEdit = (t: AssemblyTableInput, designation: string) => AssemblyTableInput;
 
 export interface AssemblyConfigurationPanelProps {
   table: AssemblyConfigurationTableInfo | null;
@@ -66,7 +69,7 @@ const AssemblyConfigurationPanel: React.FC<AssemblyConfigurationPanelProps> = ({
   const renamed = useRef(new Map<string, string>());
   if (!table) return null;
   const input = assemblyTableInput(table);
-  const editOfRow = (designation: string, edit: (t: Parameters<AssemblyTableEdit>[0], designation: string) => ReturnType<AssemblyTableEdit>) =>
+  const editOfRow = (designation: string, edit: RowEdit) =>
     onSetTable((t) => edit(t, t.rows.some((r) => r.designation === designation) ? designation : renamed.current.get(designation) ?? designation));
   const candidates = availableAssemblyColumns(input, state);
   const occurrenceName = (id: number) => state.occurrences.find((o) => o.id === id)?.name ?? `#${id}`;

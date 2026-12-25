@@ -158,21 +158,21 @@ TEST(DrawingAssemblyExplode, FileKeepsTheViewByNameThenIndex) {
     ASSERT_TRUE(setting.has_value());
 
     // Found by name although the stored index points at another view: the lid rises by 40 mm.
-    std::string warning;
-    const AssemblySnapshotOptions options = assemblyExplodeOptions(*doc, setting, &warning);
-    EXPECT_TRUE(warning.empty()) << warning;
+    std::vector<std::string> warnings;
+    const AssemblySnapshotOptions options = assemblyExplodeOptions(*doc, setting, warnings);
+    EXPECT_TRUE(warnings.empty()) << warnings.front();
     auto snap = snapshotAssembly(doc, options);
     ASSERT_TRUE(snap.ok()) << snap.error().message;
     EXPECT_NEAR(topOf(snap.value()), 60.0, 1e-6);
 
     // Renamed view: the index is used. No such name and index: assembled, with a warning.
-    auto renamed = assemblyExplodeOptions(*doc, AssemblyExplodeSetting{"Gone", 1, 0.5}, &warning);
+    auto renamed = assemblyExplodeOptions(*doc, AssemblyExplodeSetting{"Gone", 1, 0.5}, warnings);
     EXPECT_EQ(renamed.explodedView, std::optional<std::uint32_t>(1));
     EXPECT_NEAR(renamed.progress, 0.5, 0);
-    EXPECT_TRUE(warning.empty());
-    auto missing = assemblyExplodeOptions(*doc, AssemblyExplodeSetting{"Gone", 7, std::nullopt}, &warning);
+    EXPECT_TRUE(warnings.empty());
+    auto missing = assemblyExplodeOptions(*doc, AssemblyExplodeSetting{"Gone", 7, std::nullopt}, warnings);
     EXPECT_FALSE(missing.explodedView.has_value());
-    EXPECT_FALSE(warning.empty());
+    EXPECT_EQ(warnings.size(), 1u);
 
     // A v2 file has no such key and loads assembled.
     d.settings().assemblyExplode.reset();

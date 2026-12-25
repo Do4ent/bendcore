@@ -352,10 +352,20 @@ redo with the model» в `tests/wasm/drawing_document.test.mjs`). Сам док�
 
 ## Формат файла
 
-JSON, `"format": "bendcore-drawing"`, `"version": 2` (`DrawingDocument::kFormatVersion`):
+JSON, `"format": "bendcore-drawing"`, `"version": 3` (`DrawingDocument::kFormatVersion`). Версия 3
+добавляет `settings.assemblyExplode` — разнесённый вид сборочного чертежа:
 
 ```json
-{"format": "bendcore-drawing", "version": 2,
+"settings": {"assemblyExplode": {"name": "Разнесённый вид", "index": 0, "progress": 1.5}}
+```
+
+Вид ищется в документе сборки по имени (сначала по записанному номеру), затем по номеру; если его
+нет, чертёж открывается собранным с предупреждением. `progress` отсутствует — полный ход. Ставит
+и снимает настройку `setAssemblyExplode`; отмена и повтор восстанавливают и настройку, и вид.
+Файлы v1 и v2 читаются (сборка показана собранной). Пример остального файла:
+
+```json
+{"format": "bendcore-drawing", "version": 3,
  "model": {"kind": "part", "path": "bracket.json", "resultHash": "9f3c…", "revision": 2,
            "properties": {"designation": "РД.10.001", "name": "Кронштейн", "material": "Сталь 20", "density": 7850}},
  "settings": {"lineThickness": 0.5, "projection": "firstAngle", "viewGap": 30, "margin": 15,

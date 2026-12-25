@@ -956,10 +956,10 @@ std::string loadDrawing(std::string drawingJson, std::string modelJson) {
         const std::string kind = doc.model().kind == dd::ModelKind::Part ? "part" : "assembly";
         auto s = sessionForModel(kind, modelJson, json::object());
         s->doc = std::move(doc);
-        std::string warning;
-        if (s->assembly) s->explode = dd::assemblyExplodeOptions(*s->assembly, s->doc.settings().assemblyExplode, &warning);
+        std::vector<std::string> explodeWarnings;
+        if (s->assembly) s->explode = dd::assemblyExplodeOptions(*s->assembly, s->doc.settings().assemblyExplode, explodeWarnings);
         initialise(*s, false);
-        if (!warning.empty()) s->lastReport.warnings.push_back(warning);
+        for (std::string& w : explodeWarnings) s->lastReport.warnings.push_back(std::move(w));
         const json report = updateReportJson(s->lastReport);
         const std::uint32_t h = registerSession(std::move(s));
         return {{"handle", h}, {"report", report}};
@@ -2528,7 +2528,8 @@ std::string undoRedo(std::uint32_t handle, bool undo) {
             if (hasStep) applyModelStep(s, step->second, !undo);
             // Undo and redo restore the exploded view of the drawing together with its settings.
             if (label == "setAssemblyExplode" && s.assembly) {
-                s.explode = dd::assemblyExplodeOptions(*s.assembly, s.doc.settings().assemblyExplode, nullptr);
+                std::vector<std::string> ignored;  // the same setting was applied when the step was made
+                s.explode = dd::assemblyExplodeOptions(*s.assembly, s.doc.settings().assemblyExplode, ignored);
                 s.shown = currentSnapshot(s);
             }
             dd::UpdateReport rep = runUpdate(s, *s.shown);

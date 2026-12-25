@@ -220,7 +220,7 @@ struct AssemblyExplodeSetting {
 // Snapshot options of the stored view: found by name (the one at `index` first), then by index. A view
 // that no longer exists gives the assembled state and a warning.
 AssemblySnapshotOptions assemblyExplodeOptions(const assembly_v2::AssemblyDocument& document,
-                                               const std::optional<AssemblyExplodeSetting>& setting, std::string* warning);
+                                               const std::optional<AssemblyExplodeSetting>& setting, std::vector<std::string>& warnings);
 
 using ModelLoader = std::function<Result<ModelSnapshot>(const ModelLink&)>;
 
