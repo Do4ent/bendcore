@@ -7,6 +7,7 @@
 import React, { useEffect, useState } from 'react';
 import type { AssemblyKernel, PipeReport, PipeRouteInfo, PipeStandardInfo } from '../../wasm/bendcore_assembly_api.mjs';
 import { useI18n } from '../app/i18n';
+import { kernelMessageLine, localizeKernelMessage } from '../app/kernelMessages';
 import type { Remote } from '../worker/wasmClient';
 import { emptyRouteForm, paramsFromRouteForm, routeFormFromParams } from './routing';
 import type { EndKind, RouteForm, RoutePort, RouteSource } from './routing';
@@ -90,7 +91,7 @@ export const RoutingPanel: React.FC<RoutingPanelProps> = ({ kernel, records, com
       </select>
     </label>
   );
-  const text = (key: 'bendRadius' | 'lead' | 'sketchFeature' | 'material') => (
+  const text = (key: 'bendRadius' | 'lead' | 'sketchFeature' | 'material' | 'slope' | 'supportSpacing' | 'supportOffset' | 'avoidClearance' | 'avoidStep') => (
     <label className="as-field">
       <span>{t(`assembly.routing.${key}`)}</span>
       <input data-testid={`routing-${key}`} value={form[key]} onChange={(e) => set(key, e.target.value)} />
@@ -138,6 +139,8 @@ export const RoutingPanel: React.FC<RoutingPanelProps> = ({ kernel, records, com
           {port('from')}
           {port('to')}
           {text('lead')}
+          {text('avoidClearance')}
+          {form.avoidClearance.trim() !== '' && text('avoidStep')}
         </>
       )}
       {form.source === 'sketch3d' ? (
@@ -157,6 +160,15 @@ export const RoutingPanel: React.FC<RoutingPanelProps> = ({ kernel, records, com
           {area('reducers', 2)}
         </>
       )}
+      {text('slope')}
+      {text('supportSpacing')}
+      {form.supportSpacing.trim() !== '' && text('supportOffset')}
+      {form.source !== 'points' && (
+        <label className="as-field">
+          <span>{t('assembly.routing.autoUpdate')}</span>
+          <input type="checkbox" data-testid="routing-autoUpdate" checked={form.autoUpdate} onChange={(e) => set('autoUpdate', e.target.checked)} />
+        </label>
+      )}
       {text('material')}
       <div className="as-actions">
         <button type="button" data-testid={record ? 'routing-apply' : 'routing-create'} onClick={submit}>
@@ -168,6 +180,16 @@ export const RoutingPanel: React.FC<RoutingPanelProps> = ({ kernel, records, com
           </button>
         )}
       </div>
+      {record?.stale && (
+        <p className="as-warn" data-testid="routing-stale">
+          {t('assembly.routing.stale')}
+        </p>
+      )}
+      {record?.updateError && (
+        <p className="as-bad" data-testid="routing-update-error">
+          {t('assembly.routing.updateError', { message: kernelMessageLine(localizeKernelMessage(t, 'message', record.updateError)) })}
+        </p>
+      )}
       {error && (
         <p className="as-bad" role="alert" data-testid="routing-error">
           {error}

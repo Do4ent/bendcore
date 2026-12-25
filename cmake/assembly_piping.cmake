@@ -11,6 +11,7 @@ endforeach()
 set(BENDCORE_PIPING_ROOT "${CMAKE_CURRENT_LIST_DIR}/..")
 
 add_library(bendcore_piping STATIC
+  ${BENDCORE_PIPING_ROOT}/src/assembly_v2/piping/avoid.cpp
   ${BENDCORE_PIPING_ROOT}/src/assembly_v2/piping/tables.cpp
   ${BENDCORE_PIPING_ROOT}/src/assembly_v2/piping/route.cpp
   ${BENDCORE_PIPING_ROOT}/src/assembly_v2/piping/build.cpp
