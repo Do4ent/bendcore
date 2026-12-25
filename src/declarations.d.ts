@@ -71,6 +71,9 @@ declare module 'three' {
     copy(m: Matrix4): this;
     invert(): this;
     fromArray(array: ArrayLike<number>, offset?: number): this;
+    makeTranslation(x: number, y: number, z: number): this;
+    toArray(): number[];
+    toArray<T extends { [index: number]: number }>(array: T, offset?: number): T;
   }
 
   export class BufferGeometry {
@@ -103,7 +106,29 @@ declare module 'three' {
     getX(index: number): number;
     getY(index: number): number;
     getZ(index: number): number;
+    setUsage(usage: number): this;
   }
+
+  /** Attribute read once per instance of an instanced geometry (itemSize 16: a mat4). */
+  export class InstancedBufferAttribute extends BufferAttribute {
+    constructor(array: ArrayLike<number>, itemSize: number);
+  }
+
+  /** Geometry drawn `instanceCount` times with its instanced attributes. */
+  export class InstancedBufferGeometry extends BufferGeometry {
+    instanceCount: number;
+  }
+
+  export const DynamicDrawUsage: number;
+
+  /** The shader of a material while it is compiled (Material.onBeforeCompile). */
+  export interface ShaderSource {
+    vertexShader: string;
+    fragmentShader: string;
+    uniforms: Record<string, { value: unknown }>;
+  }
+
+  export const ShaderLib: Record<string, { vertexShader: string; fragmentShader: string }>;
 
   export class Float32BufferAttribute extends BufferAttribute {
     constructor(array: ArrayLike<number> | number, itemSize: number);
@@ -115,6 +140,10 @@ declare module 'three' {
     opacity: number;
     depthWrite: boolean;
     needsUpdate: boolean;
+    /** Changes the shader source before the program is built. */
+    onBeforeCompile: (shader: ShaderSource, renderer: unknown) => void;
+    /** Key that tells programs of materials with different onBeforeCompile apart. */
+    customProgramCacheKey: () => string;
     dispose(): void;
   }
 
@@ -197,6 +226,8 @@ declare module 'three' {
     matrixWorld: Matrix4;
     matrixAutoUpdate: boolean;
     matrixWorldNeedsUpdate: boolean;
+    frustumCulled: boolean;
+    raycast: (raycaster: Raycaster, intersects: Intersection[]) => void;
     updateMatrixWorld(force?: boolean): void;
     add(...objects: Object3D[]): this;
     remove(...objects: Object3D[]): this;

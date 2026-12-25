@@ -104,22 +104,20 @@ Result<std::vector<Exclusion>> evaluate(const AssemblyDocument& doc, const std::
         candidates.push_back(i);
     }
     if (!rules.excludeInternal) return out;
-    // Visibility among the remaining parts, on the coarsest level of detail.
+    // Visibility among the remaining parts, on the coarsest level of detail: a software ID buffer along the 26
+    // directions (visibility.hpp); the part that gets no pixel is internal.
     std::vector<std::vector<Triangle>> surfaces(candidates.size());
-    std::vector<Triangle> all;
     for (std::size_t k = 0; k < candidates.size(); ++k) {
         const PlacedOccurrence& p = placed[candidates[k]];
         const auto cache = doc.geometryCache(p.definition);
         if (!cache)
             return Error{ErrorCode::InvalidInput, "part '" + doc.definitionInfo(p.definition).name + "' has no geometry"};
         appendTriangles(cache->lods.back(), p.world, surfaces[k]);
-        all.insert(all.end(), surfaces[k].begin(), surfaces[k].end());
     }
-    const TriangleBvh scene(std::move(all));
+    const std::vector<bool> seen = visibleSurfaces(surfaces);
     for (std::size_t k = 0; k < candidates.size(); ++k) {
         const PlacedOccurrence& p = placed[candidates[k]];
-        if (!listed(rules.keep, p.path) && !visibleFromOutside(scene, surfaces[k], 96))
-            out.push_back({p.path, ExclusionReason::Internal});
+        if (!listed(rules.keep, p.path) && !seen[k]) out.push_back({p.path, ExclusionReason::Internal});
     }
     return out;
 }
@@ -199,14 +197,20 @@ Result<std::vector<bool>> invisibleFaces(const TopoDS_Shape& shape, const TopToo
     if (!index) return index.error();
     std::vector<Triangle> all;
     appendTriangles(mesh.value(), Transform::identity(), all);
-    const TriangleBvh scene(all);
-    std::vector<bool> out(static_cast<std::size_t>(faces.Extent()), false);
+    // Every face is a surface of the ID buffer; the faces that get no pixel are invisible.
+    std::vector<std::vector<Triangle>> surfaces;
+    std::vector<std::size_t> faceOf;
     for (const kernel::FaceSpan& span : mesh.value().faceSpans) {
-        const std::vector<Triangle> surface(all.begin() + span.firstIndex / 3,
-                                            all.begin() + (span.firstIndex + span.indexCount) / 3);
+        std::vector<Triangle> surface(all.begin() + span.firstIndex / 3, all.begin() + (span.firstIndex + span.indexCount) / 3);
         const int i = faces.FindIndex(index.value().faces().at(span.faceIndex).face);
-        if (i > 0 && !surface.empty()) out[static_cast<std::size_t>(i - 1)] = !visibleFromOutside(scene, surface, 64);
+        if (i > 0 && !surface.empty()) {
+            faceOf.push_back(static_cast<std::size_t>(i - 1));
+            surfaces.push_back(std::move(surface));
+        }
     }
+    const std::vector<bool> seen = visibleSurfaces(surfaces);
+    std::vector<bool> out(static_cast<std::size_t>(faces.Extent()), false);
+    for (std::size_t k = 0; k < surfaces.size(); ++k) out[faceOf[k]] = !seen[k];
     return out;
 }
 
@@ -308,24 +312,17 @@ Result<std::size_t> defeature(TopoDS_Shape& shape, double minFeature, bool remov
     return removed;
 }
 
-// Parts below a top-level occurrence (0: all), placed in the frame of that occurrence.
-Result<std::vector<PlacedOccurrence>> partsUnder(const AssemblyDocument& doc, OccurrenceId occurrence,
+// Parts below the occurrence at `path` (empty: all), placed in the frame of that occurrence.
+Result<std::vector<PlacedOccurrence>> partsUnder(const AssemblyDocument& doc, const OccurrencePath& path,
                                                  PlacedGeometry geometry) {
-    auto placed = doc.placedParts(nullptr, nullptr, false, geometry);
+    if (path.empty()) return doc.placedParts(nullptr, nullptr, false, geometry);
+    const auto world = doc.occurrenceWorld(path);
+    if (!world) return Error{ErrorCode::InvalidInput, "the source of the shrinkwrap is not an occurrence of the document"};
+    auto placed = doc.placedPartsUnder(path, geometry);
     if (!placed) return placed.error();
-    if (occurrence == 0) return placed;
-    const Occurrence* o = doc.findOccurrence(occurrence);
-    const auto parent = doc.parentOf(occurrence);
-    if (!o || !parent || *parent != doc.root())
-        return Error{ErrorCode::InvalidInput, "occurrence " + std::to_string(occurrence) + " is not a top-level component"};
-    const Transform back = o->placement.inverse();
-    std::vector<PlacedOccurrence> out;
-    for (PlacedOccurrence& p : placed.value()) {
-        if (p.path.front() != occurrence) continue;
-        p.world = back * p.world;
-        out.push_back(std::move(p));
-    }
-    return out;
+    const Transform back = world->inverse();
+    for (PlacedOccurrence& p : placed.value()) p.world = back * p.world;
+    return placed;
 }
 
 TopoDS_Shape located(const TopoDS_Shape& shape, const Transform& t) {
@@ -345,10 +342,20 @@ Result<std::vector<Exclusion>> evaluateRules(const AssemblyDocument& document, c
 
 Result<ShrinkwrapResult> shrinkwrap(const AssemblyDocument& document, OccurrenceId occurrence,
                                     const ShrinkwrapOptions& options) {
+    if (occurrence == 0) return shrinkwrapAt(document, {}, options);
+    // The public command wraps a top-level component (or the whole assembly).
+    const auto parent = document.parentOf(occurrence);
+    if (!document.findOccurrence(occurrence) || !parent || *parent != document.root())
+        return Error{ErrorCode::InvalidInput, "occurrence " + std::to_string(occurrence) + " is not a top-level component"};
+    return shrinkwrapAt(document, {occurrence}, options);
+}
+
+Result<ShrinkwrapResult> shrinkwrapAt(const AssemblyDocument& document, const OccurrencePath& source,
+                                      const ShrinkwrapOptions& options) {
     if (!std::isfinite(options.minFeature) || options.minFeature < 0.0)
         return Error{ErrorCode::InvalidInput, "the smallest feature size must be >= 0"};
     try {
-        auto parts = partsUnder(document, occurrence, PlacedGeometry::Shapes);
+        auto parts = partsUnder(document, source, PlacedGeometry::Shapes);
         if (!parts) return parts.error();
         // Rules work on the paths of the document (from the top level).
         auto excluded = evaluateRules(document, options.rules);
@@ -356,7 +363,8 @@ Result<ShrinkwrapResult> shrinkwrap(const AssemblyDocument& document, Occurrence
         const std::set<OccurrencePath> skip = pathsOf(excluded.value());
         ShrinkwrapResult out;
         for (const Exclusion& e : excluded.value())
-            if (occurrence == 0 || e.path.front() == occurrence) out.excluded.push_back(e);
+            if (source.empty() || (e.path.size() >= source.size() && std::equal(source.begin(), source.end(), e.path.begin())))
+                out.excluded.push_back(e);
         TopTools_ListOfShape bodies;
         for (const PlacedOccurrence& p : parts.value()) {
             if (skip.count(p.path)) continue;
@@ -418,6 +426,105 @@ Result<ShrinkwrapResult> shrinkwrap(const AssemblyDocument& document, Occurrence
     }
 }
 
+namespace {
+
+// FNV-1a over 64-bit words.
+struct Fnv {
+    std::uint64_t h = 1469598103934665603ULL;
+    void word(std::uint64_t v) {
+        for (int i = 0; i < 8; ++i) {
+            h ^= (v >> (8 * i)) & 0xffu;
+            h *= 1099511628211ULL;
+        }
+    }
+    void real(double v, double quantum) { word(static_cast<std::uint64_t>(static_cast<std::int64_t>(std::llround(v / quantum)))); }
+};
+
+}  // namespace
+
+std::uint64_t shrinkwrapStamp(const AssemblyDocument& document, const OccurrencePath& source) {
+    const auto world = document.occurrenceWorld(source);
+    if (!world) return 0;
+    auto placed = document.placedPartsUnder(source, PlacedGeometry::Placements);
+    if (!placed) return 0;
+    // The order of the traversal is the order of the occurrences: the same composition gives the same sequence.
+    const Transform back = world->inverse();
+    Fnv f;
+    f.word(placed.value().size());
+    for (const PlacedOccurrence& p : placed.value()) {
+        f.word(p.path.size() - source.size());
+        for (std::size_t i = source.size(); i < p.path.size(); ++i) f.word(p.path[i]);
+        f.word(p.definition);
+        f.word(document.definitionInfo(p.definition).revision);
+        const Transform rel = back * p.world;
+        f.real(rel.position.x(), 1e-4);
+        f.real(rel.position.y(), 1e-4);
+        f.real(rel.position.z(), 1e-4);
+        // The rotation matrix, not the quaternion: q and -q are the same turn.
+        const auto r = rel.rotationMatrix();
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) f.real(r(i, j), 1e-7);
+    }
+    return f.h == 0 ? 1 : f.h;
+}
+
+const char* toString(ShrinkwrapState state) noexcept {
+    switch (state) {
+        case ShrinkwrapState::Current: return "current";
+        case ShrinkwrapState::Stale: return "stale";
+        case ShrinkwrapState::SourceMissing: return "sourceMissing";
+    }
+    return "current";
+}
+
+std::vector<ShrinkwrapStatus> shrinkwrapStale(const AssemblyDocument& document) {
+    std::vector<ShrinkwrapStatus> out;
+    for (const Definition& d : document.definitions()) {
+        if (d.removed || !d.shrinkwrap) continue;
+        ShrinkwrapStatus s;
+        s.definition = d.id;
+        s.name = d.name;
+        s.source = d.shrinkwrap->source;
+        const std::uint64_t now = shrinkwrapStamp(document, d.shrinkwrap->source);
+        if (now == 0) {
+            s.state = ShrinkwrapState::SourceMissing;
+            s.message = "the wrapped component is gone from the assembly";
+        } else if (now != d.shrinkwrap->stamp) {
+            s.state = ShrinkwrapState::Stale;
+            s.message = "the composition of the wrapped component changed after the shell was made";
+        }
+        out.push_back(std::move(s));
+    }
+    return out;
+}
+
+Result<ShrinkwrapUpdate> updateShrinkwrap(AssemblyDocument& document, DefinitionId definition) {
+    if (!document.hasDefinition(definition) || document.definitionInfo(definition).kind != DefinitionKind::Part ||
+        !document.definitionInfo(definition).shrinkwrap)
+        return Error{ErrorCode::InvalidInput, "definition " + std::to_string(definition) + " is not a shrinkwrap shell"};
+    ShrinkwrapRecord record = *document.definitionInfo(definition).shrinkwrap;
+    const std::uint64_t now = shrinkwrapStamp(document, record.source);
+    if (now == 0)
+        return Error{ErrorCode::InvalidInput, "the component wrapped by '" + document.definitionInfo(definition).name + "' is gone"};
+    ShrinkwrapOptions options;
+    options.rules = record.rules;
+    options.minFeature = record.minFeature;
+    options.removeInvisible = record.removeInvisible;
+    auto wrapped = shrinkwrapAt(document, record.source, options);
+    if (!wrapped) return wrapped.error();
+    auto shape = canonicalPartShape(wrapped.value().shape);
+    if (!shape) return shape.error();
+    auto replaced = document.replacePartGeometry(definition, PartData{shape.value(), nullptr});
+    if (!replaced) return replaced.error();
+    record.stamp = now;
+    if (auto st = document.setShrinkwrap(definition, std::move(record)); !st) return st.error();
+    ShrinkwrapUpdate out;
+    out.definition = definition;
+    out.result = std::move(wrapped).value();
+    out.replace = std::move(replaced).value();
+    return out;
+}
+
 Result<ShrinkwrapReplacement> replaceWithShrinkwrap(AssemblyDocument& document, OccurrenceId occurrence,
                                                     const ShrinkwrapOptions& options) {
     const Occurrence* o = document.findOccurrence(occurrence);
@@ -433,6 +540,15 @@ Result<ShrinkwrapReplacement> replaceWithShrinkwrap(AssemblyDocument& document, 
     if (!definition) return definition.error();
     auto added = document.addOccurrence(definition.value(), placement, title);
     if (!added) return added.error();
+    // The record: what was wrapped and how, and the composition it was made from (the stamp ignores the
+    // suppression of the source itself).
+    ShrinkwrapRecord record;
+    record.source = {occurrence};
+    record.rules = options.rules;
+    record.minFeature = options.minFeature;
+    record.removeInvisible = options.removeInvisible;
+    record.stamp = shrinkwrapStamp(document, record.source);
+    if (auto s = document.setShrinkwrap(definition.value(), std::move(record)); !s) return s.error();
     if (auto s = document.setOccurrenceSuppressed(occurrence, true); !s) return s.error();
     ShrinkwrapReplacement out;
     out.occurrence = added.value();

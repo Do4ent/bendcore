@@ -271,6 +271,23 @@ void materialGrades() {
     }
 }
 
+// Positions of springs (GOST 13766...13776): a table of its own, not tied to a family of parts. The built-in
+// table is empty: the rows are entered by a person, so the section shows the rows only when they exist.
+void springPositionSection() {
+    const std::string title = "Позиции пружин сжатия и растяжения";
+    const auto table = bendcore::assembly_v2::data::table("spring-position");
+    if (table->rows.empty()) {
+        std::cout << "\n## " << title << "\n\nТаблица пуста: позиции вносит человек по тексту ГОСТ 13766…13776.\n";
+        return;
+    }
+    section(title, "ГОСТ 13766…13776", "Источник значений: " + table->source + ".");
+    for (const auto& row : table->rows) {
+        if (checked("spring-position", row.designation)) continue;
+        item(row.designation, "класс и разряд", row.series);
+        for (const char* field : {"F3", "d", "D1", "c1", "s3"}) item(row.designation, field, row.number(field));
+    }
+}
+
 int main() {
     std::cout << "# Чек-лист сверки таблиц стандартных изделий и материалов\n\n"
                  "Файл создан `scripts/gen_standard_checklist.sh` из `data/standards/*.json` и `data/materials/*.json` —\n"
@@ -281,6 +298,7 @@ int main() {
                  "Провода жгута — константы кода (`src/assembly_v2/harness/`).\n";
     fasteners();
     standardParts();
+    springPositionSection();
     pipelines();
     harnessTables();
     materialGrades();

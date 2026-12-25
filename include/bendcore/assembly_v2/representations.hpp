@@ -13,7 +13,7 @@ namespace bendcore::assembly_v2 {
 struct SimplifyRules {
     double minSize = 0.0;          // mm: parts whose bounding box diagonal is smaller are excluded; 0: off
     bool excludeFasteners = false;  // parts of the fastener library
-    bool excludeInternal = false;   // parts no ray from outside reaches (26 directions)
+    bool excludeInternal = false;   // parts that get no pixel of the ID buffer in any of the 26 views (visibility.hpp)
     std::vector<std::vector<std::uint32_t>> exclude;  // excluded by hand
     std::vector<std::vector<std::uint32_t>> keep;     // never excluded by the rules above
     bool operator==(const SimplifyRules&) const = default;

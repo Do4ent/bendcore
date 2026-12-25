@@ -25,6 +25,7 @@ add_library(bendcore_fasteners STATIC
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/keys.cpp
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/smart.cpp
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/standard_update.cpp
+  ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/fasteners/library_table.cpp
   ${BENDCORE_FASTENERS_ROOT}/src/assembly_v2/data/standard_data.cpp)
 include(${CMAKE_CURRENT_LIST_DIR}/assembly_standard_data.cmake)
 bendcore_embed_data(bendcore_fasteners data/standards standard_table.schema.json standardTables)
@@ -75,6 +76,13 @@ target_link_libraries(test_standard_data PRIVATE bendcore_fasteners GTest::gtest
 target_include_directories(test_standard_data SYSTEM PRIVATE "${BENDCORE_FASTENERS_ROOT}/third_party")
 target_compile_definitions(test_standard_data PRIVATE BENDCORE_SOURCE_DIR="${BENDCORE_FASTENERS_ROOT}")
 bendcore_add_test(fasteners_standard_data test_standard_data)
+
+# F5b: size tables of the user library, the library file in a project set.
+add_executable(test_library_table ${BENDCORE_FASTENERS_ROOT}/tests/assembly_v2/test_library_table.cpp)
+target_link_libraries(test_library_table PRIVATE bendcore_fasteners GTest::gtest GTest::gtest_main)
+target_include_directories(test_library_table SYSTEM PRIVATE "${BENDCORE_FASTENERS_ROOT}/third_party")
+target_compile_definitions(test_library_table PRIVATE BENDCORE_SOURCE_DIR="${BENDCORE_FASTENERS_ROOT}")
+bendcore_add_test(fasteners_library_table test_library_table)
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)

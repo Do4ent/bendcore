@@ -519,6 +519,7 @@ PartResolver filePartResolver(std::shared_ptr<const modeling::FeatureRegistry> r
         if (!in) return Error{ErrorCode::IoError, "cannot open '" + path.string() + "'"};
         const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         if (in.bad()) return Error{ErrorCode::IoError, "cannot read '" + path.string() + "'"};
+        const std::uint64_t hash = sourceTextHash(text);
         std::string ext = path.extension().string();
         std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return std::tolower(c); });
         try {
@@ -526,10 +527,13 @@ PartResolver filePartResolver(std::shared_ptr<const modeling::FeatureRegistry> r
                 if (!registry) return Error{ErrorCode::InvalidInput, "no feature registry for part documents"};
                 auto doc = modeling::PartDocument::fromJson(text, registry);
                 if (!doc) return doc.error();
-                if (!configuration.empty()) return partDataFromDocument(doc.value(), configuration);
-                auto data = partDataFromDocument(doc.value());
-                // The text of the document: the part can be edited in context and written back (docs/assembly/IN_CONTEXT.md).
-                if (data) data.value().document = std::make_shared<const std::string>(text);
+                auto data = configuration.empty() ? partDataFromDocument(doc.value())
+                                                  : partDataFromDocument(doc.value(), configuration);
+                if (data) {
+                    // The text of the document: the part can be edited in context and written back (docs/assembly/IN_CONTEXT.md).
+                    if (configuration.empty()) data.value().document = std::make_shared<const std::string>(text);
+                    data.value().sourceHash = hash;
+                }
                 return data;
             }
             if (!configuration.empty()) {
@@ -539,14 +543,18 @@ PartResolver filePartResolver(std::shared_ptr<const modeling::FeatureRegistry> r
             if (ext == ".step" || ext == ".stp") {
                 auto s = kernel::readStep(text);
                 if (!s) return s.error();
-                return PartData{s.value().occt(), nullptr};
+                PartData data{s.value().occt(), nullptr};
+                data.sourceHash = hash;
+                return data;
             }
             if (ext == ".brep") {
                 const bool isText = text.rfind("DBRep_DrawableShape", 0) == 0 || text.rfind("CASCADE Topology", 0) == 0;
                 auto s = isText ? kernel::readBrepText(text)
                                 : kernel::readBrepBinary(reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
                 if (!s) return s.error();
-                return PartData{s.value().occt(), nullptr};
+                PartData data{s.value().occt(), nullptr};
+                data.sourceHash = hash;
+                return data;
             }
         } catch (const Standard_Failure& e) {
             return Error{ErrorCode::OperationFailed, std::string("OCCT exception while loading part: ") + e.what()};

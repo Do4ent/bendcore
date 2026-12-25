@@ -58,6 +58,8 @@ enum class StandardFamily {
     SplineShaftInvolute,  // ГОСТ 6033: эвольвентное шлицевое соединение, вал
     SplineHubInvolute,    // ГОСТ 6033: то же, втулка
     WoodruffKey,          // ГОСТ 24071: шпонка сегментная
+    // Этап F5b.
+    SphericalRoller,      // ГОСТ 5721 / ISO 15: роликовый радиальный сферический двухрядный 222xx, 223xx
 };
 
 struct StandardFamilyInfo {
@@ -120,6 +122,38 @@ kernel::Result<StandardPart> makeStandardPart(StandardFamily family, const std::
 // generator: endCoils in total, `length` between the ground faces "Spring:End1" (z = 0) and "Spring:End2".
 kernel::Result<StandardPart> makeCompressionSpring(double wire, double meanDiameter, double coils, double endCoils,
                                                    double length);
+
+// ---- positions of springs (GOST 13766...13776, F5b, docs/assembly/FASTENERS.md, 15.1)
+
+// Row of the table "spring-position" (data/standards/spring-position.json). The built-in table is empty:
+// the positions are entered by a person from the text of the standards (user or project level).
+struct SpringPosition {
+    std::string designation;  // standard number and position: "13766-12"
+    std::string classGrade;   // class and grade: "1-1"
+    double F3 = 0;            // the largest force, N
+    double d = 0;             // wire diameter, mm
+    double D1 = 0;            // outer diameter of the spring, mm
+    double c1 = 0;            // stiffness of one coil, N/mm
+    double s3 = 0;            // deflection of one coil at F3, mm
+    bool verified = false;
+};
+std::vector<SpringPosition> springPositions();
+std::optional<SpringPosition> springPosition(const std::string& designation);
+
+// Self-consistency of a position: c1 against G d^4 / (8 D^3), D = D1 - d, and s3 against F3 / c1
+// (the standard prints rounded values, the tolerance is data::kSpringPositionTolerance).
+struct SpringPositionCheck {
+    double c1Formula = 0, s3Formula = 0;
+    double c1Deviation = 0, s3Deviation = 0;  // relative
+    std::vector<std::string> issues;          // empty: consistent
+};
+SpringPositionCheck checkSpringPosition(const SpringPosition& position);
+
+// Key "d x D1 x n" of the spring of the position with n working coils (the key of makeStandardPart).
+std::string springPositionKey(const SpringPosition& position, int coils);
+// The spring of a position: makeStandardPart(family, springPositionKey(...)). Errors: Unsupported - the
+// position is not in the table, or the spring with these d, D1 and n is not in the table of the family.
+kernel::Result<StandardPart> makeSpringAtPosition(StandardFamily family, const std::string& position, int coils);
 
 PartData toPartData(const StandardPart& part);
 // Наименование — полное обозначение (ГОСТ 2.106), материал и плотность; подшипники рассекаются

@@ -1,0 +1,15 @@
+{
+  "$schema": "schema/standard_table.schema.json",
+  "format": "bendcore-standard-table",
+  "formatVersion": 1,
+  "tableId": "spring-position",
+  "family": "spring-position",
+  "kind": "springPosition",
+  "standards": [{"designation": "ГОСТ 13766-86 ... ГОСТ 13776-86", "edition": null}],
+  "units": {"length": "mm"},
+  "tableVersion": 1,
+  "source": "таблица пустая: позиции пружин вносит человек по тексту ГОСТ 13766...13776",
+  "note": "Строка: designation - номер стандарта и позиция (например 13766-12); series - класс и разряд (например 1-1); values: F3 - наибольшая сила, Н; d - диаметр проволоки, мм; D1 - наружный диаметр пружины, мм; c1 - жёсткость одного витка, Н/мм; s3 - наибольший прогиб одного витка, мм. Изделия пружин строятся по прежним ключам d x D1 x n (spring-compression, spring-extension); позиция даёт d и D1.",
+  "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null},
+  "rows": []
+}

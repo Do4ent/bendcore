@@ -346,6 +346,9 @@ struct PartData {
     bool skeleton = false;
     std::vector<StockPiece> stock;  // lengthwise stock of the part; empty: none
     std::optional<StandardSource> standard;  // standard part: the table row it was built from
+    // FNV-1a (sourceTextHash) of the text of the source file the resolver read; 0 — unknown (the data did not
+    // come from a file). Definition::sourceHash of a part takes it (format v36).
+    std::uint64_t sourceHash = 0;
 };
 
 // Загрузка детали по пути или ID документа детали.
@@ -943,6 +946,18 @@ struct ImportedDimension {
     std::optional<kernel::PmiTolerance> tolerance;
 };
 
+// Record of a part made by the shrinkwrap command (format v36, docs/assembly/LARGE_ASSEMBLIES.md, section 5): the
+// occurrence that was wrapped, the options of the wrap and the stamp of its composition. A shell whose stamp differs
+// from the current one of the source is stale (simplify.hpp: shrinkwrapStale, updateShrinkwrap).
+struct ShrinkwrapRecord {
+    OccurrencePath source;  // the wrapped occurrence; follows moves and dissolves like every stored path (component_ops)
+    SimplifyRules rules;    // rules of the wrap (their paths follow too)
+    double minFeature = 0.0;
+    bool removeInvisible = true;
+    std::uint64_t stamp = 0;  // shrinkwrapStamp of the source at the time of the wrap or of the last update
+    bool operator==(const ShrinkwrapRecord&) const = default;
+};
+
 struct Definition {
     DefinitionId id = 0;
     DefinitionKind kind = DefinitionKind::Part;
@@ -962,6 +977,7 @@ struct Definition {
     std::vector<PartMateReference> mateReferences;  // mate references of the part (format v13)
     std::vector<StockPiece> stock;  // lengthwise stock of the part (format v31)
     std::optional<StandardSource> standard;  // standard part (format v33)
+    std::optional<ShrinkwrapRecord> shrinkwrap;  // shell made by the shrinkwrap command (format v36)
     // Subassembly made of the members of a frame part (format v31): where it came from.
     struct FrameOrigin {
         std::string source;    // path of the frame part document, may be empty
@@ -1010,6 +1026,8 @@ struct Definition {
     std::optional<VariantLink> variant;
     // Внешняя подсборка верхнего уровня (source непусто, external = false): FNV-1a текста файла,
     // из которого прочитан состав; по расхождению с текущим текстом находятся изменения (раздел 17).
+    // Деталь с источником (формат v36): FNV-1a текста файла источника, из которого взята геометрия;
+    // 0 — неизвестно (файл до v36), это не «изменён».
     std::uint64_t sourceHash = 0;
 };
 
@@ -1298,6 +1316,10 @@ struct LoadOptions {
     // Lightweight open (format v23): a part with a cache and an embedded B-rep is not parsed (its
     // source is not read); the B-rep is parsed on demand (docs/assembly/LARGE_ASSEMBLIES.md).
     bool lightweight = false;
+    // Text (bytes) of the source file of a part by its path without "#configuration". It is read without parsing:
+    // the hash of the file is compared with the saved one (AssemblyDocument::externalSourceChanges) and is taken
+    // when the resolver does not give one. Empty: the files of parts are not checked.
+    AssemblySourceReader partText;
 };
 
 // Загрузка из файлов: детали — filePartResolver(registry, baseDirectory), подсборки — чтение
@@ -1446,6 +1468,7 @@ struct ExternalSourceChange {
     std::string source;  // путь без «#исполнение»
     ExternalSourceState state = ExternalSourceState::Unchanged;
     std::string message;
+    DefinitionKind kind = DefinitionKind::Assembly;  // part (its file) or external subassembly
 };
 
 // Итог записи правки подсборки в определение и перезагрузки внешней подсборки.
@@ -1990,6 +2013,16 @@ public:
     // nestedMotions — движения (мировая СК, применяются после положения детали) вложенных вхождений
     // вместе с их составом (explodedNestedMotions): по префиксам пути сначала внешнее, затем внутреннее.
     // includeSkeletons: also list the reference geometry of skeleton components (the viewport draws it).
+    // Parts under the occurrence `under` (any depth) in the frame of the document. The occurrence itself and its
+    // ancestors are taken also when suppressed (a shrinkwrapped source is suppressed); parts the suppressed
+    // occurrences below it hide stay hidden. Not found path: InvalidInput.
+    kernel::Result<std::vector<PlacedOccurrence>> placedPartsUnder(const OccurrencePath& under,
+                                                                   PlacedGeometry geometry = PlacedGeometry::Placements) const;
+    // World placement of the occurrence at `path` as the document frames it (no explode, no overrides); empty if the
+    // path does not lead to an occurrence.
+    std::optional<Transform> occurrenceWorld(const OccurrencePath& path) const;
+    // Sets or clears the shrinkwrap record of a part (the document does not check the source: it may be gone).
+    Status setShrinkwrap(DefinitionId id, std::optional<ShrinkwrapRecord> record);
     kernel::Result<std::vector<PlacedOccurrence>> placedParts(
         const std::map<OccurrenceId, Transform>* overrides = nullptr,
         const std::map<OccurrencePath, Transform>* nestedMotions = nullptr, bool includeSkeletons = false,
@@ -2107,7 +2140,10 @@ public:
     // ("reference": "massCenter").
     // v35 - F6a: "owned" of generator records: manual edits of generator parts survive a rebuild
     // (docs/assembly/GENERATORS.md).
-    static constexpr int kFormatVersion = 35;
+    // v36 - F4: "sourceHash" of part definitions with a source (FNV-1a of the file text, decimal string: changes of
+    // the part files are found without reading them into the model, also in the lightweight mode) and "shrinkwrap"
+    // of definitions made by the shrinkwrap command (the record that tells when the shell is stale).
+    static constexpr int kFormatVersion = 36;
 
     // ---- деталь в контексте сборки (B1a, docs/assembly/IN_CONTEXT.md)
     // Новая деталь в сборке: плоская грань `face` компонента задаёт плоскость эскиза, деталь ставится на месте
@@ -2371,7 +2407,8 @@ private:
                        const std::map<OccurrenceId, Transform>* overrides,
                        const std::map<OccurrencePath, Transform>* nested, const Transform& carry,
                        const Occurrence* flexible, const Transform& flexibleWorld, std::size_t flexibleDepth,
-                       PlacedGeometry geometry, std::vector<PlacedOccurrence>& out) const;
+                       PlacedGeometry geometry, std::vector<PlacedOccurrence>& out,
+                       const OccurrencePath* under = nullptr) const;
     kernel::Result<std::uint32_t> resolveIndex(const GeometryRef& ref) const;
     // Элемент детали в мировых координатах и его индекс; ошибка — причина висячей ссылки.
     kernel::Result<TopoDS_Shape> worldElementOf(const GeometryRef& ref) const;

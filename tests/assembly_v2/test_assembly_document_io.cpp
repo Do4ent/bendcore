@@ -532,6 +532,52 @@ TEST(AssemblyDocumentIo, MigrationFromVersion1) {
     expectSamePlacements(d, back.value().document, 1e-14);
 }
 
+// Format v36 (F4): the part gets "sourceHash"; a file of v35 and older has no hash and is read as before, it gets the hash
+// of the file that was read and the current version when saved again.
+TEST(AssemblyDocumentIo, MigrationFromVersion35HasNoHashOfTheSource) {
+    ShaftFiles m("migration_v35");
+    EXPECT_GE(AssemblyDocument::kFormatVersion, 36);
+    const std::string text = m.doc.toJson().value();
+    auto j = nlohmann::json::parse(text);
+    const std::string hash = std::to_string(sourceTextHash(*m.doc.definition(m.shaftDef).partDocument));
+    int hashes = 0;
+    for (const auto& d : j.at("definitions"))
+        if (d.contains("sourceHash")) {
+            ++hashes;
+            EXPECT_TRUE(d.at("sourceHash").is_string());
+            if (d.at("name") == "Вал") EXPECT_EQ(d.at("sourceHash").get<std::string>(), hash);
+        }
+    // The shaft (a part document) and the bushing (a STEP file) both have a source and a hash.
+    EXPECT_EQ(hashes, 2);
+    for (auto& d : j["definitions"]) d.erase("sourceHash");
+    j["version"] = 35;
+    auto old = AssemblyDocument::fromJson(j.dump(), m.options());
+    ASSERT_TRUE(old.ok()) << old.error().message;
+    EXPECT_EQ(old.value().report.fileVersion, 35);
+    EXPECT_TRUE(old.value().report.migrated);
+    EXPECT_TRUE(old.value().report.mates.empty());
+    EXPECT_EQ(sourceOf(old.value().report, m.shaftDef)->status, SourceStatus::Loaded);
+    // The files were read, so their hashes are those of the files now.
+    EXPECT_EQ(old.value().document.definitionInfo(m.shaftDef).sourceHash, sourceTextHash(*m.doc.definition(m.shaftDef).partDocument));
+    EXPECT_NE(old.value().document.definitionInfo(m.bushingDef).sourceHash, 0u);
+    EXPECT_TRUE(old.value().document.externalSourceChanges(m.options()).empty());
+    expectSamePlacements(m.doc, old.value().document, 1e-12);
+    const std::string again = old.value().document.toJson().value();
+    EXPECT_NE(again.find("\"version\": " + std::to_string(AssemblyDocument::kFormatVersion)), std::string::npos);
+    EXPECT_NE(again.find("\"sourceHash\""), std::string::npos);
+    // The keys of v36 are refused in a file of v35, and a version newer than the program is refused.
+    auto bad = nlohmann::json::parse(text);
+    bad["version"] = 35;
+    EXPECT_FALSE(AssemblyDocument::fromJson(bad.dump(), m.options()).ok());
+    bad["version"] = AssemblyDocument::kFormatVersion + 1;
+    EXPECT_FALSE(AssemblyDocument::fromJson(bad.dump(), m.options()).ok());
+    // A hash that is not a decimal number is refused.
+    bad = nlohmann::json::parse(text);
+    for (auto& d : bad["definitions"])
+        if (d.contains("sourceHash")) d["sourceHash"] = "12ab";
+    EXPECT_FALSE(AssemblyDocument::fromJson(bad.dump(), m.options()).ok());
+}
+
 TEST(AssemblyDocumentIo, FormatErrors) {
     EXPECT_EQ(AssemblyDocument::fromJson("{not json", {}).error().code, ErrorCode::ParseError);
     EXPECT_EQ(AssemblyDocument::fromJson(R"({"format":"bendcore-part","version":2})", {}).error().code,
