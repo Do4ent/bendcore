@@ -251,7 +251,7 @@ declare global {
       /** Adds a mate (end-to-end tests of the adaptive parts). */
       addMate(spec: MateSpec): Promise<void>;
       /**
-       * Stages of the last opening of a file (docs/qa/PERFORMANCE.md, section 11.6): the page's own stages and the time
+       * Stages of the last opening of a file (docs/qa/PERFORMANCE.md, section 11.7): the page's own stages and the time
        * the module spent in each call in the worker (the difference of the two is the passage of the result).
        */
       openProfile(): Promise<{ page: OpenProfileReport; worker: { name: string; calls: number; totalMs: number; maxMs: number }[] }>;
@@ -585,6 +585,9 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     setError({ code: err.code ?? 'Error', message: err.detail ?? err.message ?? String(e) });
   };
 
+  /** State read by the last refresh of a document; the snapshot after an edit reuses it (no second read). */
+  const freshStateRef = useRef<{ doc: AssemblyDoc; st: Awaited<ReturnType<AssemblyDoc['state']>> } | null>(null);
+
   /** Re-reads the document: state, placements, new meshes; BOM when its panel is open. */
   const refresh = useCallback(
     async (opts: { explode?: { view: number | null; progress: number }; panel?: PanelId; bomMode?: 'flat' | 'structured' } = {}) => {
@@ -608,6 +611,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
       if (docRef.current !== doc) return;
       setRefGeoms(geoms);
       setState(st);
+      freshStateRef.current = { doc, st };
       const ex = opts.explode ?? explode;
       const view = ex.view !== null && ex.view < st.explodedViews.length ? ex.view : null;
       const tess = await openProfile.time('tessellate', () =>
@@ -665,7 +669,10 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
     const text = await openProfile.time('snapshot.save', () => doc.save());
     if (docRef.current !== doc) return;
     snapshotRef.current = text;
-    const st = await openProfile.time('snapshot.state', () => doc.state());
+    // The refresh that follows an edit has just read the state; read it again only when it did not.
+    const fresh = freshStateRef.current;
+    freshStateRef.current = null;
+    const st = fresh && fresh.doc === doc ? fresh.st : await openProfile.time('snapshot.state', () => doc.state());
     if (docRef.current !== doc) return;
     if (baselineRef.current) {
       baselineRef.current = false;
@@ -696,6 +703,7 @@ const AssemblyApp: React.FC<AssemblyAppProps> = ({
         const doc = docRef.current;
         if (!doc) return false;
         try {
+          freshStateRef.current = null;
           await action(doc);
           setError(null);
           setInterference(null);

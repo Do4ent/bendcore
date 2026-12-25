@@ -33,7 +33,7 @@ function unwrap(result) {
   return result.value;
 }
 
-// Time the module spent in each call (page measurements of the opening of a file, docs/qa/PERFORMANCE.md, section 11.6).
+// Time the module spent in each call (page measurements of the opening of a file, docs/qa/PERFORMANCE.md, section 11.7).
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 const callTimes = new Map();
 function noteCall(name, ms) {

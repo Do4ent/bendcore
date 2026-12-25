@@ -1,5 +1,5 @@
 /**
- * Stages of opening an assembly file in the page (docs/qa/PERFORMANCE.md, section 11.6): reading the file, the
+ * Stages of opening an assembly file in the page (docs/qa/PERFORMANCE.md, section 11.7): reading the file, the
  * registration of the sources, `loadDocument`, `state`, `tessellate`, the passage of the result from the worker, React
  * (the effect of the viewport) and the first frame. Every stage is a `performance.measure` named `asm:<stage>` (visible
  * in the profiler of the browser) and an entry of `report()`, which the end-to-end measurement reads through
