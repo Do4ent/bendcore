@@ -139,8 +139,15 @@ void checkAgainstBuiltIn(const StandardTable& t, const StandardTable& base, std:
     if (t.family != base.family) errors.push_back("family: must be \"" + base.family + "\"");
     if (t.kind != base.kind) errors.push_back("kind: must be \"" + base.kind + "\"");
     std::set<std::string> required, known;
-    for (const auto& [k, v] : base.rows.front().values) required.insert(k);
-    bool lengths = true, series = true;
+    bool lengths = !base.rows.empty(), series = !base.rows.empty();
+    if (!base.rows.empty())
+        for (const auto& [k, v] : base.rows.front().values) required.insert(k);
+    // A table of the V-belt power P0 (GOST 1284.3) is delivered empty: the values are entered by a
+    // person, so the required values are listed here instead of being taken from the built-in rows.
+    if (base.kind == "beltPower") {
+        required = known = {"d1", "n", "p0"};
+        series = true;
+    }
     for (const TableRow& r : base.rows) {
         std::set<std::string> here;
         for (const auto& [k, v] : r.values) here.insert(k), known.insert(k);
@@ -161,6 +168,8 @@ void checkAgainstBuiltIn(const StandardTable& t, const StandardTable& base, std:
         }
         if (lengths && r.lengths.empty()) errors.push_back(at + ": lengths is required");
         if (series && r.series.empty()) errors.push_back(at + ": series is required");
+        if (t.kind == "beltPower" && !r.series.empty() && std::string("Z A B C D E ").find(r.series + " ") == std::string::npos)
+            errors.push_back(at + ": series is the belt section Z, A, B, C, D or E");
         if (t.tableId == "ball-radial") {
             const int n = std::atoi(r.designation.c_str());
             if (std::to_string(n) != r.designation || n / 100 < 1 || n / 100 > 3 || r.aliases.empty())

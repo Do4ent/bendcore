@@ -56,7 +56,7 @@ test('a user table changes the row, the inserted ring is updated, the level is r
     assert.deepEqual([result.failed, result.brokenMates], [[], []]);
     assert.deepEqual(doc.outdatedStandardParts(), []);
     near(doc.massProperties().volume, torus(10, 2));
-    assert.match(doc.save(), /"version": ?33/);
+    assert.ok(JSON.parse(doc.save()).version >= 33, 'format version 33 or newer');
   } finally {
     kernel.clearStandardTables('user');
     doc.dispose();

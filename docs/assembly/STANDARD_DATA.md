@@ -16,7 +16,7 @@
 | Путь | Содержимое |
 |---|---|
 | `data/standards/schema/standard_table.schema.json` | JSON Schema (draft 2020-12) таблицы стандарта |
-| `data/standards/<tableId>.json` | 53 таблицы, 919 строк (таблица ниже) |
+| `data/standards/<tableId>.json` | 54 таблицы, 919 строк (таблица ниже); таблица `belt-power-gost1284` пустая |
 | `data/materials/schema/material_set.schema.json` | JSON Schema набора материалов |
 | `data/materials/<категория>.json` | 5 файлов, 21 марка: `steel`, `stainless_steel`, `aluminum`, `titanium`, `plastic` |
 | `include/bendcore/assembly_v2/standard_data.hpp` | загрузчик: уровни, проверка схемы, версии и отпечатки строк |
@@ -51,7 +51,9 @@
 }
 ```
 
-- `kind`: `standardPart`, `fastener`, `threadPitch`, `key`, `pipe`, `fitting`.
+- `kind`: `standardPart`, `fastener`, `threadPitch`, `key`, `pipe`, `fitting`, `beltPower`. Только таблица
+  `beltPower` может быть пустой (`rows: []`): мощность на ремень P0 по ГОСТ 1284.3 (`GENERATORS.md`, 3.2), строка —
+  `series` (сечение Z, A–E) и `values` `d1`, `n` (мин⁻¹), `p0` (кВт).
 - `standards[].edition` — год из обозначения в коде (`-89` → 1989); у ISO и DIN без года — `null`.
 - Единицы длины — мм. Без единиц: числа зубьев и витков (`z`, `n` у пружин; `n` у корончатой гайки —
   ширина прорези, мм), `pn` — номинальное давление, `n` у фланца — число отверстий, `dn` — Ду.
@@ -152,7 +154,7 @@ strengthClass?}` (формат сборки 33). `digest` — отпечаток
 
 ## 8. Требует сверки человеком
 
-- Все 53 таблицы и все 21 марка: `verified = false`, значения записаны по памяти.
+- Все 54 таблицы и все 21 марка: `verified = false`, значения записаны по памяти.
 - `designation` отсутствует: S235 и S355 (нет группы качества, например JR или J2) и 7 пластиков
   (ABS, PA6, POM-H, PC, PMMA, PTFE, PP — в `name` нет марки).
 - `standard` отсутствует: 6061-T6, 2024-T3, 7075-T6, Ti-6Al-4V, EN AW-6082 T6, EN AW-5083, пластики.

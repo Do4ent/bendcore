@@ -78,6 +78,39 @@ describe('engineering generators', () => {
     assert.throws(() => calculate('gearbox', {}), /unknown generator kind/);
   });
 
+  test('belt drive with a hub and a keyway; P0 from a loaded table (empty as delivered)', () => {
+    const params = { d1: 125, d2: 250, bore1: 28, keyway1: 'key', hubDiameter1: 60, hubLength1: 30 };
+    const estimate = calculate('vbelt', params);
+    assert.equal(value(estimate, 'keyWidth1'), 8);
+    assert.equal(value(estimate, 'keyDepth1'), 3.3);
+    const source = (report) => report.sections.flatMap((s) => s.rows).find((r) => r.key === 'p0Source').text;
+    assert.equal(source(estimate), 'estimate');
+    const verification = { verified: false, verifiedBy: null, verifiedAt: null, clause: null };
+    // Test numbers, not values of GOST 1284.3.
+    const table = {
+      format: 'bendcore-standard-table', formatVersion: 1, tableId: 'belt-power-gost1284', family: 'belt-power', kind: 'beltPower',
+      standards: [{ designation: 'test', edition: null }], units: { length: 'mm' }, tableVersion: 1, source: 'test', verification,
+      rows: [{ designation: 'A-125-1450', series: 'A', values: { d1: 125, n: 1450, p0: 1.5 }, verification }],
+    };
+    try {
+      assert.ok(assembly.loadStandardTable('user', json(table)).ok);
+      const loaded = calculate('vbelt', params);
+      assert.equal(source(loaded), 'user');
+      assert.equal(value(loaded, 'powerPerBelt'), 1.5);
+    } finally {
+      assembly.clearStandardTables('user');
+    }
+    withDoc((doc) => {
+      const made = doc.createGenerator({ kind: 'vbelt', params: json(params) });
+      const top = made.state.occurrences.find((o) => o.id === made.state.generators[0].occurrence);
+      assert.ok(top.children.some((c) => c.name === 'Опора 1'), 'the pulleys turn on supports');
+      const saved = JSON.parse(doc.save());
+      assert.ok(saved.version >= 35);
+      assert.ok(saved.generators[0].owned.parts['Шкив 1'].occurrence > 0);
+      doc.updateGenerator({ generator: made.generator, params: json({ ...params, d2: 280 }) });
+    });
+  });
+
   for (const [kind, parts, dofChange] of [
     ['shaft', (n) => n === 2, {}],
     ['vbelt', (n) => n >= 3, { power: 9 }],
