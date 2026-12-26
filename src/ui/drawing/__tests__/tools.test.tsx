@@ -14,7 +14,7 @@ import { translate } from '../../app/i18n';
 import type { MessageKey } from '../../app/i18n';
 import type { PictureView, SheetPicture } from '../../../wasm/bendcore_drawing_api.mjs';
 
-const ALL = ['select', 'dimension', 'chain', 'baseline', 'roughness', 'tolerance', 'datum', 'balloon', 'thread', 'section', 'localSection', 'detail'];
+const ALL = ['select', 'dimension', 'chain', 'baseline', 'chamfer', 'arcLength', 'circleDistance', 'ordinate', 'taper', 'slope', 'holeNotes', 'ordinateGroup', 'coordinateTable', 'holeTable', 'roughness', 'tolerance', 'datum', 'balloon', 'thread', 'section', 'localSection', 'detail'];
 
 interface Call {
   method: string;
@@ -101,6 +101,60 @@ describe('tools of the picked edges', () => {
     const two = context();
     TOOLS.dimension.createFromPicks?.(two.ctx, picked(2));
     expect(two.calls[0]).toEqual({ method: 'addDimension', args: ['S1', 'V1', [3, 4], { offset: 10 }] });
+  });
+
+  test('level-2 dimensions: the kind and its options go to addDimension; the picks needed differ', () => {
+    const cases = [
+      ['chamfer', 2, { kind: 'chamfer', offset: 10 }],
+      ['arcLength', 1, { kind: 'arcLength', offset: 10 }],
+      ['circleDistance', 2, { kind: 'circleDistance', offset: 10, mode: 'nearest' }],
+      ['ordinate', 2, { kind: 'ordinate', offset: 10, ordinateY: true }],
+      ['taper', 1, { kind: 'taper', offset: 10 }],
+      ['slope', 2, { kind: 'slope', offset: 10 }],
+    ] as const;
+    for (const [id, n, options] of cases) {
+      const params = { ...defaultToolParams('A'), circleMode: 'nearest' as const, ordinateAxis: 'y' as const };
+      const { ctx, calls } = context({ params });
+      TOOLS[id].createFromPicks?.(ctx, picked(n));
+      expect(calls[0]).toEqual({ method: 'addDimension', args: ['S1', 'V1', Array.from({ length: n }, (_, i) => i + 3), options] });
+      // Enter sends only a complete input.
+      const partial = context({ pickState: picked(n - 1 || 0) });
+      TOOLS[id].onEnter?.(partial.ctx);
+      expect(partial.calls).toEqual([]);
+    }
+  });
+
+  test('ranged tools: hole note by the entry face, hole table by face and base, coordinate table, ordinate group', () => {
+    const holeNotes = context();
+    TOOLS.holeNotes.createFromPicks?.(holeNotes.ctx, picked(1));
+    expect(holeNotes.calls[0]).toEqual({ method: 'addHoleNotes', args: ['S1', 'V1', { faceEdge: 3 }] });
+    // Hole table: the first pick is the face, the second the base; one pick is the face only.
+    const both = context();
+    TOOLS.holeTable.createFromPicks?.(both.ctx, picked(2));
+    expect(both.calls[0]).toEqual({ method: 'addHoleTable', args: ['S1', 'V1', { faceEdge: 3, originEdge: 4 }] });
+    const face = context();
+    TOOLS.holeTable.createFromPicks?.(face.ctx, picked(1));
+    expect(face.calls[0].args[2]).toEqual({ faceEdge: 3 });
+    const none = context({ pickState: picked(0) });
+    TOOLS.holeTable.onEnter?.(none.ctx);
+    expect(none.calls).toEqual([]);
+    const table = context();
+    TOOLS.coordinateTable.createFromPicks?.(table.ctx, picked(4));
+    expect(table.calls[0]).toEqual({ method: 'addCoordinateTable', args: ['S1', 'V1', [3, 4, 5, 6], {}] });
+    const one = context({ pickState: picked(1) });
+    TOOLS.coordinateTable.onEnter?.(one.ctx); // the origin alone is not a table
+    expect(one.calls).toEqual([]);
+    const params = { ...defaultToolParams('A'), ordinateAxis: 'y' as const };
+    const ord = context({ params });
+    TOOLS.ordinateGroup.createFromPicks?.(ord.ctx, picked(3));
+    expect(ord.calls[0]).toEqual({ method: 'addDimensionGroup', args: ['S1', 'V1', [3, 4, 5], { mode: 'ordinate', axis: 'y', offset: 10 }] });
+  });
+
+  test('the half dimension and the notation of the dimension tool go to the options only when set', () => {
+    const params = { ...defaultToolParams('A'), dimHalf: true, dimNotation: 'sphere' as const };
+    const { ctx, calls } = context({ params });
+    TOOLS.dimension.createFromPicks?.(ctx, picked(2));
+    expect(calls[0].args[3]).toEqual({ offset: 10, half: true, notation: 'sphere' });
   });
 
   test('chain and baseline: addDimensionGroup with the mode and the spacing', () => {

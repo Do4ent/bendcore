@@ -52,7 +52,8 @@ std::string addDimensionGroup(std::uint32_t handle, std::string sheetId, std::st
             const dd::ComputedView& cv = computedViewOf(computedSheetOf(s, sheetId), viewId);
             if (!picks.is_array() || picks.size() < 2) throw InputError("pick at least two edges for a chain or baseline");
             const std::string mode = strOr(opts, "mode", "chain");
-            if (mode != "chain" && mode != "baseline") throw InputError("mode must be 'chain' or 'baseline'");
+            if (mode != "chain" && mode != "baseline" && mode != "ordinate")
+                throw InputError("mode must be 'chain', 'baseline' or 'ordinate'");
             std::vector<an::Anchor> anchors;
             std::vector<dv::Point2> points;
             std::optional<dv::Point2> dir;
@@ -64,7 +65,12 @@ std::string addDimensionGroup(std::uint32_t handle, std::string sheetId, std::st
                 if (!dir) dir = lineDirection(e);
             }
             bool horizontal;
-            if (opts.contains("direction")) {
+            if (mode == "ordinate") {
+                // Ordinates (ISO 129-1): the first pick is the common origin; axis 'x' (default) or 'y' of the view.
+                const std::string axis = strOr(opts, "axis", "x");
+                if (axis != "x" && axis != "y") throw InputError("axis must be 'x' or 'y'");
+                horizontal = axis == "x";
+            } else if (opts.contains("direction")) {
                 const std::string d = strOr(opts, "direction");
                 if (d != "horizontal" && d != "vertical") throw InputError("direction must be 'horizontal' or 'vertical'");
                 horizontal = d == "horizontal";
@@ -87,7 +93,10 @@ std::string addDimensionGroup(std::uint32_t handle, std::string sheetId, std::st
                                              : (mx <= 0.5 * (vb.minX + vb.maxX) ? magnitude : -magnitude);
             const an::ModelBinding binding = shownBinding(s);
             std::vector<an::DimensionDef> defs;
-            if (mode == "chain") {
+            if (mode == "ordinate") {
+                const std::vector<an::Anchor> rest(anchors.begin() + 1, anchors.end());
+                defs = take(an::ordinateDimensions(!horizontal, anchors.front(), rest, binding, cv.sheetView, offset));
+            } else if (mode == "chain") {
                 defs = take(an::chainDimensions(type, anchors, binding, cv.sheetView, offset));
             } else {
                 const std::vector<an::Anchor> rest(anchors.begin() + 1, anchors.end());
@@ -107,7 +116,9 @@ std::string addDimensionGroup(std::uint32_t handle, std::string sheetId, std::st
                 item.view = viewId;
                 item.def = std::move(def);
                 item.group = group;
-                item.groupMode = mode == "chain" ? dd::DimensionGroupMode::Chain : dd::DimensionGroupMode::Baseline;
+                item.groupMode = mode == "chain"      ? dd::DimensionGroupMode::Chain
+                                 : mode == "ordinate" ? dd::DimensionGroupMode::Ordinate
+                                                      : dd::DimensionGroupMode::Baseline;
                 item.groupSpacing = numOr(opts, "spacing", 7.0);
                 ids.push_back(item.id);
                 sd.dimensions.push_back(std::move(item));

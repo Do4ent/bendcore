@@ -12,6 +12,7 @@
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <gp_Circ.hxx>
+#include <gp_Cone.hxx>
 #include <gp_Cylinder.hxx>
 
 #include <algorithm>
@@ -300,6 +301,32 @@ Result<LineOnView> lineOf(const ModelRef& r, const ModelBinding& m, const Projec
     return out;
 }
 
+// Прямая для фаски и уклона: ребро или очерковая линия грани (конус, цилиндр сбоку). Для грани с
+// несколькими очерковыми линиями выбирается ближайшая к hint (координаты вида), без hint — первая.
+Result<LineOnView> lineOrSilhouette(const ModelRef& r, const ModelBinding& m, const ProjectedView& v, const Point2* hint) {
+    if (r.kind == RefKind::Edge) return lineOf(r, m, v);
+    if (auto c = checkIndex(r, m); !c) return c.error();
+    if (r.kind != RefKind::Face) return invalid("chamfer/slope dimension needs edge or face references");
+    const LineSeg* best = nullptr;
+    double bd = 1e300;
+    for (const ViewEdge* e : piecesOfFace(v, r.index)) {
+        if (e->cls != EdgeClass::Silhouette && e->cls != EdgeClass::SectionCut) continue;
+        const auto* l = std::get_if<LineSeg>(&e->curve);
+        if (!l || norm(sub(l->b, l->a)) < 1e-9) continue;
+        const double d = hint ? norm(sub(mul(0.5, add(l->a, l->b)), *hint)) : 0.0;
+        if (!best || d < bd) {
+            best = l;
+            bd = d;
+        }
+    }
+    if (!best) return dangling(refLabel(r) + ": no silhouette line in the view");
+    LineOnView out;
+    out.origin = best->a;
+    out.dir = unit(sub(best->b, best->a));
+    out.points = {best->a, best->b};
+    return out;
+}
+
 // --- Компоновка надписи размера ---
 
 struct TextPiece {
@@ -378,10 +405,13 @@ void addArrow(DimensionGeometry& g, Point2 tip, Point2 dir, const AnnotationStyl
     g.arrows.push_back(arrowHead(tip, dir, st.arrowLength, st.arrowAngleDeg));
 }
 
+void buildShelf(DimensionGeometry& g, Point2 from, bool toRight, const TextBlock& text, const AnnotationStyle& st);
+
 // Линейный размер между точками листа a и b: измерение вдоль u, размерная линия — на
 // координате t по нормали n.
 void buildLinear(DimensionGeometry& g, Point2 a, Point2 b, Point2 u, Point2 n, double t, const TextBlock& text,
-                 double textShift, const AnnotationStyle& st) {
+                 double textShift, const AnnotationStyle& st, ArrowPlacement arrows = ArrowPlacement::Auto,
+                 TextPlacement placement = TextPlacement::Auto) {
     auto foot = [&](Point2 p) { return add(p, mul(t - dot2(p, n), n)); };
     for (Point2 p : {a, b}) {
         const double d = t - dot2(p, n);
@@ -392,7 +422,8 @@ void buildLinear(DimensionGeometry& g, Point2 a, Point2 b, Point2 u, Point2 n, d
     Point2 fa = foot(a), fb = foot(b);
     if (dot2(sub(fb, fa), u) < 0) std::swap(fa, fb);
     const double L = norm(sub(fb, fa));
-    const bool inside = L >= 2.0 * st.arrowLength + 1.0;
+    const bool inside = arrows == ArrowPlacement::Auto ? L >= 2.0 * st.arrowLength + 1.0
+                                                       : arrows == ArrowPlacement::Inside;
     Point2 lineA = fa, lineB = fb;
     if (inside) {
         addArrow(g, fa, mul(-1.0, u), st);
@@ -407,7 +438,19 @@ void buildLinear(DimensionGeometry& g, Point2 a, Point2 b, Point2 u, Point2 n, d
     const Point2 r = readable(u);
     const Point2 up = perp(r);
     Point2 center = add(mul(0.5, add(fa, fb)), mul(textShift, u));
-    if (textShift == 0.0 && text.width + 2.0 > L) {
+    if (placement == TextPlacement::Shelf) {
+        // Полка: выноска под 45° от середины размерной линии, число на горизонтальной полке.
+        g.dimensionLines.push_back({lineA, lineB});
+        const Point2 mid = add(mul(0.5, add(fa, fb)), mul(textShift, u));
+        const double s45 = std::sqrt(0.5);
+        const Point2 knee{mid.x + s45 * 6.0, mid.y + s45 * 6.0};
+        g.dimensionLines.push_back({mid, knee});
+        buildShelf(g, knee, true, text, st);
+        return;
+    }
+    const bool outside = placement == TextPlacement::Extension ||
+                         (placement == TextPlacement::Auto && textShift == 0.0 && text.width + 2.0 > L);
+    if (outside) {
         // Число не помещается между выносными линиями — на продолжении размерной линии.
         const double out = (inside ? 2.0 : st.arrowLength + 4.0) + text.width / 2.0;
         center = add(fb, mul(out, u));
@@ -446,6 +489,63 @@ void buildCircleDim(DimensionGeometry& g, Point2 c, double r, bool diameter, dou
     }
 }
 
+// Выноска с полкой от точки tip: линия длиной length под углом angle, стрелка остриём в tip, полка с надписью
+// (фаска, конусность, уклон — ГОСТ 2.307).
+void buildLeaderNote(DimensionGeometry& g, Point2 tip, double angle, double length, const TextBlock& text,
+                     const AnnotationStyle& st) {
+    const Point2 dir{std::cos(angle * kPi / 180.0), std::sin(angle * kPi / 180.0)};
+    const Point2 knee = add(tip, mul(length, dir));
+    g.dimensionLines.push_back({tip, knee});
+    addArrow(g, tip, mul(-1.0, dir), st);
+    buildShelf(g, knee, dir.x >= 0.0, text, st);
+}
+
+// Половинный размер: выносная линия от точки контура b, размерная линия от b за ось a на
+// st.arrowLength + 2 мм, одна стрелка у b; число — над серединой между b и осью.
+void buildHalfLinear(DimensionGeometry& g, Point2 a, Point2 b, Point2 u, Point2 n, double t, const TextBlock& text,
+                     double textShift, const AnnotationStyle& st) {
+    auto foot = [&](Point2 p) { return add(p, mul(t - dot2(p, n), n)); };
+    const double d = t - dot2(b, n);
+    if (std::abs(d) > st.extensionGap + 1e-9) {
+        const double sg = d > 0 ? 1.0 : -1.0;
+        g.extensionLines.push_back({add(b, mul(sg * st.extensionGap, n)), add(b, mul(d + sg * st.extensionOvershoot, n))});
+    }
+    const Point2 fa = foot(a), fb = foot(b);
+    const Point2 w = unit(sub(fa, fb));  // от контура к оси
+    g.dimensionLines.push_back({fb, add(fa, mul(st.arrowLength + 2.0, w))});
+    addArrow(g, fb, mul(-1.0, w), st);
+    const Point2 r = readable(w);
+    placeBlock(g, text, add(mul(0.5, add(fa, fb)), mul(textShift, w)), r, perp(r), st);
+}
+
+// Центр, полусумма и т. п. вспомогательные: середина крайних точек участков ребра вдоль направления.
+Point2 lineMid(const LineOnView& l) {
+    double mn = 1e300, mx = -1e300;
+    for (Point2 p : l.points) {
+        const double s = dot2(sub(p, l.origin), l.dir);
+        mn = std::min(mn, s);
+        mx = std::max(mx, s);
+    }
+    return add(l.origin, mul(0.5 * (mn + mx), l.dir));
+}
+
+// «1:n» для отношения k (конусность, уклон); k > 1 — десятичная дробь.
+std::string ratioText(double k, int decimals) {
+    if (k > 1.0 + 1e-12) return formatNumber(k, decimals);
+    return "1:" + formatNumber(1.0 / k, decimals);
+}
+
+const char* notationPrefix(DimensionNotation n) {
+    switch (n) {
+        case DimensionNotation::None: return "";
+        case DimensionNotation::Sphere: return "Сфера ";
+        case DimensionNotation::Square: return "□";
+        case DimensionNotation::Thickness: return "s";
+        case DimensionNotation::Depth: return "глуб. ";
+    }
+    return "";
+}
+
 Status checkAnchorKind(const Anchor& a) {
     switch (a.kind) {
         case AnchorKind::Start:
@@ -470,6 +570,42 @@ Status validateDef(const DimensionDef& d) {
     const bool linear = d.type == DimensionType::Horizontal || d.type == DimensionType::Vertical ||
                         d.type == DimensionType::Aligned;
     if (linear && d.anchors.size() != 2) return invalid("linear dimension needs 2 anchors");
+    if (d.half && !linear) return invalid("dimension: only a linear dimension can be a half dimension");
+    switch (d.type) {
+        case DimensionType::Chamfer:
+        case DimensionType::Slope:
+            if (d.anchors.size() != 2) return invalid("chamfer/slope dimension needs 2 references");
+            for (const auto& a : d.anchors) {
+                if (a.ref.kind == RefKind::Vertex) return invalid("chamfer/slope dimension needs edge or face references");
+            }
+            if (d.tolerance) return invalid("chamfer/slope dimension: ISO 286 tolerance classes apply to linear sizes only");
+            if (!(d.offset > 0)) return invalid("chamfer/slope dimension: leader length (offset) must be positive");
+            break;
+        case DimensionType::Taper:
+            if (d.anchors.size() != 1 || d.anchors[0].ref.kind != RefKind::Face) return invalid("taper dimension needs 1 face reference");
+            if (d.tolerance) return invalid("taper dimension: ISO 286 tolerance classes apply to linear sizes only");
+            if (!(d.offset > 0)) return invalid("taper dimension: leader length (offset) must be positive");
+            break;
+        case DimensionType::ArcLength:
+            if (d.anchors.size() != 1 || d.anchors[0].ref.kind != RefKind::Edge) return invalid("arc length dimension needs 1 edge reference");
+            break;
+        case DimensionType::CircleDistance:
+            if (d.anchors.size() != 2) return invalid("circle distance dimension needs 2 references");
+            for (const auto& a : d.anchors) {
+                if (a.ref.kind == RefKind::Vertex) return invalid("circle distance dimension needs edge or face references");
+            }
+            break;
+        case DimensionType::Ordinate:
+            if (d.anchors.size() != 2) return invalid("ordinate dimension needs 2 anchors (origin and point)");
+            for (const auto& a : d.anchors) {
+                if (auto s = checkAnchorKind(a); !s) return s;
+            }
+            break;
+        default: break;
+    }
+    if (d.reference && (d.type == DimensionType::Chamfer || d.type == DimensionType::Taper || d.type == DimensionType::Slope)) {
+        return invalid("dimension: chamfer, taper and slope cannot be reference dimensions");
+    }
     if ((d.type == DimensionType::Radius || d.type == DimensionType::Diameter) && d.anchors.size() != 1) {
         return invalid("radius/diameter dimension needs 1 reference");
     }
@@ -682,10 +818,15 @@ Result<DimensionResult> evaluateDimension(const DimensionDef& def, const ModelBi
     };
 
     // Надпись: значение, знак, допуск, ручное переопределение.
-    auto makeText = [&](const std::string& symbol, double value, bool angle) -> Result<TextBlock> {
+    auto makeText = [&](const std::string& symbol, double value, bool angle,
+                        const std::string* numberText = nullptr) -> Result<TextBlock> {
         const bool letter = !def.letter.empty();
-        std::string number = letter ? def.letter : angle ? formatAngle(value) : formatNumber(value, def.decimals);
-        std::string main = def.prefix + symbol + number;
+        std::string number = letter ? def.letter
+                             : numberText ? *numberText
+                             : angle      ? formatAngle(value)
+                                          : formatNumber(value, def.decimals);
+        const std::string lead = def.prefix + notationPrefix(def.notation);
+        std::string main = lead + symbol + number;
         // Справочный размер: «60*» (ЕСКД) или «(60)» (ISO 129-1), допуска нет (validateDef).
         if (def.reference) main = st.referenceMark == ReferenceMark::Parentheses ? "(" + main + ")" : main + "*";
         std::optional<ToleranceText> tol;
@@ -693,7 +834,7 @@ Result<DimensionResult> evaluateDimension(const DimensionDef& def, const ModelBi
             auto dev = limitDeviations(value, *def.tolerance);
             if (!dev) return dev.error();
             res.deviations = dev.value();
-            tol = toleranceText(def.prefix + symbol + number, *def.tolerance, dev.value(),
+            tol = toleranceText(lead + symbol + number, *def.tolerance, dev.value(),
                                 letter ? ToleranceDisplay::ClassOnly : def.toleranceDisplay, st.omitZeroDeviation);
             main = tol->main;
         }
@@ -745,9 +886,18 @@ Result<DimensionResult> evaluateDimension(const DimensionDef& def, const ModelBi
             }
             double out = def.offset >= 0 ? -1e300 : 1e300;
             for (Point2 p : ref) out = def.offset >= 0 ? std::max(out, dot2(p, n)) : std::min(out, dot2(p, n));
+            if (def.half) {
+                // Половинный размер: значение — удвоенное расстояние от оси (anchors[0]) до контура.
+                res.value *= 2.0;
+                auto text = makeText("", res.value, false);
+                if (!text) return text.error();
+                buildHalfLinear(res.geometry, a, b, u, n, out + def.offset, text.value(), def.textShift, st);
+                break;
+            }
             auto text = makeText("", res.value, false);
             if (!text) return text.error();
-            buildLinear(res.geometry, a, b, u, n, out + def.offset, text.value(), def.textShift, st);
+            buildLinear(res.geometry, a, b, u, n, out + def.offset, text.value(), def.textShift, st, def.arrows,
+                        def.textPlacement);
             break;
         }
         case DimensionType::Radius:
@@ -855,6 +1005,203 @@ Result<DimensionResult> evaluateDimension(const DimensionDef& def, const ModelBi
                 placeBlock(res.geometry, text.value(), add(O, mul(R + st.textGap + st.textHeight, w)), rr, up, st,
                            -st.textGap);
             }
+            break;
+        }
+        case DimensionType::Chamfer:
+        case DimensionType::Slope: {
+            auto l1 = lineOrSilhouette(def.anchors[0].ref, m, v, nullptr);
+            if (!l1) return fail(l1.error());
+            const Point2 hint = lineMid(l1.value());
+            auto l2 = lineOrSilhouette(def.anchors[1].ref, m, v, &hint);
+            if (!l2) return fail(l2.error());
+            const double cs = std::abs(dot2(l1.value().dir, l2.value().dir));
+            const double sn = std::abs(cross2(l1.value().dir, l2.value().dir));
+            const bool chamfer = def.type == DimensionType::Chamfer;
+            if (sn < 1e-9) return fail(dangling(std::string(chamfer ? "chamfer" : "slope") + " dimension: the lines are parallel"));
+            const Point2 tip = sv.toSheet(lineMid(l1.value()));
+            if (chamfer) {
+                if (cs < 1e-9) return fail(dangling("chamfer dimension: the chamfer line is perpendicular to the adjacent edge"));
+                // Катет c — проекция фаски на смежное ребро; α — острый угол между ними.
+                double mn = 1e300, mx = -1e300;
+                for (Point2 p : l1.value().points) {
+                    const double sp = dot2(sub(p, l1.value().origin), l1.value().dir);
+                    mn = std::min(mn, sp);
+                    mx = std::max(mx, sp);
+                }
+                const double alpha = std::atan2(sn, cs) * 180.0 / kPi;
+                res.value = (mx - mn) * cs;
+                const std::string ang = std::abs(alpha - 45.0) < 1e-6 ? "45°" : formatAngle(alpha);
+                const std::string number = formatNumber(res.value, def.decimals) + "×" + ang;
+                auto text = makeText("", res.value, false, &number);
+                if (!text) return text.error();
+                buildLeaderNote(res.geometry, tip, def.leaderAngleDeg, def.offset, text.value(), st);
+            } else {
+                if (cs < 1e-9) return fail(dangling("slope dimension: the lines are perpendicular, the slope is undefined"));
+                res.value = sn / cs;
+                const std::string number = ratioText(res.value, def.decimals);
+                auto text = makeText("∠", res.value, false, &number);
+                if (!text) return text.error();
+                buildLeaderNote(res.geometry, tip, def.leaderAngleDeg, def.offset, text.value(), st);
+            }
+            break;
+        }
+        case DimensionType::Taper: {
+            const ModelRef& r = def.anchors[0].ref;
+            if (auto c = checkIndex(r, m); !c) return fail(c.error());
+            BRepAdaptor_Surface surf(m.topology().faces()[r.index].face, false);
+            if (surf.GetType() != GeomAbs_Cone) return fail(dangling(refLabel(r) + " is not a cone"));
+            const gp_Cone cone = surf.Cone();
+            const Vec3 axis = toVec(cone.Axis().Direction());
+            if (parallel(axis, v.frame.toward)) return fail(dangling(refLabel(r) + ": the cone axis is along the line of sight"));
+            if (!faceShown(m, v, r.index)) return fail(dangling(refLabel(r) + " is not shown in the view"));
+            const double semi = cone.SemiAngle();
+            res.value = 2.0 * std::tan(std::abs(semi));
+            // Радиус растёт вдоль оси при положительном полуугле: к вершине — против роста.
+            const double sgn = semi > 0 ? -1.0 : 1.0;
+            const Point2 p0 = v.frame.project(toVec(cone.Location()));
+            const Point2 p1 = v.frame.project({toVec(cone.Location()).x + sgn * axis.x, toVec(cone.Location()).y + sgn * axis.y,
+                                               toVec(cone.Location()).z + sgn * axis.z});
+            const Point2 narrow = sub(p1, p0);
+            // Очерковая линия конуса: точка выноски — её середина.
+            const LineSeg* edgeLine = nullptr;
+            for (const ViewEdge* e : piecesOfFace(v, r.index)) {
+                if (e->cls != EdgeClass::Silhouette && e->cls != EdgeClass::SectionCut) continue;
+                if (const auto* l = std::get_if<LineSeg>(&e->curve)) {
+                    edgeLine = l;
+                    break;
+                }
+            }
+            if (!edgeLine) return fail(dangling(refLabel(r) + ": no silhouette line of the cone in the view"));
+            const Point2 tip = sv.toSheet(mul(0.5, add(edgeLine->a, edgeLine->b)));
+            // Острие знака — к вершине конуса (по ближайшей оси листа).
+            const bool pointRight = std::abs(narrow.x) >= std::abs(narrow.y) ? narrow.x >= 0 : narrow.y >= 0;
+            const std::string number = ratioText(res.value, def.decimals);
+            auto text = makeText(pointRight ? "▷" : "◁", res.value, false, &number);
+            if (!text) return text.error();
+            buildLeaderNote(res.geometry, tip, def.leaderAngleDeg, def.offset, text.value(), st);
+            break;
+        }
+        case DimensionType::ArcLength: {
+            const ModelRef& r = def.anchors[0].ref;
+            auto c = circleOf(r, m, v);
+            if (!c) return fail(c.error());
+            BRepAdaptor_Curve cu(m.topology().edges()[r.index].edge);
+            if (cu.GetType() != GeomAbs_Circle) return fail(dangling(refLabel(r) + " is not an arc"));
+            const double alpha = cu.LastParameter() - cu.FirstParameter();
+            if (!(alpha > 1e-9) || alpha >= 2.0 * kPi - 1e-9) {
+                return fail(dangling(refLabel(r) + " is a full circle: an arc length needs an arc"));
+            }
+            const double R = c.value().radius;
+            res.value = R * alpha;
+            auto proj = [&](double u) { return v.frame.project(toVec(cu.Value(u))); };
+            const Point2 o = c.value().center;
+            const double a0 = angleDeg(sub(proj(cu.FirstParameter()), o)), a1 = angleDeg(sub(proj(cu.LastParameter()), o));
+            const double am = angleDeg(sub(proj(0.5 * (cu.FirstParameter() + cu.LastParameter())), o));
+            // Дуга листа против часовой стрелки: от начала к концу, если середина внутри; иначе обратно.
+            const bool forward = normDeg(am - a0) <= normDeg(a1 - a0) + 1e-9;
+            const double s0 = forward ? a0 : a1, s1 = forward ? a1 : a0;
+            const double sweep = normDeg(s1 - s0);
+            const Point2 O = sv.toSheet(o);
+            const double Rs = s * R, Rd = Rs + def.offset;
+            if (!(Rd > st.arrowLength)) return fail(dangling("arc length dimension: the dimension arc radius is too small"));
+            auto at = [&](double deg) { return Point2{std::cos(deg * kPi / 180.0), std::sin(deg * kPi / 180.0)}; };
+            res.geometry.dimensionArcs.push_back(Arc{O, Rd, s0, s1});
+            const double sg = def.offset >= 0 ? 1.0 : -1.0;
+            for (double deg : {s0, s1}) {
+                if (std::abs(def.offset) > st.extensionGap) {
+                    res.geometry.extensionLines.push_back({add(O, mul(Rs + sg * st.extensionGap, at(deg))),
+                                                           add(O, mul(Rd + sg * st.extensionOvershoot, at(deg)))});
+                }
+            }
+            addArrow(res.geometry, add(O, mul(Rd, at(s0))), mul(-1.0, perp(at(s0))), st);
+            addArrow(res.geometry, add(O, mul(Rd, at(s1))), perp(at(s1)), st);
+            auto text = makeText("∩", res.value, false);
+            if (!text) return text.error();
+            const Point2 w = at(s0 + sweep / 2.0);
+            const Point2 rr = readable(perp(w));
+            const Point2 up = perp(rr);
+            if (dot2(up, w) > 0) {
+                placeBlock(res.geometry, text.value(), add(O, mul(Rd, w)), rr, up, st);
+            } else {
+                placeBlock(res.geometry, text.value(), add(O, mul(Rd + st.textGap + st.textHeight, w)), rr, up, st, -st.textGap);
+            }
+            break;
+        }
+        case DimensionType::CircleDistance: {
+            auto c1 = circleOf(def.anchors[0].ref, m, v);
+            if (!c1) return fail(c1.error());
+            auto c2 = circleOf(def.anchors[1].ref, m, v);
+            if (!c2) return fail(c2.error());
+            const Point2 d = sub(c2.value().center, c1.value().center);
+            const double dist = norm(d);
+            if (dist < 1e-9) return fail(dangling("circle distance: the circles are concentric"));
+            const double r1 = c1.value().radius, r2 = c2.value().radius;
+            const Point2 u = unit(d);
+            Point2 pa = c1.value().center, pb = c2.value().center;
+            switch (def.circleMode) {
+                case CircleDistanceMode::Centers:
+                    res.value = dist;
+                    break;
+                case CircleDistanceMode::Nearest:
+                    if (dist < r1 + r2 - 1e-9) return fail(dangling("circle distance: the circles overlap, no gap between them"));
+                    res.value = dist - r1 - r2;
+                    pa = add(pa, mul(r1, u));
+                    pb = sub(pb, mul(r2, u));
+                    break;
+                case CircleDistanceMode::Farthest:
+                    res.value = dist + r1 + r2;
+                    pa = sub(pa, mul(r1, u));
+                    pb = add(pb, mul(r2, u));
+                    break;
+            }
+            if (res.value < 1e-9) return fail(dangling("circle distance: the circles touch"));
+            const Point2 n = perp(u);
+            const Point2 a = sv.toSheet(pa), b = sv.toSheet(pb);
+            std::vector<Point2> ref{a, b};
+            for (const Anchor& o : def.offsetFrom) {
+                auto p = anchorPoint(o, m, v);
+                if (!p) return fail(p.error());
+                ref.push_back(sv.toSheet(p.value()));
+            }
+            double out = def.offset >= 0 ? -1e300 : 1e300;
+            for (Point2 p : ref) out = def.offset >= 0 ? std::max(out, dot2(p, n)) : std::min(out, dot2(p, n));
+            auto text = makeText("", res.value, false);
+            if (!text) return text.error();
+            buildLinear(res.geometry, a, b, u, n, out + def.offset, text.value(), def.textShift, st, def.arrows,
+                        def.textPlacement);
+            break;
+        }
+        case DimensionType::Ordinate: {
+            auto po = anchorPoint(def.anchors[0], m, v);
+            if (!po) return fail(po.error());
+            auto pt = anchorPoint(def.anchors[1], m, v);
+            if (!pt) return fail(pt.error());
+            // Линия координаты — вдоль нормали к оси отсчёта: для x — вертикальная (n = +y), для y — влево.
+            const Point2 n = def.ordinateY ? Point2{-1, 0} : Point2{0, 1};
+            const Point2 axisDir = def.ordinateY ? Point2{0, 1} : Point2{1, 0};
+            res.value = dot2(sub(pt.value(), po.value()), axisDir);
+            const Point2 b = sv.toSheet(pt.value());
+            std::vector<Point2> ref{b, sv.toSheet(po.value())};
+            for (const Anchor& o : def.offsetFrom) {
+                auto p = anchorPoint(o, m, v);
+                if (!p) return fail(p.error());
+                ref.push_back(sv.toSheet(p.value()));
+            }
+            double out = def.offset >= 0 ? -1e300 : 1e300;
+            for (Point2 p : ref) out = def.offset >= 0 ? std::max(out, dot2(p, n)) : std::min(out, dot2(p, n));
+            const double t = out + def.offset;
+            const double dlen = t - dot2(b, n);
+            const double sg = dlen >= 0 ? 1.0 : -1.0;
+            const Point2 end = add(b, mul(dlen, n));
+            if (std::abs(dlen) > st.extensionGap + 1e-9) {
+                res.geometry.extensionLines.push_back({add(b, mul(sg * st.extensionGap, n)), end});
+            }
+            auto text = makeText("", res.value, false);
+            if (!text) return text.error();
+            // Число — на продолжении линии за её концом, читается вдоль линии (ISO 129-1, разд. 7).
+            const Point2 outDir = mul(sg, n);
+            const Point2 rr = readable(outDir);
+            placeBlock(res.geometry, text.value(), add(end, mul(text.value().width / 2.0 + 1.0, outDir)), rr, perp(rr), st);
             break;
         }
     }
@@ -1040,6 +1387,32 @@ Result<std::vector<DimensionDef>> baselineDimensions(DimensionType type, const A
     return out;
 }
 
+Result<std::vector<DimensionDef>> ordinateDimensions(bool alongY, const Anchor& origin, const std::vector<Anchor>& points,
+                                                     const ModelBinding& m, const SheetView& v, double offset) {
+    if (points.empty()) return invalid("ordinate dimensions: no points");
+    if (auto po = anchorPoint(origin, m, v.view); !po) return po.error();
+    std::vector<Anchor> all{origin};
+    all.insert(all.end(), points.begin(), points.end());
+    std::vector<std::pair<double, Anchor>> sorted;
+    for (const Anchor& a : points) {
+        auto p = anchorPoint(a, m, v.view);
+        if (!p) return p.error();
+        sorted.emplace_back(alongY ? p.value().y : p.value().x, a);
+    }
+    std::stable_sort(sorted.begin(), sorted.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+    std::vector<DimensionDef> out;
+    for (const auto& pr : sorted) {
+        DimensionDef d;
+        d.type = DimensionType::Ordinate;
+        d.anchors = {origin, pr.second};
+        d.ordinateY = alongY;
+        d.offset = offset;
+        d.offsetFrom = all;
+        out.push_back(std::move(d));
+    }
+    return out;
+}
+
 Result<DimensionDef> moveDimensionTo(const DimensionDef& def, const ModelBinding& model, const SheetView& view,
                                      Point2 target, const AnnotationStyle& style) {
     using R = Result<DimensionDef>;
@@ -1071,6 +1444,19 @@ Result<DimensionDef> moveDimensionTo(const DimensionDef& def, const ModelBinding
             out.leaderAngleDeg = std::atan2(target.y - cs.y, target.x - cs.x) * 180.0 / std::numbers::pi;
             return out;
         }
+    }
+    if (def.type == DimensionType::Chamfer || def.type == DimensionType::Taper || def.type == DimensionType::Slope) {
+        // Выноска: остриё стрелки остаётся на изображении; излом — в точке target.
+        auto r = evaluateDimension(def, model, view, style);
+        if (!r) return r.error();
+        if (r.value().geometry.arrows.empty()) return R::failure(ErrorCode::InvalidInput, "move dimension: no leader");
+        const Point2 tip = r.value().geometry.arrows.front().points[0];
+        const Point2 dv{target.x - tip.x, target.y - tip.y};
+        const double len = std::hypot(dv.x, dv.y);
+        if (len < 1e-9) return out;
+        out.offset = len;
+        out.leaderAngleDeg = std::atan2(dv.y, dv.x) * 180.0 / std::numbers::pi;
+        return out;
     }
     DimensionDef dOff = def, dShift = def;
     dOff.offset += 1.0;

@@ -13,6 +13,13 @@ void itemsToJson(const SheetDef& s, json& js) {
     js["roughnessRemainder"] = s.roughnessRemainder ? roughJson(*s.roughnessRemainder) : json(nullptr);
     js["technicalRequirements"] = s.technicalRequirements;
     js["partsList"] = s.partsList;
+    if (s.generalTolerances) {
+        const annotations::GeneralTolerances& g = *s.generalTolerances;
+        json jg = {{"linear", std::string(1, annotations::classLetter(g.linear))}};
+        if (g.withGeometric) jg["geometric"] = std::string(1, annotations::classLetter(g.geometric));
+        if (g.includeIt14Line) jg["it14"] = true;
+        js["generalTolerances"] = std::move(jg);
+    }
 }
 
 void itemsFromJson(const json& js, SheetDef& s, int version) {
@@ -22,6 +29,27 @@ void itemsFromJson(const json& js, SheetDef& s, int version) {
     if (js.contains("technicalRequirements"))
         s.technicalRequirements = js.at("technicalRequirements").get<std::vector<std::string>>();
     s.partsList = flag(js, "partsList", false);
+    if (js.contains("generalTolerances") && !js.at("generalTolerances").is_null()) {
+        if (version < 5) fail("general tolerances need format version 5");
+        const json& jg = js.at("generalTolerances");
+        annotations::GeneralTolerances g;
+        const std::string lin = str(jg, "linear");
+        if (lin == "f") g.linear = annotations::LinearToleranceClass::F;
+        else if (lin == "m") g.linear = annotations::LinearToleranceClass::M;
+        else if (lin == "c") g.linear = annotations::LinearToleranceClass::C;
+        else if (lin == "v") g.linear = annotations::LinearToleranceClass::V;
+        else fail("unknown general tolerance class '" + lin + "' (f, m, c, v)");
+        if (jg.contains("geometric")) {
+            const std::string geo = str(jg, "geometric");
+            g.withGeometric = true;
+            if (geo == "H") g.geometric = annotations::GeometricToleranceClass::H;
+            else if (geo == "K") g.geometric = annotations::GeometricToleranceClass::K;
+            else if (geo == "L") g.geometric = annotations::GeometricToleranceClass::L;
+            else fail("unknown geometric tolerance class '" + geo + "' (H, K, L)");
+        }
+        g.includeIt14Line = flag(jg, "it14", false);
+        s.generalTolerances = g;
+    }
 }
 
 }  // namespace ser

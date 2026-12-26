@@ -26,7 +26,7 @@
 отверстий и зубчатого венца, подложки — описаны реестром `SheetItemKind`
 (`src/drawing_v2/document/items/item_kind.hpp`): по файлу на вид в `items/` (`dimensions.cpp`,
 `roughness.cpp`, `tolerances.cpp`, `datums.cpp`, `balloons.cpp`, `thread_notes.cpp`, `gear_table.cpp`,
-`bend_table.cpp`, `hole_tables.cpp`, `underlays.cpp`) и единственный общий файл `items/registry.cpp` —
+`bend_table.cpp`, `hole_tables.cpp`, `coordinate_tables.cpp`, `hole_notes.cpp`, `underlays.cpp`) и единственный общий файл `items/registry.cpp` —
 список видов и обходы. Запись вида: ключ в объекте листа файла, `toJson`/`fromJson`, `validate`
 (общее пространство id аннотаций листа — `ValidateEnv::annotationIds`), `resolve` (этап обновления:
 `Tables` — до компоновки, `Dimensions`, `Marks`, `Positions`; порядок внутри этапа — `resolveOrder`),
@@ -394,7 +394,15 @@ redo with the model» в `tests/wasm/drawing_document.test.mjs`). Сам док�
 
 ## Формат файла
 
-JSON, `"format": "bendcore-drawing"`, `"version": 4` (`DrawingDocument::kFormatVersion`).
+JSON, `"format": "bendcore-drawing"`, `"version": 5` (`DrawingDocument::kFormatVersion`).
+Версия 5 — размеры уровня 2: типы `chamfer`, `arcLength`, `circleDistance`, `ordinate`, `taper`, `slope` и
+необязательные поля размера `half`, `circleMode` (`centers`/`nearest`/`farthest`), `arrows`
+(`auto`/`inside`/`outside`), `textPlacement` (`auto`/`between`/`extension`/`shelf`), `ordinateY`,
+`notation` (`none`/`sphere`/`square`/`thickness`/`depth`); пишутся только когда заданы. Элементы листа v5:
+`coordinateTables`, `holeNotes`, `generalTolerances` (класс общих допусков листа), режим группы размеров
+`"ordinate"` (координатные размеры от общего начала); без них файл читается как раньше. Читатель
+отвечает `ParseError` «needs format version 5» для файла версии < 5 с такими типами или
+полями (`items/dimensions.cpp`); формат остальных элементов не менялся.
 Версия 4 вводит список моделей `models[]` (`DrawingDocument::models()`, `ModelLink`) и индекс
 модели вида `ViewDef::model` (в файле — необязательный ключ `"model"` вида, 0 по умолчанию;
 в файле версии < 4 он отвергается). Писатель пишет ОДНОВРЕМЕННО `"model"` (= `models[0]`) и
@@ -538,6 +546,12 @@ ctest --test-dir build-occt -R drawing_document --output-on-failure
   требования, фамилия, масса). Повторное обновление — 5 видов из кэша, 0 расчётов; изменение
   параметра (A = 80 и d = 10; L = 120; D = 140) → ревизия 2, 5 видов пересчитаны, ссылки не
   сломаны, новые значения в DXF, отчёт `stale` («S1/A: 60 → 80»).
+- `dimensions_level2` — размеры уровня 2 (`test_drawing_document_dimensions_level2.cpp`): значения из
+  модели фланца и пересчёт при изменении параметра, сохранение и чтение без потерь, отказ файла v4 с
+  полями v5 («needs format version 5») и файла `kFormatVersion + 1`, висящие ссылки, тексты в DXF.
+- `level2_items` — элементы листа v5 (`test_drawing_document_level2_items.cpp`): таблица координат (значения — формулы построения,
+  пересчёт при BC 95 → 100), упрощённое обозначение («6 отв. ⌀10» и «⌀40»), строка общих допусков в технических
+  требованиях, координатные размеры группой; запись/чтение, отказ файла v4, `validate()`, экспорт DXF/SVG/PDF, висячие.
 - `reference_kits` — комплекты чертежей всех эталонных деталей 4–26 `docs/modeling/REFERENCE_PARTS.md`
   (вместе с `parts` — №1–3 — комплект есть на каждую из 26 деталей). Файлы:
   `test_drawing_document_reference_kits.cpp` (№4–13: крышка, корпус с оболочкой, плита с цековками,

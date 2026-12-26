@@ -18,9 +18,12 @@
 import { amountText } from './groupDocuments';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  ArrowPlacement,
+  CircleDistanceMode,
   ConfigurationTableInfo,
   DrawingDescription,
   DrawingHandle,
+  DimensionNotation,
   DrawingKernel,
   PictureView,
   Point,
@@ -29,6 +32,7 @@ import type {
   SpecificationTable,
   StalenessReport,
   StandardView,
+  TextPlacement,
   UpdateReport,
 } from '../../wasm/bendcore_drawing_api.mjs';
 import SheetCanvas, { Handle, SheetCanvasHandle } from './SheetCanvas';
@@ -990,6 +994,7 @@ export default function DrawingEditorApp({
         const flat = sheet?.views.find((v) => v.kind === 'flat');
         if (sheet && flat) run(t('drawing.done.bendTable'), (d) => d.setBendTable(sheet.id, flat.id));
       },
+      addHoleNotes: () => sheet && selected && run(t('drawing.done.holeNotes'), (d) => d.addHoleNotes(sheet.id, selected.id, {})),
       addHoleTable: () => sheet && selected && run(t('drawing.done.holeTable'), (d) => d.addHoleTable(sheet.id, selected.id, {})),
       update: onUpdate,
       fit: () => canvas.current?.fit(),
@@ -1416,6 +1421,91 @@ export default function DrawingEditorApp({
                         }}
                       />
                     )}
+                    {!d.reference && (
+                      <select
+                        className="dr-tol"
+                        data-testid={`dimension-notation-${d.id}`}
+                        title={t('drawing.notation')}
+                        value={d.notation ?? 'none'}
+                        onChange={(e) => {
+                          const notation = e.target.value as DimensionNotation; // read before the asynchronous run
+                          run(t('drawing.done.dimProperty'), (h) => h.setDimension(sheet.id, d.id, { notation }));
+                        }}
+                      >
+                        {(['none', 'sphere', 'square', 'thickness', 'depth'] as const).map((n) => (
+                          <option key={n} value={n}>
+                            {t(`drawing.notation.${n}` as MessageKey)}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    {(d.type === 'horizontal' || d.type === 'vertical' || d.type === 'aligned' || d.type === 'circleDistance') && (
+                      <>
+                        {d.type !== 'circleDistance' && (
+                          <label title={t('drawing.halfHint')}>
+                            <input
+                              type="checkbox"
+                              data-testid={`dimension-half-${d.id}`}
+                              checked={d.half ?? false}
+                              onChange={(e) => {
+                                const half = e.target.checked; // read before the asynchronous run
+                                run(t('drawing.done.dimProperty'), (h) => h.setDimension(sheet.id, d.id, { half }));
+                              }}
+                            />
+                            {t('drawing.half')}
+                          </label>
+                        )}
+                        {d.type === 'circleDistance' && (
+                          <select
+                            className="dr-tol"
+                            data-testid={`dimension-mode-${d.id}`}
+                            value={d.circleMode ?? 'centers'}
+                            onChange={(e) => {
+                              const circleMode = e.target.value as CircleDistanceMode;
+                              run(t('drawing.done.dimProperty'), (h) => h.setDimension(sheet.id, d.id, { circleMode }));
+                            }}
+                          >
+                            {(['centers', 'nearest', 'farthest'] as const).map((m) => (
+                              <option key={m} value={m}>
+                                {t(`drawing.circleMode.${m}` as MessageKey)}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        <select
+                          className="dr-tol"
+                          data-testid={`dimension-arrows-${d.id}`}
+                          title={t('drawing.arrows')}
+                          value={d.arrows ?? 'auto'}
+                          onChange={(e) => {
+                            const arrows = e.target.value as ArrowPlacement;
+                            run(t('drawing.done.dimProperty'), (h) => h.setDimension(sheet.id, d.id, { arrows }));
+                          }}
+                        >
+                          {(['auto', 'inside', 'outside'] as const).map((m) => (
+                            <option key={m} value={m}>
+                              {t('drawing.arrows')}: {t(`drawing.arrows.${m}` as MessageKey)}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          className="dr-tol"
+                          data-testid={`dimension-text-${d.id}`}
+                          title={t('drawing.textPlacement')}
+                          value={d.textPlacement ?? 'auto'}
+                          onChange={(e) => {
+                            const textPlacement = e.target.value as TextPlacement;
+                            run(t('drawing.done.dimProperty'), (h) => h.setDimension(sheet.id, d.id, { textPlacement }));
+                          }}
+                        >
+                          {(['auto', 'between', 'extension', 'shelf'] as const).map((m) => (
+                            <option key={m} value={m}>
+                              {t('drawing.textPlacement')}: {t(`drawing.textPlacement.${m}` as MessageKey)}
+                            </option>
+                          ))}
+                        </select>
+                      </>
+                    )}
                     <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.dimRemoved'), (h) => h.removeAnnotation(sheet.id, d.id))}>×</button>
                   </li>
                 ))}
@@ -1466,6 +1556,18 @@ export default function DrawingEditorApp({
                       {t('drawing.holeMarks')}
                     </label>
                     <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.holeTableRemoved'), (d) => d.removeAnnotation(sheet.id, h.id))}>×</button>
+                  </li>
+                ))}
+                {(sheet.coordinateTables ?? []).map((c) => (
+                  <li key={c.id} className={c.state === 'dangling' ? 'dr-dangling' : ''} data-testid={`coordinate-table-${c.id}`} data-count={c.count} data-state={c.state ?? ''}>
+                    <span>{c.id}</span> {c.state === 'ok' ? t('drawing.coordinateTableItem', { count: c.count }) : t('drawing.coordinateTableDangling', { id: c.view })}
+                    <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.coordinateTableRemoved'), (d) => d.removeAnnotation(sheet.id, c.id))}>×</button>
+                  </li>
+                ))}
+                {(sheet.holeNotes ?? []).map((n) => (
+                  <li key={n.id} className={n.state === 'dangling' ? 'dr-dangling' : ''} data-testid={`hole-notes-${n.id}`} data-notes={(n.notes ?? []).join('|')} data-state={n.state ?? ''}>
+                    <span>{n.id}</span> {n.state === 'ok' ? t('drawing.holeNotesItem', { notes: (n.notes ?? []).join('; ') }) : t('drawing.holeTableDangling', { id: n.view })}
+                    <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.holeNotesRemoved'), (d) => d.removeAnnotation(sheet.id, n.id))}>×</button>
                   </li>
                 ))}
                 {(sheet.threadNotes ?? []).map((n) => (
@@ -1541,6 +1643,24 @@ export default function DrawingEditorApp({
                 items={sheet.technicalRequirements}
                 onApply={(items) => run(t('drawing.done.requirements'), (d) => d.setSheet(sheet.id, { technicalRequirements: items }))}
               />
+              <label className="dr-check" title={t('drawing.generalTolerancesHint')}>
+                {t('drawing.generalTolerances')}{' '}
+                <select
+                  data-testid="general-tolerances"
+                  value={sheet.generalTolerances?.linear ?? ''}
+                  onChange={(e) => {
+                    const linear = e.target.value as '' | 'f' | 'm' | 'c' | 'v'; // read before the asynchronous run
+                    run(t('drawing.done.generalTolerances'), (d) => d.setSheet(sheet.id, { generalTolerances: linear ? { linear } : null }));
+                  }}
+                >
+                  <option value="">{t('drawing.generalTolerances.none')}</option>
+                  {(['f', 'm', 'c', 'v'] as const).map((c) => (
+                    <option key={c} value={c}>
+                      {t(`drawing.generalTolerances.${c}` as MessageKey)}
+                    </option>
+                  ))}
+                </select>
+              </label>
               <label className="dr-check">
                 <input
                   type="checkbox"

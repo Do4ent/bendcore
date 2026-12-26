@@ -29,6 +29,8 @@ add_library(bendcore_drawing_annotations STATIC
   src/drawing_v2/annotations/dimension_layout.cpp
   src/drawing_v2/annotations/reference_dimensions.cpp
   src/drawing_v2/annotations/weld_marks.cpp
+  src/drawing_v2/annotations/general_tolerances.cpp
+  src/drawing_v2/annotations/coordinate_table.cpp
 )
 target_include_directories(bendcore_drawing_annotations PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(bendcore_drawing_annotations PUBLIC
@@ -55,6 +57,7 @@ add_executable(test_drawing_annotations
   tests/drawing_v2/test_annotations_export.cpp
   tests/drawing_v2/test_annotations_view_cache.cpp
   tests/drawing_v2/test_annotations_weld.cpp
+  tests/drawing_v2/test_annotations_dimensions_level2.cpp
 )
 target_include_directories(test_drawing_annotations PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/drawing_v2)
 target_link_libraries(test_drawing_annotations PRIVATE bendcore_drawing_annotations GTest::gtest GTest::gtest_main)

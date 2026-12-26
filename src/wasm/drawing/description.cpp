@@ -146,6 +146,13 @@ json describe(Session& s) {
                       {"reference", d.def.reference},
                       {"supplementary", d.def.supplementary},
                       {"measurement", d.measurement.empty() ? json(nullptr) : json(d.measurement)}};
+            // Level-2 fields (format v5), listed only when set.
+            if (d.def.half) j["half"] = true;
+            if (d.def.circleMode != an::CircleDistanceMode::Centers) j["circleMode"] = enumName(d.def.circleMode, kCircleModes);
+            if (d.def.arrows != an::ArrowPlacement::Auto) j["arrows"] = enumName(d.def.arrows, kArrowPlacements);
+            if (d.def.textPlacement != an::TextPlacement::Auto) j["textPlacement"] = enumName(d.def.textPlacement, kTextPlacements);
+            if (d.def.ordinateY) j["ordinateY"] = true;
+            if (d.def.notation != an::DimensionNotation::None) j["notation"] = enumName(d.def.notation, kNotations);
             if (!d.group.empty()) {
                 j["groupMode"] = dd::toString(d.groupMode);
                 j["groupSpacing"] = d.groupSpacing;
@@ -257,9 +264,47 @@ json describe(Session& s) {
             }
             holeTables.push_back(std::move(hj));
         }
+        json coordinateTables = json::array(), holeNotes = json::array();
+        for (std::size_t i = 0; i < sd.coordinateTables.size(); ++i) {
+            const dd::CoordinateTableItem& c = sd.coordinateTables[i];
+            json cj = {{"id", c.id}, {"view", c.view}, {"caption", c.def.caption}, {"decimals", c.def.decimals},
+                       {"count", c.def.points.size()}, {"state", nullptr}};
+            if (cs && i < cs->coordinateTables.size()) {
+                cj["state"] = cs->coordinateTables[i] ? "ok" : "dangling";
+                if (cs->coordinateTables[i]) {
+                    cj["table"] = tableJson(cs->coordinateTables[i]->spec);
+                    cj["origin"] = pointJson(cs->coordinateTables[i]->origin);
+                }
+            }
+            coordinateTables.push_back(std::move(cj));
+        }
+        for (std::size_t i = 0; i < sd.holeNotes.size(); ++i) {
+            const dd::HoleNotesItem& n = sd.holeNotes[i];
+            json nj = {{"id", n.id}, {"view", n.view}, {"decimals", n.decimals}, {"threadTolerance", n.threadTolerance},
+                       {"hasFace", n.face.has_value()}, {"state", nullptr}};
+            if (cs && i < cs->holeNotes.size()) {
+                nj["state"] = cs->holeNotes[i] ? "ok" : "dangling";
+                if (cs->holeNotes[i]) {
+                    json texts = json::array();
+                    for (const an::SimplifiedHoleNote& note : an::simplifiedHoleNotes(*cs->holeNotes[i])) texts.push_back(note.text);
+                    nj["notes"] = std::move(texts);
+                }
+            }
+            holeNotes.push_back(std::move(nj));
+        }
+        json generalTolerances = nullptr;
+        if (sd.generalTolerances) {
+            generalTolerances = {{"linear", std::string(1, an::classLetter(sd.generalTolerances->linear))},
+                                 {"line", an::generalTolerancesLine(*sd.generalTolerances)}};
+            if (sd.generalTolerances->withGeometric)
+                generalTolerances["geometric"] = std::string(1, an::classLetter(sd.generalTolerances->geometric));
+        }
         json sheet = {{"id", sd.id},
                       {"bendTable", bendTable},
                       {"holeTables", holeTables},
+                      {"coordinateTables", coordinateTables},
+                      {"holeNotes", holeNotes},
+                      {"generalTolerances", generalTolerances},
                       {"format", enumName(sd.format.base, kFormats)},
                       {"multiplier", sd.format.multiplier},
                       {"orientation", enumName(sd.format.orientation, kOrient)},

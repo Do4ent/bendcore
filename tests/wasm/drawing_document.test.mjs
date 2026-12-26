@@ -1224,3 +1224,207 @@ describe('undo and redo with the model', () => {
     }
   });
 });
+
+describe('dimensions of level 2 (format v5)', () => {
+  const eq = (a, b, what) => assert.ok(Math.abs(a - b) < 1e-6, `${what}: ${a} != ${b}`);
+
+  test('arc length, ordinate, half dimension, notation: values from the model, refusals, save and load', () => {
+    const drawing = kernel.createFromPart(partJson, { properties: PROPS });
+    try {
+      const F = drawing.addView('S1', { kind: 'base', standard: 'front' });
+      const front = view(drawing.sheetPicture('S1'), F);
+      const left = extremeLine(front, isVertical, 0, Math.min);
+      const right = extremeLine(front, isVertical, 0, Math.max);
+      const xT = front.anchor[0] + front.factor * P.T;
+      const inner = front.edges.find((e) => e.visible && e.edgeIndex !== null && isVertical(e) && Math.abs(e.points[0][0] - xT) < 1e-6);
+      assert.ok(inner, 'inner face of the wall');
+
+      // Arc length of the inner fillet: a quarter circle, r * pi / 2.
+      const arc = front.edges.find((e) => e.type === 'arc' && e.visible);
+      const dl = drawing.addDimension('S1', F, [arc.index], { kind: 'arcLength' });
+      let d = dimensionById(drawing, 'S1', dl);
+      assert.equal(d.type, 'arcLength');
+      eq(d.value, (P.r * Math.PI) / 2, 'arc length');
+      assert.ok(d.text.startsWith('∩'), `arc sign: ${d.text}`);
+
+      // Ordinate dimensions along X from the back of the wall: T to the inner face, A to the end of the plate.
+      const o1 = drawing.addDimension('S1', F, [left.index, inner.index], { kind: 'ordinate' });
+      const o2 = drawing.addDimension('S1', F, [left.index, right.index], { kind: 'ordinate' });
+      eq(Math.abs(dimensionById(drawing, 'S1', o1).value), P.T, 'ordinate to the inner face');
+      eq(Math.abs(dimensionById(drawing, 'S1', o2).value), P.A, 'ordinate to the end');
+      assert.equal(dimensionById(drawing, 'S1', o2).ordinateY, undefined, 'X ordinate: no ordinateY key');
+
+      // Half dimension: the number is twice the distance; notation: a prefix of the text.
+      const lin = drawing.addDimension('S1', F, [left.index, inner.index]);
+      eq(dimensionById(drawing, 'S1', lin).value, P.T, 'linear before');
+      drawing.setDimension('S1', lin, { half: true });
+      d = dimensionById(drawing, 'S1', lin);
+      eq(d.value, 2 * P.T, 'half dimension');
+      assert.equal(d.half, true);
+      drawing.setDimension('S1', lin, { notation: 'thickness' });
+      assert.ok(dimensionById(drawing, 'S1', lin).text.startsWith('s'), 'thickness sign');
+      drawing.setDimension('S1', lin, { arrows: 'outside', textPlacement: 'shelf' });
+      d = dimensionById(drawing, 'S1', lin);
+      assert.equal(d.arrows, 'outside');
+      assert.equal(d.textPlacement, 'shelf');
+      drawing.undo();
+      assert.equal(dimensionById(drawing, 'S1', lin).arrows, undefined, 'undo restores the default placement');
+
+      // Refusals: wrong number of picks, a line instead of an arc, a half circle dimension, unknown kind and enum.
+      expectKernelError(() => drawing.addDimension('S1', F, [left.index], { kind: 'chamfer' }), 'InvalidInput', 'chamfer needs two picks');
+      expectKernelError(() => drawing.addDimension('S1', F, [left.index], { kind: 'arcLength' }), 'InvalidInput', 'arc length of a line');
+      expectKernelError(() => drawing.addDimension('S1', F, [left.index, right.index], { kind: 'nonsense' }), 'InvalidInput', 'unknown kind');
+      expectKernelError(() => drawing.setDimension('S1', lin, { notation: 'nonsense' }), 'InvalidInput', 'unknown notation');
+      expectKernelError(() => drawing.setDimension('S1', dl, { half: true }), 'InvalidInput', 'only a linear dimension can be half');
+
+      // Save and load keep the fields; the file is format version 5.
+      const saved = drawing.save();
+      assert.ok(JSON.parse(saved).version >= 5, 'format version of a drawing with level-2 dimensions');
+      const { drawing: copy } = kernel.load(saved, partJson);
+      try {
+        const c = dimensionById(copy, 'S1', lin);
+        assert.equal(c.half, true);
+        assert.equal(c.notation, 'thickness');
+        eq(dimensionById(copy, 'S1', dl).value, (P.r * Math.PI) / 2, 'arc length after load');
+        assert.equal(copy.save(), saved);
+      } finally {
+        copy.dispose();
+      }
+
+    } finally {
+      drawing.dispose();
+    }
+  });
+});
+
+describe('level-2 sheet items (format v5): coordinate table, hole notes, general tolerances, ordinates, hole table by picks', () => {
+  const plate = fs.readFileSync(path.join(here, 'fixtures/hole_plate.part.json'), 'utf8');
+  const eq = (a, b, what) => assert.ok(Math.abs(a - b) < 1e-6, `${what}: ${a} != ${b}`);
+  const num = (s) => Number(String(s).replace(/\u2212/g, '-').replace(',', '.'));
+  // Plate 60 x 50 x 20, top view: holes at (10, 40), (15, 15), (45, 15), (30, 35) from the corner (fixture parameters).
+  const HOLES = [[10, 40], [15, 15], [45, 15], [30, 35]];
+
+  // The visible circle of the top view nearest to the model point (x, y) with the smallest radius.
+  function circleAt(pic, viewId, b, k, [x, y]) {
+    const v = view(pic, viewId);
+    const cs = v.edges.filter((e) => e.type === 'circle' && e.visible && e.edgeIndex !== null);
+    const near = cs.filter((e) => Math.hypot(e.center[0] - (b.minX + k * x), e.center[1] - (b.minY + k * y)) < 1e-3);
+    assert.ok(near.length > 0, `circle at ${x}, ${y}`);
+    return near.sort((a, c) => a.radius - c.radius)[0];
+  }
+
+  test('values are the construction coordinates, follow the model, survive save/load, export', () => {
+    const drawing = kernel.createFromPart(plate, { properties: PROPS });
+    try {
+      const T = drawing.addView('S1', { kind: 'base', standard: 'top' });
+      const pic = drawing.sheetPicture('S1');
+      const b = view(pic, T).bounds;
+      const k = (b.maxX - b.minX) / 60;
+      const at = (i) => circleAt(pic, T, b, k, HOLES[i]).index;
+      // Coordinate table: origin - the hole at (10, 40); points - the other three. Differences are exact.
+      const { id: ct } = drawing.addCoordinateTable('S1', T, [at(0), at(1), at(2), at(3)], { decimals: 2 });
+      let s = drawing.describe().sheets[0];
+      let t = s.coordinateTables.find((c) => c.id === ct);
+      assert.equal(t.state, 'ok');
+      assert.equal(t.count, 3);
+      const rows = t.table.rows.map((r) => [num(r[1]), num(r[2])]);
+      HOLES.slice(1).forEach((h, i) => {
+        eq(rows[i][0], h[0] - HOLES[0][0], `x of point ${i + 1}`);
+        eq(rows[i][1], h[1] - HOLES[0][1], `y of point ${i + 1}`);
+      });
+      assert.deepEqual(t.table.rows.map((r) => r[0]), ['1', '2', '3']);
+
+      // Ordinate group along x from the same origin: |x - 10| for the other holes, one group.
+      const ids = drawing.addDimensionGroup('S1', T, [at(0), at(1), at(2), at(3)], { mode: 'ordinate', axis: 'x' });
+      assert.equal(ids.length, 3);
+      s = drawing.describe().sheets[0];
+      const ords = ids.map((id) => s.dimensions.find((d) => d.id === id));
+      assert.ok(ords.every((d) => d.type === 'ordinate' && d.groupMode === 'ordinate' && d.group === ords[0].group));
+      assert.deepEqual(ords.map((d) => Math.abs(d.value)).sort((a, c) => a - c).map((v) => Math.round(v * 1e6) / 1e6), [5, 20, 35]);
+
+      // Short hole notes: three kinds of holes, two identical counterbores in one note.
+      const { id: hn } = drawing.addHoleNotes('S1', T, {});
+      const notes = drawing.describe().sheets[0].holeNotes.find((n) => n.id === hn);
+      assert.equal(notes.state, 'ok');
+      assert.equal(notes.notes.length, 3, notes.notes.join(' | '));
+      assert.ok(notes.notes.some((n) => n.startsWith('2 отв.')), notes.notes.join(' | '));
+
+      // General tolerances: the line of the technical requirements; removed with null.
+      drawing.setSheet('S1', { generalTolerances: { linear: 'm' } });
+      s = drawing.describe().sheets[0];
+      assert.equal(s.generalTolerances.line, 'Общие допуски по ГОСТ 30893.1-m');
+      assert.ok(drawing.sheetPicture('S1').svg.includes('Общие допуски по ГОСТ 30893.1-m'), 'the line is drawn');
+      drawing.setSheet('S1', { generalTolerances: { linear: 'c', geometric: 'K' } });
+      assert.equal(drawing.describe().sheets[0].generalTolerances.line, 'Общие допуски по ГОСТ 30893.2-cK');
+      expectKernelError(() => drawing.setSheet('S1', { generalTolerances: { linear: 'x' } }), 'InvalidInput', 'unknown class');
+      drawing.setSheet('S1', { generalTolerances: { linear: 'f' } });
+
+      // The table, the notes and the ordinates follow the model: hx 15 -> 25 moves the first counterbore.
+      drawing.setVariable('hx', 25);
+      drawing.updateFromModel();
+      s = drawing.describe().sheets[0];
+      t = s.coordinateTables.find((c) => c.id === ct);
+      assert.equal(t.state, 'ok');
+      eq(num(t.table.rows[0][1]), 25 - HOLES[0][0], 'x of the moved hole');
+
+      // Save and load keep the items; the file is format version 5.
+      const saved = drawing.save();
+      const file = JSON.parse(saved);
+      assert.ok(file.version >= 5);
+      assert.equal(file.sheets[0].coordinateTables.length, 1);
+      assert.equal(file.sheets[0].holeNotes.length, 1);
+      assert.equal(file.sheets[0].generalTolerances.linear, 'f');
+      assert.ok(file.sheets[0].dimensions.every((d) => d.groupMode === 'ordinate'));
+      const { drawing: copy } = kernel.load(saved, drawing.saveModel());
+      try {
+        const c = copy.describe().sheets[0];
+        assert.equal(c.coordinateTables[0].count, 3);
+        assert.equal(c.holeNotes[0].notes.length, 3);
+        assert.equal(c.generalTolerances.linear, 'f');
+        assert.deepEqual(JSON.parse(copy.save()).sheets, file.sheets, 'the sheets round-trip');
+      } finally {
+        copy.dispose();
+      }
+
+      // DXF carries the point numbers, the notes and the line of the general tolerances.
+      const dxf = dxfTexts(dxfPairs(new TextDecoder().decode(drawing.exportSheet('S1', 'dxf'))));
+      for (const text of ['1', '2', '3', 'Таблица координат', 'Общие допуски по ГОСТ 30893.1-f']) assert.ok(dxf.includes(text), `DXF text '${text}'`);
+      assert.ok(dxf.some((x) => x.startsWith('2 отв.')), 'DXF: the hole note');
+
+      // Undo removes the last edit; removal by id takes the table away.
+      drawing.removeAnnotation('S1', ct);
+      assert.equal(drawing.describe().sheets[0].coordinateTables.length, 0);
+      drawing.undo();
+      assert.equal(drawing.describe().sheets[0].coordinateTables.length, 1);
+      expectKernelError(() => drawing.addCoordinateTable('S1', T, [at(0)], {}), 'InvalidInput', 'the origin alone');
+      expectKernelError(() => drawing.addDimensionGroup('S1', T, [at(0), at(1)], { mode: 'ordinate', axis: 'z' }), 'InvalidInput', 'bad axis');
+    } finally {
+      drawing.dispose();
+    }
+  });
+
+  test('hole table by the face and the base picked on the view', () => {
+    const drawing = kernel.createFromPart(plate, { properties: PROPS });
+    try {
+      const T = drawing.addView('S1', { kind: 'base', standard: 'top' });
+      const pic = drawing.sheetPicture('S1');
+      const b = view(pic, T).bounds;
+      const k = (b.maxX - b.minX) / 60;
+      // The plain hole (10, 40) has one circle, on the top face: its edge picks the entry face; the base is the hole (15, 15).
+      const base = circleAt(pic, T, b, k, HOLES[1]);
+      const entry = circleAt(pic, T, b, k, HOLES[0]);
+      const { id } = drawing.addHoleTable('S1', T, { faceEdge: entry.index, originEdge: base.index });
+      const t = drawing.describe().sheets[0].holeTables.find((h) => h.id === id);
+      assert.equal(t.state, 'ok', JSON.stringify(t));
+      assert.equal(t.hasOrigin, true);
+      assert.equal(t.hasFace, true);
+      // The coordinates are from the picked base (15, 15): the base hole is at (0, 0), the hole (45, 15) at (30, 0).
+      const rows = t.table.rows.map((r) => [num(r[1]), num(r[2])]);
+      assert.ok(rows.some(([x, y]) => Math.abs(x) < 1e-9 && Math.abs(y) < 1e-9), JSON.stringify(rows));
+      assert.ok(rows.some(([x, y]) => Math.abs(x - 30) < 1e-9 && Math.abs(y) < 1e-9), JSON.stringify(rows));
+      assert.equal(rows.length, 4, 'all four holes enter through the picked face');
+    } finally {
+      drawing.dispose();
+    }
+  });
+});
