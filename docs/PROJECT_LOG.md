@@ -45,8 +45,15 @@
   значки, тексты RU/EN, шаблоны сообщений ядра (`kernel.msg.b1l2*`).
 - Тесты: `test_drawing_document_dimensions_level2.cpp` (4), `tests/wasm/drawing_document.test.mjs` (блок «level 2»), Jest
   (`tools.test.tsx`, `printSheet.test.ts`), `tests/e2e-drawing/dimensions_level2.spec.ts`.
-- Не сделано в этом клее: команды интерфейса для таблицы координат, упрощённого обозначения отверстий, общих допусков в ТТ,
-  выбор грани и базы таблицы отверстий мышью (ядро этих функций есть и проверено в native; элемент листа и панель — отдельный шаг).
+- По замечанию ревью («мёртвый код»): в формат v5 и документ подключены таблица координат (`coordinateTables`, вид
+  `items/coordinate_tables.cpp`), упрощённое обозначение отверстий (`holeNotes`, `items/hole_notes.cpp`), общие допуски
+  (`SheetDef::generalTolerances`, строка в ТТ через `effectiveRequirements`), координатные размеры группой
+  (`DimensionGroupMode::Ordinate`, `ordinateDimensions` из `addDimensionGroup`). Редактор: инструменты `holeTable` (грань и база
+  мышью), `coordinateTable`, `holeNotes`, `ordinateGroup`, список общих допусков. Тесты: `test_drawing_document_level2_items.cpp`,
+  блок «level-2 sheet items» в `drawing_document.test.mjs`, `tests/e2e-drawing/level2_items.spec.ts`.
+- Найдено и исправлено: значения события React читались внутри асинхронного `run` (в -mt они уже сброшены) — читаются до вызова.
+- Допуски на фаски, радиусы и угловые размеры (ГОСТ 30893.1, табл. 2–3) не реализованы: заявление убрано из заголовка
+  `general_tolerances.hpp`, описано в `ANNOTATIONS.md`.
 
 ## 2026-12-26 — B1 проход 1: размеры уровня 2, ядро (до слияния A0)
 

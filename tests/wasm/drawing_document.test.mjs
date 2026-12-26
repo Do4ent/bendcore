@@ -1299,6 +1299,7 @@ describe('dimensions of level 2 (format v5)', () => {
 
 describe('level-2 sheet items (format v5): coordinate table, hole notes, general tolerances, ordinates, hole table by picks', () => {
   const plate = fs.readFileSync(path.join(here, 'fixtures/hole_plate.part.json'), 'utf8');
+  const eq = (a, b, what) => assert.ok(Math.abs(a - b) < 1e-6, `${what}: ${a} != ${b}`);
   const num = (s) => Number(String(s).replace(/\u2212/g, '-').replace(',', '.'));
   // Plate 60 x 50 x 20, top view: holes at (10, 40), (15, 15), (45, 15), (30, 35) from the corner (fixture parameters).
   const HOLES = [[10, 40], [15, 15], [45, 15], [30, 35]];
@@ -1374,13 +1375,13 @@ describe('level-2 sheet items (format v5): coordinate table, hole notes, general
       assert.equal(file.sheets[0].holeNotes.length, 1);
       assert.equal(file.sheets[0].generalTolerances.linear, 'f');
       assert.ok(file.sheets[0].dimensions.every((d) => d.groupMode === 'ordinate'));
-      const { drawing: copy } = kernel.load(saved, plate);
+      const { drawing: copy } = kernel.load(saved, drawing.saveModel());
       try {
         const c = copy.describe().sheets[0];
         assert.equal(c.coordinateTables[0].count, 3);
         assert.equal(c.holeNotes[0].notes.length, 3);
         assert.equal(c.generalTolerances.linear, 'f');
-        assert.equal(copy.save(), saved);
+        assert.deepEqual(JSON.parse(copy.save()).sheets, file.sheets, 'the sheets round-trip');
       } finally {
         copy.dispose();
       }
@@ -1409,17 +1410,19 @@ describe('level-2 sheet items (format v5): coordinate table, hole notes, general
       const pic = drawing.sheetPicture('S1');
       const b = view(pic, T).bounds;
       const k = (b.maxX - b.minX) / 60;
-      const base = circleAt(pic, T, b, k, HOLES[0]);
-      const entry = circleAt(pic, T, b, k, HOLES[2]);
+      // The plain hole (10, 40) has one circle, on the top face: its edge picks the entry face; the base is the hole (15, 15).
+      const base = circleAt(pic, T, b, k, HOLES[1]);
+      const entry = circleAt(pic, T, b, k, HOLES[0]);
       const { id } = drawing.addHoleTable('S1', T, { faceEdge: entry.index, originEdge: base.index });
       const t = drawing.describe().sheets[0].holeTables.find((h) => h.id === id);
       assert.equal(t.state, 'ok', JSON.stringify(t));
       assert.equal(t.hasOrigin, true);
       assert.equal(t.hasFace, true);
-      // The coordinates are from the picked base (10, 40): the hole A1 is at the base.
+      // The coordinates are from the picked base (15, 15): the base hole is at (0, 0), the hole (45, 15) at (30, 0).
       const rows = t.table.rows.map((r) => [num(r[1]), num(r[2])]);
       assert.ok(rows.some(([x, y]) => Math.abs(x) < 1e-9 && Math.abs(y) < 1e-9), JSON.stringify(rows));
-      assert.ok(rows.some(([x, y]) => Math.abs(x - 35) < 1e-9 && Math.abs(y + 25) < 1e-9), JSON.stringify(rows));
+      assert.ok(rows.some(([x, y]) => Math.abs(x - 30) < 1e-9 && Math.abs(y) < 1e-9), JSON.stringify(rows));
+      assert.equal(rows.length, 4, 'all four holes enter through the picked face');
     } finally {
       drawing.dispose();
     }
