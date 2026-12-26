@@ -71,8 +71,14 @@ test('level-2 dimensions: arc length, ordinate, half dimension, thickness sign',
   // Arc length of the fillet: the arc is picked, the dimension is made at once (one pick is enough).
   await page.getByTestId('tool-arcLength').click();
   const arc = page.locator('[data-view="V1"][data-kind="arc"][data-visible="1"]').first();
-  const ab = (await arc.boundingBox())!;
-  await page.mouse.click(ab.x + ab.width / 2, ab.y + ab.height / 2);
+  // The middle of the arc itself (the middle of its bounding box lies off the curve).
+  const at = await arc.evaluate((el) => {
+    const path = el as unknown as SVGPathElement;
+    const pt = path.getPointAtLength(path.getTotalLength() / 2);
+    const m = path.getScreenCTM()!;
+    return { x: m.a * pt.x + m.c * pt.y + m.e, y: m.b * pt.x + m.d * pt.y + m.f };
+  });
+  await page.mouse.click(at.x, at.y);
   await expect(page.getByTestId('status')).toContainText('Длина дуги');
   await expectNoError(page);
   let all = await dims(page);
@@ -102,7 +108,8 @@ test('level-2 dimensions: arc length, ordinate, half dimension, thickness sign',
   await expectNoError(page);
   const lin = (await dims(page)).find((d) => d.type === 'horizontal')!;
   expect(lin.value).toBeCloseTo(8, 6);
-  await page.getByTestId(`dimension-half-${lin.id}`).check();
+  await page.getByTestId(`dimension-half-${lin.id}`).click();
+  await expect(page.getByTestId(`dimension-half-${lin.id}`)).toBeChecked();
   await expectNoError(page);
   let l2 = (await dims(page)).find((d) => d.id === lin.id)!;
   expect(l2.half).toBe(true);
