@@ -564,7 +564,7 @@ Ctrl+Z.
   `tests/wasm/drawing_document.test.mjs`, нативный
   `DrawingDocumentAssembly.ManualPositionFollowsTheSpecification`. Файл чертежа —
   `src/ui/drawing/drawingFile.ts`, тест `src/ui/drawing/__tests__/drawingFile.test.ts`.
-  Спецификация в PDF по умолчанию — `src/wasm/drawing_bindings.cpp` (`exportPdf`,
+  Спецификация в PDF по умолчанию — `src/wasm/drawing/export.cpp` (`exportPdf`,
   `specification` = true).
 - Оформление ISO 7200, метод проекций, дополнительный вид: `tests/e2e-drawing/iso_sheet.spec.ts`,
   тест node «ISO 7200 sheet style…» в `tests/wasm/drawing_document.test.mjs`, нативные

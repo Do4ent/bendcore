@@ -35,7 +35,11 @@ find_file(BENDCORE_DRAWING_FONT_LICENSE copyright
   NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH
   DOC "License text of the font (Bitstream Vera / DejaVu)")
 
-add_executable(bendcore_drawing_wasm ${BENDCORE_WASM_DRAWING_ROOT}/src/wasm/drawing_bindings.cpp)
+# The bindings are split by area (docs/ui/DRAWING_UI.md, "Module sources"): src/wasm/drawing/*.cpp, each
+# with a register_<area>() called from drawing_bindings.cpp.
+file(GLOB _bendcore_drawing_wasm_sources CONFIGURE_DEPENDS ${BENDCORE_WASM_DRAWING_ROOT}/src/wasm/drawing/*.cpp)
+add_executable(bendcore_drawing_wasm ${BENDCORE_WASM_DRAWING_ROOT}/src/wasm/drawing_bindings.cpp
+               ${_bendcore_drawing_wasm_sources})
 target_link_libraries(bendcore_drawing_wasm PRIVATE bendcore_drawing_document)
 # nlohmann/json (MIT): JSON text across the JS boundary.
 target_include_directories(bendcore_drawing_wasm PRIVATE ${BENDCORE_WASM_DRAWING_ROOT}/third_party)

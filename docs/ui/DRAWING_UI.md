@@ -14,7 +14,8 @@
 | Файл | Назначение |
 |---|---|
 | `cmake/wasm_drawing.cmake` | цель `bendcore_drawing_wasm` (подключается из `cmake/wasm_kernel.cmake`), копирование JS API и шрифта, тест `wasm_drawing_document` |
-| `src/wasm/drawing_bindings.cpp` | привязки embind: сессии чертежа по дескриптору, JSON на границе |
+| `src/wasm/drawing_bindings.cpp` | точка входа привязок embind: блок `EMSCRIPTEN_BINDINGS` вызывает `register_<область>()` каждого файла каталога `src/wasm/drawing/` |
+| `src/wasm/drawing/*.cpp`, `drawing_internal.hpp` | привязки по областям: `common` (ошибки, шрифт), `enums`, `json_helpers`, `sessions` (сессии чертежа по дескриптору, транзакции, шаги модели), `description` (JSON документа), `creation`, `entry_points` (модель, сохранение), `settings`, `sheets`, `views`, `annotations`, `sections`, `underlay`, `dimensions_edit`, `tables` (таблицы гибов и отверстий, резьба), `history`, `picture`, `specification`, `export`; внутренний заголовок — общие помощники и объявления. Добавить точку входа — функция в файле области и строка в её `register_…()`; JS-контракт (`bendcore_drawing_api.mjs`) не меняется. CMake берёт `src/wasm/drawing/*.cpp` по маске |
 | `src/wasm/bendcore_drawing_api.mjs` / `.d.mts` | JS API (`loadDrawingKernel`, `DrawingKernel`, `DrawingHandle`), ошибки — `KernelError` |
 | `src/ui/drawing/DrawingEditorApp.tsx` | страница: панели листов, видов, инструментов, аннотаций, модели, обновления, основной надписи; вкладка спецификации; экспорт |
 | `src/ui/drawing/SheetCanvas.tsx` | лист: SVG ядра, слой 2D-рёбер для выбора, масштаб, панорама, перетаскивание видов |
@@ -156,7 +157,7 @@ detail}` с кодом ошибки ядра (`InvalidInput`, `ParseError`, `Ope
 снимку; если обновление не удалось, шаг откатывается.
 
 **Отмена и модель.** Изменение параметров модели и обновление по модели — шаги той же истории
-(`src/wasm/drawing_bindings.cpp`, `ModelStep`): `setVariable` и `setConfigurationCell` пишут
+(`src/wasm/drawing/sessions.cpp`, `ModelStep` — `drawing_internal.hpp`): `setVariable` и `setConfigurationCell` пишут
 документ детали (JSON) до и после, `updateFromModel` — снимок модели, который показывал
 чертёж, до и после (шаг пишется, только если модель изменилась; обновление без изменений шагом
 не является). Запись истории — обычная (`DrawingEditState`, чертёж не меняется), метка —
@@ -175,7 +176,7 @@ detail}` с кодом ошибки ядра (`InvalidInput`, `ParseError`, `Ope
 исходным побайтно), Playwright `tests/e2e-drawing/undo_model.spec.ts` (в том числе после
 сохранения и открытия файла).
 
-**Размер по рёбрам** (`addDimension`, решение в ядре, `drawing_bindings.cpp`):
+**Размер по рёбрам** (`addDimension`, решение в ядре, `src/wasm/drawing/annotations.cpp`):
 
 | Выбор | Размер |
 |---|---|
