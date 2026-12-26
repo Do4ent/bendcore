@@ -394,7 +394,7 @@ redo with the model» в `tests/wasm/drawing_document.test.mjs`). Сам док�
 
 ## Формат файла
 
-JSON, `"format": "bendcore-drawing"`, `"version": 4` (`DrawingDocument::kFormatVersion`).
+JSON, `"format": "bendcore-drawing"`, `"version": 6` (`DrawingDocument::kFormatVersion`). Версия 6 (C2a): необязательные флаги вида `"fasteners"`, `"springs"` — упрощённые изображения крепежа и пружин сборки (ГОСТ 2.315, 2.401); пишутся только при `true`, без них файл читается как прежде; в файле версии < 6 флаг — ошибка. (Номер 5 занят этапом B1.)
 Версия 4 вводит список моделей `models[]` (`DrawingDocument::models()`, `ModelLink`) и индекс
 модели вида `ViewDef::model` (в файле — необязательный ключ `"model"` вида, 0 по умолчанию;
 в файле версии < 4 он отвергается). Писатель пишет ОДНОВРЕМЕННО `"model"` (= `models[0]`) и

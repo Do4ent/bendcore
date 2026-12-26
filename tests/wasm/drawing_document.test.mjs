@@ -471,6 +471,52 @@ describe('bendcore_drawing_wasm', () => {
     },
   );
 
+  // C2a (format v6): outline images of the standard fasteners of an assembly, a view flag, off by default.
+  test(
+    'fasteners flag: outline images in place of the model lines, saved in the file (v6), undo and redo',
+    { skip: fs.existsSync(path.join(argument('assembly-module', path.join(moduleDir, '../wasm_assembly')), 'bendcore_assembly.mjs')) ? false : 'no assembly module (--assembly-module)' },
+    async () => {
+      const dir = argument('assembly-module', path.join(moduleDir, '../wasm_assembly'));
+      const glue = await import(pathToFileURL(path.join(dir, 'bendcore_assembly.mjs')).href);
+      const asmApi = await import(pathToFileURL(path.join(dir, 'bendcore_assembly_api.mjs')).href);
+      const { buildShaftUnit } = await import(pathToFileURL(path.join(repo, 'tests/assembly-fixtures/shaft_unit.mjs')).href);
+      const model = buildShaftUnit(await asmApi.loadAssembly(glue.default));
+      const drawing = kernel.createFromAssembly(model, { path: 'shaft_unit.bcasm.json' });
+      try {
+        const V = drawing.addView('S1', { kind: 'base', standard: 'front' });
+        const descView = () => drawing.describe().sheets[0].views.find((v) => v.id === V);
+        assert.equal(descView().fasteners, false, 'off by default');
+        assert.equal(descView().springs, false);
+        const before = view(drawing.sheetPicture('S1'), V).edges.length;
+        drawing.setView('S1', V, { fasteners: true });
+        assert.equal(descView().fasteners, true);
+        const after = view(drawing.sheetPicture('S1'), V).edges.length;
+        assert.ok(after < before, `the model lines of the fasteners are replaced: ${before} -> ${after}`);
+        const file = JSON.parse(drawing.save());
+        assert.ok(file.version >= 6, `file version ${file.version}`);
+        assert.equal(file.sheets[0].views.find((v) => v.id === V).fasteners, true);
+        const loaded = kernel.load(JSON.stringify(file), model);
+        try {
+          assert.equal(view(loaded.drawing.sheetPicture('S1'), V).edges.length, after);
+        } finally {
+          loaded.drawing.dispose();
+        }
+        // The flag in a file of version 5 is a diagnostic; a file from the future is an error.
+        file.version = 5;
+        expectKernelError(() => kernel.load(JSON.stringify(file), model), 'ParseError', 'the flag needs version 6');
+        file.version = 99;
+        expectKernelError(() => kernel.load(JSON.stringify(file), model), 'Unsupported', 'newer version');
+        drawing.undo();
+        assert.equal(descView().fasteners, false);
+        assert.equal(view(drawing.sheetPicture('S1'), V).edges.length, before);
+        drawing.redo();
+        assert.equal(view(drawing.sheetPicture('S1'), V).edges.length, after);
+      } finally {
+        drawing.dispose();
+      }
+    },
+  );
+
   // Positions ГОСТ 2.109 on the drawing of the shaft unit (tests/assembly-fixtures/shaft_unit.mjs,
   // made with the assembly module): two parts and three kinds of standard items — five positions.
   const assemblyDir = argument('assembly-module', path.join(moduleDir, '../wasm_assembly'));
