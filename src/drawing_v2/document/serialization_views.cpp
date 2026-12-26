@@ -31,7 +31,7 @@ json viewToJson(const ViewDef& v) {
             {"autoBalloons", v.autoBalloons},
             {"method", enumName(v.method, kHlr)},
             {"autoMethod", v.autoMethod}};
-    // Необязательные поля (версия формата не меняется: прежние файлы их не содержат).
+    // Optional fields: older files do not have them. Only `fasteners` and `springs` are tied to a format version (v6, and a reader of an older version rejects them).
     if (!v.bearings) jv["bearings"] = false;
     if (v.fasteners) jv["fasteners"] = true;  // v6
     if (v.springs) jv["springs"] = true;      // v6

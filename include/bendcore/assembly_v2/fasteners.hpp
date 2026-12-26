@@ -239,6 +239,14 @@ struct Fastener {
 // definition); nullopt when the row is not a fastener table. Used by drawings for the thread data of the part.
 std::optional<FastenerSpec> fastenerSpecOf(const StandardSource& source);
 
+// The thread data of a bolt or a screw from the table row alone: the same values as makeFastener(spec).thread, without
+// building the solid (the drawing snapshot needs them for every fastener of an assembly). nullopt for items without an
+// external thread or when the row is not found.
+std::optional<ThreadAttributes> fastenerThreadOf(const FastenerSpec& spec);
+
+// Number of makeFastener calls made by the process (tests check that a cheap path does not build solids).
+std::size_t makeFastenerCalls() noexcept;
+
 // Строит модель. Ошибки: InvalidInput (длина ≤ 0 или меньше допустимой; ISO 4014 при
 // l ≤ b — нужен ISO 4017; шаг не из ряда finePitches; класс прочности не из strengthClasses
 // или у изделия без классов), Unsupported (размера нет в таблице), OperationFailed (OCCT).

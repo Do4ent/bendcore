@@ -16,6 +16,7 @@
 
 #include <cmath>
 #include <set>
+#include <tuple>
 
 using namespace ddtest;
 using namespace bendcore::assembly_v2;
@@ -333,4 +334,38 @@ TEST(DrawingFastenersDocument, AxialSectionDrawsTheBoltInOutline) {
     d2.sheets().push_back(s);
     ASSERT_TRUE(d2.update(m2, cache).ok());
     EXPECT_TRUE(cview(d2, "A").fasteners.empty());
+}
+
+// The snapshot takes the thread of a bolt from its table row and builds no solid for it (the flag may be off in
+// every view); the values equal those of the built fastener.
+TEST(DrawingFastenersDocument, SnapshotBuildsNoSolidForTheThread) {
+    const Unit u = makeUnit(40);
+    const std::size_t before = fs::makeFastenerCalls();
+    auto snap = snapshotAssembly(u.doc);
+    ASSERT_TRUE(snap.ok()) << snap.error().message;
+    EXPECT_EQ(fs::makeFastenerCalls(), before) << "snapshotAssembly built a fastener solid";
+    const auto* b = find(snap.value(), an::FastenerShape::HexBolt);
+    ASSERT_TRUE(b);
+    EXPECT_GT(b->minorDiameter, 0.0);
+    for (const auto& [standard, size, length] : {std::tuple{fs::FastenerStandard::Iso4014, 10, 40.0},
+                                                 std::tuple{fs::FastenerStandard::Gost7798, 12, 60.0},
+                                                 std::tuple{fs::FastenerStandard::Iso4017, 8, 30.0},
+                                                 std::tuple{fs::FastenerStandard::Iso4762, 10, 35.0},
+                                                 std::tuple{fs::FastenerStandard::Gost11738, 8, 25.0}}) {
+        fs::FastenerSpec spec;
+        spec.standard = standard;
+        spec.size = size;
+        spec.length = length;
+        const auto fast = fs::fastenerThreadOf(spec);
+        const auto built = fs::makeFastener(spec);
+        ASSERT_TRUE(fast && built.ok()) << int(standard);
+        EXPECT_DOUBLE_EQ(fast->minorDiameter, built.value().thread.minorDiameter);
+        EXPECT_DOUBLE_EQ(fast->length, built.value().thread.length);
+        EXPECT_DOUBLE_EQ(fast->pitch, built.value().thread.pitch);
+        EXPECT_EQ(fast->designation, built.value().thread.designation);
+    }
+    fs::FastenerSpec nut;
+    nut.standard = fs::FastenerStandard::Iso4032;
+    nut.size = 10;
+    EXPECT_FALSE(fs::fastenerThreadOf(nut));
 }

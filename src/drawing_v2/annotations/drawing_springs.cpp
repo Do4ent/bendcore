@@ -64,6 +64,10 @@ std::optional<SpringInfo> recognizeSpring(const modeling::NamedShape& map, std::
     s.freeLength = *l0;
     s.origin = {0, 0, 0};
     s.axis = {0, 0, 1};
+    // The hand of the coil: the springs of the library are right-hand and carry no record of it; a model that
+    // writes "standard.hand" = "left" is drawn left-hand. Geometry of the helix is not examined.
+    for (const auto& [k, v] : r.attributes)
+        if (k == "standard.hand" && v == "left") s.rightHand = false;
     if (!validateSpring(s).ok()) {
         if (why) *why = "the spring parameters are not consistent: " + validateSpring(s).error().message;
         return std::nullopt;

@@ -29,6 +29,7 @@
 #include <gp_Pln.hxx>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <iomanip>
 #include <map>
@@ -651,7 +652,37 @@ std::optional<double> Fastener::dimension(const std::string& key) const {
     return std::nullopt;
 }
 
+std::optional<ThreadAttributes> fastenerThreadOf(const FastenerSpec& spec) {
+    const FastenerKind kind = kindOf(spec.standard);
+    Fastener f;  // only the thread record is filled
+    try {
+        if (kind == FastenerKind::HexBolt) {
+            const HexBoltRow row = unwrap(hexBoltRow(spec.standard, spec.size));
+            const ThreadChoice tc = chooseThread(spec, row.d, row.pitch);
+            double b = boltThreadLength(row.d, spec.length);
+            if (spec.standard == FastenerStandard::Iso4017) b = spec.length;
+            else if (spec.standard != FastenerStandard::Iso4014) b = std::min(b, spec.length);
+            setThreadExternal(f, row.d, tc, b);
+        } else if (kind == FastenerKind::SocketHeadScrew) {
+            const SocketScrewRow row = unwrap(socketScrewRow(spec.standard, spec.size));
+            const ThreadChoice tc = chooseThread(spec, row.d, row.pitch);
+            setThreadExternal(f, row.d, tc, std::min(spec.length, 2.0 * row.d + 12));
+        } else {
+            return std::nullopt;
+        }
+    } catch (const Failure&) {
+        return std::nullopt;
+    }
+    return f.thread;
+}
+
+namespace {
+std::atomic<std::size_t> gMakeFastenerCalls{0};
+}
+std::size_t makeFastenerCalls() noexcept { return gMakeFastenerCalls.load(); }
+
 kernel::Result<Fastener> makeFastener(const FastenerSpec& spec) {
+    gMakeFastenerCalls.fetch_add(1);
     try {
         Fastener f;
         const FastenerKind kind = kindOf(spec.standard);

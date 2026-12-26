@@ -9,8 +9,15 @@
 #include <bendcore/drawing_v2/drawing_springs.hpp>
 
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Face.hxx>
+#include <bendcore/modeling/naming.hpp>
 #include <gtest/gtest.h>
 
+#include <BRepAdaptor_Surface.hxx>
+#include <BRep_Tool.hxx>
 #include <cmath>
 
 using namespace ddtest;
@@ -179,4 +186,72 @@ TEST(DrawingSpringsDocument, ManyTurnsAreAbbreviatedAndExported) {
     EXPECT_GE(centerLines, 2u);
     ASSERT_TRUE(writeSvg(sheets.value()[0]).ok());
     ASSERT_TRUE(writePdf(sheets.value()[0]).ok());
+}
+
+namespace {
+
+// A body with the end faces named like the faces of a library spring, and the given attributes on the first one.
+std::shared_ptr<const bendcore::modeling::NamedShape> endFacesWith(const bendcore::modeling::ElementAttributes& attrs, TopoDS_Shape* shapeOut) {
+    namespace m = bendcore::modeling;
+    const TopoDS_Shape body = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp::DZ()), 8, 20).Shape();
+    m::NamingRequest req;
+    req.featureId = "Spring";
+    req.result = body;
+    for (TopExp_Explorer ex(body, TopAbs_FACE); ex.More(); ex.Next()) {
+        const TopoDS_Face f = TopoDS::Face(ex.Current());
+        BRepAdaptor_Surface sf(f);
+        if (sf.GetType() != GeomAbs_Plane) continue;
+        const bool bottom = BRep_Tool::Surface(f) && sf.Plane().Location().Z() < 1;
+        req.roles.push_back({f, bottom ? "End1" : "End2", bottom ? attrs : m::ElementAttributes{}});
+    }
+    auto named = m::buildNamedShape(req);
+    EXPECT_TRUE(named.ok());
+    *shapeOut = body;
+    return std::make_shared<const m::NamedShape>(named.value());
+}
+
+}  // namespace
+
+// The model has the end faces of a spring but no parameters: a warning, the lines of the model stay.
+TEST(DrawingSpringsDocument, EndFacesWithoutParametersGiveAWarning) {
+    TopoDS_Shape body;
+    const auto bare = endFacesWith({{"standard.family", "spring"}}, &body);
+    std::string why;
+    EXPECT_FALSE(an::recognizeSpring(*bare, &why));
+    EXPECT_NE(why.find("no parameters"), std::string::npos) << why;
+
+    auto doc = std::make_shared<AssemblyDocument>("Пружина");
+    EXPECT_TRUE(doc->setProperties(doc->root(), {"КР.01.000", "Узел", "", std::nullopt}).ok());
+    const DefinitionId id = doc->addPart("coil", {body, bare}, {"КР.01.003", "Пружина", "Сталь 65Г", 7850}).value();
+    doc->addOccurrence(id, Transform::identity(), "Пружина").value();
+    ModelSnapshot m = snapshotAssembly(doc).value();
+    EXPECT_TRUE(m.springs.empty());
+    ASSERT_FALSE(m.fastenerWarnings.empty());
+    EXPECT_NE(m.fastenerWarnings.front().find("spring"), std::string::npos);
+    DrawingDocument d;
+    d.model().kind = ModelKind::Assembly;
+    d.sheets().push_back(sheet(true, false));
+    views::ViewCache cache(16, 2);
+    auto r = d.update(m, cache);
+    ASSERT_TRUE(r.ok()) << r.error().message;  // not an error: a warning only
+    bool warned = false;
+    for (const std::string& w : r.value().warnings) warned = warned || w.find("spring") != std::string::npos;
+    EXPECT_TRUE(warned);
+    EXPECT_TRUE(cview(d, "F").springs.empty());
+}
+
+// The hand of the coil is read from the model when it records it; the springs of the library are right-hand.
+TEST(DrawingSpringsDocument, HandOfTheCoilComesFromTheModel) {
+    auto part = fs::makeCompressionSpring(2, 14, 5, 2, 40);
+    ASSERT_TRUE(part.ok());
+    const auto right = an::recognizeSpring(*part.value().elementMap);
+    ASSERT_TRUE(right);
+    EXPECT_TRUE(right->rightHand);
+    TopoDS_Shape body;
+    const auto left = endFacesWith({{"standard.family", "spring"}, {"standard.d", "2"}, {"standard.D", "14"}, {"standard.n", "5"},
+                                    {"standard.n1", "7"}, {"standard.l0", "40"}, {"standard.hand", "left"}},
+                                   &body);
+    const auto info = an::recognizeSpring(*left);
+    ASSERT_TRUE(info);
+    EXPECT_FALSE(info->rightHand);
 }

@@ -404,6 +404,7 @@ Result<ModelSnapshot> snapshotAssembly(std::shared_ptr<const assembly_v2::Assemb
     std::vector<annotations::FastenerInfo> fastenerInfos;
     std::vector<annotations::SpringInfo> springInfos;
     std::vector<std::string> fastenerWarnings;
+    [[maybe_unused]] bool threadWarned = false;
 #ifdef BENDCORE_DRAWING_WITH_FASTENERS
     std::map<std::string, std::optional<assembly_v2::fasteners::ThreadAttributes>> threadCache;
 #endif
@@ -468,14 +469,18 @@ Result<ModelSnapshot> snapshotAssembly(std::shared_ptr<const assembly_v2::Assemb
                         if (it == threadCache.end()) {
                             std::optional<assembly_v2::fasteners::ThreadAttributes> t;
                             if (const auto spec = assembly_v2::fasteners::fastenerSpecOf(*def.standard))
-                                if (auto made = assembly_v2::fasteners::makeFastener(*spec); made && made.value().thread.present)
-                                    t = made.value().thread;
+                                t = assembly_v2::fasteners::fastenerThreadOf(*spec);  // table row only, no solid is built
                             it = threadCache.emplace(key, t).first;
                         }
                         if (it->second) {
                             f->minorDiameter = it->second->minorDiameter;
                             f->threadLength = it->second->length;
                         }
+                    }
+#else
+                    if (!threadWarned && (f->shape == annotations::FastenerShape::HexBolt || f->shape == annotations::FastenerShape::SocketHeadScrew)) {
+                        threadWarned = true;
+                        fastenerWarnings.push_back("fastener '" + def.name + "': the thread data of the standard parts is not available in this build; the thread lines are not drawn");
                     }
 #endif
                     moveInfo(f->origin, f->axis);
