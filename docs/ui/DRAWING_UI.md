@@ -14,9 +14,11 @@
 | Файл | Назначение |
 |---|---|
 | `cmake/wasm_drawing.cmake` | цель `bendcore_drawing_wasm` (подключается из `cmake/wasm_kernel.cmake`), копирование JS API и шрифта, тест `wasm_drawing_document` |
-| `src/wasm/drawing_bindings.cpp` | привязки embind: сессии чертежа по дескриптору, JSON на границе |
+| `src/wasm/drawing_bindings.cpp` | точка входа привязок embind: блок `EMSCRIPTEN_BINDINGS` вызывает `register_<область>()` каждого файла каталога `src/wasm/drawing/` |
+| `src/wasm/drawing/*.cpp`, `drawing_internal.hpp` | привязки по областям: `common` (ошибки, шрифт), `enums`, `json_helpers`, `sessions` (сессии чертежа по дескриптору, транзакции, шаги модели), `description` (JSON документа), `creation`, `entry_points` (модель, сохранение), `settings`, `sheets`, `views`, `annotations`, `sections`, `underlay`, `dimensions_edit`, `tables` (таблицы гибов и отверстий, резьба), `history`, `picture`, `specification`, `export`; внутренний заголовок — общие помощники и объявления. Добавить точку входа — функция в файле области и строка в её `register_…()`; JS-контракт (`bendcore_drawing_api.mjs`) не меняется. CMake берёт `src/wasm/drawing/*.cpp` по маске |
 | `src/wasm/bendcore_drawing_api.mjs` / `.d.mts` | JS API (`loadDrawingKernel`, `DrawingKernel`, `DrawingHandle`), ошибки — `KernelError` |
 | `src/ui/drawing/DrawingEditorApp.tsx` | страница: панели листов, видов, инструментов, аннотаций, модели, обновления, основной надписи; вкладка спецификации; экспорт |
+| `src/ui/drawing/tools/*` | инструменты листа: `toolTypes.ts` (интерфейс `ToolDef`, `ToolContext`, параметры `ToolParams`), `registry.ts` (реестр `TOOLS`: одна запись — один инструмент, `TOOL_ICONS` строится из него), `selectTool.tsx`, `dimensionTools.tsx` (размер, цепь, от базы), `markTools.tsx` (шероховатость, допуск формы, база), `annotationTools.tsx` (позиция, резьба), `viewTools.tsx` (выносной элемент, разрез, местный разрез); тест `__tests__/tools.test.tsx` |
 | `src/ui/drawing/SheetCanvas.tsx` | лист: SVG ядра, слой 2D-рёбер для выбора, масштаб, панорама, перетаскивание видов |
 | `src/ui/drawing/sheetGeometry.ts` | преобразования лист ↔ экран, путь SVG по кривой ядра, точка листа → вид → модель, правила выбора рёбер инструментами, имена файлов |
 | `src/ui/drawing/GroupPanels.tsx`, `groupDocuments.ts` | панели групповых документов ГОСТ 2.113: групповой чертёж детали (таблица исполнений, заголовки граф, таблица параметров детали), групповая спецификация сборки (графы по исполнениям) |
@@ -156,7 +158,7 @@ detail}` с кодом ошибки ядра (`InvalidInput`, `ParseError`, `Ope
 снимку; если обновление не удалось, шаг откатывается.
 
 **Отмена и модель.** Изменение параметров модели и обновление по модели — шаги той же истории
-(`src/wasm/drawing_bindings.cpp`, `ModelStep`): `setVariable` и `setConfigurationCell` пишут
+(`src/wasm/drawing/sessions.cpp`, `ModelStep` — `drawing_internal.hpp`): `setVariable` и `setConfigurationCell` пишут
 документ детали (JSON) до и после, `updateFromModel` — снимок модели, который показывал
 чертёж, до и после (шаг пишется, только если модель изменилась; обновление без изменений шагом
 не является). Запись истории — обычная (`DrawingEditState`, чертёж не меняется), метка —
@@ -175,7 +177,7 @@ detail}` с кодом ошибки ядра (`InvalidInput`, `ParseError`, `Ope
 исходным побайтно), Playwright `tests/e2e-drawing/undo_model.spec.ts` (в том числе после
 сохранения и открытия файла).
 
-**Размер по рёбрам** (`addDimension`, решение в ядре, `drawing_bindings.cpp`):
+**Размер по рёбрам** (`addDimension`, решение в ядре, `src/wasm/drawing/annotations.cpp`):
 
 | Выбор | Размер |
 |---|---|
@@ -489,6 +491,32 @@ TEXT × 1; не взято: layer off × 1, paper space × 1)» и предуп�
 примитивов, масштаб 1; в SVG листа ядра у слоя `layer-UNDERLAY` окружность r = 6,35 (0,25 дюйма);
 масштаб «0,5» в поле — r = 3,175; сохранённый файл содержит подложку; «Отменить» — снова 6,35;
 «×» — слоя нет.
+
+## Инструменты листа (реестр)
+
+Страница `DrawingEditorApp.tsx` хранит состояние (параметры всех инструментов `ToolParams`, выбранные
+рёбра `PickState`, контур `Outline`) и передаёт его активному инструменту как `ToolContext`
+(`t`, лист, картинка листа, параметры и `setParams`, выборы, контур, строка состояния, `run` —
+транзакция чертежа). Инструмент — запись `ToolDef` реестра `TOOLS` (`tools/registry.ts`):
+
+| Поле | Назначение |
+|---|---|
+| `id`, `icon` | имя инструмента (`Tool` в `sheetGeometry.ts`) и значок ленты; `TOOL_ICONS` строится из реестра |
+| `options(ctx)` | панель «Инструмент»: подсказка и параметры (тексты RU и EN через `t`) |
+| `createFromPicks(ctx, picks)` | выбранные рёбра образуют полный ввод: вызов ядра (размер, цепь, шероховатость, допуск, база) |
+| `onSheetClick(ctx, p, view)` | щелчок по листу: позиция, резьба, выносной элемент, разрез, местный разрез |
+| `finishOutline`, `usesOutline` | контур, нарисованный на листе (местный и ступенчатый разрезы); холст показывает контур, если `usesOutline` |
+| `onEnter(ctx)` | клавиша Enter: инструмент сам проверяет, что ввод полон |
+
+Страница не знает отдельных инструментов: щелчок по ребру, по листу и клавиши вызывают методы
+активной записи, панель — `TOOLS[tool].options(ctx)`. Поведение (вызовы ядра, подписи в строке
+состояния, `data-testid` панелей) не менялось; Playwright-тесты `tests/e2e-drawing/` проходят без правок.
+
+**Как добавить инструмент:** (1) имя в тип `Tool` (`sheetGeometry.ts`); (2) `ToolDef` в файле каталога
+`tools/` (новый файл или существующий по смыслу) и строка в `TOOLS`; (3) кнопка в `drawingRibbon.ts`
+(`tool('имя')` в нужной группе) и ключи `drawing.tool.<имя>`, `ribbon.tip.tool.<имя>`, `drawing.help.<имя>`
+в `messages/` (RU и EN); (4) если инструменту нужны параметры — поля в `ToolParams` и `defaultToolParams`;
+(5) тест в `__tests__/tools.test.tsx`. Код страницы не меняется.
 
 ## Изменения модулей чертежа (C++)
 

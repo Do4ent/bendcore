@@ -6,13 +6,17 @@
 namespace bendcore::drawing_v2::document {
 
 DrawingEditState captureEditState(const DrawingDocument& doc) {
-    return DrawingEditState{doc.sheets(), doc.settings(), doc.model().properties};
+    DrawingEditState state{doc.sheets(), doc.settings(), {}};
+    for (const ModelLink& link : doc.models()) state.properties.push_back(link.properties);
+    return state;
 }
 
 void restoreEditState(DrawingDocument& doc, const DrawingEditState& state) {
     doc.sheets() = state.sheets;
     doc.settings() = state.settings;
-    doc.model().properties = state.properties;
+    // Every linked model gets its properties back (the list itself is not part of an edit).
+    for (std::size_t i = 0; i < doc.models().size() && i < state.properties.size(); ++i)
+        doc.models()[i].properties = state.properties[i];
 }
 
 void DrawingHistory::record(DrawingEditState before, std::string label) {

@@ -22,7 +22,6 @@ import type {
   DrawingDescription,
   DrawingHandle,
   DrawingKernel,
-  GeometricCharacteristic,
   PictureView,
   Point,
   SheetInfo,
@@ -31,14 +30,13 @@ import type {
   StalenessReport,
   StandardView,
   UpdateReport,
-  ViewSpec,
 } from '../../wasm/bendcore_drawing_api.mjs';
 import SheetCanvas, { Handle, SheetCanvasHandle } from './SheetCanvas';
 import { GroupDrawingPanel, GroupSpecificationPanel } from './GroupPanels';
 import { ReferencePanel, referenceViewOf } from './ReferencePanel';
 import { FONT_FAMILY, FONT_FILE, defaultDrawingBaseUrl, loadDrawingFrom } from './drawingLoader';
 import { printDocument, printHtml } from './printSheet';
-import { CHARACTERISTICS, SCALES, SHEET_SIDES, STANDARD_VIEWS } from './labels';
+import { SCALES, STANDARD_VIEWS } from './labels';
 import {
   HATCH_MATERIALS,
   PROJECTION_METHODS,
@@ -60,18 +58,10 @@ import {
   Outline,
   PickState,
   Tool,
-  addOutlinePoint,
   addPick,
-  balloonShelf,
-  canDimensionGroup,
-  canDimensionSingle,
   emptyOutline,
   downloadName,
   emptyPicks,
-  sheetToViewPoint,
-  freeSectionFrame,
-  viewAt,
-  viewPointToModel,
 } from './sheetGeometry';
 import type { Remote, WasmClient } from '../worker/wasmClient';
 import { isCancelled, isModuleFault } from '../worker/wasmClient';
@@ -96,6 +86,9 @@ import { DRAWING_FILE_EXTENSION, drawingFileName, packDrawingFile, readDrawingFi
 import type { DrawingFileContent, DrawingFileError, GroupSpecificationSettings } from './drawingFile';
 import Ribbon from '../app/Ribbon';
 import { drawingRibbon } from './drawingRibbon';
+import { TOOLS } from './tools/registry';
+import { defaultToolParams } from './tools/toolTypes';
+import type { ToolContext, ToolParams } from './tools/toolTypes';
 import './DrawingEditor.css';
 
 type Variable = { name: string; expression: string; value: number | null; error: string | null };
@@ -276,23 +269,8 @@ export default function DrawingEditorApp({
 
   // Tool options.
   const [baseStandard, setBaseStandard] = useState<StandardView>('front');
-  const [dimOffset, setDimOffset] = useState('10');
-  const [rough, setRough] = useState({ method: 'materialRemoval', parameter: 'Ra', value: '3,2' });
-  const [tol, setTol] = useState<{ characteristic: GeometricCharacteristic; tolerance: string; datums: string }>({
-    characteristic: 'parallelism',
-    tolerance: '0,02',
-    datums: t('drawing.datumDefault'),
-  });
-  const [datumLetter, setDatumLetter] = useState(() => t('drawing.datumDefault'));
-  const [detailRadius, setDetailRadius] = useState('10');
-  const [sectionSide, setSectionSide] = useState('leftOf');
-  const [sectionMode, setSectionMode] = useState<'simple' | 'stepped'>('simple');
+  const [toolParams, setToolParams] = useState<ToolParams>(() => defaultToolParams(t('drawing.datumDefault')));
   const [outline, setOutline] = useState<Outline>(emptyOutline);
-  const [localDepth, setLocalDepth] = useState('10');
-  const [localSpline, setLocalSpline] = useState(false);
-  const [groupSpacing, setGroupSpacing] = useState('7');
-  const [threadTol, setThreadTol] = useState('6H');
-  const [threadLeader, setThreadLeader] = useState(false);
   const [auxAngle, setAuxAngle] = useState('-45');
   const [auxRotated, setAuxRotated] = useState(false);
   const [referenceOpen, setReferenceOpen] = useState(false);
@@ -745,74 +723,28 @@ export default function DrawingEditorApp({
     }
   };
 
-  // ---- picks of the edge tools
+  // ---- tools (src/ui/drawing/tools): the editor keeps the state, the active tool reacts to it
 
-  const createFromPicks = useCallback(
-    (state: PickState) => {
-      if (!sheetId || state.picks.length === 0) return;
-      const view = state.picks[0].view;
-      const indices = state.picks.map((p) => p.index);
-      if (tool === 'dimension') {
-        run(t('drawing.done.dimension'), (d) => d.addDimension(sheetId, view, indices, { offset: Number(dimOffset) || 10 }));
-      } else if (tool === 'chain' || tool === 'baseline') {
-        run(t(tool === 'chain' ? 'drawing.done.chain' : 'drawing.done.baseline'), (d) =>
-          d.addDimensionGroup(sheetId, view, indices, { mode: tool, offset: Number(dimOffset) || 10, spacing: Number(groupSpacing) || 7 }),
-        );
-      } else if (tool === 'roughness') {
-        run(t('drawing.done.roughness'), (d) =>
-          d.addRoughness(sheetId, view, indices[0], { method: rough.method as 'materialRemoval', parameter: rough.parameter, value: rough.value }),
-        );
-      } else if (tool === 'tolerance') {
-        const datums = tol.datums.split(/[\s,;]+/).filter(Boolean);
-        run(t('drawing.done.tolerance'), (d) =>
-          d.addTolerance(sheetId, view, indices[0], { characteristic: tol.characteristic, tolerance: tol.tolerance, datums }),
-        );
-      } else if (tool === 'datum') {
-        run(t('drawing.done.datum'), (d) => d.addDatum(sheetId, view, indices[0], datumLetter));
-      }
-    },
-    [sheetId, tool, run, dimOffset, groupSpacing, rough, tol, datumLetter, t],
-  );
-
-  /** Local section from the drawn outline, or a stepped section from the picked plane points. */
-  const finishOutline = useCallback(
-    (o: Outline) => {
-      if (!sheetId || !picture || o.points.length === 0) return;
-      const view = viewAt(picture.views, o.points[0]);
-      if (!view) {
-        setMessage(t('drawing.pick.clickView'));
-        return;
-      }
-      if (tool === 'localSection') {
-        if (o.points.length < 3) {
-          setMessage(t('drawing.help.localSection'));
-          return;
-        }
-        setOutline(emptyOutline);
-        run(t('drawing.done.localSection'), (d) =>
-          d.addLocalSection(sheetId, view.id, { points: o.points, spline: localSpline, depth: Number(localDepth) || 10 }),
-        );
-      } else if (tool === 'section') {
-        if (o.points.length < 2) {
-          setMessage(t('drawing.sectionSteppedHint'));
-          return;
-        }
-        const planes = o.points.map((q) => viewPointToModel(view, sheetToViewPoint(view, q)));
-        const spec: ViewSpec = { kind: 'section', parent: view.id, planePoint: planes[0], stepPoints: planes.slice(1), markView: view.id };
-        if (sectionSide !== 'none') spec.side = sectionSide as ViewSpec['side'];
-        else Object.assign(spec, freeSectionFrame(view));
-        setOutline(emptyOutline);
-        run(t('drawing.done.stepped'), (d) => d.addView(sheetId, spec));
-      }
-    },
-    [sheetId, picture, tool, run, localSpline, localDepth, sectionSide, t],
-  );
+  const toolCtx: ToolContext = {
+    t,
+    sheetId: sheetId ?? '',
+    picture,
+    params: toolParams,
+    setParams: (patch) => setToolParams((prev) => ({ ...prev, ...patch })),
+    pickState,
+    outline,
+    setOutline,
+    setMessage,
+    run,
+  };
+  const toolCtxRef = useRef(toolCtx);
+  toolCtxRef.current = toolCtx;
 
   const onEdgeClick = (pick: EdgePick) => {
     const next = addPick(pickState, tool, pick);
     if (next.message) setMessage(t(next.message));
     if (next.ready) {
-      createFromPicks(next);
+      if (sheetId && next.picks.length > 0) TOOLS[tool].createFromPicks?.(toolCtx, next);
     } else {
       setPickState(next);
     }
@@ -824,59 +756,17 @@ export default function DrawingEditorApp({
       if (e.key === 'Escape') {
         setPickState(emptyPicks);
         setTool('select');
-      } else if (e.key === 'Enter' && tool === 'dimension' && canDimensionSingle(pickState)) {
-        createFromPicks(pickState);
-      } else if (e.key === 'Enter' && (tool === 'chain' || tool === 'baseline') && canDimensionGroup(pickState)) {
-        createFromPicks(pickState);
-      } else if (e.key === 'Enter' && (tool === 'localSection' || (tool === 'section' && sectionMode === 'stepped'))) {
-        finishOutline(outline);
+      } else if (e.key === 'Enter') {
+        TOOLS[tool].onEnter?.(toolCtxRef.current);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [tool, pickState, createFromPicks, outline, finishOutline, sectionMode]);
+  }, [tool]);
 
   const onSheetClick = (p: Point, view: PictureView | null) => {
     if (!sheetId) return;
-    if (tool === 'balloon') {
-      // The shelf of a manual position: anywhere on the sheet, after the leader edge.
-      const b = balloonShelf(pickState, p);
-      if (!b) {
-        setMessage(t('drawing.help.balloon'));
-        return;
-      }
-      run(t('drawing.done.balloon'), (d) => d.addBalloon(sheetId, b.view, b.index, { at: b.at }));
-      return;
-    }
-    if (tool === 'localSection') {
-      const next = addOutlinePoint(outline, p);
-      if (next.closed) finishOutline(next);
-      else setOutline(next);
-      return;
-    }
-    if (tool === 'section' && sectionMode === 'stepped') {
-      setOutline({ points: [...outline.points, p], closed: false });
-      return;
-    }
-    if (!view) {
-      setMessage(t('drawing.pick.clickView'));
-      return;
-    }
-    if (tool === 'thread') {
-      run(t('drawing.done.thread'), (d) => d.addThreadNote(sheetId, view.id, { at: p, toleranceField: threadTol.trim(), leader: threadLeader }));
-      return;
-    }
-    const vp = sheetToViewPoint(view, p);
-    if (tool === 'detail') {
-      run(t('drawing.done.detail'), (d) =>
-        d.addView(sheetId, { kind: 'detail', parent: view.id, detailCenter: vp, detailRadius: Number(detailRadius) || 10 }),
-      );
-    } else if (tool === 'section') {
-      const spec: ViewSpec = { kind: 'section', parent: view.id, planePoint: viewPointToModel(view, vp), markView: view.id };
-      if (sectionSide !== 'none') spec.side = sectionSide as ViewSpec['side'];
-      else Object.assign(spec, freeSectionFrame(view));
-      run(t('drawing.done.section'), (d) => d.addView(sheetId, spec));
-    }
+    TOOLS[tool].onSheetClick?.(toolCtx, p, view);
   };
 
   const switchTool = (next: Tool) => {
@@ -1457,151 +1347,7 @@ export default function DrawingEditorApp({
 
               <h2>{t('drawing.tool')}</h2>
               <div className="dr-box" data-testid="tool-options">
-                {tool === 'select' && <p className="dr-muted">{t('drawing.help.select')} {t('drawing.help.drag')}</p>}
-                {tool === 'dimension' && (
-                  <>
-                    <p className="dr-muted">{t('drawing.help.dimension')}</p>
-                    <label>
-                      {t('drawing.offset')} <input value={dimOffset} onChange={(e) => setDimOffset(e.target.value)} size={4} />
-                    </label>
-                    <button disabled={!canDimensionSingle(pickState)} onClick={() => createFromPicks(pickState)}>{t('drawing.tool.dimension')}</button>
-                    <div className="dr-muted" data-testid="picks">{t('drawing.picks', { count: pickState.picks.length })}</div>
-                  </>
-                )}
-                {(tool === 'chain' || tool === 'baseline') && (
-                  <>
-                    <p className="dr-muted">{t('drawing.help.group')}</p>
-                    <label>
-                      {t('drawing.offset')} <input value={dimOffset} onChange={(e) => setDimOffset(e.target.value)} size={4} />
-                    </label>
-                    {tool === 'baseline' && (
-                      <label>
-                        {t('drawing.groupSpacing')}{' '}
-                        <input
-                          type="number"
-                          min={7}
-                          step={1}
-                          value={groupSpacing}
-                          title={t('drawing.groupSpacingHint')}
-                          data-testid="group-spacing"
-                          onChange={(e) => setGroupSpacing(e.target.value)}
-                          size={4}
-                        />
-                      </label>
-                    )}
-                    <button data-testid="group-create" disabled={!canDimensionGroup(pickState) || (tool === 'baseline' && !(Number(groupSpacing) >= 7))} onClick={() => createFromPicks(pickState)}>{t('drawing.groupCreate')}</button>
-                    <div className="dr-muted" data-testid="picks">{t('drawing.picks', { count: pickState.picks.length })}</div>
-                  </>
-                )}
-                {tool === 'localSection' && (
-                  <>
-                    <p className="dr-muted">{t('drawing.help.localSection')}</p>
-                    <label>
-                      {t('drawing.localDepth')} <input value={localDepth} onChange={(e) => setLocalDepth(e.target.value)} size={4} data-testid="local-depth" />
-                    </label>
-                    <label className="dr-check">
-                      <input type="checkbox" checked={localSpline} onChange={(e) => setLocalSpline(e.target.checked)} data-testid="local-spline" />
-                      {t('drawing.localSpline')}
-                    </label>
-                    <button data-testid="local-done" disabled={outline.points.length < 3} onClick={() => finishOutline(outline)}>{t('drawing.localDone')}</button>
-                    <div className="dr-muted">{t('drawing.localPoints', { count: outline.points.length })}</div>
-                  </>
-                )}
-                {tool === 'thread' && (
-                  <>
-                    <p className="dr-muted">{t('drawing.help.thread')}</p>
-                    <label>
-                      {t('drawing.threadTolerance')} <input value={threadTol} onChange={(e) => setThreadTol(e.target.value)} size={4} data-testid="thread-tolerance" />
-                    </label>
-                    <label className="dr-check">
-                      <input type="checkbox" checked={threadLeader} onChange={(e) => setThreadLeader(e.target.checked)} data-testid="thread-leader" />
-                      {t('drawing.threadLeader')}
-                    </label>
-                  </>
-                )}
-                {tool === 'roughness' && (
-                  <>
-                    <select value={rough.method} onChange={(e) => setRough({ ...rough, method: e.target.value })}>
-                      <option value="materialRemoval">{t('drawing.rough.materialRemoval')}</option>
-                      <option value="noMaterialRemoval">{t('drawing.rough.noMaterialRemoval')}</option>
-                      <option value="unspecified">{t('drawing.rough.unspecified')}</option>
-                    </select>
-                    <div className="dr-row">
-                      <input value={rough.parameter} onChange={(e) => setRough({ ...rough, parameter: e.target.value })} size={4} />
-                      <input value={rough.value} onChange={(e) => setRough({ ...rough, value: e.target.value })} size={6} />
-                    </div>
-                    <p className="dr-muted">{t('drawing.help.straight')}</p>
-                  </>
-                )}
-                {tool === 'tolerance' && (
-                  <>
-                    <select value={tol.characteristic} onChange={(e) => setTol({ ...tol, characteristic: e.target.value as GeometricCharacteristic })}>
-                      {CHARACTERISTICS.map(([c]) => (
-                        <option key={c} value={c}>{t(`drawing.char.${c}`)}</option>
-                      ))}
-                    </select>
-                    <label>
-                      {t('drawing.toleranceValue')} <input value={tol.tolerance} onChange={(e) => setTol({ ...tol, tolerance: e.target.value })} size={6} />
-                    </label>
-                    <label>
-                      {t('drawing.datums')} <input value={tol.datums} onChange={(e) => setTol({ ...tol, datums: e.target.value })} size={6} />
-                    </label>
-                    <p className="dr-muted">{t('drawing.help.straight')}</p>
-                  </>
-                )}
-                {tool === 'datum' && (
-                  <label>
-                    {t('drawing.datumLetter')} <input value={datumLetter} onChange={(e) => setDatumLetter(e.target.value)} size={3} />
-                  </label>
-                )}
-                {tool === 'balloon' && (
-                  <>
-                    <p className="dr-muted">{t('drawing.help.balloon')}</p>
-                    <div className="dr-muted" data-testid="balloon-pick">
-                      {pickState.picks.length ? t('drawing.pick.shelf') : t('drawing.picks', { count: 0 })}
-                    </div>
-                  </>
-                )}
-                {tool === 'detail' && (
-                  <label>
-                    {t('drawing.detailRadius')} <input value={detailRadius} onChange={(e) => setDetailRadius(e.target.value)} size={4} />
-                    <span className="dr-muted">{t('drawing.detailHint')}</span>
-                  </label>
-                )}
-                {tool === 'section' && (
-                  <label>
-                    {t('drawing.sectionMode')}
-                    <select
-                      value={sectionMode}
-                      data-testid="section-mode"
-                      onChange={(e) => {
-                        setSectionMode(e.target.value as 'simple' | 'stepped');
-                        setOutline(emptyOutline);
-                      }}
-                    >
-                      <option value="simple">{t('drawing.sectionSimple')}</option>
-                      <option value="stepped">{t('drawing.sectionStepped')}</option>
-                    </select>
-                    {sectionMode === 'stepped' && (
-                      <>
-                        <span className="dr-muted">{t('drawing.sectionSteppedHint')}</span>
-                        <button data-testid="section-create" disabled={outline.points.length < 2} onClick={() => finishOutline(outline)}>{t('drawing.sectionCreate')}</button>
-                      </>
-                    )}
-                  </label>
-                )}
-                {tool === 'section' && (
-                  <label>
-                    {t('drawing.sectionSide')}
-                    <select value={sectionSide} data-testid="section-side" onChange={(e) => setSectionSide(e.target.value)}>
-                      {SHEET_SIDES.map((s) => (
-                        <option key={s} value={s}>{t(`drawing.sectionAt.${s}`)}</option>
-                      ))}
-                      <option value="none">{t('drawing.sectionFree')}</option>
-                    </select>
-                    <span className="dr-muted">{t('drawing.sectionHint')}</span>
-                  </label>
-                )}
+                {TOOLS[tool].options(toolCtx)}
               </div>
 
               {referenceOpen && (
@@ -1800,10 +1546,10 @@ export default function DrawingEditorApp({
                   type="checkbox"
                   checked={!!sheet.roughnessRemainder}
                   onChange={(e) =>
-                    run(t('drawing.done.remainder'), (d) => d.setSheet(sheet.id, { roughnessRemainder: !sheet.roughnessRemainder ? { value: rough.value, parameter: rough.parameter } : null }))
+                    run(t('drawing.done.remainder'), (d) => d.setSheet(sheet.id, { roughnessRemainder: !sheet.roughnessRemainder ? { value: toolParams.rough.value, parameter: toolParams.rough.parameter } : null }))
                   }
                 />
-                {t('drawing.remainder', { parameter: rough.parameter, value: rough.value })}
+                {t('drawing.remainder', { parameter: toolParams.rough.parameter, value: toolParams.rough.value })}
               </label>
             </>
           )}
@@ -1830,7 +1576,7 @@ export default function DrawingEditorApp({
               onMoveView={(view, x, y) => run(t('drawing.done.viewMoved'), (d) => d.moveView(sheetId!, view, x, y))}
               handles={handles}
               onMoveHandle={onMoveHandle}
-              outline={tool === 'localSection' || (tool === 'section' && sectionMode === 'stepped') ? outline : null}
+              outline={TOOLS[tool].usesOutline?.(toolParams) ? outline : null}
             />
           )}
           {tab === 'sheet' && !picture && <div className="dr-empty">{status === 'loading' ? t('drawing.loadingShort') : t('drawing.noDrawing')}</div>}

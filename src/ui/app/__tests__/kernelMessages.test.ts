@@ -41,12 +41,26 @@ function walk(dir: string): string[] {
   });
 }
 
+/**
+ * Text of the internal headers (`*_internal.hpp`, `*_common.hpp`) next to a source: the helpers that build an error
+ * (`inline Error invalid(std::string)`) are defined there when a unit is split over several files.
+ */
+function internalHeaders(file: string): string {
+  if (!file.endsWith('.cpp')) return '';
+  // The directory of the source and its parent (the kinds of sheet elements, document/items, use the
+  // helpers of document/).
+  return [path.dirname(file), path.dirname(path.dirname(file))]
+    .flatMap((dir) => fs.readdirSync(dir).filter((n) => /_(internal|common)\.hpp$/.test(n)).map((n) => path.join(dir, n)))
+    .map((f) => fs.readFileSync(f, 'utf8'))
+    .join('\n');
+}
+
 function messagesOf(paths: string[]): KernelMessageSource[] {
   const out: KernelMessageSource[] = [];
   for (const rel of paths) {
     const abs = path.join(repo, rel);
     const files = fs.statSync(abs).isDirectory() ? walk(abs) : [abs];
-    for (const f of files) out.push(...messagesOfSource(fs.readFileSync(f, 'utf8'), path.relative(repo, f)));
+    for (const f of files) out.push(...messagesOfSource(fs.readFileSync(f, 'utf8'), path.relative(repo, f), internalHeaders(f)));
   }
   return out;
 }

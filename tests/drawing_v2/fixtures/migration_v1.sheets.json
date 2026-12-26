@@ -1,0 +1,166 @@
+[
+ {
+  "datums": [],
+  "dimensions": [
+   {
+    "anchors": [
+     {
+      "anchor": "point",
+      "ref": {
+       "kind": "vertex",
+       "name": "G[Body](Profile:V1_6)",
+       "signature": null
+      }
+     },
+     {
+      "anchor": "point",
+      "ref": {
+       "kind": "vertex",
+       "name": "G[Body](Profile:V1_2)",
+       "signature": null
+      }
+     }
+    ],
+    "decimals": 2,
+    "id": "A",
+    "lastValue": null,
+    "leaderAngleDeg": 45.0,
+    "offset": -12.0,
+    "offsetFrom": [],
+    "prefix": "",
+    "suffix": "",
+    "textOverride": null,
+    "textShift": 0.0,
+    "tolerance": null,
+    "toleranceDisplay": "classOnly",
+    "type": "horizontal",
+    "view": "F"
+   }
+  ],
+  "format": {
+   "base": "A3",
+   "multiplier": 1,
+   "orientation": "landscape"
+  },
+  "id": "S1",
+  "partsList": false,
+  "roughness": [],
+  "roughnessRemainder": null,
+  "scale": null,
+  "technicalRequirements": [],
+  "title": {
+   "approver": {
+    "date": "",
+    "surname": ""
+   },
+   "checker": {
+    "date": "",
+    "surname": ""
+   },
+   "designation": "",
+   "developer": {
+    "date": "",
+    "surname": ""
+   },
+   "litera": "",
+   "mass": "",
+   "material": "",
+   "name": "",
+   "normControl": {
+    "date": "",
+    "surname": ""
+   },
+   "organization": "",
+   "techControl": {
+    "date": "",
+    "surname": ""
+   }
+  },
+  "tolerances": [],
+  "views": [
+   {
+    "autoBalloons": false,
+    "autoMethod": false,
+    "axonometry": "isometric",
+    "centerLines": true,
+    "detailCenter": [
+     0.0,
+     0.0
+    ],
+    "detailRadius": 0.0,
+    "gears": true,
+    "hidden": true,
+    "id": "F",
+    "kind": "base",
+    "letter": "",
+    "markView": "",
+    "method": "exact",
+    "parent": "",
+    "planePoint": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "position": null,
+    "right": [
+     1.0,
+     0.0,
+     0.0
+    ],
+    "scale": null,
+    "sectionKind": "cut",
+    "side": null,
+    "threads": true,
+    "toward": [
+     0.0,
+     -1.0,
+     0.0
+    ],
+    "welds": true
+   },
+   {
+    "autoBalloons": false,
+    "autoMethod": false,
+    "axonometry": "isometric",
+    "centerLines": true,
+    "detailCenter": [
+     0.0,
+     0.0
+    ],
+    "detailRadius": 0.0,
+    "gears": true,
+    "hidden": true,
+    "id": "I",
+    "kind": "axonometric",
+    "letter": "",
+    "markView": "",
+    "method": "exact",
+    "parent": "F",
+    "planePoint": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "position": null,
+    "right": [
+     1.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1,
+     2
+    ],
+    "sectionKind": "cut",
+    "side": null,
+    "threads": true,
+    "toward": [
+     0.0,
+     -1.0,
+     0.0
+    ],
+    "welds": true
+   }
+  ]
+ }
+]
