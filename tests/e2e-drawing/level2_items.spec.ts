@@ -114,7 +114,7 @@ test('level-2 items: coordinate table, ordinates, hole notes, hole table by pick
   expect(ords.every((d) => d.groupMode === 'ordinate')).toBe(true);
   expect(ords.map((d) => Math.abs(d.value!)).sort((a, b) => a - b)).toEqual([5, 20, 35]);
 
-  // Simplified hole notes by the entry face: the face of the picked circle edge.
+  // Short hole notes by the entry face: the face of the picked circle edge.
   await page.getByTestId('tool-holeNotes').click();
   holes = await holePoints(page, 'V2');
   await page.mouse.click(holes[0].x, holes[0].y); // the plain hole: its only circle is on the top face

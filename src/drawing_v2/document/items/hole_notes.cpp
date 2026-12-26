@@ -1,4 +1,4 @@
-// Simplified notes of identical holes (GOST 2.318): "2 отв. ⌀6,6" instead of a dimension per hole.
+// Short notes of identical holes (one note per group) (GOST 2.318): "2 отв. ⌀6,6" instead of a dimension per hole.
 
 #include "item_kind.hpp"
 

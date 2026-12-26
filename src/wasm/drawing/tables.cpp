@@ -160,7 +160,7 @@ std::string addCoordinateTable(std::uint32_t handle, std::string sheetId, std::s
     });
 }
 
-// Simplified notes of identical holes (GOST 2.318) on a view: {id?, faceEdge? (a view edge of the entry face),
+// Short notes of identical holes (one note per group) (GOST 2.318) on a view: {id?, faceEdge? (a view edge of the entry face),
 // decimals?, threadTolerance?}.
 std::string addHoleNotes(std::uint32_t handle, std::string sheetId, std::string viewId, std::string text) {
     return guarded([&]() -> json {

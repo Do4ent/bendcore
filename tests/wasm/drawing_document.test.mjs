@@ -1342,7 +1342,7 @@ describe('level-2 sheet items (format v5): coordinate table, hole notes, general
       assert.ok(ords.every((d) => d.type === 'ordinate' && d.groupMode === 'ordinate' && d.group === ords[0].group));
       assert.deepEqual(ords.map((d) => Math.abs(d.value)).sort((a, c) => a - c).map((v) => Math.round(v * 1e6) / 1e6), [5, 20, 35]);
 
-      // Simplified hole notes: three kinds of holes, two identical counterbores in one note.
+      // Short hole notes: three kinds of holes, two identical counterbores in one note.
       const { id: hn } = drawing.addHoleNotes('S1', T, {});
       const notes = drawing.describe().sheets[0].holeNotes.find((n) => n.id === hn);
       assert.equal(notes.state, 'ok');
