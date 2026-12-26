@@ -126,4 +126,24 @@ Point2 defaultHoleOrigin(const HoleRecognition& recognition, const kernel::Topol
 Result<std::vector<Point2>> renderHoleMarks(Drawing& drawing, const views::SheetView& view, const HoleTable& table,
                                             const views::RenderOptions& options = {}, const TextMetrics* font = nullptr);
 
+// Упрощённое обозначение одинаковых отверстий (ГОСТ 2.318, ГОСТ 2.307): одна выносная надпись на группу
+// «N отв. ⌀6,6» вместо размера каждого отверстия. Группа — отверстия с одним описанием; сквозное
+// отверстие в надписи без слова «сквозное» (так принято по умолчанию), N = 1 — без «N отв.».
+struct SimplifiedHoleNote {
+    std::string text;                  // «2 отв. ⌀6,6»
+    std::size_t count = 0;             // отверстий в группе
+    std::vector<std::size_t> holes;    // индексы в HoleRecognition::holes, в порядке распознавания
+};
+
+// Группы в порядке первой встречи. Нет отверстий — пустой список.
+std::vector<SimplifiedHoleNote> simplifiedHoleNotes(const HoleRecognition& recognition);
+
+// Выводит надписи: выноска под 45° от окружности первого отверстия группы, полка с надписью
+// (h = 3,5) на слое SYMBOLS; несколько групп — каждая от своего отверстия. Возвращает центры надписей
+// на листе по группам simplifiedHoleNotes.
+Result<std::vector<Point2>> renderSimplifiedHoleNotes(Drawing& drawing, const views::SheetView& view,
+                                                      const HoleRecognition& recognition,
+                                                      const views::RenderOptions& options = {},
+                                                      const TextMetrics* font = nullptr);
+
 }  // namespace bendcore::drawing_v2::annotations

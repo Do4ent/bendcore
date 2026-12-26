@@ -82,7 +82,47 @@ enum class DimensionType {
     Radius,      // «R…»: ребро-окружность/дуга или цилиндрическая грань
     Diameter,    // «⌀…»: окружность на виде или цилиндр сбоку (между очерковыми линиями)
     Angle,       // угол между двумя прямолинейными рёбрами вида
+    // --- Уровень 2 (формат чертежа v5; ГОСТ 2.307-2011, разд. 5; ISO 129-1:2018) ---
+    // Фаска «c×α°»: anchors[0] — ребро фаски (прямая на виде), anchors[1] — смежное ребро, вдоль
+    // которого отсчитывается катет c; α — острый угол между ними. offset — длина выноски, leaderAngleDeg — её
+    // направление от середины ребра фаски.
+    Chamfer,
+    // Длина дуги «⌒L»: anchors[0] — ребро-дуга, видимая в натуральную величину; L = R·α;
+    // offset — радиус размерной дуги сверх радиуса дуги изображения (мм листа).
+    ArcLength,
+    // Расстояние между окружностями (circleMode): anchors[0], anchors[1] — рёбра-окружности или
+    // цилиндрические грани, ось которых вдоль луча зрения; размерная линия ∥ линии центров.
+    CircleDistance,
+    // Координатный (ординатный) размер ISO 129-1, разд. 7: anchors[0] — начало отсчёта,
+    // anchors[1] — точка; значение — координата точки от начала (по x вида, при ordinateY — по y),
+    // линия без стрелок, число — вдоль выносной линии. offsetFrom задаёт общий уровень надписей.
+    Ordinate,
+    // Конусность «▷1:n» (ГОСТ 2.307): anchors[0] — коническая грань, ось которой не вдоль
+    // луча зрения; значение K = (D − d)/L = 2·tg(полуугла).
+    Taper,
+    // Уклон «∠1:n»: anchors[0] — наклонная прямая, anchors[1] — базовая прямая; i = tg угла между ними.
+    Slope,
 };
+
+// Расстояние между окружностями (DimensionType::CircleDistance).
+enum class CircleDistanceMode {
+    Centers,   // между центрами
+    Nearest,   // кратчайшее между окружностями (внешние, не пересекающиеся)
+    Farthest,  // наибольшее: от дальней точки первой до дальней точки второй
+};
+
+// Расположение стрелок линейного размера: Auto — снаружи, если между выносными линиями тесно
+// (ГОСТ 2.307), Inside/Outside — принудительно.
+enum class ArrowPlacement { Auto, Inside, Outside };
+
+// Расположение размерного числа линейного размера: Auto — над размерной линией, при тесноте — на её
+// продолжении; Between — всегда над размерной линией; Extension — на продолжении; Shelf — на полке
+// выноски от середины размерной линии (малые размеры в цепочке, ГОСТ 2.307).
+enum class TextPlacement { Auto, Between, Extension, Shelf };
+
+// Знак перед числом без нового типа размера: «Сфера » (ГОСТ 2.307, разд. 5), «□» квадрат, «s» толщина
+// (листа), «глуб. » глубина.
+enum class DimensionNotation { None, Sphere, Square, Thickness, Depth };
 
 struct DimensionDef {
     DimensionType type = DimensionType::Horizontal;
@@ -120,6 +160,15 @@ struct DimensionDef {
     // Angle: размер дополнительного угла — дуга между лучом первой прямой и продолжением второй
     // за точку пересечения (180° − угол между лучами к рёбрам).
     bool supplementary = false;
+    // --- Уровень 2 (формат v5); поля добавлены в конец структуры ---
+    // Половинный размер (ГОСТ 2.307-2011): Horizontal/Vertical/Aligned; anchors[0] — точка оси,
+    // anchors[1] — точка контура; значение — удвоенное расстояние, размерная линия — за ось, стрелка одна.
+    bool half = false;
+    CircleDistanceMode circleMode = CircleDistanceMode::Centers;
+    ArrowPlacement arrows = ArrowPlacement::Auto;
+    TextPlacement textPlacement = TextPlacement::Auto;
+    bool ordinateY = false;  // Ordinate: координата по y вида (иначе по x)
+    DimensionNotation notation = DimensionNotation::None;
 };
 
 enum class DimensionState {
@@ -230,6 +279,12 @@ private:
 Result<std::vector<DimensionDef>> chainDimensions(DimensionType type, const std::vector<Anchor>& points,
                                                   const ModelBinding& model, const SheetView& view,
                                                   double offset);
+
+// Координатные размеры от начала origin: по одному Ordinate на точку (по x вида, при alongY — по y);
+// offsetFrom — все точки и начало, чтобы надписи стояли на общем уровне offset. Ошибки: InvalidInput —
+// нет точек; точка вне вида — как у anchorPoint.
+Result<std::vector<DimensionDef>> ordinateDimensions(bool alongY, const Anchor& origin, const std::vector<Anchor>& points,
+                                                     const ModelBinding& model, const SheetView& view, double offset);
 
 // Размеры от общей базы: от base до каждой точки; меньшие размеры ближе к контуру, шаг между
 // размерными линиями spacing (≥ 7 мм).
