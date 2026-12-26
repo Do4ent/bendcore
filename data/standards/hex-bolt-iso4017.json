@@ -1,0 +1,27 @@
+{
+  "$schema": "schema/standard_table.schema.json",
+  "format": "bendcore-standard-table",
+  "formatVersion": 1,
+  "tableId": "hex-bolt-iso4017",
+  "family": "hex-bolt",
+  "kind": "fastener",
+  "standards": [{"designation": "ISO 4017", "edition": null}],
+  "units": {"length": "mm"},
+  "tableVersion": 1,
+  "source": "ISO 4017, таблица размеров (s, k номинальная, e min класса A); длина резьбы b — ISO 4014 (2d+6 / 2d+12 / 2d+25)",
+  "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null},
+  "lengths": [6, 8, 10, 12, 16, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 180, 200],
+  "rows": [
+    {"designation": "3", "strengthClasses": ["5.6", "8.8", "9.8", "10.9"], "values": {"d": 3, "P": 0.5, "s": 5.5, "k": 2.0, "eMin": 6.01}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "4", "strengthClasses": ["5.6", "8.8", "9.8", "10.9"], "values": {"d": 4, "P": 0.7, "s": 7.0, "k": 2.8, "eMin": 7.66}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "5", "strengthClasses": ["5.6", "8.8", "9.8", "10.9"], "values": {"d": 5, "P": 0.8, "s": 8.0, "k": 3.5, "eMin": 8.79}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "6", "strengthClasses": ["5.6", "8.8", "9.8", "10.9"], "values": {"d": 6, "P": 1.0, "s": 10.0, "k": 4.0, "eMin": 11.05}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8", "strengthClasses": ["5.6", "8.8", "9.8", "10.9"], "values": {"d": 8, "P": 1.25, "s": 13.0, "k": 5.3, "eMin": 14.38}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "10", "strengthClasses": ["5.6", "8.8", "9.8", "10.9"], "values": {"d": 10, "P": 1.5, "s": 16.0, "k": 6.4, "eMin": 17.77}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "12", "strengthClasses": ["5.6", "8.8", "9.8", "10.9"], "values": {"d": 12, "P": 1.75, "s": 18.0, "k": 7.5, "eMin": 20.03}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "14", "strengthClasses": ["5.6", "8.8", "9.8", "10.9"], "values": {"d": 14, "P": 2.0, "s": 21.0, "k": 8.8, "eMin": 23.36}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "16", "strengthClasses": ["5.6", "8.8", "9.8", "10.9"], "values": {"d": 16, "P": 2.0, "s": 24.0, "k": 10.0, "eMin": 26.75}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "20", "strengthClasses": ["5.6", "8.8", "10.9"], "values": {"d": 20, "P": 2.5, "s": 30.0, "k": 12.5, "eMin": 33.53}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "24", "strengthClasses": ["5.6", "8.8", "10.9"], "values": {"d": 24, "P": 3.0, "s": 36.0, "k": 15.0, "eMin": 39.98}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}}
+  ]
+}

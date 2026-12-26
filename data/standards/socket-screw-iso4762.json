@@ -1,0 +1,27 @@
+{
+  "$schema": "schema/standard_table.schema.json",
+  "format": "bendcore-standard-table",
+  "formatVersion": 1,
+  "tableId": "socket-screw-iso4762",
+  "family": "socket-head-screw",
+  "kind": "fastener",
+  "standards": [{"designation": "ISO 4762", "edition": null}],
+  "units": {"length": "mm"},
+  "tableVersion": 1,
+  "source": "ISO 4762, таблица размеров (dk max, k = d, s, t min); для ГОСТ 11738-84 принята та же таблица (совпадение с ГОСТ требует сверки)",
+  "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null},
+  "lengths": [5, 6, 8, 10, 12, 16, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 180, 200],
+  "rows": [
+    {"designation": "3", "strengthClasses": ["8.8", "10.9", "12.9"], "values": {"d": 3, "P": 0.5, "dk": 5.5, "k": 3, "s": 2.5, "t": 1.3}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "4", "strengthClasses": ["8.8", "10.9", "12.9"], "values": {"d": 4, "P": 0.7, "dk": 7.0, "k": 4, "s": 3.0, "t": 2.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "5", "strengthClasses": ["8.8", "10.9", "12.9"], "values": {"d": 5, "P": 0.8, "dk": 8.5, "k": 5, "s": 4.0, "t": 2.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "6", "strengthClasses": ["8.8", "10.9", "12.9"], "values": {"d": 6, "P": 1.0, "dk": 10.0, "k": 6, "s": 5.0, "t": 3.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8", "strengthClasses": ["8.8", "10.9", "12.9"], "values": {"d": 8, "P": 1.25, "dk": 13.0, "k": 8, "s": 6.0, "t": 4.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "10", "strengthClasses": ["8.8", "10.9", "12.9"], "values": {"d": 10, "P": 1.5, "dk": 16.0, "k": 10, "s": 8.0, "t": 5.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "12", "strengthClasses": ["8.8", "10.9", "12.9"], "values": {"d": 12, "P": 1.75, "dk": 18.0, "k": 12, "s": 10.0, "t": 6.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "14", "strengthClasses": ["8.8", "10.9", "12.9"], "values": {"d": 14, "P": 2.0, "dk": 21.0, "k": 14, "s": 12.0, "t": 7.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "16", "strengthClasses": ["8.8", "10.9", "12.9"], "values": {"d": 16, "P": 2.0, "dk": 24.0, "k": 16, "s": 14.0, "t": 8.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "20", "strengthClasses": ["8.8", "10.9", "12.9"], "values": {"d": 20, "P": 2.5, "dk": 30.0, "k": 20, "s": 17.0, "t": 10.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "24", "strengthClasses": ["8.8", "10.9", "12.9"], "values": {"d": 24, "P": 3.0, "dk": 36.0, "k": 24, "s": 19.0, "t": 12.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}}
+  ]
+}
