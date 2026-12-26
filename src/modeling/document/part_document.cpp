@@ -1075,6 +1075,19 @@ Result<TopoReference> makeBodyReference(const NamedShape& shape, std::string_vie
     return makeReference(shape, shape.element(ElementKind::Face, *best));
 }
 
+// The surface area of a result that is one solid without free faces is the sum of its face signatures
+// (each is the area integral of one face): the next boolean operation takes it as the known area of its
+// argument instead of integrating the whole body again.
+void rememberAreaFromNames(const TopoDS_Shape& result, const NamedShape& named, double volume) {
+    if (named.bodyCount() != 1 || named.surfaceCount() != 0 || !(volume > 0.0)) return;
+    double area = 0.0;
+    for (const ElementRecord& r : named.records(ElementKind::Face)) {
+        if (!r.signature.valid) return;
+        area += r.signature.size;
+    }
+    fc::rememberFacts(result, fc::ShapeFacts{false, false, std::nullopt, kernel::BooleanInputMass{volume, area}});
+}
+
 // ---------------------------------------------------------------- tool naming
 
 Result<NamedShape> nameTool(const std::string& featureId, const TopoDS_Shape& tool) {
@@ -1909,6 +1922,7 @@ RebuildReport PartDocument::rebuild() {
                                 warning = true;
                             }
                             n.output = std::make_shared<const NamedShape>(std::move(named).value());
+                            rememberAreaFromNames(result, *n.output, volume);
                             n.sketchResult = out.value().sketch;
                             n.datum = out.value().datum;
                             n.copies = out.value().copies;

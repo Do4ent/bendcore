@@ -43,6 +43,13 @@ struct BooleanOptions {
     // шага цепочки вырезов. Непустой вектор — ровно по числу входов, иначе InvalidInput.
     std::vector<std::optional<BooleanInputMass>> argumentMass;
     std::vector<std::optional<BooleanInputMass>> toolMass;
+    // Известные объёмы входов (та же раскладка; пусто или nullopt — вычислить), когда площадь не известна:
+    // площадь нужна лишь допуску границ и считается, только если объём вышел за строгие границы.
+    // argumentMass/toolMass имеют приоритет.
+    std::vector<std::optional<double>> argumentVolume;
+    std::vector<std::optional<double>> toolVolume;
+    // false — BooleanResult::mass не измеряется (интеграл площади по всему результату пропускается).
+    bool resultMass = true;
 
     // Ожидаемое число тел в результате (например, 1 для Fuse соприкасающихся деталей).
     std::optional<int> expectedSolidCount;

@@ -107,6 +107,18 @@ double areaOf(const TopoDS_Shape& s) {
 
 MassInfo massOf(const TopoDS_Shape& s) { return MassInfo{volumeOf(s), areaOf(s)}; }
 
+// An input of the volume-bounds check. The volume is always known (passed or integrated); the area only
+// serves the fuzzy slack of the bounds, so it is integrated when a volume falls outside the strict bounds.
+struct BoundsInput {
+    const TopoDS_Shape* shape = nullptr;
+    double volume = 0.0;
+    std::optional<double> area;
+    double areaValue() {
+        if (!area) area = areaOf(*shape);
+        return *area;
+    }
+};
+
 std::string checkInput(const TopoDS_Shape& s, const char* role, std::size_t index, bool parallel) {
     // Self-interference check of the input on OCCT's thread pool when the operation runs in
     // parallel (docs/kernel/KERNEL_CORE.md, «Многопоточность»): the verdict does not depend on it.
@@ -131,7 +143,7 @@ struct Judged {
 // BRepCheck_Analyzer pass and one VolumeProperties per call; the surface area only when the
 // volume bounds are checked (to pass on as BooleanResult::mass). Input masses come from the caller.
 std::string judge(BooleanType type, const TopoDS_Shape& result, const BooleanOptions& opt,
-                  const std::vector<MassInfo>& args, const std::vector<MassInfo>& tools, bool checkBounds,
+                  std::vector<BoundsInput>& args, std::vector<BoundsInput>& tools, bool checkBounds,
                   double fuzzy, Judged& out) {
     if (result.IsNull()) return "result is null";
     const bool empty = !TopExp_Explorer(result, TopAbs_FACE).More();
@@ -142,21 +154,27 @@ std::string judge(BooleanType type, const TopoDS_Shape& result, const BooleanOpt
     out.area.reset();
 
     if (checkBounds) {
-        double va = 0.0, vt = 0.0, aa = 0.0, at = 0.0, vaMax = 0.0, vtMax = 0.0;
-        for (const auto& m : args) { va += m.volume; aa += m.area; vaMax = std::max(vaMax, m.volume); }
-        for (const auto& m : tools) { vt += m.volume; at += m.area; vtMax = std::max(vtMax, m.volume); }
-        // Fuzzy merging may move boundaries by up to the fuzzy value plus element tolerances.
-        const double slack = (fuzzy + 1e-6) * (aa + at) + 1e-9 * (va + vt);
+        double va = 0.0, vt = 0.0, vaMax = 0.0, vtMax = 0.0;
+        for (const auto& m : args) { va += m.volume; vaMax = std::max(vaMax, m.volume); }
+        for (const auto& m : tools) { vt += m.volume; vtMax = std::max(vtMax, m.volume); }
         double lo = 0.0, hi = 0.0;
         switch (type) {
             case BooleanType::Fuse: lo = std::max(vaMax, vtMax); hi = va + vt; break;
             case BooleanType::Cut: lo = std::max(0.0, va - vt); hi = va; break;
             case BooleanType::Common: lo = 0.0; hi = std::min(va, vt); break;
         }
-        if (out.volume < lo - slack || out.volume > hi + slack) {
-            std::ostringstream msg;
-            msg << "volume " << out.volume << " outside [" << lo << ", " << hi << "] +- " << slack;
-            return msg.str();
+        if (out.volume < lo || out.volume > hi) {
+            // Fuzzy merging may move boundaries by up to the fuzzy value plus element tolerances. The slack is
+            // never negative, so a volume inside the strict bounds is accepted without measuring any area.
+            double aa = 0.0, at = 0.0;
+            for (auto& m : args) aa += m.areaValue();
+            for (auto& m : tools) at += m.areaValue();
+            const double slack = (fuzzy + 1e-6) * (aa + at) + 1e-9 * (va + vt);
+            if (out.volume < lo - slack || out.volume > hi + slack) {
+                std::ostringstream msg;
+                msg << "volume " << out.volume << " outside [" << lo << ", " << hi << "] +- " << slack;
+                return msg.str();
+            }
         }
     }
     if (opt.expectedSolidCount) {
@@ -178,7 +196,7 @@ std::string judge(BooleanType type, const TopoDS_Shape& result, const BooleanOpt
             }
         }
     }
-    if (checkBounds) out.area = areaOf(result);
+    if (checkBounds && opt.resultMass) out.area = areaOf(result);
     return {};
 }
 
@@ -196,6 +214,10 @@ std::optional<Error> validateOptions(const BooleanOptions& o) {
     if (o.expectedSolidCount && *o.expectedSolidCount < 0)
         return Error{ErrorCode::InvalidInput, "expectedSolidCount must be >= 0"};
     if (!(o.minSolidThickness >= 0.0)) return Error{ErrorCode::InvalidInput, "minSolidThickness must be >= 0"};
+    for (const auto* volumes : {&o.argumentVolume, &o.toolVolume})
+        for (const auto& v : *volumes)
+            if (v && (!(*v >= 0.0) || !std::isfinite(*v)))
+                return Error{ErrorCode::InvalidInput, "argumentVolume/toolVolume values must be finite and >= 0"};
     for (const auto* masses : {&o.argumentMass, &o.toolMass})
         for (const auto& m : *masses)
             if (m && (!(m->volume >= 0.0) || !(m->area >= 0.0) || !std::isfinite(m->volume) || !std::isfinite(m->area)))
@@ -265,6 +287,10 @@ Result<BooleanResult> booleanOp(BooleanType type, const std::vector<TopoDS_Shape
             return Error{ErrorCode::InvalidInput, "argumentMass must be empty or have one entry per argument"};
         if (!options.toolMass.empty() && options.toolMass.size() != tools.size())
             return Error{ErrorCode::InvalidInput, "toolMass must be empty or have one entry per tool"};
+        if (!options.argumentVolume.empty() && options.argumentVolume.size() != arguments.size())
+            return Error{ErrorCode::InvalidInput, "argumentVolume must be empty or have one entry per argument"};
+        if (!options.toolVolume.empty() && options.toolVolume.size() != tools.size())
+            return Error{ErrorCode::InvalidInput, "toolVolume must be empty or have one entry per tool"};
 
         NCollection_List<TopoDS_Shape> argList, toolList;
         bool solidInputs = true;
@@ -280,14 +306,26 @@ Result<BooleanResult> booleanOp(BooleanType type, const std::vector<TopoDS_Shape
         // (BooleanOptions::argumentMass/toolMass, e.g. BooleanResult::mass of a previous step)
         // replaces the computation.
         const bool checkBounds = options.checkVolumeBounds && solidInputs;
-        std::vector<MassInfo> argMass, toolMass;
+        std::vector<BoundsInput> argMass, toolMass;
+        auto boundsInput = [](const TopoDS_Shape& shape, const std::vector<std::optional<BooleanInputMass>>& masses,
+                              const std::vector<std::optional<double>>& volumes, std::size_t i) {
+            BoundsInput in;
+            in.shape = &shape;
+            if (i < masses.size() && masses[i]) {
+                in.volume = masses[i]->volume;
+                in.area = masses[i]->area;
+            } else if (i < volumes.size() && volumes[i]) {
+                in.volume = *volumes[i];
+            } else {
+                in.volume = volumeOf(shape);
+            }
+            return in;
+        };
         if (checkBounds) {
             for (std::size_t i = 0; i < arguments.size(); ++i)
-                argMass.push_back(i < options.argumentMass.size() && options.argumentMass[i] ? *options.argumentMass[i]
-                                                                                             : massOf(arguments[i]));
+                argMass.push_back(boundsInput(arguments[i], options.argumentMass, options.argumentVolume, i));
             for (std::size_t i = 0; i < tools.size(); ++i)
-                toolMass.push_back(i < options.toolMass.size() && options.toolMass[i] ? *options.toolMass[i]
-                                                                                       : massOf(tools[i]));
+                toolMass.push_back(boundsInput(tools[i], options.toolMass, options.toolVolume, i));
         }
 
         BooleanResult out;

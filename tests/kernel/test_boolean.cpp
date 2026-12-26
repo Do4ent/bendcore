@@ -579,3 +579,55 @@ TEST(KernelBooleanMass, MassVectorOfWrongSizeOrValueIsInvalidInput) {
     ASSERT_FALSE(r2.ok());
     EXPECT_EQ(r2.error().code, ErrorCode::InvalidInput);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Известные объёмы входов без площади (BooleanOptions::argumentVolume/toolVolume, resultMass):
+// площадь нужна только допуску границ и считается, когда объём вышел за строгие границы.
+
+TEST(KernelBooleanVolumes, KnownVolumesAndNoResultMassGiveTheSameResult) {
+    const TopoDS_Shape plate = box(0, 0, 0, 40, 30, 10);
+    const TopoDS_Shape hole = cylinder(gp_Pnt(10, 15, -1), gp_Dir(0, 0, 1), 5, 12);
+    BooleanOptions o;
+    o.argumentVolume = {12000.0};
+    o.toolVolume = {kPi * 25.0 * 12.0};
+    o.resultMass = false;
+    auto r = booleanOp(BooleanType::Cut, plate, hole, o);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    expectValidSolid(r.value(), 12000.0 - 250.0 * kPi, 1e-6);
+    EXPECT_FALSE(r.value().mass.has_value());
+    // Without the options the same operation measures the result as before.
+    auto plain = booleanOp(BooleanType::Cut, plate, hole);
+    ASSERT_TRUE(plain.ok()) << plain.error().message;
+    ASSERT_TRUE(plain.value().mass.has_value());
+    EXPECT_DOUBLE_EQ(plain.value().volume, r.value().volume);
+}
+
+TEST(KernelBooleanVolumes, SlackStillDecidesBoundaryCases) {
+    // A cut that touches nothing leaves the volume of the argument, the upper bound of a cut. A passed
+    // volume a hair below it is covered by the fuzzy slack (1e-6 of the areas): accepted, as before;
+    // a passed volume 1e-3 below it is not: rejected with the same message as before.
+    const TopoDS_Shape plate = box(0, 0, 0, 40, 30, 10);
+    const TopoDS_Shape far = box(100, 100, 100, 1, 1, 1);
+    BooleanOptions near;
+    near.argumentVolume = {12000.0 * (1.0 - 1e-9)};
+    auto ok = booleanOp(BooleanType::Cut, plate, far, near);
+    EXPECT_TRUE(ok.ok()) << (ok.ok() ? "" : ok.error().message);
+    BooleanOptions off;
+    off.argumentVolume = {12000.0 * (1.0 - 1e-3)};
+    auto bad = booleanOp(BooleanType::Cut, plate, far, off);
+    ASSERT_FALSE(bad.ok());
+    EXPECT_NE(bad.error().message.find("outside"), std::string::npos) << bad.error().message;
+}
+
+TEST(KernelBooleanVolumes, VolumeVectorOfWrongSizeOrValueIsInvalidInput) {
+    BooleanOptions o;
+    o.toolVolume = {1.0, 1.0};
+    auto r = booleanOp(BooleanType::Cut, box(0, 0, 0, 1, 1, 1), box(0.5, 0, 0, 1, 1, 1), o);
+    ASSERT_FALSE(r.ok());
+    EXPECT_EQ(r.error().code, ErrorCode::InvalidInput);
+    o.toolVolume = {};
+    o.argumentVolume = {-1.0};
+    auto r2 = booleanOp(BooleanType::Cut, box(0, 0, 0, 1, 1, 1), box(0.5, 0, 0, 1, 1, 1), o);
+    ASSERT_FALSE(r2.ok());
+    EXPECT_EQ(r2.error().code, ErrorCode::InvalidInput);
+}
