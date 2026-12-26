@@ -210,6 +210,33 @@ export interface HoleTableInfo {
   /** Origin of the coordinates on the view (model mm). */
   origin?: Point;
 }
+export interface CoordinateTableInfo {
+  id: string;
+  view: string;
+  caption: string;
+  decimals: number;
+  /** Number of points (without the origin). */
+  count: number;
+  state: 'ok' | 'dangling' | null;
+  table?: TableInfo;
+  origin?: Point;
+}
+export interface HoleNotesInfo {
+  id: string;
+  view: string;
+  decimals: number;
+  threadTolerance: string;
+  hasFace: boolean;
+  state: 'ok' | 'dangling' | null;
+  /** Texts of the notes, one per group of identical holes ("2 отв. ⌀6,6"). */
+  notes?: string[];
+}
+export interface GeneralTolerancesInfo {
+  linear: 'f' | 'm' | 'c' | 'v';
+  geometric?: 'H' | 'K' | 'L';
+  /** The line in the technical requirements ("Общие допуски по ГОСТ 30893.1-m"). */
+  line: string;
+}
 export interface HoleTableSpec {
   id?: string;
   marking?: 'perHole' | 'byType';
@@ -253,7 +280,7 @@ export interface DimensionInfo {
   dimensionLine?: [Point, Point];
   /** Chain / baseline group (ГОСТ 2.307) the dimension belongs to; null — a single dimension. */
   group: string | null;
-  groupMode?: 'chain' | 'baseline';
+  groupMode?: 'chain' | 'baseline' | 'ordinate';
   groupSpacing?: number;
   /** Group drawing (GOST 2.113): letter set by the user (empty — assigned in order). */
   groupLetter: string;
@@ -336,6 +363,10 @@ export interface SheetInfo {
   /** Bend table of the sheet (flat pattern views of a sheet metal part, GOST 2.109). */
   bendTable: BendTableInfo | null;
   holeTables: HoleTableInfo[];
+  /** Format v5: coordinate tables, simplified hole notes, general tolerances line of the technical requirements. */
+  coordinateTables: CoordinateTableInfo[];
+  holeNotes: HoleNotesInfo[];
+  generalTolerances: GeneralTolerancesInfo | null;
   underlays: UnderlayInfo[];
   name?: string;
   width?: number;
@@ -552,6 +583,8 @@ export interface SheetOptions {
 }
 export interface SheetChanges extends Omit<SheetOptions, 'id'> {
   technicalRequirements?: string[];
+  /** General tolerances (ГОСТ 30893): the line is added to the technical requirements; null removes it. */
+  generalTolerances?: { linear: 'f' | 'm' | 'c' | 'v'; geometric?: 'H' | 'K' | 'L' } | null;
   roughnessRemainder?: RoughnessSpec | null;
   partsList?: boolean;
 }
@@ -658,12 +691,14 @@ export class DrawingHandle {
   arrangeDimensions(sheet: string, view: string): EditResult & { arranged: number; crossings: number; collisions: number };
   /** Arranges the positions of a sheet (or one view, ГОСТ 2.109); manual positions joined and the result per view. */
   arrangeBalloons(sheet: string, view?: string): EditResult & { arranged: number; views: { view: string; line: string; ordered: boolean; crossings: number; shelfHits: number }[] };
-  addDimensionGroup(sheet: string, view: string, picks: number[], options?: { mode?: 'chain' | 'baseline'; direction?: 'horizontal' | 'vertical'; offset?: number; spacing?: number }): string[];
+  addDimensionGroup(sheet: string, view: string, picks: number[], options?: { mode?: 'chain' | 'baseline' | 'ordinate'; direction?: 'horizontal' | 'vertical'; /** ordinate: the axis of the view */ axis?: 'x' | 'y'; offset?: number; spacing?: number }): string[];
   addThreadNote(sheet: string, view: string, spec: { at: Point; toleranceField?: string; offset?: number; leaderAngle?: number; textShift?: number; leader?: boolean; leaderLength?: number; id?: string }): EditResult & { id: string; thread: string };
   setThreadNote(sheet: string, id: string, changes: { toleranceField?: string; offset?: number; leaderAngle?: number; textShift?: number; leader?: boolean; leaderLength?: number }): EditResult;
   /** Bend table of a flat pattern view; an empty view id removes it. */
   setBendTable(sheet: string, view: string): EditResult;
   addHoleTable(sheet: string, view: string, spec?: HoleTableSpec): EditResult & { id: string };
+  addCoordinateTable(sheet: string, view: string, picks: number[], options?: { id?: string; caption?: string; decimals?: number }): EditResult & { id: string };
+  addHoleNotes(sheet: string, view: string, spec?: { id?: string; faceEdge?: number | null; decimals?: number; threadTolerance?: string }): EditResult & { id: string };
   setHoleTable(sheet: string, id: string, changes: HoleTableSpec): EditResult;
   undo(): EditResult & { label: string; history: HistoryInfo };
   redo(): EditResult & { label: string; history: HistoryInfo };

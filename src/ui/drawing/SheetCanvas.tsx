@@ -19,7 +19,7 @@ import {
   Tool,
   curvePath,
   fitTransform,
-  isLevel2Tool,
+  isLevel2PickTool,
   outlinePath,
   panBy,
   screenToSheet,
@@ -205,7 +205,7 @@ const SheetCanvas = React.forwardRef<SheetCanvasHandle, Props>(function SheetCan
     setDrag(null);
   };
 
-  const pickTool = isLevel2Tool(tool) || tool === 'dimension' || tool === 'chain' || tool === 'baseline' || tool === 'roughness' || tool === 'tolerance' || tool === 'datum' || tool === 'balloon';
+  const pickTool = isLevel2PickTool(tool) || tool === 'dimension' || tool === 'chain' || tool === 'baseline' || tool === 'roughness' || tool === 'tolerance' || tool === 'datum' || tool === 'balloon';
   const isPicked = (view: string, index: number) => picks.some((p) => p.view === view && p.index === index);
 
   return (

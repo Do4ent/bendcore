@@ -3,7 +3,7 @@
 // sheet format (ГОСТ 2.301: А3 420×297, А4 210×297) so the sheet prints at 1:1.
 
 import { pageSize, printDocument } from '../printSheet';
-import { addOutlinePoint, addPick, canDimensionGroup, emptyOutline, emptyPicks, outlinePath } from '../sheetGeometry';
+import { addOutlinePoint, addPick, canCreateRange, canDimensionGroup, emptyOutline, emptyPicks, outlinePath } from '../sheetGeometry';
 
 const SVG =
   '<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="420mm" height="297mm" viewBox="0 0 420 297"><line x1="0" y1="0" x2="420" y2="297"/></svg>';
@@ -94,5 +94,25 @@ describe('level-2 dimension picks', () => {
       expect(other.picks).toHaveLength(1);
       expect(other.message).toBe('drawing.pick.oneView');
     }
+  });
+});
+
+describe('ranged picks (ordinate group, coordinate table, hole table)', () => {
+  it('collects edges of one view, never ready by a click; the hole table keeps the last two', () => {
+    let s = addPick(emptyPicks, 'coordinateTable', { view: 'F', index: 1, type: 'circle' });
+    expect(canCreateRange('coordinateTable', s.picks)).toBe(false); // the origin alone
+    for (const i of [2, 3, 4]) s = addPick(s, 'coordinateTable', { view: 'F', index: i, type: 'circle' });
+    expect(s.picks).toHaveLength(4);
+    expect(s.ready).toBe(false);
+    expect(canCreateRange('coordinateTable', s.picks)).toBe(true);
+    const other = addPick(s, 'ordinateGroup', { view: 'T', index: 1, type: 'circle' });
+    expect(other.picks).toHaveLength(1);
+    expect(other.message).toBe('drawing.pick.oneView');
+    let h = addPick(emptyPicks, 'holeTable', { view: 'F', index: 7, type: 'line' });
+    expect(canCreateRange('holeTable', h.picks)).toBe(true);
+    h = addPick(h, 'holeTable', { view: 'F', index: 8, type: 'circle' });
+    h = addPick(h, 'holeTable', { view: 'F', index: 9, type: 'circle' });
+    expect(h.picks.map((p) => p.index)).toEqual([8, 9]);
+    expect(h.ready).toBe(false);
   });
 });

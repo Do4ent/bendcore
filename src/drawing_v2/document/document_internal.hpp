@@ -318,6 +318,13 @@ struct SheetRegions {
     Rect2 secondary;
 };
 
+// Пункты технических требований листа: заданные пользователем и строка общих допусков (v5).
+inline std::vector<std::string> effectiveRequirements(const SheetDef& def) {
+    std::vector<std::string> out = def.technicalRequirements;
+    if (def.generalTolerances) out.push_back(annotations::generalTolerancesLine(*def.generalTolerances));
+    return out;
+}
+
 // Области листа: рамка ГОСТ 2.104 (поля 20/5), основная надпись 185×55 в правом нижнем углу (ISO:
 // рамка ISO 5457 — поля 20/10, надпись ISO 7200 180×36), технические требования над ней, знак
 // «остальное» в правом верхнем углу.
@@ -333,11 +340,11 @@ inline SheetRegions computeRegions(const Sheet& sheet, const SheetDef& def, cons
         r.title = {r.frame.x1 - 185.0, r.frame.y0, r.frame.x1, r.frame.y0 + 55.0};
     }
     double trTop = r.title.y1;
-    if (!def.technicalRequirements.empty()) {
+    if (const auto requirements = effectiveRequirements(def); !requirements.empty()) {
         // Те же строки, что выведет addTechnicalRequirements (параметры по умолчанию).
         const annotations::TechnicalRequirementsOptions to;
-        auto w = annotations::technicalRequirementsLines(def.technicalRequirements, to, style);
-        const std::size_t lines = w ? w.value().size() : def.technicalRequirements.size();
+        auto w = annotations::technicalRequirementsLines(requirements, to, style);
+        const std::size_t lines = w ? w.value().size() : requirements.size();
         trTop += to.gapAboveTitle + double(lines) * to.lineSpacingFactor * to.textHeight + to.textHeight;
     }
     if (def.partsList) trTop += 8.0 * 9.0;  // перечень ISO 7573: заголовок + строки (оценка)

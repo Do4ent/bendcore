@@ -90,6 +90,76 @@ std::string setHoleTable(std::uint32_t handle, std::string sheetId, std::string 
     });
 }
 
+// Coordinate table (ISO 129-1, clause 7) on a view: picks = view edges, the first is the origin (its centre or
+// start), the others are the numbered points (centres of circles, ends of lines); {id?, caption?, decimals?}.
+std::string addCoordinateTable(std::uint32_t handle, std::string sheetId, std::string viewId, std::string picksText, std::string optsText) {
+    return guarded([&]() -> json {
+        Session& s = session(handle);
+        const json picks = parseArg(picksText, "picks");
+        const json opts = optsText.empty() ? json::object() : parseArg(optsText, "options");
+        return transaction(s, "addCoordinateTable", [&]() -> json {
+            dd::SheetDef& sd = sheetOf(s, sheetId);
+            const dd::ComputedView& cv = computedViewOf(computedSheetOf(s, sheetId), viewId);
+            if (cv.kind == dd::ViewKind::Flat) throw InputError("a coordinate table is not placed on a flat pattern view (its holes have the hole table)");
+            if (!picks.is_array() || picks.size() < 2) throw InputError("pick the origin and at least one point for a coordinate table");
+            dd::CoordinateTableItem item;
+            item.id = strOr(opts, "id");
+            if (item.id.empty()) item.id = freshId(s.doc, "CT");
+            item.view = viewId;
+            if (opts.contains("caption")) item.def.caption = strOr(opts, "caption");
+            if (opts.contains("decimals")) {
+                const int d = static_cast<int>(std::lround(numOr(opts, "decimals", 2.0)));
+                if (d < 0 || d > 4) throw InputError("decimals must be 0..4");
+                item.def.decimals = d;
+            }
+            for (std::size_t i = 0; i < picks.size(); ++i) {
+                const an::Anchor a = featurePoint(s, pickedEdge(cv, picks[i])).first;
+                if (i == 0) item.def.origin = a;
+                else item.def.points.push_back(a);
+            }
+            const std::string id = item.id;
+            sd.coordinateTables.push_back(std::move(item));
+            return {{"id", id}};
+        });
+    });
+}
+
+// Simplified notes of identical holes (GOST 2.318) on a view: {id?, faceEdge? (a view edge of the entry face),
+// decimals?, threadTolerance?}.
+std::string addHoleNotes(std::uint32_t handle, std::string sheetId, std::string viewId, std::string text) {
+    return guarded([&]() -> json {
+        Session& s = session(handle);
+        const json j = text.empty() ? json::object() : parseArg(text, "hole notes");
+        return transaction(s, "addHoleNotes", [&]() -> json {
+            dd::SheetDef& sd = sheetOf(s, sheetId);
+            const dd::ComputedView& cv = computedViewOf(computedSheetOf(s, sheetId), viewId);
+            if (cv.kind == dd::ViewKind::Flat) throw InputError("simplified hole notes are not placed on a flat pattern view (its holes have the hole table)");
+            dd::HoleNotesItem item;
+            item.id = strOr(j, "id");
+            if (item.id.empty()) item.id = freshId(s.doc, "HN");
+            item.view = viewId;
+            if (j.contains("decimals")) {
+                const int d = static_cast<int>(std::lround(numOr(j, "decimals", 2.0)));
+                if (d < 0 || d > 4) throw InputError("decimals must be 0..4");
+                item.decimals = d;
+            }
+            if (j.contains("threadTolerance")) {
+                item.threadTolerance = strOr(j, "threadTolerance");
+                for (char c : item.threadTolerance)
+                    if (!std::isalnum(static_cast<unsigned char>(c))) throw InputError("tolerance field: letters and digits only (6H, 6g)");
+            }
+            if (j.contains("faceEdge") && !j.at("faceEdge").is_null()) {
+                const vw::ViewEdge& e = pickedEdge(cv, j.at("faceEdge"));
+                if (!e.faceIndex) throw InputError("the picked line has no model face");
+                item.face = take(dd::elementReference(*s.shown, m::ElementKind::Face, *e.faceIndex));
+            }
+            const std::string id = item.id;
+            sd.holeNotes.push_back(std::move(item));
+            return {{"id", id}};
+        });
+    });
+}
+
 // Thread dimension (GOST 2.311, p. 5) on a view: the thread nearest to the sheet point `at`
 // ([x, y]); {at, toleranceField?, offset?, leaderAngle?, textShift?, id?}.
 std::string addThreadNote(std::uint32_t handle, std::string sheetId, std::string viewId, std::string text) {
@@ -195,6 +265,8 @@ void register_tables() {
     emscripten::function("setBendTable", &setBendTable);
     emscripten::function("addHoleTable", &addHoleTable);
     emscripten::function("setHoleTable", &setHoleTable);
+    emscripten::function("addCoordinateTable", &addCoordinateTable);
+    emscripten::function("addHoleNotes", &addHoleNotes);
 }
 
 }  // namespace dw

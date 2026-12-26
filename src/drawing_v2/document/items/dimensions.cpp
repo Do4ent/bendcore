@@ -95,7 +95,10 @@ void fromJson(const json& js, SheetDef& s, int version) {
             if (!di.group.empty()) {
                 const std::string mode = str(jd, "groupMode");
                 if (mode == "baseline") di.groupMode = DimensionGroupMode::Baseline;
-                else if (mode == "chain" || mode.empty()) di.groupMode = DimensionGroupMode::Chain;
+                else if (mode == "ordinate") {
+                    if (version < 5) fail("dimension '" + di.id + "': group mode 'ordinate' needs format version 5");
+                    di.groupMode = DimensionGroupMode::Ordinate;
+                } else if (mode == "chain" || mode.empty()) di.groupMode = DimensionGroupMode::Chain;
                 else fail("unknown dimension group mode '" + mode + "'");
                 di.groupSpacing = num(jd, "groupSpacing", 7.0);
                 if (!(di.groupSpacing >= 7.0 - 1e-9)) fail("dimension group spacing must be at least 7 mm (GOST 2.307)");

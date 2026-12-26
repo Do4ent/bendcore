@@ -994,6 +994,7 @@ export default function DrawingEditorApp({
         const flat = sheet?.views.find((v) => v.kind === 'flat');
         if (sheet && flat) run(t('drawing.done.bendTable'), (d) => d.setBendTable(sheet.id, flat.id));
       },
+      addHoleNotes: () => sheet && selected && run(t('drawing.done.holeNotes'), (d) => d.addHoleNotes(sheet.id, selected.id, {})),
       addHoleTable: () => sheet && selected && run(t('drawing.done.holeTable'), (d) => d.addHoleTable(sheet.id, selected.id, {})),
       update: onUpdate,
       fit: () => canvas.current?.fit(),
@@ -1557,6 +1558,18 @@ export default function DrawingEditorApp({
                     <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.holeTableRemoved'), (d) => d.removeAnnotation(sheet.id, h.id))}>×</button>
                   </li>
                 ))}
+                {(sheet.coordinateTables ?? []).map((c) => (
+                  <li key={c.id} className={c.state === 'dangling' ? 'dr-dangling' : ''} data-testid={`coordinate-table-${c.id}`} data-count={c.count} data-state={c.state ?? ''}>
+                    <span>{c.id}</span> {c.state === 'ok' ? t('drawing.coordinateTableItem', { count: c.count }) : t('drawing.coordinateTableDangling', { id: c.view })}
+                    <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.coordinateTableRemoved'), (d) => d.removeAnnotation(sheet.id, c.id))}>×</button>
+                  </li>
+                ))}
+                {(sheet.holeNotes ?? []).map((n) => (
+                  <li key={n.id} className={n.state === 'dangling' ? 'dr-dangling' : ''} data-testid={`hole-notes-${n.id}`} data-notes={(n.notes ?? []).join('|')} data-state={n.state ?? ''}>
+                    <span>{n.id}</span> {n.state === 'ok' ? t('drawing.holeNotesItem', { notes: (n.notes ?? []).join('; ') }) : t('drawing.holeTableDangling', { id: n.view })}
+                    <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.holeNotesRemoved'), (d) => d.removeAnnotation(sheet.id, n.id))}>×</button>
+                  </li>
+                ))}
                 {(sheet.threadNotes ?? []).map((n) => (
                   <li key={n.id} className={n.state === 'dangling' ? 'dr-dangling' : ''} data-testid={`thread-${n.id}`} data-text={n.text ?? ''}>
                     <span>{n.id}</span> {t('drawing.threadItem')} <strong>{n.text}</strong>
@@ -1630,6 +1643,24 @@ export default function DrawingEditorApp({
                 items={sheet.technicalRequirements}
                 onApply={(items) => run(t('drawing.done.requirements'), (d) => d.setSheet(sheet.id, { technicalRequirements: items }))}
               />
+              <label className="dr-check" title={t('drawing.generalTolerancesHint')}>
+                {t('drawing.generalTolerances')}{' '}
+                <select
+                  data-testid="general-tolerances"
+                  value={sheet.generalTolerances?.linear ?? ''}
+                  onChange={(e) => {
+                    const linear = e.target.value as '' | 'f' | 'm' | 'c' | 'v'; // read before the asynchronous run
+                    run(t('drawing.done.generalTolerances'), (d) => d.setSheet(sheet.id, { generalTolerances: linear ? { linear } : null }));
+                  }}
+                >
+                  <option value="">{t('drawing.generalTolerances.none')}</option>
+                  {(['f', 'm', 'c', 'v'] as const).map((c) => (
+                    <option key={c} value={c}>
+                      {t(`drawing.generalTolerances.${c}` as MessageKey)}
+                    </option>
+                  ))}
+                </select>
+              </label>
               <label className="dr-check">
                 <input
                   type="checkbox"

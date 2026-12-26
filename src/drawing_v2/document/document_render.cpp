@@ -123,8 +123,8 @@ Result<std::vector<Drawing>> DrawingDocument::render(const TrueTypeFont* font) c
             if (!table) return Error{table.error().code, "sheet '" + cs.id + "', group table: " + table.error().message};
             above.titleBlock.y1 = table.value().box.y1;
         }
-        if (!sd.technicalRequirements.empty()) {
-            auto tr = annotations::addTechnicalRequirements(d, above, sd.technicalRequirements, {}, style);
+        if (const auto requirements = effectiveRequirements(sd); !requirements.empty()) {
+            auto tr = annotations::addTechnicalRequirements(d, above, requirements, {}, style);
             if (!tr) return Error{tr.error().code, "sheet '" + cs.id + "', technical requirements: " + tr.error().message};
         }
         out.push_back(std::move(d));

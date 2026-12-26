@@ -264,9 +264,47 @@ json describe(Session& s) {
             }
             holeTables.push_back(std::move(hj));
         }
+        json coordinateTables = json::array(), holeNotes = json::array();
+        for (std::size_t i = 0; i < sd.coordinateTables.size(); ++i) {
+            const dd::CoordinateTableItem& c = sd.coordinateTables[i];
+            json cj = {{"id", c.id}, {"view", c.view}, {"caption", c.def.caption}, {"decimals", c.def.decimals},
+                       {"count", c.def.points.size()}, {"state", nullptr}};
+            if (cs && i < cs->coordinateTables.size()) {
+                cj["state"] = cs->coordinateTables[i] ? "ok" : "dangling";
+                if (cs->coordinateTables[i]) {
+                    cj["table"] = tableJson(cs->coordinateTables[i]->spec);
+                    cj["origin"] = pointJson(cs->coordinateTables[i]->origin);
+                }
+            }
+            coordinateTables.push_back(std::move(cj));
+        }
+        for (std::size_t i = 0; i < sd.holeNotes.size(); ++i) {
+            const dd::HoleNotesItem& n = sd.holeNotes[i];
+            json nj = {{"id", n.id}, {"view", n.view}, {"decimals", n.decimals}, {"threadTolerance", n.threadTolerance},
+                       {"hasFace", n.face.has_value()}, {"state", nullptr}};
+            if (cs && i < cs->holeNotes.size()) {
+                nj["state"] = cs->holeNotes[i] ? "ok" : "dangling";
+                if (cs->holeNotes[i]) {
+                    json texts = json::array();
+                    for (const an::SimplifiedHoleNote& note : an::simplifiedHoleNotes(*cs->holeNotes[i])) texts.push_back(note.text);
+                    nj["notes"] = std::move(texts);
+                }
+            }
+            holeNotes.push_back(std::move(nj));
+        }
+        json generalTolerances = nullptr;
+        if (sd.generalTolerances) {
+            generalTolerances = {{"linear", std::string(1, an::classLetter(sd.generalTolerances->linear))},
+                                 {"line", an::generalTolerancesLine(*sd.generalTolerances)}};
+            if (sd.generalTolerances->withGeometric)
+                generalTolerances["geometric"] = std::string(1, an::classLetter(sd.generalTolerances->geometric));
+        }
         json sheet = {{"id", sd.id},
                       {"bendTable", bendTable},
                       {"holeTables", holeTables},
+                      {"coordinateTables", coordinateTables},
+                      {"holeNotes", holeNotes},
+                      {"generalTolerances", generalTolerances},
                       {"format", enumName(sd.format.base, kFormats)},
                       {"multiplier", sd.format.multiplier},
                       {"orientation", enumName(sd.format.orientation, kOrient)},

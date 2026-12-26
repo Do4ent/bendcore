@@ -5,7 +5,18 @@
 
 import { balloonTool, threadTool } from './annotationTools';
 import { baselineTool, chainTool, dimensionTool } from './dimensionTools';
-import { arcLengthTool, chamferTool, circleDistanceTool, ordinateTool, slopeTool, taperTool } from './level2Tools';
+import {
+  arcLengthTool,
+  chamferTool,
+  circleDistanceTool,
+  coordinateTableTool,
+  holeNotesTool,
+  holeTableTool,
+  ordinateGroupTool,
+  ordinateTool,
+  slopeTool,
+  taperTool,
+} from './level2Tools';
 import { datumTool, roughnessTool, toleranceTool } from './markTools';
 import { selectTool } from './selectTool';
 import { detailTool, localSectionTool, sectionTool } from './viewTools';
@@ -22,6 +33,10 @@ export const TOOLS: Record<DrawingTool, ToolDef> = {
   ordinate: ordinateTool,
   taper: taperTool,
   slope: slopeTool,
+  holeNotes: holeNotesTool,
+  ordinateGroup: ordinateGroupTool,
+  coordinateTable: coordinateTableTool,
+  holeTable: holeTableTool,
   roughness: roughnessTool,
   tolerance: toleranceTool,
   datum: datumTool,

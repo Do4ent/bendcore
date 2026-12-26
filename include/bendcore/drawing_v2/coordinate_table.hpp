@@ -36,6 +36,9 @@ struct CoordinateTable {
 // нет точек — InvalidInput.
 Result<CoordinateTable> buildCoordinateTable(const CoordinateTableDef& def, const ModelBinding& model,
                                              const SheetView& view);
+// То же по рёбрам вида (до компоновки листа положение вида не нужно: координаты — в системе вида).
+Result<CoordinateTable> buildCoordinateTable(const CoordinateTableDef& def, const ModelBinding& model,
+                                             const views::ProjectedView& view);
 
 // Номера точек на виде: надпись (h = 3,5) в 2 мм правее и выше точки, слой — как у размеров.
 Status renderCoordinateMarks(Drawing& drawing, const SheetView& view, const CoordinateTable& table,

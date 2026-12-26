@@ -286,7 +286,7 @@ TEST(DimensionsLevel2, SlopeIsTangentOfAngle) {
     const auto vert = lineEdge(m, {100, 0, 0}, {100, 0, 10});
     ASSERT_TRUE(vert);
     d.anchors[1] = anchor(m, RefKind::Edge, *vert, AnchorKind::Start);
-    // Гипотенуза к вертикали: tg(80,7°) = 10, число больше 1 — десятичная запись.
+    // Гипотенуза к вертикали: угол между ними 90° − atan(0,1) = 84,29°, tg 84,29° = 10 (1/0,1); число больше 1 — десятичная запись.
     const DimensionResult rv = eval(d, m, sheetView(m, frontFrame(), 1.0));
     ASSERT_EQ(rv.state, DimensionState::Ok) << rv.reason;
     EXPECT_NEAR(rv.value, 10.0, 1e-9);

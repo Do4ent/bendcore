@@ -12,7 +12,9 @@
 
 #include <bendcore/assembly_v2/assembly_document.hpp>
 #include <bendcore/drawing_v2/annotations.hpp>
+#include <bendcore/drawing_v2/coordinate_table.hpp>
 #include <bendcore/drawing_v2/dimensions.hpp>
+#include <bendcore/drawing_v2/general_tolerances.hpp>
 #include <bendcore/drawing_v2/reference_dimensions.hpp>
 #include <bendcore/drawing_v2/specification.hpp>
 #include <bendcore/drawing_v2/threads.hpp>
@@ -387,7 +389,9 @@ struct ViewDef {
 // обновлении (annotations::rebindRef).
 // Размеры цепочкой и от общей базы (ГОСТ 2.307-2011): размеры группы на одной размерной линии
 // (цепочка) или с шагом groupSpacing от контура, меньшие ближе (от базы).
-enum class DimensionGroupMode { Chain, Baseline };
+// Ordinate (v5): координатные размеры от общего начала (ISO 129-1, разд. 7); точки группы —
+// def.offsetFrom (первая — начало), пересортировки при обновлении нет.
+enum class DimensionGroupMode { Chain, Baseline, Ordinate };
 
 const char* toString(DimensionGroupMode mode) noexcept;
 
@@ -476,6 +480,23 @@ struct BendTableDef {
     std::string view;
 };
 
+// Таблица координат (v5): точки — отверстия или другие точки вида; def.origin — начало отсчёта.
+struct CoordinateTableItem {
+    std::string id;
+    std::string view;
+    annotations::CoordinateTableDef def;
+};
+
+// Упрощённое обозначение отверстий (v5, ГОСТ 2.318): одна надпись на группу одинаковых отверстий вида.
+// face — грань входа (пусто — все грани, обращённые к наблюдателю), как у таблицы отверстий.
+struct HoleNotesItem {
+    std::string id;
+    std::string view;
+    std::optional<modeling::TopoReference> face;
+    std::string threadTolerance = "6H";
+    int decimals = 2;
+};
+
 struct SheetDef {
     std::string id;
     SheetFormat format;
@@ -491,6 +512,13 @@ struct SheetDef {
     // Таблица гибов развёртки (вид Flat) и таблицы отверстий (docs/drawing/SHEET_METAL_VIEWS.md).
     std::optional<BendTableDef> bendTable;
     std::vector<annotations::HoleTableDef> holeTables;
+    // v5: таблицы координат точек модели от начала отсчёта (ISO 129-1, разд. 7) и упрощённые обозначения
+    // одинаковых отверстий «N отв. ⌀d» (ГОСТ 2.318) на виде.
+    std::vector<CoordinateTableItem> coordinateTables;
+    std::vector<HoleNotesItem> holeNotes;
+    // v5: общие допуски (ГОСТ 30893.1/.2): строка выводится в технических требованиях листа после
+    // пунктов technicalRequirements; пусто — без строки.
+    std::optional<annotations::GeneralTolerances> generalTolerances;
     // Таблица параметров зубчатого венца ГОСТ 2.403 в правом верхнем углу (деталь с венцом).
     std::optional<annotations::GearTableDef> gearTable;
     std::optional<annotations::RoughnessSpec> roughnessRemainder;  // знак в правом верхнем углу
@@ -607,6 +635,9 @@ struct ComputedSheet {
     // По SheetDef::holeTables: nullopt — таблица не построена (грань не найдена или отверстий нет,
     // причина — в UpdateReport::dangling).
     std::vector<std::optional<annotations::HoleTable>> holeTables;
+    // По SheetDef::coordinateTables / holeNotes: nullopt — не построено (причина — в UpdateReport::dangling).
+    std::vector<std::optional<annotations::CoordinateTable>> coordinateTables;
+    std::vector<std::optional<annotations::HoleRecognition>> holeNotes;
 };
 
 // Графа таблицы исполнений. Ключи: «designation» — обозначение исполнения; «dim:<лист>/<размер>»
@@ -704,7 +735,8 @@ public:
     // v4 - models[]: the list of linked models (exactly one entry is accepted); the writer also keeps "model"
     // (= models[0]) for older readers; ViewDef::model is an index into the list.
     // v5 - dimension level 2: types chamfer, arcLength, circleDistance, ordinate, taper, slope and the fields
-    // half, circleMode, arrows, textPlacement, ordinateY, notation (written only when set).
+    // half, circleMode, arrows, textPlacement, ordinateY, notation (written only when set); sheet items
+    // coordinateTables, holeNotes, generalTolerances; dimension group mode "ordinate".
     static constexpr int kFormatVersion = 5;
 
     // The main model, models()[0].

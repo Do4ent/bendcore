@@ -8,16 +8,20 @@
 namespace bendcore::drawing_v2::annotations {
 
 Result<CoordinateTable> buildCoordinateTable(const CoordinateTableDef& def, const ModelBinding& m, const SheetView& sv) {
+    return buildCoordinateTable(def, m, sv.view);
+}
+
+Result<CoordinateTable> buildCoordinateTable(const CoordinateTableDef& def, const ModelBinding& m, const views::ProjectedView& view) {
     using R = Result<CoordinateTable>;
     if (def.points.empty()) return R::failure(ErrorCode::InvalidInput, "coordinate table: no points");
-    auto po = anchorPoint(def.origin, m, sv.view);
+    auto po = anchorPoint(def.origin, m, view);
     if (!po) return po.error();
     CoordinateTable t;
     t.origin = po.value();
     t.spec.caption = def.caption;
     t.spec.header = {"№", "X", "Y"};
     for (std::size_t i = 0; i < def.points.size(); ++i) {
-        auto p = anchorPoint(def.points[i], m, sv.view);
+        auto p = anchorPoint(def.points[i], m, view);
         if (!p) return p.error();
         CoordinateRow row;
         row.mark = std::to_string(i + 1);

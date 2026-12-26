@@ -52,6 +52,30 @@ std::string setSheet(std::uint32_t handle, std::string id, std::string text) {
                 }
                 sd.technicalRequirements = std::move(items);
             }
+            // General tolerances (GOST 30893): {linear: 'f'|'m'|'c'|'v', geometric?: 'H'|'K'|'L'} or null to remove.
+            if (j.contains("generalTolerances")) {
+                const json& g = j.at("generalTolerances");
+                if (g.is_null()) {
+                    sd.generalTolerances.reset();
+                } else {
+                    an::GeneralTolerances gt;
+                    const std::string lin = strOr(g, "linear");
+                    if (lin == "f") gt.linear = an::LinearToleranceClass::F;
+                    else if (lin == "m") gt.linear = an::LinearToleranceClass::M;
+                    else if (lin == "c") gt.linear = an::LinearToleranceClass::C;
+                    else if (lin == "v") gt.linear = an::LinearToleranceClass::V;
+                    else throw InputError("general tolerance class must be f, m, c or v");
+                    if (g.contains("geometric") && !g.at("geometric").is_null()) {
+                        const std::string geo = strOr(g, "geometric");
+                        gt.withGeometric = true;
+                        if (geo == "H") gt.geometric = an::GeometricToleranceClass::H;
+                        else if (geo == "K") gt.geometric = an::GeometricToleranceClass::K;
+                        else if (geo == "L") gt.geometric = an::GeometricToleranceClass::L;
+                        else throw InputError("geometric tolerance class must be H, K or L");
+                    }
+                    sd.generalTolerances = gt;
+                }
+            }
             if (j.contains("roughnessRemainder"))
                 sd.roughnessRemainder = j.at("roughnessRemainder").is_null() ? std::nullopt
                                                                              : std::optional(roughFrom(j.at("roughnessRemainder")));

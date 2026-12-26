@@ -67,6 +67,7 @@ export interface DrawingRibbonActions {
   addFlat(): void;
   addBendTable(): void;
   addHoleTable(): void;
+  addHoleNotes(): void;
   update(): void;
   fit(): void;
   arrangeDimensions(): void;
@@ -222,6 +223,19 @@ export function drawingRibbon(t: Translate, s: DrawingRibbonState, a: DrawingRib
               disabled: off || !s.hasSelectedView,
               onClick: a.addHoleTable,
             },
+            tool('holeTable', 'small'),
+            tool('coordinateTable', 'small'),
+            {
+              id: 'addHoleNotes',
+              testId: 'add-hole-notes',
+              icon: 'table-holes',
+              label: t('drawing.holeNotes'),
+              tip: t('ribbon.tip.holeNotes'),
+              size: 'small',
+              disabled: off || !s.hasSelectedView,
+              onClick: a.addHoleNotes,
+            },
+            tool('holeNotes', 'small'),
           ],
         },
         {
@@ -292,7 +306,7 @@ export function drawingRibbon(t: Translate, s: DrawingRibbonState, a: DrawingRib
         {
           id: 'level2',
           label: t('ribbon.group.level2'),
-          items: [tool('chamfer'), tool('arcLength'), tool('circleDistance'), tool('ordinate'), tool('taper'), tool('slope')],
+          items: [tool('chamfer'), tool('arcLength'), tool('circleDistance'), tool('ordinate'), tool('ordinateGroup'), tool('taper'), tool('slope')],
         },
         {
           id: 'layout',

@@ -13,6 +13,8 @@ Status DrawingDocument::updateTables(UpdateCtx& u, SheetCtx& c) {
     // углу листа, docs/drawing/SHEET_METAL_VIEWS.md).
     cs.bendTable.reset();
     cs.holeTables.clear();
+    cs.coordinateTables.clear();
+    cs.holeNotes.clear();
     tablesHeight = 0.0;
     return items::resolveStage(items::ResolveStage::Tables, u, c);
 }
