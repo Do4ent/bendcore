@@ -3,7 +3,7 @@
 Исходники: `include/bendcore/assembly_v2/assembly_features.hpp`, `src/assembly_v2/document/assembly_features.cpp`,
 `src/assembly_v2/document/hole_series.cpp`, `src/assembly_v2/fasteners/smart.cpp`. Интерфейс:
 `src/ui/assembly/AssemblyFeaturesPanel.tsx`, `src/ui/assembly/asmFeatures.ts`. Формат: сборка v24, деталь v31;
-вырез по эскизу, столбцы исполнений операций и автообновление серий — сборка v32.
+вырез по эскизу, столбцы исполнений операций и автообновление серий — сборка v32; кнопка «Эскиз…» (F3) формата не меняет (текущая версия сборки — 39).
 
 ## 1. Сборочные операции
 
