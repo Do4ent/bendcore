@@ -229,6 +229,8 @@ std::string setView(std::uint32_t handle, std::string sheetId, std::string viewI
             if (j.contains("welds")) v->welds = boolOr(j, "welds", true);
             if (j.contains("autoBalloons")) v->autoBalloons = boolOr(j, "autoBalloons", false);
             if (j.contains("bearings")) v->bearings = boolOr(j, "bearings", true);
+            if (j.contains("fasteners")) v->fasteners = boolOr(j, "fasteners", false);
+            if (j.contains("springs")) v->springs = boolOr(j, "springs", false);
             if (j.contains("hatchMaterial")) {
                 // null - by the material of the part; otherwise one of the GOST 2.306 symbols.
                 if (j.at("hatchMaterial").is_null()) {

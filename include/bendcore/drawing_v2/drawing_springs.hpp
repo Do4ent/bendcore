@@ -18,8 +18,11 @@
 #include <bendcore/drawing_v2/symbol_lines.hpp>
 #include <bendcore/drawing_v2/view_sheet.hpp>
 #include <bendcore/drawing_v2/views.hpp>
+#include <bendcore/modeling/naming.hpp>
 
 #include <cstddef>
+#include <optional>
+#include <string>
 #include <vector>
 
 namespace bendcore::drawing_v2::annotations {
@@ -35,6 +38,12 @@ struct SpringInfo {
     double endCoils = 2.0;      // n2, support turns in total
     bool rightHand = true;
 };
+
+// Compression spring of the assembly library (makeCompressionSpring, faces "Spring:End1/End2" and the attributes
+// "standard.family = spring", "standard.d / D / n / n1 / l0" of its element map) in the frame of the definition (axis
+// Z, End1 at z = 0). nullopt - the map is not such a spring; `why` (if given) tells what is missing when the map
+// has the spring faces but not the parameters.
+std::optional<SpringInfo> recognizeSpring(const modeling::NamedShape& map, std::string* why = nullptr);
 
 // Validation: wire > 0, meanDiameter > wire, freeLength > 0, activeCoils >= 1, 1 <= endCoils <= 4 and a
 // pitch larger than the wire (the turns do not touch). InvalidInput otherwise.

@@ -3,6 +3,15 @@
 
 #include <bendcore/drawing_v2/drawing_fasteners.hpp>
 
+#include <bendcore/modeling/part_document.hpp>
+
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Face.hxx>
+#include <gp_Pnt.hxx>
+
 #include <algorithm>
 #include <cmath>
 
@@ -159,7 +168,130 @@ std::optional<Point2> projectedAxis(const views::ViewFrame& frame, views::Vec3 a
     return Point2{a.x / n, a.y / n};
 }
 
+// Named face "Fastener:<role>" of the map.
+std::optional<TopoDS_Face> faceOf(const modeling::NamedShape& map, const std::string& role) {
+    const auto i = map.find(modeling::ElementKind::Face, "Fastener:" + role);
+    if (!i) return std::nullopt;
+    return TopoDS::Face(map.element(modeling::ElementKind::Face, *i));
+}
+
+struct PlaneFace {
+    gp_Pnt location;
+    gp_Dir normal;
+};
+
+std::optional<PlaneFace> planeOf(const modeling::NamedShape& map, const std::string& role) {
+    const auto f = faceOf(map, role);
+    if (!f) return std::nullopt;
+    BRepAdaptor_Surface s(*f);
+    if (s.GetType() != GeomAbs_Plane) return std::nullopt;
+    return PlaneFace{s.Plane().Location(), s.Plane().Axis().Direction()};
+}
+
+std::optional<double> radiusOf(const modeling::NamedShape& map, const std::string& role) {
+    const auto f = faceOf(map, role);
+    if (!f) return std::nullopt;
+    BRepAdaptor_Surface s(*f);
+    if (s.GetType() != GeomAbs_Cylinder) return std::nullopt;
+    return s.Cylinder().Radius();
+}
+
+// Distance of a lateral plane (hexagon flat, socket side) from the axis Z.
+std::optional<double> apothemOf(const modeling::NamedShape& map, const std::string& role) {
+    const auto p = planeOf(map, role);
+    if (!p) return std::nullopt;
+    return std::abs(p->normal.X() * p->location.X() + p->normal.Y() * p->location.Y());
+}
+
 }  // namespace
+
+std::optional<FastenerInfo> recognizeFastener(const modeling::NamedShape& map) {
+    if (map.isNull()) return std::nullopt;
+    const bool hasFlat = map.find(modeling::ElementKind::Face, "Fastener:Flat1").has_value();
+    const bool hasSocket = map.find(modeling::ElementKind::Face, "Fastener:Socket1").has_value();
+    const bool hasShank = map.find(modeling::ElementKind::Face, "Fastener:Shank").has_value();
+    const bool hasBore = map.find(modeling::ElementKind::Face, "Fastener:Bore").has_value();
+    const bool hasEnd = map.find(modeling::ElementKind::Face, "Fastener:End1").has_value();
+    FastenerInfo f;
+    f.axis = {0, 0, -1};
+    const auto top = planeOf(map, "Top");
+    std::optional<modeling::ThreadSpec> thread;
+    for (const modeling::ThreadInfo& t : modeling::threadsOf(map)) {
+        thread = t.thread;
+        break;
+    }
+    if (hasShank && !hasEnd) {  // bolt or screw: head z in [0, k], shank z in [-l, 0]
+        const auto shank = radiusOf(map, "Shank");
+        const auto tip = planeOf(map, "Tip");
+        if (!shank || !top || !tip) return std::nullopt;
+        f.d = 2.0 * *shank;
+        f.headHeight = top->location.Z();
+        f.length = -tip->location.Z();
+        f.origin = {0, 0, f.headHeight};
+        if (!(f.headHeight > 0 && f.length > 0)) return std::nullopt;
+        if (hasSocket) {
+            const auto outer = radiusOf(map, "Outer");
+            const auto socket = apothemOf(map, "Socket1");
+            if (!outer || !socket) return std::nullopt;
+            f.shape = FastenerShape::SocketHeadScrew;
+            f.headDiameter = 2.0 * *outer;
+            f.acrossFlats = 2.0 * *socket;
+        } else if (hasFlat) {
+            const auto flat = apothemOf(map, "Flat1");
+            if (!flat) return std::nullopt;
+            f.shape = FastenerShape::HexBolt;
+            f.acrossFlats = 2.0 * *flat;
+        } else {
+            return std::nullopt;
+        }
+        if (thread && !thread->internal && thread->minor > 0 && thread->length > 0) {
+            f.minorDiameter = thread->minor;
+            f.threadLength = thread->length;
+        }
+        return f;
+    }
+    if (hasBore && top) {  // nut, washers: z in [0, h]
+        const auto bore = radiusOf(map, "Bore");
+        if (!bore) return std::nullopt;
+        f.headHeight = top->location.Z();
+        f.origin = {0, 0, f.headHeight};
+        if (!(f.headHeight > 0)) return std::nullopt;
+        if (hasFlat) {
+            const auto flat = apothemOf(map, "Flat1");
+            if (!flat) return std::nullopt;
+            f.shape = FastenerShape::HexNut;
+            f.acrossFlats = 2.0 * *flat;
+            f.minorDiameter = thread && thread->internal && thread->minor > 0 ? thread->minor : 2.0 * *bore;
+            f.d = thread && thread->nominal > 0 ? thread->nominal : 2.0 * *bore;
+            return f;
+        }
+        const auto outer = radiusOf(map, "Outer");
+        if (!outer) return std::nullopt;
+        f.shape = map.find(modeling::ElementKind::Face, "Fastener:Slot1") ? FastenerShape::SpringWasher : FastenerShape::PlainWasher;
+        f.outerDiameter = 2.0 * *outer;
+        f.innerDiameter = 2.0 * *bore;
+        f.d = f.innerDiameter;
+        return f;
+    }
+    if (hasEnd && hasShank) {  // parallel pin: z in [0, l]
+        const auto shank = radiusOf(map, "Shank");
+        const auto e1 = planeOf(map, "End1"), e2 = planeOf(map, "End2");
+        const auto face = faceOf(map, "End1");
+        if (!shank || !e1 || !e2 || !face) return std::nullopt;
+        GProp_GProps g;
+        BRepGProp::SurfaceProperties(*face, g);
+        const double r1 = std::sqrt(g.Mass() / kPi);
+        f.shape = FastenerShape::ParallelPin;
+        f.d = 2.0 * *shank;
+        f.length = e2->location.Z() - e1->location.Z();
+        f.chamfer = std::max(0.0, *shank - r1);
+        f.origin = {0, 0, e1->location.Z()};
+        f.axis = {0, 0, 1};
+        if (!(f.length > 0)) return std::nullopt;
+        return f;
+    }
+    return std::nullopt;
+}
 
 double fastenerAcrossCorners(const FastenerInfo& f) { return f.acrossFlats * 2.0 / std::sqrt(3.0); }
 

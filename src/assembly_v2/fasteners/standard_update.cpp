@@ -25,6 +25,27 @@ struct Rebuilt {
     PartProperties properties;
 };
 
+}  // namespace
+
+std::optional<FastenerSpec> fastenerSpecOf(const StandardSource& s) {
+    const auto table = data::table(s.table);
+    const data::TableRow* row = table ? table->find(s.designation) : nullptr;
+    if (!row) return std::nullopt;
+    for (FastenerStandard standard : allStandards()) {
+        if (s.table != tableOf(standard)) continue;
+        FastenerSpec spec;
+        spec.standard = standard;
+        spec.size = static_cast<int>(row->number("d"));
+        spec.length = s.length;
+        spec.pitch = s.pitch;
+        spec.strengthClass = s.strengthClass;
+        return spec;
+    }
+    return std::nullopt;
+}
+
+namespace {
+
 kernel::Result<Rebuilt> rebuild(const StandardSource& s) {
     const auto table = data::table(s.table);
     if (!table || !table->find(s.designation))

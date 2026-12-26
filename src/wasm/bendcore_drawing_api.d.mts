@@ -98,6 +98,10 @@ export interface ViewInfo {
   /** Rolling bearings in a section through the axis — conventionally (ГОСТ 2.420). */
   bearings: boolean;
   bearingSymbol: 'diagonals' | 'rollingElement';
+  /** Outline images of the standard fasteners of an assembly (ГОСТ 2.315) in place of the model lines; format v6, off by default. */
+  fasteners: boolean;
+  /** Compression springs of an assembly by ГОСТ 2.401 (sections of the wire, tangents; abbreviated above 4 turns); format v6, off by default. */
+  springs: boolean;
   /** Material symbol of the section figures set by hand (ГОСТ 2.306); null — by the part material. */
   hatchMaterial: HatchMaterial | null;
   /** Section views: material symbols drawn (by part or by hand). */
@@ -524,6 +528,8 @@ export interface ViewSpec {
   balloonLine?: 'auto' | 'right' | 'left' | 'above' | 'below';
   bearings?: boolean;
   bearingSymbol?: 'diagonals' | 'rollingElement';
+  fasteners?: boolean;
+  springs?: boolean;
   /** setView only: material symbol by hand; null — by the part material. */
   hatchMaterial?: HatchMaterial | null;
 }
@@ -592,7 +598,7 @@ export class DrawingHandle {
   addView(sheet: string, spec: ViewSpec): string;
   removeView(sheet: string, view: string): string[];
   moveView(sheet: string, view: string, x: number, y: number): EditResult & { moved: string; group: boolean };
-  setView(sheet: string, view: string, changes: Partial<Pick<ViewSpec, 'scale' | 'position' | 'hidden' | 'centerLines' | 'autoBalloons' | 'detailRadius' | 'balloonLine' | 'bearings' | 'bearingSymbol' | 'rotated' | 'hatchMaterial' | 'flatRotation' | 'flatFlip' | 'bendLines' | 'welds'>>): EditResult;
+  setView(sheet: string, view: string, changes: Partial<Pick<ViewSpec, 'scale' | 'position' | 'hidden' | 'centerLines' | 'autoBalloons' | 'detailRadius' | 'balloonLine' | 'bearings' | 'bearingSymbol' | 'fasteners' | 'springs' | 'rotated' | 'hatchMaterial' | 'flatRotation' | 'flatFlip' | 'bendLines' | 'welds'>>): EditResult;
   addDimension(sheet: string, view: string, picks: number[], options?: { id?: string; offset?: number; tolerance?: string; leaderAngle?: number }): string;
   /**
    * Reference dimension on a view from a saved measurement of the model (GOST 2.307 «*», ISO 129-1

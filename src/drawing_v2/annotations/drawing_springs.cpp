@@ -34,6 +34,43 @@ std::vector<Interval> keptIntervals(double sc, double r, double lo, double hi) {
 
 }  // namespace
 
+std::optional<SpringInfo> recognizeSpring(const modeling::NamedShape& map, std::string* why) {
+    if (map.isNull()) return std::nullopt;
+    const auto end1 = map.find(modeling::ElementKind::Face, "Spring:End1");
+    if (!end1 || !map.find(modeling::ElementKind::Face, "Spring:End2")) return std::nullopt;
+    const modeling::ElementRecord& r = map.record(modeling::ElementKind::Face, *end1);
+    auto attr = [&](const char* key) -> std::optional<double> {
+        for (const auto& [k, v] : r.attributes)
+            if (k == key) {
+                try {
+                    return std::stod(v);
+                } catch (const std::exception&) {
+                    return std::nullopt;
+                }
+            }
+        return std::nullopt;
+    };
+    const auto d = attr("standard.d"), D = attr("standard.D"), n = attr("standard.n"), n1 = attr("standard.n1"),
+               l0 = attr("standard.l0");
+    if (!d || !D || !n || !n1 || !l0) {
+        if (why) *why = "the spring has no parameters d, D, n, n1, l0 in its attributes";
+        return std::nullopt;
+    }
+    SpringInfo s;
+    s.wire = *d;
+    s.meanDiameter = *D;
+    s.activeCoils = *n;
+    s.endCoils = *n1 - *n;
+    s.freeLength = *l0;
+    s.origin = {0, 0, 0};
+    s.axis = {0, 0, 1};
+    if (!validateSpring(s).ok()) {
+        if (why) *why = "the spring parameters are not consistent: " + validateSpring(s).error().message;
+        return std::nullopt;
+    }
+    return s;
+}
+
 Status validateSpring(const SpringInfo& s) {
     if (!(s.wire > 0 && s.meanDiameter > s.wire && s.freeLength > 0 && s.activeCoils >= 1))
         return Status::failure(ErrorCode::InvalidInput, "spring wire, diameter, length or coils are out of range");

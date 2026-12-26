@@ -5,6 +5,9 @@
 #include <bendcore/assembly_v2/occt_entities.hpp>
 #include <bendcore/assembly_v2/bom.hpp>
 #include <bendcore/drawing_v2/drawing_document.hpp>
+#ifdef BENDCORE_DRAWING_WITH_FASTENERS
+#include <bendcore/assembly_v2/fasteners.hpp>
+#endif
 #include <bendcore/kernel/material.hpp>
 #include <bendcore/modeling/part_features.hpp>
 
@@ -398,6 +401,12 @@ Result<ModelSnapshot> snapshotAssembly(std::shared_ptr<const assembly_v2::Assemb
     std::vector<modeling::GearInfo> allGears;
     std::vector<std::size_t> gearChild;
     std::vector<annotations::BearingInfo> bearings;
+    std::vector<annotations::FastenerInfo> fastenerInfos;
+    std::vector<annotations::SpringInfo> springInfos;
+    std::vector<std::string> fastenerWarnings;
+#ifdef BENDCORE_DRAWING_WITH_FASTENERS
+    std::map<std::string, std::optional<assembly_v2::fasteners::ThreadAttributes>> threadCache;
+#endif
     std::vector<bool> childConventional;  // форма детали заменена условной формой венцов
     for (assembly_v2::PlacedOccurrence& p : placed.value()) {
         if (p.shape.IsNull()) continue;
@@ -435,6 +444,55 @@ Result<ModelSnapshot> snapshotAssembly(std::shared_ptr<const assembly_v2::Assemb
             b->child = childIndex;
             bearings.push_back(*b);
         }
+        // Standard fasteners and compression springs: dimensions from the named faces of the definition, moved by the placement.
+        if (def.elementMap && !def.shape.IsNull() && !p.machined) {
+            const gp_Trsf place = (p.shape.Location() * def.shape.Location().Inverted()).Transformation();
+            auto moveInfo = [&](views::Vec3& origin, views::Vec3& axis) {
+                gp_Pnt o(origin.x, origin.y, origin.z);
+                gp_Dir a(axis.x, axis.y, axis.z);
+                o.Transform(place);
+                a.Transform(place);
+                origin = {o.X(), o.Y(), o.Z()};
+                axis = {a.X(), a.Y(), a.Z()};
+            };
+            if (p.fastener) {
+                if (auto f = annotations::recognizeFastener(*def.elementMap)) {
+                    f->child = childIndex;
+#ifdef BENDCORE_DRAWING_WITH_FASTENERS
+                    // The thread of a bolt or screw is not in the element map: from the table row the part was built from.
+                    if ((f->shape == annotations::FastenerShape::HexBolt || f->shape == annotations::FastenerShape::SocketHeadScrew) &&
+                        def.standard) {
+                        const std::string key = def.standard->table + "|" + def.standard->designation + "|" +
+                                                std::to_string(def.standard->length) + "|" + std::to_string(def.standard->pitch);
+                        auto it = threadCache.find(key);
+                        if (it == threadCache.end()) {
+                            std::optional<assembly_v2::fasteners::ThreadAttributes> t;
+                            if (const auto spec = assembly_v2::fasteners::fastenerSpecOf(*def.standard))
+                                if (auto made = assembly_v2::fasteners::makeFastener(*spec); made && made.value().thread.present)
+                                    t = made.value().thread;
+                            it = threadCache.emplace(key, t).first;
+                        }
+                        if (it->second) {
+                            f->minorDiameter = it->second->minorDiameter;
+                            f->threadLength = it->second->length;
+                        }
+                    }
+#endif
+                    moveInfo(f->origin, f->axis);
+                    fastenerInfos.push_back(*f);
+                } else {
+                    fastenerWarnings.push_back("fastener '" + def.name + "': its model has no dimensions the outline image needs");
+                }
+            }
+            std::string why;
+            if (auto sp = annotations::recognizeSpring(*def.elementMap, &why)) {
+                sp->child = childIndex;
+                moveInfo(sp->origin, sp->axis);
+                springInfos.push_back(*sp);
+            } else if (!why.empty()) {
+                fastenerWarnings.push_back("spring '" + def.name + "': " + why);
+            }
+        }
         builder.Add(compound, p.shape);
         childConventional.push_back(replaced);
         childOwner.push_back(p.definition);
@@ -451,6 +509,9 @@ Result<ModelSnapshot> snapshotAssembly(std::shared_ptr<const assembly_v2::Assemb
     s.gears = std::move(allGears);
     s.gearChild = std::move(gearChild);
     s.bearings = std::move(bearings);
+    s.fasteners = std::move(fastenerInfos);
+    s.springs = std::move(springInfos);
+    s.fastenerWarnings = std::move(fastenerWarnings);
     s.explodeLines = std::move(explode);
     s.childOwner = std::move(childOwner);
     s.childChain = std::move(childChain);

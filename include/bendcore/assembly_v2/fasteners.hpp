@@ -235,6 +235,10 @@ struct Fastener {
     std::optional<double> dimension(const std::string& key) const;
 };
 
+// The specification a fastener part was built from, read back from the table row it records (StandardSource of its
+// definition); nullopt when the row is not a fastener table. Used by drawings for the thread data of the part.
+std::optional<FastenerSpec> fastenerSpecOf(const StandardSource& source);
+
 // Строит модель. Ошибки: InvalidInput (длина ≤ 0 или меньше допустимой; ISO 4014 при
 // l ≤ b — нужен ISO 4017; шаг не из ряда finePitches; класс прочности не из strengthClasses
 // или у изделия без классов), Unsupported (размера нет в таблице), OperationFailed (OCCT).

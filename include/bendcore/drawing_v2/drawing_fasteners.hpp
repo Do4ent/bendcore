@@ -16,9 +16,11 @@
 #include <bendcore/drawing_v2/symbol_lines.hpp>
 #include <bendcore/drawing_v2/view_sheet.hpp>
 #include <bendcore/drawing_v2/views.hpp>
+#include <bendcore/modeling/naming.hpp>
 
 #include <cstddef>
 #include <functional>
+#include <optional>
 #include <vector>
 
 namespace bendcore::drawing_v2::annotations {
@@ -50,6 +52,13 @@ struct FastenerInfo {
     double threadLength = 0.0;    // length of the thread from the free end (0: no thread line)
     double chamfer = 0.0;         // pin: chamfer at the ends
 };
+
+// Standard fastener of the assembly library (assembly_v2/fasteners.hpp: faces named "Fastener:<role>", axis Z in
+// the frame of the definition) read from its element map: the kind by the face roles, d / s / k / l / washer
+// diameters from the named faces (planes, cylinders, hexagon flats), the thread from the "thread.*" attributes.
+// Coordinates are those of the definition; the caller moves origin and axis to the placement. nullopt - the map
+// has no fastener faces or lacks a face the kind needs.
+std::optional<FastenerInfo> recognizeFastener(const modeling::NamedShape& map);
 
 // Values derived from the dimensions (formulas independent of the drawing code).
 double fastenerAcrossCorners(const FastenerInfo& f);  // e = s * 2 / sqrt(3)

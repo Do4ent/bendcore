@@ -1277,6 +1277,28 @@ export default function DrawingEditorApp({
                       {t('drawing.autoBalloons')}
                     </label>
                   )}
+                  {desc.model.kind === 'assembly' && selected.kind !== 'detail' && selected.kind !== 'axonometric' && selected.kind !== 'flat' && (
+                    <>
+                      <label className="dr-check" title={t('drawing.fastenersHint')}>
+                        <input
+                          type="checkbox"
+                          checked={!!selected.fasteners}
+                          data-testid="view-fasteners"
+                          onChange={() => run(t('drawing.done.fasteners'), (d) => d.setView(sheet.id, selected.id, { fasteners: !selected.fasteners }))}
+                        />
+                        {t('drawing.fasteners')}
+                      </label>
+                      <label className="dr-check" title={t('drawing.springsHint')}>
+                        <input
+                          type="checkbox"
+                          checked={!!selected.springs}
+                          data-testid="view-springs"
+                          onChange={() => run(t('drawing.done.springs'), (d) => d.setView(sheet.id, selected.id, { springs: !selected.springs }))}
+                        />
+                        {t('drawing.springs')}
+                      </label>
+                    </>
+                  )}
                   {desc.model.kind === 'assembly' && (
                     <label className="dr-check">
                       {t('drawing.balloonLine')}{' '}

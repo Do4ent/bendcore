@@ -82,6 +82,12 @@ Result<std::vector<Drawing>> DrawingDocument::render(const TrueTypeFont* font) c
                 if (auto st = annotations::renderBearings(d, cv.sheetView, cv.bearings, ro, cv.def.bearingSymbol); !st)
                     return fail(st.error());
             }
+            if (!cv.fasteners.empty()) {
+                if (auto st = annotations::renderFasteners(d, cv.sheetView, cv.fasteners, ro); !st) return fail(st.error());
+            }
+            if (!cv.springs.empty()) {
+                if (auto st = annotations::renderSprings(d, cv.sheetView, cv.springs, ro); !st) return fail(st.error());
+            }
             for (const std::vector<Point2>& line : cv.explodeLines) {
                 // ГОСТ 2.303: линии перемещения при разнесении — тонкая штрихпунктирная.
                 for (std::size_t k = 1; k < line.size(); ++k) {
