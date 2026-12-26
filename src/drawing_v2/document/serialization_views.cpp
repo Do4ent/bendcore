@@ -1,0 +1,164 @@
+// Views of a drawing file (docs/drawing/DRAWING_DOCUMENT.md, "File format").
+
+#include "serialization_common.hpp"
+
+namespace bendcore::drawing_v2::document {
+using namespace ser;
+
+namespace ser {
+
+json viewToJson(const ViewDef& v) {
+    json jv{{"id", v.id},
+            {"kind", enumName(v.kind, kViewKinds)},
+            {"toward", vec(v.toward)},
+            {"right", vec(v.right)},
+            {"parent", v.parent},
+            {"side", v.side ? json(enumName(*v.side, kSides)) : json(nullptr)},
+            {"axonometry", enumName(v.axonometry, kAxo)},
+            {"planePoint", vec(v.planePoint)},
+            {"sectionKind", enumName(v.sectionKind, kSecKinds)},
+            {"markView", v.markView},
+            {"detailCenter", pt(v.detailCenter)},
+            {"detailRadius", v.detailRadius},
+            {"letter", v.letter},
+            {"scale", scaleJson(v.scale)},
+            {"position", v.position ? pt(*v.position) : json(nullptr)},
+            {"hidden", v.hidden},
+            {"centerLines", v.centerLines},
+            {"threads", v.threads},
+            {"welds", v.welds},
+            {"gears", v.gears},
+            {"autoBalloons", v.autoBalloons},
+            {"method", enumName(v.method, kHlr)},
+            {"autoMethod", v.autoMethod}};
+    // Необязательные поля (версия формата не меняется: прежние файлы их не содержат).
+    if (!v.bearings) jv["bearings"] = false;
+    if (v.rotated) jv["rotated"] = true;
+    if (v.flatRotation != 0) jv["flatRotation"] = v.flatRotation;
+    if (v.flatFlip) jv["flatFlip"] = true;
+    if (!v.bendLines) jv["bendLines"] = false;
+    if (v.bearingSymbol == annotations::BearingSymbol::RollingElement) jv["bearingSymbol"] = "rollingElement";
+    if (v.hatchMaterial) jv["hatchMaterial"] = toString(*v.hatchMaterial);
+    if (v.model != 0) jv["model"] = v.model;  // v4: index into the "models" list (0 is implied)
+    if (v.balloonLine != annotations::BalloonLine::Auto) jv["balloonLine"] = annotations::toString(v.balloonLine);
+    if (!v.balloonShelves.empty()) {
+        json bs = json::array();
+        for (const auto& [def, at] : v.balloonShelves) bs.push_back({{"definition", def}, {"at", pt(at)}});
+        jv["balloonShelves"] = std::move(bs);
+    }
+    if (!v.stepPoints.empty()) {
+        json sp = json::array();
+        for (const Vec3& p : v.stepPoints) sp.push_back(vec(p));
+        jv["stepPoints"] = std::move(sp);
+    }
+    if (!v.localSections.empty()) {
+        json ls = json::array();
+        for (const LocalSection& c : v.localSections) {
+            json pts = json::array();
+            for (const Point2& p : c.boundary.points) pts.push_back(pt(p));
+            ls.push_back({{"points", std::move(pts)}, {"spline", c.boundary.spline}, {"depth", c.depth}});
+        }
+        jv["localSections"] = std::move(ls);
+    }
+    return jv;
+}
+
+ViewDef viewFromJson(const json& jv, int version) {
+        ViewDef v;
+        v.id = str(jv, "id");
+        v.kind = enumValue(field(jv, "kind"), kViewKinds, "view kind");
+        if (jv.contains("toward")) v.toward = vecFrom(jv.at("toward"));
+        if (jv.contains("right")) v.right = vecFrom(jv.at("right"));
+        v.parent = str(jv, "parent");
+        if (jv.contains("side") && !jv.at("side").is_null()) v.side = enumValue(jv.at("side"), kSides, "side");
+        if (jv.contains("axonometry")) v.axonometry = enumValue(jv.at("axonometry"), kAxo, "axonometry");
+        if (jv.contains("planePoint")) v.planePoint = vecFrom(jv.at("planePoint"));
+        if (jv.contains("sectionKind")) v.sectionKind = enumValue(jv.at("sectionKind"), kSecKinds, "section kind");
+        v.markView = str(jv, "markView");
+        if (jv.contains("detailCenter")) v.detailCenter = ptFrom(jv.at("detailCenter"));
+        v.detailRadius = num(jv, "detailRadius", 0);
+        v.letter = str(jv, "letter");
+        if (jv.contains("scale")) {
+            // v1: масштаб вида — число (масштабный коэффициент).
+            if (version == 1 && jv.at("scale").is_number()) {
+                const double k = jv.at("scale").get<double>();
+                bool found = false;
+                for (const ScaleRatio& g : gostScales())
+                    if (std::abs(g.value() - k) < 1e-9) v.scale = g, found = true;
+                if (!found) fail("v1 view scale is not in the GOST 2.302 series");
+            } else {
+                v.scale = scaleFrom(jv.at("scale"));
+            }
+        }
+        if (jv.contains("position") && !jv.at("position").is_null()) v.position = ptFrom(jv.at("position"));
+        v.hidden = flag(jv, "hidden", true);
+        v.centerLines = flag(jv, "centerLines", true);
+        v.threads = flag(jv, "threads", true);
+        v.welds = flag(jv, "welds", true);
+        v.gears = flag(jv, "gears", true);
+        v.rotated = flag(jv, "rotated", false);
+        v.flatRotation = integer(jv, "flatRotation", 0);
+        v.flatFlip = flag(jv, "flatFlip", false);
+        v.bendLines = flag(jv, "bendLines", true);
+        v.autoBalloons = flag(jv, "autoBalloons", false);
+        v.bearings = flag(jv, "bearings", true);
+        if (jv.contains("bearingSymbol")) {
+            const std::string bsym = jv.at("bearingSymbol").is_string() ? jv.at("bearingSymbol").get<std::string>() : "";
+            if (bsym == "diagonals") v.bearingSymbol = annotations::BearingSymbol::Diagonals;
+            else if (bsym == "rollingElement") v.bearingSymbol = annotations::BearingSymbol::RollingElement;
+            else fail("unknown bearing symbol '" + bsym + "'");
+        }
+        if (jv.contains("balloonLine")) {
+            const std::string bl = jv.at("balloonLine").is_string() ? jv.at("balloonLine").get<std::string>() : "";
+            bool known = false;
+            for (auto l : {annotations::BalloonLine::Auto, annotations::BalloonLine::Right, annotations::BalloonLine::Left,
+                           annotations::BalloonLine::Above, annotations::BalloonLine::Below})
+                if (bl == annotations::toString(l)) {
+                    v.balloonLine = l;
+                    known = true;
+                }
+            if (!known) fail("unknown balloon line '" + bl + "'");
+        }
+        if (jv.contains("balloonShelves")) {
+            const json& bs = jv.at("balloonShelves");
+            if (!bs.is_array()) fail("balloonShelves must be an array");
+            for (const json& jb : bs) {
+                if (!jb.is_object() || !jb.contains("definition") || !jb.at("definition").is_number_unsigned())
+                    fail("balloonShelves: definition must be a non-negative integer");
+                v.balloonShelves[jb.at("definition").get<std::uint32_t>()] = ptFrom(field(jb, "at"));
+            }
+        }
+        if (jv.contains("method")) v.method = enumValue(jv.at("method"), kHlr, "HLR method");
+        v.autoMethod = flag(jv, "autoMethod", false);
+        if (jv.contains("hatchMaterial") && !jv.at("hatchMaterial").is_null()) {
+            const json& hm = jv.at("hatchMaterial");
+            const auto m = hm.is_string() ? hatchMaterialFromString(hm.get<std::string>()) : std::nullopt;
+            if (!m) fail("unknown hatch material (metal, nonmetal, wood, glass, concrete, liquid)");
+            v.hatchMaterial = *m;
+        }
+        if (jv.contains("stepPoints")) {
+            if (!jv.at("stepPoints").is_array()) fail("stepPoints must be an array");
+            for (const json& p : jv.at("stepPoints")) v.stepPoints.push_back(vecFrom(p));
+        }
+        if (jv.contains("model")) {
+            if (version < 4) fail("view 'model' needs format version 4");
+            v.model = std::size_t(integerOf(jv.at("model"), "model", 0, 1 << 20));
+        }
+        if (jv.contains("localSections")) {
+            if (!jv.at("localSections").is_array()) fail("localSections must be an array");
+            for (const json& jc : jv.at("localSections")) {
+                LocalSection c;
+                const json& pts = field(jc, "points");
+                if (!pts.is_array()) fail("local section points must be an array");
+                for (const json& p : pts) c.boundary.points.push_back(ptFrom(p));
+                c.boundary.spline = flag(jc, "spline", false);
+                c.depth = num(jc, "depth", 0);
+                v.localSections.push_back(std::move(c));
+            }
+        }
+    return v;
+}
+
+}  // namespace ser
+
+}  // namespace bendcore::drawing_v2::document

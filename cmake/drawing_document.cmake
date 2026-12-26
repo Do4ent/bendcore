@@ -12,8 +12,16 @@ endforeach()
 add_library(bendcore_drawing_document STATIC
   src/drawing_v2/document/model_snapshot.cpp
   src/drawing_v2/document/drawing_document.cpp
+  src/drawing_v2/document/document_update.cpp
+  src/drawing_v2/document/document_views.cpp
+  src/drawing_v2/document/document_layout.cpp
+  src/drawing_v2/document/document_annotations.cpp
+  src/drawing_v2/document/document_render.cpp
+  src/drawing_v2/document/document_validate.cpp
   src/drawing_v2/document/group_drawing.cpp
   src/drawing_v2/document/serialization.cpp
+  src/drawing_v2/document/serialization_views.cpp
+  src/drawing_v2/document/serialization_items.cpp
   src/drawing_v2/document/specification_document.cpp
   src/drawing_v2/document/section_rules.cpp
   src/drawing_v2/document/history.cpp
