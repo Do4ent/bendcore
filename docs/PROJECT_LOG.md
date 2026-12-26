@@ -2,6 +2,19 @@
 
 Новые записи — сверху. Формат: дата, фаза, что сделано, решения, следующий шаг.
 
+## 2026-12-26 — B1 проход 1: размеры уровня 2, ядро (до слияния A0)
+
+- Ядро в `src/drawing_v2/annotations/`: типы `Chamfer`, `ArcLength`, `CircleDistance`, `Ordinate`, `Taper`, `Slope`, поля
+  `half`, `circleMode`, `arrows`, `textPlacement`, `ordinateY`, `notation`; `ordinateDimensions`; `general_tolerances`
+  (ГОСТ 30893.1/.2); `coordinate_table`; `simplifiedHoleNotes`/`renderSimplifiedHoleNotes`; знаки □ ∠ ▷ ◁ ∩ в шрифте ГОСТ 2.304.
+  Тесты `tests/drawing_v2/test_annotations_dimensions_level2.cpp` (22): эталоны — размеры построения; вывод разобран в DXF
+  (сущности и координаты, ezdxf), PDF (потоки, pdftotext), SVG.
+- Решения: глубина, толщина, квадрат, сфера — `notation` (префикс), без новых типов; знак дуги — U+2229 «∩» (U+2312 нет в
+  TrueType-шрифтах, PDF-экспорт падал); размеры на развёртке — проход 2.
+- Не сделано (ждёт слияния A0): клей — `update()`/`moveDimension` документа, `serialization.cpp` (v5, имена типов и поля),
+  wasm-биндинги, `bendcore_drawing_api.d.mts`, лента и `DrawingEditorApp.tsx`, сообщения, версия в `drawing_document.hpp`,
+  Playwright; выбор грани и базы таблицы отверстий мышью; общие допуски в ТТ из интерфейса.
+
 ## 2026-12-26 — Приёмка F6c (скорость зубчатых пар)
 
 - Прогон `scripts/accept_branch.sh` на ветке после слияния F6c: нативный ctest 225/225, wasm ctest st и mt по 61/61, tsc,
