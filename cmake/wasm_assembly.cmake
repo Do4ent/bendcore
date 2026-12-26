@@ -177,6 +177,17 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_generators.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_generators PROPERTIES TIMEOUT 600)
+  # Gear pairs (stage F6c): volumes against closed formulas; the time of every case is printed, not asserted.
+  add_test(NAME wasm_assembly_generators_timing
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_generators_timing.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}" --runs 1)
+  set_tests_properties(wasm_assembly_generators_timing PROPERTIES TIMEOUT 1500)
+  # Names, their order and the geometry of the elements of gear parts against the file written before the
+  # speed-up (tests/wasm/golden/gear_names_v1.json.gz).
+  add_test(NAME wasm_assembly_gear_names
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_gear_names.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_gear_names PROPERTIES TIMEOUT 1500)
   # Pipelines (plan E1, docs/assembly/PIPING.md): lengths, masses, LRA table, format v28.
   add_test(NAME wasm_assembly_piping
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_piping.test.mjs"
