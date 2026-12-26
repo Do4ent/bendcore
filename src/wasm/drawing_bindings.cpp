@@ -23,6 +23,7 @@
 #include <bendcore/assembly_v2/assembly_document.hpp>
 #include <bendcore/drawing_v2/drawing_document.hpp>
 #include <bendcore/drawing_v2/export.hpp>
+#include <bendcore/drawing_v2/sheet_items.hpp>
 #include <bendcore/kernel/material.hpp>
 #include <bendcore/modeling/part_document.hpp>
 #include <bendcore/modeling/part_features.hpp>
@@ -537,13 +538,8 @@ std::string freshId(const dd::DrawingDocument& doc, const std::string& prefix) {
     for (const dd::SheetDef& s : doc.sheets()) {
         used.insert(s.id);
         for (const auto& v : s.views) used.insert(v.id);
-        for (const auto& d : s.dimensions) used.insert(d.id);
-        for (const auto& r : s.roughness) used.insert(r.id);
-        for (const auto& t : s.tolerances) used.insert(t.id);
-        for (const auto& d : s.datums) used.insert(d.id);
-        for (const auto& b : s.balloons) used.insert(b.id);
-        for (const auto& t : s.threadNotes) used.insert(t.id);
-        for (const auto& u : s.underlays) used.insert(u.id);
+        // Every kind of sheet element (dd::sheetItemIds walks the registry of kinds).
+        for (const std::string& id : dd::sheetItemIds(s)) used.insert(id);
     }
     for (int i = 1;; ++i) {
         std::string id = prefix + std::to_string(i);
@@ -1565,18 +1561,8 @@ std::string removeView(std::uint32_t handle, std::string sheetId, std::string vi
             if (!found) throw InputError("unknown view '" + viewId + "'");
             std::set<std::string> gone;
             collectDependents(sd, viewId, gone);
-            auto erase = [&](auto& list) {
-                std::erase_if(list, [&](const auto& item) { return gone.count(item.view) > 0; });
-            };
             std::erase_if(sd.views, [&](const dd::ViewDef& v) { return gone.count(v.id) > 0; });
-            erase(sd.dimensions);
-            erase(sd.roughness);
-            erase(sd.tolerances);
-            erase(sd.datums);
-            erase(sd.balloons);
-            erase(sd.threadNotes);
-            erase(sd.holeTables);
-            if (sd.bendTable && gone.count(sd.bendTable->view)) sd.bendTable.reset();
+            dd::eraseSheetItemsOfViews(sd, gone);
             return {{"removed", std::vector<std::string>(gone.begin(), gone.end())}};
         });
     });
@@ -2046,14 +2032,7 @@ std::string removeAnnotation(std::uint32_t handle, std::string sheetId, std::str
         Session& s = session(handle);
         return transaction(s, "removeAnnotation", [&]() -> json {
             dd::SheetDef& sd = sheetOf(s, sheetId);
-            std::size_t n = 0;
-            n += std::erase_if(sd.dimensions, [&](const auto& x) { return x.id == id; });
-            n += std::erase_if(sd.roughness, [&](const auto& x) { return x.id == id; });
-            n += std::erase_if(sd.tolerances, [&](const auto& x) { return x.id == id; });
-            n += std::erase_if(sd.datums, [&](const auto& x) { return x.id == id; });
-            n += std::erase_if(sd.balloons, [&](const auto& x) { return x.id == id; });
-            n += std::erase_if(sd.threadNotes, [&](const auto& x) { return x.id == id; });
-            n += std::erase_if(sd.holeTables, [&](const auto& x) { return x.id == id; });
+            const std::size_t n = dd::eraseSheetItem(sd, id);
             if (n == 0) throw InputError("unknown annotation '" + id + "'");
             return nullptr;
         });

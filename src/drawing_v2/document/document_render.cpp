@@ -1,6 +1,7 @@
 // DrawingDocument::render: the sheets of the computed drawing.
 
 #include "document_internal.hpp"
+#include "items/item_kind.hpp"
 
 namespace bendcore::drawing_v2::document {
 
@@ -37,12 +38,12 @@ Result<std::vector<Drawing>> DrawingDocument::render(const TrueTypeFont* font) c
             if (!zm) return Error{zm.error().code, "sheet '" + cs.id + "': " + zm.error().message};
             if (auto st = addZoneMarking(d, zm.value(), metrics); !st) return Error{st.error().code, "sheet '" + cs.id + "': " + st.error().message};
         }
-        // Подложки DXF — первыми после рамки: виды и аннотации ложатся поверх (underlay.hpp).
-        for (const UnderlayItem& u : sd.underlays)
-            if (auto st = addUnderlay(d, u, metrics); !st) return Error{st.error().code, "sheet '" + cs.id + "': " + st.error().message};
-        if (auto st = ensureViewLayers(d); !st) return st.error();
         std::map<std::string, const ComputedView*> byId;
         for (const ComputedView& cv : cs.views) byId[cv.id] = &cv;
+        items::RenderEnv env{d, cs, sd, metrics, style, lay.value(), byId, lay.value().frame, lay.value().frame.y1};
+        // Подложки DXF — первыми после рамки: виды и аннотации ложатся поверх (underlay.hpp).
+        if (auto st = items::renderSlot(items::RenderSlot::Underlays, env); !st) return st.error();
+        if (auto st = ensureViewLayers(d); !st) return st.error();
         for (const ComputedView& cv : cs.views) {
             RenderOptions ro;
             ro.hidden = cv.def.hidden && cv.kind != ViewKind::Flat;
@@ -99,67 +100,14 @@ Result<std::vector<Drawing>> DrawingDocument::render(const TrueTypeFont* font) c
                     return fail(st.error());
             }
         }
-        for (std::size_t di = 0; di < cs.dimensions.size(); ++di) {
-            if (cs.dimensions[di].state != DimensionState::Ok) continue;
-            if (auto st = annotations::renderDimension(d, cs.dimensions[di], style); !st)
-                return Error{st.error().code, "sheet '" + cs.id + "', dimension '" + sd.dimensions[di].id + "': " + st.error().message};
-        }
-        for (std::size_t ti = 0; ti < cs.threadNotes.size(); ++ti) {
-            if (cs.threadNotes[ti].state != DimensionState::Ok) continue;
-            if (auto st = annotations::renderDimension(d, cs.threadNotes[ti], style); !st)
-                return Error{st.error().code, "sheet '" + cs.id + "', thread '" + sd.threadNotes[ti].id + "': " + st.error().message};
-        }
-        for (const auto* list : {&cs.roughness, &cs.tolerances, &cs.datums}) {
-            for (const auto& g : *list) {
-                if (!g) continue;
-                if (auto st = annotations::renderSymbol(d, *g, style); !st) return st.error();
-            }
-        }
-        Rect cornerFrame = lay.value().frame;
-        double tableTop = cornerFrame.y1;  // верх очередной таблицы в правом верхнем углу
-        if (!cs.gearTable.empty()) {
-            auto table = annotations::addGearTable(d, lay.value().frame, cs.gearTable, metrics);
-            if (!table) return Error{table.error().code, "sheet '" + cs.id + "', gear table: " + table.error().message};
-            cornerFrame.x1 = table.value().box.x0;  // знак «остальное» — левее таблицы
-            tableTop = table.value().box.y0 - 3.0;
-        }
-        // Таблица гибов развёртки и таблицы отверстий (ГОСТ 2.109): стопкой под таблицей венца.
-        if (cs.bendTable) {
-            auto table = annotations::addTable(d, lay.value().frame, tableTop, *cs.bendTable, metrics);
-            if (!table) return Error{table.error().code, "sheet '" + cs.id + "', bend table: " + table.error().message};
-            cornerFrame.x1 = std::min(cornerFrame.x1, table.value().box.x0);
-            tableTop = table.value().box.y0 - 3.0;
-        }
-        for (std::size_t hi = 0; hi < cs.holeTables.size(); ++hi) {
-            if (!cs.holeTables[hi]) continue;
-            const annotations::HoleTable& ht = *cs.holeTables[hi];
-            const annotations::HoleTableDef& def = sd.holeTables[hi];
-            if (def.marks) {
-                RenderOptions ro;
-                auto marks = annotations::renderHoleMarks(d, byId.at(def.view)->sheetView, ht, ro, metrics);
-                if (!marks) return Error{marks.error().code, "sheet '" + cs.id + "', hole table '" + def.id + "': " + marks.error().message};
-            }
-            auto table = annotations::addTable(d, lay.value().frame, tableTop, ht.spec, metrics);
-            if (!table) return Error{table.error().code, "sheet '" + cs.id + "', hole table '" + def.id + "': " + table.error().message};
-            cornerFrame.x1 = std::min(cornerFrame.x1, table.value().box.x0);
-            tableTop = table.value().box.y0 - 3.0;
-        }
+        if (auto st = items::renderSlot(items::RenderSlot::Marks, env); !st) return st.error();
+        if (auto st = items::renderSlot(items::RenderSlot::Tables, env); !st) return st.error();
         if (sd.roughnessRemainder) {
-            auto g = annotations::roughnessRemainder(cornerFrame, *sd.roughnessRemainder, style);
+            auto g = annotations::roughnessRemainder(env.cornerFrame, *sd.roughnessRemainder, style);
             if (!g) return g.error();
             if (auto st = annotations::renderSymbol(d, g.value(), style); !st) return st.error();
         }
-        for (const annotations::Balloon& b : cs.balloons) {
-            auto g = annotations::balloonGeometry(b, {}, style);
-            if (!g) return g.error();
-            if (auto st = annotations::renderSymbol(d, g.value(), style); !st) return st.error();
-        }
-        for (std::size_t i = 0; i < cs.manualBalloons.size(); ++i) {
-            if (!cs.manualBalloons[i]) continue;
-            auto g = annotations::balloonGeometry(*cs.manualBalloons[i], {}, style);
-            if (!g) return Error{g.error().code, "sheet '" + cs.id + "', position '" + sd.balloons[i].id + "': " + g.error().message};
-            if (auto st = annotations::renderSymbol(d, g.value(), style); !st) return st.error();
-        }
+        if (auto st = items::renderSlot(items::RenderSlot::Positions, env); !st) return st.error();
         TitleBlockLayout above = lay.value();
         if (sd.partsList && cs.specification) {
             annotations::PartsListOptions po;

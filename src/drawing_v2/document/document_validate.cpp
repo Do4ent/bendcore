@@ -1,6 +1,7 @@
 // DrawingDocument::validate: checks of the definitions.
 
 #include "document_internal.hpp"
+#include "items/item_kind.hpp"
 
 namespace bendcore::drawing_v2::document {
 
@@ -96,77 +97,8 @@ Status DrawingDocument::validate() const {
         if (bases != 1 && !(bases == 0 && s.views.empty()) && !flatsOnly)
             return invalid("drawing: sheet '" + s.id + "' must have exactly one base view");
         std::set<std::string> annIds;
-        for (const DimensionItem& d : s.dimensions) {
-            if (d.id.empty() || !annIds.insert(d.id).second) return invalid("drawing: empty or duplicate annotation id '" + d.id + "'");
-            if (!seen.count(d.view)) return invalid("drawing: dimension '" + d.id + "' refers to unknown view '" + d.view + "'");
-            if (seen[d.view]->kind == ViewKind::Flat)
-                return invalid("drawing: dimension '" + d.id + "': dimensions are not placed on a flat pattern view (its size is in the title and the bend table)");
-        }
-        if (s.bendTable) {
-            auto it = seen.find(s.bendTable->view);
-            if (it == seen.end()) return invalid("drawing: the bend table refers to unknown view '" + s.bendTable->view + "'");
-            if (it->second->kind != ViewKind::Flat) return invalid("drawing: the bend table refers to view '" + s.bendTable->view + "' that is not a flat pattern");
-        }
-        for (const annotations::HoleTableDef& h : s.holeTables) {
-            if (h.id.empty() || !annIds.insert(h.id).second) return invalid("drawing: empty or duplicate annotation id '" + h.id + "'");
-            auto it = seen.find(h.view);
-            if (it == seen.end()) return invalid("drawing: hole table '" + h.id + "' refers to unknown view '" + h.view + "'");
-            if (it->second->kind == ViewKind::Axonometric || it->second->kind == ViewKind::Detail || it->second->kind == ViewKind::Section)
-                return invalid("drawing: hole table '" + h.id + "': the view '" + h.view + "' must be an orthogonal view or a flat pattern");
-            if (h.decimals < 0 || h.decimals > 4) return invalid("drawing: hole table '" + h.id + "': decimals must be 0..4");
-            if (!std::isfinite(h.originShift.x) || !std::isfinite(h.originShift.y))
-                return invalid("drawing: hole table '" + h.id + "' has a non-finite origin shift");
-            if (h.face && h.face->kind != modeling::ElementKind::Face) return invalid("drawing: hole table '" + h.id + "' must reference a face");
-            for (char c : h.threadTolerance)
-                if (!std::isalnum(static_cast<unsigned char>(c)))
-                    return invalid("drawing: hole table '" + h.id + "': thread tolerance field must be letters and digits (6H)");
-            if (it->second->kind == ViewKind::Flat && (h.face || h.origin))
-                return invalid("drawing: hole table '" + h.id + "': a flat pattern view takes neither a face nor an origin point of the model (use originShift)");
-        }
-        for (const RoughnessItem& r : s.roughness) {
-            if (r.id.empty() || !annIds.insert(r.id).second) return invalid("drawing: empty or duplicate annotation id '" + r.id + "'");
-            if (!seen.count(r.view)) return invalid("drawing: roughness '" + r.id + "' refers to unknown view '" + r.view + "'");
-            if (r.edge.kind != modeling::ElementKind::Edge) return invalid("drawing: roughness '" + r.id + "' must reference an edge");
-        }
-        for (const ToleranceItem& t : s.tolerances) {
-            if (t.id.empty() || !annIds.insert(t.id).second) return invalid("drawing: empty or duplicate annotation id '" + t.id + "'");
-            if (!seen.count(t.view)) return invalid("drawing: tolerance '" + t.id + "' refers to unknown view '" + t.view + "'");
-            if (t.edge.kind != modeling::ElementKind::Edge) return invalid("drawing: tolerance '" + t.id + "' must reference an edge");
-            if (t.frame.tolerance.empty()) return invalid("drawing: tolerance '" + t.id + "' has no value");
-            // Базы допуска проверяет featureControlFrame при обновлении (ISO 1101, табл. 2).
-        }
-        for (const DatumItem& d : s.datums) {
-            if (d.id.empty() || !annIds.insert(d.id).second) return invalid("drawing: empty or duplicate annotation id '" + d.id + "'");
-            if (!seen.count(d.view)) return invalid("drawing: datum '" + d.id + "' refers to unknown view '" + d.view + "'");
-            if (d.edge.kind != modeling::ElementKind::Edge) return invalid("drawing: datum '" + d.id + "' must reference an edge");
-            if (d.letter.empty()) return invalid("drawing: datum '" + d.id + "' has no letter");
-        }
-        for (const ThreadNoteItem& t : s.threadNotes) {
-            if (t.id.empty() || !annIds.insert(t.id).second) return invalid("drawing: empty or duplicate annotation id '" + t.id + "'");
-            if (!seen.count(t.view)) return invalid("drawing: thread '" + t.id + "' refers to unknown view '" + t.view + "'");
-            if (t.face.kind != modeling::ElementKind::Face) return invalid("drawing: thread '" + t.id + "' must reference a face");
-            if (!std::isfinite(t.def.offset) || !std::isfinite(t.def.leaderAngleDeg) || !std::isfinite(t.def.textShift))
-                return invalid("drawing: thread '" + t.id + "' has a non-finite placement");
-            for (char c : t.def.toleranceField) {
-                if (!std::isalnum(static_cast<unsigned char>(c)))
-                    return invalid("drawing: thread '" + t.id + "': tolerance field '" + t.def.toleranceField + "' must be letters and digits (6H, 6g)");
-            }
-        }
-        for (const BalloonItem& b : s.balloons) {
-            if (b.id.empty() || !annIds.insert(b.id).second) return invalid("drawing: empty or duplicate annotation id '" + b.id + "'");
-            if (!seen.count(b.view)) return invalid("drawing: position '" + b.id + "' refers to unknown view '" + b.view + "'");
-            if (b.edge.kind != modeling::ElementKind::Edge) return invalid("drawing: position '" + b.id + "' must reference an edge");
-            if (b.at && (!std::isfinite(b.at->x) || !std::isfinite(b.at->y)))
-                return invalid("drawing: position '" + b.id + "' has a non-finite shelf point");
-        }
-        std::set<std::string> underlayIds;
-        for (const UnderlayItem& u : s.underlays) {
-            if (u.id.empty() || !underlayIds.insert(u.id).second) return invalid("drawing: empty or duplicate underlay id '" + u.id + "'");
-            if (!(std::isfinite(u.scale) && u.scale > 0)) return invalid("drawing: underlay '" + u.id + "': scale must be positive");
-            if (!std::isfinite(u.position.x) || !std::isfinite(u.position.y))
-                return invalid("drawing: underlay '" + u.id + "' has a non-finite position");
-            if (u.entities.empty()) return invalid("drawing: underlay '" + u.id + "' has no entities");
-        }
+        items::ValidateEnv env{seen, annIds};
+        if (auto st = items::validateItems(s, env); !st) return st;
     }
     return okStatus();
 }

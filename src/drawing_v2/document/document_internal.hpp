@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <functional>
 #include <future>
 #include <set>
 
@@ -390,6 +391,9 @@ struct UpdateCtx {
     std::size_t& sectionsComputed;
     std::size_t& sectionsCached;
     int sheetCount;
+    // What the sheet element kinds (items/) need from the document itself.
+    const DrawingSettings& settings;
+    std::function<std::string(const std::string& sheet, const std::string& id)> groupLetter;
 };
 
 // State of the sheet being computed: what one phase leaves for the next ones.

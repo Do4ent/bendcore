@@ -97,7 +97,8 @@ Result<UpdateReport> DrawingDocument::update(const ModelSnapshot& model, ViewCac
     std::vector<ComputedSheet> out;
     out.reserve(sheets_.size());
     const int sheetCount = int(sheets_.size());
-    UpdateCtx u{model, cache, report, style, binding, threadInfos, spec, letters, sectionsComputed, sectionsCached, sheetCount};
+    UpdateCtx u{model, cache, report, style, binding, threadInfos, spec, letters, sectionsComputed, sectionsCached, sheetCount,
+                settings_, [this](const std::string& sheet, const std::string& id) { return groupLetterOf(sheet, id); }};
     for (std::size_t si = 0; si < sheets_.size(); ++si) {
         SheetCtx c(sheets_[si], si);
         if (auto st = updateSheetBegin(u, c); !st) return st.error();

@@ -2,92 +2,19 @@
 // title block (GOST 2.104).
 
 #include "document_internal.hpp"
+#include "items/item_kind.hpp"
 
 namespace bendcore::drawing_v2::document {
 
 Status DrawingDocument::updateTables(UpdateCtx& u, SheetCtx& c) {
-    SheetDef& sd = c.sd;
     ComputedSheet& cs = c.cs;
-    auto& frames = c.frames;
-    auto& indexOf = c.indexOf;
-    auto& projected = c.projected;
     auto& tablesHeight = c.tablesHeight;
-    const ModelSnapshot& model = u.model;
-    UpdateReport& report = u.report;
-    const ModelBinding& binding = u.binding;
-    const std::vector<modeling::ThreadInfo>& threadInfos = u.threadInfos;
-
     // Таблицы гибов развёртки и отверстий (до компоновки: высота резервируется в правом верхнем
     // углу листа, docs/drawing/SHEET_METAL_VIEWS.md).
     cs.bendTable.reset();
     cs.holeTables.clear();
     tablesHeight = 0.0;
-    if (sd.bendTable) {
-        const ViewDef& bv = sd.views[indexOf.at(sd.bendTable->view)];
-        const auto lines = annotations::flatBendLines(model.flat->pattern, frames.at(bv.id), bv.flatFlip);
-        if (lines.empty()) {
-            report.warnings.push_back("sheet '" + sd.id + "': the flat pattern has no bends, the bend table is not drawn");
-        } else {
-            cs.bendTable = annotations::bendTableSpec(lines);
-            tablesHeight += annotations::tableHeight(*cs.bendTable) + 3.0;
-        }
-    }
-    for (annotations::HoleTableDef& ht : sd.holeTables) {
-        const ViewDef& hv = sd.views[indexOf.at(ht.view)];
-        const bool flatView = hv.kind == ViewKind::Flat;
-        const std::string tag = sd.id + "/" + ht.id;
-        std::optional<kernel::TopologyIndex> flatTopology;
-        if (flatView) {
-            auto tp = kernel::TopologyIndex::build(kernel::Shape(model.flat->pattern.shape));
-            if (!tp) return Error{tp.error().code, "sheet '" + sd.id + "', hole table '" + ht.id + "': " + tp.error().message};
-            flatTopology = std::move(tp).value();
-        }
-        const kernel::TopologyIndex& topo = flatView ? *flatTopology : binding.topology();
-        const std::vector<modeling::ThreadInfo> noThreads;
-        annotations::HoleRecognitionOptions ro;
-        ro.threadTolerance = ht.threadTolerance;
-        ro.decimals = ht.decimals;
-        if (ht.face) {
-            ModelRef ref;
-            ref.kind = annotations::RefKind::Face;
-            ref.persistent = *ht.face;
-            const auto rb = annotations::rebindRef(ref, binding);
-            if (!rb.ok) {
-                report.dangling.push_back(tag + ": reference is broken: " + rb.detail);
-                cs.holeTables.emplace_back(std::nullopt);
-                continue;
-            }
-            ro.face = ref.index;
-            ht.face = ref.persistent;
-        }
-        auto rec = annotations::recognizeHoles(topo, flatView ? noThreads : threadInfos, frames.at(hv.id), ro);
-        if (!rec) return Error{rec.error().code, "sheet '" + sd.id + "', hole table '" + ht.id + "': " + rec.error().message};
-        if (rec.value().holes.empty()) {
-            report.dangling.push_back(tag + ": no round holes on " + (ht.face ? "the face" : "the faces turned to the viewer of view '" + ht.view + "'"));
-            cs.holeTables.emplace_back(std::nullopt);
-            continue;
-        }
-        if (rec.value().skipped > 0)
-            report.warnings.push_back("sheet '" + sd.id + "', hole table '" + ht.id + "': " + std::to_string(rec.value().skipped) +
-                                      " non-round contour(s) are not in the table");
-        Point2 origin = annotations::defaultHoleOrigin(rec.value(), topo, frames.at(hv.id));
-        if (ht.origin) {
-            auto rb = annotations::rebindRef(ht.origin->ref, binding);
-            auto pt = rb.ok ? annotations::anchorPoint(*ht.origin, binding, projected.at(hv.id)) : Result<Point2>(Error{ErrorCode::OperationFailed, rb.detail});
-            if (!pt) {
-                report.dangling.push_back(tag + ": the origin point is lost: " + pt.error().message);
-                cs.holeTables.emplace_back(std::nullopt);
-                continue;
-            }
-            origin = pt.value();
-        }
-        origin = {origin.x + ht.originShift.x, origin.y + ht.originShift.y};
-        auto table = annotations::buildHoleTable(rec.value(), ht.marking, origin, ht.decimals);
-        if (!table) return Error{table.error().code, "sheet '" + sd.id + "', hole table '" + ht.id + "': " + table.error().message};
-        tablesHeight += annotations::tableHeight(table.value().spec) + 3.0;
-        cs.holeTables.emplace_back(std::move(table).value());
-    }
-    return std::monostate{};
+    return items::resolveStage(items::ResolveStage::Tables, u, c);
 }
 
 Status DrawingDocument::updateLayout(UpdateCtx& u, SheetCtx& c) {

@@ -20,6 +20,34 @@
   листа в файле), `serialization_common.hpp` (общие помощники формата),
   `specification_document.cpp` (спецификация, экспорт комплекта).
 
+## Виды элементов листа (реестр)
+
+Элементы листа — размеры, знаки шероховатости, допуски и базы, позиции, размеры резьбы, таблицы гибов,
+отверстий и зубчатого венца, подложки — описаны реестром `SheetItemKind`
+(`src/drawing_v2/document/items/item_kind.hpp`): по файлу на вид в `items/` (`dimensions.cpp`,
+`roughness.cpp`, `tolerances.cpp`, `datums.cpp`, `balloons.cpp`, `thread_notes.cpp`, `gear_table.cpp`,
+`bend_table.cpp`, `hole_tables.cpp`, `underlays.cpp`) и единственный общий файл `items/registry.cpp` —
+список видов и обходы. Запись вида: ключ в объекте листа файла, `toJson`/`fromJson`, `validate`
+(общее пространство id аннотаций листа — `ValidateEnv::annotationIds`), `resolve` (этап обновления:
+`Tables` — до компоновки, `Dimensions`, `Marks`, `Positions`; порядок внутри этапа — `resolveOrder`),
+`render` (слот вывода: `Underlays` — до видов, `Marks`, `Tables` — стопка таблиц в правом верхнем
+углу, `Positions`; порядок — `renderOrder`), `collectIds`, `eraseByView` (элементы уходят вместе с
+видом), `eraseById`. Файл формата, `validate()`, фазы `update` 3, 5, 6, 7 и `render()` обходят реестр,
+не называя виды; общее для знаков на рёбрах — `items/edge_placement.cpp`. Для редактора есть общий
+доступ без внутренних заголовков: `include/bendcore/drawing_v2/sheet_items.hpp` (`sheetItemIds`,
+`eraseSheetItemsOfViews`, `eraseSheetItem`), им пользуются привязки WASM. CMake берёт `items/*.cpp`
+по маске, поэтому новый вид — это новый файл в `items/` и одна строка в `registry.cpp`
+(объявление `extern const SheetItemKind …Kind;` и запись в списке). Автоматические позиции видов
+(`ViewDef::autoBalloons`) видом листа не являются: они считаются из видов (фаза 7, `updateAutoPositions`).
+Описание элементов для редактора (`describe`) остаётся в привязках WASM (`src/wasm/`), где
+собирается JSON листа вместе с результатами обновления.
+
+Проверено пробным видом (удалён): добавление вида потребовало ровно двух файлов — нового `items/probe.cpp` и
+`items/registry.cpp` (перекомпилированы они двое, затем сборка библиотеки).
+
+Тест: `tests/drawing_v2/test_drawing_document_registry.cpp` — каждый вид записан, прочитан, удалён
+вместе с видом и по id, возвращён отменой; общее пространство id.
+
 `DrawingDocument::update` — каркас и десять закрытых методов-фаз `update*(UpdateCtx&, SheetCtx&)`,
 которые по очереди выполняются для каждого листа: `UpdateCtx` — состояние всего обновления
 (снимок модели, кэш, отчёт, привязка, спецификация, буквы обозначений), `SheetCtx` — то, что
