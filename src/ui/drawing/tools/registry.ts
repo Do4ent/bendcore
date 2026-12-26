@@ -1,0 +1,28 @@
+// Registry of the drawing editor tools: one entry per tool. A new tool is a ToolDef in one of the
+// files of this directory, a line in TOOLS below, its name in the type Tool (sheetGeometry.ts) and
+// a button in the ribbon (drawingRibbon.ts); the editor page does not change (docs/ui/DRAWING_UI.md,
+// "Tools").
+
+import { balloonTool, threadTool } from './annotationTools';
+import { baselineTool, chainTool, dimensionTool } from './dimensionTools';
+import { datumTool, roughnessTool, toleranceTool } from './markTools';
+import { selectTool } from './selectTool';
+import { detailTool, localSectionTool, sectionTool } from './viewTools';
+import type { DrawingTool, ToolDef } from './toolTypes';
+
+export const TOOLS: Record<DrawingTool, ToolDef> = {
+  select: selectTool,
+  dimension: dimensionTool,
+  chain: chainTool,
+  baseline: baselineTool,
+  roughness: roughnessTool,
+  tolerance: toleranceTool,
+  datum: datumTool,
+  balloon: balloonTool,
+  thread: threadTool,
+  section: sectionTool,
+  localSection: localSectionTool,
+  detail: detailTool,
+};
+
+export const TOOL_ICONS = Object.fromEntries(Object.values(TOOLS).map((d) => [d.id, d.icon])) as Record<DrawingTool, string>;

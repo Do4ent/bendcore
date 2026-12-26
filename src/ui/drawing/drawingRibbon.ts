@@ -5,36 +5,12 @@
 
 import type { ChangeEvent, ReactNode, Ref } from 'react';
 import type { MessageKey, Translate } from '../app/i18n';
+import type { DrawingTool } from './tools/toolTypes';
+import { TOOL_ICONS } from './tools/registry';
 import type { RibbonCommand, RibbonItem, RibbonTab } from '../app/ribbonModel';
 
-export type DrawingTool =
-  | 'select'
-  | 'dimension'
-  | 'chain'
-  | 'baseline'
-  | 'roughness'
-  | 'tolerance'
-  | 'datum'
-  | 'balloon'
-  | 'thread'
-  | 'section'
-  | 'localSection'
-  | 'detail';
-
-export const TOOL_ICONS: Record<DrawingTool, string> = {
-  select: 'select',
-  dimension: 'dimension-linear',
-  chain: 'dimension-chain',
-  baseline: 'dimension-baseline',
-  roughness: 'roughness',
-  tolerance: 'form-tolerance',
-  datum: 'datum',
-  balloon: 'balloon',
-  thread: 'dimension-thread',
-  section: 'view-section',
-  localSection: 'view-local-section',
-  detail: 'view-detail',
-};
+export type { DrawingTool } from './tools/toolTypes';
+export { TOOL_ICONS } from './tools/registry';
 
 export type ProjectedSide = 'top' | 'left' | 'right' | 'bottom' | 'rear';
 

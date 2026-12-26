@@ -1,0 +1,191 @@
+// Registry of the drawing editor tools (src/ui/drawing/tools, docs/ui/DRAWING_UI.md, "Tools"):
+// every tool of the ribbon has an entry, the entries send the kernel calls the editor used to send
+// itself (dimensions, marks, views), react to the Enter key and to clicks on the sheet, and show
+// their options panel.
+
+import React from 'react';
+import { render, screen, fireEvent } from '@testing-library/react';
+import { TOOLS, TOOL_ICONS } from '../tools/registry';
+import { defaultToolParams } from '../tools/toolTypes';
+import type { Drawing, ToolContext } from '../tools/toolTypes';
+import { emptyOutline, emptyPicks } from '../sheetGeometry';
+import type { PickState } from '../sheetGeometry';
+import { translate } from '../../app/i18n';
+import type { MessageKey } from '../../app/i18n';
+import type { PictureView, SheetPicture } from '../../../wasm/bendcore_drawing_api.mjs';
+
+const ALL = ['select', 'dimension', 'chain', 'baseline', 'roughness', 'tolerance', 'datum', 'balloon', 'thread', 'section', 'localSection', 'detail'];
+
+interface Call {
+  method: string;
+  args: unknown[];
+}
+
+function context(over: Partial<ToolContext> = {}) {
+  const calls: Call[] = [];
+  const labels: string[] = [];
+  const messages: string[] = [];
+  const drawing = new Proxy(
+    {},
+    {
+      get: (_t, method: string) => (...args: unknown[]) => {
+        calls.push({ method, args });
+        return Promise.resolve({});
+      },
+    },
+  ) as unknown as Drawing;
+  const ctx: ToolContext = {
+    t: (key: MessageKey, params) => translate('en', key, params),
+    sheetId: 'S1',
+    picture: null,
+    params: defaultToolParams('A'),
+    setParams: () => undefined,
+    pickState: emptyPicks,
+    outline: emptyOutline,
+    setOutline: () => undefined,
+    setMessage: (m) => messages.push(m),
+    run: (label, action) => {
+      labels.push(label);
+      void action(drawing);
+      return Promise.resolve(true);
+    },
+    ...over,
+  };
+  return { ctx, calls, labels, messages };
+}
+
+const picked = (n: number): PickState => ({
+  picks: Array.from({ length: n }, (_, i) => ({ view: 'V1', index: i + 3, type: 'line' as const })),
+  ready: true,
+  message: null,
+});
+
+const view = {
+  id: 'V1',
+  anchor: [100, 100],
+  factor: 1,
+  frame: { right: [1, 0, 0], up: [0, 0, 1] },
+  bounds: { minX: 0, minY: 0, maxX: 200, maxY: 200 },
+} as unknown as PictureView;
+
+describe('tool registry', () => {
+  test('one entry per tool of the ribbon, the id is the key, the icon is listed', () => {
+    expect(Object.keys(TOOLS).sort()).toEqual([...ALL].sort());
+    for (const id of ALL) {
+      expect(TOOLS[id as keyof typeof TOOLS].id).toBe(id);
+      expect(TOOL_ICONS[id as keyof typeof TOOL_ICONS]).toBe(TOOLS[id as keyof typeof TOOLS].icon);
+      expect(TOOLS[id as keyof typeof TOOLS].icon.length).toBeGreaterThan(0);
+    }
+  });
+
+  test('every tool shows its options panel', () => {
+    for (const id of ALL) {
+      const { ctx } = context();
+      const { container, unmount } = render(<div>{TOOLS[id as keyof typeof TOOLS].options(ctx)}</div>);
+      expect(container.textContent).not.toBe('');
+      unmount();
+    }
+  });
+});
+
+describe('tools of the picked edges', () => {
+  test('dimension: picks go to addDimension with the offset; Enter needs a complete input', () => {
+    const circle: PickState = { picks: [{ view: 'V1', index: 3, type: 'circle' }], ready: false, message: null };
+    const { ctx, calls, labels } = context({ pickState: circle });
+    TOOLS.dimension.onEnter?.(ctx); // a circle dimensions itself
+    expect(calls.map((c) => c.method)).toEqual(['addDimension']);
+    expect(labels).toHaveLength(1);
+    const empty = context({ pickState: picked(1) }); // a straight edge needs a second pick
+    TOOLS.dimension.onEnter?.(empty.ctx);
+    expect(empty.calls).toEqual([]);
+    const two = context();
+    TOOLS.dimension.createFromPicks?.(two.ctx, picked(2));
+    expect(two.calls[0]).toEqual({ method: 'addDimension', args: ['S1', 'V1', [3, 4], { offset: 10 }] });
+  });
+
+  test('chain and baseline: addDimensionGroup with the mode and the spacing', () => {
+    for (const mode of ['chain', 'baseline'] as const) {
+      const { ctx, calls } = context();
+      TOOLS[mode].createFromPicks?.(ctx, picked(3));
+      expect(calls[0]).toEqual({ method: 'addDimensionGroup', args: ['S1', 'V1', [3, 4, 5], { mode, offset: 10, spacing: 7 }] });
+    }
+  });
+
+  test('the baseline button waits for the spacing of at least 7 mm', () => {
+    const params = { ...defaultToolParams('A'), groupSpacing: '5' };
+    const { ctx } = context({ params, pickState: picked(3) });
+    render(<div>{TOOLS.baseline.options(ctx)}</div>);
+    expect((screen.getByTestId('group-create') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  test('roughness, tolerance and datum send the first pick with the typed options', () => {
+    const r = context();
+    TOOLS.roughness.createFromPicks?.(r.ctx, picked(1));
+    expect(r.calls[0]).toEqual({ method: 'addRoughness', args: ['S1', 'V1', 3, { method: 'materialRemoval', parameter: 'Ra', value: '3,2' }] });
+    const tol = context({ params: { ...defaultToolParams('A'), tol: { characteristic: 'parallelism', tolerance: '0,02', datums: 'A, B;C' } } });
+    TOOLS.tolerance.createFromPicks?.(tol.ctx, picked(1));
+    expect(tol.calls[0]).toEqual({
+      method: 'addTolerance',
+      args: ['S1', 'V1', 3, { characteristic: 'parallelism', tolerance: '0,02', datums: ['A', 'B', 'C'] }],
+    });
+    const d = context({ params: { ...defaultToolParams('A'), datumLetter: 'B' } });
+    TOOLS.datum.createFromPicks?.(d.ctx, picked(1));
+    expect(d.calls[0]).toEqual({ method: 'addDatum', args: ['S1', 'V1', 3, 'B'] });
+  });
+
+  test('the options of a tool are changed through setParams', () => {
+    const patches: unknown[] = [];
+    const { ctx } = context({ setParams: (p) => patches.push(p) });
+    render(<div>{TOOLS.dimension.options(ctx)}</div>);
+    fireEvent.change(screen.getByDisplayValue('10'), { target: { value: '12' } });
+    expect(patches).toEqual([{ dimOffset: '12' }]);
+  });
+});
+
+describe('tools of the sheet clicks', () => {
+  test('detail: a click on a view makes the detail view, a click outside only says so', () => {
+    const { ctx, calls, messages } = context();
+    TOOLS.detail.onSheetClick?.(ctx, [110, 120], null);
+    expect(calls).toEqual([]);
+    expect(messages).toHaveLength(1);
+    TOOLS.detail.onSheetClick?.(ctx, [110, 120], view);
+    expect(calls[0].method).toBe('addView');
+    expect(calls[0].args[1]).toMatchObject({ kind: 'detail', parent: 'V1', detailRadius: 10 });
+  });
+
+  test('thread: the note carries the tolerance field and the leader flag', () => {
+    const { ctx, calls } = context({ params: { ...defaultToolParams('A'), threadTol: ' 6g ', threadLeader: true } });
+    TOOLS.thread.onSheetClick?.(ctx, [5, 6], view);
+    expect(calls[0]).toEqual({ method: 'addThreadNote', args: ['S1', 'V1', { at: [5, 6], toleranceField: '6g', leader: true }] });
+  });
+
+  test('balloon: without a picked leader edge the help is shown', () => {
+    const { ctx, calls, messages } = context();
+    TOOLS.balloon.onSheetClick?.(ctx, [5, 6], view);
+    expect(calls).toEqual([]);
+    expect(messages).toEqual([translate('en', 'drawing.help.balloon')]);
+  });
+
+  test('section: simple mode sends a section at the click, stepped mode collects the points', () => {
+    const simple = context();
+    TOOLS.section.onSheetClick?.(simple.ctx, [110, 120], view);
+    expect(simple.calls[0].method).toBe('addView');
+    expect(simple.calls[0].args[1]).toMatchObject({ kind: 'section', parent: 'V1', markView: 'V1', side: 'leftOf' });
+    const outlines: unknown[] = [];
+    const stepped = context({ params: { ...defaultToolParams('A'), sectionMode: 'stepped' }, setOutline: (o) => outlines.push(o) });
+    TOOLS.section.onSheetClick?.(stepped.ctx, [110, 120], view);
+    expect(stepped.calls).toEqual([]);
+    expect(outlines).toEqual([{ points: [[110, 120]], closed: false }]);
+    expect(TOOLS.section.usesOutline?.(stepped.ctx.params)).toBe(true);
+    expect(TOOLS.section.usesOutline?.(simple.ctx.params)).toBe(false);
+    expect(TOOLS.localSection.usesOutline?.(simple.ctx.params)).toBe(true);
+  });
+
+  test('local section: fewer than three points are refused with the help text', () => {
+    const picture = { views: [view] } as unknown as SheetPicture;
+    const { ctx, calls, messages } = context({ picture, outline: { points: [[110, 120]], closed: false } });
+    TOOLS.localSection.onEnter?.(ctx);
+    expect(calls).toEqual([]);
+    expect(messages).toEqual([translate('en', 'drawing.help.localSection')]);
+  });
+});

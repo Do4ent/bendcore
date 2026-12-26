@@ -378,6 +378,9 @@ struct ViewDef {
     // пусто — по материалу детали (hatchMaterialOf: свойства документа детали, графа «Материал»
     // листа; у сборки — материал каждой детали).
     std::optional<views::HatchMaterial> hatchMaterial;
+    // Index into DrawingDocument::models(): the model this view shows (format v4; always 0 while
+    // a document holds a single model).
+    std::size_t model = 0;
 };
 
 // Размер на виде. Ссылки — ModelRef::persistent (имя + сигнатура); индекс вычисляется при
@@ -687,16 +690,27 @@ struct StalenessReport {
 
 // ---------------------------------------------------------------- документ
 
+// Working state of DrawingDocument::update (document/document_internal.hpp): the model-wide part and
+// the part of the sheet being computed. Private phases below share them.
+struct UpdateCtx;
+struct SheetCtx;
+
 class DrawingDocument {
 public:
     // Версия 2: модель — объект {kind, path, resultHash, revision, properties}, формат листа —
     // объект; версия 1 (миграция при чтении): модель — строка пути + "modelKind", формат —
     // строка «A3L»/«A4P», ссылки размеров — только имена.
     // v3 - settings.assemblyExplode: the exploded view of an assembly drawing.
-    static constexpr int kFormatVersion = 3;
+    // v4 - models[]: the list of linked models (exactly one entry is accepted); the writer also keeps "model"
+    // (= models[0]) for older readers; ViewDef::model is an index into the list.
+    static constexpr int kFormatVersion = 4;
 
-    ModelLink& model() { return model_; }
-    const ModelLink& model() const { return model_; }
+    // The main model, models()[0].
+    ModelLink& model() { return models_.front(); }
+    const ModelLink& model() const { return models_.front(); }
+    // All linked models; validate() accepts exactly one entry (the format already stores a list).
+    std::vector<ModelLink>& models() { return models_; }
+    const std::vector<ModelLink>& models() const { return models_; }
     DrawingSettings& settings() { return settings_; }
     const DrawingSettings& settings() const { return settings_; }
     std::vector<SheetDef>& sheets() { return sheets_; }
@@ -804,9 +818,24 @@ public:
     static Result<DrawingDocument> loadFile(const std::string& path, int* loadedVersion = nullptr);
 
 private:
-    ModelLink model_;
+    std::vector<ModelLink> models_ = std::vector<ModelLink>(1);
     DrawingSettings settings_;
     std::vector<SheetDef> sheets_;
+    // Phases of update(), one sheet at a time (document_views / document_layout / document_annotations):
+    // sheet format and zones; 1 view orientations; 2 HLR requests and sections; bend/hole tables;
+    // 3 layout and scales; 4 computed views; 5 dimensions; 6 roughness, tolerances, datums;
+    // 7 positions (manual, then automatic), tables, notes; 8 title block.
+    Status updateSheetBegin(UpdateCtx& u, SheetCtx& c);
+    Status updateOrientations(UpdateCtx& u, SheetCtx& c);
+    Status updateViewRequests(UpdateCtx& u, SheetCtx& c);
+    Status updateTables(UpdateCtx& u, SheetCtx& c);
+    Status updateLayout(UpdateCtx& u, SheetCtx& c);
+    Status updateComputedViews(UpdateCtx& u, SheetCtx& c);
+    Status updateDimensions(UpdateCtx& u, SheetCtx& c);
+    Status updateMarks(UpdateCtx& u, SheetCtx& c);
+    Status updatePositions(UpdateCtx& u, SheetCtx& c);
+    Status updateAutoPositions(UpdateCtx& u, SheetCtx& c);
+    Status updateTitleBlock(UpdateCtx& u, SheetCtx& c);
     // Вычисленное состояние (не сохраняется).
     std::vector<ComputedSheet> computed_;
     std::map<std::uint64_t, std::shared_ptr<const views::SectionView>> sectionCache_;
@@ -826,7 +855,7 @@ private:
 struct DrawingEditState {
     std::vector<SheetDef> sheets;
     DrawingSettings settings;
-    ModelProperties properties;
+    std::vector<ModelProperties> properties;  // properties of every models()[i], in order
 };
 DrawingEditState captureEditState(const DrawingDocument& doc);
 void restoreEditState(DrawingDocument& doc, const DrawingEditState& state);

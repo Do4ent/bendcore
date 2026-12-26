@@ -8,9 +8,51 @@
 - Заголовок: `include/bendcore/drawing_v2/drawing_document.hpp`, пространство имён
   `bendcore::drawing_v2::document`.
 - Исходники: `src/drawing_v2/document/` — `model_snapshot.cpp` (снимки модели, загрузка по
-  пути), `drawing_document.cpp` (проверка, обновление, компоновка, вывод листов),
-  `serialization.cpp` (формат файла, миграция), `specification_document.cpp` (спецификация,
-  экспорт комплекта).
+  пути), `drawing_document.cpp` (обмен позициями и размерами, свёрнутые методы документа),
+  `document_update.cpp` (каркас `update`: подготовка по модели, цикл по листам, отчёт),
+  `document_views.cpp` (фазы листа 1–2 и 4: формат листа и зоны, ориентации, запросы HLR и
+  разрезы, вычисленные виды), `document_layout.cpp` (таблицы гибов и отверстий, компоновка и
+  масштабы ГОСТ 2.302, основная надпись), `document_annotations.cpp` (фазы 5–7: размеры,
+  шероховатость, допуски, базы, позиции), `document_validate.cpp` (проверка определений),
+  `document_render.cpp` (вывод листов), `document_internal.hpp` (внутренние помощники и
+  контексты `UpdateCtx`/`SheetCtx`, не часть API), `serialization.cpp` (формат файла, миграция,
+  спецификация), `serialization_views.cpp` (виды в файле), `serialization_items.cpp` (элементы
+  листа в файле), `serialization_common.hpp` (общие помощники формата),
+  `specification_document.cpp` (спецификация, экспорт комплекта).
+
+## Виды элементов листа (реестр)
+
+Элементы листа — размеры, знаки шероховатости, допуски и базы, позиции, размеры резьбы, таблицы гибов,
+отверстий и зубчатого венца, подложки — описаны реестром `SheetItemKind`
+(`src/drawing_v2/document/items/item_kind.hpp`): по файлу на вид в `items/` (`dimensions.cpp`,
+`roughness.cpp`, `tolerances.cpp`, `datums.cpp`, `balloons.cpp`, `thread_notes.cpp`, `gear_table.cpp`,
+`bend_table.cpp`, `hole_tables.cpp`, `underlays.cpp`) и единственный общий файл `items/registry.cpp` —
+список видов и обходы. Запись вида: ключ в объекте листа файла, `toJson`/`fromJson`, `validate`
+(общее пространство id аннотаций листа — `ValidateEnv::annotationIds`), `resolve` (этап обновления:
+`Tables` — до компоновки, `Dimensions`, `Marks`, `Positions`; порядок внутри этапа — `resolveOrder`),
+`render` (слот вывода: `Underlays` — до видов, `Marks`, `Tables` — стопка таблиц в правом верхнем
+углу, `Positions`; порядок — `renderOrder`), `collectIds`, `eraseByView` (элементы уходят вместе с
+видом), `eraseById`. Файл формата, `validate()`, фазы `update` 3, 5, 6, 7 и `render()` обходят реестр,
+не называя виды; общее для знаков на рёбрах — `items/edge_placement.cpp`. Для редактора есть общий
+доступ без внутренних заголовков: `include/bendcore/drawing_v2/sheet_items.hpp` (`sheetItemIds`,
+`eraseSheetItemsOfViews`, `eraseSheetItem`), им пользуются привязки WASM. CMake берёт `items/*.cpp`
+по маске, поэтому новый вид — это новый файл в `items/` и одна строка в `registry.cpp`
+(объявление `extern const SheetItemKind …Kind;` и запись в списке). Автоматические позиции видов
+(`ViewDef::autoBalloons`) видом листа не являются: они считаются из видов (фаза 7, `updateAutoPositions`).
+Описание элементов для редактора (`describe`) остаётся в привязках WASM (`src/wasm/`), где
+собирается JSON листа вместе с результатами обновления.
+
+Проверено пробным видом (удалён): добавление вида потребовало ровно двух файлов — нового `items/probe.cpp` и
+`items/registry.cpp` (перекомпилированы они двое, затем сборка библиотеки).
+
+Тест: `tests/drawing_v2/test_drawing_document_registry.cpp` — каждый вид записан, прочитан, удалён
+вместе с видом и по id, возвращён отменой; общее пространство id.
+
+`DrawingDocument::update` — каркас и десять закрытых методов-фаз `update*(UpdateCtx&, SheetCtx&)`,
+которые по очереди выполняются для каждого листа: `UpdateCtx` — состояние всего обновления
+(снимок модели, кэш, отчёт, привязка, спецификация, буквы обозначений), `SheetCtx` — то, что
+фаза оставляет следующим (рамки видов, результаты HLR, раскладка, области листа). Порядок
+постановки запросов `ViewCache::request` и потребления результатов тот же, что до разреза.
 - Сборка: `cmake/drawing_document.cmake`, цель `bendcore_drawing_document` (зависит от
   `bendcore_drawing_annotations`; только при `BENDCORE_WITH_OCCT=ON`). nlohmann/json (MIT) —
   только для формата файла.
@@ -341,18 +383,33 @@ model.properties}` и возвращают название правки; пос
 не удался, обратный шаг возвращает прежнее состояние). Новая правка очищает повтор, глубина —
 `limit` (100 в модуле WASM), старые записи отбрасываются. Модель (параметры детали, состав
 сборки) в эту историю не входит; изменения модели (параметры, ячейка таблицы, обновление по
-модели) добавляет в неё модуль WASM (`ModelStep`, `src/wasm/drawing_bindings.cpp`; тест «undo and
+модели) добавляет в неё модуль WASM (`ModelStep`, `src/wasm/drawing/`; тест «undo and
 redo with the model» в `tests/wasm/drawing_document.test.mjs`). Сам документ чертежа историю не
 хранит; в файл приложения её дописывает оболочка (`docs/ui/APP_SHELL.md`).
 
 Вид «Развёртка» (`ViewKind::Flat`), таблица гибов (`SheetDef::bendTable`) и таблицы отверстий
-(`SheetDef::holeTables`) — `SHEET_METAL_VIEWS.md`. В файле (версия остаётся 2, поля необязательны):
+(`SheetDef::holeTables`) — `SHEET_METAL_VIEWS.md`. В файле (поля необязательны):
 вид `kind: "flat"` с `flatRotation`, `flatFlip`, `bendLines`; лист — `bendTable {view}` и `holeTables`;
 размер резьбы — `leader`, `leaderLength`. `ModelSnapshot::flat` — развёртка листовой детали.
 
 ## Формат файла
 
-JSON, `"format": "bendcore-drawing"`, `"version": 3` (`DrawingDocument::kFormatVersion`). Версия 3
+JSON, `"format": "bendcore-drawing"`, `"version": 4` (`DrawingDocument::kFormatVersion`).
+Версия 4 вводит список моделей `models[]` (`DrawingDocument::models()`, `ModelLink`) и индекс
+модели вида `ViewDef::model` (в файле — необязательный ключ `"model"` вида, 0 по умолчанию;
+в файле версии < 4 он отвергается). Писатель пишет ОДНОВРЕМЕННО `"model"` (= `models[0]`) и
+`"models": [...]` — файл читают и предыдущие версии программы. Читатель — три ветки: версия 1 —
+путь строкой и `modelKind`; версии 2–3 — объект `model`; версия ≥ 4 — `models[]`, а при его
+отсутствии — `model`. Если в файле версии ≥ 4 есть оба ключа, `model` читается (и проверяется)
+как `models[0]`: писатель держит их равными, ручная правка основной модели не теряется.
+**Правило (решение проверяющего):** при наличии обоих ключей в файле версии ≥ 4 `model` перекрывает
+`models[0]`; писатель всегда пишет оба ключа одинаковыми (`model` ≡ `models[0]`).
+`model()` — основная модель, `models()[0]`. Пока допускается ровно одна запись: `validate()`
+отвергает `models.size() != 1` и индекс вида вне списка. Отмена и повтор (`DrawingEditState`)
+хранят свойства изделия каждой записи списка. Писатель всегда пишет текущую версию (не наименьшую
+подходящую); файл новее `kFormatVersion` отвергается как `Unsupported`.
+Фикстуры миграции v1–v3 — `tests/drawing_v2/fixtures/`, тест
+`tests/drawing_v2/test_drawing_document_migration.cpp`. Версия 3
 добавляет `settings.assemblyExplode` — разнесённый вид сборочного чертежа:
 
 ```json
@@ -365,9 +422,10 @@ JSON, `"format": "bendcore-drawing"`, `"version": 3` (`DrawingDocument::kFormatV
 Файлы v1 и v2 читаются (сборка показана собранной). Пример остального файла:
 
 ```json
-{"format": "bendcore-drawing", "version": 3,
+{"format": "bendcore-drawing", "version": 4,
  "model": {"kind": "part", "path": "bracket.json", "resultHash": "9f3c…", "revision": 2,
            "properties": {"designation": "РД.10.001", "name": "Кронштейн", "material": "Сталь 20", "density": 7850}},
+ "models": [{"kind": "part", "path": "bracket.json", "resultHash": "9f3c…", "revision": 2, "properties": {…}}],
  "settings": {"lineThickness": 0.5, "projection": "firstAngle", "viewGap": 30, "margin": 15,
               "maxScale": [5, 1], "reducedAxonometry": true, "textFont": "gost2304"},
  "sheets": [{"id": "S1", "format": {"base": "A3", "multiplier": 1, "orientation": "landscape"},

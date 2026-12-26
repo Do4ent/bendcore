@@ -1,0 +1,281 @@
+// Drawing WebAssembly module: views (docs/ui/DRAWING_UI.md).
+
+#include "drawing_internal.hpp"
+
+namespace dw {
+
+void flatApply(dd::ViewDef& v, const json& j) {
+    if (j.contains("flatRotation")) {
+        const int deg = static_cast<int>(std::lround(numOr(j, "flatRotation", 0.0)));
+        if (deg % 90 != 0) throw InputError("flatRotation must be a multiple of 90 degrees");
+        v.flatRotation = ((deg % 360) + 360) % 360;
+    }
+    if (j.contains("flatFlip")) v.flatFlip = boolOr(j, "flatFlip", false);
+    if (j.contains("bendLines")) v.bendLines = boolOr(j, "bendLines", true);
+}
+
+// Orientation of a base view from a standard view name relative to the default front view.
+void orientBase(dd::ViewDef& v, const json& j) {
+    if (j.contains("toward") || j.contains("right")) {
+        v.toward = vec3From(need(j, "toward"), "toward");
+        v.right = vec3From(need(j, "right"), "right");
+        return;
+    }
+    const vw::StandardView sv = j.contains("standard") ? enumFrom(j.at("standard"), kStandard, "standard view") : vw::StandardView::Front;
+    const vw::ViewFrame f = vw::standardFrame(vw::defaultFrontFrame(), sv);
+    v.toward = f.toward;
+    v.right = f.right;
+}
+
+std::string addView(std::uint32_t handle, std::string sheetId, std::string text) {
+    return guarded([&]() -> json {
+        Session& s = session(handle);
+        const json j = parseArg(text, "view");
+        return transaction(s, "addView", [&]() -> json {
+            dd::SheetDef& sd = sheetOf(s, sheetId);
+            dd::ViewDef v;
+            v.kind = enumFrom(need(j, "kind"), kViewKinds, "view kind");
+            v.id = strOr(j, "id");
+            if (v.id.empty()) v.id = freshId(s.doc, "V");
+            v.parent = strOr(j, "parent");
+            v.hidden = boolOr(j, "hidden", true);
+            v.centerLines = boolOr(j, "centerLines", true);
+            v.welds = boolOr(j, "welds", true);
+            v.autoBalloons = boolOr(j, "autoBalloons", false);
+            if (j.contains("scale")) v.scale = scaleFrom(j.at("scale"));
+            if (j.contains("position") && !j.at("position").is_null()) v.position = point2From(j.at("position"), "position");
+            if (v.parent.empty() && v.kind != dd::ViewKind::Base && v.kind != dd::ViewKind::Flat) {
+                // Default parent: the base view of the sheet.
+                for (const auto& o : sd.views)
+                    if (o.kind == dd::ViewKind::Base) v.parent = o.id;
+                if (v.parent.empty()) throw InputError("add a base view first");
+            }
+            switch (v.kind) {
+                case dd::ViewKind::Base:
+                    for (const auto& o : sd.views)
+                        if (o.kind == dd::ViewKind::Base) throw InputError("sheet '" + sd.id + "' already has a base view");
+                    orientBase(v, j);
+                    break;
+                case dd::ViewKind::Projected:
+                    if (j.contains("standard")) {
+                        // Standard view relative to the base view: side by GOST 2.305 placement.
+                        const vw::StandardView st = enumFrom(j.at("standard"), kStandard, "standard view");
+                        auto side = vw::standardPlacement(st, s.doc.settings().projection);
+                        if (!side) throw InputError("the front view is the base view, not a projected one");
+                        std::string base;
+                        for (const auto& o : sd.views)
+                            if (o.kind == dd::ViewKind::Base) base = o.id;
+                        if (base.empty()) throw InputError("add a base view first");
+                        if (st == vw::StandardView::Rear) {
+                            // Beside the left (first angle) or right (third angle) view.
+                            const vw::StandardView next = s.doc.settings().projection == vw::ProjectionMethod::FirstAngle
+                                                              ? vw::StandardView::Left : vw::StandardView::Right;
+                            const vw::SheetSide ns = *vw::standardPlacement(next, s.doc.settings().projection);
+                            std::string neighbour;
+                            for (const auto& o : sd.views)
+                                if (o.kind == dd::ViewKind::Projected && o.parent == base && o.side && *o.side == ns) neighbour = o.id;
+                            if (neighbour.empty()) throw InputError("the rear view is placed beside the " + enumName(next, kStandard) + " view: add it first");
+                            v.parent = neighbour;
+                        } else {
+                            v.parent = base;
+                        }
+                        v.side = *side;
+                    } else {
+                        v.side = enumFrom(need(j, "side"), kSides, "side");
+                    }
+                    for (const auto& o : sd.views)
+                        if (o.parent == v.parent && o.side && *o.side == *v.side && inGroup(o))
+                            throw InputError("view '" + o.id + "' already stands " + enumName(*v.side, kSides) + " '" + v.parent + "'");
+                    break;
+                case dd::ViewKind::Axonometric:
+                    if (j.contains("axonometry")) v.axonometry = enumFrom(j.at("axonometry"), kAxo, "axonometry");
+                    break;
+                case dd::ViewKind::Section: {
+                    v.planePoint = vec3From(need(j, "planePoint"), "planePoint");
+                    if (j.contains("sectionKind")) v.sectionKind = enumFrom(j.at("sectionKind"), kSecKinds, "section kind");
+                    v.markView = strOr(j, "markView", v.parent);
+                    if (j.contains("stepPoints")) {
+                        if (!j.at("stepPoints").is_array()) throw InputError("stepPoints must be an array of [x, y, z]");
+                        for (const json& p : j.at("stepPoints")) v.stepPoints.push_back(vec3From(p, "stepPoints[]"));
+                    }
+                    if (j.contains("side") && !j.at("side").is_null()) v.side = enumFrom(j.at("side"), kSides, "side");
+                    else orientBase(v, j);
+                    break;
+                }
+                case dd::ViewKind::Detail:
+                    v.detailCenter = point2From(need(j, "detailCenter"), "detailCenter");
+                    v.detailRadius = numOr(j, "detailRadius", 0.0);
+                    if (v.detailRadius <= 0) throw InputError("detailRadius must be > 0");
+                    break;
+                case dd::ViewKind::Flat:
+                    // A flat pattern of a sheet metal part: no parent, no projection relation.
+                    flatApply(v, j);
+                    break;
+                case dd::ViewKind::Auxiliary: {
+                    // Direction: toward (model, to the viewer) or the arrow angle on the parent view
+                    // (degrees counter-clockwise from the parent's x axis; the sight lies in its plane).
+                    v.rotated = boolOr(j, "rotated", false);
+                    if (j.contains("toward")) {
+                        v.toward = vec3From(j.at("toward"), "toward");
+                    } else {
+                        const double deg = numOr(j, "arrowAngle", std::nan(""));
+                        if (!std::isfinite(deg)) throw InputError("an auxiliary view needs toward or arrowAngle");
+                        const dd::ComputedView* parent = nullptr;
+                        for (const auto& cs : s.doc.computedSheets())
+                            if (cs.id == sd.id)
+                                for (const auto& cv : cs.views)
+                                    if (cv.id == v.parent) parent = &cv;
+                        if (!parent) throw InputError("view '" + v.parent + "' is not computed yet");
+                        const vw::ViewFrame& pf = parent->sheetView.view.frame;
+                        const double a = deg * 3.14159265358979323846 / 180.0;
+                        const vw::Vec3 sight = std::cos(a) * pf.right + std::sin(a) * pf.up();
+                        v.toward = -1.0 * sight;
+                    }
+                    break;
+                }
+            }
+            const std::string id = v.id;
+            sd.views.push_back(std::move(v));
+            return {{"id", id}};
+        });
+    });
+}
+
+// Views and annotations that depend on view id (children, section marks, annotations).
+void collectDependents(const dd::SheetDef& sd, const std::string& id, std::set<std::string>& out) {
+    out.insert(id);
+    for (const auto& v : sd.views)
+        if (!out.count(v.id) && (v.parent == id || v.markView == id)) collectDependents(sd, v.id, out);
+}
+
+std::string removeView(std::uint32_t handle, std::string sheetId, std::string viewId) {
+    return guarded([&]() -> json {
+        Session& s = session(handle);
+        return transaction(s, "removeView", [&]() -> json {
+            dd::SheetDef& sd = sheetOf(s, sheetId);
+            bool found = false;
+            for (const auto& v : sd.views) found = found || v.id == viewId;
+            if (!found) throw InputError("unknown view '" + viewId + "'");
+            std::set<std::string> gone;
+            collectDependents(sd, viewId, gone);
+            std::erase_if(sd.views, [&](const dd::ViewDef& v) { return gone.count(v.id) > 0; });
+            dd::eraseSheetItemsOfViews(sd, gone);
+            return {{"removed", std::vector<std::string>(gone.begin(), gone.end())}};
+        });
+    });
+}
+
+// Moves a view so that the centre of its sheet bounds lands at (x, y). A view in projection
+// relation moves its whole group (the base view position): the relation is kept by construction.
+std::string moveView(std::uint32_t handle, std::string sheetId, std::string viewId, double x, double y) {
+    return guarded([&]() -> json {
+        Session& s = session(handle);
+        if (!std::isfinite(x) || !std::isfinite(y)) throw InputError("view position must be finite");
+        return transaction(s, "moveView", [&]() -> json {
+            dd::SheetDef& sd = sheetOf(s, sheetId);
+            const dd::ComputedSheet& cs = computedSheetOf(s, sheetId);
+            const dd::ComputedView& cv = computedViewOf(cs, viewId);
+            const vw::Box2 b = cv.sheetView.sheetBounds();
+            const double dx = x - 0.5 * (b.minX + b.maxX), dy = y - 0.5 * (b.minY + b.maxY);
+            dd::ViewDef* target = nullptr;
+            for (auto& v : sd.views)
+                if (v.id == viewId) target = &v;
+            std::string moved = viewId;
+            if (inGroup(*target)) {
+                // Centre of the group (base position): the current centre of all group views.
+                vw::Box2 all;
+                for (const dd::ComputedView& o : cs.views) {
+                    if (!inGroup(o.def)) continue;
+                    const vw::Box2 ob = o.sheetView.sheetBounds();
+                    all.add({ob.minX, ob.minY});
+                    all.add({ob.maxX, ob.maxY});
+                }
+                for (auto& v : sd.views) {
+                    if (v.kind != dd::ViewKind::Base) continue;
+                    const dv::Point2 c = v.position ? *v.position : dv::Point2{0.5 * (all.minX + all.maxX), 0.5 * (all.minY + all.maxY)};
+                    v.position = dv::Point2{c.x + dx, c.y + dy};
+                    moved = v.id;
+                }
+            } else {
+                // A view outside the projection link goes where it is dropped, not limited by its
+                // auto-layout cell; the position is the centre of the picture with the room of its
+                // label ("A-A") above, so the picture's centre lands at (x, y).
+                const double room = target->kind == dd::ViewKind::Axonometric ? 0.0 : dd::kViewLabelRoom;
+                target->position = dv::Point2{x, y + room / 2.0};
+            }
+            return {{"moved", moved}, {"group", inGroup(*target)}};
+        });
+    });
+}
+
+std::string setView(std::uint32_t handle, std::string sheetId, std::string viewId, std::string text) {
+    return guarded([&]() -> json {
+        Session& s = session(handle);
+        const json j = parseArg(text, "view");
+        return transaction(s, "setView", [&]() -> json {
+            dd::SheetDef& sd = sheetOf(s, sheetId);
+            dd::ViewDef* v = nullptr;
+            for (auto& o : sd.views)
+                if (o.id == viewId) v = &o;
+            if (!v) throw InputError("unknown view '" + viewId + "'");
+            if (j.contains("scale")) {
+                if (inGroup(*v) && !j.at("scale").is_null())
+                    throw InputError("view '" + viewId + "' is in projection relation: its scale is the sheet scale (change the sheet scale)");
+                v->scale = scaleFrom(j.at("scale"));
+            }
+            if (v->kind == dd::ViewKind::Flat) flatApply(*v, j);
+            if (j.contains("hidden")) v->hidden = boolOr(j, "hidden", true);
+            if (j.contains("centerLines")) v->centerLines = boolOr(j, "centerLines", true);
+            if (j.contains("welds")) v->welds = boolOr(j, "welds", true);
+            if (j.contains("autoBalloons")) v->autoBalloons = boolOr(j, "autoBalloons", false);
+            if (j.contains("bearings")) v->bearings = boolOr(j, "bearings", true);
+            if (j.contains("hatchMaterial")) {
+                // null - by the material of the part; otherwise one of the GOST 2.306 symbols.
+                if (j.at("hatchMaterial").is_null()) {
+                    v->hatchMaterial.reset();
+                } else {
+                    const std::string name = strOr(j, "hatchMaterial");
+                    const auto m = vw::hatchMaterialFromString(name);
+                    if (!m) throw InputError("unknown hatch material '" + name + "'");
+                    v->hatchMaterial = *m;
+                }
+            }
+            if (j.contains("bearingSymbol")) {
+                const std::string sym = strOr(j, "bearingSymbol");
+                if (sym == "diagonals") v->bearingSymbol = an::BearingSymbol::Diagonals;
+                else if (sym == "rollingElement") v->bearingSymbol = an::BearingSymbol::RollingElement;
+                else throw InputError("unknown bearing symbol '" + sym + "'");
+            }
+            if (j.contains("balloonLine")) {
+                const std::string line = strOr(j, "balloonLine");
+                bool known = false;
+                for (an::BalloonLine l : {an::BalloonLine::Auto, an::BalloonLine::Right, an::BalloonLine::Left, an::BalloonLine::Above,
+                                          an::BalloonLine::Below})
+                    if (line == an::toString(l)) {
+                        v->balloonLine = l;
+                        known = true;
+                    }
+                if (!known) throw InputError("unknown balloon line '" + line + "'");
+            }
+            if (j.contains("position")) {
+                if (j.at("position").is_null()) v->position.reset();
+                else v->position = point2From(j.at("position"), "position");
+            }
+            if (j.contains("detailRadius") && v->kind == dd::ViewKind::Detail) v->detailRadius = numOr(j, "detailRadius", v->detailRadius);
+            if (j.contains("rotated")) {
+                if (v->kind != dd::ViewKind::Auxiliary) throw InputError("only an auxiliary view can be rotated");
+                v->rotated = boolOr(j, "rotated", false);
+            }
+            return nullptr;
+        });
+    });
+}
+
+void register_views() {
+    emscripten::function("addView", &addView);
+    emscripten::function("removeView", &removeView);
+    emscripten::function("moveView", &moveView);
+    emscripten::function("setView", &setView);
+}
+
+}  // namespace dw
