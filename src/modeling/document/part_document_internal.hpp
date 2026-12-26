@@ -203,6 +203,8 @@ Result<double> measureValue(const MeasureVariable& variable, const NamedShape& s
 
 // Tool of a feature with element names "<feature>:Tool.F<k>" (faces in a canonical geometric
 // order: geometry type, direction, radius, centre), edges and vertices derived from the faces.
-Result<NamedShape> nameTool(const std::string& featureId, const TopoDS_Shape& tool);
+// `known`: the named result of the feature, whose element signatures the tool reuses for the elements
+// it shares with it (nullptr: every signature is integrated).
+Result<NamedShape> nameTool(const std::string& featureId, const TopoDS_Shape& tool, const NamedShape* known = nullptr);
 
 }  // namespace bendcore::modeling

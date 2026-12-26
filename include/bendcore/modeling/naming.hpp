@@ -198,6 +198,10 @@ struct NamingRequest {
     opencascade::handle<BRepTools_History> history;
     // inputs[0] is the body the feature worked on: body names are inherited from it only.
     std::vector<const NamedShape*> inputs;
+    // Shapes whose element signatures may be reused: a result element equal to one of theirs (same TShape,
+    // location and orientation) takes the stored signature instead of integrating it again. They are not
+    // inputs of the feature: names, history and deletions never come from them.
+    std::vector<const NamedShape*> signatureHints;
     std::vector<ElementRole> roles;
     // Attributes of result elements that no history carries, merged into their records after
     // naming (first value per key wins over inherited ones): the copies of a threaded wall made
