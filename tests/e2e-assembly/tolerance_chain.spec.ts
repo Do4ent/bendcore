@@ -10,6 +10,9 @@ import path from 'path';
 
 const root = path.resolve(__dirname, '../..');
 const assemblyDir = path.resolve(process.env.BENDCORE_ASSEMBLY_WASM_DIR || path.join(root, 'build-wasm-all/wasm_assembly'));
+// The documents of the tests are prepared in node with the single-threaded module: a threaded module cannot start in
+// `node -e`. BENDCORE_ASSEMBLY_FIXTURE_WASM_DIR names that build when the page runs on the threaded one.
+const fixtureDir = path.resolve(process.env.BENDCORE_ASSEMBLY_FIXTURE_WASM_DIR || assemblyDir);
 
 async function pageState(page: Page) {
   return page.evaluate(async () => {
@@ -22,7 +25,7 @@ async function pageState(page: Page) {
 function assemblyFile(): string {
   const script = `
     import fs from 'fs';
-    const dir = ${JSON.stringify(assemblyDir)};
+    const dir = ${JSON.stringify(fixtureDir)};
     const api = await import(dir + '/bendcore_assembly_api.mjs');
     const assembly = await api.loadAssembly((await import(dir + '/bendcore_assembly.mjs')).default);
     const doc = assembly.createDocument('Chain');
@@ -132,7 +135,7 @@ test('dimension chain: construction, tolerances, both methods, export', async ({
 function planarFile(): string {
   const script = `
     import fs from 'fs';
-    const dir = ${JSON.stringify(assemblyDir)};
+    const dir = ${JSON.stringify(fixtureDir)};
     const api = await import(dir + '/bendcore_assembly_api.mjs');
     const assembly = await api.loadAssembly((await import(dir + '/bendcore_assembly.mjs')).default);
     const doc = assembly.createDocument('Planar');
