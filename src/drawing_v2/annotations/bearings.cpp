@@ -197,6 +197,25 @@ std::vector<BearingImage> bearingImages(const std::vector<BearingInfo>& bearings
     return out;
 }
 
+const std::vector<BearingSymbolSpec>& bearingSymbolTable() {
+    using R = BearingInfo::Rolling;
+    using S = BearingSymbolSpec::Shape;
+    static const char* ref = "ГОСТ 2.420-69, table 1 by the standards register (to be checked with the edition)";
+    static const std::vector<BearingSymbolSpec> t{
+        {R::Ball, S::Circle, "Шариковый подшипник", "Ball bearing", 0.3, 0.0, 0.9, ref, false},
+        {R::CylindricalRoller, S::Rectangle, "Роликовый цилиндрический подшипник", "Cylindrical roller bearing", 0.3, 0.6, 0.9, ref, false},
+        {R::TaperedRoller, S::RectangleToApex, "Роликовый конический подшипник", "Tapered roller bearing", 0.3, 0.6, 0.9, ref, false},
+    };
+    return t;
+}
+
+const BearingSymbolSpec& bearingSymbolSpec(BearingInfo::Rolling rolling) {
+    const auto& t = bearingSymbolTable();
+    for (const BearingSymbolSpec& s : t)
+        if (s.rolling == rolling) return s;
+    return t.front();
+}
+
 std::vector<BearingLine> bearingLines(const BearingImage& img, const views::SheetView& view, const views::RenderOptions& o,
                                       BearingSymbol symbol) {
     std::vector<BearingLine> out;
@@ -212,21 +231,21 @@ std::vector<BearingLine> bearingLines(const BearingImage& img, const views::Shee
             out.push_back({BearingLine::Role::Diagonal, LineSeg{p00, p11}, LineType::SolidThin, o.thinLayer});
             out.push_back({BearingLine::Role::Diagonal, LineSeg{p10, p01}, LineType::SolidThin, o.thinLayer});
         } else {
-            using R = BearingInfo::Rolling;
-            const double dw = std::min(0.3 * (img.info.D - img.info.d), 0.9 * img.info.B) * k;
+            const BearingSymbolSpec& spec = bearingSymbolSpec(img.info.rolling);
+            const double dw = std::min(spec.heightFactor * (img.info.D - img.info.d), spec.maxFactor * img.info.B) * k;
             const Point2 c0 = P(B / 2.0, (ri + ro) / 2.0);
-            if (img.info.rolling != R::CylindricalRoller && img.info.rolling != R::TaperedRoller) {
+            if (spec.shape == BearingSymbolSpec::Shape::Circle) {
                 out.push_back({BearingLine::Role::RollingElement, Circle{c0, dw / 2.0}, LineType::SolidThick, o.visibleLayer});
             } else {
-                // Ось символа ролика: вдоль оси подшипника или на вершину конуса ролика.
+                // Roller symbol axis: along the bearing axis or towards the apex of the roller cone.
                 Point2 e = u;
-                if (img.info.rolling == R::TaperedRoller) {
+                if (spec.shape == BearingSymbolSpec::Shape::RectangleToApex) {
                     const Point2 apex = P(img.info.rollerApex * k, 0.0);
                     const double len = std::hypot(apex.x - c0.x, apex.y - c0.y);
                     if (len > 0) e = {(apex.x - c0.x) / len, (apex.y - c0.y) / len};
                 }
                 const Point2 f{-e.y, e.x};
-                const double hl = 0.3 * B, hw = dw / 2.0;
+                const double hl = spec.lengthFactor / 2.0 * B, hw = dw / 2.0;
                 auto Q = [&](double x, double y) { return add(c0, add(mul(x, e), mul(y, f))); };
                 const Point2 q[4] = {Q(-hl, -hw), Q(hl, -hw), Q(hl, hw), Q(-hl, hw)};
                 for (int i = 0; i < 4; ++i)
