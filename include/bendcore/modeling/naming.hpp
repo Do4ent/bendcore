@@ -56,6 +56,8 @@ struct GeometricSignature {
 };
 
 Result<GeometricSignature> computeSignature(const TopoDS_Shape& element);
+// Number of computeSignature calls since the process started (tests: reuse of signatures is observable).
+std::size_t signatureComputationCount() noexcept;
 
 // Dissimilarity of two signatures, >= 0; +infinity when kinds, geometry types or directions
 // are incompatible. `scale` (model size, mm) normalises the centre distance.
@@ -198,6 +200,10 @@ struct NamingRequest {
     opencascade::handle<BRepTools_History> history;
     // inputs[0] is the body the feature worked on: body names are inherited from it only.
     std::vector<const NamedShape*> inputs;
+    // Shapes whose element signatures may be reused: a result element equal to one of theirs (same TShape,
+    // location and orientation) takes the stored signature instead of integrating it again. They are not
+    // inputs of the feature: names, history and deletions never come from them.
+    std::vector<const NamedShape*> signatureHints;
     std::vector<ElementRole> roles;
     // Attributes of result elements that no history carries, merged into their records after
     // naming (first value per key wins over inherited ones): the copies of a threaded wall made

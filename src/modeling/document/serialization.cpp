@@ -1539,7 +1539,7 @@ Result<PartDocument> PartDocument::fromJson(std::string_view text, std::shared_p
                         return R::failure(ErrorCode::Fault, "cache: " + tool.error().message);
                     }
                     if (!tool) continue;
-                    auto toolNamed = nameTool(n->id, tool.value().occt());
+                    auto toolNamed = nameTool(n->id, tool.value().occt(), c.output.get());
                     if (!toolNamed) continue;
                     c.tool = tool.value().occt();
                     // toString(FeatureMode): "Boss", "Cut", "NewBody".

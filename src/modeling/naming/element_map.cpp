@@ -538,7 +538,10 @@ Result<NamedShape> buildNamedShape(const NamingRequest& request) {
         for (ElementKind kind : kKinds) {
             const int n = out.maps_[ki(kind)].Extent();
             std::vector<const GeometricSignature*> known(static_cast<std::size_t>(n), nullptr);
-            for (const NamedShape* input : request.inputs) {
+            // Hints first: an input of the feature overrides them for the same element.
+            std::vector<const NamedShape*> sources = request.signatureHints;
+            sources.insert(sources.end(), request.inputs.begin(), request.inputs.end());
+            for (const NamedShape* input : sources) {
                 if (input == nullptr || input->isNull()) continue;
                 for (std::size_t i = 0; i < input->count(kind); ++i) {
                     const ElementRecord& r = input->record(kind, i);

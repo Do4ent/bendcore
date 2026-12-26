@@ -543,6 +543,23 @@ Result<BooleanStep> booleanWithHistory(kernel::BooleanType type, const std::vect
     };
     options.argumentMass = knownMass(arguments);
     options.toolMass = knownMass(tools);
+    // A volume integrated before (the result of the previous operation, a checked tool) is not integrated
+    // again; the surface areas are only needed for the fuzzy slack of a rejected volume, the kernel measures
+    // them then, and the area of the result is not measured at all.
+    auto knownVolume = [](const std::vector<TopoDS_Shape>& shapes) {
+        std::vector<std::optional<double>> out;
+        bool any = false;
+        for (const auto& s : shapes) {
+            auto f = knownFacts(s);
+            out.push_back(f ? f->volume : std::nullopt);
+            any = any || out.back().has_value();
+        }
+        if (!any) out.clear();
+        return out;
+    };
+    options.argumentVolume = knownVolume(arguments);
+    options.toolVolume = knownVolume(tools);
+    options.resultMass = false;
     auto res = kernel::booleanOp(type, arguments, tools, options);
     if (!res) return res.error();
     // kernel::booleanOp принимает результат только после BRepCheck_Analyzer и вычисляет его объём.

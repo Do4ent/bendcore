@@ -581,6 +581,11 @@ Result<FeatureResult> gearTeeth(const TopoDS_Shape& target, const GearParams& pa
                 prism.Build();
                 if (!prism.IsDone()) return Error{ErrorCode::OperationFailed, "gear: prism failed"};
                 tool = prism.Shape();
+                // The volume of the straight rim is the area of the profile face times the width (a contour
+                // integral over the one planar face): the integral over the 6z + 2 faces of the solid is skipped.
+                GProp_GProps faceProps;
+                BRepGProp::SurfaceProperties(P.face, faceProps);
+                rememberFacts(tool, ShapeFacts{false, false, std::abs(faceProps.Mass()) * spec.width, std::nullopt});
                 for (const auto& [e, role] : P.roles)
                     for (const TopoDS_Shape& f : prism.Generated(e))
                         if (f.ShapeType() == TopAbs_FACE) roles.emplace_back(f, role);
@@ -612,6 +617,8 @@ Result<FeatureResult> gearTeeth(const TopoDS_Shape& target, const GearParams& pa
             GProp_GProps vp;
             BRepGProp::VolumeProperties(gearSolid, vp);
             if (vp.Mass() < 0) gearSolid.Reverse();
+            // The volume is integrated here once; the checks of the tool and the operations that follow take it.
+            rememberFacts(gearSolid, ShapeFacts{false, false, std::abs(vp.Mass()), std::nullopt});
             for (const auto& [e, role] : P.roles)
                 for (const TopoDS_Shape& f : pipe.Generated(e))
                     if (f.ShapeType() == TopAbs_FACE) gearRoles.emplace_back(f, role);
@@ -748,7 +755,11 @@ Result<FeatureResult> gearTeeth(const TopoDS_Shape& target, const GearParams& pa
         // Инструмент — призма или заметание контура, проверенного на самопересечения
         // (sidePoints), вокруг оси: самопересечений у него нет, BRepAlgoAPI_Check не повторяется
         // (на 120–360 сплайновых гранях он дольше самой булевой операции).
-        if (!isValidShape(tool)) return Error{ErrorCode::OperationFailed, "gear: the tool body is not valid"};
+        // Only the swept body of helical teeth (Boss, NewBody) reaches this point unchecked: the prism of the
+        // profile face (BRepCheck_Analyzer in gearProfile) and the result of every boolean operation (judged by
+        // kernel::booleanOp) are valid by construction, and BRepCheck of 120-360 spline faces takes seconds.
+        if (helical && params.mode != FeatureMode::Cut && !isValidShape(tool))
+            return Error{ErrorCode::OperationFailed, "gear: the tool body is not valid"};
         ShapeFacts facts;
         facts.valid = true;
         facts.booleanReady = true;

@@ -26,7 +26,11 @@ endif()
 
 set(BENDCORE_WASM_ASSEMBLY_ROOT "${CMAKE_CURRENT_LIST_DIR}/..")
 set(BENDCORE_WASM_ASSEMBLY_OUT "${CMAKE_BINARY_DIR}/wasm_assembly")
-set(BENDCORE_WASM_ASSEMBLY_OPT "Oz" CACHE STRING "Optimisation level of bendcore_assembly_wasm (O2, O3, Os, Oz)")
+# O3 (stage F6c): the booleans, integrals and BRepCheck of the generators are computation, and -Oz (wasm-opt for size)
+# made the gear pair 12 % slower (default pair, m2 z20/40, helical, worm: 0.84-0.92 of the -Oz time, interleaved
+# in one process) for a .wasm 8.7 % larger (53.4 against 49.1 MB, docs/assembly/GENERATORS.md, "Скорость построения").
+# An existing build directory keeps the cached value: configure with -DBENDCORE_WASM_ASSEMBLY_OPT=O3.
+set(BENDCORE_WASM_ASSEMBLY_OPT "O3" CACHE STRING "Optimisation level of bendcore_assembly_wasm (O2, O3, Os, Oz)")
 
 add_executable(bendcore_assembly_wasm ${BENDCORE_WASM_ASSEMBLY_ROOT}/src/wasm/assembly_bindings.cpp)
 target_link_libraries(bendcore_assembly_wasm PRIVATE bendcore_harness bendcore_tolerance_chains bendcore_piping bendcore_generators bendcore_fasteners bendcore_kernel_analysis)  # IGES/3MF, mass, docs/ui/DATA_EXCHANGE.md
@@ -177,6 +181,17 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_generators.test.mjs"
             --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
   set_tests_properties(wasm_assembly_generators PROPERTIES TIMEOUT 600)
+  # Gear pairs (stage F6c): volumes against closed formulas; the time of every case is printed, not asserted.
+  add_test(NAME wasm_assembly_generators_timing
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_generators_timing.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}" --runs 1)
+  set_tests_properties(wasm_assembly_generators_timing PROPERTIES TIMEOUT 1500)
+  # Names, their order and the geometry of the elements of gear parts against the file written before the
+  # speed-up (tests/wasm/golden/gear_names_v1.json.gz).
+  add_test(NAME wasm_assembly_gear_names
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_gear_names.test.mjs"
+            --module "${BENDCORE_WASM_ASSEMBLY_OUT}")
+  set_tests_properties(wasm_assembly_gear_names PROPERTIES TIMEOUT 1500)
   # Pipelines (plan E1, docs/assembly/PIPING.md): lengths, masses, LRA table, format v28.
   add_test(NAME wasm_assembly_piping
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_ASSEMBLY_ROOT}/tests/wasm/assembly_piping.test.mjs"

@@ -8,6 +8,9 @@
 #include <bendcore/modeling/gear.hpp>
 
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
 #include <TopExp_Explorer.hxx>
 
 #include <map>
@@ -147,4 +150,165 @@ TEST(DocumentGear, HelicalNewBodyAndErrors) {
     bad.rebuild();
     EXPECT_EQ(info(bad, "G").state, FeatureState::Error);
     EXPECT_EQ(info(bad, "H").state, FeatureState::Error);
+}
+
+// Stage F6c: the signatures that a named shape takes over instead of integrating again (the signature hints of
+// a naming request, the surface area that the next boolean operation takes from the face signatures) equal
+// fresh integrals over the same elements.
+namespace {
+
+void expectSameSignature(const GeometricSignature& stored, const GeometricSignature& fresh, const std::string& what) {
+    EXPECT_TRUE(stored.valid) << what;
+    EXPECT_EQ(stored.geometry, fresh.geometry) << what;
+    EXPECT_EQ(stored.hasDirection, fresh.hasDirection) << what;
+    for (int k = 0; k < 3; ++k) {
+        EXPECT_NEAR(stored.center[k], fresh.center[k], 1e-9) << what;
+        EXPECT_NEAR(stored.direction[k], fresh.direction[k], 1e-12) << what;
+    }
+    EXPECT_NEAR(stored.radius, fresh.radius, 1e-9) << what;
+    EXPECT_NEAR(stored.size, fresh.size, 1e-9 * std::max(1.0, fresh.size)) << what;
+}
+
+void expectNamedSignaturesAreFresh(const NamedShape& named, const std::string& label) {
+    for (ElementKind kind : {ElementKind::Face, ElementKind::Edge, ElementKind::Vertex}) {
+        for (std::size_t i = 0; i < named.count(kind); ++i) {
+            auto fresh = computeSignature(named.element(kind, i));
+            ASSERT_TRUE(fresh.ok());
+            expectSameSignature(named.record(kind, i).signature, fresh.value(), label + " element " + std::to_string(i));
+        }
+    }
+}
+
+// The tool of a feature named as the document does (faces "Tool.F<k>"), with and without the result as the hint.
+void expectHintedNamingEqualsPlain(const FeatureInfo& g, const std::string& label) {
+    ASSERT_TRUE(g.output) << label;
+    ASSERT_FALSE(g.tool.IsNull()) << label;
+    NamingRequest plain;
+    plain.featureId = g.id;
+    plain.result = g.tool;
+    int k = 0;
+    for (TopExp_Explorer ex(g.tool, TopAbs_FACE); ex.More(); ex.Next()) plain.roles.push_back({ex.Current(), "Tool.F" + std::to_string(++k)});
+    NamingRequest hinted = plain;
+    NamedShape hint = *g.output;
+    hinted.signatureHints.push_back(&hint);
+    auto a = buildNamedShape(plain);
+    auto b = buildNamedShape(hinted);
+    ASSERT_TRUE(a.ok() && b.ok()) << label;
+    for (ElementKind kind : {ElementKind::Face, ElementKind::Edge, ElementKind::Vertex}) {
+        ASSERT_EQ(a.value().count(kind), b.value().count(kind)) << label;
+        for (std::size_t i = 0; i < a.value().count(kind); ++i) {
+            EXPECT_EQ(a.value().record(kind, i).name, b.value().record(kind, i).name) << label << " " << i;
+            expectSameSignature(b.value().record(kind, i).signature, a.value().record(kind, i).signature,
+                                label + " element " + std::to_string(i));
+        }
+    }
+}
+
+}  // namespace
+
+TEST(DocumentGear, SignatureHintsAndAreaFromNamesEqualFreshIntegrals) {
+    // A new gear body: the tool is the result itself, every signature of its names comes from the hint.
+    PartDocument spur(partRegistry());
+    add(spur, {"GearTeeth", "G", "", {{"module", "2"}, {"teeth", "20"}, {"width", "9"}, {"chamfer", "0"}},
+               {}, {{"mode", "newBody"}, {"axis", "Z"}}, false});
+    spur.rebuild();
+    const FeatureInfo g = info(spur, "G");
+    ASSERT_EQ(g.state, FeatureState::Ok) << messages(g);
+    expectNamedSignaturesAreFresh(*g.output, "spur result");
+    expectHintedNamingEqualsPlain(g, "spur tool");
+    // The area of the result: the sum of its face signatures equals the integral over the solid.
+    double sum = 0.0;
+    for (const auto& r : g.output->records(ElementKind::Face)) sum += r.signature.size;
+    GProp_GProps area;
+    BRepGProp::SurfaceProperties(g.output->shape(), area);
+    EXPECT_NEAR(sum, area.Mass(), 1e-9 * area.Mass());
+    // Volume of the straight rim: the profile area times the width (the check takes it from the face).
+    GearSpec spec;
+    spec.module = 2;
+    spec.teeth = 20;
+    EXPECT_NEAR(volume(g.output->shape()), profileArea(spec) * 9, 3e-6 * profileArea(spec) * 9);
+
+    // Helical teeth: the swept body is checked and its volume is kept; the names still equal fresh values.
+    PartDocument helical(partRegistry());
+    add(helical, {"GearTeeth", "H", "", {{"module", "1.5"}, {"teeth", "18"}, {"width", "10"}, {"helix", "20"}, {"chamfer", "0"}},
+                  {}, {{"mode", "newBody"}, {"axis", "Y"}}, false});
+    helical.rebuild();
+    const FeatureInfo h = info(helical, "H");
+    ASSERT_EQ(h.state, FeatureState::Ok) << messages(h);
+    expectHintedNamingEqualsPlain(h, "helical tool");
+}
+
+// A tool of the Cut mode (the ring of the spaces) shares only some faces with the cut blank: the shared ones take
+// the signature of the result, the others are integrated; the result stays exact.
+TEST(DocumentGear, CutToolHintsEqualPlainNaming) {
+    PartDocument doc(partRegistry());
+    FeatureSpec sk;
+    sk.type = "Sketch";
+    sk.id = "Blank";
+    sk.options = {{"plane", "XY"}};
+    sk.sketch = centredCircle("20");
+    add(doc, sk);
+    add(doc, {"Extrude", "Disc", "", {{"distance", "10"}}, {}, {}, false, {{"sketch", "Blank"}}});
+    doc.rebuild();
+    ASSERT_EQ(info(doc, "Disc").state, FeatureState::Ok);
+    NamedShape s0 = doc.finalShape();
+    const TopoDS_Shape rim = cylinderFace(s0.shape(), 20.0);
+    ASSERT_FALSE(rim.IsNull());
+    add(doc, {"GearTeeth", "Rim", "", {{"module", "2"}, {"teeth", "18"}, {"chamfer", "0"}}, {{"face", {refTo(s0, rim)}}}, {{"axis", "face"}}, false});
+    doc.rebuild();
+    const FeatureInfo g = info(doc, "Rim");
+    ASSERT_EQ(g.state, FeatureState::Ok) << messages(g);
+    expectNamedSignaturesAreFresh(*g.output, "cut result");
+    expectHintedNamingEqualsPlain(g, "cut tool");
+    GearSpec spec;
+    spec.module = 2;
+    spec.teeth = 18;
+    spec.width = 10;
+    EXPECT_NEAR(volume(g.output->shape()), profileArea(spec) * 10, 1e-5 * profileArea(spec) * 10);
+}
+
+// Stage F6c: the rebuild of a new gear body names the tool from the signatures of the result: every element is
+// measured once (result), not twice (result and tool). Catches a missing connection in PartDocument::rebuild.
+TEST(DocumentGear, RebuildMeasuresEachElementOnce) {
+    PartDocument doc(partRegistry());
+    add(doc, {"GearTeeth", "G", "", {{"module", "2"}, {"teeth", "20"}, {"width", "9"}, {"chamfer", "0"}},
+              {}, {{"mode", "newBody"}, {"axis", "Z"}}, false});
+    const std::size_t before = signatureComputationCount();
+    doc.rebuild();
+    const std::size_t used = signatureComputationCount() - before;
+    const FeatureInfo g = info(doc, "G");
+    ASSERT_EQ(g.state, FeatureState::Ok) << messages(g);
+    std::size_t elements = 0;
+    for (ElementKind k : {ElementKind::Face, ElementKind::Edge, ElementKind::Vertex}) elements += g.output->count(k);
+    EXPECT_LE(used, elements + 8) << used << " signatures for " << elements << " elements";
+}
+
+// Extreme gears after the BRepCheck of the prism was dropped: valid solid, volume equal to the profile area times
+// the width (independent integral over the tooth side points), exact face count.
+TEST(DocumentGear, ExtremeShiftsAndToothNumbersStayValid) {
+    struct Case { int z; double x; double helix; };
+    int built = 0;
+    for (const Case c : {Case{6, 0.4, 0}, Case{6, -0.2, 0}, Case{12, 0.6, 0}, Case{100, -2.0, 0}, Case{18, 1.0, 45}, Case{24, -1.0, 45}, Case{40, 1.2, 0}}) {
+        PartDocument doc(partRegistry());
+        add(doc, {"GearTeeth", "G", "", {{"module", "2"}, {"teeth", std::to_string(c.z)}, {"width", "8"}, {"shift", num(c.x)},
+                                          {"helix", num(c.helix)}, {"chamfer", "0"}},
+                  {}, {{"mode", "newBody"}, {"axis", "Z"}}, false});
+        doc.rebuild();
+        const FeatureInfo g = info(doc, "G");
+        const std::string where = "z=" + std::to_string(c.z) + " x=" + num(c.x) + " beta=" + num(c.helix);
+        if (g.state == FeatureState::Error) { std::cout << "refused " << where << ": " << messages(g) << "\n"; continue; }
+        ASSERT_TRUE(g.output) << where;
+        ++built;
+        EXPECT_TRUE(BRepCheck_Analyzer(g.output->shape()).IsValid()) << where;
+        GearSpec spec;
+        spec.module = 2;
+        spec.teeth = c.z;
+        spec.shift = c.x;
+        spec.helix = c.helix * kPi / 180;
+        spec.width = 8;
+        const double expected = profileArea(spec) * 8;
+        EXPECT_NEAR(volume(g.output->shape()), expected, (c.helix > 0 ? 3e-5 : 3e-6) * expected) << where;
+        EXPECT_EQ(g.output->count(ElementKind::Face), static_cast<std::size_t>(6 * c.z + 2)) << where;
+    }
+    EXPECT_GE(built, 5);
 }
