@@ -47,6 +47,39 @@
   покрытие (по подтверждённым 208 командам: Есть 134, Частично 27, Нет 47, покрытие 71 %).
 - В `docs/qa/HUMAN_VERIFICATION.md` добавлен пункт 8-6 (сверка с актуальной версией SolidWorks). Код, сборка и тесты
   не затрагивались; `scripts/check_no_stubs.sh` запущен.
+## 2026-12-26 — B1 проход 1: клей размеров уровня 2 (после слияния A0)
+
+- Слит A0 (формат v4). Формат чертежа v5: `kFormatVersion = 5`; типы и поля уровня 2 пишутся только когда заданы, читатель
+  отвечает «needs format version 5» для файла v < 5 с ними (`items/dimensions.cpp`, таблицы в `serialization_common.hpp`).
+  `update()` и `moveDimension` общие, правок не потребовали.
+- WASM: `addDimension(…, { kind, mode, ordinateY, half, notation, arrows, textPlacement })`, `setDimension` с теми же
+  свойствами, поля в `describe()`; размеры этих типов на развёртке отклоняются. `.d.mts`, 6 инструментов ленты через реестр
+  `tools/level2Tools.tsx`, флажок «Половинный размер» и список «Знак» у «Размера», правка свойств в списке размеров,
+  значки, тексты RU/EN, шаблоны сообщений ядра (`kernel.msg.b1l2*`).
+- Тесты: `test_drawing_document_dimensions_level2.cpp` (4), `tests/wasm/drawing_document.test.mjs` (блок «level 2»), Jest
+  (`tools.test.tsx`, `printSheet.test.ts`), `tests/e2e-drawing/dimensions_level2.spec.ts`.
+- По замечанию ревью («мёртвый код»): в формат v5 и документ подключены таблица координат (`coordinateTables`, вид
+  `items/coordinate_tables.cpp`), упрощённое обозначение отверстий (`holeNotes`, `items/hole_notes.cpp`), общие допуски
+  (`SheetDef::generalTolerances`, строка в ТТ через `effectiveRequirements`), координатные размеры группой
+  (`DimensionGroupMode::Ordinate`, `ordinateDimensions` из `addDimensionGroup`). Редактор: инструменты `holeTable` (грань и база
+  мышью), `coordinateTable`, `holeNotes`, `ordinateGroup`, список общих допусков. Тесты: `test_drawing_document_level2_items.cpp`,
+  блок «level-2 sheet items» в `drawing_document.test.mjs`, `tests/e2e-drawing/level2_items.spec.ts`.
+- Найдено и исправлено: значения события React читались внутри асинхронного `run` (в -mt они уже сброшены) — читаются до вызова.
+- Допуски на фаски, радиусы и угловые размеры (ГОСТ 30893.1, табл. 2–3) не реализованы: заявление убрано из заголовка
+  `general_tolerances.hpp`, описано в `ANNOTATIONS.md`.
+
+## 2026-12-26 — B1 проход 1: размеры уровня 2, ядро (до слияния A0)
+
+- Ядро в `src/drawing_v2/annotations/`: типы `Chamfer`, `ArcLength`, `CircleDistance`, `Ordinate`, `Taper`, `Slope`, поля
+  `half`, `circleMode`, `arrows`, `textPlacement`, `ordinateY`, `notation`; `ordinateDimensions`; `general_tolerances`
+  (ГОСТ 30893.1/.2); `coordinate_table`; `simplifiedHoleNotes`/`renderSimplifiedHoleNotes`; знаки □ ∠ ▷ ◁ ∩ в шрифте ГОСТ 2.304.
+  Тесты `tests/drawing_v2/test_annotations_dimensions_level2.cpp` (22): эталоны — размеры построения; вывод разобран в DXF
+  (сущности и координаты, ezdxf), PDF (потоки, pdftotext), SVG.
+- Решения: глубина, толщина, квадрат, сфера — `notation` (префикс), без новых типов; знак дуги — U+2229 «∩» (U+2312 нет в
+  TrueType-шрифтах, PDF-экспорт падал); размеры на развёртке — проход 2.
+- Не сделано (ждёт слияния A0): клей — `update()`/`moveDimension` документа, `serialization.cpp` (v5, имена типов и поля),
+  wasm-биндинги, `bendcore_drawing_api.d.mts`, лента и `DrawingEditorApp.tsx`, сообщения, версия в `drawing_document.hpp`,
+  Playwright; выбор грани и базы таблицы отверстий мышью; общие допуски в ТТ из интерфейса.
 
 ## 2026-12-26 — Приёмка F6c (скорость зубчатых пар)
 

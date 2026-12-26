@@ -120,7 +120,7 @@ Result<annotations::ArrangeResult> DrawingDocument::arrangeDimensions(const Mode
 }
 
 const char* toString(DimensionGroupMode mode) noexcept {
-    return mode == DimensionGroupMode::Baseline ? "baseline" : "chain";
+    return mode == DimensionGroupMode::Baseline ? "baseline" : mode == DimensionGroupMode::Ordinate ? "ordinate" : "chain";
 }
 
 Status DrawingDocument::moveDimension(const ModelSnapshot& model, const std::string& sheet, const std::string& id, Point2 target) {

@@ -14,7 +14,15 @@ export type ProjectionMethod = 'firstAngle' | 'thirdAngle';
 export type SheetStyle = 'eskd' | 'iso7200';
 export type SheetSide = 'above' | 'below' | 'leftOf' | 'rightOf';
 export type StandardView = 'front' | 'top' | 'left' | 'right' | 'bottom' | 'rear';
-export type DimensionType = 'horizontal' | 'vertical' | 'aligned' | 'radius' | 'diameter' | 'angle';
+export type DimensionType =
+  | 'horizontal' | 'vertical' | 'aligned' | 'radius' | 'diameter' | 'angle'
+  // Level 2 (format v5)
+  | 'chamfer' | 'arcLength' | 'circleDistance' | 'ordinate' | 'taper' | 'slope';
+export type DimensionKind = 'chamfer' | 'arcLength' | 'circleDistance' | 'ordinate' | 'taper' | 'slope';
+export type CircleDistanceMode = 'centers' | 'nearest' | 'farthest';
+export type ArrowPlacement = 'auto' | 'inside' | 'outside';
+export type TextPlacement = 'auto' | 'between' | 'extension' | 'shelf';
+export type DimensionNotation = 'none' | 'sphere' | 'square' | 'thickness' | 'depth';
 export type GeometricCharacteristic =
   | 'straightness' | 'flatness' | 'roundness' | 'cylindricity' | 'lineProfile' | 'surfaceProfile'
   | 'parallelism' | 'perpendicularity' | 'angularity' | 'position' | 'coaxiality' | 'symmetry'
@@ -206,6 +214,33 @@ export interface HoleTableInfo {
   /** Origin of the coordinates on the view (model mm). */
   origin?: Point;
 }
+export interface CoordinateTableInfo {
+  id: string;
+  view: string;
+  caption: string;
+  decimals: number;
+  /** Number of points (without the origin). */
+  count: number;
+  state: 'ok' | 'dangling' | null;
+  table?: TableInfo;
+  origin?: Point;
+}
+export interface HoleNotesInfo {
+  id: string;
+  view: string;
+  decimals: number;
+  threadTolerance: string;
+  hasFace: boolean;
+  state: 'ok' | 'dangling' | null;
+  /** Texts of the notes, one per group of identical holes ("2 отв. ⌀6,6"). */
+  notes?: string[];
+}
+export interface GeneralTolerancesInfo {
+  linear: 'f' | 'm' | 'c' | 'v';
+  geometric?: 'H' | 'K' | 'L';
+  /** The line in the technical requirements ("Общие допуски по ГОСТ 30893.1-m"). */
+  line: string;
+}
 export interface HoleTableSpec {
   id?: string;
   marking?: 'perHole' | 'byType';
@@ -249,12 +284,19 @@ export interface DimensionInfo {
   dimensionLine?: [Point, Point];
   /** Chain / baseline group (ГОСТ 2.307) the dimension belongs to; null — a single dimension. */
   group: string | null;
-  groupMode?: 'chain' | 'baseline';
+  groupMode?: 'chain' | 'baseline' | 'ordinate';
   groupSpacing?: number;
   /** Group drawing (GOST 2.113): letter set by the user (empty — assigned in order). */
   groupLetter: string;
   /** Reference dimension (GOST 2.307: «60*»; ISO 129-1: «(60)»), no tolerance. */
   reference: boolean;
+  /** Level 2 (format v5), present only when set. */
+  half?: boolean;
+  circleMode?: CircleDistanceMode;
+  arrows?: ArrowPlacement;
+  textPlacement?: TextPlacement;
+  ordinateY?: boolean;
+  notation?: DimensionNotation;
   /** Angle: the supplementary angle is dimensioned. */
   supplementary: boolean;
   /** Source measurement of a reference dimension (id in the part / assembly document); null — none. */
@@ -325,6 +367,10 @@ export interface SheetInfo {
   /** Bend table of the sheet (flat pattern views of a sheet metal part, GOST 2.109). */
   bendTable: BendTableInfo | null;
   holeTables: HoleTableInfo[];
+  /** Format v5: coordinate tables, simplified hole notes, general tolerances line of the technical requirements. */
+  coordinateTables: CoordinateTableInfo[];
+  holeNotes: HoleNotesInfo[];
+  generalTolerances: GeneralTolerancesInfo | null;
   underlays: UnderlayInfo[];
   name?: string;
   width?: number;
@@ -543,6 +589,8 @@ export interface SheetOptions {
 }
 export interface SheetChanges extends Omit<SheetOptions, 'id'> {
   technicalRequirements?: string[];
+  /** General tolerances (ГОСТ 30893): the line is added to the technical requirements; null removes it. */
+  generalTolerances?: { linear: 'f' | 'm' | 'c' | 'v'; geometric?: 'H' | 'K' | 'L' } | null;
   roughnessRemainder?: RoughnessSpec | null;
   partsList?: boolean;
 }
@@ -599,7 +647,27 @@ export class DrawingHandle {
   removeView(sheet: string, view: string): string[];
   moveView(sheet: string, view: string, x: number, y: number): EditResult & { moved: string; group: boolean };
   setView(sheet: string, view: string, changes: Partial<Pick<ViewSpec, 'scale' | 'position' | 'hidden' | 'centerLines' | 'autoBalloons' | 'detailRadius' | 'balloonLine' | 'bearings' | 'bearingSymbol' | 'fasteners' | 'springs' | 'rotated' | 'hatchMaterial' | 'flatRotation' | 'flatFlip' | 'bendLines' | 'welds'>>): EditResult;
-  addDimension(sheet: string, view: string, picks: number[], options?: { id?: string; offset?: number; tolerance?: string; leaderAngle?: number }): string;
+  addDimension(
+    sheet: string,
+    view: string,
+    picks: number[],
+    options?: {
+      id?: string;
+      offset?: number;
+      tolerance?: string;
+      leaderAngle?: number;
+      /** Level-2 dimension type; picks: arcLength and taper one edge, the others two. */
+      kind?: DimensionKind;
+      /** circleDistance */
+      mode?: CircleDistanceMode;
+      /** ordinate: the coordinate along y of the view */
+      ordinateY?: boolean;
+      half?: boolean;
+      notation?: DimensionNotation;
+      arrows?: ArrowPlacement;
+      textPlacement?: TextPlacement;
+    },
+  ): string;
   /**
    * Reference dimension on a view from a saved measurement of the model (GOST 2.307 «*», ISO 129-1
    * parentheses). KernelError 'Unsupported' with the reason when the measured elements are not shown
@@ -607,7 +675,7 @@ export class DrawingHandle {
    * sight); 'OperationFailed' — the view value differs from the measurement.
    */
   addReferenceDimension(sheet: string, view: string, measurement: string, options?: { id?: string; diameter?: boolean; offset?: number }): string;
-  setDimension(sheet: string, id: string, changes: { offset?: number; textShift?: number; decimals?: number; tolerance?: string | null; toleranceDisplay?: DimensionInfo['toleranceDisplay']; textOverride?: string | null; prefix?: string; suffix?: string; groupLetter?: string }): EditResult;
+  setDimension(sheet: string, id: string, changes: { offset?: number; textShift?: number; decimals?: number; tolerance?: string | null; toleranceDisplay?: DimensionInfo['toleranceDisplay']; textOverride?: string | null; prefix?: string; suffix?: string; groupLetter?: string; half?: boolean; circleMode?: CircleDistanceMode; arrows?: ArrowPlacement; textPlacement?: TextPlacement; notation?: DimensionNotation }): EditResult;
   addRoughness(sheet: string, view: string, pick: number, spec?: RoughnessSpec & { id?: string; at?: number }): string;
   addTolerance(sheet: string, view: string, pick: number, spec: { characteristic: GeometricCharacteristic; tolerance: string; datums?: string[]; diameterZone?: boolean; id?: string; at?: number }): string;
   addDatum(sheet: string, view: string, pick: number, letter: string, spec?: { id?: string; at?: number }): string;
@@ -629,12 +697,14 @@ export class DrawingHandle {
   arrangeDimensions(sheet: string, view: string): EditResult & { arranged: number; crossings: number; collisions: number };
   /** Arranges the positions of a sheet (or one view, ГОСТ 2.109); manual positions joined and the result per view. */
   arrangeBalloons(sheet: string, view?: string): EditResult & { arranged: number; views: { view: string; line: string; ordered: boolean; crossings: number; shelfHits: number }[] };
-  addDimensionGroup(sheet: string, view: string, picks: number[], options?: { mode?: 'chain' | 'baseline'; direction?: 'horizontal' | 'vertical'; offset?: number; spacing?: number }): string[];
+  addDimensionGroup(sheet: string, view: string, picks: number[], options?: { mode?: 'chain' | 'baseline' | 'ordinate'; direction?: 'horizontal' | 'vertical'; /** ordinate: the axis of the view */ axis?: 'x' | 'y'; offset?: number; spacing?: number }): string[];
   addThreadNote(sheet: string, view: string, spec: { at: Point; toleranceField?: string; offset?: number; leaderAngle?: number; textShift?: number; leader?: boolean; leaderLength?: number; id?: string }): EditResult & { id: string; thread: string };
   setThreadNote(sheet: string, id: string, changes: { toleranceField?: string; offset?: number; leaderAngle?: number; textShift?: number; leader?: boolean; leaderLength?: number }): EditResult;
   /** Bend table of a flat pattern view; an empty view id removes it. */
   setBendTable(sheet: string, view: string): EditResult;
   addHoleTable(sheet: string, view: string, spec?: HoleTableSpec): EditResult & { id: string };
+  addCoordinateTable(sheet: string, view: string, picks: number[], options?: { id?: string; caption?: string; decimals?: number }): EditResult & { id: string };
+  addHoleNotes(sheet: string, view: string, spec?: { id?: string; faceEdge?: number | null; decimals?: number; threadTolerance?: string }): EditResult & { id: string };
   setHoleTable(sheet: string, id: string, changes: HoleTableSpec): EditResult;
   undo(): EditResult & { label: string; history: HistoryInfo };
   redo(): EditResult & { label: string; history: HistoryInfo };

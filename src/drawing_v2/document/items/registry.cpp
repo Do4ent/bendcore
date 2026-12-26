@@ -9,6 +9,8 @@ namespace bendcore::drawing_v2::document::items {
 extern const SheetItemKind dimensionsKind;
 extern const SheetItemKind bendTableKind;
 extern const SheetItemKind holeTablesKind;
+extern const SheetItemKind coordinateTablesKind;
+extern const SheetItemKind holeNotesKind;
 extern const SheetItemKind roughnessKind;
 extern const SheetItemKind tolerancesKind;
 extern const SheetItemKind datumsKind;
@@ -36,6 +38,8 @@ const std::vector<const SheetItemKind*>& registry() {
         &dimensionsKind,
         &bendTableKind,
         &holeTablesKind,
+        &coordinateTablesKind,
+        &holeNotesKind,
         &roughnessKind,
         &tolerancesKind,
         &datumsKind,

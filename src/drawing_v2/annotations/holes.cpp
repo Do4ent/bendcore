@@ -496,4 +496,64 @@ Result<std::vector<Point2>> renderHoleMarks(Drawing& drawing, const views::Sheet
     return out;
 }
 
+std::vector<SimplifiedHoleNote> simplifiedHoleNotes(const HoleRecognition& rec) {
+    std::vector<SimplifiedHoleNote> out;
+    std::vector<std::string> keys;
+    for (std::size_t i = 0; i < rec.holes.size(); ++i) {
+        const std::string& d = rec.holes[i].description;
+        std::size_t g = 0;
+        while (g < keys.size() && keys[g] != d) ++g;
+        if (g == keys.size()) {
+            keys.push_back(d);
+            out.emplace_back();
+        }
+        out[g].holes.push_back(i);
+        out[g].count = out[g].holes.size();
+    }
+    for (std::size_t g = 0; g < out.size(); ++g) {
+        // Сквозное отверстие в обозначении без слова: по ГОСТ 2.318 глубину указывают только у глухих.
+        std::string d = keys[g];
+        for (const char* tail : {", сквозное", " сквозное"}) {
+            const std::string t = tail;
+            if (d.size() > t.size() && d.compare(d.size() - t.size(), t.size(), t) == 0) {
+                d.erase(d.size() - t.size());
+                break;
+            }
+        }
+        out[g].text = out[g].count > 1 ? std::to_string(out[g].count) + " отв. " + d : d;
+    }
+    return out;
+}
+
+Result<std::vector<Point2>> renderSimplifiedHoleNotes(Drawing& drawing, const views::SheetView& view,
+                                                      const HoleRecognition& rec, const views::RenderOptions& o,
+                                                      const TextMetrics* font) {
+    using R = Result<std::vector<Point2>>;
+    if (auto st = views::ensureViewLayers(drawing, o); !st) return st.error();
+    if (!(view.scale > 0) || !std::isfinite(view.scale)) return R::failure(ErrorCode::InvalidInput, "hole notes: scale must be positive");
+    constexpr double kHeight = 3.5, kLeader = 6.0;
+    std::vector<Point2> out;
+    const double c45 = std::cos(std::numbers::pi / 4);
+    for (const SimplifiedHoleNote& note : simplifiedHoleNotes(rec)) {
+        const HoleInfo& h = rec.holes[note.holes.front()];
+        const Point2 c = view.toSheet(h.position);
+        const double r = std::max(h.head != HoleHead::None ? h.headDiameter : h.diameter, h.diameter) / 2.0 * view.scale;
+        const Point2 p{c.x + c45 * r, c.y + c45 * r};
+        const Point2 q{p.x + c45 * kLeader, p.y + c45 * kLeader};
+        const double w = estimateTextWidth(note.text, kHeight, font) + 2.0;
+        const Point2 end{q.x + w, q.y};
+        if (auto st = drawing.add(Entity{LineSeg{p, q}, o.thinLayer, LineType::SolidThin}); !st) return st.error();
+        if (auto st = drawing.add(Entity{LineSeg{q, end}, o.thinLayer, LineType::SolidThin}); !st) return st.error();
+        Text t;
+        t.utf8 = note.text;
+        t.height = kHeight;
+        t.hAlign = HAlign::Center;
+        t.vAlign = VAlign::Baseline;
+        t.position = {q.x + w / 2.0, q.y + 1.0};
+        if (auto st = drawing.add(Entity{t, o.symbolLayer, LineType::SolidThin}); !st) return st.error();
+        out.push_back(t.position);
+    }
+    return out;
+}
+
 }  // namespace bendcore::drawing_v2::annotations

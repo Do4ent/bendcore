@@ -39,7 +39,21 @@ const Table<vw::SectionKind> kSecKinds = {{vw::SectionKind::Cut, "cut"}, {vw::Se
 
 const Table<an::DimensionType> kDimTypes = {{an::DimensionType::Horizontal, "horizontal"}, {an::DimensionType::Vertical, "vertical"},
                                             {an::DimensionType::Aligned, "aligned"},       {an::DimensionType::Radius, "radius"},
-                                            {an::DimensionType::Diameter, "diameter"},     {an::DimensionType::Angle, "angle"}};
+                                            {an::DimensionType::Diameter, "diameter"},     {an::DimensionType::Angle, "angle"},
+                                            {an::DimensionType::Chamfer, "chamfer"},       {an::DimensionType::ArcLength, "arcLength"},
+                                            {an::DimensionType::CircleDistance, "circleDistance"}, {an::DimensionType::Ordinate, "ordinate"},
+                                            {an::DimensionType::Taper, "taper"},           {an::DimensionType::Slope, "slope"}};
+
+const Table<an::CircleDistanceMode> kCircleModes = {{an::CircleDistanceMode::Centers, "centers"},
+                                                    {an::CircleDistanceMode::Nearest, "nearest"},
+                                                    {an::CircleDistanceMode::Farthest, "farthest"}};
+const Table<an::ArrowPlacement> kArrowPlacements = {{an::ArrowPlacement::Auto, "auto"}, {an::ArrowPlacement::Inside, "inside"},
+                                                    {an::ArrowPlacement::Outside, "outside"}};
+const Table<an::TextPlacement> kTextPlacements = {{an::TextPlacement::Auto, "auto"}, {an::TextPlacement::Between, "between"},
+                                                  {an::TextPlacement::Extension, "extension"}, {an::TextPlacement::Shelf, "shelf"}};
+const Table<an::DimensionNotation> kNotations = {{an::DimensionNotation::None, "none"}, {an::DimensionNotation::Sphere, "sphere"},
+                                                 {an::DimensionNotation::Square, "square"}, {an::DimensionNotation::Thickness, "thickness"},
+                                                 {an::DimensionNotation::Depth, "depth"}};
 
 const Table<an::ToleranceDisplay> kTolDisp = {{an::ToleranceDisplay::ClassOnly, "classOnly"},
                                               {an::ToleranceDisplay::Deviations, "deviations"},

@@ -72,6 +72,24 @@ DrawingDocument allKinds() {
     holes.id = "HT1";
     holes.view = "F";
     s.holeTables.push_back(holes);
+    // v5 kinds: coordinate table and simplified hole notes.
+    auto centreOf = [](const std::string& name) {
+        annotations::Anchor a;
+        a.kind = annotations::AnchorKind::Center;
+        a.ref.kind = annotations::RefKind::Edge;
+        a.ref.persistent = ref(ElementKind::Edge, name);
+        return a;
+    };
+    CoordinateTableItem coords;
+    coords.id = "CT1";
+    coords.view = "F";
+    coords.def.origin = centreOf("E6");
+    coords.def.points = {centreOf("E7")};
+    s.coordinateTables.push_back(coords);
+    HoleNotesItem notes;
+    notes.id = "HN1";
+    notes.view = "F";
+    s.holeNotes.push_back(notes);
     s.gearTable = annotations::GearTableDef{};
     UnderlayItem underlay;
     underlay.id = "U1";
@@ -99,6 +117,8 @@ TEST(DrawingDocumentRegistry, EveryKindIsWrittenAndRead) {
     EXPECT_EQ(j["sheets"][0]["balloons"][0]["id"], "P1");
     EXPECT_EQ(j["sheets"][0]["threadNotes"][0]["id"], "H1");
     EXPECT_EQ(j["sheets"][0]["holeTables"][0]["id"], "HT1");
+    EXPECT_EQ(j["sheets"][0]["coordinateTables"][0]["id"], "CT1");
+    EXPECT_EQ(j["sheets"][0]["holeNotes"][0]["id"], "HN1");
     EXPECT_EQ(j["sheets"][0]["bendTable"]["view"], "P");
     EXPECT_EQ(j["sheets"][0]["underlays"][0]["id"], "U1");
     auto back = DrawingDocument::fromJson(text);
@@ -112,6 +132,8 @@ TEST(DrawingDocumentRegistry, EveryKindIsWrittenAndRead) {
     EXPECT_EQ(s.balloons.size(), 1u);
     EXPECT_EQ(s.threadNotes.size(), 1u);
     EXPECT_EQ(s.holeTables.size(), 1u);
+    EXPECT_EQ(s.coordinateTables.size(), 1u);
+    EXPECT_EQ(s.holeNotes.size(), 1u);
     EXPECT_TRUE(s.bendTable.has_value());
     EXPECT_TRUE(s.gearTable.has_value());
     EXPECT_EQ(s.underlays.size(), 1u);
@@ -137,10 +159,11 @@ TEST(DrawingDocumentRegistry, ElementsGoWithTheirView) {
     EXPECT_FALSE(d.sheets()[0].bendTable.has_value());
     EXPECT_EQ(d.sheets()[0].dimensions.size(), 1u);
     // The base view takes every element that depends on a view; the underlays and the gear table stay.
-    EXPECT_EQ(document::eraseSheetItemsOfViews(d.sheets()[0], {"F"}), 7u);
+    EXPECT_EQ(document::eraseSheetItemsOfViews(d.sheets()[0], {"F"}), 9u);
     const SheetDef& s = d.sheets()[0];
     EXPECT_TRUE(s.dimensions.empty() && s.roughness.empty() && s.tolerances.empty() && s.datums.empty());
     EXPECT_TRUE(s.balloons.empty() && s.threadNotes.empty() && s.holeTables.empty());
+    EXPECT_TRUE(s.coordinateTables.empty() && s.holeNotes.empty());
     EXPECT_EQ(s.underlays.size(), 1u);
     EXPECT_TRUE(s.gearTable.has_value());
 }

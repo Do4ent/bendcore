@@ -148,7 +148,6 @@
   "InvalidInput\tmirror must be an object": "js-api-contract",
   "InvalidInput\tmirror.mode must be auto, rotated or new": "js-api-contract",
   "InvalidInput\tmirror.plane must be {point, normal}": "js-api-contract",
-  "InvalidInput\tmode must be 'chain' or 'baseline'": "js-api-contract",
   "InvalidInput\tmode must be tangentChain or faceEdges": "js-api-contract",
   "InvalidInput\tmodel binding: element map does not match the topology index": "host-wiring",
   "InvalidInput\tmodel binding: empty shape": "null-input",

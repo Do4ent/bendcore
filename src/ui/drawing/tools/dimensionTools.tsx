@@ -3,6 +3,7 @@
 import React from 'react';
 import { canDimensionGroup, canDimensionSingle } from '../sheetGeometry';
 import type { PickState } from '../sheetGeometry';
+import type { MessageKey } from '../../app/i18n';
 import type { ToolContext, ToolDef } from './toolTypes';
 
 function create(ctx: ToolContext, state: PickState, tool: 'dimension' | 'chain' | 'baseline') {
@@ -10,7 +11,10 @@ function create(ctx: ToolContext, state: PickState, tool: 'dimension' | 'chain' 
   const view = state.picks[0].view;
   const indices = state.picks.map((p) => p.index);
   if (tool === 'dimension') {
-    run(t('drawing.done.dimension'), (d) => d.addDimension(sheetId, view, indices, { offset: Number(params.dimOffset) || 10 }));
+    const options: { offset: number; half?: boolean; notation?: typeof params.dimNotation } = { offset: Number(params.dimOffset) || 10 };
+    if (params.dimHalf) options.half = true;
+    if (params.dimNotation !== 'none') options.notation = params.dimNotation;
+    run(t('drawing.done.dimension'), (d) => d.addDimension(sheetId, view, indices, options));
   } else {
     run(t(tool === 'chain' ? 'drawing.done.chain' : 'drawing.done.baseline'), (d) =>
       d.addDimensionGroup(sheetId, view, indices, { mode: tool, offset: Number(params.dimOffset) || 10, spacing: Number(params.groupSpacing) || 7 }),
@@ -32,6 +36,19 @@ export const dimensionTool: ToolDef = {
         <p className="dr-muted">{t('drawing.help.dimension')}</p>
         <label>
           {t('drawing.offset')} <input value={params.dimOffset} onChange={(e) => setParams({ dimOffset: e.target.value })} size={4} />
+        </label>
+        <label title={t('drawing.halfHint')}>
+          <input type="checkbox" data-testid="dim-half" checked={params.dimHalf} onChange={(e) => setParams({ dimHalf: e.target.checked })} /> {t('drawing.half')}
+        </label>
+        <label>
+          {t('drawing.notation')}{' '}
+          <select data-testid="dim-notation" value={params.dimNotation} onChange={(e) => setParams({ dimNotation: e.target.value as typeof params.dimNotation })}>
+            {(['none', 'sphere', 'square', 'thickness', 'depth'] as const).map((n) => (
+              <option key={n} value={n}>
+                {t(`drawing.notation.${n}` as MessageKey)}
+              </option>
+            ))}
+          </select>
         </label>
         <button disabled={!canDimensionSingle(pickState)} onClick={() => create(ctx, pickState, 'dimension')}>
           {t('drawing.tool.dimension')}

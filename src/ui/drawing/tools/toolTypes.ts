@@ -16,6 +16,11 @@ export type Drawing = Remote<DrawingHandle>;
 export interface ToolParams {
   dimOffset: string;
   groupSpacing: string;
+  /** Level-2 dimensions: distance between circles, axis of an ordinate, notation, half dimension. */
+  circleMode: 'centers' | 'nearest' | 'farthest';
+  ordinateAxis: 'x' | 'y';
+  dimNotation: 'none' | 'sphere' | 'square' | 'thickness' | 'depth';
+  dimHalf: boolean;
   rough: { method: string; parameter: string; value: string };
   tol: { characteristic: GeometricCharacteristic; tolerance: string; datums: string };
   datumLetter: string;
@@ -32,6 +37,10 @@ export function defaultToolParams(datumDefault: string): ToolParams {
   return {
     dimOffset: '10',
     groupSpacing: '7',
+    circleMode: 'centers',
+    ordinateAxis: 'x',
+    dimNotation: 'none',
+    dimHalf: false,
     rough: { method: 'materialRemoval', parameter: 'Ra', value: '3,2' },
     tol: { characteristic: 'parallelism', tolerance: '0,02', datums: datumDefault },
     datumLetter: datumDefault,

@@ -99,7 +99,7 @@ describe('registry', () => {
       'explode', 'pattern-component', 'configurations',
       // drawing
       'view-base', 'view-projected', 'view-section', 'view-local-section', 'view-cross-section', 'view-detail',
-      'view-auxiliary', 'dimension-linear', 'dimension-chain', 'dimension-baseline', 'dimension-arrange', 'roughness',
+      'view-auxiliary', 'dimension-linear', 'dimension-chain', 'dimension-baseline', 'dimension-chamfer', 'dimension-arc', 'dimension-circles', 'dimension-ordinate', 'dimension-taper', 'dimension-slope', 'dimension-arrange', 'roughness',
       'form-tolerance', 'datum', 'balloon', 'balloon-arrange', 'thread-symbol', 'update-from-model', 'export-pdf', 'export-dxf',
     ];
     expect(required.filter((n) => ICONS[n]?.source !== 'bendcore')).toEqual([]);

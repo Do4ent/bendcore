@@ -87,7 +87,67 @@ std::pair<an::Anchor, dv::Point2> featurePoint(const Session& s, const vw::ViewE
 //   two straight edges: parallel and vertical on the sheet -> horizontal distance, parallel and
 //   horizontal -> vertical distance, not parallel -> angle; a line and a circle / two circles ->
 //   distance across the line (centre to centre along the larger offset).
+// Anchor of a picked line for a level-2 dimension: a model edge, or - for a silhouette of a curved face - that face.
+an::Anchor edgeOrFaceAnchor(const Session& s, const vw::ViewEdge& e, an::AnchorKind ak) {
+    if (e.edgeIndex) return anchorTo(s, an::RefKind::Edge, *e.edgeIndex, ak);
+    if (e.faceIndex) return anchorTo(s, an::RefKind::Face, *e.faceIndex, ak);
+    throw InputError("the picked line has no model element: pick an edge or a silhouette of a face");
+}
+
+// Level-2 dimensions (format v5): options.kind names the type; the picks are the edges it needs.
+an::DimensionDef levelTwoDimension(const Session& s, const dd::ComputedView& cv, const json& picks, const json& opts, const std::string& kind) {
+    an::DimensionDef def;
+    const std::size_t need = (kind == "arcLength" || kind == "taper") ? 1 : 2;
+    if (!picks.is_array() || picks.size() != need)
+        throw InputError(need == 1 ? "this dimension needs one picked edge" : "this dimension needs two picked edges");
+    const vw::ViewEdge& e1 = pickedEdge(cv, picks[0]);
+    const double offset = numOr(opts, "offset", 10.0);
+    def.offset = offset;
+    if (kind == "arcLength") {
+        def.type = an::DimensionType::ArcLength;
+        if (!e1.edgeIndex || !std::holds_alternative<dv::Arc>(e1.curve)) throw InputError("an arc length needs an arc edge");
+        def.anchors.push_back(anchorTo(s, an::RefKind::Edge, *e1.edgeIndex, an::AnchorKind::Center));
+        return def;
+    }
+    if (kind == "taper") {
+        def.type = an::DimensionType::Taper;
+        if (e1.edgeIndex || !e1.faceIndex) throw InputError("a taper is dimensioned on the silhouette of a conical face");
+        def.anchors.push_back(anchorTo(s, an::RefKind::Face, *e1.faceIndex, an::AnchorKind::Center));
+        def.leaderAngleDeg = numOr(opts, "leaderAngle", 45.0);
+        return def;
+    }
+    const vw::ViewEdge& e2 = pickedEdge(cv, picks[1]);
+    if (&e1 == &e2) throw InputError("the two picked edges are the same");
+    if (kind == "chamfer" || kind == "slope") {
+        def.type = kind == "chamfer" ? an::DimensionType::Chamfer : an::DimensionType::Slope;
+        def.anchors = {edgeOrFaceAnchor(s, e1, an::AnchorKind::Start), edgeOrFaceAnchor(s, e2, an::AnchorKind::Start)};
+        def.leaderAngleDeg = numOr(opts, "leaderAngle", 45.0);
+        def.offset = std::max(std::abs(offset), 5.0);
+        return def;
+    }
+    if (kind == "circleDistance") {
+        def.type = an::DimensionType::CircleDistance;
+        const auto round = [](const vw::ViewEdge& e) {
+            return std::holds_alternative<dv::Circle>(e.curve) || std::holds_alternative<dv::Arc>(e.curve);
+        };
+        for (const vw::ViewEdge* e : {&e1, &e2})
+            if (!round(*e) && !(e->faceIndex && !e->edgeIndex))
+                throw InputError("a distance between circles needs two circles, arcs or cylinder silhouettes");
+        def.anchors = {edgeOrFaceAnchor(s, e1, an::AnchorKind::Center), edgeOrFaceAnchor(s, e2, an::AnchorKind::Center)};
+        def.circleMode = enumFrom(json(strOr(opts, "mode", "centers")), kCircleModes, "circle distance mode");
+        return def;
+    }
+    if (kind == "ordinate") {
+        def.type = an::DimensionType::Ordinate;
+        def.anchors = {featurePoint(s, e1).first, featurePoint(s, e2).first};
+        def.ordinateY = opts.contains("ordinateY") && opts.at("ordinateY").is_boolean() && opts.at("ordinateY").get<bool>();
+        return def;
+    }
+    throw InputError("unknown dimension kind '" + kind + "'");
+}
+
 an::DimensionDef dimensionFromPicks(const Session& s, const dd::ComputedView& cv, const json& picks, const json& opts) {
+    if (const std::string kind = strOr(opts, "kind"); !kind.empty()) return levelTwoDimension(s, cv, picks, opts, kind);
     if (!picks.is_array() || picks.empty() || picks.size() > 2) throw InputError("pick one or two edges of the view");
     an::DimensionDef def;
     const vw::Box2 vb = cv.sheetView.view.bounds;
@@ -173,7 +233,14 @@ std::string addDimension(std::uint32_t handle, std::string sheetId, std::string 
             item.id = strOr(opts, "id");
             if (item.id.empty()) item.id = freshId(s.doc, "D");
             item.view = viewId;
+            if (cv.kind == dd::ViewKind::Flat && !strOr(opts, "kind").empty())
+                throw InputError("dimensions of this type are not placed on a flat pattern view (its size is in the title and the bend table)");
             item.def = dimensionFromPicks(s, cv, picks, opts);
+            // Optional properties at creation: half dimension, notation, placement of arrows and number.
+            if (opts.contains("half") && opts.at("half").is_boolean()) item.def.half = opts.at("half").get<bool>();
+            if (opts.contains("notation")) item.def.notation = enumFrom(opts.at("notation"), kNotations, "dimension notation");
+            if (opts.contains("arrows")) item.def.arrows = enumFrom(opts.at("arrows"), kArrowPlacements, "arrow placement");
+            if (opts.contains("textPlacement")) item.def.textPlacement = enumFrom(opts.at("textPlacement"), kTextPlacements, "text placement");
             if (opts.contains("tolerance") && !opts.at("tolerance").is_null())
                 item.def.tolerance = take(an::parseToleranceClass(strOr(opts, "tolerance")));
             const std::string id = item.id;
@@ -226,6 +293,18 @@ std::string setDimension(std::uint32_t handle, std::string sheetId, std::string 
                                              ? std::nullopt : std::optional(strOr(j, "textOverride"));
                 if (j.contains("prefix")) d.def.prefix = strOr(j, "prefix");
                 if (j.contains("suffix")) d.def.suffix = strOr(j, "suffix");
+                // Level-2 properties (format v5).
+                if (j.contains("half")) {
+                    const bool half = j.at("half").get<bool>();
+                    const an::DimensionType t = d.def.type;
+                    if (half && t != an::DimensionType::Horizontal && t != an::DimensionType::Vertical && t != an::DimensionType::Aligned)
+                        throw InputError("only a linear dimension can be a half dimension");
+                    d.def.half = half;
+                }
+                if (j.contains("circleMode")) d.def.circleMode = enumFrom(j.at("circleMode"), kCircleModes, "circle distance mode");
+                if (j.contains("arrows")) d.def.arrows = enumFrom(j.at("arrows"), kArrowPlacements, "arrow placement");
+                if (j.contains("textPlacement")) d.def.textPlacement = enumFrom(j.at("textPlacement"), kTextPlacements, "text placement");
+                if (j.contains("notation")) d.def.notation = enumFrom(j.at("notation"), kNotations, "dimension notation");
                 // Group drawing (GOST 2.113): letter of a dimension that differs between configurations.
                 if (j.contains("groupLetter")) d.groupLetter = strOr(j, "groupLetter");
                 return nullptr;

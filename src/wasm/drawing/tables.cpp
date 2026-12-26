@@ -2,6 +2,13 @@
 
 #include "drawing_internal.hpp"
 
+#include <BRepAdaptor_Surface.hxx>
+#include <TopAbs_Orientation.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
+#include <gp_Dir.hxx>
+#include <gp_Pln.hxx>
+
 namespace dw {
 
 // The bend table of a sheet: view = id of a flat pattern view; an empty id removes the table.
@@ -21,6 +28,37 @@ std::string setBendTable(std::uint32_t handle, std::string sheetId, std::string 
             return nullptr;
         });
     });
+}
+
+// The entry face of holes picked by an edge of the view: the face of a silhouette line, or - for a model edge - the
+// planar face that contains the edge and turns towards the viewer (the largest normal . toward; the face of the
+// hole's rim). A model edge with no planar face on it is refused.
+std::uint32_t entryFaceOfEdge(const Session& s, const vw::ProjectedView& view, const vw::ViewEdge& e) {
+    if (!e.edgeIndex) {
+        if (e.faceIndex) return *e.faceIndex;
+        throw InputError("the picked line has no model face");
+    }
+    const an::ModelBinding binding = shownBinding(s);  // keeps the topology alive
+    const bendcore::kernel::TopologyIndex& topo = binding.topology();
+    const TopoDS_Edge& edge = topo.edges().at(*e.edgeIndex).edge;
+    std::optional<std::uint32_t> best;
+    double bestDot = -2.0;
+    for (std::uint32_t fi = 0; fi < topo.faces().size(); ++fi) {
+        const bendcore::kernel::FaceInfo& f = topo.faces()[fi];
+        if (f.surface != bendcore::kernel::SurfaceType::Plane) continue;
+        bool contains = false;
+        for (TopExp_Explorer ex(f.face, TopAbs_EDGE); ex.More() && !contains; ex.Next()) contains = ex.Current().IsSame(edge);
+        if (!contains) continue;
+        gp_Dir n = BRepAdaptor_Surface(f.face).Plane().Axis().Direction();
+        if (f.face.Orientation() == TopAbs_REVERSED) n.Reverse();
+        const double dot = n.X() * view.frame.toward.x + n.Y() * view.frame.toward.y + n.Z() * view.frame.toward.z;
+        if (dot > bestDot) {
+            bestDot = dot;
+            best = fi;
+        }
+    }
+    if (!best) throw InputError("the picked line has no model face");
+    return *best;
 }
 
 void holeTableApply(an::HoleTableDef& def, const json& j) {
@@ -57,9 +95,7 @@ std::string addHoleTable(std::uint32_t handle, std::string sheetId, std::string 
             if (j.contains("faceEdge") && !j.at("faceEdge").is_null()) {
                 const std::size_t i = static_cast<std::size_t>(numOr(j, "faceEdge", -1.0));
                 if (i >= cv.sheetView.view.edges.size()) throw InputError("faceEdge is not an edge of view '" + viewId + "'");
-                const vw::ViewEdge& e = cv.sheetView.view.edges[i];
-                if (!e.faceIndex) throw InputError("the picked line has no model face");
-                def.face = take(dd::elementReference(*s.shown, m::ElementKind::Face, *e.faceIndex));
+                def.face = take(dd::elementReference(*s.shown, m::ElementKind::Face, entryFaceOfEdge(s, cv.sheetView.view, cv.sheetView.view.edges[i])));
             }
             if (j.contains("originEdge") && !j.at("originEdge").is_null()) {
                 const std::size_t i = static_cast<std::size_t>(numOr(j, "originEdge", -1.0));
@@ -86,6 +122,75 @@ std::string setHoleTable(std::uint32_t handle, std::string sheetId, std::string 
                 return nullptr;
             }
             throw InputError("unknown hole table '" + id + "'");
+        });
+    });
+}
+
+// Coordinate table (ISO 129-1, clause 7) on a view: picks = view edges, the first is the origin (its centre or
+// start), the others are the numbered points (centres of circles, ends of lines); {id?, caption?, decimals?}.
+std::string addCoordinateTable(std::uint32_t handle, std::string sheetId, std::string viewId, std::string picksText, std::string optsText) {
+    return guarded([&]() -> json {
+        Session& s = session(handle);
+        const json picks = parseArg(picksText, "picks");
+        const json opts = optsText.empty() ? json::object() : parseArg(optsText, "options");
+        return transaction(s, "addCoordinateTable", [&]() -> json {
+            dd::SheetDef& sd = sheetOf(s, sheetId);
+            const dd::ComputedView& cv = computedViewOf(computedSheetOf(s, sheetId), viewId);
+            if (cv.kind == dd::ViewKind::Flat) throw InputError("a coordinate table is not placed on a flat pattern view (its holes have the hole table)");
+            if (!picks.is_array() || picks.size() < 2) throw InputError("pick the origin and at least one point for a coordinate table");
+            dd::CoordinateTableItem item;
+            item.id = strOr(opts, "id");
+            if (item.id.empty()) item.id = freshId(s.doc, "CT");
+            item.view = viewId;
+            if (opts.contains("caption")) item.def.caption = strOr(opts, "caption");
+            if (opts.contains("decimals")) {
+                const int d = static_cast<int>(std::lround(numOr(opts, "decimals", 2.0)));
+                if (d < 0 || d > 4) throw InputError("decimals must be 0..4");
+                item.def.decimals = d;
+            }
+            for (std::size_t i = 0; i < picks.size(); ++i) {
+                const an::Anchor a = featurePoint(s, pickedEdge(cv, picks[i])).first;
+                if (i == 0) item.def.origin = a;
+                else item.def.points.push_back(a);
+            }
+            const std::string id = item.id;
+            sd.coordinateTables.push_back(std::move(item));
+            return {{"id", id}};
+        });
+    });
+}
+
+// Short notes of identical holes (one note per group) (GOST 2.318) on a view: {id?, faceEdge? (a view edge of the entry face),
+// decimals?, threadTolerance?}.
+std::string addHoleNotes(std::uint32_t handle, std::string sheetId, std::string viewId, std::string text) {
+    return guarded([&]() -> json {
+        Session& s = session(handle);
+        const json j = text.empty() ? json::object() : parseArg(text, "hole notes");
+        return transaction(s, "addHoleNotes", [&]() -> json {
+            dd::SheetDef& sd = sheetOf(s, sheetId);
+            const dd::ComputedView& cv = computedViewOf(computedSheetOf(s, sheetId), viewId);
+            if (cv.kind == dd::ViewKind::Flat) throw InputError("simplified hole notes are not placed on a flat pattern view (its holes have the hole table)");
+            dd::HoleNotesItem item;
+            item.id = strOr(j, "id");
+            if (item.id.empty()) item.id = freshId(s.doc, "HN");
+            item.view = viewId;
+            if (j.contains("decimals")) {
+                const int d = static_cast<int>(std::lround(numOr(j, "decimals", 2.0)));
+                if (d < 0 || d > 4) throw InputError("decimals must be 0..4");
+                item.decimals = d;
+            }
+            if (j.contains("threadTolerance")) {
+                item.threadTolerance = strOr(j, "threadTolerance");
+                for (char c : item.threadTolerance)
+                    if (!std::isalnum(static_cast<unsigned char>(c))) throw InputError("tolerance field: letters and digits only (6H, 6g)");
+            }
+            if (j.contains("faceEdge") && !j.at("faceEdge").is_null()) {
+                const vw::ViewEdge& e = pickedEdge(cv, j.at("faceEdge"));
+                item.face = take(dd::elementReference(*s.shown, m::ElementKind::Face, entryFaceOfEdge(s, cv.sheetView.view, e)));
+            }
+            const std::string id = item.id;
+            sd.holeNotes.push_back(std::move(item));
+            return {{"id", id}};
         });
     });
 }
@@ -195,6 +300,8 @@ void register_tables() {
     emscripten::function("setBendTable", &setBendTable);
     emscripten::function("addHoleTable", &addHoleTable);
     emscripten::function("setHoleTable", &setHoleTable);
+    emscripten::function("addCoordinateTable", &addCoordinateTable);
+    emscripten::function("addHoleNotes", &addHoleNotes);
 }
 
 }  // namespace dw

@@ -125,6 +125,16 @@ export type Tool =
   | 'dimension'
   | 'chain'
   | 'baseline'
+  | 'chamfer'
+  | 'arcLength'
+  | 'circleDistance'
+  | 'ordinate'
+  | 'taper'
+  | 'slope'
+  | 'holeNotes'
+  | 'ordinateGroup'
+  | 'coordinateTable'
+  | 'holeTable'
   | 'roughness'
   | 'tolerance'
   | 'datum'
@@ -133,6 +143,44 @@ export type Tool =
   | 'section'
   | 'localSection'
   | 'detail';
+
+/** Level-2 dimension tools (format v5) and the number of edges each needs, all on one view. */
+export const LEVEL2_PICKS = {
+  chamfer: 2,
+  arcLength: 1,
+  circleDistance: 2,
+  ordinate: 2,
+  taper: 1,
+  slope: 2,
+  holeNotes: 1,
+} as const;
+export type Level2Tool = keyof typeof LEVEL2_PICKS;
+/**
+ * Tools with a range of picks, never completed by a click (the button or Enter creates): the
+ * ordinate group (origin and points), the coordinate table (origin and points), the hole table
+ * (entry face edge, optional base edge).
+ */
+export const LEVEL2_RANGE = {
+  ordinateGroup: { min: 2, max: 99 },
+  coordinateTable: { min: 2, max: 99 },
+  holeTable: { min: 1, max: 2 },
+} as const;
+export type RangeTool = keyof typeof LEVEL2_RANGE;
+export function isRangeTool(tool: Tool): tool is RangeTool {
+  return tool in LEVEL2_RANGE;
+}
+/** The tool picks edges of one view for a level-2 element (fixed or ranged count of picks). */
+export function isLevel2PickTool(tool: Tool): boolean {
+  return tool in LEVEL2_PICKS || tool in LEVEL2_RANGE;
+}
+export function isLevel2Tool(tool: Tool): tool is Level2Tool {
+  return tool in LEVEL2_PICKS;
+}
+/** The picks of a ranged tool are complete: enough edges, all on one view. */
+export function canCreateRange(tool: RangeTool, picks: readonly { view: string }[]): boolean {
+  const r = LEVEL2_RANGE[tool];
+  return picks.length >= r.min && picks.length <= r.max && picks.every((p) => p.view === picks[0].view);
+}
 
 export interface EdgePick {
   view: string;
@@ -166,6 +214,20 @@ export function addPick(state: PickState, tool: Tool, pick: EdgePick): PickState
     }
     const picks = [...state.picks, pick].slice(-2);
     return { picks, ready: picks.length === 2, message: null };
+  }
+  if (isRangeTool(tool)) {
+    if (state.picks.length > 0 && state.picks[0].view !== pick.view) {
+      return { picks: [pick], ready: false, message: 'drawing.pick.oneView' };
+    }
+    return { picks: [...state.picks, pick].slice(-LEVEL2_RANGE[tool].max), ready: false, message: null };
+  }
+  if (isLevel2Tool(tool)) {
+    const need = LEVEL2_PICKS[tool];
+    if (state.picks.length > 0 && state.picks[0].view !== pick.view) {
+      return { picks: [pick], ready: need === 1, message: 'drawing.pick.oneView' };
+    }
+    const picks = [...state.picks, pick].slice(-need);
+    return { picks, ready: picks.length === need, message: null };
   }
   if (tool === 'chain' || tool === 'baseline') {
     if (state.picks.length > 0 && state.picks[0].view !== pick.view) {

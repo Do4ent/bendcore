@@ -307,6 +307,19 @@ export class DrawingHandle {
     return this.#call('addHoleTable', sheet, view, text(spec));
   }
 
+  /**
+   * Coordinate table (ISO 129-1): picks are view edges, the first is the origin, the others are the
+   * numbered points; options { id?, caption?, decimals? }. Returns { id }.
+   */
+  addCoordinateTable(sheet, view, picks, options = {}) {
+    return this.#call('addCoordinateTable', sheet, view, text(picks), text(options));
+  }
+
+  /** Simplified notes of identical holes (ГОСТ 2.318): spec { id?, faceEdge?, decimals?, threadTolerance? }. Returns { id }. */
+  addHoleNotes(sheet, view, spec = {}) {
+    return this.#call('addHoleNotes', sheet, view, text(spec));
+  }
+
   setHoleTable(sheet, id, changes) {
     return this.#call('setHoleTable', sheet, id, text(changes));
   }
