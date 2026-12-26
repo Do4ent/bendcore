@@ -160,6 +160,10 @@ Status render(RenderEnv& e) {
     return std::monostate{};
 }
 
+void collectIds(const SheetDef& s, std::vector<std::string>& ids) {
+    for (const auto& item : s.holeTables) ids.push_back(item.id);
+}
+
 std::size_t eraseByView(SheetDef& s, const std::set<std::string>& views) {
     return std::erase_if(s.holeTables, [&](const auto& item) { return views.count(item.view) > 0; });
 }
@@ -175,7 +179,7 @@ const SheetItemKind holeTablesKind = {
     "holeTables", toJson, fromJson, validate,
     ResolveStage::Tables, 1, resolve,
     RenderSlot::Tables, 2, render,
-    nullptr,
+    collectIds,
     eraseByView,
     eraseById};
 
