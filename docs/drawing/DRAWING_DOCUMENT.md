@@ -394,7 +394,13 @@ redo with the model» в `tests/wasm/drawing_document.test.mjs`). Сам док�
 
 ## Формат файла
 
-JSON, `"format": "bendcore-drawing"`, `"version": 4` (`DrawingDocument::kFormatVersion`).
+JSON, `"format": "bendcore-drawing"`, `"version": 5` (`DrawingDocument::kFormatVersion`).
+Версия 5 — размеры уровня 2: типы `chamfer`, `arcLength`, `circleDistance`, `ordinate`, `taper`, `slope` и
+необязательные поля размера `half`, `circleMode` (`centers`/`nearest`/`farthest`), `arrows`
+(`auto`/`inside`/`outside`), `textPlacement` (`auto`/`between`/`extension`/`shelf`), `ordinateY`,
+`notation` (`none`/`sphere`/`square`/`thickness`/`depth`); пишутся только когда заданы. Читатель
+отвечает `ParseError` «needs format version 5» для файла версии < 5 с такими типами или
+полями (`items/dimensions.cpp`); формат остальных элементов не менялся.
 Версия 4 вводит список моделей `models[]` (`DrawingDocument::models()`, `ModelLink`) и индекс
 модели вида `ViewDef::model` (в файле — необязательный ключ `"model"` вида, 0 по умолчанию;
 в файле версии < 4 он отвергается). Писатель пишет ОДНОВРЕМЕННО `"model"` (= `models[0]`) и
@@ -538,6 +544,9 @@ ctest --test-dir build-occt -R drawing_document --output-on-failure
   требования, фамилия, масса). Повторное обновление — 5 видов из кэша, 0 расчётов; изменение
   параметра (A = 80 и d = 10; L = 120; D = 140) → ревизия 2, 5 видов пересчитаны, ссылки не
   сломаны, новые значения в DXF, отчёт `stale` («S1/A: 60 → 80»).
+- `dimensions_level2` — размеры уровня 2 (`test_drawing_document_dimensions_level2.cpp`): значения из
+  модели фланца и пересчёт при изменении параметра, сохранение и чтение без потерь, отказ файла v4 с
+  полями v5 («needs format version 5») и файла `kFormatVersion + 1`, висящие ссылки, тексты в DXF.
 - `reference_kits` — комплекты чертежей всех эталонных деталей 4–26 `docs/modeling/REFERENCE_PARTS.md`
   (вместе с `parts` — №1–3 — комплект есть на каждую из 26 деталей). Файлы:
   `test_drawing_document_reference_kits.cpp` (№4–13: крышка, корпус с оболочкой, плита с цековками,

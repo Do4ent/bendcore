@@ -1224,3 +1224,75 @@ describe('undo and redo with the model', () => {
     }
   });
 });
+
+describe('dimensions of level 2 (format v5)', () => {
+  const eq = (a, b, what) => assert.ok(Math.abs(a - b) < 1e-6, `${what}: ${a} != ${b}`);
+
+  test('arc length, ordinate, half dimension, notation: values from the model, refusals, save and load', () => {
+    const drawing = kernel.createFromPart(partJson, { properties: PROPS });
+    try {
+      const F = drawing.addView('S1', { kind: 'base', standard: 'front' });
+      const front = view(drawing.sheetPicture('S1'), F);
+      const left = extremeLine(front, isVertical, 0, Math.min);
+      const right = extremeLine(front, isVertical, 0, Math.max);
+      const xT = front.anchor[0] + front.factor * P.T;
+      const inner = front.edges.find((e) => e.visible && e.edgeIndex !== null && isVertical(e) && Math.abs(e.points[0][0] - xT) < 1e-6);
+      assert.ok(inner, 'inner face of the wall');
+
+      // Arc length of the inner fillet: a quarter circle, r * pi / 2.
+      const arc = front.edges.find((e) => e.type === 'arc' && e.visible);
+      const dl = drawing.addDimension('S1', F, [arc.index], { kind: 'arcLength' });
+      let d = dimensionById(drawing, 'S1', dl);
+      assert.equal(d.type, 'arcLength');
+      eq(d.value, (P.r * Math.PI) / 2, 'arc length');
+      assert.ok(d.text.startsWith('∩'), `arc sign: ${d.text}`);
+
+      // Ordinate dimensions along X from the back of the wall: T to the inner face, A to the end of the plate.
+      const o1 = drawing.addDimension('S1', F, [left.index, inner.index], { kind: 'ordinate' });
+      const o2 = drawing.addDimension('S1', F, [left.index, right.index], { kind: 'ordinate' });
+      eq(Math.abs(dimensionById(drawing, 'S1', o1).value), P.T, 'ordinate to the inner face');
+      eq(Math.abs(dimensionById(drawing, 'S1', o2).value), P.A, 'ordinate to the end');
+      assert.equal(dimensionById(drawing, 'S1', o2).ordinateY, undefined, 'X ordinate: no ordinateY key');
+
+      // Half dimension: the number is twice the distance; notation: a prefix of the text.
+      const lin = drawing.addDimension('S1', F, [left.index, inner.index]);
+      eq(dimensionById(drawing, 'S1', lin).value, P.T, 'linear before');
+      drawing.setDimension('S1', lin, { half: true });
+      d = dimensionById(drawing, 'S1', lin);
+      eq(d.value, 2 * P.T, 'half dimension');
+      assert.equal(d.half, true);
+      drawing.setDimension('S1', lin, { notation: 'thickness' });
+      assert.ok(dimensionById(drawing, 'S1', lin).text.startsWith('s'), 'thickness sign');
+      drawing.setDimension('S1', lin, { arrows: 'outside', textPlacement: 'shelf' });
+      d = dimensionById(drawing, 'S1', lin);
+      assert.equal(d.arrows, 'outside');
+      assert.equal(d.textPlacement, 'shelf');
+      drawing.undo();
+      assert.equal(dimensionById(drawing, 'S1', lin).arrows, undefined, 'undo restores the default placement');
+
+      // Refusals: wrong number of picks, a line instead of an arc, a half circle dimension, unknown kind and enum.
+      expectKernelError(() => drawing.addDimension('S1', F, [left.index], { kind: 'chamfer' }), 'InvalidInput', 'chamfer needs two picks');
+      expectKernelError(() => drawing.addDimension('S1', F, [left.index], { kind: 'arcLength' }), 'InvalidInput', 'arc length of a line');
+      expectKernelError(() => drawing.addDimension('S1', F, [left.index, right.index], { kind: 'nonsense' }), 'InvalidInput', 'unknown kind');
+      expectKernelError(() => drawing.setDimension('S1', lin, { notation: 'nonsense' }), 'InvalidInput', 'unknown notation');
+      expectKernelError(() => drawing.setDimension('S1', dl, { half: true }), 'InvalidInput', 'only a linear dimension can be half');
+
+      // Save and load keep the fields; the file is format version 5.
+      const saved = drawing.save();
+      assert.ok(JSON.parse(saved).version >= 5, 'format version of a drawing with level-2 dimensions');
+      const { drawing: copy } = kernel.load(saved, partJson);
+      try {
+        const c = dimensionById(copy, 'S1', lin);
+        assert.equal(c.half, true);
+        assert.equal(c.notation, 'thickness');
+        eq(dimensionById(copy, 'S1', dl).value, (P.r * Math.PI) / 2, 'arc length after load');
+        assert.equal(copy.save(), saved);
+      } finally {
+        copy.dispose();
+      }
+
+    } finally {
+      drawing.dispose();
+    }
+  });
+});

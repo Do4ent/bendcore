@@ -34,6 +34,20 @@
   покрытие (по подтверждённым 208 командам: Есть 134, Частично 27, Нет 47, покрытие 71 %).
 - В `docs/qa/HUMAN_VERIFICATION.md` добавлен пункт 8-6 (сверка с актуальной версией SolidWorks). Код, сборка и тесты
   не затрагивались; `scripts/check_no_stubs.sh` запущен.
+## 2026-12-26 — B1 проход 1: клей размеров уровня 2 (после слияния A0)
+
+- Слит A0 (формат v4). Формат чертежа v5: `kFormatVersion = 5`; типы и поля уровня 2 пишутся только когда заданы, читатель
+  отвечает «needs format version 5» для файла v < 5 с ними (`items/dimensions.cpp`, таблицы в `serialization_common.hpp`).
+  `update()` и `moveDimension` общие, правок не потребовали.
+- WASM: `addDimension(…, { kind, mode, ordinateY, half, notation, arrows, textPlacement })`, `setDimension` с теми же
+  свойствами, поля в `describe()`; размеры этих типов на развёртке отклоняются. `.d.mts`, 6 инструментов ленты через реестр
+  `tools/level2Tools.tsx`, флажок «Половинный размер» и список «Знак» у «Размера», правка свойств в списке размеров,
+  значки, тексты RU/EN, шаблоны сообщений ядра (`kernel.msg.b1l2*`).
+- Тесты: `test_drawing_document_dimensions_level2.cpp` (4), `tests/wasm/drawing_document.test.mjs` (блок «level 2»), Jest
+  (`tools.test.tsx`, `printSheet.test.ts`), `tests/e2e-drawing/dimensions_level2.spec.ts`.
+- Не сделано в этом клее: команды интерфейса для таблицы координат, упрощённого обозначения отверстий, общих допусков в ТТ,
+  выбор грани и базы таблицы отверстий мышью (ядро этих функций есть и проверено в native; элемент листа и панель — отдельный шаг).
+
 ## 2026-12-26 — B1 проход 1: размеры уровня 2, ядро (до слияния A0)
 
 - Ядро в `src/drawing_v2/annotations/`: типы `Chamfer`, `ArcLength`, `CircleDistance`, `Ordinate`, `Taper`, `Slope`, поля
