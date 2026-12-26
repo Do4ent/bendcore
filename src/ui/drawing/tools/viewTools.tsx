@@ -1,0 +1,161 @@
+// Tools that create a view from a click or an outline: detail, section (simple and stepped), local section.
+
+import React from 'react';
+import { SHEET_SIDES } from '../labels';
+import { addOutlinePoint, emptyOutline, freeSectionFrame, sheetToViewPoint, viewAt, viewPointToModel } from '../sheetGeometry';
+import type { Point, ViewSpec } from '../../../wasm/bendcore_drawing_api.mjs';
+import type { ToolContext, ToolDef } from './toolTypes';
+
+export const detailTool: ToolDef = {
+  id: 'detail',
+  icon: 'view-detail',
+  onSheetClick: ({ t, run, sheetId, params, setMessage }, p, view) => {
+    if (!view) {
+      setMessage(t('drawing.pick.clickView'));
+      return;
+    }
+    const vp = sheetToViewPoint(view, p);
+    run(t('drawing.done.detail'), (d) =>
+      d.addView(sheetId, { kind: 'detail', parent: view.id, detailCenter: vp, detailRadius: Number(params.detailRadius) || 10 }),
+    );
+  },
+  options: ({ t, params, setParams }) => (
+    <label>
+      {t('drawing.detailRadius')} <input value={params.detailRadius} onChange={(e) => setParams({ detailRadius: e.target.value })} size={4} />
+      <span className="dr-muted">{t('drawing.detailHint')}</span>
+    </label>
+  ),
+};
+
+/** Local section from the drawn outline. */
+function finishLocal(ctx: ToolContext, o: { points: Point[] }) {
+  const { t, run, sheetId, picture, params, setMessage, setOutline } = ctx;
+  if (!picture || o.points.length === 0) return;
+  const view = viewAt(picture.views, o.points[0]);
+  if (!view) {
+    setMessage(t('drawing.pick.clickView'));
+    return;
+  }
+  if (o.points.length < 3) {
+    setMessage(t('drawing.help.localSection'));
+    return;
+  }
+  setOutline(emptyOutline);
+  run(t('drawing.done.localSection'), (d) =>
+    d.addLocalSection(sheetId, view.id, { points: o.points, spline: params.localSpline, depth: Number(params.localDepth) || 10 }),
+  );
+}
+
+export const localSectionTool: ToolDef = {
+  id: 'localSection',
+  icon: 'view-local-section',
+  usesOutline: () => true,
+  finishOutline: finishLocal,
+  onEnter: (ctx) => finishLocal(ctx, ctx.outline),
+  onSheetClick: (ctx, p) => {
+    const next = addOutlinePoint(ctx.outline, p);
+    if (next.closed) finishLocal(ctx, next);
+    else ctx.setOutline(next);
+  },
+  options: (ctx) => {
+    const { t, params, setParams, outline } = ctx;
+    return (
+      <>
+        <p className="dr-muted">{t('drawing.help.localSection')}</p>
+        <label>
+          {t('drawing.localDepth')} <input value={params.localDepth} onChange={(e) => setParams({ localDepth: e.target.value })} size={4} data-testid="local-depth" />
+        </label>
+        <label className="dr-check">
+          <input type="checkbox" checked={params.localSpline} onChange={(e) => setParams({ localSpline: e.target.checked })} data-testid="local-spline" />
+          {t('drawing.localSpline')}
+        </label>
+        <button data-testid="local-done" disabled={outline.points.length < 3} onClick={() => finishLocal(ctx, outline)}>{t('drawing.localDone')}</button>
+        <div className="dr-muted">{t('drawing.localPoints', { count: outline.points.length })}</div>
+      </>
+    );
+  },
+};
+
+/** Stepped section from the picked plane points. */
+function finishStepped(ctx: ToolContext, o: { points: Point[] }) {
+  const { t, run, sheetId, picture, params, setMessage, setOutline } = ctx;
+  if (!picture || o.points.length === 0) return;
+  const view = viewAt(picture.views, o.points[0]);
+  if (!view) {
+    setMessage(t('drawing.pick.clickView'));
+    return;
+  }
+  if (o.points.length < 2) {
+    setMessage(t('drawing.sectionSteppedHint'));
+    return;
+  }
+  const planes = o.points.map((q) => viewPointToModel(view, sheetToViewPoint(view, q)));
+  const spec: ViewSpec = { kind: 'section', parent: view.id, planePoint: planes[0], stepPoints: planes.slice(1), markView: view.id };
+  if (params.sectionSide !== 'none') spec.side = params.sectionSide as ViewSpec['side'];
+  else Object.assign(spec, freeSectionFrame(view));
+  setOutline(emptyOutline);
+  run(t('drawing.done.stepped'), (d) => d.addView(sheetId, spec));
+}
+
+export const sectionTool: ToolDef = {
+  id: 'section',
+  icon: 'view-section',
+  usesOutline: (params) => params.sectionMode === 'stepped',
+  finishOutline: finishStepped,
+  onEnter: (ctx) => {
+    if (ctx.params.sectionMode === 'stepped') finishStepped(ctx, ctx.outline);
+  },
+  onSheetClick: (ctx, p, view) => {
+    const { t, run, sheetId, params, outline, setOutline, setMessage } = ctx;
+    if (params.sectionMode === 'stepped') {
+      setOutline({ points: [...outline.points, p], closed: false });
+      return;
+    }
+    if (!view) {
+      setMessage(t('drawing.pick.clickView'));
+      return;
+    }
+    const vp = sheetToViewPoint(view, p);
+    const spec: ViewSpec = { kind: 'section', parent: view.id, planePoint: viewPointToModel(view, vp), markView: view.id };
+    if (params.sectionSide !== 'none') spec.side = params.sectionSide as ViewSpec['side'];
+    else Object.assign(spec, freeSectionFrame(view));
+    run(t('drawing.done.section'), (d) => d.addView(sheetId, spec));
+  },
+  options: (ctx) => {
+    const { t, params, setParams, outline, setOutline } = ctx;
+    return (
+      <>
+        <label>
+          {t('drawing.sectionMode')}
+          <select
+            value={params.sectionMode}
+            data-testid="section-mode"
+            onChange={(e) => {
+              setParams({ sectionMode: e.target.value as 'simple' | 'stepped' });
+              setOutline(emptyOutline);
+            }}
+          >
+            <option value="simple">{t('drawing.sectionSimple')}</option>
+            <option value="stepped">{t('drawing.sectionStepped')}</option>
+          </select>
+          {params.sectionMode === 'stepped' && (
+            <>
+              <span className="dr-muted">{t('drawing.sectionSteppedHint')}</span>
+              <button data-testid="section-create" disabled={outline.points.length < 2} onClick={() => finishStepped(ctx, outline)}>{t('drawing.sectionCreate')}</button>
+            </>
+          )}
+        </label>
+        <label>
+          {t('drawing.sectionSide')}
+          <select value={params.sectionSide} data-testid="section-side" onChange={(e) => setParams({ sectionSide: e.target.value })}>
+            {SHEET_SIDES.map((s) => (
+              <option key={s} value={s}>{t(`drawing.sectionAt.${s}`)}</option>
+            ))}
+            <option value="none">{t('drawing.sectionFree')}</option>
+          </select>
+          <span className="dr-muted">{t('drawing.sectionHint')}</span>
+        </label>
+      </>
+    );
+  },
+};

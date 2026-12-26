@@ -1,0 +1,81 @@
+// Interface of the drawing editor tools (docs/ui/DRAWING_UI.md, "Tools"). A tool is one entry of
+// the registry in registry.ts: its icon, the options panel, the reaction to the picks of edges, to
+// a click on the sheet and to the Enter key. DrawingEditorApp holds the state (the options of all
+// tools, the picks, the outline) and hands it to the active tool as a ToolContext.
+
+import type { ReactNode } from 'react';
+import type { Translate } from '../../app/i18n';
+import type { Remote } from '../../worker/wasmClient';
+import type { DrawingHandle, GeometricCharacteristic, PictureView, Point, SheetPicture } from '../../../wasm/bendcore_drawing_api.mjs';
+import type { Outline, PickState, Tool } from '../sheetGeometry';
+
+export type DrawingTool = Tool;
+export type Drawing = Remote<DrawingHandle>;
+
+/** Options typed into the panels of the tools; they live while the editor is open. */
+export interface ToolParams {
+  dimOffset: string;
+  groupSpacing: string;
+  rough: { method: string; parameter: string; value: string };
+  tol: { characteristic: GeometricCharacteristic; tolerance: string; datums: string };
+  datumLetter: string;
+  detailRadius: string;
+  sectionSide: string;
+  sectionMode: 'simple' | 'stepped';
+  localDepth: string;
+  localSpline: boolean;
+  threadTol: string;
+  threadLeader: boolean;
+}
+
+export function defaultToolParams(datumDefault: string): ToolParams {
+  return {
+    dimOffset: '10',
+    groupSpacing: '7',
+    rough: { method: 'materialRemoval', parameter: 'Ra', value: '3,2' },
+    tol: { characteristic: 'parallelism', tolerance: '0,02', datums: datumDefault },
+    datumLetter: datumDefault,
+    detailRadius: '10',
+    sectionSide: 'leftOf',
+    sectionMode: 'simple',
+    localDepth: '10',
+    localSpline: false,
+    threadTol: '6H',
+    threadLeader: false,
+  };
+}
+
+/** What the active tool sees of the editor. */
+export interface ToolContext {
+  t: Translate;
+  /** The current sheet; the actions of a tool are called only when a sheet is open. */
+  sheetId: string;
+  picture: SheetPicture | null;
+  params: ToolParams;
+  setParams(patch: Partial<ToolParams>): void;
+  pickState: PickState;
+  outline: Outline;
+  setOutline(o: Outline): void;
+  /** Text of the status line. */
+  setMessage(text: string): void;
+  /** Runs a kernel action as one drawing transaction (see DrawingEditorApp.run). */
+  run(label: string, action: (d: Drawing) => unknown, keepPicks?: boolean): Promise<boolean>;
+}
+
+export interface ToolDef {
+  id: DrawingTool;
+  /** Name of the ribbon icon (src/ui/app/icons). */
+  icon: string;
+  /** Panel "Tool": help and the options of the tool. */
+  options(ctx: ToolContext): ReactNode;
+  /** The picks of edges form a complete input: sends them to the kernel. */
+  createFromPicks?(ctx: ToolContext, state: PickState): void;
+  /** The outline drawn on the sheet is finished (local section, stepped section). */
+  finishOutline?(ctx: ToolContext, outline: Outline): void;
+  /** The tool draws an outline on the sheet (the canvas shows it). */
+  usesOutline?(params: ToolParams): boolean;
+  /** Enter key; returns nothing, the tool checks that its input is complete. */
+  onEnter?(ctx: ToolContext): void;
+  /** Click on the sheet; `view` is the view under the point, if any. */
+  onSheetClick?(ctx: ToolContext, p: Point, view: PictureView | null): void;
+}

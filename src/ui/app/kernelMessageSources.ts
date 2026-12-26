@@ -202,7 +202,7 @@ function alternatives(expr: string): string[] {
 const MESSAGE_CALLS = /(?:markError|messages\s*\.\s*(?:push_back|emplace_back)|warnings\s*\.\s*(?:push_back|emplace_back))\s*\(|\.detail\s*=(?!=)/g;
 
 /** Messages of one C++ source file. */
-export function messagesOfSource(src: string, file: string): KernelMessageSource[] {
+export function messagesOfSource(src: string, file: string, headers = ''): KernelMessageSource[] {
   const text = stripComments(src);
   const out: KernelMessageSource[] = [];
   // `const std::string prefix = "configuration '" + name + "': ";` — a local text variable with a literal
@@ -239,7 +239,7 @@ export function messagesOfSource(src: string, file: string): KernelMessageSource
   // FormatError(m); }`, `Error parseError(size_t line, const std::string& what) { return Error{...,
   // "DXF line " + to_string(line) + ": " + what}; }` — every call `invalid("...")` is a message of the
   // helper's code, with the call's argument in place of the helper's text parameter.
-  for (const [name, h] of helpersOf(text)) {
+  for (const [name, h] of helpersOf(`${stripComments(headers)}\n${text}`)) {
     const call = new RegExp(`(?<![\\w.>:])${name}\\(`, 'g');
     while ((m = call.exec(text)) !== null) {
       if (/(?:Error|void)\s+$/.test(text.slice(Math.max(0, m.index - 12), m.index))) continue; // the definition
