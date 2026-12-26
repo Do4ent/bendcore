@@ -25,6 +25,15 @@ Status checkTolerance(const ChainTolerance& t) {
 
 }  // namespace
 
+const char* toString(ChainType type) noexcept {
+    switch (type) {
+        case ChainType::Linear: return "linear";
+        case ChainType::Planar: return "planar";
+        case ChainType::Angular: return "angular";
+    }
+    return "linear";
+}
+
 Status AssemblyDocument::checkToleranceChain(ToleranceChain& chain) const {
     if (!std::isfinite(chain.risk) || chain.risk <= 0.0) return fail("tolerance chain: the risk coefficient t must be positive");
     if (chain.required) {
@@ -45,6 +54,12 @@ Status AssemblyDocument::checkToleranceChain(ToleranceChain& chain) const {
         if (auto st = bind(link.from); !st) return st;
         if (auto st = bind(link.to); !st) return st;
         if (auto st = checkTolerance(link.tolerance); !st) return st;
+        if (link.angle) {
+            if (chain.type != ChainType::Planar) return fail("tolerance chain: an angular tolerance of a link belongs to a planar chain");
+            if (link.angle->kind == ChainToleranceKind::Class)
+                return fail("tolerance chain: an ISO 286 class is defined for lengths, the angular tolerance takes limit deviations");
+            if (auto st = checkTolerance(*link.angle); !st) return st;
+        }
         if (!std::isfinite(link.law.lambda) || link.law.lambda <= 0.0 || !std::isfinite(link.law.alpha) ||
             std::abs(link.law.alpha) > 1.0)
             return fail("tolerance chain: lambda must be positive and alpha within [-1, 1]");

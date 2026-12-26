@@ -325,7 +325,7 @@ struct ComponentOps {
     }
 
     // Every stored component path that starts at the root: sensors, measurements, display states,
-    // assembly features, hole series, pipeline routes and harnesses (mates and exploded views apart).
+    // assembly features, hole series, dimension chains, pipeline routes and harnesses (mates and exploded views apart).
     template <class Fn>
     static void forEachStoredPath(Doc& d, const Fn& fn) {
         for (AssemblySensor& s : d.sensors_) {
@@ -347,6 +347,19 @@ struct ComponentOps {
             for (OccurrencePath& p : h.spec.parts) fn(p);
             if (h.spec.start.face) fn(h.spec.start.face->path);
             for (HoleSeriesMember& m : h.members) fn(m.path);
+        }
+        // Dimension chains (F10): the closing elements and the elements of every link; a reference by an array
+        // instance has no path of its own.
+        for (ToleranceChain& c : d.toleranceChains_) {
+            const auto ref = [&](GeometryRef& g) {
+                if (!g.path.empty()) fn(g.path);
+            };
+            ref(c.a);
+            ref(c.b);
+            for (ChainLink& l : c.links) {
+                ref(l.from);
+                ref(l.to);
+            }
         }
         // Shells of the shrinkwrap command: the wrapped occurrence and the paths of its rules.
         for (Definition& def : d.definitions_)

@@ -29,6 +29,11 @@ Result<double> standardToleranceUm(double nominalMm, int grade);
 // для D > 500 IT1…IT4 = 2I, 2,7I, 3,7I, 5I.
 Result<double> standardToleranceFormulaUm(double nominalMm, int grade);
 
+// Tolerance unit of the main size interval that contains nominalMm, micrometres (ISO 286-1, 3.2): i = 0.45 * cbrt(D) +
+// 0.001 * D up to 500 mm, I = 0.004 * D + 2.1 above; D is the geometric mean of the interval limits (the first
+// interval is 1..3 mm). Same interval split as standardToleranceUm. InvalidInput: size outside 0..3150 mm.
+Result<double> toleranceUnitUm(double nominalMm);
+
 // Правило округления основных отклонений ISO 286-1 (приложение, «Округление значений основных
 // отклонений», столбец a…g до 500 мм и d…u свыше 500 мм): шаг, мкм, по модулю значения —
 // до 45 — 1, 45…60 — 2, 60…200 — 5, 200…560 — 10, 560…1000 — 20, 1000…2000 — 50,

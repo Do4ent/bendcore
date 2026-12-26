@@ -25,6 +25,10 @@ struct ChainTerm {
     double lower = 0.0;
     double lambda = 1.0 / 9.0;
     double alpha = 0.0;
+    // Modulus of the influence coefficient xi = direction * coefficient (stage F10): 1 for linear and angular links,
+    // |v.d| for a planar link, |xi'| for the angular tolerance term of a planar link. Last field: older aggregate
+    // initializers keep working.
+    double coefficient = 1.0;
 };
 
 struct ChainMethodResult {
@@ -42,7 +46,8 @@ struct ChainCalculation {
     std::vector<double> shareProbabilistic;
 };
 
-// T_max-min = sum T_i; T_prob = t * sqrt(sum lambda_i T_i^2).
+// xi_i = direction_i * coefficient_i. ES = sum xi (xi > 0 ? ES_i : EI_i), EI symmetrically,
+// T_max-min = sum |xi_i| T_i; T_prob = t * sqrt(sum lambda_i T_i^2).
 ChainCalculation calculateChain(const std::vector<ChainTerm>& terms, double risk);
 
 // Percent of assemblies whose closing deviation (normal law, mean `mean`, standard deviation `sigma`) is outside
@@ -75,7 +80,11 @@ kernel::Result<ToleranceChain> buildToleranceChain(const AssemblyDocument& doc, 
 // A manual link between two elements (its nominal is measured in the model).
 kernel::Result<ChainLink> manualChainLink(const AssemblyDocument& doc, GeometryRef from, GeometryRef to);
 
-enum class ChainProblemCode { NoLinks, Dangling, NotParallel, NoTolerance, BadTolerance, NotClosed };
+enum class ChainProblemCode {
+    NoLinks, Dangling, NotParallel, NoTolerance, BadTolerance, NotClosed,
+    NotCoplanar,        // planar and angular chains: an element is not in the plane of the chain
+    UnsupportedElement  // a plane face in a planar chain, a point in an angular chain, a degenerate closing link
+};
 const char* toString(ChainProblemCode code) noexcept;
 
 struct ChainProblem {
@@ -95,6 +104,18 @@ struct ChainLinkResult {
     double tolerance = 0.0;
     double shareMaxMin = 0.0;
     double shareProbabilistic = 0.0;
+    double coefficient = 1.0;  // signed influence coefficient xi (linear: +-1; planar: v.d / |v| projection factor)
+};
+
+// Planar chains: the angular tolerance of the direction of a link as a separate term of the chain.
+struct ChainAngleTerm {
+    int link = 0;               // index of the link
+    double coefficient = 0.0;   // signed xi' = (n x v).d, mm per radian
+    double upper = 0.0;         // limit deviations of the direction, degrees
+    double lower = 0.0;
+    double tolerance = 0.0;     // |xi'| * T_angle, mm: the contribution to the closing tolerance (max-min)
+    double shareMaxMin = 0.0;
+    double shareProbabilistic = 0.0;
 };
 
 struct ChainEvaluation {
@@ -103,6 +124,9 @@ struct ChainEvaluation {
     double closureError = 0.0;   // nominal - sumNominal
     double axis[3] = {0, 0, 1};  // direction of the chain
     std::vector<ChainLinkResult> links;
+    ChainType type = ChainType::Linear;
+    std::string unit = "mm";             // unit of the nominals and deviations of links and the closing link: mm or deg
+    std::vector<ChainAngleTerm> angleTerms;  // planar chains
     std::vector<ChainProblem> problems;  // not empty: no results below
     ChainCalculation calculation;
     std::optional<double> outPercent;  // with a required tolerance of the closing link
@@ -110,6 +134,61 @@ struct ChainEvaluation {
 };
 
 ChainEvaluation evaluateToleranceChain(const AssemblyDocument& doc, const ToleranceChain& chain);
+
+// ---- inverse problem (stage F10, docs/assembly/TOLERANCE_CHAINS.md)
+
+enum class DistributeMethod { MaxMin, Probabilistic };
+enum class DistributeRule { Equal, SameGrade };
+
+struct DistributeLink {
+    double nominal = 0.0;       // mm, 0 < L <= 500
+    double coefficient = 1.0;   // |xi|
+    double lambda = 1.0 / 9.0;
+    bool fixed = false;         // the tolerance is known and is subtracted from the required one
+    double fixedUpper = 0.0;    // fixed links: limit deviations, mm
+    double fixedLower = 0.0;
+    std::string field = "js";   // free links: "H", "h" or "js"
+};
+
+struct DistributeProposal {
+    bool fixed = false;
+    double nominal = 0.0;
+    double coefficient = 1.0;
+    double tolerance = 0.0;  // mm
+    double upper = 0.0;      // limit deviations, mm
+    double lower = 0.0;
+    std::string cls;         // "js10"; empty for fixed links and the equal rule (the tolerance is not an IT value)
+};
+
+struct DistributeResult {
+    std::vector<DistributeProposal> links;
+    int grade = 0;                // sameGrade: the IT grade of the free links (0 for the equal rule)
+    double unitCount = 0.0;       // sameGrade: the estimate a = T / (sum |xi| i), tolerance units
+    double achieved = 0.0;        // tolerance of the closing link with the proposal: sum |xi| T or t * sqrt(sum lambda xi^2 T^2), mm
+    double reserve = 0.0;         // required - achieved, mm
+};
+
+// Distribution of the required tolerance of the closing link over the links (GOST 16320 inverse problem). Pure
+// arithmetic: no document, no geometry. Errors: no free link, nothing left after the fixed links (the message names
+// the fixed sum), L > 500 mm (not supported), no IT grade fits (the message names the smallest reachable tolerance).
+kernel::Result<DistributeResult> distributeTolerance(double requiredT, const std::vector<DistributeLink>& links,
+                                                     DistributeMethod method, DistributeRule rule, double risk);
+
+struct DistributeChainOptions {
+    DistributeMethod method = DistributeMethod::MaxMin;
+    DistributeRule rule = DistributeRule::Equal;
+    std::optional<double> requiredT;     // tolerance of the closing link, mm; empty - the required one of the chain
+    std::vector<bool> fixed;             // per link; missing entries are free. Contact links are always kept.
+    std::vector<std::string> fields;     // per link: "H", "h" or "js"; missing or empty entries are "js"
+};
+
+// The inverse problem for a stored linear or planar chain: nominals and coefficients are measured in the model.
+// The angular tolerances of the links of a planar chain are kept: their contribution is subtracted from the
+// required tolerance like that of a fixed link and is included in `achieved` and `reserve`. The result has one
+// proposal per link. Errors: an angular chain, a chain with problems (links without a tolerance are measurable),
+// no required tolerance, and those of distributeTolerance.
+kernel::Result<DistributeResult> distributeChainTolerance(const AssemblyDocument& doc, const ToleranceChain& chain,
+                                                          const DistributeChainOptions& options);
 
 // ---- report
 

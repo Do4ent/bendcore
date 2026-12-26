@@ -31,7 +31,52 @@ struct Table {
     std::vector<std::vector<std::string>> rows;
 };
 
+// Planar and angular chains (F10): the columns "xi" and "Unit" follow the tolerance; the angular tolerances of the
+// links are rows of their own (the limits in degrees, xi' in mm per radian). The table of a linear chain is not
+// changed.
+Table nonLinearTable(const ToleranceChain& chain, const ChainEvaluation& e, bool ru) {
+    Table t;
+    t.header = ru ? std::vector<std::string>{"№", "Звено", "Вид", "Номинал", "Верхн. откл.", "Нижн. откл.", "Допуск",
+                                            "ξ", "Ед.", "Вклад max-min, %", "Вклад вероятн., %"}
+                  : std::vector<std::string>{"No.", "Link", "Kind", "Nominal", "Upper dev.", "Lower dev.", "Tolerance",
+                                             "xi", "Unit", "Share max-min, %", "Share prob., %"};
+    const bool angular = e.type == ChainType::Angular;
+    const int nominalDigits = angular ? 4 : 3;
+    for (std::size_t i = 0; i < e.links.size(); ++i) {
+        const ChainLinkResult& l = e.links[i];
+        std::string name = l.name;
+        if (name.empty()) name = (ru ? "Звено " : "Link ") + std::to_string(i + 1);
+        t.rows.push_back({std::to_string(i + 1), name,
+                          l.coefficient < 0.0 ? (ru ? "уменьшающее" : "decreasing") : (ru ? "увеличивающее" : "increasing"),
+                          number(l.nominal, nominalDigits, ru), number(l.upper, 4, ru, true), number(l.lower, 4, ru, true),
+                          number(l.tolerance, 4, ru), number(l.coefficient, 4, ru), e.unit,
+                          number(l.shareMaxMin, 1, ru), number(l.shareProbabilistic, 1, ru)});
+    }
+    for (const ChainAngleTerm& a : e.angleTerms)
+        t.rows.push_back({"", (ru ? "Угловой допуск звена " : "Angular tolerance of link ") + std::to_string(a.link + 1),
+                          ru ? "угловое" : "angular", "", number(a.upper, 4, ru, true), number(a.lower, 4, ru, true),
+                          number(a.upper - a.lower, 4, ru), number(a.coefficient, 4, ru), "deg",
+                          number(a.shareMaxMin, 1, ru), number(a.shareProbabilistic, 1, ru)});
+    auto closing = [&](const std::string& name, const ChainMethodResult& m) {
+        t.rows.push_back({"", name, ru ? "замыкающее" : "closing", number(e.nominal, nominalDigits, ru),
+                          number(m.upper, 4, ru, true), number(m.lower, 4, ru, true), number(m.tolerance, 4, ru), "",
+                          e.unit, "", ""});
+    };
+    closing(ru ? "АΔ, максимум-минимум" : "Closing, max-min", e.calculation.maxMin);
+    closing((ru ? "АΔ, вероятностный, t = " : "Closing, probabilistic, t = ") + number(chain.risk, 2, ru),
+            e.calculation.probabilistic);
+    if (chain.required && e.outPercent) {
+        t.rows.push_back({"", ru ? "Заданный допуск" : "Required", "", "", number(chain.required->upper, 4, ru, true),
+                          number(chain.required->lower, 4, ru, true),
+                          number(chain.required->upper - chain.required->lower, 4, ru), "", e.unit, "", ""});
+        t.rows.push_back({"", ru ? "Выход за допуск, %" : "Out of tolerance, %", "", number(*e.outPercent, 4, ru), "", "",
+                          "", "", "", "", ""});
+    }
+    return t;
+}
+
 Table table(const ToleranceChain& chain, const ChainEvaluation& e, bool ru) {
+    if (chain.type != ChainType::Linear) return nonLinearTable(chain, e, ru);
     Table t;
     t.header = ru ? std::vector<std::string>{"№", "Звено", "Вид", "Номинал, мм", "Верхн. откл., мм",
                                             "Нижн. откл., мм", "Допуск, мм", "Вклад max-min, %", "Вклад вероятн., %"}
@@ -100,7 +145,7 @@ Result<std::string> toleranceChainSheet(const ToleranceChain& chain, const Chain
     spec.rows = t.rows;
     spec.textHeight = 2.5;
     spec.rowHeight = 6.0;
-    spec.groupStarts = {e.links.size()};
+    spec.groupStarts = {e.links.size() + e.angleTerms.size()};
     for (const dv::GostFormat base : {dv::GostFormat::A3, dv::GostFormat::A2, dv::GostFormat::A1}) {
         auto sheet = dv::gostSheet(base, 1, dv::Orientation::Landscape);
         if (!sheet) return sheet.error();

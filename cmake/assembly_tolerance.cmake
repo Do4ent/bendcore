@@ -12,6 +12,8 @@ set(BENDCORE_TOLERANCE_ROOT "${CMAKE_CURRENT_LIST_DIR}/..")
 
 add_library(bendcore_tolerance_chains STATIC
   ${BENDCORE_TOLERANCE_ROOT}/src/assembly_v2/tolerance_chains/calc.cpp
+  ${BENDCORE_TOLERANCE_ROOT}/src/assembly_v2/tolerance_chains/planar.cpp
+  ${BENDCORE_TOLERANCE_ROOT}/src/assembly_v2/tolerance_chains/distribute.cpp
   ${BENDCORE_TOLERANCE_ROOT}/src/assembly_v2/tolerance_chains/model.cpp
   ${BENDCORE_TOLERANCE_ROOT}/src/assembly_v2/tolerance_chains/report.cpp)
 target_compile_features(bendcore_tolerance_chains PUBLIC cxx_std_20)
@@ -29,3 +31,7 @@ add_executable(test_tolerance_chains ${BENDCORE_TOLERANCE_ROOT}/tests/assembly_v
 target_compile_definitions(test_tolerance_chains PRIVATE BENDCORE_ASSEMBLY_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tolerance_tmp")
 target_link_libraries(test_tolerance_chains PRIVATE bendcore_tolerance_chains GTest::gtest GTest::gtest_main)
 bendcore_add_test(tolerance_chains test_tolerance_chains)
+# The component operations rewrite the paths of the dimension chains (F10): their test evaluates a chain.
+if(TARGET test_assembly_document_component_ops)
+  target_link_libraries(test_assembly_document_component_ops PRIVATE bendcore_tolerance_chains)
+endif()

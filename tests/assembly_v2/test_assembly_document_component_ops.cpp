@@ -7,6 +7,7 @@
 #include "assembly_document_helpers.hpp"
 
 #include <bendcore/assembly_v2/history.hpp>
+#include <bendcore/assembly_v2/tolerance_chains.hpp>
 #include <bendcore/assembly_v2/trace.hpp>
 
 #include <nlohmann/json.hpp>
@@ -713,4 +714,53 @@ TEST(ComponentOps, AConnectorOfTheWiringStaysAtTheTopLevel) {
     ASSERT_FALSE(formed.ok());
     EXPECT_NE(formed.error().message.find("connector"), std::string::npos) << formed.error().message;
     EXPECT_EQ(f.doc.connectors().size(), 1u);
+}
+
+// F10: dimension chains are stored paths of the document: a chain of three bolts counts the same before and after
+// the middle bolt is moved into a subassembly (turned and shifted) and after the subassembly is dissolved.
+TEST(ComponentOps, DimensionChainFollowsTheMovedComponent) {
+    Fixture f;
+    const OccurrenceId b1 = f.addBolt(0, "B1"), b2 = f.addBolt(60, "B2"), b3 = f.addBolt(120, "B3");
+    const auto stem = [&](OccurrenceId o) { return Fixture::ref({o}, cylinderFace(f.boltShape, kStemR)); };
+    const auto link = [&](OccurrenceId from, OccurrenceId to, double upper, double lower) {
+        ChainLink l = manualChainLink(f.doc, stem(from), stem(to)).value();
+        l.tolerance = {ChainToleranceKind::Limits, "", upper, lower};
+        return l;
+    };
+    ToleranceChain chain;
+    chain.type = ChainType::Planar;
+    chain.a = stem(b1);
+    chain.b = stem(b3);
+    chain.links = {link(b1, b2, 0.05, -0.05), link(b2, b3, 0.1, -0.1)};
+    ASSERT_TRUE(f.doc.addToleranceChain(chain).ok());
+    const auto count = [&]() { return evaluateToleranceChain(f.doc, f.doc.toleranceChains()[0]); };
+    const ChainEvaluation before = count();
+    ASSERT_TRUE(before.ok());
+    EXPECT_NEAR(before.nominal, 120.0, kTol);
+    EXPECT_NEAR(before.calculation.maxMin.tolerance, 0.3, 1e-12);
+
+    const Transform at = Transform::fromAxisAngle(Vec3::UnitZ(), kPi / 2, Vec3(11, -7, 3));
+    const DefinitionId sub = f.doc.addSubassembly("Node").value();
+    const OccurrenceId node = f.doc.addOccurrence(sub, at, "Node").value();
+    auto moved = f.doc.moveOccurrenceTo({b2}, {node});
+    ASSERT_TRUE(moved.ok()) << moved.error().message;
+    // The links name the moved bolt by its new path from the root.
+    EXPECT_EQ(f.doc.toleranceChains()[0].links[0].to.path, (OccurrencePath{node, b2}));
+    EXPECT_EQ(f.doc.toleranceChains()[0].links[1].from.path, (OccurrencePath{node, b2}));
+    const ChainEvaluation inside = count();
+    ASSERT_TRUE(inside.ok()) << (inside.problems.empty() ? "" : inside.problems[0].detail);
+    EXPECT_NEAR(inside.nominal, before.nominal, kTol);
+    EXPECT_NEAR(inside.links[0].nominal, before.links[0].nominal, kTol);
+    EXPECT_NEAR(inside.calculation.maxMin.tolerance, before.calculation.maxMin.tolerance, 1e-12);
+    EXPECT_NEAR(inside.calculation.probabilistic.tolerance, before.calculation.probabilistic.tolerance, 1e-12);
+
+    // Forming a subassembly of the outer bolts and dissolving it again also keeps the chain.
+    auto formed = f.doc.formSubassembly({{{b3}}, "Group", true});
+    ASSERT_TRUE(formed.ok()) << formed.error().message;
+    EXPECT_EQ(f.doc.toleranceChains()[0].b.path.front(), formed.value().occurrence);
+    ASSERT_TRUE(count().ok());
+    ASSERT_TRUE(f.doc.dissolveSubassembly({formed.value().occurrence}).ok());
+    const ChainEvaluation after = count();
+    ASSERT_TRUE(after.ok());
+    EXPECT_NEAR(after.nominal, before.nominal, kTol);
 }

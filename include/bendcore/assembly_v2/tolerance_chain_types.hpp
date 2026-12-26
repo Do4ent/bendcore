@@ -31,6 +31,12 @@ struct ChainLaw {
 
 enum class ChainLinkKind { Mate, Part, Manual };
 
+// Linear: one axis, links are projected onto it (stage E3). Planar: links are vectors in one plane, projected onto
+// the closing vector (stage F10). Angular: links are angles between directions or plane normals (stage F10).
+// Planar and angular chains have manual links only.
+enum class ChainType { Linear, Planar, Angular };
+const char* toString(ChainType type) noexcept;
+
 struct ChainLink {
     std::string name;
     ChainLinkKind kind = ChainLinkKind::Manual;
@@ -40,6 +46,9 @@ struct ChainLink {
     GeometryRef to;
     ChainTolerance tolerance;
     ChainLaw law;
+    // Planar chains: tolerance of the direction of the link vector, degrees (kind Limits or Contact). It is a second,
+    // separate term of the chain with the coefficient -L*sin(theta) per radian.
+    std::optional<ChainTolerance> angle;
 };
 
 struct ChainRequirement {
@@ -56,6 +65,7 @@ struct ToleranceChain {
     std::optional<ChainRequirement> required;
     double risk = 3.0;  // t of GOST 16320
     std::vector<ChainLink> links;
+    ChainType type = ChainType::Linear;
 };
 
 // Tolerance of a part dimension, remembered per definition and reused when a chain is built.

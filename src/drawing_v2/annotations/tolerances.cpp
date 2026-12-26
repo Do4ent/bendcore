@@ -299,6 +299,15 @@ Result<double> standardToleranceFormulaUm(double nominalMm, int grade) {
     return k[grade - 1] * I;
 }
 
+Result<double> toleranceUnitUm(double nominalMm) {
+    const auto mi = stepIndex(kMainSteps, nominalMm);
+    if (!mi) return invalid("ISO 286: nominal size must be > 0 and <= 3150 mm");
+    const double lo = *mi == 0 ? 1.0 : kMainSteps[*mi - 1];
+    const double D = std::sqrt(lo * kMainSteps[*mi]);
+    if (*mi < kMainSmall) return 0.45 * std::cbrt(D) + 0.001 * D;
+    return 0.004 * D + 2.1;
+}
+
 Result<double> shaftFundamentalFormulaUm(double nominalMm, const std::string& letter) {
     const auto fi = stepIndex(kFineSteps, nominalMm);
     if (!fi) return invalid("ISO 286: nominal size must be > 0 and <= 3150 mm");

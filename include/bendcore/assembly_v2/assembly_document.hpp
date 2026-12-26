@@ -2173,7 +2173,9 @@ public:
     // of definitions made by the shrinkwrap command (the record that tells when the shell is stale).
     // v38 - F3: "skeletonSize" of skeleton part definitions (full side of the planes and axes, mm; absent: 100) and
     // "strictPublications" of the document (report of direct links to sources that publish geometry).
-    static constexpr int kFormatVersion = 38;
+    // v39 - F10: "type" of a tolerance chain ("planar" or "angular"; no key - a linear chain) and "angle" of a chain link
+    // (the angular tolerance of the direction of a planar link, degrees: a tolerance object like "tolerance").
+    static constexpr int kFormatVersion = 39;
 
     // ---- деталь в контексте сборки (B1a, docs/assembly/IN_CONTEXT.md)
     // Новая деталь в сборке: плоская грань `face` компонента задаёт плоскость эскиза, деталь ставится на месте
