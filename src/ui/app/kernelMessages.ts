@@ -2011,6 +2011,8 @@ export const KERNEL_TEMPLATES: readonly (readonly [string, string])[] = [
   ['drawFileSheetOrientation', 'v1 sheet format \'{f}\': orientation must be L or P'],
   ['drawFileVersionInteger', '\'version\' must be an integer'],
   ['drawFileVersionUnknown', 'unknown version {v}'],
+  ['drawFileModelsArray', '\'models\' must be a non-empty array'],
+  ['drawFileViewModelVersion', 'view \'model\' needs format version 4'],
   ['drawFileGroupObject', '\'group\' must be an object'],
   ['drawFileViewScaleV1', 'v1 view scale is not in the GOST 2.302 series'],
   ['drawFileBearing', 'unknown bearing symbol \'{s}\''],

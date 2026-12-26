@@ -9,16 +9,28 @@ foreach(_dep bendcore_drawing_annotations bendcore_modeling_document bendcore_as
   endif()
 endforeach()
 
+# The kinds of sheet elements: one file each in items/ (docs/drawing/DRAWING_DOCUMENT.md).
+file(GLOB _drawing_document_items CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/drawing_v2/document/items/*.cpp")
+
 add_library(bendcore_drawing_document STATIC
   src/drawing_v2/document/model_snapshot.cpp
   src/drawing_v2/document/drawing_document.cpp
+  src/drawing_v2/document/document_update.cpp
+  src/drawing_v2/document/document_views.cpp
+  src/drawing_v2/document/document_layout.cpp
+  src/drawing_v2/document/document_annotations.cpp
+  src/drawing_v2/document/document_render.cpp
+  src/drawing_v2/document/document_validate.cpp
   src/drawing_v2/document/group_drawing.cpp
   src/drawing_v2/document/serialization.cpp
+  src/drawing_v2/document/serialization_views.cpp
+  src/drawing_v2/document/serialization_items.cpp
   src/drawing_v2/document/specification_document.cpp
   src/drawing_v2/document/section_rules.cpp
   src/drawing_v2/document/history.cpp
   src/drawing_v2/document/reference_dimension_item.cpp
   src/drawing_v2/document/underlay.cpp
+  ${_drawing_document_items}
 )
 target_include_directories(bendcore_drawing_document PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # nlohmann/json (MIT) — только для формата файла (serialization.cpp).
@@ -49,6 +61,8 @@ add_executable(test_drawing_document
   tests/drawing_v2/test_drawing_document_assembly.cpp
   tests/drawing_v2/test_drawing_document_subassembly.cpp
   tests/drawing_v2/test_drawing_document_io.cpp
+  tests/drawing_v2/test_drawing_document_migration.cpp
+  tests/drawing_v2/test_drawing_document_registry.cpp
   tests/drawing_v2/test_drawing_document_sections.cpp
   tests/drawing_v2/test_drawing_gears.cpp
   tests/drawing_v2/test_drawing_assembly_conventions.cpp
@@ -75,7 +89,8 @@ target_link_libraries(test_drawing_document PRIVATE bendcore_drawing_document be
                       GTest::gtest GTest::gtest_main)
 set(_drawing_document_out "${CMAKE_CURRENT_BINARY_DIR}/drawing_document_out")
 file(MAKE_DIRECTORY "${_drawing_document_out}")
-target_compile_definitions(test_drawing_document PRIVATE BENDCORE_DRAWING_V2_OUT="${_drawing_document_out}"
+target_include_directories(test_drawing_document PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/drawing_v2/document)
+target_compile_definitions(test_drawing_document PRIVATE BENDCORE_DRAWING_V2_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/drawing_v2/fixtures" BENDCORE_DRAWING_V2_OUT="${_drawing_document_out}"
                            BENDCORE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 foreach(_tool pdftotext pdfinfo)
   string(TOUPPER ${_tool} _up)

@@ -1,0 +1,44 @@
+{
+ "format": "bendcore-drawing",
+ "version": 1,
+ "model": "bracket_part.json",
+ "modelKind": "part",
+ "sheets": [
+  {
+   "id": "S1",
+   "format": "A3L",
+   "views": [
+    {
+     "id": "F",
+     "kind": "base"
+    },
+    {
+     "id": "I",
+     "kind": "axonometric",
+     "parent": "F",
+     "scale": 0.5
+    }
+   ],
+   "dimensions": [
+    {
+     "id": "A",
+     "view": "F",
+     "type": "horizontal",
+     "anchors": [
+      {
+       "anchor": "point",
+       "ref": "G[Body](Profile:V1_6)",
+       "refKind": "vertex"
+      },
+      {
+       "anchor": "point",
+       "ref": "G[Body](Profile:V1_2)",
+       "refKind": "vertex"
+      }
+     ],
+     "offset": -12
+    }
+   ]
+  }
+ ]
+}
