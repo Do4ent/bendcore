@@ -245,6 +245,7 @@ test('STEP file set with PMI: nominal dimensions of the saved measurements are w
 
   // Without the option no dimension is written.
   await page.getByTestId('assembly-new').click();
+  await expect.poll(async () => (await occurrences(page))?.length).toBe(0);
   await page.getByTestId('insert-part-input').setInputFiles(fixture('plate_pmi.json'));
   await expect.poll(async () => (await occurrences(page))?.length).toBe(1);
   await page.getByTestId('tab-project').click();
