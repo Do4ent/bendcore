@@ -1296,3 +1296,132 @@ describe('dimensions of level 2 (format v5)', () => {
     }
   });
 });
+
+describe('level-2 sheet items (format v5): coordinate table, hole notes, general tolerances, ordinates, hole table by picks', () => {
+  const plate = fs.readFileSync(path.join(here, 'fixtures/hole_plate.part.json'), 'utf8');
+  const num = (s) => Number(String(s).replace(/\u2212/g, '-').replace(',', '.'));
+  // Plate 60 x 50 x 20, top view: holes at (10, 40), (15, 15), (45, 15), (30, 35) from the corner (fixture parameters).
+  const HOLES = [[10, 40], [15, 15], [45, 15], [30, 35]];
+
+  // The visible circle of the top view nearest to the model point (x, y) with the smallest radius.
+  function circleAt(pic, viewId, b, k, [x, y]) {
+    const v = view(pic, viewId);
+    const cs = v.edges.filter((e) => e.type === 'circle' && e.visible && e.edgeIndex !== null);
+    const near = cs.filter((e) => Math.hypot(e.center[0] - (b.minX + k * x), e.center[1] - (b.minY + k * y)) < 1e-3);
+    assert.ok(near.length > 0, `circle at ${x}, ${y}`);
+    return near.sort((a, c) => a.radius - c.radius)[0];
+  }
+
+  test('values are the construction coordinates, follow the model, survive save/load, export', () => {
+    const drawing = kernel.createFromPart(plate, { properties: PROPS });
+    try {
+      const T = drawing.addView('S1', { kind: 'base', standard: 'top' });
+      const pic = drawing.sheetPicture('S1');
+      const b = view(pic, T).bounds;
+      const k = (b.maxX - b.minX) / 60;
+      const at = (i) => circleAt(pic, T, b, k, HOLES[i]).index;
+      // Coordinate table: origin - the hole at (10, 40); points - the other three. Differences are exact.
+      const { id: ct } = drawing.addCoordinateTable('S1', T, [at(0), at(1), at(2), at(3)], { decimals: 2 });
+      let s = drawing.describe().sheets[0];
+      let t = s.coordinateTables.find((c) => c.id === ct);
+      assert.equal(t.state, 'ok');
+      assert.equal(t.count, 3);
+      const rows = t.table.rows.map((r) => [num(r[1]), num(r[2])]);
+      HOLES.slice(1).forEach((h, i) => {
+        eq(rows[i][0], h[0] - HOLES[0][0], `x of point ${i + 1}`);
+        eq(rows[i][1], h[1] - HOLES[0][1], `y of point ${i + 1}`);
+      });
+      assert.deepEqual(t.table.rows.map((r) => r[0]), ['1', '2', '3']);
+
+      // Ordinate group along x from the same origin: |x - 10| for the other holes, one group.
+      const ids = drawing.addDimensionGroup('S1', T, [at(0), at(1), at(2), at(3)], { mode: 'ordinate', axis: 'x' });
+      assert.equal(ids.length, 3);
+      s = drawing.describe().sheets[0];
+      const ords = ids.map((id) => s.dimensions.find((d) => d.id === id));
+      assert.ok(ords.every((d) => d.type === 'ordinate' && d.groupMode === 'ordinate' && d.group === ords[0].group));
+      assert.deepEqual(ords.map((d) => Math.abs(d.value)).sort((a, c) => a - c).map((v) => Math.round(v * 1e6) / 1e6), [5, 20, 35]);
+
+      // Simplified hole notes: three kinds of holes, two identical counterbores in one note.
+      const { id: hn } = drawing.addHoleNotes('S1', T, {});
+      const notes = drawing.describe().sheets[0].holeNotes.find((n) => n.id === hn);
+      assert.equal(notes.state, 'ok');
+      assert.equal(notes.notes.length, 3, notes.notes.join(' | '));
+      assert.ok(notes.notes.some((n) => n.startsWith('2 отв.')), notes.notes.join(' | '));
+
+      // General tolerances: the line of the technical requirements; removed with null.
+      drawing.setSheet('S1', { generalTolerances: { linear: 'm' } });
+      s = drawing.describe().sheets[0];
+      assert.equal(s.generalTolerances.line, 'Общие допуски по ГОСТ 30893.1-m');
+      assert.ok(drawing.sheetPicture('S1').svg.includes('Общие допуски по ГОСТ 30893.1-m'), 'the line is drawn');
+      drawing.setSheet('S1', { generalTolerances: { linear: 'c', geometric: 'K' } });
+      assert.equal(drawing.describe().sheets[0].generalTolerances.line, 'Общие допуски по ГОСТ 30893.2-cK');
+      expectKernelError(() => drawing.setSheet('S1', { generalTolerances: { linear: 'x' } }), 'InvalidInput', 'unknown class');
+      drawing.setSheet('S1', { generalTolerances: { linear: 'f' } });
+
+      // The table, the notes and the ordinates follow the model: hx 15 -> 25 moves the first counterbore.
+      drawing.setVariable('hx', 25);
+      drawing.updateFromModel();
+      s = drawing.describe().sheets[0];
+      t = s.coordinateTables.find((c) => c.id === ct);
+      assert.equal(t.state, 'ok');
+      eq(num(t.table.rows[0][1]), 25 - HOLES[0][0], 'x of the moved hole');
+
+      // Save and load keep the items; the file is format version 5.
+      const saved = drawing.save();
+      const file = JSON.parse(saved);
+      assert.ok(file.version >= 5);
+      assert.equal(file.sheets[0].coordinateTables.length, 1);
+      assert.equal(file.sheets[0].holeNotes.length, 1);
+      assert.equal(file.sheets[0].generalTolerances.linear, 'f');
+      assert.ok(file.sheets[0].dimensions.every((d) => d.groupMode === 'ordinate'));
+      const { drawing: copy } = kernel.load(saved, plate);
+      try {
+        const c = copy.describe().sheets[0];
+        assert.equal(c.coordinateTables[0].count, 3);
+        assert.equal(c.holeNotes[0].notes.length, 3);
+        assert.equal(c.generalTolerances.linear, 'f');
+        assert.equal(copy.save(), saved);
+      } finally {
+        copy.dispose();
+      }
+
+      // DXF carries the point numbers, the notes and the line of the general tolerances.
+      const dxf = dxfTexts(dxfPairs(new TextDecoder().decode(drawing.exportSheet('S1', 'dxf'))));
+      for (const text of ['1', '2', '3', 'Таблица координат', 'Общие допуски по ГОСТ 30893.1-f']) assert.ok(dxf.includes(text), `DXF text '${text}'`);
+      assert.ok(dxf.some((x) => x.startsWith('2 отв.')), 'DXF: the hole note');
+
+      // Undo removes the last edit; removal by id takes the table away.
+      drawing.removeAnnotation('S1', ct);
+      assert.equal(drawing.describe().sheets[0].coordinateTables.length, 0);
+      drawing.undo();
+      assert.equal(drawing.describe().sheets[0].coordinateTables.length, 1);
+      expectKernelError(() => drawing.addCoordinateTable('S1', T, [at(0)], {}), 'InvalidInput', 'the origin alone');
+      expectKernelError(() => drawing.addDimensionGroup('S1', T, [at(0), at(1)], { mode: 'ordinate', axis: 'z' }), 'InvalidInput', 'bad axis');
+    } finally {
+      drawing.dispose();
+    }
+  });
+
+  test('hole table by the face and the base picked on the view', () => {
+    const drawing = kernel.createFromPart(plate, { properties: PROPS });
+    try {
+      const T = drawing.addView('S1', { kind: 'base', standard: 'top' });
+      const pic = drawing.sheetPicture('S1');
+      const b = view(pic, T).bounds;
+      const k = (b.maxX - b.minX) / 60;
+      const base = circleAt(pic, T, b, k, HOLES[0]);
+      const entry = circleAt(pic, T, b, k, HOLES[2]);
+      const { id } = drawing.addHoleTable('S1', T, { faceEdge: entry.index, originEdge: base.index });
+      const t = drawing.describe().sheets[0].holeTables.find((h) => h.id === id);
+      assert.equal(t.state, 'ok', JSON.stringify(t));
+      assert.equal(t.hasOrigin, true);
+      assert.equal(t.hasFace, true);
+      // The coordinates are from the picked base (10, 40): the hole A1 is at the base.
+      const rows = t.table.rows.map((r) => [num(r[1]), num(r[2])]);
+      assert.ok(rows.some(([x, y]) => Math.abs(x) < 1e-9 && Math.abs(y) < 1e-9), JSON.stringify(rows));
+      assert.ok(rows.some(([x, y]) => Math.abs(x - 35) < 1e-9 && Math.abs(y + 25) < 1e-9), JSON.stringify(rows));
+    } finally {
+      drawing.dispose();
+    }
+  });
+});
