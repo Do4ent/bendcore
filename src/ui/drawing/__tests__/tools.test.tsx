@@ -14,7 +14,7 @@ import { translate } from '../../app/i18n';
 import type { MessageKey } from '../../app/i18n';
 import type { PictureView, SheetPicture } from '../../../wasm/bendcore_drawing_api.mjs';
 
-const ALL = ['select', 'dimension', 'chain', 'baseline', 'roughness', 'tolerance', 'datum', 'balloon', 'thread', 'section', 'localSection', 'detail'];
+const ALL = ['select', 'dimension', 'chain', 'baseline', 'chamfer', 'arcLength', 'circleDistance', 'ordinate', 'taper', 'slope', 'roughness', 'tolerance', 'datum', 'balloon', 'thread', 'section', 'localSection', 'detail'];
 
 interface Call {
   method: string;
@@ -101,6 +101,34 @@ describe('tools of the picked edges', () => {
     const two = context();
     TOOLS.dimension.createFromPicks?.(two.ctx, picked(2));
     expect(two.calls[0]).toEqual({ method: 'addDimension', args: ['S1', 'V1', [3, 4], { offset: 10 }] });
+  });
+
+  test('level-2 dimensions: the kind and its options go to addDimension; the picks needed differ', () => {
+    const cases = [
+      ['chamfer', 2, { kind: 'chamfer', offset: 10 }],
+      ['arcLength', 1, { kind: 'arcLength', offset: 10 }],
+      ['circleDistance', 2, { kind: 'circleDistance', offset: 10, mode: 'nearest' }],
+      ['ordinate', 2, { kind: 'ordinate', offset: 10, ordinateY: true }],
+      ['taper', 1, { kind: 'taper', offset: 10 }],
+      ['slope', 2, { kind: 'slope', offset: 10 }],
+    ] as const;
+    for (const [id, n, options] of cases) {
+      const params = { ...defaultToolParams('A'), circleMode: 'nearest' as const, ordinateAxis: 'y' as const };
+      const { ctx, calls } = context({ params });
+      TOOLS[id].createFromPicks?.(ctx, picked(n));
+      expect(calls[0]).toEqual({ method: 'addDimension', args: ['S1', 'V1', Array.from({ length: n }, (_, i) => i + 3), options] });
+      // Enter sends only a complete input.
+      const partial = context({ pickState: picked(n - 1 || 0) });
+      TOOLS[id].onEnter?.(partial.ctx);
+      expect(partial.calls).toEqual([]);
+    }
+  });
+
+  test('the half dimension and the notation of the dimension tool go to the options only when set', () => {
+    const params = { ...defaultToolParams('A'), dimHalf: true, dimNotation: 'sphere' as const };
+    const { ctx, calls } = context({ params });
+    TOOLS.dimension.createFromPicks?.(ctx, picked(2));
+    expect(calls[0].args[3]).toEqual({ offset: 10, half: true, notation: 'sphere' });
   });
 
   test('chain and baseline: addDimensionGroup with the mode and the spacing', () => {

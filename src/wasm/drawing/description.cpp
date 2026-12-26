@@ -146,6 +146,13 @@ json describe(Session& s) {
                       {"reference", d.def.reference},
                       {"supplementary", d.def.supplementary},
                       {"measurement", d.measurement.empty() ? json(nullptr) : json(d.measurement)}};
+            // Level-2 fields (format v5), listed only when set.
+            if (d.def.half) j["half"] = true;
+            if (d.def.circleMode != an::CircleDistanceMode::Centers) j["circleMode"] = enumName(d.def.circleMode, kCircleModes);
+            if (d.def.arrows != an::ArrowPlacement::Auto) j["arrows"] = enumName(d.def.arrows, kArrowPlacements);
+            if (d.def.textPlacement != an::TextPlacement::Auto) j["textPlacement"] = enumName(d.def.textPlacement, kTextPlacements);
+            if (d.def.ordinateY) j["ordinateY"] = true;
+            if (d.def.notation != an::DimensionNotation::None) j["notation"] = enumName(d.def.notation, kNotations);
             if (!d.group.empty()) {
                 j["groupMode"] = dd::toString(d.groupMode);
                 j["groupSpacing"] = d.groupSpacing;

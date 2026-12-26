@@ -14,7 +14,15 @@ export type ProjectionMethod = 'firstAngle' | 'thirdAngle';
 export type SheetStyle = 'eskd' | 'iso7200';
 export type SheetSide = 'above' | 'below' | 'leftOf' | 'rightOf';
 export type StandardView = 'front' | 'top' | 'left' | 'right' | 'bottom' | 'rear';
-export type DimensionType = 'horizontal' | 'vertical' | 'aligned' | 'radius' | 'diameter' | 'angle';
+export type DimensionType =
+  | 'horizontal' | 'vertical' | 'aligned' | 'radius' | 'diameter' | 'angle'
+  // Level 2 (format v5)
+  | 'chamfer' | 'arcLength' | 'circleDistance' | 'ordinate' | 'taper' | 'slope';
+export type DimensionKind = 'chamfer' | 'arcLength' | 'circleDistance' | 'ordinate' | 'taper' | 'slope';
+export type CircleDistanceMode = 'centers' | 'nearest' | 'farthest';
+export type ArrowPlacement = 'auto' | 'inside' | 'outside';
+export type TextPlacement = 'auto' | 'between' | 'extension' | 'shelf';
+export type DimensionNotation = 'none' | 'sphere' | 'square' | 'thickness' | 'depth';
 export type GeometricCharacteristic =
   | 'straightness' | 'flatness' | 'roundness' | 'cylindricity' | 'lineProfile' | 'surfaceProfile'
   | 'parallelism' | 'perpendicularity' | 'angularity' | 'position' | 'coaxiality' | 'symmetry'
@@ -251,6 +259,13 @@ export interface DimensionInfo {
   groupLetter: string;
   /** Reference dimension (GOST 2.307: «60*»; ISO 129-1: «(60)»), no tolerance. */
   reference: boolean;
+  /** Level 2 (format v5), present only when set. */
+  half?: boolean;
+  circleMode?: CircleDistanceMode;
+  arrows?: ArrowPlacement;
+  textPlacement?: TextPlacement;
+  ordinateY?: boolean;
+  notation?: DimensionNotation;
   /** Angle: the supplementary angle is dimensioned. */
   supplementary: boolean;
   /** Source measurement of a reference dimension (id in the part / assembly document); null — none. */
@@ -593,7 +608,27 @@ export class DrawingHandle {
   removeView(sheet: string, view: string): string[];
   moveView(sheet: string, view: string, x: number, y: number): EditResult & { moved: string; group: boolean };
   setView(sheet: string, view: string, changes: Partial<Pick<ViewSpec, 'scale' | 'position' | 'hidden' | 'centerLines' | 'autoBalloons' | 'detailRadius' | 'balloonLine' | 'bearings' | 'bearingSymbol' | 'rotated' | 'hatchMaterial' | 'flatRotation' | 'flatFlip' | 'bendLines' | 'welds'>>): EditResult;
-  addDimension(sheet: string, view: string, picks: number[], options?: { id?: string; offset?: number; tolerance?: string; leaderAngle?: number }): string;
+  addDimension(
+    sheet: string,
+    view: string,
+    picks: number[],
+    options?: {
+      id?: string;
+      offset?: number;
+      tolerance?: string;
+      leaderAngle?: number;
+      /** Level-2 dimension type; picks: arcLength and taper one edge, the others two. */
+      kind?: DimensionKind;
+      /** circleDistance */
+      mode?: CircleDistanceMode;
+      /** ordinate: the coordinate along y of the view */
+      ordinateY?: boolean;
+      half?: boolean;
+      notation?: DimensionNotation;
+      arrows?: ArrowPlacement;
+      textPlacement?: TextPlacement;
+    },
+  ): string;
   /**
    * Reference dimension on a view from a saved measurement of the model (GOST 2.307 «*», ISO 129-1
    * parentheses). KernelError 'Unsupported' with the reason when the measured elements are not shown
@@ -601,7 +636,7 @@ export class DrawingHandle {
    * sight); 'OperationFailed' — the view value differs from the measurement.
    */
   addReferenceDimension(sheet: string, view: string, measurement: string, options?: { id?: string; diameter?: boolean; offset?: number }): string;
-  setDimension(sheet: string, id: string, changes: { offset?: number; textShift?: number; decimals?: number; tolerance?: string | null; toleranceDisplay?: DimensionInfo['toleranceDisplay']; textOverride?: string | null; prefix?: string; suffix?: string; groupLetter?: string }): EditResult;
+  setDimension(sheet: string, id: string, changes: { offset?: number; textShift?: number; decimals?: number; tolerance?: string | null; toleranceDisplay?: DimensionInfo['toleranceDisplay']; textOverride?: string | null; prefix?: string; suffix?: string; groupLetter?: string; half?: boolean; circleMode?: CircleDistanceMode; arrows?: ArrowPlacement; textPlacement?: TextPlacement; notation?: DimensionNotation }): EditResult;
   addRoughness(sheet: string, view: string, pick: number, spec?: RoughnessSpec & { id?: string; at?: number }): string;
   addTolerance(sheet: string, view: string, pick: number, spec: { characteristic: GeometricCharacteristic; tolerance: string; datums?: string[]; diameterZone?: boolean; id?: string; at?: number }): string;
   addDatum(sheet: string, view: string, pick: number, letter: string, spec?: { id?: string; at?: number }): string;

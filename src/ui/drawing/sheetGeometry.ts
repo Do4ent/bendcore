@@ -125,6 +125,12 @@ export type Tool =
   | 'dimension'
   | 'chain'
   | 'baseline'
+  | 'chamfer'
+  | 'arcLength'
+  | 'circleDistance'
+  | 'ordinate'
+  | 'taper'
+  | 'slope'
   | 'roughness'
   | 'tolerance'
   | 'datum'
@@ -133,6 +139,20 @@ export type Tool =
   | 'section'
   | 'localSection'
   | 'detail';
+
+/** Level-2 dimension tools (format v5) and the number of edges each needs, all on one view. */
+export const LEVEL2_PICKS = {
+  chamfer: 2,
+  arcLength: 1,
+  circleDistance: 2,
+  ordinate: 2,
+  taper: 1,
+  slope: 2,
+} as const;
+export type Level2Tool = keyof typeof LEVEL2_PICKS;
+export function isLevel2Tool(tool: Tool): tool is Level2Tool {
+  return tool in LEVEL2_PICKS;
+}
 
 export interface EdgePick {
   view: string;
@@ -166,6 +186,14 @@ export function addPick(state: PickState, tool: Tool, pick: EdgePick): PickState
     }
     const picks = [...state.picks, pick].slice(-2);
     return { picks, ready: picks.length === 2, message: null };
+  }
+  if (isLevel2Tool(tool)) {
+    const need = LEVEL2_PICKS[tool];
+    if (state.picks.length > 0 && state.picks[0].view !== pick.view) {
+      return { picks: [pick], ready: need === 1, message: 'drawing.pick.oneView' };
+    }
+    const picks = [...state.picks, pick].slice(-need);
+    return { picks, ready: picks.length === need, message: null };
   }
   if (tool === 'chain' || tool === 'baseline') {
     if (state.picks.length > 0 && state.picks[0].view !== pick.view) {

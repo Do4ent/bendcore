@@ -18,9 +18,12 @@
 import { amountText } from './groupDocuments';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  ArrowPlacement,
+  CircleDistanceMode,
   ConfigurationTableInfo,
   DrawingDescription,
   DrawingHandle,
+  DimensionNotation,
   DrawingKernel,
   PictureView,
   Point,
@@ -29,6 +32,7 @@ import type {
   SpecificationTable,
   StalenessReport,
   StandardView,
+  TextPlacement,
   UpdateReport,
 } from '../../wasm/bendcore_drawing_api.mjs';
 import SheetCanvas, { Handle, SheetCanvasHandle } from './SheetCanvas';
@@ -1415,6 +1419,76 @@ export default function DrawingEditorApp({
                           if ((e.target.value || null) !== d.tolerance) run(t('drawing.done.dimTolerance'), (h) => h.setDimension(sheet.id, d.id, { tolerance: e.target.value || null }));
                         }}
                       />
+                    )}
+                    {!d.reference && (
+                      <select
+                        className="dr-tol"
+                        data-testid={`dimension-notation-${d.id}`}
+                        title={t('drawing.notation')}
+                        value={d.notation ?? 'none'}
+                        onChange={(e) => run(t('drawing.done.dimProperty'), (h) => h.setDimension(sheet.id, d.id, { notation: e.target.value as DimensionNotation }))}
+                      >
+                        {(['none', 'sphere', 'square', 'thickness', 'depth'] as const).map((n) => (
+                          <option key={n} value={n}>
+                            {t(`drawing.notation.${n}` as MessageKey)}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    {(d.type === 'horizontal' || d.type === 'vertical' || d.type === 'aligned' || d.type === 'circleDistance') && (
+                      <>
+                        {d.type !== 'circleDistance' && (
+                          <label title={t('drawing.halfHint')}>
+                            <input
+                              type="checkbox"
+                              data-testid={`dimension-half-${d.id}`}
+                              checked={d.half ?? false}
+                              onChange={(e) => run(t('drawing.done.dimProperty'), (h) => h.setDimension(sheet.id, d.id, { half: e.target.checked }))}
+                            />
+                            {t('drawing.half')}
+                          </label>
+                        )}
+                        {d.type === 'circleDistance' && (
+                          <select
+                            className="dr-tol"
+                            data-testid={`dimension-mode-${d.id}`}
+                            value={d.circleMode ?? 'centers'}
+                            onChange={(e) => run(t('drawing.done.dimProperty'), (h) => h.setDimension(sheet.id, d.id, { circleMode: e.target.value as CircleDistanceMode }))}
+                          >
+                            {(['centers', 'nearest', 'farthest'] as const).map((m) => (
+                              <option key={m} value={m}>
+                                {t(`drawing.circleMode.${m}` as MessageKey)}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        <select
+                          className="dr-tol"
+                          data-testid={`dimension-arrows-${d.id}`}
+                          title={t('drawing.arrows')}
+                          value={d.arrows ?? 'auto'}
+                          onChange={(e) => run(t('drawing.done.dimProperty'), (h) => h.setDimension(sheet.id, d.id, { arrows: e.target.value as ArrowPlacement }))}
+                        >
+                          {(['auto', 'inside', 'outside'] as const).map((m) => (
+                            <option key={m} value={m}>
+                              {t('drawing.arrows')}: {t(`drawing.arrows.${m}` as MessageKey)}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          className="dr-tol"
+                          data-testid={`dimension-text-${d.id}`}
+                          title={t('drawing.textPlacement')}
+                          value={d.textPlacement ?? 'auto'}
+                          onChange={(e) => run(t('drawing.done.dimProperty'), (h) => h.setDimension(sheet.id, d.id, { textPlacement: e.target.value as TextPlacement }))}
+                        >
+                          {(['auto', 'between', 'extension', 'shelf'] as const).map((m) => (
+                            <option key={m} value={m}>
+                              {t('drawing.textPlacement')}: {t(`drawing.textPlacement.${m}` as MessageKey)}
+                            </option>
+                          ))}
+                        </select>
+                      </>
                     )}
                     <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.dimRemoved'), (h) => h.removeAnnotation(sheet.id, d.id))}>×</button>
                   </li>

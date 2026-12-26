@@ -70,7 +70,24 @@ inline const std::vector<std::pair<ProjectionMethod, const char*>> kProj = {{Pro
 inline const std::vector<std::pair<annotations::DimensionType, const char*>> kDimTypes = {
     {annotations::DimensionType::Horizontal, "horizontal"}, {annotations::DimensionType::Vertical, "vertical"},
     {annotations::DimensionType::Aligned, "aligned"},       {annotations::DimensionType::Radius, "radius"},
-    {annotations::DimensionType::Diameter, "diameter"},     {annotations::DimensionType::Angle, "angle"}};
+    {annotations::DimensionType::Diameter, "diameter"},     {annotations::DimensionType::Angle, "angle"},
+    // Format v5 (dimension level 2).
+    {annotations::DimensionType::Chamfer, "chamfer"},       {annotations::DimensionType::ArcLength, "arcLength"},
+    {annotations::DimensionType::CircleDistance, "circleDistance"}, {annotations::DimensionType::Ordinate, "ordinate"},
+    {annotations::DimensionType::Taper, "taper"},           {annotations::DimensionType::Slope, "slope"}};
+inline const std::vector<std::pair<annotations::CircleDistanceMode, const char*>> kCircleModes = {
+    {annotations::CircleDistanceMode::Centers, "centers"}, {annotations::CircleDistanceMode::Nearest, "nearest"},
+    {annotations::CircleDistanceMode::Farthest, "farthest"}};
+inline const std::vector<std::pair<annotations::ArrowPlacement, const char*>> kArrowPlacements = {
+    {annotations::ArrowPlacement::Auto, "auto"}, {annotations::ArrowPlacement::Inside, "inside"},
+    {annotations::ArrowPlacement::Outside, "outside"}};
+inline const std::vector<std::pair<annotations::TextPlacement, const char*>> kTextPlacements = {
+    {annotations::TextPlacement::Auto, "auto"}, {annotations::TextPlacement::Between, "between"},
+    {annotations::TextPlacement::Extension, "extension"}, {annotations::TextPlacement::Shelf, "shelf"}};
+inline const std::vector<std::pair<annotations::DimensionNotation, const char*>> kNotations = {
+    {annotations::DimensionNotation::None, "none"}, {annotations::DimensionNotation::Sphere, "sphere"},
+    {annotations::DimensionNotation::Square, "square"}, {annotations::DimensionNotation::Thickness, "thickness"},
+    {annotations::DimensionNotation::Depth, "depth"}};
 inline const std::vector<std::pair<annotations::AnchorKind, const char*>> kAnchorKinds = {
     {annotations::AnchorKind::Start, "start"}, {annotations::AnchorKind::End, "end"},
     {annotations::AnchorKind::Center, "center"}, {annotations::AnchorKind::Point, "point"},

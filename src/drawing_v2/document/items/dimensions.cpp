@@ -31,6 +31,13 @@ void toJson(const SheetDef& s, json& js) {
         // читаются как прежде (обычный размер).
         if (def.reference) ds.back()["reference"] = true;
         if (def.supplementary) ds.back()["supplementary"] = true;
+        // Level-2 fields (format v5): written only when set, so files without them keep the older shape.
+        if (def.half) ds.back()["half"] = true;
+        if (def.circleMode != annotations::CircleDistanceMode::Centers) ds.back()["circleMode"] = enumName(def.circleMode, kCircleModes);
+        if (def.arrows != annotations::ArrowPlacement::Auto) ds.back()["arrows"] = enumName(def.arrows, kArrowPlacements);
+        if (def.textPlacement != annotations::TextPlacement::Auto) ds.back()["textPlacement"] = enumName(def.textPlacement, kTextPlacements);
+        if (def.ordinateY) ds.back()["ordinateY"] = true;
+        if (def.notation != annotations::DimensionNotation::None) ds.back()["notation"] = enumName(def.notation, kNotations);
         if (!d.measurement.empty()) ds.back()["measurement"] = d.measurement;
         if (!d.group.empty()) {
             ds.back()["group"] = d.group;
@@ -49,6 +56,16 @@ void fromJson(const json& js, SheetDef& s, int version) {
             di.view = str(jd, "view");
             auto& def = di.def;
             def.type = enumValue(field(jd, "type"), kDimTypes, "dimension type");
+            if (version < 5 && def.type >= annotations::DimensionType::Chamfer)
+                fail("dimension '" + di.id + "': dimension type '" + enumName(def.type, kDimTypes) + "' needs format version 5");
+            for (const char* key : {"half", "circleMode", "arrows", "textPlacement", "ordinateY", "notation"})
+                if (version < 5 && jd.contains(key)) fail("dimension '" + di.id + "': field '" + key + "' needs format version 5");
+            def.half = flag(jd, "half", false);
+            if (jd.contains("circleMode")) def.circleMode = enumValue(jd.at("circleMode"), kCircleModes, "circle distance mode");
+            if (jd.contains("arrows")) def.arrows = enumValue(jd.at("arrows"), kArrowPlacements, "arrow placement");
+            if (jd.contains("textPlacement")) def.textPlacement = enumValue(jd.at("textPlacement"), kTextPlacements, "text placement");
+            def.ordinateY = flag(jd, "ordinateY", false);
+            if (jd.contains("notation")) def.notation = enumValue(jd.at("notation"), kNotations, "dimension notation");
             def.anchors = anchorsFrom(field(jd, "anchors"), version);
             if (jd.contains("offsetFrom")) def.offsetFrom = anchorsFrom(jd.at("offsetFrom"), version);
             def.offset = num(jd, "offset", 10);

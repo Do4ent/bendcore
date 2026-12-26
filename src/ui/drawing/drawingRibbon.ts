@@ -290,6 +290,11 @@ export function drawingRibbon(t: Translate, s: DrawingRibbonState, a: DrawingRib
       groups: [
         { id: 'linear', label: t('ribbon.group.linear'), items: [tool('dimension'), tool('chain'), tool('baseline'), tool('thread')] },
         {
+          id: 'level2',
+          label: t('ribbon.group.level2'),
+          items: [tool('chamfer'), tool('arcLength'), tool('circleDistance'), tool('ordinate'), tool('taper'), tool('slope')],
+        },
+        {
           id: 'layout',
           label: t('ribbon.group.layout'),
           items: [

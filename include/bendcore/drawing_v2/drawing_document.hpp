@@ -703,7 +703,9 @@ public:
     // v3 - settings.assemblyExplode: the exploded view of an assembly drawing.
     // v4 - models[]: the list of linked models (exactly one entry is accepted); the writer also keeps "model"
     // (= models[0]) for older readers; ViewDef::model is an index into the list.
-    static constexpr int kFormatVersion = 4;
+    // v5 - dimension level 2: types chamfer, arcLength, circleDistance, ordinate, taper, slope and the fields
+    // half, circleMode, arrows, textPlacement, ordinateY, notation (written only when set).
+    static constexpr int kFormatVersion = 5;
 
     // The main model, models()[0].
     ModelLink& model() { return models_.front(); }

@@ -75,3 +75,24 @@ describe('chain and baseline picks', () => {
     expect(canDimensionGroup(other)).toBe(false);
   });
 });
+
+describe('level-2 dimension picks', () => {
+  it('one edge is ready at once for an arc length and a taper, two edges for the others', () => {
+    const arc = addPick(emptyPicks, 'arcLength', { view: 'F', index: 1, type: 'arc' });
+    expect(arc.ready).toBe(true);
+    expect(addPick(emptyPicks, 'taper', { view: 'F', index: 2, type: 'line' }).ready).toBe(true);
+    for (const tool of ['chamfer', 'circleDistance', 'ordinate', 'slope'] as const) {
+      const one = addPick(emptyPicks, tool, { view: 'F', index: 1, type: 'line' });
+      expect(one.ready).toBe(false);
+      const two = addPick(one, tool, { view: 'F', index: 2, type: 'line' });
+      expect(two.ready).toBe(true);
+      expect(two.picks).toHaveLength(2);
+      // A third pick replaces the oldest; a pick on another view starts again with a message.
+      const three = addPick(two, tool, { view: 'F', index: 3, type: 'line' });
+      expect(three.picks.map((p) => p.index)).toEqual([2, 3]);
+      const other = addPick(two, tool, { view: 'T', index: 1, type: 'line' });
+      expect(other.picks).toHaveLength(1);
+      expect(other.message).toBe('drawing.pick.oneView');
+    }
+  });
+});
