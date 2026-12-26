@@ -60,6 +60,23 @@ function checkGearVolumes(mass, g, label) {
     const cyl = (dia) => (Math.PI / 4) * dia * dia * g.b;
     const v = w.volume;
     assert.ok(v > cyl(d - 2.5 * g.m) - hole && v < cyl(d + 2 * g.m) - hole, `${label} gear ${i + 1}: ${v}`);
+    if (g.beta === 0) {
+      // Independent integral over the involute tooth (x = 0, below the base circle the flank is radial, fillets ignored): tooth thickness along the arc
+      // s(r) = r (s_p / r_p + 2 (inv a - inv a_r)), cos a_r = r_b / r, from the root to the tip circle.
+      const inv = (a) => Math.tan(a) - a;
+      const a0 = (20 * Math.PI) / 180;
+      const rp = d / 2, rb = rp * Math.cos(a0), rf = rp - 1.25 * g.m, ra = rp + g.m;
+      const n = 4000;
+      let sum = 0;
+      for (let k = 0; k <= n; k += 1) {
+        const r = rf + ((ra - rf) * k) / n;
+        const s = r * ((Math.PI * g.m) / 2 / rp + 2 * (inv(a0) - (r <= rb ? 0 : inv(Math.acos(rb / r)))));
+        sum += (k === 0 || k === n ? 1 : k % 2 ? 4 : 2) * s;
+      }
+      const area = Math.PI * rf * rf + (z * sum * (ra - rf)) / n / 3;
+      const expected = area * g.b - hole;
+      assert.ok(Math.abs(v - expected) < 0.015 * expected, `${label} gear ${i + 1}: ${v} vs the tooth integral ${expected}`);
+    }
     const pitch = cyl(d) - hole;
     assert.ok(Math.abs(v - pitch) < 0.03 * pitch, `${label} gear ${i + 1}: ${v} vs the pitch cylinder ${pitch}`);
   });

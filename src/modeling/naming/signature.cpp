@@ -1,5 +1,6 @@
 // Geometric signatures of faces, edges and vertices (docs/modeling/TOPOLOGICAL_NAMING.md).
 
+#include <atomic>
 #include <bendcore/modeling/naming.hpp>
 
 #include <BRepAdaptor_Curve.hxx>
@@ -122,7 +123,14 @@ void edgeGeometry(const TopoDS_Edge& edge, GeometricSignature& sig) {
 
 }  // namespace
 
+namespace {
+std::atomic<std::size_t> gSignatureComputations{0};
+}  // namespace
+
+std::size_t signatureComputationCount() noexcept { return gSignatureComputations.load(); }
+
 Result<GeometricSignature> computeSignature(const TopoDS_Shape& element) {
+    gSignatureComputations.fetch_add(1, std::memory_order_relaxed);
     if (element.IsNull()) return Result<GeometricSignature>::failure(ErrorCode::InvalidInput, "element is null");
     auto kind = elementKindOf(element);
     if (!kind) {

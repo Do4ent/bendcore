@@ -56,6 +56,8 @@ struct GeometricSignature {
 };
 
 Result<GeometricSignature> computeSignature(const TopoDS_Shape& element);
+// Number of computeSignature calls since the process started (tests: reuse of signatures is observable).
+std::size_t signatureComputationCount() noexcept;
 
 // Dissimilarity of two signatures, >= 0; +infinity when kinds, geometry types or directions
 // are incompatible. `scale` (model size, mm) normalises the centre distance.

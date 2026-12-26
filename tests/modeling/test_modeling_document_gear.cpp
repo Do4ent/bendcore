@@ -8,6 +8,7 @@
 #include <bendcore/modeling/gear.hpp>
 
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
 #include <TopExp_Explorer.hxx>
@@ -264,4 +265,50 @@ TEST(DocumentGear, CutToolHintsEqualPlainNaming) {
     spec.teeth = 18;
     spec.width = 10;
     EXPECT_NEAR(volume(g.output->shape()), profileArea(spec) * 10, 1e-5 * profileArea(spec) * 10);
+}
+
+// Stage F6c: the rebuild of a new gear body names the tool from the signatures of the result: every element is
+// measured once (result), not twice (result and tool). Catches a missing connection in PartDocument::rebuild.
+TEST(DocumentGear, RebuildMeasuresEachElementOnce) {
+    PartDocument doc(partRegistry());
+    add(doc, {"GearTeeth", "G", "", {{"module", "2"}, {"teeth", "20"}, {"width", "9"}, {"chamfer", "0"}},
+              {}, {{"mode", "newBody"}, {"axis", "Z"}}, false});
+    const std::size_t before = signatureComputationCount();
+    doc.rebuild();
+    const std::size_t used = signatureComputationCount() - before;
+    const FeatureInfo g = info(doc, "G");
+    ASSERT_EQ(g.state, FeatureState::Ok) << messages(g);
+    std::size_t elements = 0;
+    for (ElementKind k : {ElementKind::Face, ElementKind::Edge, ElementKind::Vertex}) elements += g.output->count(k);
+    EXPECT_LE(used, elements + 8) << used << " signatures for " << elements << " elements";
+}
+
+// Extreme gears after the BRepCheck of the prism was dropped: valid solid, volume equal to the profile area times
+// the width (independent integral over the tooth side points), exact face count.
+TEST(DocumentGear, ExtremeShiftsAndToothNumbersStayValid) {
+    struct Case { int z; double x; double helix; };
+    int built = 0;
+    for (const Case c : {Case{6, 0.4, 0}, Case{6, -0.2, 0}, Case{12, 0.6, 0}, Case{100, -2.0, 0}, Case{18, 1.0, 45}, Case{24, -1.0, 45}, Case{40, 1.2, 0}}) {
+        PartDocument doc(partRegistry());
+        add(doc, {"GearTeeth", "G", "", {{"module", "2"}, {"teeth", std::to_string(c.z)}, {"width", "8"}, {"shift", num(c.x)},
+                                          {"helix", num(c.helix)}, {"chamfer", "0"}},
+                  {}, {{"mode", "newBody"}, {"axis", "Z"}}, false});
+        doc.rebuild();
+        const FeatureInfo g = info(doc, "G");
+        const std::string where = "z=" + std::to_string(c.z) + " x=" + num(c.x) + " beta=" + num(c.helix);
+        if (g.state == FeatureState::Error) { std::cout << "refused " << where << ": " << messages(g) << "\n"; continue; }
+        ASSERT_TRUE(g.output) << where;
+        ++built;
+        EXPECT_TRUE(BRepCheck_Analyzer(g.output->shape()).IsValid()) << where;
+        GearSpec spec;
+        spec.module = 2;
+        spec.teeth = c.z;
+        spec.shift = c.x;
+        spec.helix = c.helix * kPi / 180;
+        spec.width = 8;
+        const double expected = profileArea(spec) * 8;
+        EXPECT_NEAR(volume(g.output->shape()), expected, (c.helix > 0 ? 3e-5 : 3e-6) * expected) << where;
+        EXPECT_EQ(g.output->count(ElementKind::Face), static_cast<std::size_t>(6 * c.z + 2)) << where;
+    }
+    EXPECT_GE(built, 5);
 }

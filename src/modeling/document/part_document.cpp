@@ -1943,7 +1943,7 @@ RebuildReport PartDocument::rebuild() {
                             if (!out.value().tool.IsNull()) {
                                 n.tool = out.value().tool;
                                 n.toolMode = out.value().toolMode;
-                                auto toolNamed = nameTool(n.id, n.tool);
+                                auto toolNamed = nameTool(n.id, n.tool, n.output.get());
                                 if (toolNamed) {
                                     n.toolNamed = std::make_shared<const NamedShape>(std::move(toolNamed).value());
                                 } else {
