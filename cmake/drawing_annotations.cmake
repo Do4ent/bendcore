@@ -22,6 +22,8 @@ add_library(bendcore_drawing_annotations STATIC
   src/drawing_v2/annotations/holes.cpp
   src/drawing_v2/annotations/gears.cpp
   src/drawing_v2/annotations/bearings.cpp
+  src/drawing_v2/annotations/drawing_fasteners.cpp
+  src/drawing_v2/annotations/drawing_springs.cpp
   src/drawing_v2/annotations/balloon_layout.cpp
   src/drawing_v2/annotations/specification.cpp
   src/drawing_v2/annotations/group_documents.cpp
@@ -57,6 +59,10 @@ add_executable(test_drawing_annotations
   tests/drawing_v2/test_annotations_export.cpp
   tests/drawing_v2/test_annotations_view_cache.cpp
   tests/drawing_v2/test_annotations_weld.cpp
+  tests/drawing_v2/test_drawing_fasteners_geometry.cpp
+  tests/drawing_v2/test_drawing_springs_geometry.cpp
+  tests/drawing_v2/test_drawing_bearings_table.cpp
+  tests/drawing_v2/test_drawing_gear_rim_visibility.cpp
   tests/drawing_v2/test_annotations_dimensions_level2.cpp
 )
 target_include_directories(test_drawing_annotations PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/drawing_v2)

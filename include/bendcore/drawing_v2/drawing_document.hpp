@@ -23,6 +23,8 @@
 #include <bendcore/drawing_v2/holes.hpp>
 #include <bendcore/drawing_v2/sheet_metal_drawing.hpp>
 #include <bendcore/drawing_v2/bearings.hpp>
+#include <bendcore/drawing_v2/drawing_fasteners.hpp>
+#include <bendcore/drawing_v2/drawing_springs.hpp>
 #include <bendcore/drawing_v2/balloon_layout.hpp>
 #include <bendcore/drawing_v2/title_block.hpp>
 #include <bendcore/drawing_v2/underlay.hpp>
@@ -160,6 +162,14 @@ struct ModelSnapshot {
     // Сборка: подшипники качения (annotations::recognizeBearing — по телам качения в геометрии
     // или по наименованию «Подшипник …»), изображаются условно по ГОСТ 2.420.
     std::vector<annotations::BearingInfo> bearings;
+    // Assembly: standard fasteners (faces "Fastener:<role>", annotations::recognizeFastener) and compression springs
+    // (faces "Spring:End1/End2", annotations::recognizeSpring) in world coordinates; `child` is the child shape of the
+    // compound. Drawn in outline by GOST 2.315 / 2.401 when the view asks (ViewDef::fasteners, springs).
+    std::vector<annotations::FastenerInfo> fasteners;
+    std::vector<annotations::SpringInfo> springs;
+    // Fasteners and springs that could not be read (the model lacks the data): shown as they are in the model; update()
+    // reports them in UpdateReport::warnings on the views that ask for the outline.
+    std::vector<std::string> fastenerWarnings;
     // Сборка в разнесённом виде (AssemblySnapshotOptions): траектории разнесения компонентов в
     // мировой СК (assembly_v2::explodeLines). Рисуются на всех видах (кроме развёртки) тонкой
     // штрихпунктирной линией ГОСТ 2.303; пусто — вид не выбран или линии скрыты.
@@ -364,6 +374,11 @@ struct ViewDef {
     // ГОСТ 2.420: контур сечения без штриховки с диагоналями или символом тела качения.
     bool bearings = true;
     annotations::BearingSymbol bearingSymbol = annotations::BearingSymbol::Diagonals;
+    // Outline images of the standard fasteners of an assembly (GOST 2.315: bolts, screws, nuts, washers, pins; ModelSnapshot::
+    // fasteners) and of compression springs (GOST 2.401; ModelSnapshot::springs) in place of their model lines; views Base,
+    // Projected, Auxiliary and axial sections. Off by default: drawings of older files do not change (format v6).
+    bool fasteners = false;
+    bool springs = false;
     // Позиции ГОСТ 2.109 по составу сборки на этом виде: составная часть получает одну позицию на
     // листе — на первом таком виде, где она видна (линиями или фигурой сечения), а скрытая — на
     // ближайшем виде листа с разрезом, где видна. Полки — annotations::arrangeBalloons по линии
@@ -594,6 +609,8 @@ struct ComputedView {
     std::vector<annotations::GearImage> gears;      // зубчатые венцы ГОСТ 2.402 на виде
     std::vector<annotations::GearMesh> gearMeshes;  // зацепления на виде (сборка)
     std::vector<annotations::BearingImage> bearings;  // подшипники ГОСТ 2.420 в разрезе
+    std::vector<annotations::FastenerImage> fasteners;  // outline images of fasteners (GOST 2.315)
+    std::vector<annotations::SpringImage> springs;      // compression springs (GOST 2.401)
     // Траектории разнесения (ModelSnapshot::explodeLines) в координатах вида, ГОСТ 2.303 (тонкая штрихпунктирная).
     std::vector<std::vector<Point2>> explodeLines;
     std::vector<annotations::FlatBendLine> bendLines;  // Flat: линии сгиба в координатах вида
@@ -737,7 +754,8 @@ public:
     // v5 - dimension level 2: types chamfer, arcLength, circleDistance, ordinate, taper, slope and the fields
     // half, circleMode, arrows, textPlacement, ordinateY, notation (written only when set); sheet items
     // coordinateTables, holeNotes, generalTolerances; dimension group mode "ordinate".
-    static constexpr int kFormatVersion = 5;
+    // v6 - ViewDef::fasteners, springs: outline images of the fasteners and compression springs of an assembly (GOST 2.315, 2.401).
+    static constexpr int kFormatVersion = 6;
 
     // The main model, models()[0].
     ModelLink& model() { return models_.front(); }

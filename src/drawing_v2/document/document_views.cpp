@@ -347,6 +347,50 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
                 });
             }
         }
+        // Outline images of standard fasteners (GOST 2.315) and compression springs (GOST 2.401): they replace the
+        // model lines of those parts. A part is drawn when it has a visible edge on the view (in an axial section: when
+        // its axis lies in the cutting plane), so a part hidden behind others does not appear.
+        const bool outlineKind = v.kind == ViewKind::Base || v.kind == ViewKind::Projected || v.kind == ViewKind::Auxiliary ||
+                                 (v.kind == ViewKind::Section && v.stepPoints.empty() && cv.section);
+        if ((v.fasteners || v.springs) && outlineKind) {
+            for (const std::string& w : model.fastenerWarnings)
+                report.warnings.push_back("sheet '" + sd.id + "', view '" + v.id + "': " + w);
+            const ViewFrame& fr = cv.sheetView.view.frame;
+            const CuttingPlane cut{v.planePoint, -1.0 * fr.toward};
+            const bool isSection = v.kind == ViewKind::Section;
+            auto hasVisibleEdge = [&](std::size_t child) {
+                return std::any_of(cv.sheetView.view.edges.begin(), cv.sheetView.view.edges.end(), [&](const ViewEdge& e) {
+                    if (e.visibility != views::Visibility::Visible) return false;
+                    const auto c = childOf(e);
+                    return c && *c == child;
+                });
+            };
+            std::vector<std::size_t> outlined;
+            if (v.fasteners && !model.fasteners.empty()) {
+                cv.fasteners = isSection ? annotations::fastenerImagesInSection(model.fasteners, fr, cut)
+                                         : annotations::fastenerImages(model.fasteners, fr);
+                if (!isSection)
+                    std::erase_if(cv.fasteners, [&](const annotations::FastenerImage& i) { return !hasVisibleEdge(i.info.child); });
+                for (const auto& i : cv.fasteners) outlined.push_back(i.info.child);
+                if (cv.section && !cv.fasteners.empty())
+                    cv.section = std::make_shared<const SectionView>(annotations::withUnsectionedFasteners(*cv.section, cv.fasteners, childOf));
+            }
+            if (v.springs && !model.springs.empty()) {
+                cv.springs = isSection ? annotations::springImagesInSection(model.springs, fr, cut)
+                                       : annotations::springImages(model.springs, fr);
+                if (!isSection)
+                    std::erase_if(cv.springs, [&](const annotations::SpringImage& i) { return !hasVisibleEdge(i.info.child); });
+                for (const auto& i : cv.springs) outlined.push_back(i.info.child);
+                if (cv.section && !cv.springs.empty())
+                    cv.section = std::make_shared<const SectionView>(annotations::withUnsectionedSprings(*cv.section, cv.springs, childOf));
+            }
+            if (!outlined.empty()) {
+                std::erase_if(cv.sheetView.view.edges, [&](const ViewEdge& e) {
+                    const auto c = childOf(e);
+                    return c && std::find(outlined.begin(), outlined.end(), *c) != outlined.end();
+                });
+            }
+        }
         // Траектории разнесённого вида: полилинии через центры компонентов, в координатах вида.
         if (!model.explodeLines.empty() && v.kind != ViewKind::Flat) {
             for (const assembly_v2::ExplodeLine& line : model.explodeLines) {

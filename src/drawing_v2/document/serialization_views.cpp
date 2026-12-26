@@ -31,8 +31,10 @@ json viewToJson(const ViewDef& v) {
             {"autoBalloons", v.autoBalloons},
             {"method", enumName(v.method, kHlr)},
             {"autoMethod", v.autoMethod}};
-    // Необязательные поля (версия формата не меняется: прежние файлы их не содержат).
+    // Optional fields: older files do not have them. Only `fasteners` and `springs` are tied to a format version (v6, and a reader of an older version rejects them).
     if (!v.bearings) jv["bearings"] = false;
+    if (v.fasteners) jv["fasteners"] = true;  // v6
+    if (v.springs) jv["springs"] = true;      // v6
     if (v.rotated) jv["rotated"] = true;
     if (v.flatRotation != 0) jv["flatRotation"] = v.flatRotation;
     if (v.flatFlip) jv["flatFlip"] = true;
@@ -102,6 +104,10 @@ ViewDef viewFromJson(const json& jv, int version) {
         v.bendLines = flag(jv, "bendLines", true);
         v.autoBalloons = flag(jv, "autoBalloons", false);
         v.bearings = flag(jv, "bearings", true);
+        for (const char* key : {"fasteners", "springs"})
+            if (jv.contains(key) && version < 6) fail(std::string("view flag '") + key + "' needs format version 6");
+        v.fasteners = flag(jv, "fasteners", false);
+        v.springs = flag(jv, "springs", false);
         if (jv.contains("bearingSymbol")) {
             const std::string bsym = jv.at("bearingSymbol").is_string() ? jv.at("bearingSymbol").get<std::string>() : "";
             if (bsym == "diagonals") v.bearingSymbol = annotations::BearingSymbol::Diagonals;

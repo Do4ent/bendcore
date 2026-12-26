@@ -23,6 +23,8 @@ json viewDefJson(const dd::ViewDef& v) {
               {"autoBalloons", v.autoBalloons},
               {"balloonLine", an::toString(v.balloonLine)},
               {"bearings", v.bearings},
+              {"fasteners", v.fasteners},
+              {"springs", v.springs},
               {"bearingSymbol", v.bearingSymbol == an::BearingSymbol::RollingElement ? "rollingElement" : "diagonals"},
               {"hatchMaterial", v.hatchMaterial ? json(vw::toString(*v.hatchMaterial)) : json(nullptr)}};
     if (v.kind == dd::ViewKind::Axonometric) j["axonometry"] = enumName(v.axonometry, kAxo);

@@ -80,6 +80,25 @@ struct BearingImage {
 std::vector<BearingImage> bearingImages(const std::vector<BearingInfo>& bearings, const views::ViewFrame& frame,
                                         const views::CuttingPlane& plane, double angularTolerance = 1e-6);
 
+// Table of the conventional rolling-element symbols by type (GOST 2.420-69, ISO 8826-2; the table number
+// is "table 1" by the standards register - to be checked against the edition, verified = false in
+// docs/STANDARDS_VERIFICATION.md). Sizes are fractions of the section of the ring: height = heightFactor
+// * (D - d) (not more than maxFactor * B), length of a roller symbol = lengthFactor * B.
+struct BearingSymbolSpec {
+    BearingInfo::Rolling rolling = BearingInfo::Rolling::Unknown;
+    enum class Shape { Circle, Rectangle, RectangleToApex } shape = Shape::Circle;
+    const char* nameRu = "";
+    const char* nameEn = "";
+    double heightFactor = 0.3;
+    double lengthFactor = 0.0;  // 0 for a circle
+    double maxFactor = 0.9;
+    const char* reference = "";  // standard and table
+    bool verified = false;
+};
+// Rows for Ball, CylindricalRoller, TaperedRoller; Unknown is drawn as Ball (the row of the ball is returned).
+const BearingSymbolSpec& bearingSymbolSpec(BearingInfo::Rolling rolling);
+const std::vector<BearingSymbolSpec>& bearingSymbolTable();
+
 struct BearingLine {
     enum class Role { Contour, Diagonal, RollingElement } role = Role::Contour;
     std::variant<LineSeg, Circle> curve;  // координаты листа

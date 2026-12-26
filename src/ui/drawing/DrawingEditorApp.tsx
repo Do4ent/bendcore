@@ -36,6 +36,7 @@ import type {
   UpdateReport,
 } from '../../wasm/bendcore_drawing_api.mjs';
 import SheetCanvas, { Handle, SheetCanvasHandle } from './SheetCanvas';
+import { AssemblyOutlineFlags, showsOutlineFlags } from './AssemblyOutlineFlags';
 import { GroupDrawingPanel, GroupSpecificationPanel } from './GroupPanels';
 import { ReferencePanel, referenceViewOf } from './ReferencePanel';
 import { FONT_FAMILY, FONT_FILE, defaultDrawingBaseUrl, loadDrawingFrom } from './drawingLoader';
@@ -1281,6 +1282,18 @@ export default function DrawingEditorApp({
                       />
                       {t('drawing.autoBalloons')}
                     </label>
+                  )}
+                  {showsOutlineFlags(desc.model.kind, selected.kind) && (
+                    <AssemblyOutlineFlags
+                      t={t}
+                      fasteners={!!selected.fasteners}
+                      springs={!!selected.springs}
+                      onToggle={(flag) =>
+                        run(t(flag === 'fasteners' ? 'drawing.done.fasteners' : 'drawing.done.springs'), (d) =>
+                          d.setView(sheet.id, selected.id, flag === 'fasteners' ? { fasteners: !selected.fasteners } : { springs: !selected.springs }),
+                        )
+                      }
+                    />
                   )}
                   {desc.model.kind === 'assembly' && (
                     <label className="dr-check">

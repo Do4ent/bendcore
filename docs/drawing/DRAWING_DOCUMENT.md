@@ -394,7 +394,7 @@ redo with the model» в `tests/wasm/drawing_document.test.mjs`). Сам док�
 
 ## Формат файла
 
-JSON, `"format": "bendcore-drawing"`, `"version": 5` (`DrawingDocument::kFormatVersion`).
+JSON, `"format": "bendcore-drawing"`, `"version": 6` (`DrawingDocument::kFormatVersion`).
 Версия 5 — размеры уровня 2: типы `chamfer`, `arcLength`, `circleDistance`, `ordinate`, `taper`, `slope` и
 необязательные поля размера `half`, `circleMode` (`centers`/`nearest`/`farthest`), `arrows`
 (`auto`/`inside`/`outside`), `textPlacement` (`auto`/`between`/`extension`/`shelf`), `ordinateY`,
@@ -403,6 +403,7 @@ JSON, `"format": "bendcore-drawing"`, `"version": 5` (`DrawingDocument::kFormatV
 `"ordinate"` (координатные размеры от общего начала); без них файл читается как раньше. Читатель
 отвечает `ParseError` «needs format version 5» для файла версии < 5 с такими типами или
 полями (`items/dimensions.cpp`); формат остальных элементов не менялся.
+Версия 6 (C2a): необязательные флаги вида `"fasteners"`, `"springs"` — упрощённые изображения крепежа и пружин сборки (ГОСТ 2.315, 2.401); пишутся только при `true`, без них файл читается как прежде; в файле версии < 6 флаг — ошибка. (Номер 5 занят этапом B1.)
 Версия 4 вводит список моделей `models[]` (`DrawingDocument::models()`, `ModelLink`) и индекс
 модели вида `ViewDef::model` (в файле — необязательный ключ `"model"` вида, 0 по умолчанию;
 в файле версии < 4 он отвергается). Писатель пишет ОДНОВРЕМЕННО `"model"` (= `models[0]`) и

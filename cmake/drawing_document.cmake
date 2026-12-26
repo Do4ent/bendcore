@@ -36,6 +36,11 @@ target_include_directories(bendcore_drawing_document PUBLIC ${CMAKE_CURRENT_SOUR
 # nlohmann/json (MIT) — только для формата файла (serialization.cpp).
 target_include_directories(bendcore_drawing_document PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 target_link_libraries(bendcore_drawing_document PUBLIC bendcore_drawing_annotations)
+# Thread data of the standard fasteners of an assembly (fasteners::fastenerSpecOf, makeFastener) for the outline images.
+if(TARGET bendcore_fasteners)
+  target_link_libraries(bendcore_drawing_document PRIVATE bendcore_fasteners)
+  target_compile_definitions(bendcore_drawing_document PRIVATE BENDCORE_DRAWING_WITH_FASTENERS=1)
+endif()
 # Подложка листа из DXF (underlay.cpp): чтение DXF — bendcore_dxf.
 target_link_libraries(bendcore_drawing_document PRIVATE bendcore_dxf)
 target_compile_features(bendcore_drawing_document PUBLIC cxx_std_20)
@@ -68,6 +73,9 @@ add_executable(test_drawing_document
   tests/drawing_v2/test_drawing_document_sections.cpp
   tests/drawing_v2/test_drawing_gears.cpp
   tests/drawing_v2/test_drawing_assembly_conventions.cpp
+  tests/drawing_v2/test_drawing_fasteners.cpp
+  tests/drawing_v2/test_drawing_springs.cpp
+  tests/drawing_v2/test_drawing_bearings_symbols.cpp
   tests/drawing_v2/test_drawing_assembly_explode.cpp
   tests/drawing_v2/test_drawing_welds.cpp
   tests/drawing_v2/test_drawing_threads.cpp
