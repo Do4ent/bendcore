@@ -108,6 +108,7 @@ test('level-2 dimensions: arc length, ordinate, half dimension, thickness sign',
   await expectNoError(page);
   const lin = (await dims(page)).find((d) => d.type === 'horizontal')!;
   expect(lin.value).toBeCloseTo(8, 6);
+  await state(page); // the editor is idle: the list of dimensions is final
   await page.getByTestId(`dimension-half-${lin.id}`).click();
   await expect(page.getByTestId(`dimension-half-${lin.id}`)).toBeChecked();
   await expectNoError(page);

@@ -1426,7 +1426,10 @@ export default function DrawingEditorApp({
                         data-testid={`dimension-notation-${d.id}`}
                         title={t('drawing.notation')}
                         value={d.notation ?? 'none'}
-                        onChange={(e) => run(t('drawing.done.dimProperty'), (h) => h.setDimension(sheet.id, d.id, { notation: e.target.value as DimensionNotation }))}
+                        onChange={(e) => {
+                          const notation = e.target.value as DimensionNotation; // read before the asynchronous run
+                          run(t('drawing.done.dimProperty'), (h) => h.setDimension(sheet.id, d.id, { notation }));
+                        }}
                       >
                         {(['none', 'sphere', 'square', 'thickness', 'depth'] as const).map((n) => (
                           <option key={n} value={n}>
@@ -1443,7 +1446,10 @@ export default function DrawingEditorApp({
                               type="checkbox"
                               data-testid={`dimension-half-${d.id}`}
                               checked={d.half ?? false}
-                              onChange={(e) => run(t('drawing.done.dimProperty'), (h) => h.setDimension(sheet.id, d.id, { half: e.target.checked }))}
+                              onChange={(e) => {
+                                const half = e.target.checked; // read before the asynchronous run
+                                run(t('drawing.done.dimProperty'), (h) => h.setDimension(sheet.id, d.id, { half }));
+                              }}
                             />
                             {t('drawing.half')}
                           </label>
@@ -1453,7 +1459,10 @@ export default function DrawingEditorApp({
                             className="dr-tol"
                             data-testid={`dimension-mode-${d.id}`}
                             value={d.circleMode ?? 'centers'}
-                            onChange={(e) => run(t('drawing.done.dimProperty'), (h) => h.setDimension(sheet.id, d.id, { circleMode: e.target.value as CircleDistanceMode }))}
+                            onChange={(e) => {
+                              const circleMode = e.target.value as CircleDistanceMode;
+                              run(t('drawing.done.dimProperty'), (h) => h.setDimension(sheet.id, d.id, { circleMode }));
+                            }}
                           >
                             {(['centers', 'nearest', 'farthest'] as const).map((m) => (
                               <option key={m} value={m}>
@@ -1467,7 +1476,10 @@ export default function DrawingEditorApp({
                           data-testid={`dimension-arrows-${d.id}`}
                           title={t('drawing.arrows')}
                           value={d.arrows ?? 'auto'}
-                          onChange={(e) => run(t('drawing.done.dimProperty'), (h) => h.setDimension(sheet.id, d.id, { arrows: e.target.value as ArrowPlacement }))}
+                          onChange={(e) => {
+                            const arrows = e.target.value as ArrowPlacement;
+                            run(t('drawing.done.dimProperty'), (h) => h.setDimension(sheet.id, d.id, { arrows }));
+                          }}
                         >
                           {(['auto', 'inside', 'outside'] as const).map((m) => (
                             <option key={m} value={m}>
@@ -1480,7 +1492,10 @@ export default function DrawingEditorApp({
                           data-testid={`dimension-text-${d.id}`}
                           title={t('drawing.textPlacement')}
                           value={d.textPlacement ?? 'auto'}
-                          onChange={(e) => run(t('drawing.done.dimProperty'), (h) => h.setDimension(sheet.id, d.id, { textPlacement: e.target.value as TextPlacement }))}
+                          onChange={(e) => {
+                            const textPlacement = e.target.value as TextPlacement;
+                            run(t('drawing.done.dimProperty'), (h) => h.setDimension(sheet.id, d.id, { textPlacement }));
+                          }}
                         >
                           {(['auto', 'between', 'extension', 'shelf'] as const).map((m) => (
                             <option key={m} value={m}>
