@@ -28,7 +28,7 @@ set(BENDCORE_WASM_ASSEMBLY_ROOT "${CMAKE_CURRENT_LIST_DIR}/..")
 set(BENDCORE_WASM_ASSEMBLY_OUT "${CMAKE_BINARY_DIR}/wasm_assembly")
 # O3 (stage F6c): the booleans, integrals and BRepCheck of the generators are computation, and -Oz (wasm-opt for size)
 # made the gear pair 12 % slower (default pair, m2 z20/40, helical, worm: 0.84-0.92 of the -Oz time, interleaved
-# in one process) for a .wasm 8.7 % larger (53.4 against 49.1 MB, docs/assembly/GENERATORS.md, "Speed").
+# in one process) for a .wasm 8.7 % larger (53.4 against 49.1 MB, docs/assembly/GENERATORS.md, "Скорость построения").
 # An existing build directory keeps the cached value: configure with -DBENDCORE_WASM_ASSEMBLY_OPT=O3.
 set(BENDCORE_WASM_ASSEMBLY_OPT "O3" CACHE STRING "Optimisation level of bendcore_assembly_wasm (O2, O3, Os, Oz)")
 
