@@ -506,6 +506,13 @@ describe('bendcore_drawing_wasm', () => {
         expectKernelError(() => kernel.load(JSON.stringify(file), model), 'ParseError', 'the flag needs version 6');
         file.version = 99;
         expectKernelError(() => kernel.load(JSON.stringify(file), model), 'Unsupported', 'newer version');
+        // addView reads the flags like setView.
+        const V2 = drawing.addView('S1', { kind: 'projected', standard: 'top', fasteners: true, springs: true });
+        const v2 = drawing.describe().sheets[0].views.find((v) => v.id === V2);
+        assert.equal(v2.fasteners, true);
+        assert.equal(v2.springs, true);
+        drawing.undo();
+        assert.equal(drawing.describe().sheets[0].views.find((v) => v.id === V2), undefined);
         drawing.undo();
         assert.equal(descView().fasteners, false);
         assert.equal(view(drawing.sheetPicture('S1'), V).edges.length, before);
