@@ -5,6 +5,8 @@
 #include <bendcore/drawing_v2/sheet_items.hpp>
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <functional>
 #include <nlohmann/json.hpp>
 
 #include "items/item_kind.hpp"
@@ -95,6 +97,18 @@ DrawingDocument allKinds() {
     underlay.id = "U1";
     underlay.entities.push_back(Entity{LineSeg{{0, 0}, {10, 0}}, "UNDERLAY", LineType::SolidThin});
     s.underlays.push_back(underlay);
+    // v7 kinds: a manual centre line and the hatching of an area.
+    CenterItem centre;
+    centre.id = "C1";
+    centre.view = "F";
+    centre.kind = CenterKind::Free;
+    centre.free = {{0, 0}, {20, 0}};
+    s.centerItems.push_back(centre);
+    AreaHatchItem hatch;
+    hatch.id = "A1";
+    hatch.view = "F";
+    hatch.loop = {{0, 0}, {20, 0}, {20, 10}};
+    s.areaHatches.push_back(hatch);
     d.sheets().push_back(s);
     return d;
 }
@@ -121,6 +135,8 @@ TEST(DrawingDocumentRegistry, EveryKindIsWrittenAndRead) {
     EXPECT_EQ(j["sheets"][0]["holeNotes"][0]["id"], "HN1");
     EXPECT_EQ(j["sheets"][0]["bendTable"]["view"], "P");
     EXPECT_EQ(j["sheets"][0]["underlays"][0]["id"], "U1");
+    EXPECT_EQ(j["sheets"][0]["centerItems"][0]["id"], "C1");
+    EXPECT_EQ(j["sheets"][0]["areaHatches"][0]["id"], "A1");
     auto back = DrawingDocument::fromJson(text);
     ASSERT_TRUE(back.ok()) << back.error().message;
     EXPECT_EQ(back.value().toJson().value(), text);
@@ -137,6 +153,8 @@ TEST(DrawingDocumentRegistry, EveryKindIsWrittenAndRead) {
     EXPECT_TRUE(s.bendTable.has_value());
     EXPECT_TRUE(s.gearTable.has_value());
     EXPECT_EQ(s.underlays.size(), 1u);
+    EXPECT_EQ(s.centerItems.size(), 1u);
+    EXPECT_EQ(s.areaHatches.size(), 1u);
 }
 
 TEST(DrawingDocumentRegistry, IdsAreSharedByTheKindsOfASheet) {
@@ -145,7 +163,7 @@ TEST(DrawingDocumentRegistry, IdsAreSharedByTheKindsOfASheet) {
     std::sort(ids.begin(), ids.end());
     // Annotation kinds, the coordinate tables, hole notes, hole tables and the underlays; the bend table and gear
     // table are single per sheet and are not in the editor's id list.
-    EXPECT_EQ(ids, (std::vector<std::string>{"B1", "CT1", "D1", "H1", "HN1", "HT1", "P1", "R1", "T1", "U1"}));
+    EXPECT_EQ(ids, (std::vector<std::string>{"A1", "B1", "C1", "CT1", "D1", "H1", "HN1", "HT1", "P1", "R1", "T1", "U1"}));
     // An id used by two kinds of the same sheet is rejected.
     d.sheets()[0].roughness[0].id = "D1";
     auto st = d.validate();
@@ -160,11 +178,12 @@ TEST(DrawingDocumentRegistry, ElementsGoWithTheirView) {
     EXPECT_FALSE(d.sheets()[0].bendTable.has_value());
     EXPECT_EQ(d.sheets()[0].dimensions.size(), 1u);
     // The base view takes every element that depends on a view; the underlays and the gear table stay.
-    EXPECT_EQ(document::eraseSheetItemsOfViews(d.sheets()[0], {"F"}), 9u);
+    EXPECT_EQ(document::eraseSheetItemsOfViews(d.sheets()[0], {"F"}), 11u);
     const SheetDef& s = d.sheets()[0];
     EXPECT_TRUE(s.dimensions.empty() && s.roughness.empty() && s.tolerances.empty() && s.datums.empty());
     EXPECT_TRUE(s.balloons.empty() && s.threadNotes.empty() && s.holeTables.empty());
     EXPECT_TRUE(s.coordinateTables.empty() && s.holeNotes.empty());
+    EXPECT_TRUE(s.centerItems.empty() && s.areaHatches.empty());
     EXPECT_EQ(s.underlays.size(), 1u);
     EXPECT_TRUE(s.gearTable.has_value());
 }
@@ -172,7 +191,7 @@ TEST(DrawingDocumentRegistry, ElementsGoWithTheirView) {
 TEST(DrawingDocumentRegistry, RemoveByIdAndUndo) {
     DrawingDocument d = allKinds();
     const std::string before = d.toJson().value();
-    for (const std::string& id : {"D1", "R1", "T1", "B1", "P1", "H1", "HT1"}) {
+    for (const std::string& id : {"D1", "R1", "T1", "B1", "P1", "H1", "HT1", "CT1", "HN1", "C1", "A1"}) {
         DrawingDocument e = allKinds();
         EXPECT_EQ(document::eraseSheetItem(e.sheets()[0], id), 1u) << id;
         EXPECT_NE(e.toJson().value(), before) << id;
@@ -190,4 +209,42 @@ TEST(DrawingDocumentRegistry, RemoveByIdAndUndo) {
     EXPECT_EQ(d.toJson().value(), before);
     ASSERT_TRUE(history.redo(d).ok());
     EXPECT_TRUE(d.sheets()[0].dimensions.empty());
+}
+
+// Two elements of one kind on a sheet get different ids (the kinds list their ids with collectIds, so a fresh id is never
+// one that is taken). One element of every list kind is added twice through freshItemId.
+TEST(DrawingDocumentRegistry, TwoElementsOfOneKindGetDifferentIds) {
+    DrawingDocument d = allKinds();
+    auto next = [&](const std::string& prefix) { return document::freshItemId(d, prefix); };
+    auto idsOf = [&]() {
+        auto ids = document::sheetItemIds(d.sheets()[0]);
+        std::sort(ids.begin(), ids.end());
+        return ids;
+    };
+    SheetDef& s = d.sheets()[0];
+    const std::size_t before = idsOf().size();
+    struct Kind {
+        const char* prefix;
+        std::function<void(const std::string&)> add;
+    };
+    const std::vector<Kind> kinds = {
+        {"CT", [&](const std::string& id) { CoordinateTableItem x = s.coordinateTables[0]; x.id = id; s.coordinateTables.push_back(x); }},
+        {"HN", [&](const std::string& id) { HoleNotesItem x = s.holeNotes[0]; x.id = id; s.holeNotes.push_back(x); }},
+        {"HT", [&](const std::string& id) { annotations::HoleTableDef x = s.holeTables[0]; x.id = id; s.holeTables.push_back(x); }},
+        {"C", [&](const std::string& id) { CenterItem x = s.centerItems[0]; x.id = id; s.centerItems.push_back(x); }},
+        {"A", [&](const std::string& id) { AreaHatchItem x = s.areaHatches[0]; x.id = id; s.areaHatches.push_back(x); }},
+    };
+    for (const Kind& k : kinds) {
+        const std::string first = next(k.prefix);
+        k.add(first);
+        const std::string second = next(k.prefix);
+        EXPECT_NE(first, second) << k.prefix;
+        k.add(second);
+    }
+    auto ids = idsOf();
+    EXPECT_EQ(ids.size(), before + 2 * kinds.size());
+    EXPECT_EQ(std::adjacent_find(ids.begin(), ids.end()), ids.end()) << "an id is used twice";
+    EXPECT_TRUE(d.validate().ok()) << d.validate().error().message;
+    // Every one of them goes by id and with its view.
+    for (const std::string& id : ids) EXPECT_TRUE(id != "U1" ? document::eraseSheetItem(s, id) == 1u : true) << id;
 }
