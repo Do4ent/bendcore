@@ -168,6 +168,11 @@ id="layer-NAME">`. Линии: `stroke-width` = толщина ГОСТ в мм,
 Шрифт с `OS/2 fsType` = Restricted License отвергается (`Unsupported`). Поддерживаются
 только шрифты с контурами TrueType (`glyf`); OpenType-CFF (`.otf`) — ошибка.
 
+## Повторяемость вывода
+
+Файлы DXF, SVG и PDF не зависят от адресов кучи, потоков и времени; повторный запуск даёт
+побайтно тот же файл. Правила и проверки — `docs/drawing/DETERMINISM.md`.
+
 ## Как проверяется
 
 `ctest --test-dir build-occt -R drawing_v2 --output-on-failure`; файлы пишутся в

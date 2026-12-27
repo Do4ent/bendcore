@@ -10,8 +10,12 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <memory>
+#include <string>
+#include <vector>
 
 using namespace ddtest;
 namespace vw = bendcore::drawing_v2::views;
@@ -140,7 +144,7 @@ TEST(DrawingDocumentLayout, ExplicitPositionIgnoresTheCellAndKeepsTheChosenScale
 
 // Сборочный чертёж редуктора (examples/gearbox): разрез Б–Б (по оси колеса), выпущенный в
 // комплекте в масштабе 1:2,5 колонкой справа, ставится в масштабе 1:1 на свободное место листа А1.
-TEST(DrawingDocumentLayout, GearboxSectionBAtFullScaleOnFreeSpace) {
+static void gearboxSectionBScenario(std::string* svgOut) {
     const std::filesystem::path dir = std::filesystem::path(BENDCORE_SOURCE_DIR) / "examples" / "gearbox";
     if (!std::filesystem::exists(dir / "gearbox.bcdrw.json")) GTEST_SKIP() << "examples/gearbox is missing";
     auto loaded = DrawingDocument::loadFile((dir / "gearbox.bcdrw.json").string());
@@ -221,6 +225,38 @@ TEST(DrawingDocumentLayout, GearboxSectionBAtFullScaleOnFreeSpace) {
     }
     auto pages = d.render(nullptr);
     ASSERT_TRUE(pages) << pages.error().message;
+    *svgOut = writeSvg(pages.value()[0]).value();
+}
+
+TEST(DrawingDocumentLayout, GearboxSectionBAtFullScaleOnFreeSpace) {
+    std::string svg;
+    ASSERT_NO_FATAL_FAILURE(gearboxSectionBScenario(&svg));
+    if (svg.empty()) GTEST_SKIP() << "examples/gearbox is missing";
     const std::string out = std::string(BENDCORE_DRAWING_V2_OUT) + "/gearbox_section_b_1to1.svg";
-    ASSERT_TRUE(saveToFile(out, writeSvg(pages.value()[0]).value()));
+    ASSERT_TRUE(saveToFile(out, svg));
+}
+
+// Повторяемость вывода (docs/drawing/DETERMINISM.md): сценарий разреза Б–Б редуктора, выполненный
+// N раз подряд — каждый раз с заново загруженным документом и новым кэшем видов, — даёт
+// побайтно одинаковый SVG (файл gearbox_section_b_1to1.svg). Тяжёлый (~2,5 мин на прогон), поэтому
+// включается переменной BENDCORE_DETERMINISM_RUNS (ctest drawing_determinism_gearbox: N = 10).
+TEST(DrawingDocumentLayout, GearboxSectionBOutputIsByteIdenticalAcrossRuns) {
+    const char* env = std::getenv("BENDCORE_DETERMINISM_RUNS");
+    if (!env || std::atoi(env) < 2) GTEST_SKIP() << "set BENDCORE_DETERMINISM_RUNS=N (N >= 2) to run";
+    const int runs = std::atoi(env);
+    std::string first;
+    std::vector<std::unique_ptr<std::vector<char>>> junk;  // смещает кучу между прогонами
+    for (int run = 0; run < runs; ++run) {
+        for (int k = 0; k < 5 * run; ++k) junk.push_back(std::make_unique<std::vector<char>>(100 + 61 * k));
+        std::string svg;
+        ASSERT_NO_FATAL_FAILURE(gearboxSectionBScenario(&svg));
+        if (svg.empty()) GTEST_SKIP() << "examples/gearbox is missing";
+        if (run == 0) {
+            first = svg;
+            ASSERT_TRUE(saveToFile(std::string(BENDCORE_DRAWING_V2_OUT) + "/gearbox_section_b_1to1_repeat.svg", svg));
+        } else {
+            ASSERT_EQ(svg.size(), first.size()) << "run " << run << ": SVG size differs";
+            ASSERT_TRUE(svg == first) << "run " << run << ": SVG differs from run 0";
+        }
+    }
 }

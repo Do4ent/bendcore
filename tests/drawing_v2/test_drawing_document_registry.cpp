@@ -143,8 +143,9 @@ TEST(DrawingDocumentRegistry, IdsAreSharedByTheKindsOfASheet) {
     DrawingDocument d = allKinds();
     auto ids = document::sheetItemIds(d.sheets()[0]);
     std::sort(ids.begin(), ids.end());
-    // Annotation kinds and the underlays; the hole tables, bend table and gear table are not in the editor's id list.
-    EXPECT_EQ(ids, (std::vector<std::string>{"B1", "D1", "H1", "P1", "R1", "T1", "U1"}));
+    // Annotation kinds, the coordinate tables, hole notes, hole tables and the underlays; the bend table and gear
+    // table are single per sheet and are not in the editor's id list.
+    EXPECT_EQ(ids, (std::vector<std::string>{"B1", "CT1", "D1", "H1", "HN1", "HT1", "P1", "R1", "T1", "U1"}));
     // An id used by two kinds of the same sheet is rejected.
     d.sheets()[0].roughness[0].id = "D1";
     auto st = d.validate();
