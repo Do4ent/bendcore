@@ -258,6 +258,7 @@ export const CAD_ICONS: Record<string, CadIcon> = {
   'view-auxiliary': { section: 'drawing', body: p('M3 13l5 -5l5 5l-5 5z', 'M14 4h6v6', 'M20 4l-6 6') },
   'view-flat': { section: 'drawing', body: p('M3 8h18v8h-18z', 'M9 8v8', 'M15 8v8', 'M3 19h18', 'M5.5 17.5l-2.5 1.5l2.5 1.5', 'M18.5 17.5l2.5 1.5l-2.5 1.5') },
   'table-bend': { section: 'drawing', body: p('M3 4h18v16h-18z', 'M3 9h18', 'M9 4v16', 'M3 14h18') },
+  'model-items': { section: 'drawing', body: p('M4 5h9v6h-9z', 'M4 15h9v5h-9z', 'M16 8h4', 'M16 17.5h4', 'M13 8h3', 'M13 17.5h3') + c(9, 8, 1.2) },
   'table-holes': { section: 'drawing', body: p('M3 4h18v16h-18z', 'M3 9h18', 'M12 4v16') + c(7.5, 14.5, 1.8) + c(16.5, 14.5, 1.8) },
   'view-fit': { section: 'drawing', body: p('M4 8v-4h4', 'M16 4h4v4', 'M20 16v4h-4', 'M8 20h-4v-4', 'M8 9h8v6h-8z') },
   'dimension-linear': { section: 'drawing', body: p('M4 5v15', 'M20 5v15', 'M4 10h16', 'M7 7l-3 3l3 3', 'M17 7l3 3l-3 3') },

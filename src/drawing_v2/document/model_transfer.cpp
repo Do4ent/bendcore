@@ -64,6 +64,35 @@ std::vector<std::uint32_t> ModelGeometryIndex::verticesAt(const ModelItemPoint& 
     return out;
 }
 
+std::vector<std::uint32_t> ModelGeometryIndex::verticesInPlaneAt(const ModelItemPoint& p, const ModelItemPoint& n) const {
+    std::vector<std::pair<double, std::uint32_t>> found;
+    for (std::uint32_t i = 0; i < vertices_.size(); ++i) {
+        const double dx = vertices_[i].X() - p.x, dy = vertices_[i].Y() - p.y, dz = vertices_[i].Z() - p.z;
+        const double along = dx * n.x + dy * n.y + dz * n.z;
+        const double px = dx - along * n.x, py = dy - along * n.y, pz = dz - along * n.z;
+        if (std::sqrt(px * px + py * py + pz * pz) <= kTolerance) found.push_back({std::fabs(along), i});
+    }
+    std::stable_sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<std::uint32_t> out;
+    for (const auto& f : found) out.push_back(f.second);
+    return out;
+}
+
+std::vector<const CircleEdge*> ModelGeometryIndex::circlesInPlaneAt(const ModelItemPoint& p, const ModelItemPoint& n) const {
+    std::vector<std::pair<double, const CircleEdge*>> found;
+    for (const CircleEdge& c : circles_) {
+        if (std::fabs(std::fabs(c.ax * n.x + c.ay * n.y + c.az * n.z) - 1.0) > 1e-9) continue;
+        const double dx = c.centre.X() - p.x, dy = c.centre.Y() - p.y, dz = c.centre.Z() - p.z;
+        const double along = dx * n.x + dy * n.y + dz * n.z;
+        const double px = dx - along * n.x, py = dy - along * n.y, pz = dz - along * n.z;
+        if (std::sqrt(px * px + py * py + pz * pz) <= kTolerance) found.push_back({std::fabs(along), &c});
+    }
+    std::stable_sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<const CircleEdge*> out;
+    for (const auto& f : found) out.push_back(f.second);
+    return out;
+}
+
 std::vector<std::uint32_t> ModelGeometryIndex::lineEdgesOn(const ModelItemPoint& p, const ModelItemPoint& q) const {
     const double dx = q.x - p.x, dy = q.y - p.y, dz = q.z - p.z;
     const double len = std::sqrt(dx * dx + dy * dy + dz * dz);
@@ -142,14 +171,17 @@ private:
 };
 
 // Anchors at a model point: the vertices first, then the centres of circles.
-std::vector<Anchor> anchorsAt(const ModelItemPoint& p, const ModelItemPoint* axis, const ModelGeometryIndex& index, RefCache& refs) {
+std::vector<Anchor> anchorsAt(const ModelItemPoint& p, const ModelItemPoint* axis, bool inPlane, const ModelGeometryIndex& index,
+                              RefCache& refs) {
     std::vector<Anchor> out;
-    for (std::uint32_t v : index.verticesAt(p)) {
+    const std::vector<std::uint32_t> vertices = inPlane && axis ? index.verticesInPlaneAt(p, *axis) : index.verticesAt(p);
+    for (std::uint32_t v : vertices) {
         if (out.size() >= 3) break;
         if (auto r = refs.get(RefKind::Vertex, v)) out.push_back({*r, AnchorKind::Point, {}});
     }
     std::size_t centres = 0;
-    for (const CircleEdge* c : index.circlesAt(p, axis)) {
+    const std::vector<const CircleEdge*> circles = inPlane && axis ? index.circlesInPlaneAt(p, *axis) : index.circlesAt(p, axis);
+    for (const CircleEdge* c : circles) {
         if (centres >= 3) break;
         if (auto r = refs.get(RefKind::Edge, c->edge)) {
             out.push_back({*r, AnchorKind::Center, {}});
@@ -175,8 +207,9 @@ std::vector<DimensionDef> candidatesOn(const ModelItem& item, const views::Proje
                 types = {DimensionType::Horizontal, DimensionType::Vertical, DimensionType::Aligned};
             }
             for (std::size_t k = 0; k + 1 < item.points.size(); k += 2) {
-                const auto as = anchorsAt(item.points[k], nullptr, index, refs);
-                const auto bs = anchorsAt(item.points[k + 1], nullptr, index, refs);
+                const ModelItemPoint* normal = item.matchInPlane ? &item.axis : nullptr;
+                const auto as = anchorsAt(item.points[k], normal, item.matchInPlane, index, refs);
+                const auto bs = anchorsAt(item.points[k + 1], normal, item.matchInPlane, index, refs);
                 if (as.empty() || bs.empty()) continue;
                 hasSupports = true;
                 for (const Anchor& a : as)
@@ -194,7 +227,8 @@ std::vector<DimensionDef> candidatesOn(const ModelItem& item, const views::Proje
         case ModelItemGeometry::Circle: {
             std::vector<const CircleEdge*> found;
             if (!item.points.empty()) {
-                for (const CircleEdge* c : index.circlesAt(item.points[0], &item.axis))
+                const auto at = item.matchInPlane ? index.circlesInPlaneAt(item.points[0], item.axis) : index.circlesAt(item.points[0], &item.axis);
+                for (const CircleEdge* c : at)
                     if (std::fabs(c->radius - item.radius) <= ModelGeometryIndex::kTolerance * std::max(1.0, item.radius)) found.push_back(c);
             } else {
                 found = index.circlesOfRadius(item.radius, item.feature);

@@ -94,6 +94,8 @@ void sketchItems(const modeling::FeatureInfo& info, const ItemContext& ctx, std:
                 it.value = std::fabs(value);
                 it.geometry = ModelItemGeometry::Points;
                 it.points = {world(*a), world(*b)};
+                it.axis = toPoint(pl.normal());
+                it.matchInPlane = true;
                 it.dimension = c.type == T::Distance ? annotations::DimensionType::Aligned
                                : c.type == T::DistanceX ? annotations::DimensionType::Horizontal
                                                          : annotations::DimensionType::Vertical;
@@ -125,6 +127,7 @@ void sketchItems(const modeling::FeatureInfo& info, const ItemContext& ctx, std:
                 it.geometry = ModelItemGeometry::Circle;
                 it.points = {toPoint(centre)};
                 it.axis = toPoint(pl.normal());
+                it.matchInPlane = true;
                 it.radius = r;
                 // A full circle is dimensioned by its diameter (GOST 2.307), whatever the constraint measures.
                 const bool asDiameter = c.type == T::Diameter || full;
@@ -170,6 +173,8 @@ void sketchItems(const modeling::FeatureInfo& info, const ItemContext& ctx, std:
             fillExpression(it, expr, ctx);
             it.geometry = ModelItemGeometry::Points;
             it.points = {toPoint(pl.origin()), world(res.points[i])};
+            it.axis = toPoint(pl.normal());
+            it.matchInPlane = true;
             it.dimension = axis == 0 ? annotations::DimensionType::Horizontal : annotations::DimensionType::Vertical;
             it.hasDirection = true;
             it.direction = toPoint(axis == 0 ? pl.xDirection() : pl.yDirection());

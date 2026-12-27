@@ -340,6 +340,7 @@ export function drawingRibbon(t: Translate, s: DrawingRibbonState, a: DrawingRib
               disabled: off,
               onClick: a.toggleReference,
             },
+            tool('modelItems'),
           ],
         },
       ],

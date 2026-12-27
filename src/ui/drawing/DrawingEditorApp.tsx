@@ -38,6 +38,7 @@ import type {
 import SheetCanvas, { Handle, SheetCanvasHandle } from './SheetCanvas';
 import { AssemblyOutlineFlags, showsOutlineFlags } from './AssemblyOutlineFlags';
 import { GroupDrawingPanel, GroupSpecificationPanel } from './GroupPanels';
+import { ModelItemsPanel } from './ModelItemsPanel';
 import { ReferencePanel, referenceViewOf } from './ReferencePanel';
 import { FONT_FAMILY, FONT_FILE, defaultDrawingBaseUrl, loadDrawingFrom } from './drawingLoader';
 import { printDocument, printHtml } from './printSheet';
@@ -280,6 +281,7 @@ export default function DrawingEditorApp({
   const [auxRotated, setAuxRotated] = useState(false);
   const [referenceOpen, setReferenceOpen] = useState(false);
   const [referenceView, setReferenceView] = useState('');
+  const [modelItemsView, setModelItemsView] = useState('');
   const [referenceDiameter, setReferenceDiameter] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
@@ -1367,6 +1369,19 @@ export default function DrawingEditorApp({
               <div className="dr-box" data-testid="tool-options">
                 {TOOLS[tool].options(toolCtx)}
               </div>
+
+              {tool === 'modelItems' && (
+                <ModelItemsPanel
+                  sheet={sheet}
+                  list={desc.modelItems ?? { items: [], features: [] }}
+                  view={referenceViewOf(sheet, modelItemsView, selectedView)}
+                  setView={setModelItemsView}
+                  params={toolParams}
+                  setParams={(patch) => setToolParams((prev) => ({ ...prev, ...patch }))}
+                  run={run}
+                  t={t}
+                />
+              )}
 
               {referenceOpen && (
                 <ReferencePanel

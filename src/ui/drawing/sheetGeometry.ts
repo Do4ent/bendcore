@@ -142,7 +142,8 @@ export type Tool =
   | 'thread'
   | 'section'
   | 'localSection'
-  | 'detail';
+  | 'detail'
+  | 'modelItems';
 
 /** Level-2 dimension tools (format v5) and the number of edges each needs, all on one view. */
 export const LEVEL2_PICKS = {

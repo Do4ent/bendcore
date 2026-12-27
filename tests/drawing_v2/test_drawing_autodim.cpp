@@ -146,8 +146,8 @@ TEST(AutoDimension, RejectsWhatItCannotDimension) {
     EXPECT_EQ(fresh.autoDimension(s.snap, top()).error().code, bendcore::kernel::ErrorCode::InvalidInput);
 }
 
-TEST(AutoDimension, DimensionsOfTheReferenceKitsDoNotRepeatAndDoNotOverlap) {
-    // The plate again after arrangement: the texts of the arranged dimensions do not overlap one another.
+TEST(AutoDimension, TextsOfTheArrangedDimensionsDoNotOverlap) {
+    // After the arrangement: the texts of the arranged dimensions do not overlap one another.
     Fixture s;
     ASSERT_TRUE(s.d.autoDimension(s.snap, top()).ok());
     ASSERT_TRUE(s.d.update(s.snap, s.cache).ok());

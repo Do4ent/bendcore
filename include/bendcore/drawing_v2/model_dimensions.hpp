@@ -53,7 +53,11 @@ struct ModelItem {
     std::vector<std::string> variables;
     ModelItemGeometry geometry = ModelItemGeometry::None;
     std::vector<ModelItemPoint> points;
-    ModelItemPoint axis;  // Circle: the axis of the circle
+    ModelItemPoint axis;  // Circle: the axis of the circle; Points of a sketch: the normal of the sketch plane
+    // The supports are the vertices (centres of circles) whose position in the sketch plane is that of the point, at any
+    // distance along `axis` (a sketch on the mid-plane of a symmetric extrusion, a cut made from another face); the nearest to
+    // the plane first. The view decides: it must show the dimension at the true size.
+    bool matchInPlane = false;
     double radius = 0.0;  // Circle
     // Axis of the sketch the item lies in (DistanceX / DistanceY / coordinates): its X or Y direction in the
     // model frame; the drawing puts a Horizontal or a Vertical dimension where it is parallel to the view axis.

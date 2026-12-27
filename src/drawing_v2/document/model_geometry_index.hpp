@@ -32,6 +32,10 @@ public:
 
     // Indices of the vertices at the point (any number: a corner of a plate is one vertex).
     std::vector<std::uint32_t> verticesAt(const ModelItemPoint& p) const;
+    // Vertices whose position in the plane with the normal `normal` through p is p's, nearest to the plane first.
+    std::vector<std::uint32_t> verticesInPlaneAt(const ModelItemPoint& p, const ModelItemPoint& normal) const;
+    // Circular edges whose centre is p in the plane with the normal `axis` (the axis of the circle parallel to it), nearest first.
+    std::vector<const CircleEdge*> circlesInPlaneAt(const ModelItemPoint& p, const ModelItemPoint& axis) const;
     // Circular edges whose centre is the point (axis parallel to `axis` when given).
     std::vector<const CircleEdge*> circlesAt(const ModelItemPoint& centre, const ModelItemPoint* axis) const;
     // Circular edges of the radius (to kTolerance), made by the operation (empty: any).
