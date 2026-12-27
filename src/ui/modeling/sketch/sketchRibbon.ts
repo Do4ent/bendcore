@@ -7,6 +7,8 @@ import type { ReactNode } from 'react';
 import type { Translate } from '../../app/i18n';
 import type { RibbonCommand, RibbonTab } from '../../app/ribbonModel';
 import { DRAW_TOOLS } from './drawTools';
+import { EDIT_COMMANDS } from './sketchEditCommands';
+import type { SketchEditCommand } from './sketchEditCommands';
 
 export const EDIT_TOOLS = ['trim', 'extend', 'fillet', 'chamfer'] as const;
 export const DIMENSION_TOOLS = ['dimension', 'regions'] as const;
@@ -54,6 +56,14 @@ export const SKETCH_TOOL_ICONS: Record<SketchRibbonTool, string> = {
   'insert-block': 'sketch-block-insert',
 };
 
+/** Icon of each editing command of the group "Копирование и смещение". */
+export const EDIT_COMMAND_ICONS: Record<SketchEditCommand, string> = {
+  offset: 'sketch-offset',
+  mirror: 'sketch-mirror',
+  linear: 'sketch-pattern',
+  circular: 'pattern-circular',
+};
+
 /** Frequent tools: large buttons. */
 const LARGE_TOOLS = new Set<SketchRibbonTool>(['select', 'line', 'rectangle', 'circle', 'arc', 'trim', 'dimension']);
 
@@ -69,6 +79,10 @@ export interface SketchRibbonState {
   canExplode?: boolean;
   /** the sketch has blocks to insert */
   hasBlocks?: boolean;
+  /** the editing command whose parameter block is open (null: none) */
+  editCommand?: SketchEditCommand | null;
+  /** the selection holds curves that can be switched between regular and construction */
+  canToggleConstruction?: boolean;
 }
 
 export interface SketchRibbonActions {
@@ -84,6 +98,10 @@ export interface SketchRibbonActions {
   autoDimension(): void;
   makeBlock(): void;
   explodeBlock(): void;
+  /** Opens the parameter block of an editing command (a second click closes it). */
+  setEditCommand(command: SketchEditCommand): void;
+  /** Switches the selected curves between regular and construction. */
+  toggleConstruction(): void;
   /** Check boxes of the drawing modes (construction, grid snap, reference dimensions). */
   modes(): ReactNode;
 }
@@ -111,7 +129,28 @@ export function sketchRibbon(t: Translate, s: SketchRibbonState, a: SketchRibbon
       label: t('ribbon.tab.sketchEdit'),
       groups: [
         { id: 'draw', label: t('sketch.drawing'), items: [tool('select'), ...DRAW_TOOLS.map(tool)] },
-        { id: 'edit', label: t('ribbon.group.edit'), items: EDIT_TOOLS.map(tool) },
+        {
+          id: 'edit',
+          label: t('ribbon.group.edit'),
+          items: [
+            ...EDIT_TOOLS.map(tool),
+            { id: 'cmd-construction', testId: 'sketch-cmd-construction', icon: 'sketch-construction', label: t('sketch.cmd.construction'), tip: t('ribbon.tip.sketchCmd.construction'), disabled: !s.canToggleConstruction, onClick: a.toggleConstruction },
+          ],
+        },
+        {
+          id: 'copy',
+          label: t('ribbon.group.sketchCopy'),
+          items: EDIT_COMMANDS.map((k) => ({
+            id: `cmd-${k}`,
+            testId: `sketch-cmd-${k}`,
+            icon: EDIT_COMMAND_ICONS[k],
+            label: t(`sketch.cmd.${k}`),
+            tip: t(`ribbon.tip.sketchCmd.${k}`),
+            active: s.editCommand === k,
+            className: s.editCommand === k ? 'sk-active' : undefined,
+            onClick: () => a.setEditCommand(k),
+          })),
+        },
         {
           id: 'dimensions',
           label: t('ribbon.group.dimensions'),
