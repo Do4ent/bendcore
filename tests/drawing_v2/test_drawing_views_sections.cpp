@@ -3,9 +3,16 @@
 
 #include "test_drawing_views_support.hpp"
 
+#include <BRep_Builder.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <TopoDS_Compound.hxx>
+
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <memory>
+#include <sstream>
+#include <vector>
 #include <numbers>
 
 using namespace dvtest;
@@ -229,4 +236,51 @@ TEST(DrawingViewsSections, DetailViewClipsToCircle) {
     const double phi = std::acos((25.0 + 25.0 - 9.0) / 50.0);
     EXPECT_NEAR(arcLen, 5.0 * 2 * phi, 1e-9);
     EXPECT_FALSE(detailView(top.value(), {0, 0}, 0).ok());
+}
+
+// Воспроизводимость привязки линий сечения к граням модели. Две детали (бруски 10×10×10,
+// касающиеся гранью x = 10) в разрезе y = 5 дают совпадающие отрезки контуров; общая линия
+// x = 10 подходит под рёбра, порождённые гранями обеих деталей. Победитель не должен
+// зависеть от порядка обхода порождённых рёбер (а он следует из адресов TShape): наименьший
+// индекс грани. Повтор N = 25 раз на заново построенной форме со смещением кучи между
+// прогонами (docs/drawing/DETERMINISM.md).
+TEST(DrawingViewsSections, SectionEdgeFaceBindingIsRepeatable) {
+    constexpr int kRuns = 25;
+    std::string first;
+    std::vector<std::unique_ptr<std::vector<char>>> junk;  // смещает адреса последующих выделений
+    for (int run = 0; run < kRuns; ++run) {
+        for (int k = 0; k < 3 + 7 * (run % 5); ++k) junk.push_back(std::make_unique<std::vector<char>>(64 + 37 * k + run));
+        BRep_Builder bb;
+        TopoDS_Compound comp;
+        bb.MakeCompound(comp);
+        bb.Add(comp, BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 10, 10, 10).Shape());
+        bb.Add(comp, BRepPrimAPI_MakeBox(gp_Pnt(10, 0, 0), 10, 10, 10).Shape());
+        const Shape model(comp);
+        SectionParts parts;
+        parts.perChild = true;
+        auto r = sectionShape(model, defaultFrontFrame(), CuttingPlane{{0, 5, 0}, {0, 1, 0}}, SectionKind::Cut, {}, parts);
+        ASSERT_TRUE(r.ok()) << r.error().message;
+        // Список (рёбра в порядке вида) с индексами граней и рёбер — должен совпасть побайтно.
+        std::ostringstream os;
+        for (const ViewEdge& e : r.value().view.edges)
+            os << int(e.cls) << ' ' << (e.edgeIndex ? int(*e.edgeIndex) : -1) << ' ' << (e.faceIndex ? int(*e.faceIndex) : -1) << '\n';
+        os << describe(r.value().view);
+        if (run == 0) {
+            first = os.str();
+            // Общая линия x = 10: привязана к грани первой детали (индексы граней идут по порядку
+            // обхода: грани бруска A — 0…5, бруска B — 6…11), а не к грани второй.
+            auto idx = bendcore::kernel::TopologyIndex::build(model);
+            ASSERT_TRUE(idx.ok());
+            bool found = false;
+            for (const ViewEdge& e : r.value().view.edges) {
+                const auto* l = std::get_if<LineSeg>(&e.curve);
+                if (!l || e.cls != EdgeClass::SectionCut || std::abs(l->a.x - 10) > 1e-9 || std::abs(l->b.x - 10) > 1e-9) continue;
+                found = true;
+                if (e.faceIndex) EXPECT_LT(*e.faceIndex, 6u) << describe(r.value().view);
+            }
+            EXPECT_TRUE(found) << describe(r.value().view);
+        } else {
+            ASSERT_EQ(os.str(), first) << "run " << run;
+        }
+    }
 }

@@ -111,6 +111,13 @@ foreach(_tool pdftotext pdfinfo)
 endforeach()
 bendcore_add_test(drawing_document test_drawing_document)
 set_tests_properties(drawing_document PROPERTIES TIMEOUT 900)
+# Determinism of the drawing output (docs/drawing/DETERMINISM.md): the gearbox section B scenario is
+# repeated 10 times in one process, every run with a fresh document and view cache; the SVG must be
+# byte-identical. Heavy (about 2.5 minutes per run), hence a separate test.
+add_test(NAME drawing_determinism_gearbox
+         COMMAND test_drawing_document --gtest_filter=DrawingDocumentLayout.GearboxSectionBOutputIsByteIdenticalAcrossRuns)
+set_tests_properties(drawing_determinism_gearbox PROPERTIES TIMEOUT 7200
+                     ENVIRONMENT "BENDCORE_DETERMINISM_RUNS=10")
 
 find_program(BENDCORE_DOC_PYTHON python3)
 if(BENDCORE_DOC_PYTHON)
