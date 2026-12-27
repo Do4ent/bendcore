@@ -26,7 +26,8 @@ json viewDefJson(const dd::ViewDef& v) {
               {"fasteners", v.fasteners},
               {"springs", v.springs},
               {"bearingSymbol", v.bearingSymbol == an::BearingSymbol::RollingElement ? "rollingElement" : "diagonals"},
-              {"hatchMaterial", v.hatchMaterial ? json(vw::toString(*v.hatchMaterial)) : json(nullptr)}};
+              {"hatchMaterial", v.hatchMaterial ? json(vw::toString(*v.hatchMaterial)) : json(nullptr)},
+              {"centerSuppressed", v.centerSuppressed.size()}};
     if (v.kind == dd::ViewKind::Axonometric) j["axonometry"] = enumName(v.axonometry, kAxo);
     if (v.kind == dd::ViewKind::Section) {
         j["planePoint"] = vec3Json(v.planePoint);
@@ -148,7 +149,7 @@ json describe(Session& s) {
                       {"reference", d.def.reference},
                       {"supplementary", d.def.supplementary},
                       {"measurement", d.measurement.empty() ? json(nullptr) : json(d.measurement)}};
-            // The element of the model the dimension was made from (format v7), listed only when set.
+            // The element of the model the dimension was made from (format v8), listed only when set.
             if (!d.source.empty()) j["source"] = {{"kind", d.source.kind}, {"nodeId", d.source.nodeId}, {"key", d.source.key}};
             // Level-2 fields (format v5), listed only when set.
             if (d.def.half) j["half"] = true;
@@ -296,6 +297,45 @@ json describe(Session& s) {
             }
             holeNotes.push_back(std::move(nj));
         }
+        // Manual centre lines and area hatching (v7): the state and, for the free ones, the points of the sheet that the editor drags.
+        json centerItems = json::array(), areaHatches = json::array();
+        for (std::size_t i = 0; i < sd.centerItems.size(); ++i) {
+            const dd::CenterItem& c = sd.centerItems[i];
+            json cj = {{"id", c.id}, {"view", c.view}, {"kind", dd::toString(c.kind)},
+                       {"layer", c.layer}, {"radius", c.radiusOverride ? json(*c.radiusOverride) : json(nullptr)}, {"state", nullptr}};
+            if (cs && i < cs->centerItems.size()) cj["state"] = cs->centerItems[i] ? "ok" : "dangling";
+            if (c.kind == dd::CenterKind::Free && cs) {
+                const auto it = std::find_if(cs->views.begin(), cs->views.end(), [&](const dd::ComputedView& v) { return v.id == c.view; });
+                if (it != cs->views.end()) {
+                    json pts = json::array();
+                    for (const dv::Point2& p : c.free) pts.push_back(pointJson(it->sheetView.toSheet(p)));
+                    cj["points"] = std::move(pts);
+                }
+            }
+            centerItems.push_back(std::move(cj));
+        }
+        for (std::size_t i = 0; i < sd.areaHatches.size(); ++i) {
+            const dd::AreaHatchItem& h = sd.areaHatches[i];
+            json hj = {{"id", h.id}, {"view", h.view}, {"angle", h.angleDeg}, {"free", !h.seed},
+                       {"spacing", h.spacing ? json(*h.spacing) : json(nullptr)},
+                       {"material", h.material ? json(vw::toString(*h.material)) : json(nullptr)}, {"layer", h.layer}, {"state", nullptr}};
+            if (cs && i < cs->areaHatches.size()) {
+                hj["state"] = cs->areaHatches[i] ? "ok" : "dangling";
+                if (cs->areaHatches[i]) {
+                    hj["area"] = cs->areaHatches[i]->areaMm2;
+                    hj["usedSpacing"] = cs->areaHatches[i]->spacingMm;
+                }
+            }
+            if (!h.seed && cs) {
+                const auto it = std::find_if(cs->views.begin(), cs->views.end(), [&](const dd::ComputedView& v) { return v.id == h.view; });
+                if (it != cs->views.end()) {
+                    json pts = json::array();
+                    for (const dv::Point2& p : h.loop) pts.push_back(pointJson(it->sheetView.toSheet(p)));
+                    hj["points"] = std::move(pts);
+                }
+            }
+            areaHatches.push_back(std::move(hj));
+        }
         json generalTolerances = nullptr;
         if (sd.generalTolerances) {
             generalTolerances = {{"linear", std::string(1, an::classLetter(sd.generalTolerances->linear))},
@@ -308,6 +348,8 @@ json describe(Session& s) {
                       {"holeTables", holeTables},
                       {"coordinateTables", coordinateTables},
                       {"holeNotes", holeNotes},
+                      {"centerItems", centerItems},
+                      {"areaHatches", areaHatches},
                       {"generalTolerances", generalTolerances},
                       {"format", enumName(sd.format.base, kFormats)},
                       {"multiplier", sd.format.multiplier},

@@ -26,7 +26,7 @@
 отверстий и зубчатого венца, подложки — описаны реестром `SheetItemKind`
 (`src/drawing_v2/document/items/item_kind.hpp`): по файлу на вид в `items/` (`dimensions.cpp`,
 `roughness.cpp`, `tolerances.cpp`, `datums.cpp`, `balloons.cpp`, `thread_notes.cpp`, `gear_table.cpp`,
-`bend_table.cpp`, `hole_tables.cpp`, `coordinate_tables.cpp`, `hole_notes.cpp`, `underlays.cpp`) и единственный общий файл `items/registry.cpp` —
+`bend_table.cpp`, `hole_tables.cpp`, `coordinate_tables.cpp`, `hole_notes.cpp`, `underlays.cpp`, `center_items.cpp`, `area_hatch.cpp`) и единственный общий файл `items/registry.cpp` —
 список видов и обходы. Запись вида: ключ в объекте листа файла, `toJson`/`fromJson`, `validate`
 (общее пространство id аннотаций листа — `ValidateEnv::annotationIds`), `resolve` (этап обновления:
 `Tables` — до компоновки, `Dimensions`, `Marks`, `Positions`; порядок внутри этапа — `resolveOrder`),
@@ -394,7 +394,8 @@ redo with the model» в `tests/wasm/drawing_document.test.mjs`). Сам док�
 
 ## Формат файла
 
-JSON, `"format": "bendcore-drawing"`, `"version": 6` (`DrawingDocument::kFormatVersion`).
+JSON, `"format": "bendcore-drawing"`, `"version": 8` (`DrawingDocument::kFormatVersion`).
+Версия 8 — ручные осевые линии и штриховка области (константа `ser::kFmtManualCenters`, номер при слиянии назначает проверяющий): у листа `centerItems` (`id`, `view`, `kind`: `mark`/`axisEdges`/`axisPoints`/`pitchCircle`/`free`, `refs`, `free`, `radius`, `layer`) и `areaHatches` (`id`, `view`, `angleDeg`, `seed` `{anchor, dx, dy}` или `loop`, `spacing`, `material`, `layer`), у вида `centerSuppressed` (ссылки на грани и рёбра). Читатель отвечает «… need format version 8» на ключи v7 в файле старше; файл новее `kFormatVersion` отклоняется.
 Версия 5 — размеры уровня 2: типы `chamfer`, `arcLength`, `circleDistance`, `ordinate`, `taper`, `slope` и
 необязательные поля размера `half`, `circleMode` (`centers`/`nearest`/`farthest`), `arrows`
 (`auto`/`inside`/`outside`), `textPlacement` (`auto`/`between`/`extension`/`shelf`), `ordinateY`,
@@ -455,7 +456,7 @@ JSON, `"format": "bendcore-drawing"`, `"version": 6` (`DrawingDocument::kFormatV
 у размера необязательное поле `"source": {"kind", "nodeId", "key"}` — элемент модели, из которого размер получен
 (`docs/drawing/ANNOTATIONS.md`, «Элементы модели на чертеже»), у листа — `"completeness": {"ignored": [операции]}`. Оба поля
 пишутся только когда непусты, файл без них остаётся читаемым прежними версиями; файл с ними и номером ниже 7 отклоняется с
-сообщением «source needs format version 7». Читатель принимает версии 1–7.
+сообщением «source needs format version 7». Читатель принимает версии 1–8.
 
 Необязательные поля вида (версия формата не меняется, прежние файлы читаются): местные разрезы
 `"localSections": [{"points": [[33, 1], [47, 1], [47, 7], [33, 7]], "spline": false, "depth": 15}]`

@@ -359,6 +359,42 @@ export class DrawingHandle {
     return this.#call('addHoleNotes', sheet, view, text(spec));
   }
 
+  /**
+   * Manual centre line of a view (format v8). spec { id?, kind: 'mark' | 'axisEdges' | 'axisPoints' | 'pitchCircle' | 'free',
+   * picks: view edge indices, points: [[x, y], [x, y]] (free, sheet mm), radius?, layer? }. Returns { id }.
+   */
+  addCenterItem(sheet, view, spec) {
+    return this.#call('addCenterItem', sheet, view, text(spec));
+  }
+
+  /** Changes a manual centre line: { radius: number | null, layer, points | point: { index, at } (free axis, sheet mm) }. */
+  setCenterItem(sheet, id, changes) {
+    return this.#call('setCenterItem', sheet, id, text(changes));
+  }
+
+  /** Hides the automatic centre mark or axis nearest to the sheet point { at: [x, y] }; returns { hidden: 'mark' | 'axis' }. */
+  hideCenter(sheet, view, spec) {
+    return this.#call('hideCenter', sheet, view, text(spec));
+  }
+
+  /** Brings back the hidden automatic centre lines of a view (no view: of the whole sheet); returns { restored }. */
+  showCenters(sheet, view = '') {
+    return this.#call('showCenters', sheet, view);
+  }
+
+  /**
+   * Hatching of a closed area of a view (format v8): spec { id?, at: [x, y] (a sheet point inside the area) | loop: [[x, y], ...]
+   * (a free contour, sheet mm), angle?, spacing?, material?, layer? }. Returns { id }.
+   */
+  addAreaHatch(sheet, view, spec) {
+    return this.#call('addAreaHatch', sheet, view, text(spec));
+  }
+
+  /** Changes a hatching: { angle, spacing: number | null, material: name | null, layer, point: { index, at } (free contour) }. */
+  setAreaHatch(sheet, id, changes) {
+    return this.#call('setAreaHatch', sheet, id, text(changes));
+  }
+
   setHoleTable(sheet, id, changes) {
     return this.#call('setHoleTable', sheet, id, text(changes));
   }

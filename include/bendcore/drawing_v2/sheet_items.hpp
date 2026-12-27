@@ -21,4 +21,8 @@ std::size_t eraseSheetItemsOfViews(SheetDef& sheet, const std::set<std::string>&
 // Removes the element with the given id from the kind that has it. Returns the number removed.
 std::size_t eraseSheetItem(SheetDef& sheet, const std::string& id);
 
+// An identifier that no sheet, view or element of any kind of the document uses: prefix + the smallest free number. A kind
+// that does not list its ids (SheetItemKind::collectIds) would get an id that is already taken.
+std::string freshItemId(const DrawingDocument& doc, const std::string& prefix);
+
 }  // namespace bendcore::drawing_v2::document

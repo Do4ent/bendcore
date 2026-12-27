@@ -8,7 +8,7 @@
 #include <bendcore/drawing_v2/text_font.hpp>
 
 #include <optional>
-
+#include <set>
 #include <string>
 #include <string_view>
 
@@ -201,6 +201,42 @@ Result<CenterGeometry> findCenterGeometry(const kernel::Shape& shape, const View
 // на листе < 12 мм).
 Status renderCenterLines(Drawing& drawing, const SheetView& view, const CenterGeometry& g,
                          const RenderOptions& options = {});
+
+// --- Manual centre lines (views/center_manual.cpp; GOST 2.303, table 1; GOST 2.305) ---
+// Axis midway between two straight view edges (view coordinates, mm of the model). Parallel edges: the middle line
+// over the common part of the edges, `radius` = half of the distance between them. Edges that meet: the bisector of the angle
+// that contains the edges, from their meeting point over the shorter of the two edges (the corner of two edges seen from
+// that point), `radius` = half of that length. Edges that lie on one line or do not overlap: an error.
+Result<AxisLine> axisBetweenEdges(const LineSeg& a, const LineSeg& b);
+// Axis through two points; `radius` decides the line type as for the automatic axes (a short axis is solid thin).
+Result<AxisLine> axisThroughPoints(Point2 a, Point2 b, double radius);
+// Centre circle through three or more centres (the circle through the first three non-collinear ones; the others must lie
+// on it within 1e-5 of the radius). The result has no members.
+Result<PitchCircle> pitchCircleThrough(const std::vector<Point2>& centers);
+// Removes the automatic marks and axes made by the faces `faces` or by the edges `edges` (indices of the topology of the
+// model). A circle of centres that keeps fewer than three marks is removed and its remaining marks become ordinary
+// ones. Returns the number of marks and axes removed.
+std::size_t suppressCenters(CenterGeometry& g, const std::set<std::uint32_t>& faces, const std::set<std::uint32_t>& edges);
+// The automatic centre mark or axis nearest to the point `p` (view coordinates) within `tolerance` (mm of the view),
+// as {is a mark, index}; nullopt - nothing near. A mark is measured by its two lines (a radial mark by its one), an axis
+// by its segment; `reach` extends the lines of a mark past the contour (mm of the view).
+std::optional<std::pair<bool, std::size_t>> nearestCenter(const CenterGeometry& g, Point2 p, double tolerance, double reach);
+
+// --- Region of a view (views/view_regions.cpp; the area hatching of GOST 2.306) ---
+// The closed region of a view that contains `seed`: the visible edges (not hidden, not the smooth transition lines) are cut at
+// their crossings (arcs and circles are polylines within `sagitta` of the curve), the plane graph is traced into
+// faces, and the face with the seed is the smallest closed cycle around the seed; the contours that lie directly
+// inside it (holes, islands are not taken) are its inner loops. loops[0] is the outer loop (counter-clockwise), the others are
+// holes (clockwise); filling is by the even-odd rule. An error: the seed is on an edge or outside every closed area.
+struct ViewRegion {
+    std::vector<std::vector<Point2>> loops;
+    double area = 0.0;  // outer area minus the holes, mm2 of the view
+};
+Result<ViewRegion> regionAtPoint(const std::vector<ViewEdge>& edges, Point2 seed, double sagitta);
+// Hatching lines of a region given in sheet coordinates (the contours by the even-odd rule): the material mark of GOST 2.306
+// (table 1) at the angle `angleDeg` and the pitch `spacing` (1...10 mm); the layer is created when it is missing.
+Status renderRegionHatch(Drawing& drawing, const std::vector<std::vector<Point2>>& sheetLoops, HatchMaterial material,
+                         double angleDeg, double spacing, const std::string& layer);
 
 // --- Обозначения ---
 // Буквы русского алфавита для обозначений без Ё, З, Й, О, Х, Ъ, Ы, Ь (ГОСТ 2.316): index 0 → «А».
