@@ -92,6 +92,11 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_DRAWING_ROOT}/tests/wasm/drawing_sheet_metal.test.mjs"
             --module "${BENDCORE_WASM_DRAWING_OUT}")
   set_tests_properties(wasm_drawing_sheet_metal PROPERTIES TIMEOUT 600)
+  # Model items: list, transfer, value editing, automatic dimensioning, completeness (docs/drawing/ANNOTATIONS.md).
+  add_test(NAME wasm_drawing_model_items
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_DRAWING_ROOT}/tests/wasm/drawing_model_items.test.mjs"
+            --module "${BENDCORE_WASM_DRAWING_OUT}")
+  set_tests_properties(wasm_drawing_model_items PROPERTIES TIMEOUT 600)
 endif()
 
 # The JS API files are copied by the POST_BUILD step above, which runs only when the module
