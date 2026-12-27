@@ -26,6 +26,7 @@
 #include <map>
 #include <numbers>
 #include <optional>
+#include <set>
 #include <tuple>
 
 namespace bendcore::modeling {
@@ -1315,6 +1316,297 @@ Result<SketchEditResult> circularPattern(BoundSketch& s, const std::vector<Sketc
         };
         auto res = copyEntities(s, ids, false, mapPoint, onCopy, r);
         if (!res) return res.error();
+    }
+    return r;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Move, rotate, scale and copy
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+
+using CK = sketch2d::ConstraintKind;
+
+// Turn by a multiple of 90 degrees: 0..3 quarter turns, -1 for any other angle.
+int quarterTurns(double degrees) {
+    const double q = std::fmod(degrees / 90.0, 4.0);
+    const double w = q < 0 ? q + 4.0 : q;
+    const double r = std::round(w);
+    if (std::abs(w - r) > 1e-9) return -1;
+    return static_cast<int>(r) % 4;
+}
+
+// Points an entity is made of (ends, centre, focus, poles).
+std::vector<Id> entityPoints(const BoundSketch& s, const BoundSketch::Entity& e) {
+    std::vector<Id> out;
+    for (Id p : {e.start, e.end, e.center, e.focus}) {
+        if (p >= 0) out.push_back(p);
+    }
+    if (e.kind == K::BSpline) {
+        for (Id p : s.sketch().bspline(e.geo.id).poles) out.push_back(p);
+    }
+    return out;
+}
+
+double curveRadius(const BoundSketch& s, const BoundSketch::Entity& e) {
+    switch (e.kind) {
+        case K::Circle: return s.sketch().circle(e.circle).radius;
+        case K::Arc: return dist(P(s, e.start), P(s, e.center));
+        case K::Ellipse: return s.sketch().ellipse(e.geo.id).minor_radius;
+        case K::EllipticalArc: return s.sketch().ellipse_arc(e.geo.id).minor_radius;
+        default: return 0.0;
+    }
+}
+
+bool isLengthDimension(const sketch2d::ConstraintInfo& c) {
+    switch (c.kind) {
+        case CK::Distance:
+        case CK::DistanceX:
+        case CK::DistanceY:
+        case CK::PointCurveDistance:
+        case CK::Radius:
+        case CK::Diameter:
+        case CK::ArcLength:
+        case CK::MajorRadius:
+        case CK::MinorRadius:
+        case CK::CurveLength:
+        case CK::QuadrantDistance: return true;
+        case CK::OffsetDistance: return c.master == 0;
+        default: return false;
+    }
+}
+
+// What a transformation (step `step` of a copy, or 1 in place) does to a constraint whose operands all
+// move with it.
+struct Effect {
+    enum Kind { Keep, Drop, Value, Swap } kind = Keep;
+    double factor = 1.0;
+    double offset = 0.0;
+};
+
+Effect effectOf(const sketch2d::ConstraintInfo& c, const TransformOptions& o, int step) {
+    Effect e;
+    if (o.mode == TransformMode::Rotate) {
+        const double angle = o.angleDegrees * step;
+        const int q = quarterTurns(angle);
+        switch (c.kind) {
+            case CK::Horizontal:
+            case CK::Vertical: e.kind = q == 0 || q == 2 ? Effect::Keep : q < 0 ? Effect::Drop : Effect::Swap; break;
+            case CK::DistanceX:
+            case CK::DistanceY:
+                if (!c.driving || q == 0) break;
+                if (q == 2) {
+                    e.kind = Effect::Value;
+                    e.factor = -1.0;
+                } else {
+                    e.kind = Effect::Drop;
+                }
+                break;
+            case CK::QuadrantDistance:
+                if (q != 0) e.kind = Effect::Drop;
+                break;
+            case CK::AxisAngle:
+                if (c.driving) {
+                    e.kind = Effect::Value;
+                    e.offset = angle;
+                }
+                break;
+            default: break;
+        }
+    } else if (o.mode == TransformMode::Scale && isLengthDimension(c) && c.driving) {
+        e.kind = Effect::Value;
+        e.factor = std::pow(o.factor, step);
+    }
+    return e;
+}
+
+double wrapDegrees(double a) {
+    a = std::fmod(a, 360.0);
+    if (a <= -180.0) a += 360.0;
+    if (a > 180.0) a -= 360.0;
+    return a;
+}
+
+double newValue(const sketch2d::ConstraintInfo& c, const Effect& e) {
+    const double v = c.value * e.factor + e.offset;
+    return c.kind == CK::AxisAngle ? wrapDegrees(v) : v;
+}
+
+// Image of the position of point p at step `step`.
+Point2 imageOf(const TransformOptions& o, Point2 p, int step) {
+    switch (o.mode) {
+        case TransformMode::Translate: return add(p, mul(o.vector, step));
+        case TransformMode::Rotate: {
+            const double a = o.angleDegrees * step * kPi / 180.0, co = std::cos(a), si = std::sin(a);
+            const Point2 q = sub(p, o.center);
+            return add(o.center, {co * q.x - si * q.y, si * q.x + co * q.y});
+        }
+        case TransformMode::Scale: return add(o.center, mul(sub(p, o.center), std::pow(o.factor, step)));
+    }
+    return p;
+}
+
+}  // namespace
+
+Result<SketchEditResult> transformEntities(BoundSketch& s, const std::vector<SketchEntityId>& ids, const TransformOptions& o) {
+    using R = SketchEditResult;
+    if (ids.empty()) return err<R>("transform: no entities");
+    if (o.copy && (o.copies < 1 || o.copies > 500)) return err<R>("transform: the number of copies must be 1 .. 500");
+    switch (o.mode) {
+        case TransformMode::Translate:
+            if (std::hypot(o.vector.x, o.vector.y) < 1e-12) return err<R>("move: zero vector");
+            break;
+        case TransformMode::Rotate:
+            if (std::abs(std::remainder(o.angleDegrees, 360.0)) < 1e-9) return err<R>("rotate: the angle is a full turn or zero");
+            break;
+        case TransformMode::Scale:
+            if (!(o.factor > 0) || !std::isfinite(o.factor)) return err<R>("scale: the factor must be positive");
+            if (std::abs(o.factor - 1.0) < 1e-12) return err<R>("scale: the factor is 1");
+            break;
+    }
+    std::vector<SketchEntityId> list;
+    std::set<SketchEntityId> selected;
+    for (SketchEntityId id : ids) {
+        if (id == 0 || id > s.entities().size() || s.entity(id).removed) return err<R>("no live sketch entity " + std::to_string(id));
+        if (selected.insert(id).second) list.push_back(id);
+    }
+    std::set<Id> group(o.extraPoints.begin(), o.extraPoints.end());
+    for (SketchEntityId id : list) {
+        for (Id p : entityPoints(s, s.entity(id))) group.insert(p);
+    }
+    auto& sk = s.sketch();
+    // Operands of a constraint that are elements (id >= 0): inside the selection or not.
+    auto inside = [&](const sketch2d::Geo& g) {
+        if (g.id < 0) return true;  // unused operand
+        if (g.kind == sketch2d::GeoKind::Point) return group.count(g.id) > 0;
+        const auto e = s.entityOf(g);
+        return e && selected.count(*e) > 0;
+    };
+    auto touched = [&](const sketch2d::Geo& g) { return g.id >= 0 && inside(g); };
+    struct Class {
+        Id tag;
+        bool all;  // every operand inside
+    };
+    std::vector<Class> related;
+    for (Id tag = 1; tag <= static_cast<Id>(sk.constraint_count()); ++tag) {
+        const sketch2d::ConstraintInfo& info = sk.constraint(tag);
+        if (info.removed) continue;
+        if (info.kind == CK::SplineThrough || info.kind == CK::SplineDerivative) continue;  // rebuilt with the data
+        const bool any = touched(info.a) || touched(info.b) || touched(info.c);
+        if (!any) continue;
+        related.push_back({tag, inside(info.a) && inside(info.b) && inside(info.c)});
+    }
+
+    SketchEditResult r;
+    if (!o.copy) {
+        std::map<Id, Point2> target;
+        for (Id p : group) target[p] = imageOf(o, P(s, p), 1);
+        struct Planned {
+            Id tag;
+            Effect effect;
+        };
+        std::vector<Planned> planned;
+        for (const Class& c : related) {
+            const sketch2d::ConstraintInfo& info = sk.constraint(c.tag);
+            if (!o.keepRelations) {
+                r.dropped.push_back(c.tag);
+                continue;
+            }
+            if (!c.all) continue;  // tied to the rest of the sketch: kept, the solver decides
+            const Effect e = effectOf(info, o, 1);
+            if (e.kind == Effect::Drop) r.dropped.push_back(c.tag);
+            else if (e.kind != Effect::Keep) planned.push_back({c.tag, e});
+        }
+        std::vector<std::pair<sketch2d::Geo, double>> radii;  // read before the points move
+        if (o.mode == TransformMode::Scale) {
+            for (SketchEntityId id : list) {
+                const auto& e = s.entity(id);
+                const double rad = curveRadius(s, e);
+                if (rad > 0) radii.push_back({e.geo, rad * o.factor});
+            }
+        }
+        for (const auto& [p, q] : target) {
+            sk.set_point(p, q.x, q.y);
+            r.moved.push_back(p);
+        }
+        for (const auto& [g, rad] : radii) sk.set_curve_radius(g, rad);
+        for (const Planned& pl : planned) {
+            const sketch2d::ConstraintInfo info = sk.constraint(pl.tag);
+            if (pl.effect.kind == Effect::Value) {
+                sk.set_constraint_value(pl.tag, newValue(info, pl.effect));
+                r.valueChanges.push_back({pl.tag, pl.effect.factor, pl.effect.offset});
+            } else {  // Swap: horizontal <-> vertical
+                const Id a = info.a.id, b = info.b.id;
+                sk.remove_constraint(pl.tag);
+                r.constraints.push_back(info.kind == CK::Horizontal ? sk.constrain_vertical(a, b) : sk.constrain_horizontal(a, b));
+            }
+        }
+        for (Id tag : r.dropped) sk.remove_constraint(tag);
+        // A `Fix` follows its point, so the point stays pinned at the new place.
+        for (Id tag = 1; tag <= static_cast<Id>(sk.constraint_count()); ++tag) {
+            const sketch2d::ConstraintInfo& info = sk.constraint(tag);
+            if (info.removed || info.kind != CK::Fix || !group.count(info.a.id)) continue;
+            sk.set_fix_position(tag, {target[info.a.id].x, target[info.a.id].y});
+        }
+        r.modified = list;
+        return r;
+    }
+
+    // Copies.
+    for (int step = 1; step <= o.copies; ++step) {
+        std::map<Id, Id> image;
+        auto mapPoint = [&](Id p) {
+            auto it = image.find(p);
+            if (it != image.end()) return it->second;
+            const Id m = newPoint(s, r, imageOf(o, P(s, p), step));
+            image[p] = m;
+            return m;
+        };
+        const double factor = std::pow(o.factor, step);
+        auto onCopy = [&](const BoundSketch::Entity& from, const BoundSketch::Entity& to) {
+            if (o.mode != TransformMode::Scale) return;
+            const double rad = curveRadius(s, from);
+            if (rad > 0) s.sketch().set_curve_radius(to.geo, rad * factor);
+        };
+        const std::size_t before = r.created.size();
+        auto res = copyEntities(s, list, false, mapPoint, onCopy, r);
+        if (!res) return res.error();
+        if (!o.keepRelations) continue;
+        // Repeat the constraints among the copied entities on this copy.
+        std::map<SketchEntityId, SketchEntityId> entityImage;
+        for (std::size_t i = 0; i < list.size(); ++i) entityImage[list[i]] = r.created[before + i];
+        auto mapGeo = [&](const sketch2d::Geo& g) -> std::optional<sketch2d::Geo> {
+            if (g.id < 0) return g;
+            if (g.kind == sketch2d::GeoKind::Point) {
+                auto it = image.find(g.id);
+                if (it == image.end()) return std::nullopt;
+                return sketch2d::point_geo(it->second);
+            }
+            const auto e = s.entityOf(g);
+            if (!e) return std::nullopt;
+            auto it = entityImage.find(*e);
+            if (it == entityImage.end()) return std::nullopt;
+            return s.entity(it->second).geo;
+        };
+        for (const Class& c : related) {
+            if (!c.all) continue;
+            const sketch2d::ConstraintInfo info = sk.constraint(c.tag);
+            if (info.removed || info.kind == CK::Fix) continue;
+            const Effect e = effectOf(info, o, step);
+            if (e.kind == Effect::Drop) continue;
+            const auto a = mapGeo(info.a), b = mapGeo(info.b), cc = mapGeo(info.c);
+            if (!a || !b || !cc) continue;
+            if (e.kind == Effect::Swap) {
+                r.constraints.push_back(info.kind == CK::Horizontal ? sk.constrain_vertical(a->id, b->id) : sk.constrain_horizontal(a->id, b->id));
+                continue;
+            }
+            const double base = info.kind == CK::OffsetDistance && info.master != 0 ? sk.offset_distance_value(c.tag) : info.value;
+            sketch2d::ConstraintInfo probe = info;
+            probe.value = base;
+            const double value = e.kind == Effect::Value ? newValue(probe, e) : base;
+            r.constraints.push_back(sk.clone_constraint(c.tag, *a, *b, *cc, value));
+        }
     }
     return r;
 }

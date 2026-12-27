@@ -11,6 +11,7 @@
 #include <cmath>
 #include <functional>
 #include <numbers>
+#include <vector>
 
 using namespace bendcore::modeling;
 using bendcore::sketch2d::Id;
@@ -810,4 +811,370 @@ TEST(SketchTools, CircularPatternCoordinatesByFormula) {
         expectPoint(b, e.center, 5 + 18 * std::cos(ang), -3 + 18 * std::sin(ang), 1e-9);
         EXPECT_NEAR(s.circle_radius(e.circle), 2, 1e-12);
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Move, rotate, scale and copy (transformEntities, docs/modeling/SKETCH_TRANSFORM.md). The references
+// are analytic: rigid motions by coordinates, scaling by the factor (lengths k, areas k²).
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+
+TransformOptions translateBy(double dx, double dy) {
+    TransformOptions o;
+    o.mode = TransformMode::Translate;
+    o.vector = {dx, dy};
+    return o;
+}
+TransformOptions rotateBy(double degrees, Point2 center = {0, 0}) {
+    TransformOptions o;
+    o.mode = TransformMode::Rotate;
+    o.angleDegrees = degrees;
+    o.center = center;
+    return o;
+}
+TransformOptions scaleBy(double factor, Point2 center = {0, 0}) {
+    TransformOptions o;
+    o.mode = TransformMode::Scale;
+    o.factor = factor;
+    o.center = center;
+    return o;
+}
+
+std::vector<SketchEntityId> sides(const Rect& r) { return {r.bottom, r.right, r.top, r.left}; }
+
+}  // namespace
+
+TEST(SketchTransform, MoveRectangleKeepsRelationsAndFollowsTheFixedCorner) {
+    Rect r;
+    ASSERT_EQ(r.b.solve().dof, 0);
+    const auto before = r.b.solve();
+    ASSERT_EQ(before.dof, 0) << before.status;
+    auto m = transformEntities(r.b, sides(r), translateBy(15, -7));
+    ASSERT_TRUE(m.ok()) << m.error().message;
+    EXPECT_TRUE(m.value().dropped.empty());
+    // exact positions: the fixed corner moved with the rectangle (its pin as well)
+    expectPoint(r.b, r.p0, 15, -7);
+    expectPoint(r.b, r.p1, 55, -7);
+    expectPoint(r.b, r.p2, 55, 13);
+    expectPoint(r.b, r.p3, 15, 13);
+    EXPECT_NEAR(profileArea(r.b), 800.0, kTol);
+    const auto after = r.b.solve();
+    EXPECT_EQ(after.dof, 0) << after.status;
+    EXPECT_TRUE(after.converged);
+    expectPoint(r.b, r.p1, 55, -7);  // the solve keeps the new place
+    expectPoint(r.b, r.p2, 55, 13);
+    expectSatisfied(r.b);
+}
+
+TEST(SketchTransform, MoveWithoutRelationsDropsEveryConstraintOfTheEntities) {
+    Rect r;
+    ASSERT_EQ(r.b.solve().dof, 0);
+    auto m = transformEntities(r.b, sides(r), [] { auto o = translateBy(15, -7); o.keepRelations = false; return o; }());
+    ASSERT_TRUE(m.ok()) << m.error().message;
+    EXPECT_EQ(m.value().dropped.size(), 6u);  // 2 distances, 2 horizontal, 2 vertical
+    for (Id c : m.value().dropped) EXPECT_TRUE(r.b.sketch().constraint(c).removed);
+    expectPoint(r.b, r.p1, 55, -7);
+    expectPoint(r.b, r.p2, 55, 13);
+    expectPoint(r.b, r.p3, 15, 13);
+    EXPECT_NEAR(profileArea(r.b), 800.0, kTol);
+    // only the pinned corner is left: three free points, six degrees of freedom
+    EXPECT_EQ(r.b.solve().dof, 6);
+}
+
+TEST(SketchTransform, RotateRectangleBy30DegreesDropsHorizontalAndVertical) {
+    Rect r;
+    ASSERT_EQ(r.b.solve().dof, 0);
+    auto m = transformEntities(r.b, sides(r), rotateBy(30));
+    ASSERT_TRUE(m.ok()) << m.error().message;
+    EXPECT_EQ(m.value().dropped.size(), 4u);  // H and V only; both distances stay
+    const double c = std::cos(kPi / 6), sn = std::sin(kPi / 6);
+    expectPoint(r.b, r.p0, 0, 0);
+    expectPoint(r.b, r.p1, 40 * c, 40 * sn);
+    expectPoint(r.b, r.p2, 40 * c - 20 * sn, 40 * sn + 20 * c);
+    expectPoint(r.b, r.p3, -20 * sn, 20 * c);
+    EXPECT_NEAR(profileArea(r.b), 800.0, 1e-7);
+    expectPoint(r.b, r.p1, 34.641016151377546, 20.0);
+    expectPoint(r.b, r.p2, 24.641016151377546, 37.32050807568877);
+    const auto rep = r.b.solve();
+    EXPECT_TRUE(rep.converged);
+    expectSatisfied(r.b);
+    EXPECT_NEAR(std::hypot(r.b.sketch().point(r.p1).x, r.b.sketch().point(r.p1).y), 40.0, 1e-7);
+}
+
+TEST(SketchTransform, RotateByQuarterTurnSwapsHorizontalAndVertical) {
+    BoundSketch b;
+    auto& s = b.sketch();
+    const Id p = fixedPoint(b, 10, 0);
+    const Id q = s.add_point(30.5, 0.2);
+    const auto line = b.addLine(p, q);
+    s.constrain_horizontal(p, q);
+    s.constrain_length(b.entity(line).line, 20);
+    s.set_point(q, 30, 0);
+    auto m = transformEntities(b, {line}, rotateBy(90));
+    ASSERT_TRUE(m.ok()) << m.error().message;
+    EXPECT_TRUE(m.value().dropped.empty());
+    ASSERT_EQ(m.value().constraints.size(), 1u);
+    EXPECT_EQ(s.constraint(m.value().constraints[0]).kind, bendcore::sketch2d::ConstraintKind::Vertical);
+    expectPoint(b, p, 0, 10);
+    expectPoint(b, q, 0, 30);
+    EXPECT_NEAR(std::hypot(s.point(q).x - s.point(p).x, s.point(q).y - s.point(p).y), 20.0, kTol);
+    EXPECT_TRUE(b.solve().converged);
+    expectPoint(b, q, 0, 30, 1e-7);
+    // a half turn keeps horizontal as it is and negates nothing else
+    BoundSketch c;
+    auto& t = c.sketch();
+    const Id a = fixedPoint(c, 10, 0);
+    const Id e = t.add_point(30, 0);
+    const auto l = c.addLine(a, e);
+    t.constrain_horizontal(a, e);
+    const Id dx = t.constrain_distance_x(a, e, 20);
+    auto h = transformEntities(c, {l}, rotateBy(180));
+    ASSERT_TRUE(h.ok()) << h.error().message;
+    expectPoint(c, a, -10, 0);
+    expectPoint(c, e, -30, 0);
+    EXPECT_NEAR(t.constraint(dx).value, -20.0, kTol);  // dx follows the turn
+    ASSERT_EQ(h.value().valueChanges.size(), 1u);
+    EXPECT_NEAR(h.value().valueChanges[0].factor, -1.0, kTol);
+    expectSatisfied(c);
+}
+
+TEST(SketchTransform, RotateChangesTheAngleToAnAxisByTheTurn) {
+    BoundSketch b;
+    auto& s = b.sketch();
+    const Id p = fixedPoint(b, 0, 0);
+    const Id q = s.add_point(20 * std::cos(kPi / 6), 20 * std::sin(kPi / 6));
+    const auto line = b.addLine(p, q);
+    const Id k = s.constrain_axis_angle(b.entity(line).line, 0, 30);
+    auto m = transformEntities(b, {line}, rotateBy(100));
+    ASSERT_TRUE(m.ok()) << m.error().message;
+    EXPECT_NEAR(s.constraint(k).value, 130.0, kTol);
+    // a turn past 180 degrees wraps into (-180, 180]
+    auto m2 = transformEntities(b, {line}, rotateBy(70));
+    ASSERT_TRUE(m2.ok());
+    EXPECT_NEAR(s.constraint(k).value, -160.0, kTol);
+    EXPECT_NEAR(std::atan2(s.point(q).y, s.point(q).x) * 180 / kPi, -160.0, 1e-7);
+    expectSatisfied(b);
+}
+
+TEST(SketchTransform, ScaleMultipliesDimensionsOfTheEntities) {
+    Rect r;
+    ASSERT_EQ(r.b.solve().dof, 0);
+    auto m = transformEntities(r.b, sides(r), scaleBy(1.5));
+    ASSERT_TRUE(m.ok()) << m.error().message;
+    EXPECT_TRUE(m.value().dropped.empty());
+    EXPECT_EQ(m.value().valueChanges.size(), 2u);
+    for (const auto& vc : m.value().valueChanges) EXPECT_NEAR(vc.factor, 1.5, kTol);
+    expectPoint(r.b, r.p1, 60, 0);
+    expectPoint(r.b, r.p2, 60, 30);
+    expectPoint(r.b, r.p3, 0, 30);
+    EXPECT_NEAR(r.b.sketch().constraint(r.width).value, 60.0, kTol);
+    EXPECT_NEAR(profileArea(r.b), 800.0 * 1.5 * 1.5, 1e-7);
+    const auto rep = r.b.solve();
+    EXPECT_EQ(rep.dof, 0) << rep.status;
+    expectPoint(r.b, r.p2, 60, 30, 1e-7);
+}
+
+TEST(SketchTransform, ScaleCircleEllipseAndPointAboutABasePoint) {
+    BoundSketch b;
+    auto& s = b.sketch();
+    const Id c = s.add_point(50, 10);
+    const auto circle = b.addCircle(c, 5);
+    const Id rad = s.constrain_radius(b.entity(circle).circle, 5);
+    auto m = transformEntities(b, {circle}, scaleBy(1.5, {10, 10}));
+    ASSERT_TRUE(m.ok()) << m.error().message;
+    expectPoint(b, c, 70, 10);  // 10 + 1.5 * (50 - 10)
+    EXPECT_NEAR(s.circle_radius(b.entity(circle).circle), 7.5, kTol);
+    EXPECT_NEAR(s.constraint(rad).value, 7.5, kTol);
+    EXPECT_NEAR(profileArea(b), kPi * 7.5 * 7.5, 1e-9);
+    const auto rep = b.solve();
+    EXPECT_EQ(rep.dof, 2) << rep.status;  // the centre is free
+    EXPECT_NEAR(s.circle_radius(b.entity(circle).circle), 7.5, 1e-9);
+
+    // Ellipse a = 5, b = 4 (centre (0,0), focus (3,0)): scaled by 2 is a = 10, b = 8; turned by 90 degrees the focus is on +Y.
+    BoundSketch e;
+    auto& t = e.sketch();
+    const Id oc = t.add_point(0, 0), of = t.add_point(3, 0);
+    const auto ell = e.addEllipse(oc, of, 4);
+    auto m2 = transformEntities(e, {ell}, scaleBy(2));
+    ASSERT_TRUE(m2.ok()) << m2.error().message;
+    expectPoint(e, of, 6, 0);
+    EXPECT_NEAR(t.ellipse(e.entity(ell).geo.id).minor_radius, 8.0, kTol);
+    EXPECT_NEAR(t.ellipse_major_radius(e.entity(ell).geo), 10.0, 1e-9);
+    ASSERT_TRUE(transformEntities(e, {ell}, rotateBy(90)).ok());
+    expectPoint(e, of, 0, 6);
+    EXPECT_NEAR(t.ellipse_major_radius(e.entity(ell).geo), 10.0, 1e-9);
+    EXPECT_NEAR(profileArea(e), kPi * 10 * 8, 1e-6);
+}
+
+TEST(SketchTransform, ArcAndSplineKeepTheirShapeUnderRotationAndScaleTheirSize) {
+    BoundSketch b;
+    auto& s = b.sketch();
+    const Id c = s.add_point(10, 0), st = s.add_point(15, 0), en = s.add_point(10, 5);
+    const auto arc = b.addArc(c, st, en, true);
+    const double sweep0 = s.arc_sweep(b.entity(arc).arc), start0 = s.arc_start_angle(b.entity(arc).arc);
+    ASSERT_TRUE(transformEntities(b, {arc}, rotateBy(90)).ok());
+    expectPoint(b, c, 0, 10);
+    expectPoint(b, st, 0, 15);
+    expectPoint(b, en, -5, 10);
+    EXPECT_NEAR(s.arc_sweep(b.entity(arc).arc), sweep0, 1e-9);
+    EXPECT_NEAR(s.arc_start_angle(b.entity(arc).arc) - start0, kPi / 2, 1e-9);
+    ASSERT_TRUE(transformEntities(b, {arc}, scaleBy(2)).ok());
+    EXPECT_NEAR(s.curve_length(b.entity(arc).geo), 2 * 5 * kPi / 2, 1e-9);
+
+    // Clamped cubic spline: the length is invariant under a rigid motion and k times larger when scaled.
+    BoundSketch sp;
+    auto& t = sp.sketch();
+    bendcore::sketch2d::BSplineData d;
+    for (auto [x, y] : std::array<std::array<double, 2>, 4>{{{0, 0}, {10, 30}, {30, 30}, {40, 0}}}) d.poles.push_back(t.add_point(x, y));
+    d.degree = 3;
+    d.knots = {0, 1};
+    d.multiplicities = {4, 4};
+    const auto curve = sp.addBSpline(d);
+    const double len0 = t.curve_length(sp.entity(curve).geo);
+    ASSERT_TRUE(transformEntities(sp, {curve}, rotateBy(37, {5, 5})).ok());
+    EXPECT_NEAR(t.curve_length(sp.entity(curve).geo), len0, 1e-9);
+    ASSERT_TRUE(transformEntities(sp, {curve}, translateBy(-12, 7)).ok());
+    EXPECT_NEAR(t.curve_length(sp.entity(curve).geo), len0, 1e-9);
+    ASSERT_TRUE(transformEntities(sp, {curve}, scaleBy(0.5, {3, 3})).ok());
+    EXPECT_NEAR(t.curve_length(sp.entity(curve).geo), 0.5 * len0, 1e-9);
+}
+
+TEST(SketchTransform, CopiesAreFreeUnlessRelationsAreKept) {
+    BoundSketch b;
+    auto& s = b.sketch();
+    const Id c = s.add_point(10, 5);
+    const auto circle = b.addCircle(c, 5);
+    s.constrain_radius(b.entity(circle).circle, 5);
+    const std::size_t constraints0 = s.constraint_count();
+    auto o = translateBy(30, 0);
+    o.copy = true;
+    o.copies = 3;
+    o.keepRelations = false;
+    auto m = transformEntities(b, {circle}, o);
+    ASSERT_TRUE(m.ok()) << m.error().message;
+    ASSERT_EQ(m.value().created.size(), 3u);
+    for (int k = 1; k <= 3; ++k) {
+        const auto& e = b.entity(m.value().created[static_cast<std::size_t>(k - 1)]);
+        expectPoint(b, e.center, 10 + 30.0 * k, 5);
+        EXPECT_NEAR(s.circle_radius(e.circle), 5.0, kTol);
+    }
+    expectPoint(b, c, 10, 5);  // the original stays
+    EXPECT_EQ(s.constraint_count(), constraints0);  // no constraints on the copies
+    EXPECT_TRUE(m.value().constraints.empty());
+
+    // With the relations kept every copy repeats the radius dimension.
+    BoundSketch k2;
+    auto& t = k2.sketch();
+    const auto c2 = k2.addCircle(t.add_point(10, 5), 5);
+    t.constrain_radius(k2.entity(c2).circle, 5);
+    o.keepRelations = true;
+    auto m2 = transformEntities(k2, {c2}, o);
+    ASSERT_TRUE(m2.ok());
+    EXPECT_EQ(m2.value().constraints.size(), 3u);
+    t.set_constraint_value(1, 7);  // the original's radius: the copies have their own
+    for (Id cc : m2.value().constraints) {
+        EXPECT_EQ(t.constraint(cc).kind, bendcore::sketch2d::ConstraintKind::Radius);
+        EXPECT_NEAR(t.constraint(cc).value, 5.0, kTol);
+    }
+}
+
+TEST(SketchTransform, CopyRotatedAndScaledByFormula) {
+    Rect r;
+    ASSERT_EQ(r.b.solve().dof, 0);
+    TransformOptions o = rotateBy(30);
+    o.copy = true;
+    o.keepRelations = false;
+    auto m = transformEntities(r.b, sides(r), o);
+    ASSERT_TRUE(m.ok()) << m.error().message;
+    ASSERT_EQ(m.value().created.size(), 4u);
+    const double c = std::cos(kPi / 6), sn = std::sin(kPi / 6);
+    const auto& bottom = r.b.entity(m.value().created[0]);
+    expectPoint(r.b, bottom.start, 0, 0);
+    expectPoint(r.b, bottom.end, 40 * c, 40 * sn);
+    const auto& right = r.b.entity(m.value().created[1]);
+    expectPoint(r.b, right.end, 40 * c - 20 * sn, 40 * sn + 20 * c);
+    expectPoint(r.b, r.p1, 40, 0);  // the original is untouched
+    // copy of the copy by the same machinery: scaled by 2 about the origin, area 4 * 800
+    TransformOptions s2 = scaleBy(2);
+    s2.copy = true;
+    s2.keepRelations = false;
+    auto big = transformEntities(r.b, {r.bottom, r.right, r.top, r.left}, s2);
+    ASSERT_TRUE(big.ok()) << big.error().message;
+    expectPoint(r.b, r.b.entity(big.value().created[1]).end, 80, 40);
+}
+
+TEST(SketchTransform, ScaledCopyOfAnEllipseAndKeptDimensions) {
+    BoundSketch b;
+    auto& s = b.sketch();
+    const Id oc = s.add_point(0, 0), of = s.add_point(3, 0);
+    const auto ell = b.addEllipse(oc, of, 4);
+    TransformOptions o = scaleBy(2);
+    o.copy = true;
+    o.copies = 2;
+    auto m = transformEntities(b, {ell}, o);
+    ASSERT_TRUE(m.ok()) << m.error().message;
+    ASSERT_EQ(m.value().created.size(), 2u);
+    // copy k is scaled by 2^k: minor 8 and 16, focus 6 and 12
+    EXPECT_NEAR(s.ellipse(b.entity(m.value().created[0]).geo.id).minor_radius, 8.0, kTol);
+    EXPECT_NEAR(s.ellipse(b.entity(m.value().created[1]).geo.id).minor_radius, 16.0, kTol);
+    expectPoint(b, b.entity(m.value().created[1]).focus, 12, 0);
+    EXPECT_NEAR(s.ellipse_major_radius(b.entity(m.value().created[1]).geo), 20.0, 1e-9);
+}
+
+TEST(SketchTransform, ConstraintsToTheRestOfTheSketchStayOrGoWithTheRelationsOption) {
+    // A polyline A - p - q with the second segment parallel to a free line E.
+    auto build = [](BoundSketch& b, Id& tag, SketchEntityId& l2) {
+        auto& s = b.sketch();
+        const Id a = fixedPoint(b, 0, 0);
+        const Id p = s.add_point(10, 0), q = s.add_point(30, 0);
+        b.addLine(a, p);
+        l2 = b.addLine(p, q);
+        const auto e = b.addLine(s.add_point(0, 50), s.add_point(20, 50));
+        tag = s.constrain_parallel(b.entity(l2).geo.id, b.entity(e).geo.id);
+        return std::array<Id, 3>{a, p, q};
+    };
+    BoundSketch keep;
+    Id tagKeep = 0;
+    SketchEntityId l2Keep = 0;
+    const auto pk = build(keep, tagKeep, l2Keep);
+    auto mk = transformEntities(keep, {l2Keep}, translateBy(0, 5));
+    ASSERT_TRUE(mk.ok()) << mk.error().message;
+    EXPECT_TRUE(mk.value().dropped.empty());
+    EXPECT_FALSE(keep.sketch().constraint(tagKeep).removed);
+    // the shared point p moves with the line: the first segment stretches from the fixed A
+    expectPoint(keep, pk[1], 10, 5);
+    expectPoint(keep, pk[0], 0, 0);
+
+    BoundSketch drop;
+    Id tagDrop = 0;
+    SketchEntityId l2Drop = 0;
+    build(drop, tagDrop, l2Drop);
+    TransformOptions o = translateBy(0, 5);
+    o.keepRelations = false;
+    auto md = transformEntities(drop, {l2Drop}, o);
+    ASSERT_TRUE(md.ok());
+    ASSERT_EQ(md.value().dropped.size(), 1u);
+    EXPECT_EQ(md.value().dropped[0], tagDrop);
+    EXPECT_TRUE(drop.sketch().constraint(tagDrop).removed);
+}
+
+TEST(SketchTransform, RejectsDegenerateInput) {
+    BoundSketch b;
+    auto& s = b.sketch();
+    const auto line = b.addLine(s.add_point(0, 0), s.add_point(10, 0));
+    EXPECT_FALSE(transformEntities(b, {}, translateBy(1, 0)).ok());
+    EXPECT_FALSE(transformEntities(b, {line}, translateBy(0, 0)).ok());
+    EXPECT_FALSE(transformEntities(b, {line}, rotateBy(360)).ok());
+    EXPECT_FALSE(transformEntities(b, {line}, rotateBy(0)).ok());
+    EXPECT_FALSE(transformEntities(b, {line}, scaleBy(1)).ok());
+    EXPECT_FALSE(transformEntities(b, {line}, scaleBy(0)).ok());
+    EXPECT_FALSE(transformEntities(b, {line}, scaleBy(-2)).ok());
+    EXPECT_FALSE(transformEntities(b, {99}, translateBy(1, 0)).ok());
+    auto o = translateBy(1, 0);
+    o.copy = true;
+    o.copies = 0;
+    EXPECT_FALSE(transformEntities(b, {line}, o).ok());
+    b.removeEntity(line);
+    EXPECT_FALSE(transformEntities(b, {line}, translateBy(1, 0)).ok());
 }

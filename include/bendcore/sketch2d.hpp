@@ -174,6 +174,9 @@ public:
     Id add_point(double x, double y);
     void fix_point(Id p);            // закрепить текущие координаты точки (служебно, без номера)
     void set_point(Id p, double x, double y);   // новое положение (у закреплённой — и закрепление)
+    // Радиус окружности или дуги, малая полуось эллипса или дуги эллипса (масштабирование набора кривых;
+    // точки кривой вызывающий переносит сам).
+    void set_curve_radius(Geo g, double radius);
     Id add_line(Id a, Id b);         // отрезок между точками
     Id add_circle(Id center, double radius);
     Id add_arc(Id center, Id start, Id end, bool ccw = true);
@@ -215,6 +218,12 @@ public:
     Id constrain_equal_radius(Id c1, Id c2);
     Id constrain_symmetric(Id p1, Id p2, Id axis);   // p1 и p2 симметричны относительно отрезка axis
     void remove_constraint(Id c);
+    // Копия ограничения c с другими операндами и значением (копирование, перенос набора кривых);
+    // скрытые параметры решателя и ссылка на главный размер сбрасываются. Операнды не проверяются:
+    // вызывающий передаёт образы операндов того же вида.
+    Id clone_constraint(Id c, Geo a, Geo b, Geo c2, double value);
+    // Положение, в котором закреплена точка ограничением Fix c (после переноса точки).
+    void set_fix_position(Id c, Point2 position);
 
     // ---- ограничения общего вида
     Id constrain_fix(Id p);                          // закрепление с номером (в диагностике)

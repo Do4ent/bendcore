@@ -21,6 +21,16 @@ struct SketchEditResult {
     std::vector<sketch2d::Id> points;         // new sketch points
     std::vector<sketch2d::Id> constraints;    // new constraints
     sketch2d::Id dimension = 0;               // offset: the distance dimension of the offset
+    // transformEntities: constraints removed (their numbers; they do not exist any more), points that
+    // changed position (in place) and dimensions whose value changed: new = old * factor + offset.
+    std::vector<sketch2d::Id> dropped;
+    std::vector<sketch2d::Id> moved;
+    struct ValueChange {
+        sketch2d::Id constraint = 0;
+        double factor = 1.0;
+        double offset = 0.0;
+    };
+    std::vector<ValueChange> valueChanges;
 };
 
 enum class OffsetCorners {
@@ -79,6 +89,48 @@ Result<SketchEditResult> linearPattern(BoundSketch& sketch, const std::vector<Sk
 Result<SketchEditResult> circularPattern(BoundSketch& sketch, const std::vector<SketchEntityId>& entities,
                                          sketch2d::Id center, int count, double stepDegrees,
                                          bool constrain = true);
+
+enum class TransformMode {
+    Translate,  // by `vector`
+    Rotate,     // about `center` by `angleDegrees` (counter-clockwise)
+    Scale,      // about `center` by `factor` (> 0)
+};
+
+struct TransformOptions {
+    TransformMode mode = TransformMode::Translate;
+    Point2 vector{};               // Translate
+    Point2 center{};               // Rotate, Scale
+    double angleDegrees = 0.0;     // Rotate
+    double factor = 1.0;           // Scale
+    // false: the entities themselves move; true: `copies` copies are made, copy k (1 .. copies) is
+    // translated by k * vector, rotated by k * angle, scaled by factor^k.
+    bool copy = false;
+    int copies = 1;
+    // Move in place: true keeps the constraints that survive the transformation (see below) and the
+    // constraints that tie the moved entities to the rest of the sketch (the sketch is solved again
+    // afterwards, so the moved entities may be pulled back); false removes every constraint that
+    // touches them. Copy: false (SolidWorks default) gives free copies; true repeats the constraints
+    // among the copied entities on every copy.
+    bool keepRelations = true;
+    // Points moved together with the entities although no entity uses them (the through points
+    // of a spline through points, whose own poles are hidden).
+    std::vector<sketch2d::Id> extraPoints;
+};
+
+// Moves, rotates or scales entities (lines, circles, arcs, ellipses, elliptical arcs, B-splines) or
+// copies them transformed. The positions are exact; the sketch is not solved. Points shared with
+// entities outside the selection move with it (those entities stretch).
+//   Constraints among the transformed entities (every operand inside) in place or copied with
+//   `keepRelations`: kept as they are, except
+//     Rotate: horizontal/vertical stay for a turn by a multiple of 180 degrees and swap for 90/270
+//             degrees, dropped for other angles; distance-x/y change sign at 180 degrees and are dropped
+//             at other angles; quadrant distances are dropped; the angle to an axis changes by the turn;
+//     Scale:  every length dimension (distance, distance-x/y, radius, diameter, arc and curve length,
+//             major/minor radius, point-curve and quadrant distance, offset distance) is multiplied.
+//   Constraints that tie transformed entities to others (boundary): kept in place with
+//   `keepRelations`, removed otherwise; never copied. `Fix` constraints follow their point.
+Result<SketchEditResult> transformEntities(BoundSketch& sketch, const std::vector<SketchEntityId>& entities,
+                                           const TransformOptions& options);
 
 // Fillet of the corner where lines `a` and `b` meet (shared end point, or two coincident end
 // points): tangent arc of `radius`, the lines are shortened to the tangent points. The corner
