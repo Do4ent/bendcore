@@ -463,13 +463,15 @@ describe('part ribbon', () => {
 
 describe('sketch ribbon', () => {
   test('tools in groups, the current tool pressed, undo unavailable without history', () => {
-    const r = sketchRibbon(t, { tool: 'trim', canUndo: false, dxfOpen: false }, { setTool: noop, exit: noop, cancel: noop, undo: noop, fit: noop, openDxf: noop, autoConstrain: noop, autoDimension: noop, makeBlock: noop, explodeBlock: noop, modes: () => null });
-    expect(layout(r)).toEqual([['Эскиз', ['Рисование', 'Правка', 'Размеры и области', 'Условия', 'Блоки', 'Вставка', 'Режимы', 'Вид']]]);
+    const r = sketchRibbon(t, { tool: 'trim', canUndo: false, dxfOpen: false }, { setTool: noop, exit: noop, cancel: noop, undo: noop, fit: noop, openDxf: noop, autoConstrain: noop, autoDimension: noop, makeBlock: noop, explodeBlock: noop, setEditCommand: noop, toggleConstruction: noop, modes: () => null });
+    expect(layout(r)).toEqual([['Эскиз', ['Рисование', 'Правка', 'Копирование и смещение', 'Размеры и области', 'Условия', 'Блоки', 'Вставка', 'Режимы', 'Вид']]]);
     expect(ids(group(r, 'sketchEdit', 'draw'))).toEqual([
       'tool-select', 'tool-line', 'tool-rectangle', 'tool-rectangle-center', 'tool-circle', 'tool-circle-3', 'tool-arc', 'tool-arc-3',
       'tool-arc-tangent', 'tool-ellipse', 'tool-elliptical-arc', 'tool-spline', 'tool-spline-fit', 'tool-conic', 'tool-parabola', 'tool-polygon',
       'tool-point', 'tool-text',
     ]);
+    expect(ids(group(r, 'sketchEdit', 'edit'))).toEqual(['tool-trim', 'tool-extend', 'tool-fillet', 'tool-chamfer', 'sketch-cmd-construction']);
+    expect(ids(group(r, 'sketchEdit', 'copy'))).toEqual(['sketch-cmd-offset', 'sketch-cmd-mirror', 'sketch-cmd-linear', 'sketch-cmd-circular']);
     expect(ids(group(r, 'sketchEdit', 'dimensions'))).toEqual(['tool-dimension', 'tool-regions', 'sketch-auto-dimension']);
     expect(ids(group(r, 'sketchEdit', 'constrain'))).toEqual(['sketch-auto-constrain']);
     expect(ids(group(r, 'sketchEdit', 'blocks'))).toEqual(['sketch-make-block', 'tool-insert-block', 'sketch-explode-block']);
@@ -480,6 +482,24 @@ describe('sketch ribbon', () => {
     expect(all.find((c) => c.testId === 'sketch-undo')!.disabled).toBe(true);
     expect(ids(r.quick)).toEqual(['sketch-exit', 'sketch-cancel', 'sketch-undo']);
     expect(ribbonProblems(r.tabs, r.quick)).toEqual([]);
+  });
+
+  test('editing commands: the open one is pressed, a click opens it, construction needs a selection', () => {
+    const setEditCommand = jest.fn();
+    const toggleConstruction = jest.fn();
+    const actions = { setTool: noop, exit: noop, cancel: noop, undo: noop, fit: noop, openDxf: noop, autoConstrain: noop, autoDimension: noop, makeBlock: noop, explodeBlock: noop, setEditCommand, toggleConstruction, modes: () => null };
+    const none = allCommands(sketchRibbon(t, { tool: 'select', canUndo: false, dxfOpen: false, editCommand: null }, actions));
+    expect(none.find((c) => c.testId === 'sketch-cmd-construction')!.disabled).toBe(true);
+    for (const k of ['offset', 'mirror', 'linear', 'circular']) expect(none.find((c) => c.testId === `sketch-cmd-${k}`)).toMatchObject({ active: false });
+    const open = allCommands(sketchRibbon(t, { tool: 'select', canUndo: false, dxfOpen: false, editCommand: 'mirror', canToggleConstruction: true }, actions));
+    expect(open.find((c) => c.testId === 'sketch-cmd-mirror')).toMatchObject({ active: true, className: 'sk-active' });
+    expect(open.find((c) => c.testId === 'sketch-cmd-offset')!.active).toBe(false);
+    open.find((c) => c.testId === 'sketch-cmd-linear')!.onClick!();
+    expect(setEditCommand).toHaveBeenCalledWith('linear');
+    const cons = open.find((c) => c.testId === 'sketch-cmd-construction')!;
+    expect(cons.disabled).toBe(false);
+    cons.onClick!();
+    expect(toggleConstruction).toHaveBeenCalledTimes(1);
   });
 
   test('constraint icons', () => {
@@ -655,7 +675,7 @@ describe('every ribbon command has an icon of the registry', () => {
   test('part, sketch, assembly, drawing, viewer', () => {
     const ribbons = [
       partRibbon(t, partState(), partActions()),
-      sketchRibbon(t, { tool: 'select', canUndo: true, dxfOpen: false }, { setTool: noop, exit: noop, cancel: noop, undo: noop, fit: noop, openDxf: noop, modes: () => null }),
+      sketchRibbon(t, { tool: 'select', canUndo: true, dxfOpen: false }, { setTool: noop, exit: noop, cancel: noop, undo: noop, fit: noop, openDxf: noop, setEditCommand: noop, toggleConstruction: noop, modes: () => null }),
       assemblyRibbon(
         t,
         { ready: true, hasParts: true, canUndo: true, canRedo: true, undoLabel: null, redoLabel: null, panel: 'bom', canOpenComponentPart: true, allowedMates: null, measuring: false, section: false, collision: { mode: 'off', physical: false, sound: true } },

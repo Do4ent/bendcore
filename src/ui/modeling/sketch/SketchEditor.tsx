@@ -30,6 +30,8 @@ import { dimensionGraphic, formatValue, offsetFor, twoPointDimension } from './d
 import type { DimensionGraphic } from './dimensionLayout';
 import { DRAW_TOOLS, DrawError, DrawTool, KernelDrawTool, PICK_COUNT, PICK_HINTS, ShapeTool, VARIABLE_PICKS, drawShape, polygonSpec } from './drawTools';
 import { pickBodyElement } from './projectPick';
+import { chainFrom, circularStep, ensureAxisLine, ensureOrigin, gridOffsets, orderChain } from './sketchEditCommands';
+import type { SketchEditCommand } from './sketchEditCommands';
 import { constraintCaption, definitionCaption, describeConstraint } from './sketchLabels';
 import { useI18n } from '../../app/i18n';
 import { kernelMessageLine, localizeKernelError } from '../../app/kernelMessages';
@@ -222,6 +224,14 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
   const [reference, setReference] = useState(false);
   const [offsetBoth, setOffsetBoth] = useState(false);
   const [offsetCorners, setOffsetCorners] = useState<'extend' | 'round'>('extend');
+  // Ribbon editing commands (sketchEditCommands.ts): the open command and its options.
+  const [editCommand, setEditCommand] = useState<SketchEditCommand | null>(null);
+  const [wholeChain, setWholeChain] = useState(true);
+  const [cmdConstrain, setCmdConstrain] = useState(true);
+  const [mirrorAxis, setMirrorAxis] = useState<'line' | 'x' | 'y'>('line');
+  const [secondDirection, setSecondDirection] = useState(false);
+  const [circularCenter, setCircularCenter] = useState<'point' | 'origin'>('point');
+  const [angleMode, setAngleMode] = useState<'step' | 'equal'>('step');
   const [params, setParams] = useState({
     filletRadius: '5',
     chamfer1: '5',
@@ -231,6 +241,10 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
     stepY: '0',
     count: '3',
     angle: '90',
+    angleTotal: '360',
+    step2X: '0',
+    step2Y: '15',
+    count2: '2',
     sides: '6',
     rho: '0.4',
     deriveDistance: '5',
@@ -332,6 +346,7 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
 
   const setTool = (next: EditorTool) => {
     setToolState(next);
+    setEditCommand(null);
     setPicks([]);
     setPreview([]);
     setDimPicks([]);
@@ -388,10 +403,14 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
     });
 
   /** Runs a kernel editing tool on the current data. */
-  const runTool = (spec: SketchTool, after?: (out: SketchEditOutcome, sol: SketchSolution, before: SketchData) => string | null): Promise<boolean> =>
+  const runTool = (
+    spec: SketchTool,
+    after?: (out: SketchEditOutcome, sol: SketchSolution, before: SketchData) => string | null,
+    base?: SketchData,
+  ): Promise<boolean> =>
     enqueue(async () => {
       try {
-        const before = dataRef.current;
+        const before = base ?? dataRef.current;
         const out = await doc.editSketch(featureId, before, spec);
         // Constraint numbers may change (removed constraints): text offsets are dropped.
         if (!isAutomatic(spec)) setOffsets({});
@@ -1034,8 +1053,16 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
       canMakeBlock: ownCurves(selection).length > 0,
       canExplode: selection.some((r) => r.kind === 'entity' && (isGroupId(r.id) || data.geometry[r.id - 1]?.type === 'block-instance')),
       hasBlocks: (data.blocks?.length ?? 0) > 0,
+      editCommand,
+      canToggleConstruction: selEntities.some((id) => !isGroupId(id)),
     },
     {
+      setEditCommand: (k) => {
+        const same = editCommand === k;
+        setTool('select');
+        if (!same) setEditCommand(k);
+      },
+      toggleConstruction: () => void commit(toggleConstruction(data, selEntities.filter((id) => !isGroupId(id)))),
       autoConstrain: () => void runAuto('auto-constrain'),
       autoDimension: () => void runAuto('auto-dimension'),
       makeBlock,
@@ -1105,6 +1132,90 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
     return out;
   };
   const lastLine = [...selEntities].reverse().find((id) => data.geometry[id - 1]?.type === 'line');
+
+  /** Runs the open ribbon editing command on the selection (sketchEditCommands.ts prepares chain, axis and centre). */
+  const runEditCommand = () => {
+    const cur = dataRef.current;
+    const curves = selEntities.filter((id) => !isGroupId(id));
+    if (editCommand === null) return;
+    if (curves.length === 0) {
+      setMessage(t('sketch.cmd.needCurves'));
+      return;
+    }
+    if (editCommand === 'offset') {
+      const d = numberParam('offset', 'sketch.what.offset');
+      if (d === null) return;
+      const chain = wholeChain && curves.length === 1 ? chainFrom(cur, curves[0]) : orderChain(cur, curves);
+      if (!chain) {
+        setMessage(t('sketch.cmd.notChain'));
+        return;
+      }
+      void runTool({ name: 'offset', chain, distance: d, bothSides: offsetBoth, corners: offsetCorners, constrain: cmdConstrain });
+    } else if (editCommand === 'mirror') {
+      let base: SketchData | undefined;
+      let axis = lastLine;
+      if (mirrorAxis !== 'line') {
+        const a = ensureAxisLine(cur, mirrorAxis);
+        base = a.data;
+        axis = a.id;
+      }
+      const entities = curves.filter((id) => id !== axis);
+      if (axis === undefined) {
+        setMessage(t('sketch.cmd.needAxis'));
+        return;
+      }
+      if (entities.length === 0) {
+        setMessage(t('sketch.cmd.needCurves'));
+        return;
+      }
+      void runTool({ name: 'mirror', entities, axis, constrain: cmdConstrain }, undefined, base);
+    } else if (editCommand === 'linear') {
+      const [dx, dy, n] = [numberParam('stepX', 'sketch.what.stepX'), numberParam('stepY', 'sketch.what.stepY'), numberParam('count', 'sketch.what.count')];
+      if (dx === null || dy === null || n === null) return;
+      const first: SketchTool = { name: 'linear-pattern', entities: curves, step: [dx, dy], count: n, constrain: cmdConstrain };
+      if (!secondDirection) {
+        void runTool(first);
+        return;
+      }
+      const [d2x, d2y, m] = [numberParam('step2X', 'sketch.what.step2X'), numberParam('step2Y', 'sketch.what.step2Y'), numberParam('count2', 'sketch.what.count2')];
+      if (d2x === null || d2y === null || m === null) return;
+      // The grid: the row of the first direction, then the row and its copies along the second one, as one history step.
+      void enqueue(async () => {
+        try {
+          const o1 = await doc.editSketch(featureId, cur, first);
+          const o2 = await doc.editSketch(featureId, o1.sketch, {
+            name: 'linear-pattern',
+            entities: [...curves, ...o1.created],
+            step: [d2x, d2y],
+            count: m,
+            constrain: cmdConstrain,
+          });
+          setOffsets({});
+          setSelection([]);
+          setSelectedConstraints([]);
+          return (await solveAndCommit(o2.sketch, true)) !== null;
+        } catch (e) {
+          setMessage(errorText(e));
+          return false;
+        }
+      });
+    } else {
+      const n = numberParam('count', 'sketch.what.count');
+      const a = numberParam(angleMode === 'step' ? 'angle' : 'angleTotal', 'sketch.what.angle');
+      if (n === null || a === null) return;
+      let base: SketchData | undefined;
+      let center = selPoints[0];
+      if (circularCenter === 'origin') {
+        const o = ensureOrigin(cur);
+        base = o.data;
+        center = o.index;
+      } else if (selPoints.length !== 1) {
+        setMessage(t('sketch.cmd.needPoint'));
+        return;
+      }
+      void runTool({ name: 'circular-pattern', entities: curves, center, count: n, angle: circularStep(n, a, angleMode), constrain: cmdConstrain }, undefined, base);
+    }
+  };
 
   return (
     <>
@@ -1304,6 +1415,100 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
           </fieldset>
         )}
 
+        {tool === 'select' && editCommand !== null && (
+          <fieldset className="pm-group sk-tools" data-testid="sketch-edit-command">
+            <legend>{t(`sketch.cmd.${editCommand}`)}</legend>
+            <p className="sk-hint" data-testid="sketch-edit-command-hint">
+              {t(`sketch.cmd.hint.${editCommand}`)}
+            </p>
+            <div className="sk-subtools">
+              {editCommand === 'offset' && (
+                <>
+                  {paramField('offset', t('sketch.offsetField'))}
+                  <label className="sk-check">
+                    <input type="checkbox" checked={offsetBoth} data-testid="sketch-offset-both" onChange={(e) => setOffsetBoth(e.target.checked)} />
+                    {t('sketch.offsetBoth')}
+                  </label>
+                  <label className="sk-param">
+                    <span>{t('sketch.offsetCorners')}</span>
+                    <select value={offsetCorners} data-testid="sketch-offset-corners" onChange={(e) => setOffsetCorners(e.target.value as 'extend' | 'round')}>
+                      <option value="extend">{t('sketch.offsetCorners.extend')}</option>
+                      <option value="round">{t('sketch.offsetCorners.round')}</option>
+                    </select>
+                  </label>
+                  <label className="sk-check">
+                    <input type="checkbox" checked={wholeChain} data-testid="sketch-cmd-whole-chain" onChange={(e) => setWholeChain(e.target.checked)} />
+                    {t('sketch.cmd.wholeChain')}
+                  </label>
+                </>
+              )}
+              {editCommand === 'mirror' && (
+                <label className="sk-param">
+                  <span>{t('sketch.cmd.axis')}</span>
+                  <select value={mirrorAxis} data-testid="sketch-cmd-axis" onChange={(e) => setMirrorAxis(e.target.value as 'line' | 'x' | 'y')}>
+                    <option value="line">{t('sketch.cmd.axis.line')}</option>
+                    <option value="x">{t('sketch.cmd.axis.x')}</option>
+                    <option value="y">{t('sketch.cmd.axis.y')}</option>
+                  </select>
+                </label>
+              )}
+              {editCommand === 'linear' && (
+                <>
+                  {paramField('stepX', t('sketch.stepX'))}
+                  {paramField('stepY', t('sketch.stepY'))}
+                  {paramField('count', t('sketch.count'))}
+                  <label className="sk-check">
+                    <input type="checkbox" checked={secondDirection} data-testid="sketch-cmd-second" onChange={(e) => setSecondDirection(e.target.checked)} />
+                    {t('sketch.cmd.second')}
+                  </label>
+                  {secondDirection && (
+                    <>
+                      {paramField('step2X', t('sketch.cmd.step2X'))}
+                      {paramField('step2Y', t('sketch.cmd.step2Y'))}
+                      {paramField('count2', t('sketch.cmd.count2'))}
+                    </>
+                  )}
+                  <span data-testid="sketch-cmd-total">
+                    {t('sketch.cmd.total', {
+                      n: gridOffsets([0, 0], Math.max(1, Math.floor(Number(params.count)) || 1), [0, 0], secondDirection ? Math.max(1, Math.floor(Number(params.count2)) || 1) : 1).length,
+                    })}
+                  </span>
+                </>
+              )}
+              {editCommand === 'circular' && (
+                <>
+                  <label className="sk-param">
+                    <span>{t('sketch.cmd.center')}</span>
+                    <select value={circularCenter} data-testid="sketch-cmd-center" onChange={(e) => setCircularCenter(e.target.value as 'point' | 'origin')}>
+                      <option value="point">{t('sketch.cmd.center.point')}</option>
+                      <option value="origin">{t('sketch.cmd.center.origin')}</option>
+                    </select>
+                  </label>
+                  {paramField('count', t('sketch.count'))}
+                  <label className="sk-param">
+                    <span>{t('sketch.cmd.angleMode')}</span>
+                    <select value={angleMode} data-testid="sketch-cmd-angle-mode" onChange={(e) => setAngleMode(e.target.value as 'step' | 'equal')}>
+                      <option value="step">{t('sketch.cmd.angleMode.step')}</option>
+                      <option value="equal">{t('sketch.cmd.angleMode.equal')}</option>
+                    </select>
+                  </label>
+                  {angleMode === 'step' ? paramField('angle', t('sketch.angleStep')) : paramField('angleTotal', t('sketch.cmd.angleTotal'))}
+                </>
+              )}
+              <label className="sk-check">
+                <input type="checkbox" checked={cmdConstrain} data-testid="sketch-cmd-constrain" onChange={(e) => setCmdConstrain(e.target.checked)} />
+                {t('sketch.cmd.constrain')}
+              </label>
+              <button type="button" data-testid="sketch-cmd-apply" onClick={runEditCommand}>
+                {t('sketch.cmd.apply')}
+              </button>
+              <button type="button" data-testid="sketch-cmd-close" onClick={() => setEditCommand(null)}>
+                {t('sketch.cmd.close')}
+              </button>
+            </div>
+          </fieldset>
+        )}
+
         {tool === 'select' && selection.length > 0 && (
           <fieldset className="pm-group sk-tools" data-testid="sketch-selection">
             <legend>
@@ -1378,7 +1583,7 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
               <Icon name="delete" size={16} />
               {t('sketch.delete')}
             </button>
-            {selEntities.length > 0 && (
+            {selEntities.length > 0 && editCommand === null && (
               <div className="sk-subtools">
                 {paramField('offset', t('sketch.offsetField'))}
                 <label className="sk-check">
