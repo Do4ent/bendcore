@@ -122,6 +122,7 @@
   "InvalidInput\thole face has no surface": "null-input",
   "InvalidInput\thole face is null": "null-input",
   "InvalidInput\tindex is required": "js-api-contract",
+  "InvalidInput\tinsert of an unknown block: {}": "drawing-primitive",
   "InvalidInput\tinvalid UTF-8 code point at offset {}": "drawing-primitive",
   "InvalidInput\tinvalid UTF-8 continuation byte at offset {}": "drawing-primitive",
   "InvalidInput\tinvalid UTF-8 lead byte at offset {}": "drawing-primitive",

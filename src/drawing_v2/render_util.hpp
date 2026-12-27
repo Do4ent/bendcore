@@ -31,4 +31,20 @@ std::vector<Point2> arcToBezier(Point2 c, double r, double a0, double a1);
 // Угол дуги (градусы, 0 < sweep ≤ 360) от start до end против часовой стрелки.
 double arcSweepDeg(double startDeg, double endDeg);
 
+// Слой выводится в печатные формы (PDF, SVG): видим и печатается. Неизвестный слой считается
+// выводимым (проверка существования слоя — в Drawing::add).
+bool layerPrinted(const Drawing& drawing, const std::string& layerName);
+
+// Примитив, полученный разворачиванием вставки блока; insert — индекс вставки в Drawing::inserts().
+struct Expanded {
+    Entity entity;
+    int insert;
+};
+
+// Все вставки листа (в порядке добавления), развёрнутые в примитивы листа: геометрия
+// преобразована так же, как CAD преобразует INSERT; слой "0" примитива блока заменён слоем вставки;
+// штриховка блока — отрезками (как их пишет DXF в определение блока); атрибуты — текстами.
+// Фильтр слоёв (layerPrinted) не применяется.
+Result<std::vector<Expanded>> expandInserts(const Drawing& drawing);
+
 }  // namespace bendcore::drawing_v2::detail

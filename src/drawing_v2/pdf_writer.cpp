@@ -111,10 +111,15 @@ bool invisibleLayer(const Drawing& drawing, const Text& t, const TrueTypeFont* f
 }
 
 // Сбор используемых глифов всех страниц и проверка, что шрифт содержит все символы.
-Status collectGlyphs(const Drawing& drawing, const TrueTypeFont* font, const PdfOptions& o,
-                     std::map<std::uint16_t, char32_t>& usedGlyphs) {
+Status collectGlyphs(const Drawing& drawing, const std::vector<detail::Expanded>& expanded, const TrueTypeFont* font,
+                     const PdfOptions& o, std::map<std::uint16_t, char32_t>& usedGlyphs) {
     const bool strokeText = drawing.textFont() == TextFont::Gost2304;
-    for (const Entity& e : drawing.entities()) {
+    std::vector<const Entity*> all;
+    for (const Entity& e : drawing.entities()) all.push_back(&e);
+    for (const auto& x : expanded) all.push_back(&x.entity);
+    for (const Entity* ep : all) {
+        const Entity& e = *ep;
+        if (!detail::layerPrinted(drawing, e.layer)) continue;
         const auto* t = std::get_if<Text>(&e.geometry);
         if (!t) continue;
         if (strokeText && !invisibleLayer(drawing, *t, font, o)) continue;
@@ -139,7 +144,8 @@ Status collectGlyphs(const Drawing& drawing, const TrueTypeFont* font, const Pdf
 }
 
 // Поток содержимого одной страницы.
-Result<std::string> pageContent(const Drawing& drawing, const TrueTypeFont* font, const PdfOptions& o) {
+Result<std::string> pageContent(const Drawing& drawing, const std::vector<detail::Expanded>& expanded,
+                                const TrueTypeFont* font, const PdfOptions& o) {
     std::ostringstream cs;
     cs << "0 G 0 g 0 J 1 j\n";
     std::string lastStyle = "0 J";
@@ -167,7 +173,10 @@ Result<std::string> pageContent(const Drawing& drawing, const TrueTypeFont* font
         }
     };
 
-    for (const Entity& e : drawing.entities()) {
+    // Layers that are off or not printable are not drawn; inserts of blocks are expanded into
+    // primitives (detail::expandInserts) and drawn after the primitives of the sheet.
+    auto draw = [&](const Entity& e) -> Status {
+        if (!detail::layerPrinted(drawing, e.layer)) return okStatus();
         if (const auto* l = std::get_if<LineSeg>(&e.geometry)) {
             style(e.lineType);
             line(l->a, l->b);
@@ -206,11 +215,11 @@ Result<std::string> pageContent(const Drawing& drawing, const TrueTypeFont* font
                 for (std::size_t i = 1; i < stroke.size(); ++i) cs << P(stroke[i]) << " l\n";
                 cs << "S\n";
             }
-            if (!invisibleLayer(drawing, *t, font, o)) continue;
+            if (!invisibleLayer(drawing, *t, font, o)) return okStatus();
             // Невидимый текст (3 Tr) той же длины строки: коэффициент ширины = длина линий / длина TrueType.
             auto cps = decodeUtf8(t->utf8).value();
             const double ttWidth = font->textWidthMm(cps, t->height);
-            if (!(ttWidth > 0.0)) continue;
+            if (!(ttWidth > 0.0)) return okStatus();
             Text inv = *t;
             inv.widthFactor = lay.value().width / ttWidth;
             const Point2 o2 = detail::textBaselineOrigin(inv, lay.value().width);
@@ -237,6 +246,13 @@ Result<std::string> pageContent(const Drawing& drawing, const TrueTypeFont* font
             for (char32_t cp : cps) cs << hex4(font->glyphIndex(cp));
             cs << "> Tj ET\n";
         }
+        return okStatus();
+    };
+    for (const Entity& e : drawing.entities()) {
+        if (auto st = draw(e); !st) return st.error();
+    }
+    for (const auto& x : expanded) {
+        if (auto st = draw(x.entity); !st) return st.error();
     }
     return cs.str();
 }
@@ -254,8 +270,10 @@ Result<std::string> writePdfPages(const std::vector<const Drawing*>& drawings, c
     std::vector<std::string> contents;
     for (const Drawing* d : drawings) {
         if (!d) return Error{ErrorCode::InvalidInput, "PDF: null page"};
-        if (auto st = collectGlyphs(*d, font, options, usedGlyphs); !st) return st.error();
-        auto c = pageContent(*d, font, options);
+        auto expanded = detail::expandInserts(*d);
+        if (!expanded) return expanded.error();
+        if (auto st = collectGlyphs(*d, expanded.value(), font, options, usedGlyphs); !st) return st.error();
+        auto c = pageContent(*d, expanded.value(), font, options);
         if (!c) return c.error();
         contents.push_back(std::move(c).value());
     }

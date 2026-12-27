@@ -9,6 +9,7 @@ add_library(bendcore_drawing_v2 STATIC
   src/drawing_v2/truetype_font.cpp
   src/drawing_v2/stroke_font.cpp
   src/drawing_v2/render_util.cpp
+  src/drawing_v2/block_expand.cpp
   src/drawing_v2/title_block.cpp
   src/drawing_v2/dxf_writer.cpp
   src/drawing_v2/svg_writer.cpp
@@ -34,6 +35,7 @@ if(GTest_FOUND)
     tests/drawing_v2/test_dxf.cpp
     tests/drawing_v2/test_svg.cpp
     tests/drawing_v2/test_pdf.cpp
+    tests/drawing_v2/test_blocks_layers.cpp
   )
   target_link_libraries(test_drawing_v2 PRIVATE bendcore_drawing_v2 GTest::gtest GTest::gtest_main)
   set(_drawing_v2_out "${CMAKE_CURRENT_BINARY_DIR}/drawing_v2_out")
