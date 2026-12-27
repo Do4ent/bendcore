@@ -325,6 +325,7 @@ void register_sections();
 void register_underlay();
 void register_dimensions_edit();
 void register_tables();
+void register_center_items();
 void register_history();
 void register_picture();
 void register_specification();

@@ -14,7 +14,7 @@ import { translate } from '../../app/i18n';
 import type { MessageKey } from '../../app/i18n';
 import type { PictureView, SheetPicture } from '../../../wasm/bendcore_drawing_api.mjs';
 
-const ALL = ['select', 'dimension', 'chain', 'baseline', 'chamfer', 'arcLength', 'circleDistance', 'ordinate', 'taper', 'slope', 'holeNotes', 'ordinateGroup', 'coordinateTable', 'holeTable', 'roughness', 'tolerance', 'datum', 'balloon', 'thread', 'section', 'localSection', 'detail'];
+const ALL = ['select', 'dimension', 'chain', 'baseline', 'chamfer', 'arcLength', 'circleDistance', 'ordinate', 'taper', 'slope', 'holeNotes', 'ordinateGroup', 'coordinateTable', 'holeTable', 'roughness', 'tolerance', 'datum', 'balloon', 'thread', 'section', 'localSection', 'detail', 'centerMark', 'centerAxis', 'centerPitch', 'centerHide', 'areaHatch'];
 
 interface Call {
   method: string;
@@ -241,5 +241,70 @@ describe('tools of the sheet clicks', () => {
     TOOLS.localSection.onEnter?.(ctx);
     expect(calls).toEqual([]);
     expect(messages).toEqual([translate('en', 'drawing.help.localSection')]);
+  });
+});
+
+describe('manual centre lines and area hatching (format v7)', () => {
+  test('centre mark and axis: the picks and the typed radius go to addCenterItem', () => {
+    const params = { ...defaultToolParams('A'), centerRadius: '6,5' };
+    const mark = context({ params });
+    TOOLS.centerMark.createFromPicks?.(mark.ctx, picked(1));
+    expect(mark.calls[0]).toEqual({ method: 'addCenterItem', args: ['S1', 'V1', { kind: 'mark', picks: [3], radius: 6.5 }] });
+    const edges = context();
+    TOOLS.centerAxis.createFromPicks?.(edges.ctx, picked(2));
+    expect(edges.calls[0]).toEqual({ method: 'addCenterItem', args: ['S1', 'V1', { kind: 'axisEdges', picks: [3, 4] }] });
+    const pts = context({ params: { ...defaultToolParams('A'), centerAxisMode: 'points' } });
+    TOOLS.centerAxis.createFromPicks?.(pts.ctx, picked(2));
+    expect(pts.calls[0].args[2]).toEqual({ kind: 'axisPoints', picks: [3, 4] });
+  });
+
+  test('free axis: the first click only collects the point, the second makes the axis', () => {
+    const outlines: unknown[] = [];
+    const params = { ...defaultToolParams('A'), centerAxisMode: 'free' as const };
+    const picture = { views: [view] } as unknown as SheetPicture;
+    const first = context({ params, picture, setOutline: (o) => outlines.push(o) });
+    TOOLS.centerAxis.onSheetClick?.(first.ctx, [10, 20], view);
+    expect(first.calls).toEqual([]);
+    expect(outlines).toEqual([{ points: [[10, 20]], closed: false }]);
+    const second = context({ params, picture, outline: { points: [[10, 20]], closed: false } });
+    TOOLS.centerAxis.onSheetClick?.(second.ctx, [30, 20], view);
+    expect(second.calls[0]).toEqual({ method: 'addCenterItem', args: ['S1', 'V1', { kind: 'free', points: [[10, 20], [30, 20]] }] });
+  });
+
+  test('centre circle: three picks of one view; fewer are not sent on Enter', () => {
+    const ok = context();
+    TOOLS.centerPitch.createFromPicks?.(ok.ctx, picked(3));
+    expect(ok.calls[0]).toEqual({ method: 'addCenterItem', args: ['S1', 'V1', { kind: 'pitchCircle', picks: [3, 4, 5] }] });
+    const few = context({ pickState: picked(2) });
+    TOOLS.centerPitch.onEnter?.(few.ctx);
+    expect(few.calls).toEqual([]);
+  });
+
+  test('hide: a click on the view hides the nearest automatic line; the restore button brings them back', () => {
+    const { ctx, calls, messages } = context();
+    TOOLS.centerHide.onSheetClick?.(ctx, [5, 6], null);
+    expect(calls).toEqual([]);
+    expect(messages).toHaveLength(1);
+    TOOLS.centerHide.onSheetClick?.(ctx, [5, 6], view);
+    expect(calls[0]).toEqual({ method: 'hideCenter', args: ['S1', 'V1', { at: [5, 6] }] });
+    render(<div>{TOOLS.centerHide.options(ctx)}</div>);
+    fireEvent.click(screen.getByTestId('center-restore'));
+    expect(calls[1]).toEqual({ method: 'showCenters', args: ['S1'] });
+  });
+
+  test('area hatching: a click makes the seed hatching with the typed angle, pitch and material; contours need three points', () => {
+    const params = { ...defaultToolParams('A'), hatchAngle: '30', hatchSpacing: '2,5', hatchMaterial: 'wood' as const };
+    const seed = context({ params });
+    TOOLS.areaHatch.onSheetClick?.(seed.ctx, [50, 60], view);
+    expect(seed.calls[0]).toEqual({ method: 'addAreaHatch', args: ['S1', 'V1', { at: [50, 60], angle: 30, spacing: 2.5, material: 'wood' }] });
+    const picture = { views: [view] } as unknown as SheetPicture;
+    const contour = { ...defaultToolParams('A'), hatchMode: 'contour' as const };
+    const few = context({ params: contour, picture, outline: { points: [[1, 1], [2, 2]], closed: false } });
+    TOOLS.areaHatch.onEnter?.(few.ctx);
+    expect(few.calls).toEqual([]);
+    const ok = context({ params: contour, picture, outline: { points: [[10, 10], [60, 10], [60, 40]], closed: false } });
+    TOOLS.areaHatch.onEnter?.(ok.ctx);
+    expect(ok.calls[0].method).toBe('addAreaHatch');
+    expect(ok.calls[0].args[2]).toMatchObject({ loop: [[10, 10], [60, 10], [60, 40]], angle: 45 });
   });
 });

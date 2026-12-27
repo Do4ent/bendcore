@@ -350,6 +350,11 @@ export function drawingRibbon(t: Translate, s: DrawingRibbonState, a: DrawingRib
       groups: [
         { id: 'surface', label: t('ribbon.group.surface'), items: [tool('roughness'), tool('tolerance'), tool('datum')] },
         { id: 'positions', label: t('ribbon.group.positions'), items: [tool('balloon')] },
+        {
+          id: 'centers',
+          label: t('ribbon.group.centers'),
+          items: [tool('centerMark'), tool('centerAxis'), tool('centerPitch'), tool('centerHide'), tool('areaHatch')],
+        },
       ],
     },
     {

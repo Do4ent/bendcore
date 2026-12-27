@@ -299,6 +299,22 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
             auto cg = findCenterGeometry(src, frames[v.id]);
             if (!cg) return Error{cg.error().code, "sheet '" + sd.id + "', view '" + v.id + "': " + cg.error().message};
             cv.centers = std::move(cg).value();
+            // Automatic marks and axes that the user hid (ViewDef::centerSuppressed, format v7): by the face or edge that made them.
+            if (!v.centerSuppressed.empty()) {
+                std::set<std::uint32_t> hiddenFaces, hiddenEdges;
+                for (const modeling::TopoReference& r : v.centerSuppressed) {
+                    ModelRef mr;
+                    mr.kind = r.kind == modeling::ElementKind::Face ? annotations::RefKind::Face : annotations::RefKind::Edge;
+                    mr.persistent = r;
+                    const auto rb = annotations::rebindRef(mr, binding);
+                    if (!rb.ok) {
+                        report.dangling.push_back(sd.id + "/" + v.id + ": hidden centre line: reference is broken: " + rb.detail);
+                        continue;
+                    }
+                    (r.kind == modeling::ElementKind::Face ? hiddenFaces : hiddenEdges).insert(mr.index);
+                }
+                suppressCenters(cv.centers, hiddenFaces, hiddenEdges);
+            }
         }
         // Условная резьба модели (ГОСТ 2.311): ортогональные виды и разрезы; аксонометрия
         // (ГОСТ 2.317) — эллипс наружного диаметра; выносной элемент — изображение резьбы

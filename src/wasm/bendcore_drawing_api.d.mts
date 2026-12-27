@@ -112,6 +112,8 @@ export interface ViewInfo {
   springs: boolean;
   /** Material symbol of the section figures set by hand (ГОСТ 2.306); null — by the part material. */
   hatchMaterial: HatchMaterial | null;
+  /** Automatic centre marks and axes hidden by the user in this view (format v7). */
+  centerSuppressed: number;
   /** Section views: material symbols drawn (by part or by hand). */
   hatchMaterialsShown?: HatchMaterial[];
   /** flat: rotation of the flat pattern in the view plane (0, 90, 180, 270 degrees). */
@@ -234,6 +236,35 @@ export interface HoleNotesInfo {
   state: 'ok' | 'dangling' | null;
   /** Texts of the notes, one per group of identical holes ("2 отв. ⌀6,6"). */
   notes?: string[];
+}
+export type CenterKind = 'mark' | 'axisEdges' | 'axisPoints' | 'pitchCircle' | 'free';
+/** Manual centre line (format v7). */
+export interface CenterItemInfo {
+  id: string;
+  view: string;
+  kind: CenterKind;
+  layer: string;
+  radius: number | null;
+  state: 'ok' | 'dangling' | null;
+  /** Free axis: its two end points on the sheet (mm); the editor drags them. */
+  points?: Point[];
+}
+/** Hatching of an area of a view (format v7). */
+export interface AreaHatchInfo {
+  id: string;
+  view: string;
+  angle: number;
+  /** true: a free contour; false: the closed area of a seed point that follows the model. */
+  free: boolean;
+  spacing: number | null;
+  material: HatchMaterial | null;
+  layer: string;
+  state: 'ok' | 'dangling' | null;
+  /** Area of the region, mm2 of the model in the view plane, and the pitch used on the sheet, mm. */
+  area?: number;
+  usedSpacing?: number;
+  /** Free contour: its vertices on the sheet (mm); the editor drags them. */
+  points?: Point[];
 }
 export interface GeneralTolerancesInfo {
   linear: 'f' | 'm' | 'c' | 'v';
@@ -370,6 +401,9 @@ export interface SheetInfo {
   /** Format v5: coordinate tables, simplified hole notes, general tolerances line of the technical requirements. */
   coordinateTables: CoordinateTableInfo[];
   holeNotes: HoleNotesInfo[];
+  /** Format v7: manual centre lines and the hatching of an area of a view. */
+  centerItems: CenterItemInfo[];
+  areaHatches: AreaHatchInfo[];
   generalTolerances: GeneralTolerancesInfo | null;
   underlays: UnderlayInfo[];
   name?: string;
@@ -705,6 +739,12 @@ export class DrawingHandle {
   addHoleTable(sheet: string, view: string, spec?: HoleTableSpec): EditResult & { id: string };
   addCoordinateTable(sheet: string, view: string, picks: number[], options?: { id?: string; caption?: string; decimals?: number }): EditResult & { id: string };
   addHoleNotes(sheet: string, view: string, spec?: { id?: string; faceEdge?: number | null; decimals?: number; threadTolerance?: string }): EditResult & { id: string };
+  addCenterItem(sheet: string, view: string, spec: { id?: string; kind: CenterKind; picks?: number[]; points?: Point[]; radius?: number | null; layer?: string }): EditResult & { id: string };
+  setCenterItem(sheet: string, id: string, changes: { radius?: number | null; layer?: string; points?: Point[]; point?: { index: 0 | 1; at: Point } }): EditResult;
+  hideCenter(sheet: string, view: string, spec: { at: Point }): EditResult & { hidden: 'mark' | 'axis' };
+  showCenters(sheet: string, view?: string): EditResult & { restored: number };
+  addAreaHatch(sheet: string, view: string, spec: { id?: string; at?: Point; loop?: Point[]; angle?: number; spacing?: number | null; material?: HatchMaterial | null; layer?: string }): EditResult & { id: string };
+  setAreaHatch(sheet: string, id: string, changes: { angle?: number; spacing?: number | null; material?: HatchMaterial | null; layer?: string; point?: { index: number; at: Point } }): EditResult;
   setHoleTable(sheet: string, id: string, changes: HoleTableSpec): EditResult;
   undo(): EditResult & { label: string; history: HistoryInfo };
   redo(): EditResult & { label: string; history: HistoryInfo };
