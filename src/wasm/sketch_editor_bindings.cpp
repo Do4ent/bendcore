@@ -46,6 +46,7 @@
 #include <gp_Pln.hxx>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 #include <cstdio>
 #include <optional>
@@ -722,7 +723,33 @@ struct Converted {
 // curves) keep their definitions with renumbered points; hidden poles and points of groups never
 // become data points. A tool that ties such an entity internally (offset of a spline through
 // points) throws std::logic_error, reported as a diagnosed error.
-Converted toData(const Built& b, const m::SketchData& original) {
+// What a move, rotate or scale changed in place: pinned points that took a new position (their
+// coordinates are written as numbers) and dimensions whose value changed (their expressions follow).
+struct TransformInfo {
+    std::set<s2::Id> movedPoints;
+    std::map<int, m::SketchEditResult::ValueChange> valueChanges;  // by constraint tag
+};
+
+bool isNumberText(const std::string& text) {
+    const char* begin = text.c_str();
+    char* end = nullptr;
+    std::strtod(begin, &end);
+    if (end == begin) return false;
+    while (*end == ' ') ++end;
+    return *end == '\0';
+}
+
+// The expression of a dimension after `v * factor + offset`: a plain number gets the new number, any
+// other expression is wrapped so that it still follows its parameters.
+std::string transformedExpression(const std::string& expr, double newValue, const m::SketchEditResult::ValueChange& vc) {
+    if (isNumberText(expr)) return num(newValue);
+    std::string out = "(" + expr + ")";
+    if (vc.factor != 1.0) out += "*" + num(vc.factor);
+    if (vc.offset != 0.0) out += (vc.offset < 0 ? "-" : "+") + num(std::abs(vc.offset));
+    return out;
+}
+
+Converted toData(const Built& b, const m::SketchData& original, const TransformInfo* transform = nullptr) {
     Converted out;
     const s2::Sketch& s = b.bs.sketch();
     const std::size_t np = original.points.size(), ng = original.geometry.size();
@@ -740,7 +767,7 @@ Converted toData(const Built& b, const m::SketchData& original) {
         const auto p = s.point(sid);
         m::SketchPointDef def;
         if (id < np) def = original.points[id];
-        if (id >= np || !b.pinned[id]) {
+        if (id >= np || !b.pinned[id] || (transform && transform->movedPoints.count(sid))) {
             def.x = num(p.x);
             def.y = num(p.y);
         }
@@ -875,6 +902,10 @@ Converted toData(const Built& b, const m::SketchData& original) {
         } else {
             def.type = typeOf(info.kind);
             def.value = num(info.value);
+        }
+        if (transform && k > 0) {
+            auto vc = transform->valueChanges.find(tag);
+            if (vc != transform->valueChanges.end()) def.value = transformedExpression(def.value, info.value, vc->second);
         }
         def.driven = !info.driving;
         def.a = def.b = def.c = -1;
@@ -1079,6 +1110,7 @@ val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
 
         k::Result<m::SketchEditResult> r = k::Result<m::SketchEditResult>::failure(k::ErrorCode::InvalidInput, "");
         std::optional<m::AutoConstrainResult> autoResult;
+        TransformInfo transform;
         if (name == "trim" || name == "extend") {
             const auto e = entityArg(b, tool["entity"], ng, "tool.entity");
             const m::Point2 pick = xyArg(tool["pick"], "tool.pick");
@@ -1124,6 +1156,65 @@ val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
             }
             po.constrain = constrain;
             r = m::addPolygon(bs, po);
+        } else if (name == "move" || name == "copy" || name == "rotate" || name == "scale") {
+            m::TransformOptions to;
+            const bool isCopy = name == "copy" || optionalBool(tool, "copy", false, "tool");
+            to.copy = isCopy;
+            if (name == "move" || name == "copy") {
+                to.mode = m::TransformMode::Translate;
+                to.vector = xyArg(tool["vector"], "tool.vector");
+            } else if (name == "rotate") {
+                to.mode = m::TransformMode::Rotate;
+                to.center = xyArg(tool["center"], "tool.center");
+                to.angleDegrees = numberArg(tool, "angle");
+            } else {
+                to.mode = m::TransformMode::Scale;
+                to.center = xyArg(tool["center"], "tool.center");
+                to.factor = numberArg(tool, "factor");
+            }
+            if (present(tool["count"])) to.copies = requireInt(tool["count"], "tool.count");
+            to.keepRelations = optionalBool(tool, "keepRelations", !isCopy, "tool");
+            const auto list = entityList(b, tool["entities"], ng, "tool.entities");
+            // Entities whose geometry the transformation cannot carry: texts, blocks, derived curves,
+            // projected edges, curves of groups, and everything built by formulas on hidden poles.
+            std::set<m::SketchEntityId> groupCurves;
+            for (const auto& [gid, ge] : b.groupEntity) groupCurves.insert(ge);
+            for (m::SketchEntityId e : list) {
+                if (groupCurves.count(e)) {
+                    throw InputError("tool.entities: a curve of a block, text or derived curve cannot be transformed on its own; transform the whole group");
+                }
+                for (std::size_t g = 0; g < ng; ++g) {
+                    if (b.geometryEntity[g] != e) continue;
+                    const m::SketchGeometryDef& def = data.geometry[g];
+                    using GT = m::SketchGeometryType;
+                    if (def.projection >= 0) throw InputError("tool.entities: a projected model edge follows the model and cannot be transformed");
+                    if (def.type == GT::Text || def.type == GT::BlockInstance || def.type == GT::Derived) {
+                        throw InputError("tool.entities: texts, block instances and derived curves cannot be transformed");
+                    }
+                    if (def.type == GT::Conic || def.type == GT::Parabola) {
+                        throw InputError("tool.entities: a conic or a parabola is defined by its construction points and cannot be transformed yet");
+                    }
+                    if (def.type == GT::InterpolatedSpline && (to.mode != m::TransformMode::Translate || to.copy)) {
+                        throw InputError("tool.entities: a spline through points can only be moved (its tangent directions and hidden poles are not transformed)");
+                    }
+                }
+            }
+            for (const auto& ip : b.interpolations) {
+                if (std::find(list.begin(), list.end(), ip.entity) != list.end()) {
+                    to.extraPoints.insert(to.extraPoints.end(), ip.through.begin(), ip.through.end());
+                }
+            }
+            r = m::transformEntities(bs, list, to);
+            if (r && !to.copy) {
+                for (s2::Id p : r.value().moved) transform.movedPoints.insert(p);
+                for (const auto& vc : r.value().valueChanges) transform.valueChanges[vc.constraint] = vc;
+                // The relations that stay tie the moved entities to the rest of the sketch: solve again.
+                const s2::Report after = solve(b, std::nullopt);
+                if (!after.converged || !after.conflicting.empty()) {
+                    return failure("InvalidInput", "after '" + name + "' the remaining constraints conflict (status " + after.status +
+                                                       "); transform without relations");
+                }
+            }
         } else if (name == "auto-constrain" || name == "auto-dimension") {
             k::Result<m::AutoConstrainResult> ar = k::Result<m::AutoConstrainResult>::failure(k::ErrorCode::InvalidInput, "");
             if (name == "auto-constrain") {
@@ -1146,12 +1237,12 @@ val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
         } else {
             throw InputError("unknown tool '" + name +
                              "' (trim, extend, offset, mirror, linear-pattern, circular-pattern, fillet, chamfer, polygon, "
-                             "auto-constrain, auto-dimension, make-block, insert-block, explode-block)");
+                             "move, copy, rotate, scale, auto-constrain, auto-dimension, make-block, insert-block, explode-block)");
         }
         if (!r) return failure(r.error());
         Converted c;
         try {
-            c = toData(b, data);
+            c = toData(b, data, &transform);
         } catch (const std::logic_error& e) {
             return failure("InvalidInput", std::string("the result of '") + name + "' cannot be stored in the sketch: " + e.what());
         }
@@ -1189,6 +1280,9 @@ val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
         if (res.dimension != 0) {
             auto it = c.constraintMap.find(res.dimension);
             if (it != c.constraintMap.end()) o.set("dimension", it->second);
+        }
+        if (name == "move" || name == "copy" || name == "rotate" || name == "scale") {
+            o.set("droppedConstraints", static_cast<int>(res.dropped.size()));
         }
         if (autoResult) {
             o.set("dof", autoResult->dof);

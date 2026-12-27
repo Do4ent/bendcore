@@ -9,6 +9,7 @@ import type { RibbonCommand, RibbonTab } from '../../app/ribbonModel';
 import { DRAW_TOOLS } from './drawTools';
 import { EDIT_COMMANDS } from './sketchEditCommands';
 import type { SketchEditCommand } from './sketchEditCommands';
+import { TRANSFORM_COMMANDS, type SketchTransformCommand } from './sketchTransform';
 
 export const EDIT_TOOLS = ['trim', 'extend', 'fillet', 'chamfer'] as const;
 export const DIMENSION_TOOLS = ['dimension', 'regions'] as const;
@@ -65,7 +66,11 @@ export const SKETCH_TOOL_ICONS: Record<SketchRibbonTool, string> = {
 };
 
 /** Icon of each editing command of the group "Копирование и смещение". */
-export const EDIT_COMMAND_ICONS: Record<SketchEditCommand, string> = {
+export const EDIT_COMMAND_ICONS: Record<SketchEditCommand | SketchTransformCommand, string> = {
+  move: 'sketch-move',
+  copy: 'sketch-copy',
+  rotate: 'sketch-rotate',
+  scale: 'sketch-scale',
   offset: 'sketch-offset',
   mirror: 'sketch-mirror',
   linear: 'sketch-pattern',
@@ -88,7 +93,7 @@ export interface SketchRibbonState {
   /** the sketch has blocks to insert */
   hasBlocks?: boolean;
   /** the editing command whose parameter block is open (null: none) */
-  editCommand?: SketchEditCommand | null;
+  editCommand?: SketchEditCommand | SketchTransformCommand | null;
   /** the selection holds curves that can be switched between regular and construction */
   canToggleConstruction?: boolean;
   /** the dynamic mirror is on: shapes drawn are mirrored at once */
@@ -109,7 +114,7 @@ export interface SketchRibbonActions {
   makeBlock(): void;
   explodeBlock(): void;
   /** Opens the parameter block of an editing command (a second click closes it). */
-  setEditCommand(command: SketchEditCommand): void;
+  setEditCommand(command: SketchEditCommand | SketchTransformCommand): void;
   /** Switches the selected curves between regular and construction. */
   toggleConstruction(): void;
   /** Turns the dynamic mirror on (axis: the selected line) or off. */
@@ -173,6 +178,20 @@ export function sketchRibbon(t: Translate, s: SketchRibbonState, a: SketchRibbon
               onClick: a.toggleDynamicMirror,
             },
           ]),
+        },
+        {
+          id: 'transform',
+          label: t('ribbon.group.sketchTransform'),
+          items: TRANSFORM_COMMANDS.map((k) => ({
+            id: `cmd-${k}`,
+            testId: `sketch-cmd-${k}`,
+            icon: EDIT_COMMAND_ICONS[k],
+            label: t(`sketch.cmd.${k}`),
+            tip: t(`ribbon.tip.sketchCmd.${k}`),
+            active: s.editCommand === k,
+            className: s.editCommand === k ? 'sk-active' : undefined,
+            onClick: () => a.setEditCommand(k),
+          })),
         },
         {
           id: 'dimensions',

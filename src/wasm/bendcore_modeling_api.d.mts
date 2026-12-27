@@ -335,6 +335,15 @@ export type SketchTool =
   | { name: 'mirror'; entities: number[]; axis: number; constrain?: boolean }
   | { name: 'linear-pattern'; entities: number[]; step: [number, number]; count: number; constrain?: boolean }
   | { name: 'circular-pattern'; entities: number[]; center: number; count: number; angle: number; constrain?: boolean }
+  /** Move, copy, rotate, scale entities (lines, circles, arcs, ellipses, elliptical arcs, B-splines; a spline through
+   * points only moves). In place (`move`, or `copy: false`) the relations are kept by default: lengths scale with
+   * `scale`, horizontal/vertical swap at 90 degrees, angle dimensions follow; with `keepRelations: false` every
+   * constraint of the entities is dropped (`droppedConstraints`). Copies (`copy` tool or `copy: true`, `count` of them,
+   * copy k at k times the vector / angle, factor^k) are free unless `keepRelations: true`. */
+  | { name: 'move'; entities: number[]; vector: [number, number]; keepRelations?: boolean }
+  | { name: 'copy'; entities: number[]; vector: [number, number]; count?: number; keepRelations?: boolean }
+  | { name: 'rotate'; entities: number[]; center: [number, number]; /** degrees, counter-clockwise */ angle: number; copy?: boolean; count?: number; keepRelations?: boolean }
+  | { name: 'scale'; entities: number[]; center: [number, number]; /** > 0, not 1 */ factor: number; copy?: boolean; count?: number; keepRelations?: boolean }
   | { name: 'fillet'; a: number; b: number; radius: number }
   | { name: 'chamfer'; a: number; b: number; d1: number; d2: number }
   /** regular polygon about a construction circle; inscribed: radius = circumradius, rotation = angle of the first vertex;
@@ -369,6 +378,7 @@ export interface SketchEditOutcome {
   kinds?: { kind: string; count: number }[];
   /** make-block, insert-block, explode-block */
   block?: number;
+  /** make-block, move, copy, rotate, scale: constraints removed from the sketch */
   droppedConstraints?: number;
 }
 

@@ -32,6 +32,7 @@ import { DRAW_TOOLS, DrawError, DrawTool, KernelDrawTool, PICK_COUNT, PICK_HINTS
 import { pickBodyElement } from './projectPick';
 import { chainFrom, circularStep, ensureAxisLine, ensureOrigin, gridOffsets, orderChain } from './sketchEditCommands';
 import type { SketchEditCommand } from './sketchEditCommands';
+import { buildTransformTool, defaultKeepRelations, isTransformCommand, transformableEntities, vectorBetween, type SketchTransformCommand } from './sketchTransform';
 import { constraintCaption, definitionCaption, describeConstraint } from './sketchLabels';
 import { useI18n } from '../../app/i18n';
 import { kernelMessageLine, localizeKernelError } from '../../app/kernelMessages';
@@ -227,7 +228,12 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
   const [offsetBoth, setOffsetBoth] = useState(false);
   const [offsetCorners, setOffsetCorners] = useState<'extend' | 'round'>('extend');
   // Ribbon editing commands (sketchEditCommands.ts): the open command and its options.
-  const [editCommand, setEditCommand] = useState<SketchEditCommand | null>(null);
+  const [editCommand, setEditCommand] = useState<SketchEditCommand | SketchTransformCommand | null>(null);
+  // Transformation commands (sketchTransform.ts): where the vector / centre comes from, copies, relations.
+  const [xfVector, setXfVector] = useState<'values' | 'points'>('values');
+  const [xfCenter, setXfCenter] = useState<'origin' | 'point' | 'values'>('origin');
+  const [xfCopy, setXfCopy] = useState(false);
+  const [xfKeep, setXfKeep] = useState(true);
   const [wholeChain, setWholeChain] = useState(true);
   const [cmdConstrain, setCmdConstrain] = useState(true);
   const [mirrorAxis, setMirrorAxis] = useState<'line' | 'x' | 'y'>('line');
@@ -238,6 +244,13 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
   const [dynamicAxis, setDynamicAxis] = useState<number | null>(null);
   const [params, setParams] = useState({
     filletRadius: '5',
+    xfDx: '10',
+    xfDy: '0',
+    xfAngle: '90',
+    xfFactor: '2',
+    xfCount: '1',
+    xfCx: '0',
+    xfCy: '0',
     chamfer1: '5',
     chamfer2: '5',
     offset: '5',
@@ -1129,7 +1142,13 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
       setEditCommand: (k) => {
         const same = editCommand === k;
         setTool('select');
-        if (!same) setEditCommand(k);
+        if (!same) {
+          setEditCommand(k);
+          if (isTransformCommand(k)) {
+            setXfKeep(defaultKeepRelations(k));
+            setXfCopy(false);
+          }
+        }
       },
       toggleConstruction: () => void commit(toggleConstruction(data, selEntities.filter((id) => !isGroupId(id)))),
       autoConstrain: () => void runAuto('auto-constrain'),
@@ -1202,6 +1221,63 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
   };
   const lastLine = [...selEntities].reverse().find((id) => data.geometry[id - 1]?.type === 'line');
 
+  /** Runs a transformation command (move, copy, rotate, scale) on the selected curves. */
+  const runTransform = (command: SketchTransformCommand) => {
+    const cur = dataRef.current;
+    const { ok, refused } = transformableEntities(cur, selEntities.filter((id) => !isGroupId(id)), command, xfCopy || command === 'copy');
+    if (refused.length > 0) {
+      setMessage(t('sketch.transform.refused', { list: refused.join(', ') }));
+      return;
+    }
+    const sol = solutionRef.current;
+    const point = (i: number) => sol?.points[i];
+    const num = (key: keyof typeof params, what: MessageKey): number | null => numberParam(key, what);
+    let vector: [number, number] | null = null;
+    if (command === 'move' || command === 'copy') {
+      if (xfVector === 'points') {
+        const [a, b] = [point(selPoints[0]), point(selPoints[1])];
+        if (selPoints.length !== 2 || !a || !b) {
+          setMessage(t('sketch.transform.needTwoPoints'));
+          return;
+        }
+        vector = vectorBetween(a, b);
+      } else {
+        const [dx, dy] = [num('xfDx', 'sketch.what.moveX'), num('xfDy', 'sketch.what.moveY')];
+        if (dx === null || dy === null) return;
+        vector = [dx, dy];
+      }
+    }
+    let center: [number, number] | null = null;
+    if (command === 'rotate' || command === 'scale') {
+      if (xfCenter === 'origin') center = [0, 0];
+      else if (xfCenter === 'point') {
+        const a = selPoints.length === 1 ? point(selPoints[0]) : undefined;
+        if (!a) {
+          setMessage(t('sketch.cmd.needPoint'));
+          return;
+        }
+        center = [a.x, a.y];
+      } else {
+        const [cx, cy] = [num('xfCx', 'sketch.what.centerX'), num('xfCy', 'sketch.what.centerY')];
+        if (cx === null || cy === null) return;
+        center = [cx, cy];
+      }
+    }
+    const angle = command === 'rotate' ? num('xfAngle', 'sketch.what.rotateAngle') : null;
+    const factor = command === 'scale' ? num('xfFactor', 'sketch.what.factor') : null;
+    const count = command === 'copy' || xfCopy ? num('xfCount', 'sketch.what.count') : null;
+    if ((command === 'rotate' && angle === null) || (command === 'scale' && factor === null) || ((command === 'copy' || xfCopy) && count === null)) return;
+    const built = buildTransformTool({ command, entities: ok, vector, center, angle, factor, count, copy: xfCopy, keepRelations: xfKeep });
+    if ('error' in built) {
+      setMessage(t(built.error as MessageKey));
+      return;
+    }
+    void runTool(built.tool, (out) => {
+      const dropped = out.droppedConstraints ?? 0;
+      return dropped > 0 ? t('sketch.transform.dropped', { n: dropped }) : t('sketch.transform.done');
+    });
+  };
+
   /** Runs the open ribbon editing command on the selection (sketchEditCommands.ts prepares chain, axis and centre). */
   const runEditCommand = () => {
     const cur = dataRef.current;
@@ -1209,6 +1285,10 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
     if (editCommand === null) return;
     if (curves.length === 0) {
       setMessage(t('sketch.cmd.needCurves'));
+      return;
+    }
+    if (isTransformCommand(editCommand)) {
+      runTransform(editCommand);
       return;
     }
     if (editCommand === 'offset') {
@@ -1565,10 +1645,61 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
                   {angleMode === 'step' ? paramField('angle', t('sketch.angleStep')) : paramField('angleTotal', t('sketch.cmd.angleTotal'))}
                 </>
               )}
-              <label className="sk-check">
-                <input type="checkbox" checked={cmdConstrain} data-testid="sketch-cmd-constrain" onChange={(e) => setCmdConstrain(e.target.checked)} />
-                {t('sketch.cmd.constrain')}
-              </label>
+              {isTransformCommand(editCommand) && (
+                <>
+                  {(editCommand === 'move' || editCommand === 'copy') && (
+                    <>
+                      <label className="sk-param">
+                        <span>{t('sketch.transform.vectorFrom')}</span>
+                        <select value={xfVector} data-testid="sketch-xf-vector-mode" onChange={(e) => setXfVector(e.target.value as 'values' | 'points')}>
+                          <option value="values">{t('sketch.transform.vector.values')}</option>
+                          <option value="points">{t('sketch.transform.vector.points')}</option>
+                        </select>
+                      </label>
+                      {xfVector === 'values' && (
+                        <>
+                          {paramField('xfDx', t('sketch.transform.dx'))}
+                          {paramField('xfDy', t('sketch.transform.dy'))}
+                        </>
+                      )}
+                    </>
+                  )}
+                  {(editCommand === 'rotate' || editCommand === 'scale') && (
+                    <>
+                      <label className="sk-param">
+                        <span>{t('sketch.transform.center')}</span>
+                        <select value={xfCenter} data-testid="sketch-xf-center-mode" onChange={(e) => setXfCenter(e.target.value as 'origin' | 'point' | 'values')}>
+                          <option value="origin">{t('sketch.cmd.center.origin')}</option>
+                          <option value="point">{t('sketch.cmd.center.point')}</option>
+                          <option value="values">{t('sketch.transform.center.values')}</option>
+                        </select>
+                      </label>
+                      {xfCenter === 'values' && (
+                        <>
+                          {paramField('xfCx', t('sketch.transform.cx'))}
+                          {paramField('xfCy', t('sketch.transform.cy'))}
+                        </>
+                      )}
+                      {editCommand === 'rotate' ? paramField('xfAngle', t('sketch.transform.angle')) : paramField('xfFactor', t('sketch.transform.factor'))}
+                      <label className="sk-check">
+                        <input type="checkbox" checked={xfCopy} data-testid="sketch-xf-copy" onChange={(e) => setXfCopy(e.target.checked)} />
+                        {t('sketch.transform.makeCopies')}
+                      </label>
+                    </>
+                  )}
+                  {(editCommand === 'copy' || xfCopy) && paramField('xfCount', t('sketch.transform.count'))}
+                  <label className="sk-check">
+                    <input type="checkbox" checked={xfKeep} data-testid="sketch-xf-keep" onChange={(e) => setXfKeep(e.target.checked)} />
+                    {t('sketch.transform.keepRelations')}
+                  </label>
+                </>
+              )}
+              {!isTransformCommand(editCommand) && (
+                <label className="sk-check">
+                  <input type="checkbox" checked={cmdConstrain} data-testid="sketch-cmd-constrain" onChange={(e) => setCmdConstrain(e.target.checked)} />
+                  {t('sketch.cmd.constrain')}
+                </label>
+              )}
               <button type="button" data-testid="sketch-cmd-apply" onClick={runEditCommand}>
                 {t('sketch.cmd.apply')}
               </button>
