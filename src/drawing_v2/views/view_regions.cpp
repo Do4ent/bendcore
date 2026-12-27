@@ -113,7 +113,8 @@ Result<ViewRegion> regionAtPoint(const std::vector<ViewEdge>& edges, Point2 seed
     }
     if (segs.empty()) return R::failure(ErrorCode::InvalidInput, "area hatching: the view has no visible edges");
     const double diag = std::hypot(maxX - minX, maxY - minY);
-    const double eps = 1e-6 * std::max(1.0, diag);
+    // HLR leaves gaps up to ~1e-4 mm where a fillet meets a plane (the fillet edge ends 1e-4 short): they are closed.
+    const double eps = std::max(1e-3, 1e-5 * diag);
     std::erase_if(segs, [&](const Seg& s) { return len(minus(s.b, s.a)) < eps; });
     if (segs.empty()) return R::failure(ErrorCode::InvalidInput, "area hatching: the view has no visible edges");
     for (const Seg& s : segs) {
