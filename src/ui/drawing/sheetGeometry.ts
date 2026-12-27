@@ -147,7 +147,8 @@ export type Tool =
   | 'centerAxis'
   | 'centerPitch'
   | 'centerHide'
-  | 'areaHatch';
+  | 'areaHatch'
+  | 'modelItems';
 
 /** Level-2 dimension tools (format v5) and the number of edges each needs, all on one view. */
 export const LEVEL2_PICKS = {
@@ -175,7 +176,7 @@ export function isRangeTool(tool: Tool): tool is RangeTool {
   return tool in LEVEL2_RANGE;
 }
 /**
- * Manual centre lines (format v7): the centre mark takes one circle or arc, the axis two edges (between edges or
+ * Manual centre lines (format v8): the centre mark takes one circle or arc, the axis two edges (between edges or
  * through points; a free axis is two clicks on the sheet), the centre circle three or more circles or arcs, sent with the button or Enter.
  */
 export const CENTER_PICKS = { centerMark: 1, centerAxis: 2 } as const;

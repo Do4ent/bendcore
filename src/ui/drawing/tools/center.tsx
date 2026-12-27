@@ -1,4 +1,4 @@
-// Tools of the manual centre lines (format v7; docs/ui/DRAWING_UI.md, "Centre lines and hatching"): the centre mark of a circle or arc,
+// Tools of the manual centre lines (format v8; docs/ui/DRAWING_UI.md, "Centre lines and hatching"): the centre mark of a circle or arc,
 // the axis (between edges, through points or free), the circle of centres, and the hiding of an automatic centre line.
 
 import React from 'react';

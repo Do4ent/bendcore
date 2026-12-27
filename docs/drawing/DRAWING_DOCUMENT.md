@@ -394,8 +394,8 @@ redo with the model» в `tests/wasm/drawing_document.test.mjs`). Сам док�
 
 ## Формат файла
 
-JSON, `"format": "bendcore-drawing"`, `"version": 7` (`DrawingDocument::kFormatVersion`).
-Версия 7 — ручные осевые линии и штриховка области (константа `ser::kFmtManualCenters`, номер при слиянии назначает проверяющий): у листа `centerItems` (`id`, `view`, `kind`: `mark`/`axisEdges`/`axisPoints`/`pitchCircle`/`free`, `refs`, `free`, `radius`, `layer`) и `areaHatches` (`id`, `view`, `angleDeg`, `seed` `{anchor, dx, dy}` или `loop`, `spacing`, `material`, `layer`), у вида `centerSuppressed` (ссылки на грани и рёбра). Читатель отвечает «… need format version 7» на ключи v7 в файле старше; файл новее `kFormatVersion` отклоняется.
+JSON, `"format": "bendcore-drawing"`, `"version": 8` (`DrawingDocument::kFormatVersion`).
+Версия 8 — ручные осевые линии и штриховка области (константа `ser::kFmtManualCenters`, номер при слиянии назначает проверяющий): у листа `centerItems` (`id`, `view`, `kind`: `mark`/`axisEdges`/`axisPoints`/`pitchCircle`/`free`, `refs`, `free`, `radius`, `layer`) и `areaHatches` (`id`, `view`, `angleDeg`, `seed` `{anchor, dx, dy}` или `loop`, `spacing`, `material`, `layer`), у вида `centerSuppressed` (ссылки на грани и рёбра). Читатель отвечает «… need format version 8» на ключи v7 в файле старше; файл новее `kFormatVersion` отклоняется.
 Версия 5 — размеры уровня 2: типы `chamfer`, `arcLength`, `circleDistance`, `ordinate`, `taper`, `slope` и
 необязательные поля размера `half`, `circleMode` (`centers`/`nearest`/`farthest`), `arrows`
 (`auto`/`inside`/`outside`), `textPlacement` (`auto`/`between`/`extension`/`shelf`), `ordinateY`,
@@ -451,6 +451,12 @@ JSON, `"format": "bendcore-drawing"`, `"version": 7` (`DrawingDocument::kFormatV
    "roughnessRemainder": {"method": "materialRemoval", "value": "6,3"},
    "technicalRequirements": ["Острые кромки притупить."], "partsList": false}]}
 ```
+
+Формат v7 (W2-5; именованная константа `DrawingDocument::kFmtModelItems`, при слиянии получает следующий свободный номер):
+у размера необязательное поле `"source": {"kind", "nodeId", "key"}` — элемент модели, из которого размер получен
+(`docs/drawing/ANNOTATIONS.md`, «Элементы модели на чертеже»), у листа — `"completeness": {"ignored": [операции]}`. Оба поля
+пишутся только когда непусты, файл без них остаётся читаемым прежними версиями; файл с ними и номером ниже 7 отклоняется с
+сообщением «source needs format version 7». Читатель принимает версии 1–8.
 
 Необязательные поля вида (версия формата не меняется, прежние файлы читаются): местные разрезы
 `"localSections": [{"points": [[33, 1], [47, 1], [47, 7], [33, 7]], "spline": false, "depth": 15}]`

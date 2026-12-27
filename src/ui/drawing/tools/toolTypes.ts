@@ -31,14 +31,19 @@ export interface ToolParams {
   localSpline: boolean;
   threadTol: string;
   threadLeader: boolean;
-  /** Manual centre lines (format v7): how the axis is made and the radius typed (empty - from the edge). */
+  /** Manual centre lines (format v8): how the axis is made and the radius typed (empty - from the edge). */
   centerAxisMode: 'edges' | 'points' | 'free';
   centerRadius: string;
-  /** Area hatching (format v7): seed point or free contour, angle, pitch (empty - by the area), material mark (empty - metal). */
+  /** Area hatching (format v8): seed point or free contour, angle, pitch (empty - by the area), material mark (empty - metal). */
   hatchMode: 'seed' | 'contour';
   hatchAngle: string;
   hatchSpacing: string;
   hatchMaterial: '' | 'metal' | 'nonmetal' | 'wood' | 'glass' | 'concrete' | 'liquid';
+  /** Model items panel: automatic dimensioning of a view (W2-5). */
+  autoOverall: boolean;
+  autoHoles: boolean;
+  autoHoleNotes: boolean;
+  autoPositions: 'ordinate' | 'table' | 'none';
 }
 
 export function defaultToolParams(datumDefault: string): ToolParams {
@@ -65,6 +70,10 @@ export function defaultToolParams(datumDefault: string): ToolParams {
     hatchAngle: '45',
     hatchSpacing: '',
     hatchMaterial: '',
+    autoOverall: true,
+    autoHoles: true,
+    autoHoleNotes: false,
+    autoPositions: 'ordinate',
   };
 }
 

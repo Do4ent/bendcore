@@ -1,4 +1,4 @@
-// Manual centre lines and area hatching (format v7) in the drawing editor end to end (docs/ui/DRAWING_UI.md,
+// Manual centre lines and area hatching (format v8) in the drawing editor end to end (docs/ui/DRAWING_UI.md,
 // "Осевые линии и штриховка области"). Bracket (tests/wasm/fixtures/bracket.part.json: base 60 x 8, width 30,
 // hole d = 8 at x = hx = 40), top view V2:
 //  - «Скрыть осевую» takes the automatic mark of the hole away, «Вернуть осевые вида» brings it back;

@@ -299,7 +299,7 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
             auto cg = findCenterGeometry(src, frames[v.id]);
             if (!cg) return Error{cg.error().code, "sheet '" + sd.id + "', view '" + v.id + "': " + cg.error().message};
             cv.centers = std::move(cg).value();
-            // Automatic marks and axes that the user hid (ViewDef::centerSuppressed, format v7): by the face or edge that made them.
+            // Automatic marks and axes that the user hid (ViewDef::centerSuppressed, format v8): by the face or edge that made them.
             if (!v.centerSuppressed.empty()) {
                 std::set<std::uint32_t> hiddenFaces, hiddenEdges;
                 for (const modeling::TopoReference& r : v.centerSuppressed) {

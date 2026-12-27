@@ -1,4 +1,4 @@
-// Hatching of a closed area of a view (format v7; GOST 2.306): the area of a seed point (the closed region of the visible edges
+// Hatching of a closed area of a view (format v8; GOST 2.306): the area of a seed point (the closed region of the visible edges
 // of the view, rebuilt at every update) or a free contour; angle, pitch, the material mark (table 1) and the layer.
 
 #include "item_kind.hpp"

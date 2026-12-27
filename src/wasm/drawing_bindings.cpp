@@ -35,6 +35,7 @@ EMSCRIPTEN_BINDINGS(bendcore_drawing) {
     dw::register_dimensions_edit();
     dw::register_tables();
     dw::register_center_items();
+    dw::register_model_items();
     dw::register_history();
     dw::register_specification();
     dw::register_export();

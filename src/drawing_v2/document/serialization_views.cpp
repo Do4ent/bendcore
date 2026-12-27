@@ -35,7 +35,7 @@ json viewToJson(const ViewDef& v) {
     if (!v.bearings) jv["bearings"] = false;
     if (v.fasteners) jv["fasteners"] = true;  // v6
     if (v.springs) jv["springs"] = true;      // v6
-    if (!v.centerSuppressed.empty()) {        // v7 (kFmtManualCenters)
+    if (!v.centerSuppressed.empty()) {        // v8 (kFmtManualCenters)
         json cs = json::array();
         for (const modeling::TopoReference& r : v.centerSuppressed) cs.push_back(refJson(r));
         jv["centerSuppressed"] = std::move(cs);

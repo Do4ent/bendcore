@@ -1,4 +1,4 @@
-// Manual centre lines of a view (format v7; GOST 2.303 table 1, GOST 2.305): the centre mark of a circle or arc of any sweep, the axis
+// Manual centre lines of a view (format v8; GOST 2.303 table 1, GOST 2.305): the centre mark of a circle or arc of any sweep, the axis
 // between two edges, the axis through two points, the circle of centres through three or more centres, a free axis.
 // The lines are drawn by renderCenterLines, like the automatic ones.
 

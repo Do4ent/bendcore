@@ -1,4 +1,4 @@
-// Drawing WebAssembly module: manual centre lines and area hatching (format v7; docs/ui/DRAWING_UI.md, "Centre lines and
+// Drawing WebAssembly module: manual centre lines and area hatching (format v8; docs/ui/DRAWING_UI.md, "Centre lines and
 // hatching").
 
 #include "drawing_internal.hpp"

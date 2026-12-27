@@ -23,7 +23,7 @@ namespace ser {
 
 // Format version that introduced manual centre lines, the area hatching and ViewDef::centerSuppressed. The merge takes the next
 // free number: only this constant (and kFormatVersion) change.
-inline constexpr int kFmtManualCenters = 7;
+inline constexpr int kFmtManualCenters = 8;
 
 
 struct ParseFailure {

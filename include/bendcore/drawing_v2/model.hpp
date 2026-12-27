@@ -9,6 +9,7 @@
 
 #include <array>
 #include <map>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -86,9 +87,54 @@ struct Entity {
     LineType lineType = LineType::SolidThick;
 };
 
+// Слой чертежа. Поля после aciColor имеют значения по умолчанию, которые воспроизводят вывод
+// прежних писателей: Layer{name, aci} видим, печатается, толщина — по умолчанию (DXF 370 = -3).
 struct Layer {
-    std::string name;  // ASCII: буквы, цифры, '_', '-'
+    std::string name;  // ASCII: буквы, цифры, '_', '-' (кириллица — в title; в файлы не пишется)
     int aciColor = 7;  // цвет AutoCAD Color Index 1…255 (для DXF)
+    // Невидимый слой: DXF — слой заморожен (группа 70, бит 1) и цвет отрицателен (62); PDF и SVG
+    // сущности слоя не выводят.
+    bool visible = true;
+    // Непечатаемый слой: DXF — группа 290 = 0; PDF и SVG (печатные формы) сущности не выводят.
+    bool printable = true;
+    // Толщина линий слоя по умолчанию, мм (DXF — группа 370 записи слоя; сущности несут свою
+    // толщину явно, PDF и SVG берут её из типа линии).
+    std::optional<double> lineWeight = std::nullopt;
+    // Подпись для интерфейса (UTF-8, любые символы); в файлы чертежа не пишется.
+    std::string title = "";
+};
+
+// Значение атрибута вставки (DXF ATTRIB): текст в абсолютных координатах листа (не масштабируется
+// вставкой), выравнивание по левому краю и базовой линии.
+struct InsertAttribute {
+    std::string tag;   // ASCII: буквы, цифры, '_', '-'; уникален в пределах вставки
+    std::string value; // UTF-8, без управляющих символов; пустое значение не рисуется
+    Point2 position;
+    double height = 3.5;       // из kGostTextHeights
+    double rotationDeg = 0.0;
+};
+
+// Вставка блока: преобразование p' = position + R(rotationDeg)·(scaleX·x, scaleY·y).
+struct Insert {
+    std::string blockName;
+    Point2 position;
+    double rotationDeg = 0.0;
+    double scaleX = 1.0;  // ≠ 0; отрицательный — зеркало по оси X блока
+    double scaleY = 1.0;  // ≠ 0
+    std::string layer = "0";
+    std::vector<InsertAttribute> attributes;
+};
+
+// Блок: именованный набор примитивов и вставок ранее определённых блоков в собственной системе
+// координат (начало блока — (0, 0)). Слой "0" примитива блока при вставке берётся от вставки
+// (как в AutoCAD), остальные слои сохраняются.
+struct BlockDef {
+    std::string name;  // ASCII: буквы, цифры, '_', '-'; уникально без учёта регистра
+    std::vector<Entity> entities;
+    // Вложенные вставки блоков, определённых ранее (рекурсия невозможна по построению: блок
+    // может ссылаться только на уже добавленные блоки, на себя — нет). Атрибутов во вложенных
+    // вставках нет.
+    std::vector<Insert> inserts;
 };
 
 class Drawing {
@@ -103,6 +149,20 @@ public:
     Status addLayer(Layer layer);
     const std::vector<Layer>& layers() const { return layers_; }
     const Layer* findLayer(const std::string& name) const;
+    // Замена свойств существующего слоя (имя и существование проверяются как в addLayer).
+    Status setLayer(const Layer& layer);
+
+    // Блоки и вставки. Блок: имя уникально (без учёта регистра), слои примитивов существуют,
+    // примитивы проходят те же проверки, что и add; вложенные вставки — только блоков, добавленных
+    // ранее. Вставка: блок существует, слой существует, конечные значения, масштаб ≠ 0; блок с
+    // дугами, окружностями или текстом — только равномерный масштаб (|scaleX| = |scaleY|), с текстом
+    // — без зеркала (scaleX·scaleY > 0), иначе PDF и SVG не могли бы развернуть вставку точно так,
+    // как её читает CAD. Вставки выводятся после примитивов листа в порядке добавления.
+    Status addBlock(BlockDef block);
+    const std::vector<BlockDef>& blocks() const { return blocks_; }
+    const BlockDef* findBlock(const std::string& name) const;
+    Status addInsert(Insert insert);
+    const std::vector<Insert>& inserts() const { return inserts_; }
 
     // Замена параметров типа линии; проверяется на диапазоны ГОСТ 2.303.
     Status setLineTypeSpec(const LineTypeSpec& spec);
@@ -131,6 +191,8 @@ private:
     std::vector<Layer> layers_;
     std::map<LineType, LineTypeSpec> specs_;
     std::vector<Entity> entities_;
+    std::vector<BlockDef> blocks_;
+    std::vector<Insert> inserts_;
     TextFont textFont_ = TextFont::TrueType;
 };
 

@@ -29,6 +29,10 @@ add_library(bendcore_drawing_document STATIC
   src/drawing_v2/document/section_rules.cpp
   src/drawing_v2/document/history.cpp
   src/drawing_v2/document/reference_dimension_item.cpp
+  src/drawing_v2/document/model_items.cpp
+  src/drawing_v2/document/model_transfer.cpp
+  src/drawing_v2/document/autodimension.cpp
+  src/drawing_v2/document/completeness.cpp
   src/drawing_v2/document/underlay.cpp
   ${_drawing_document_items}
 )
@@ -59,6 +63,9 @@ add_executable(test_drawing_document
   tests/drawing_v2/test_drawing_document_support.cpp
   tests/drawing_v2/test_drawing_document_parts.cpp
   tests/drawing_v2/reference_kit_support.cpp
+  tests/drawing_v2/test_drawing_model_items.cpp
+  tests/drawing_v2/test_drawing_autodim.cpp
+  tests/drawing_v2/test_drawing_model_items_kits.cpp
   tests/drawing_v2/test_drawing_document_reference_kits.cpp
   tests/drawing_v2/test_drawing_document_reference_kits_phase2.cpp
   tests/modeling/reference_parts_phase1.cpp

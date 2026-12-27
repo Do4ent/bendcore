@@ -1,4 +1,4 @@
-// Manual centre lines and the hatching of an area (format v7, GOST 2.303 table 1, GOST 2.305 item 4.3, GOST 2.306):
+// Manual centre lines and the hatching of an area (format v8, GOST 2.303 table 1, GOST 2.305 item 4.3, GOST 2.306):
 // the items are bound to the model, follow its parameters, go dangling with a reason, and the export carries them.
 // Reference values are construction formulas of docs/modeling/REFERENCE_PARTS.md:
 //  - flange: N = 6 holes d = 10 on the circle BC/2 = 47.5 (first on the x axis), viewed from above (view = model xy);
@@ -300,15 +300,15 @@ TEST(DrawingDocumentManualCenters, HiddenAutomaticCentresAndTheFormat) {
     auto back = DrawingDocument::fromJson(text);
     ASSERT_TRUE(back.ok()) << back.error().message;
     EXPECT_EQ(back.value().toJson().value(), text);
-    // The keys of v7 in an older file are refused with the version in the message.
-    j["version"] = 6;
+    // The keys of v8 in an older file are refused with the version in the message.
+    j["version"] = 7;
     auto old = DrawingDocument::fromJson(j.dump());
     ASSERT_FALSE(old.ok());
-    EXPECT_NE(old.error().message.find("format version 7"), std::string::npos) << old.error().message;
+    EXPECT_NE(old.error().message.find("format version 8"), std::string::npos) << old.error().message;
     // A file from the future is refused.
     j["version"] = DrawingDocument::kFormatVersion + 1;
     EXPECT_FALSE(DrawingDocument::fromJson(j.dump()).ok());
-    // The items of v7 are refused in a v6 file as well.
+    // The items of v8 are refused in a v7 file as well.
     DrawingDocument items = oneView({0, 0, 1}, {1, 0, 0});
     CenterItem axis;
     axis.id = "C1";
@@ -317,8 +317,8 @@ TEST(DrawingDocumentManualCenters, HiddenAutomaticCentresAndTheFormat) {
     axis.free = {{0, 0}, {20, 0}};
     items.sheets()[0].centerItems.push_back(axis);
     auto ij = nlohmann::json::parse(items.toJson().value());
-    ij["version"] = 6;
+    ij["version"] = 7;
     auto oldItems = DrawingDocument::fromJson(ij.dump());
     ASSERT_FALSE(oldItems.ok());
-    EXPECT_NE(oldItems.error().message.find("format version 7"), std::string::npos) << oldItems.error().message;
+    EXPECT_NE(oldItems.error().message.find("format version 8"), std::string::npos) << oldItems.error().message;
 }

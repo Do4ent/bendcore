@@ -1,4 +1,4 @@
-// Tool of the area hatching (format v7; GOST 2.306): a click inside a closed area of a view (the area follows the model), or the
+// Tool of the area hatching (format v8; GOST 2.306): a click inside a closed area of a view (the area follows the model), or the
 // vertices of a free contour.
 
 import React from 'react';

@@ -14,7 +14,7 @@ import { translate } from '../../app/i18n';
 import type { MessageKey } from '../../app/i18n';
 import type { PictureView, SheetPicture } from '../../../wasm/bendcore_drawing_api.mjs';
 
-const ALL = ['select', 'dimension', 'chain', 'baseline', 'chamfer', 'arcLength', 'circleDistance', 'ordinate', 'taper', 'slope', 'holeNotes', 'ordinateGroup', 'coordinateTable', 'holeTable', 'roughness', 'tolerance', 'datum', 'balloon', 'thread', 'section', 'localSection', 'detail', 'centerMark', 'centerAxis', 'centerPitch', 'centerHide', 'areaHatch'];
+const ALL = ['select', 'dimension', 'chain', 'baseline', 'chamfer', 'arcLength', 'circleDistance', 'ordinate', 'taper', 'slope', 'holeNotes', 'ordinateGroup', 'coordinateTable', 'holeTable', 'roughness', 'tolerance', 'datum', 'balloon', 'thread', 'section', 'localSection', 'detail', 'modelItems', 'centerMark', 'centerAxis', 'centerPitch', 'centerHide', 'areaHatch'];
 
 interface Call {
   method: string;
@@ -150,6 +150,22 @@ describe('tools of the picked edges', () => {
     expect(ord.calls[0]).toEqual({ method: 'addDimensionGroup', args: ['S1', 'V1', [3, 4, 5], { mode: 'ordinate', axis: 'y', offset: 10 }] });
   });
 
+  test('model items: a click on a view puts the items on that view with the typed offset, a click beside the views only helps', () => {
+    const params = { ...defaultToolParams('A'), dimOffset: '12' };
+    const click = context({ params });
+    TOOLS.modelItems.onSheetClick?.(click.ctx, { x: 120, y: 120 }, view);
+    expect(click.calls[0]).toEqual({ method: 'transferModelItems', args: ['S1', { views: ['V1'], offset: 12 }] });
+    expect(click.labels[0]).toBe('Model dimensions put on view V1');
+    const beside = context();
+    TOOLS.modelItems.onSheetClick?.(beside.ctx, { x: 1, y: 1 }, null);
+    expect(beside.calls).toEqual([]);
+    expect(beside.messages[0]).toContain('Click a view');
+    // The options panel: the help and the offset.
+    render(<div>{TOOLS.modelItems.options(context().ctx)}</div>);
+    expect(screen.getByTestId('model-items-offset')).toBeTruthy();
+    expect(TOOL_ICONS.modelItems).toBe('model-items');
+  });
+
   test('the half dimension and the notation of the dimension tool go to the options only when set', () => {
     const params = { ...defaultToolParams('A'), dimHalf: true, dimNotation: 'sphere' as const };
     const { ctx, calls } = context({ params });
@@ -244,7 +260,7 @@ describe('tools of the sheet clicks', () => {
   });
 });
 
-describe('manual centre lines and area hatching (format v7)', () => {
+describe('manual centre lines and area hatching (format v8)', () => {
   test('centre mark and axis: the picks and the typed radius go to addCenterItem', () => {
     const params = { ...defaultToolParams('A'), centerRadius: '6,5' };
     const mark = context({ params });

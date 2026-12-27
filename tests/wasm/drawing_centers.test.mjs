@@ -1,5 +1,5 @@
 // Node check of bendcore_drawing_wasm: manual centre lines and the hatching of an area through the JS API
-// (format v7; docs/drawing/VIEWS.md, "Manual centre lines and area hatching"). The part is the bracket of
+// (format v8; docs/drawing/VIEWS.md, "Manual centre lines and area hatching"). The part is the bracket of
 // tests/wasm/fixtures/bracket.part.json: base 60 x 8, wall T = 8, width 30 (y -15...15), hole d = 8 at x = hx = 40.
 // Reference values are the construction formulas: the base seen from above is x 8...60 by y -15...15 without the
 // hole, 52 * 30 - pi * 4^2 = 1509.73 mm2; the polygon of the hole is within 0.01 mm of the circle, so the area
