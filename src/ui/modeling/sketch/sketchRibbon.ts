@@ -27,8 +27,16 @@ export type SketchRibbonTool =
 export const SKETCH_TOOL_ICONS: Record<SketchRibbonTool, string> = {
   select: 'select',
   line: 'sketch-line',
+  centerline: 'sketch-centerline',
   rectangle: 'sketch-rectangle',
   'rectangle-center': 'sketch-rectangle-center',
+  'rectangle-3': 'sketch-rectangle-3',
+  'rectangle-3-center': 'sketch-rectangle-3-center',
+  parallelogram: 'sketch-parallelogram',
+  slot: 'sketch-slot',
+  'slot-ends': 'sketch-slot-ends',
+  'slot-arc-3': 'sketch-slot-arc-3',
+  'slot-arc': 'sketch-slot-arc',
   circle: 'sketch-circle',
   'circle-3': 'sketch-circle-3',
   arc: 'sketch-arc',
@@ -83,6 +91,8 @@ export interface SketchRibbonState {
   editCommand?: SketchEditCommand | null;
   /** the selection holds curves that can be switched between regular and construction */
   canToggleConstruction?: boolean;
+  /** the dynamic mirror is on: shapes drawn are mirrored at once */
+  dynamicMirror?: boolean;
 }
 
 export interface SketchRibbonActions {
@@ -102,6 +112,8 @@ export interface SketchRibbonActions {
   setEditCommand(command: SketchEditCommand): void;
   /** Switches the selected curves between regular and construction. */
   toggleConstruction(): void;
+  /** Turns the dynamic mirror on (axis: the selected line) or off. */
+  toggleDynamicMirror(): void;
   /** Check boxes of the drawing modes (construction, grid snap, reference dimensions). */
   modes(): ReactNode;
 }
@@ -149,7 +161,18 @@ export function sketchRibbon(t: Translate, s: SketchRibbonState, a: SketchRibbon
             active: s.editCommand === k,
             className: s.editCommand === k ? 'sk-active' : undefined,
             onClick: () => a.setEditCommand(k),
-          })),
+          })).concat([
+            {
+              id: 'cmd-dynamic-mirror',
+              testId: 'sketch-cmd-dynamic-mirror',
+              icon: 'sketch-dynamic-mirror',
+              label: t('sketch.cmd.dynamicMirror'),
+              tip: t('ribbon.tip.sketchCmd.dynamicMirror'),
+              active: s.dynamicMirror === true,
+              className: s.dynamicMirror ? 'sk-active' : undefined,
+              onClick: a.toggleDynamicMirror,
+            },
+          ]),
         },
         {
           id: 'dimensions',

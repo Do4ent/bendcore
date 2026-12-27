@@ -90,6 +90,8 @@ export type EditorTool =
 const DERIVE_MODES = { 'derive-silhouette': 'silhouette', 'derive-section': 'section', 'derive-offset': 'offset' } as const;
 
 const isDrawTool = (t: EditorTool): t is DrawTool => (DRAW_TOOLS as string[]).includes(t);
+/** Slot tools: the parameter block holds the typed width. */
+const SLOT_TOOLS: EditorTool[] = ['slot', 'slot-ends', 'slot-arc-3', 'slot-arc'];
 const isKernelDrawTool = (t: EditorTool): t is KernelDrawTool => t === 'polygon';
 /** Tools that add constraints or dimensions to the same data (numbers of the old ones do not change). */
 const isAutomatic = (spec: SketchTool): boolean => spec.name === 'auto-constrain' || spec.name === 'auto-dimension';
@@ -232,6 +234,8 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
   const [secondDirection, setSecondDirection] = useState(false);
   const [circularCenter, setCircularCenter] = useState<'point' | 'origin'>('point');
   const [angleMode, setAngleMode] = useState<'step' | 'equal'>('step');
+  // Dynamic mirror (ribbon toggle): every shape drawn is mirrored about this line entity (null: off).
+  const [dynamicAxis, setDynamicAxis] = useState<number | null>(null);
   const [params, setParams] = useState({
     filletRadius: '5',
     chamfer1: '5',
@@ -246,6 +250,7 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
     step2Y: '15',
     count2: '2',
     sides: '6',
+    slotWidth: '',
     rho: '0.4',
     deriveDistance: '5',
     blockAngle: '0',
@@ -672,8 +677,39 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
     alignV: textAlign.v,
   });
 
+  /** Typed width of a slot: undefined (empty field) takes the width from the last pick; null: not a positive number. */
+  const typedSlotWidth = (): number | undefined | null => {
+    const raw = params.slotWidth.trim();
+    if (raw === '') return undefined;
+    const v = Number(raw);
+    if (!Number.isFinite(v) || v <= 0) {
+      setMessage(t('sketch.needNumber', { what: t('sketch.what.slotWidth') }));
+      return null;
+    }
+    return v;
+  };
+
+  /** Mirrors the shape just drawn (entities `created`) about the dynamic axis, in the same history step. */
+  const mirrorDrawn = async (created: number[], axis: number): Promise<void> => {
+    const cur = dataRef.current;
+    if (cur.geometry[axis - 1]?.type !== 'line') {
+      setDynamicAxis(null);
+      setMessage(t('sketch.dynamicMirror.lost'));
+      return;
+    }
+    const entities = created.filter((id) => id !== axis && cur.geometry[id - 1] && !['text', 'block-instance'].includes(cur.geometry[id - 1].type));
+    if (entities.length === 0) return;
+    try {
+      const out = await doc.editSketch(featureId, cur, { name: 'mirror', entities, axis, constrain: true });
+      await solveAndCommit(out.sketch, false);
+    } catch (e) {
+      setMessage(errorText(e));
+    }
+  };
+
   const finishShape = (all: Snap[]) => {
     if (!isDrawTool(tool)) return;
+    const axis = dynamicAxis;
     const drawTool = tool;
     moveRunner.clear();
     setPreview([]);
@@ -682,7 +718,14 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
         const sides = numberParam('sides', 'sketch.what.polygonSides');
         if (sides === null) return;
         const spec = polygonSpec(all, sides, polygonKind);
-        void runTool(spec).then(() => setPicks([]));
+        let made: number[] = [];
+        void runTool(spec, (out) => {
+          made = out.created;
+          return null;
+        }).then((ok) => {
+          setPicks([]);
+          if (ok && axis !== null) void enqueue(() => mirrorDrawn(made, axis));
+        });
       } catch (e) {
         if (!(e instanceof DrawError)) throw e;
         setMessage(t(e.key, e.params));
@@ -697,8 +740,14 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
           setPicks([]);
           return;
         }
-        const shape = drawShape(dataRef.current, drawTool, all, positions(), { construction, rho, text: textOptions() });
+        const slotWidth = typedSlotWidth();
+        if (slotWidth === null) {
+          setPicks([]);
+          return;
+        }
+        const shape = drawShape(dataRef.current, drawTool, all, positions(), { construction, rho, text: textOptions(), slotWidth });
         const sol = await solveAndCommit(shape.data, true);
+        if (sol && axis !== null) await mirrorDrawn(shape.created, axis);
         setPicks(sol && shape.next ? [shape.next] : []);
       } catch (e) {
         if (!(e instanceof DrawError)) throw e;
@@ -763,7 +812,13 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
         };
       } else {
         const rho = Number(params.rho);
-        const shape = drawShape(dataRef.current, tool as ShapeTool, all, positions(), { construction, rho: Number.isFinite(rho) ? rho : undefined, text: textOptions() });
+        const width = Number(params.slotWidth);
+        const shape = drawShape(dataRef.current, tool as ShapeTool, all, positions(), {
+          construction,
+          rho: Number.isFinite(rho) ? rho : undefined,
+          text: textOptions(),
+          slotWidth: params.slotWidth.trim() !== '' && width > 0 ? width : undefined,
+        });
         build = async () => shape;
       }
     } catch {
@@ -1055,8 +1110,22 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
       hasBlocks: (data.blocks?.length ?? 0) > 0,
       editCommand,
       canToggleConstruction: selEntities.some((id) => !isGroupId(id)),
+      dynamicMirror: dynamicAxis !== null,
     },
     {
+      toggleDynamicMirror: () => {
+        if (dynamicAxis !== null) {
+          setDynamicAxis(null);
+          setMessage(null);
+          return;
+        }
+        if (lastLine === undefined) {
+          setMessage(t('sketch.dynamicMirror.needAxis'));
+          return;
+        }
+        setDynamicAxis(lastLine);
+        setMessage(t('sketch.dynamicMirror.on', { n: String(lastLine) }));
+      },
       setEditCommand: (k) => {
         const same = editCommand === k;
         setTool('select');
@@ -1098,7 +1167,7 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
   const menuActions = (): ContextMenuAction[] => {
     const out: ContextMenuAction[] = [];
     if (tool !== 'select') {
-      if (picks.length >= 2 && (tool === 'line' || VARIABLE_PICKS.includes(tool as DrawTool))) {
+      if (picks.length >= 2 && (tool === 'line' || tool === 'centerline' || VARIABLE_PICKS.includes(tool as DrawTool))) {
         out.push({ id: 'finish', label: t('sketch.menu.finish'), shortcut: 'Enter', action: finishChain });
       }
       out.push({
@@ -1252,7 +1321,7 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
           setMenu(client);
         }}
         onDoubleClick={() => {
-          if (tool === 'line' || VARIABLE_PICKS.includes(tool as DrawTool)) finishChain();
+          if (tool === 'line' || tool === 'centerline' || VARIABLE_PICKS.includes(tool as DrawTool)) finishChain();
         }}
         onDimensionClick={(k) => {
           setSelection([]);
@@ -1379,7 +1448,7 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
           </fieldset>
         )}
 
-        {(tool === 'polygon' || tool === 'conic' || tool === 'derive-offset' || tool === 'insert-block') && (
+        {(tool === 'polygon' || tool === 'conic' || tool === 'derive-offset' || tool === 'insert-block' || SLOT_TOOLS.includes(tool)) && (
           <fieldset className="pm-group sk-tools" data-testid="sketch-tool-params">
             <legend>{t(`sketch.tool.${tool}`)}</legend>
             {tool === 'polygon' && (
@@ -1395,6 +1464,7 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
               </>
             )}
             {tool === 'conic' && paramField('rho', t('sketch.conicRho'))}
+            {SLOT_TOOLS.includes(tool) && paramField('slotWidth', t('sketch.slotWidth'))}
             {tool === 'derive-offset' && paramField('deriveDistance', t('sketch.deriveDistance'))}
             {tool === 'insert-block' && (
               <>
