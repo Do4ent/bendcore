@@ -31,6 +31,8 @@ before(async () => {
   const glue = await import(pathToFileURL(path.join(moduleDir, 'bendcore_drawing.mjs')).href);
   api = await import(pathToFileURL(path.join(moduleDir, 'bendcore_drawing_api.mjs')).href);
   kernel = await api.loadDrawingKernel(glue.default);
+  const fontPath = argument('font', path.join(moduleDir, 'DejaVuSans.ttf'));
+  kernel.setFont(new Uint8Array(fs.readFileSync(fontPath)), path.basename(fontPath));
 });
 after(() => assert.equal(kernel.info().liveDrawings, 0, 'every drawing is disposed'));
 
