@@ -11,6 +11,7 @@
 // Документация — docs/drawing/DRAWING_DOCUMENT.md.
 
 #include <bendcore/assembly_v2/assembly_document.hpp>
+#include <bendcore/drawing_v2/model_dimensions.hpp>
 #include <bendcore/drawing_v2/annotations.hpp>
 #include <bendcore/drawing_v2/coordinate_table.hpp>
 #include <bendcore/drawing_v2/dimensions.hpp>
@@ -181,6 +182,16 @@ struct ModelSnapshot {
     std::vector<std::pair<std::string, std::string>> configurationFeatures;
     // Сохранённые измерения документа детали или сборки (в порядке документа).
     std::vector<ModelMeasurement> measurements;
+    // W2-5: dimensions of the sketches, parameters of the operations and variables of a part document that the drawing
+    // can place on a view (DrawingDocument::transferModelItems); empty for an assembly.
+    std::vector<ModelItem> items;
+    // W2-5: operations of a part document (id, type, label) in the order of the tree, for the completeness report and
+    // the sources of the elements (NamedShape::record(...).feature names the operation that made an element).
+    struct FeatureEntry {
+        std::string id, type, label;
+        std::string sketch;  // the sketch an operation of a profile is made of (link "sketch"), empty: none
+    };
+    std::vector<FeatureEntry> features;
     // Листовая деталь: плоский образец итогового тела (modeling::documentFlatPattern: параметры
     // листа из атрибутов граней, неподвижная грань — по настройке или наибольшая плоская) — для
     // вида «Развёртка» (ViewKind::Flat). nullptr — деталь не листовая или развёртка не строится
@@ -198,6 +209,13 @@ std::optional<assembly_v2::DefinitionId> positionOwner(const ModelSnapshot& mode
 // Снимок документа детали: итоговая форма с картой имён; масса = объём · плотность.
 // Ошибки: InvalidInput — у документа нет тела.
 Result<ModelSnapshot> snapshotPart(const modeling::PartDocument& document, const ModelProperties& properties);
+
+// W2-5: sets the value of a model item (ModelSnapshot::items) in the part document and rebuilds it: a variable or the
+// variable the expression of the item is exactly -> setVariable; a number in the expression -> the sketch or the
+// parameter of the operation; the value is what the drawing shows (a radius shown as a diameter is halved). A formula
+// of several variables is refused ("change a variable"). A value the part does not rebuild with is taken back (the
+// document is as before; OperationFailed). Errors: InvalidInput - not a number, unknown item, formula.
+Status setModelItemValue(modeling::PartDocument& document, const ModelItem& item, const std::string& text);
 
 // Снимок всех исполнений документа детали для группового чертежа ГОСТ 2.113: копия документа
 // (сохранение с кэшем и загрузка; сам документ не меняется) перестраивается в каждом исполнении
@@ -432,6 +450,16 @@ struct DimensionItem {
     // Справочный размер из сохранённого измерения модели (addReferenceDimension): ID измерения
     // в документе детали или сборки (пусто — размер задан в чертеже).
     std::string measurement;
+    // W2-5: element of the model the dimension was made from (DrawingDocument::transferModelItems, autoDimension); empty
+    // kind: the dimension was set on the sheet. The drawing does not change the model through the dimension unless
+    // the user asks (setModelItemValue).
+    struct Source {
+        std::string kind;    // "sketchDimension" | "featureParameter" | "variable"
+        std::string nodeId;
+        std::string key;
+        bool empty() const { return kind.empty(); }
+    };
+    Source source;
 };
 
 // Знак шероховатости на линии вида — изображении ребра модели (ГОСТ 2.309).
@@ -538,6 +566,8 @@ struct SheetDef {
     std::optional<annotations::GearTableDef> gearTable;
     std::optional<annotations::RoughnessSpec> roughnessRemainder;  // знак в правом верхнем углу
     std::vector<std::string> technicalRequirements;
+    // W2-5: operations that need no dimension on this sheet (the completeness report does not list them).
+    std::vector<std::string> completenessIgnored;
     bool partsList = false;  // перечень составных частей ISO 7573 над основной надписью (сборка)
     // Подложки из DXF (underlay.hpp): тонкие линии на слое UNDERLAY под видами листа.
     std::vector<UnderlayItem> underlays;
@@ -755,7 +785,10 @@ public:
     // half, circleMode, arrows, textPlacement, ordinateY, notation (written only when set); sheet items
     // coordinateTables, holeNotes, generalTolerances; dimension group mode "ordinate".
     // v6 - ViewDef::fasteners, springs: outline images of the fasteners and compression springs of an assembly (GOST 2.315, 2.401).
-    static constexpr int kFormatVersion = 6;
+    // v7 (kFmtModelItems) - DimensionItem::source (the element of the model a dimension was made from) and
+    // SheetDef::completenessIgnored; files without them read as before.
+    static constexpr int kFmtModelItems = 7;
+    static constexpr int kFormatVersion = kFmtModelItems;
 
     // The main model, models()[0].
     ModelLink& model() { return models_.front(); }
@@ -840,6 +873,26 @@ public:
         double offset = 10.0;    // мм листа; угол — радиус дуги (≤ 0 — 15)
     };
     Result<std::string> addReferenceDimension(const ModelSnapshot& model, const ReferenceDimensionRequest& request);
+
+    // W2-5 (annotations/model_dimensions.cpp): puts the elements of the model (ModelSnapshot::items) on the views of
+    // a sheet as dimensions. Each item with geometry is tried on the views of the request in order and placed on the
+    // first one where its supports are shown and the dimension measures the value of the item (to 1e-6 of it): a
+    // sketch dimension on a view that looks along the plane of the sketch, a depth on a view across it. The
+    // dimension keeps the source of the item and follows the model like any other. An item already placed (the
+    // same source on the view, or the same supports with the same value) is not repeated. Not placed items are in
+    // the report with the reason. Needs an updated drawing (update); after the call the drawing needs update.
+    // Errors: InvalidInput - not updated, no sheet or view.
+    Result<ModelTransferReport> transferModelItems(const ModelSnapshot& model, const ModelTransferRequest& request);
+
+    // Basic automatic dimensioning of a view: the overall dimensions, the diameters of the holes and their positions
+    // from the lower left corner (ordinate dimensions or a table of coordinates); what stands on the view is not
+    // repeated. Not dimensioned: tolerances, roughness, threads beyond the recognized ones, assemblies.
+    Result<AutoDimensionReport> autoDimension(const ModelSnapshot& model, const AutoDimensionRequest& request);
+
+    // Which operations of the part have no dimension on the sheet (an element made by the operation, or by the
+    // sketch it is made of, stands behind no dimension, hole note, hole table, coordinate table or thread note of
+    // the sheet) and which dimensions of the sheet stand behind no element of the model. Needs an updated drawing.
+    Result<CompletenessReport> completenessReport(const ModelSnapshot& model, const std::string& sheet) const;
 
     // Метод проекций документа: проекционные виды и разрезы в проекционной связи (side) переходят
     // на противоположную сторону родителя (сверху ↔ снизу, слева ↔ справа) — изображение каждого

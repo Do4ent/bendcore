@@ -95,6 +95,45 @@ export class DrawingHandle {
     return this.#call('modelSetVariable', name, String(expression));
   }
 
+  /**
+   * Elements of the model the drawing can dimension (W2-5, docs/drawing/ANNOTATIONS.md, "Элементы модели"): dimensions of the
+   * sketches, parameters of the operations and variables of the part as the drawing shows it, and the operations of the tree.
+   */
+  modelItems() {
+    return this.#call('modelItems');
+  }
+
+  /**
+   * Puts model items on the views of a sheet: options {views?, items?, offset?, arrange?}; each item goes to the first view
+   * that shows it at its true size. Returns {transferred, skipped (with the reason), warnings, dangling}.
+   */
+  transferModelItems(sheet, options = {}) {
+    return this.#call('transferModelItems', sheet, text(options));
+  }
+
+  /** Changes the value of a model item in the part and updates the drawing (one history step). */
+  setModelItemValue(item, value) {
+    return this.#call('setModelItemValue', item, String(value));
+  }
+
+  /**
+   * Basic automatic dimensioning of a view: options {overall?, holes?, holeNotes?, positions?: 'none' | 'ordinate' | 'table',
+   * offset?, arrange?}. Returns {dimensions, items, skipped}.
+   */
+  autoDimension(sheet, view, options = {}) {
+    return this.#call('autoDimension', sheet, view, text(options));
+  }
+
+  /** Operations with no dimension on the sheet and dimensions that stand behind no element of the model. */
+  completenessReport(sheet) {
+    return this.#call('completenessReport', sheet);
+  }
+
+  /** Operations that need no dimension on the sheet (feature ids). */
+  setCompletenessIgnored(sheet, features) {
+    return this.#call('setCompletenessIgnored', sheet, text(features));
+  }
+
   /** Configuration table of the part (columns, rows with cells, active): the source of a group drawing. */
   configurations() {
     return this.#call('modelConfigurations');

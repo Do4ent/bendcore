@@ -11,6 +11,8 @@
 #include <bendcore/kernel/material.hpp>
 #include <bendcore/modeling/part_features.hpp>
 
+#include "model_items.hpp"
+
 #include <BRep_Builder.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS_Compound.hxx>
@@ -186,6 +188,8 @@ Result<ModelSnapshot> snapshotPart(const modeling::PartDocument& document, const
     }
     s.shape = kernel::Shape(named.shape());
     s.measurements = partMeasurements(document, named, !s.gears.empty());
+    s.items = partModelItems(document);
+    s.features = partFeatureEntries(document);
     s.named = std::make_shared<const modeling::NamedShape>(std::move(named));
     s.historyNames = true;
     if (auto w = document.weldList(); w) s.welds = std::move(w).value();

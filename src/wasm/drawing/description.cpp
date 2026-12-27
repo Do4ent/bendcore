@@ -148,6 +148,8 @@ json describe(Session& s) {
                       {"reference", d.def.reference},
                       {"supplementary", d.def.supplementary},
                       {"measurement", d.measurement.empty() ? json(nullptr) : json(d.measurement)}};
+            // The element of the model the dimension was made from (format v7), listed only when set.
+            if (!d.source.empty()) j["source"] = {{"kind", d.source.kind}, {"nodeId", d.source.nodeId}, {"key", d.source.key}};
             // Level-2 fields (format v5), listed only when set.
             if (d.def.half) j["half"] = true;
             if (d.def.circleMode != an::CircleDistanceMode::Centers) j["circleMode"] = enumName(d.def.circleMode, kCircleModes);
@@ -320,6 +322,7 @@ json describe(Session& s) {
                       {"roughnessRemainder", sd.roughnessRemainder ? roughJson(*sd.roughnessRemainder) : json(nullptr)},
                       {"technicalRequirements", sd.technicalRequirements},
                       {"partsList", sd.partsList},
+                      {"completenessIgnored", sd.completenessIgnored},
                       {"balloons", balloons},
                       {"positions", positions},
                       {"threadNotes", threadNotes}};
@@ -360,6 +363,8 @@ json describe(Session& s) {
                                     {"reason", mm.dangling ? mm.reason : mm.unresolved}});
     const dd::ModelLink& ml = s.doc.model();
     return {{"measurements", measurements},
+            // Elements of the model the drawing can dimension (part): the panel "Model items" (W2-5).
+            {"modelItems", s.shown ? modelItemsJson(*s.shown) : json({{"items", json::array()}, {"features", json::array()}})},
             {"model", {{"kind", dd::toString(ml.kind)}, {"path", ml.path}, {"resultHash", ml.resultHash},
                        {"revision", ml.revision}, {"properties", propertiesJson(ml.properties)}}},
             {"projection", enumName(s.doc.settings().projection, kProjection)},
