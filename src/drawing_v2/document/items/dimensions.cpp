@@ -39,6 +39,8 @@ void toJson(const SheetDef& s, json& js) {
         if (def.ordinateY) ds.back()["ordinateY"] = true;
         if (def.notation != annotations::DimensionNotation::None) ds.back()["notation"] = enumName(def.notation, kNotations);
         if (!d.measurement.empty()) ds.back()["measurement"] = d.measurement;
+        if (!d.source.empty())
+            ds.back()["source"] = {{"kind", d.source.kind}, {"nodeId", d.source.nodeId}, {"key", d.source.key}};
         if (!d.group.empty()) {
             ds.back()["group"] = d.group;
             ds.back()["groupMode"] = toString(d.groupMode);
@@ -88,6 +90,16 @@ void fromJson(const json& js, SheetDef& s, int version) {
             def.reference = flag(jd, "reference", false);
             def.supplementary = flag(jd, "supplementary", false);
             di.measurement = str(jd, "measurement");
+            if (jd.contains("source") && !jd.at("source").is_null()) {
+                if (version < DrawingDocument::kFmtModelItems)
+                    fail("dimension '" + di.id + "': source needs format version " + std::to_string(DrawingDocument::kFmtModelItems));
+                const json& js2 = jd.at("source");
+                di.source.kind = str(js2, "kind");
+                di.source.nodeId = str(js2, "nodeId");
+                di.source.key = str(js2, "key");
+                if (di.source.kind != "sketchDimension" && di.source.kind != "featureParameter" && di.source.kind != "variable")
+                    fail("dimension '" + di.id + "': unknown source kind '" + di.source.kind + "'");
+            }
             if (def.reference && def.tolerance) fail("dimension '" + di.id + "': a reference dimension has no tolerance");
             if (def.supplementary && def.type != annotations::DimensionType::Angle)
                 fail("dimension '" + di.id + "': only an angle can be supplementary");

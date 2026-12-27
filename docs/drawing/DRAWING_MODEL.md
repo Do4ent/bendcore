@@ -66,7 +66,8 @@
 ## Слои и примитивы
 
 Слой — ASCII-имя `[A-Za-z0-9_-]` и цвет ACI 1…255 (используется в DXF); слой `0` есть
-всегда. `Entity = {geometry, layer, lineType}`; `geometry` — одно из:
+всегда. Свойства слоя `visible`, `printable`, `lineWeight`, `title` и блоки со вставками (`Drawing::addBlock`,
+`addInsert`) — `EXPORT.md`, «Слои и блоки (W2-7a)»; значения по умолчанию воспроизводят прежний вывод. `Entity = {geometry, layer, lineType}`; `geometry` — одно из:
 
 | Примитив | Поля | Проверки `Drawing::add` |
 |---|---|---|

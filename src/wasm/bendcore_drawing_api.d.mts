@@ -290,6 +290,8 @@ export interface DimensionInfo {
   groupLetter: string;
   /** Reference dimension (GOST 2.307: «60*»; ISO 129-1: «(60)»), no tolerance. */
   reference: boolean;
+  /** The element of the model the dimension was made from (format v7), present only when set. */
+  source?: { kind: ModelItemKind; nodeId: string; key: string };
   /** Level 2 (format v5), present only when set. */
   half?: boolean;
   circleMode?: CircleDistanceMode;
@@ -336,6 +338,8 @@ export interface SheetInfo {
   roughnessRemainder: RoughnessSpec | null;
   technicalRequirements: string[];
   partsList: boolean;
+  /** Operations that need no dimension on the sheet (the completeness report does not list them). */
+  completenessIgnored: string[];
   /** Positions on the sheet: automatic ones of the views (id null) and the manual ones (id). */
   balloons: {
     id: string | null;
@@ -458,6 +462,8 @@ export interface DrawingDescription {
   history: HistoryInfo;
   /** Saved measurements of the model (source of reference dimensions). */
   measurements: ModelMeasurementInfo[];
+  /** Dimensions of the sketches, parameters of the operations and variables of the part (W2-5); empty for an assembly. */
+  modelItems: ModelItemsList;
 }
 
 export interface DimensionReport {
@@ -504,6 +510,51 @@ export interface StalenessReport {
   staleViews: string[];
   dimensions: string[];
 }
+export type ModelItemKind = 'sketchDimension' | 'featureParameter' | 'variable';
+
+/** A dimension of a sketch, a parameter of an operation or a variable of the part (W2-5). */
+export interface ModelItemInfo {
+  /** "sketch:<node>:<key>", "feature:<node>:<name>", "variable:<name>" */
+  id: string;
+  kind: ModelItemKind;
+  nodeId: string | null;
+  key: string;
+  label: string;
+  /** As drawn: mm or degrees (a radius of a circle is drawn as a diameter: 2 x the value of the expression). */
+  value: number;
+  scale: number;
+  expression: string;
+  /** The document variable the expression is exactly (the value is edited there). */
+  variable: string | null;
+  /** Variables the expression names. */
+  variables: string[];
+  /** The type of the drawing dimension; null: no geometry (a variable, a parameter that is not a dimension). */
+  dimension: DimensionType | null;
+  hasGeometry: boolean;
+  note: string;
+}
+
+export type ModelSkipReason = 'no-geometry' | 'no-supports' | 'not-shown' | 'already-placed' | 'zero-value' | 'unknown-item';
+
+export interface ModelSkipped {
+  item: string;
+  reason: ModelSkipReason;
+  text: string;
+}
+
+export interface ModelItemsList {
+  items: ModelItemInfo[];
+  features: { id: string; type: string; label: string; sketch: string }[];
+}
+
+export interface CompletenessReport {
+  missing: { feature: string; type: string; label: string; text: string }[];
+  withoutModelItem: string[];
+  ignored: string[];
+  /** What the check does not look at: 'tolerances' | 'roughness' | 'assembly' | 'sufficiency'. */
+  notChecked: string[];
+}
+
 export interface EditResult {
   warnings: string[];
   dangling: string[];
@@ -632,6 +683,28 @@ export class DrawingHandle {
   saveModel(): string;
   variables(): { name: string; expression: string; value: number | null; error: string | null }[];
   setVariable(name: string, expression: string | number): StalenessReport;
+  /** Elements of the model the drawing can dimension (W2-5). */
+  modelItems(): ModelItemsList;
+  /**
+   * Puts model items on the views of a sheet (each on the first view that shows it at its true size); options.views and
+   * options.items select, options.arrange (default true) lays out the new dimensions.
+   */
+  transferModelItems(sheet: string, options?: { views?: string[]; items?: string[]; offset?: number; arrange?: boolean }): EditResult & {
+    transferred: { item: string; dimension: string; view: string }[];
+    skipped: ModelSkipped[];
+  };
+  /** Changes the value of a model item in the part and updates the drawing (one history step); a formula of variables is refused. */
+  setModelItemValue(item: string, value: number | string): UpdateReport;
+  /** Basic automatic dimensioning of a view: the overall dimensions, the diameters of the holes and their positions. */
+  autoDimension(sheet: string, view: string, options?: { overall?: boolean; holes?: boolean; holeNotes?: boolean; positions?: 'none' | 'ordinate' | 'table'; offset?: number; arrange?: boolean }): EditResult & {
+    dimensions: string[];
+    items: string[];
+    skipped: ModelSkipped[];
+  };
+  /** Operations with no dimension on the sheet, dimensions of the sheet behind no element of the model, what is not checked. */
+  completenessReport(sheet: string): CompletenessReport;
+  /** Operations that need no dimension on the sheet. */
+  setCompletenessIgnored(sheet: string, features: string[]): EditResult & { ignored: string[] };
   configurations(): ConfigurationTableInfo;
   setConfigurationCell(row: number, column: number, value: string | number): StalenessReport & { configurations: ConfigurationTableInfo };
   setModelProperties(properties: Partial<ModelProperties>): UpdateReport;

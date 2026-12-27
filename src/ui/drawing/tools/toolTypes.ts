@@ -31,6 +31,11 @@ export interface ToolParams {
   localSpline: boolean;
   threadTol: string;
   threadLeader: boolean;
+  /** Model items panel: automatic dimensioning of a view (W2-5). */
+  autoOverall: boolean;
+  autoHoles: boolean;
+  autoHoleNotes: boolean;
+  autoPositions: 'ordinate' | 'table' | 'none';
 }
 
 export function defaultToolParams(datumDefault: string): ToolParams {
@@ -51,6 +56,10 @@ export function defaultToolParams(datumDefault: string): ToolParams {
     localSpline: false,
     threadTol: '6H',
     threadLeader: false,
+    autoOverall: true,
+    autoHoles: true,
+    autoHoleNotes: false,
+    autoPositions: 'ordinate',
   };
 }
 

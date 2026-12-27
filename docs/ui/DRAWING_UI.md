@@ -585,6 +585,30 @@ TEXT × 1; не взято: layer off × 1, paper space × 1)» и предуп�
   Тест `DrawingDocumentAssembly.ManualPositionFollowsTheSpecification`; биндинги `addBalloon`,
   `setBalloon`, `describe().sheets[].positions`.
 
+## Размеры модели: панель «Размеры модели» (W2-5)
+
+Команда «Размеры модели» (вкладка «Размеры», группа «Справочные»; инструмент `modelItems`, `tools/modelItems.tsx`,
+панель `ModelItemsPanel.tsx`) показывает элементы модели (`modelItems()`, `docs/drawing/ANNOTATIONS.md`, «Элементы модели на
+чертеже»): размеры эскизов и параметры операций с геометрией, переменные детали и прочие параметры.
+
+- Выбор вида (`model-items-view`); кнопка у элемента «Поставить» (`model-item-place-<id>`) и «Поставить все»
+  (`model-items-place-all`) вызывают `transferModelItems`; щелчок по виду на листе с активным инструментом ставит элементы,
+  которые этот вид показывает в истинную величину. Не поставленное перечисляется с причиной.
+- Значение элемента правится в поле (`model-item-value-<id>`) и применяется кнопкой (`model-item-apply-<id>`): меняется деталь,
+  пересобирается модель, чертёж обновляется; Ctrl+Z возвращает деталь и чертёж одним шагом. Формула из переменных не
+  редактируется здесь: сообщение называет переменные.
+- «Образмерить вид» (`auto-dimension`): флажки габаритов, диаметров отверстий, записи «N отв. ⌀d» и выбор положений (нет /
+  ординатные / таблица); пропущенное перечисляется (`auto-skipped`).
+- «Проверить полноту» (`completeness-check`): список операций без размера (`completeness-missing`) с кнопкой «размер не нужен»
+  (`completeness-ignore-<операция>`), что не проверяется (`completeness-not-checked`).
+
+Файлы интерфейса: `src/ui/drawing/tools/modelItems.tsx`, `tools/registry.ts`, `tools/toolTypes.ts`, `sheetGeometry.ts`
+(`Tool`), `ModelItemsPanel.tsx`, `DrawingEditorApp.tsx`, `drawingRibbon.ts`, `src/ui/icons/cad.ts` (значок `model-items`),
+`src/ui/app/messages/drawing.ts`, `ribbon.ts`, `kernel.ts` (RU и EN), `kernelMessages.ts`. Тесты: `__tests__/modelItemsPanel.test.tsx`,
+`__tests__/tools.test.tsx`, `tests/e2e-drawing/model_items.spec.ts`, `tests/wasm/drawing_model_items.test.mjs`.
+JS API: `modelItems`, `transferModelItems`, `setModelItemValue`, `autoDimension`, `completenessReport`, `setCompletenessIgnored`;
+`describe()` несёт `modelItems`, `sheets[].dimensions[].source`, `sheets[].completenessIgnored`.
+
 ## Как тестировать
 
 ```bash

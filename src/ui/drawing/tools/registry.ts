@@ -18,6 +18,7 @@ import {
   taperTool,
 } from './level2Tools';
 import { datumTool, roughnessTool, toleranceTool } from './markTools';
+import { modelItemsTool } from './modelItems';
 import { selectTool } from './selectTool';
 import { detailTool, localSectionTool, sectionTool } from './viewTools';
 import type { DrawingTool, ToolDef } from './toolTypes';
@@ -45,6 +46,7 @@ export const TOOLS: Record<DrawingTool, ToolDef> = {
   section: sectionTool,
   localSection: localSectionTool,
   detail: detailTool,
+  modelItems: modelItemsTool,
 };
 
 export const TOOL_ICONS = Object.fromEntries(Object.values(TOOLS).map((d) => [d.id, d.icon])) as Record<DrawingTool, string>;

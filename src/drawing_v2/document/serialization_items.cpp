@@ -13,6 +13,8 @@ void itemsToJson(const SheetDef& s, json& js) {
     js["roughnessRemainder"] = s.roughnessRemainder ? roughJson(*s.roughnessRemainder) : json(nullptr);
     js["technicalRequirements"] = s.technicalRequirements;
     js["partsList"] = s.partsList;
+    // W2-5: the operations that need no dimension on the sheet (the completeness report); written only when set.
+    if (!s.completenessIgnored.empty()) js["completeness"] = {{"ignored", s.completenessIgnored}};
     if (s.generalTolerances) {
         const annotations::GeneralTolerances& g = *s.generalTolerances;
         json jg = {{"linear", std::string(1, annotations::classLetter(g.linear))}};
@@ -29,6 +31,12 @@ void itemsFromJson(const json& js, SheetDef& s, int version) {
     if (js.contains("technicalRequirements"))
         s.technicalRequirements = js.at("technicalRequirements").get<std::vector<std::string>>();
     s.partsList = flag(js, "partsList", false);
+    if (js.contains("completeness") && !js.at("completeness").is_null()) {
+        if (version < DrawingDocument::kFmtModelItems)
+            fail("completeness needs format version " + std::to_string(DrawingDocument::kFmtModelItems));
+        const json& jc = js.at("completeness");
+        if (jc.contains("ignored")) s.completenessIgnored = jc.at("ignored").get<std::vector<std::string>>();
+    }
     if (js.contains("generalTolerances") && !js.at("generalTolerances").is_null()) {
         if (version < 5) fail("general tolerances need format version 5");
         const json& jg = js.at("generalTolerances");

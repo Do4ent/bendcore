@@ -66,13 +66,18 @@ Result<std::string> writeSvg(const Drawing& drawing, const SvgOptions& options) 
         return a;
     };
 
+    auto expanded = detail::expandInserts(drawing);
+    if (!expanded) return expanded.error();
+
     for (const Layer& layer : drawing.layers()) {
+        // Layers that are off or not printable are not drawn.
+        if (!layer.visible || !layer.printable) continue;
         bool any = false;
         for (const Entity& e : drawing.entities()) any = any || e.layer == layer.name;
+        for (const auto& x : expanded.value()) any = any || x.entity.layer == layer.name;
         if (!any) continue;
         os << "<g id=\"layer-" << layer.name << "\">\n";
-        for (const Entity& e : drawing.entities()) {
-            if (e.layer != layer.name) continue;
+        auto draw = [&](const Entity& e) -> Status {
             if (const auto* l = std::get_if<LineSeg>(&e.geometry)) {
                 os << "<line x1=\"" << num(l->a.x) << "\" y1=\"" << num(Y(l->a.y)) << "\" x2=\""
                    << num(l->b.x) << "\" y2=\"" << num(Y(l->b.y)) << '"' << strokeAttrs(e.lineType)
@@ -125,7 +130,7 @@ Result<std::string> writeSvg(const Drawing& drawing, const SvgOptions& options) 
                        << "\" stroke-linecap=\"round\" stroke-linejoin=\"round\" data-linetype=\"gost2304\"/>\n";
                     if (!options.sourceText) {
                         os << "</g>\n";
-                        continue;
+                        return okStatus();
                     }
                 }
                 const double fontSize = t->height / capRatio;
@@ -171,7 +176,24 @@ Result<std::string> writeSvg(const Drawing& drawing, const SvgOptions& options) 
                 }
                 os << "</g>\n";
             }
+            return okStatus();
+        };
+        for (const Entity& e : drawing.entities()) {
+            if (e.layer != layer.name) continue;
+            if (auto st = draw(e); !st) return st.error();
         }
+        // Expanded inserts: the primitives of one insert are grouped (<g class="insert">).
+        int open = -1;
+        for (const auto& x : expanded.value()) {
+            if (x.entity.layer != layer.name) continue;
+            if (x.insert != open) {
+                if (open >= 0) os << "</g>\n";
+                os << "<g class=\"insert\" data-block=\"" << drawing.inserts()[std::size_t(x.insert)].blockName << "\">\n";
+                open = x.insert;
+            }
+            if (auto st = draw(x.entity); !st) return st.error();
+        }
+        if (open >= 0) os << "</g>\n";
         os << "</g>\n";
     }
     os << "</svg>\n";
