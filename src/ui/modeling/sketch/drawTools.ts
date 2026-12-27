@@ -12,8 +12,16 @@ import type { MessageKey } from '../../app/i18n';
 
 export type DrawTool =
   | 'line'
+  | 'centerline'
   | 'rectangle'
   | 'rectangle-center'
+  | 'rectangle-3'
+  | 'rectangle-3-center'
+  | 'parallelogram'
+  | 'slot'
+  | 'slot-ends'
+  | 'slot-arc-3'
+  | 'slot-arc'
   | 'circle'
   | 'circle-3'
   | 'arc'
@@ -39,8 +47,16 @@ export const VARIABLE_PICKS: DrawTool[] = ['spline', 'spline-fit'];
 /** Drawing tools in toolbar order; captions are messages sketch.tool.<tool>. */
 export const DRAW_TOOLS: DrawTool[] = [
   'line',
+  'centerline',
   'rectangle',
   'rectangle-center',
+  'rectangle-3',
+  'rectangle-3-center',
+  'parallelogram',
+  'slot',
+  'slot-ends',
+  'slot-arc-3',
+  'slot-arc',
   'circle',
   'circle-3',
   'arc',
@@ -60,8 +76,16 @@ export const DRAW_TOOLS: DrawTool[] = [
 /** Picks a tool needs; the spline takes any number >= 2 and is finished explicitly. */
 export const PICK_COUNT: Record<DrawTool, number> = {
   line: 2,
+  centerline: 2,
   rectangle: 2,
   'rectangle-center': 2,
+  'rectangle-3': 3,
+  'rectangle-3-center': 3,
+  parallelogram: 3,
+  slot: 3,
+  'slot-ends': 3,
+  'slot-arc-3': 4,
+  'slot-arc': 4,
   circle: 2,
   'circle-3': 3,
   arc: 3,
@@ -81,8 +105,16 @@ export const PICK_COUNT: Record<DrawTool, number> = {
 /** Prompt (message key) for pick number `n` (0-based); the last one repeats. */
 export const PICK_HINTS: Record<DrawTool, MessageKey[]> = {
   line: ['sketch.pick.lineStart', 'sketch.pick.lineEnd'],
+  centerline: ['sketch.pick.lineStart', 'sketch.pick.lineEnd'],
   rectangle: ['sketch.pick.firstCorner', 'sketch.pick.oppositeCorner'],
   'rectangle-center': ['sketch.pick.center', 'sketch.pick.corner'],
+  'rectangle-3': ['sketch.pick.sideStart', 'sketch.pick.sideEnd', 'sketch.pick.sideWidth'],
+  'rectangle-3-center': ['sketch.pick.center', 'sketch.pick.sideMiddle', 'sketch.pick.sideWidth'],
+  parallelogram: ['sketch.pick.firstCorner', 'sketch.pick.sideEnd', 'sketch.pick.parallelogramThird'],
+  slot: ['sketch.pick.slotCenter1', 'sketch.pick.slotCenter2', 'sketch.pick.slotWidth'],
+  'slot-ends': ['sketch.pick.slotEnd1', 'sketch.pick.slotEnd2', 'sketch.pick.slotWidth'],
+  'slot-arc-3': ['sketch.pick.arcStart', 'sketch.pick.arcEnd', 'sketch.pick.onArc', 'sketch.pick.slotWidth'],
+  'slot-arc': ['sketch.pick.center', 'sketch.pick.arcStart', 'sketch.pick.arcEnd', 'sketch.pick.slotWidth'],
   circle: ['sketch.pick.center', 'sketch.pick.onCircle'],
   'circle-3': ['sketch.pick.first', 'sketch.pick.second', 'sketch.pick.third'],
   arc: ['sketch.pick.center', 'sketch.pick.arcStart', 'sketch.pick.arcEnd'],
@@ -119,6 +151,8 @@ export interface DrawOptions {
   rho?: number;
   /** Angle (degrees) within which a drawn line gets a horizontal / vertical constraint. */
   axisAngle?: number;
+  /** Slots: the full width typed by the user; it replaces the width taken from the last pick. */
+  slotWidth?: number;
 }
 
 export interface DrawResult {
@@ -243,7 +277,81 @@ export function pointForSnap(data: SketchData, snap: Snap): number {
   return p;
 }
 
+
+/** Perpendicular distance from q to the line through a and b (the line must not be degenerate). */
+export function lineDistance(a: V, b: V, q: V): number {
+  const d = sub(b, a);
+  return Math.abs(cross(d, sub(q, a))) / len(d);
+}
+
+/** Corners of the rectangle with the side a-b and the width given by c (signed: c's side of a-b). Null when degenerate. */
+export function rectangleThrough(a: V, b: V, c: V): V[] | null {
+  const l = len(sub(b, a));
+  if (l <= 1e-9) return null;
+  const n = { x: -(b.y - a.y) / l, y: (b.x - a.x) / l };
+  const w = (c.x - a.x) * n.x + (c.y - a.y) * n.y;
+  if (Math.abs(w) <= 1e-9) return null;
+  return [a, b, { x: b.x + n.x * w, y: b.y + n.y * w }, { x: a.x + n.x * w, y: a.y + n.y * w }];
+}
+
+/**
+ * Corners of the rectangle about `center`: `mid` is the middle of one side (it gives the direction
+ * and the half length), `q` fixes the half width (its distance from the axis centre-mid). Null when degenerate.
+ */
+export function rectangleAbout(center: V, mid: V, q: V): V[] | null {
+  const a = len(sub(mid, center));
+  if (a <= 1e-9) return null;
+  const u = { x: (mid.x - center.x) / a, y: (mid.y - center.y) / a };
+  const n = { x: -u.y, y: u.x };
+  const b = Math.abs((q.x - center.x) * n.x + (q.y - center.y) * n.y);
+  if (b <= 1e-9) return null;
+  const at = (s: number, t: number): V => ({ x: center.x + u.x * a * s + n.x * b * t, y: center.y + u.y * a * s + n.y * b * t });
+  return [at(-1, -1), at(1, -1), at(1, 1), at(-1, 1)];
+}
+
+/** The four end points of the sides of a straight slot (centres c1, c2, radius r): a1, b1 at c1 and a2, b2 at c2, a on the left of c1 -> c2. */
+export function straightSlotPoints(c1: V, c2: V, r: number): { a1: V; b1: V; a2: V; b2: V } {
+  const l = len(sub(c2, c1));
+  const n = { x: (-(c2.y - c1.y) / l) * r, y: ((c2.x - c1.x) / l) * r };
+  return {
+    a1: { x: c1.x + n.x, y: c1.y + n.y },
+    b1: { x: c1.x - n.x, y: c1.y - n.y },
+    a2: { x: c2.x + n.x, y: c2.y + n.y },
+    b2: { x: c2.x - n.x, y: c2.y - n.y },
+  };
+}
+
+/**
+ * Points of a slot along the arc of the centre `c` from `s` to `e` (counter-clockwise or not) with the
+ * cap radius r: the cap centres s and e stay, `sOut/sIn/eOut/eIn` lie on the outer and inner arcs
+ * (radii R + r and R - r, R = |s - c|). Null when the inner radius is not positive.
+ */
+export function arcSlotPoints(c: V, s: V, e: V, r: number): { sOut: V; sIn: V; eOut: V; eIn: V; radius: number } | null {
+  const R = len(sub(s, c));
+  if (R - r <= 1e-9) return null;
+  const at = (p: V, k: number): V => {
+    const d = sub(p, c);
+    const l = len(d) || 1;
+    return { x: p.x + (d.x / l) * k, y: p.y + (d.y / l) * k };
+  };
+  return { sOut: at(s, r), sIn: at(s, -r), eOut: at(e, r), eIn: at(e, -r), radius: R };
+}
+
 const free = (p: V): Snap => ({ x: p.x, y: p.y, kind: 'free' });
+
+
+/**
+ * Horizontal / vertical constraint of the side p -> q drawn between the picks a and b: only when at
+ * least one end is a new point and the side lies within `angle` degrees (default 2) of an axis.
+ */
+function axisConstraint(data: SketchData, a: V & { kind?: string; point?: number }, b: V & { kind?: string; point?: number }, p: number, q: number, angle = 2, reusedBoth = a.point !== undefined && b.point !== undefined): void {
+  if (reusedBoth) return;
+  const limit = Math.tan((angle * Math.PI) / 180);
+  const dx = Math.abs(b.x - a.x);
+  const dy = Math.abs(b.y - a.y);
+  if (b.kind === 'horizontal' || dy <= limit * dx) addConstraint(data, 'horizontal', p, q);
+  else if (b.kind === 'vertical' || dx <= limit * dy) addConstraint(data, 'vertical', p, q);
+}
 
 /** Point-on constraint for a rim pick that hit an existing point. */
 function rimConstraint(data: SketchData, snap: Snap, entity: number): void {
@@ -339,6 +447,123 @@ export function drawShape(
         else if (b.kind === 'vertical' || dx <= limit * dy) addConstraint(data, 'vertical', pa, pb);
       }
       return { data, created, next: { x: b.x, y: b.y, kind: 'endpoint', point: pb } };
+    }
+    case 'centerline': {
+      const [a, b] = picks;
+      distinct(a, b, 'sketch.err.sameLine');
+      const pa = pointForSnap(data, a);
+      const pb = pointForSnap(data, b);
+      if (pa === pb) throw new DrawError('sketch.err.sameLine');
+      // The centre line is always a construction line, as the axis of a mirror or a pattern.
+      created.push(addGeometry(data, { type: 'line', start: pa, end: pb, construction: true }));
+      return { data, created, next: { x: b.x, y: b.y, kind: 'endpoint', point: pb } };
+    }
+    case 'rectangle-3':
+    case 'rectangle-3-center': {
+      const centered = tool === 'rectangle-3-center';
+      const corners = centered ? rectangleAbout(picks[0], picks[1], picks[2]) : rectangleThrough(picks[0], picks[1], picks[2]);
+      if (!corners) throw new DrawError('sketch.err.rectangle');
+      const reuse = centered ? [] : [0, 1];
+      const p = corners.map((q, i) => (reuse.includes(i) ? pointForSnap(data, picks[i]) : addPoint(data, q.x, q.y)));
+      const l = p.map((start, i) => geo({ type: 'line', start, end: p[(i + 1) % 4] }));
+      addConstraint(data, 'perpendicular', l[0], l[1]);
+      addConstraint(data, 'perpendicular', l[1], l[2]);
+      addConstraint(data, 'perpendicular', l[2], l[3]);
+      if (centered) addConstraint(data, 'symmetric-point', p[0], p[2], pointForSnap(data, picks[0]));
+      else axisConstraint(data, picks[0], picks[1], p[0], p[1], options.axisAngle);
+      return { data, created };
+    }
+    case 'parallelogram': {
+      const [a, b, c] = picks;
+      distinct(a, b, 'sketch.err.parallelogram');
+      if (Math.abs(cross(sub(b, a), sub(c, b))) <= 1e-9 * Math.max(1, len(sub(b, a)) * len(sub(c, b)))) throw new DrawError('sketch.err.parallelogram');
+      const p0 = pointForSnap(data, a);
+      const p1 = pointForSnap(data, b);
+      const p2 = pointForSnap(data, c);
+      const p3 = addPoint(data, a.x + c.x - b.x, a.y + c.y - b.y);
+      const l = [p0, p1, p2, p3].map((start, i) => geo({ type: 'line', start, end: [p1, p2, p3, p0][i] }));
+      addConstraint(data, 'parallel', l[0], l[2]);
+      addConstraint(data, 'parallel', l[1], l[3]);
+      axisConstraint(data, a, b, p0, p1, options.axisAngle);
+      return { data, created };
+    }
+    case 'slot':
+    case 'slot-ends': {
+      const [a, b, w] = picks;
+      distinct(a, b, 'sketch.err.slot');
+      const r = options.slotWidth !== undefined ? options.slotWidth / 2 : lineDistance(a, b, w);
+      if (!(r > 1e-9)) throw new DrawError('sketch.err.slotWidth');
+      let c1: V = a;
+      let c2: V = b;
+      if (tool === 'slot-ends') {
+        // The picks are the extreme points of the slot: the centres are one radius inside.
+        const l = len(sub(b, a));
+        if (l <= 2 * r + 1e-9) throw new DrawError('sketch.err.slotShort');
+        const u = { x: (b.x - a.x) / l, y: (b.y - a.y) / l };
+        c1 = { x: a.x + u.x * r, y: a.y + u.y * r };
+        c2 = { x: b.x - u.x * r, y: b.y - u.y * r };
+      }
+      const centred = tool === 'slot';
+      const p1 = centred ? pointForSnap(data, a) : addPoint(data, c1.x, c1.y);
+      const p2 = centred ? pointForSnap(data, b) : addPoint(data, c2.x, c2.y);
+      if (p1 === p2) throw new DrawError('sketch.err.slot');
+      const q = straightSlotPoints(c1, c2, r);
+      const [a1, b1, a2, b2] = [q.a1, q.b1, q.a2, q.b2].map((v) => addPoint(data, v.x, v.y));
+      const top = geo({ type: 'line', start: a1, end: a2 });
+      const bottom = geo({ type: 'line', start: b1, end: b2 });
+      const cap1 = geo({ type: 'arc', center: p1, start: a1, end: b1, counterClockwise: true });
+      const cap2 = geo({ type: 'arc', center: p2, start: a2, end: b2, counterClockwise: false });
+      addConstraint(data, 'tangent', top, cap1);
+      addConstraint(data, 'tangent', top, cap2);
+      addConstraint(data, 'tangent', bottom, cap1);
+      addConstraint(data, 'tangent', bottom, cap2);
+      addConstraint(data, 'equal', cap1, cap2);
+      axisConstraint(data, c1, c2, p1, p2, options.axisAngle, centred ? a.point !== undefined && b.point !== undefined : false);
+      return { data, created };
+    }
+    case 'slot-arc-3':
+    case 'slot-arc': {
+      let c: V;
+      let s: V;
+      let e: V;
+      let ccw: boolean;
+      let width: V;
+      if (tool === 'slot-arc') {
+        [c, s, e, width] = picks;
+        distinct(c, s, 'sketch.err.sameArc');
+        distinct(c, e, 'sketch.err.sameArc');
+        ccw = cross(sub(s, c), sub(e, c)) >= 0;
+      } else {
+        [s, e, , width] = picks;
+        const mid = picks[2];
+        const cc = circumcenter(s, mid, e);
+        if (!cc) throw new DrawError('sketch.err.arcCollinear');
+        c = cc;
+        ccw = isCounterClockwise(c, s, mid, e);
+      }
+      const R = len(sub(s, c));
+      // The end of the centre arc is put on its circle; the width is the distance of the last pick from that circle.
+      const de = sub(e, c);
+      const eOn = { x: c.x + (de.x / len(de)) * R, y: c.y + (de.y / len(de)) * R };
+      distinct(s, eOn, 'sketch.err.sameArc');
+      const r = options.slotWidth !== undefined ? options.slotWidth / 2 : Math.abs(len(sub(width, c)) - R);
+      if (!(r > 1e-9)) throw new DrawError('sketch.err.slotWidth');
+      const q = arcSlotPoints(c, s, eOn, r);
+      if (!q) throw new DrawError('sketch.err.slotWidth');
+      const pc = tool === 'slot-arc' ? pointForSnap(data, picks[0]) : addPoint(data, c.x, c.y);
+      const ps = pointForSnap(data, tool === 'slot-arc' ? picks[1] : picks[0]);
+      const pe = addPoint(data, eOn.x, eOn.y);
+      const [sOut, sIn, eOut, eIn] = [q.sOut, q.sIn, q.eOut, q.eIn].map((v) => addPoint(data, v.x, v.y));
+      const outer = geo({ type: 'arc', center: pc, start: sOut, end: eOut, counterClockwise: ccw });
+      const inner = geo({ type: 'arc', center: pc, start: sIn, end: eIn, counterClockwise: ccw });
+      const capS = geo({ type: 'arc', center: ps, start: sIn, end: sOut, counterClockwise: ccw });
+      const capE = geo({ type: 'arc', center: pe, start: eOut, end: eIn, counterClockwise: ccw });
+      addConstraint(data, 'tangent', outer, capS);
+      addConstraint(data, 'tangent', outer, capE);
+      addConstraint(data, 'tangent', inner, capS);
+      addConstraint(data, 'tangent', inner, capE);
+      // No equal-radius constraint of the caps: the concentric arcs and the four tangencies already make them equal (it would be redundant).
+      return { data, created };
     }
     case 'rectangle':
     case 'rectangle-center': {

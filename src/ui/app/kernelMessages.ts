@@ -2456,6 +2456,12 @@ export const KERNEL_TEMPLATES: readonly (readonly [string, string])[] = [
   ['wasmNotSketch', 'feature \'{f}\' is not a sketch'],
   ['wasmPointFixed', 'sketch point {n:num} is fixed and cannot be dragged'],
   ['wasmSketchConflicts', 'the sketch must be solved without conflicts before \'{op}\' (status {s})'],
+  ['wasmTransformConflict', 'after \'{op}\' the remaining constraints conflict (status {s}); transform without relations'],
+  ['wasmTransformConic', 'tool.entities: a conic or a parabola is defined by its construction points and cannot be transformed yet'],
+  ['wasmTransformGroupCurve', 'tool.entities: a curve of a block, text or derived curve cannot be transformed on its own; transform the whole group'],
+  ['wasmTransformProjected', 'tool.entities: a projected model edge follows the model and cannot be transformed'],
+  ['wasmTransformInterpolated', 'tool.entities: a spline through points can only be moved (its tangent directions and hidden poles are not transformed)'],
+  ['wasmTransformGroups', 'tool.entities: texts, block instances and derived curves cannot be transformed'],
   // Fully localized: values entered in the drawing and assembly editors (kernel message coverage, step 7)
   ['wasmDetailRadius', 'detailRadius must be > 0'],
   ['wasmDepth', 'depth must be > 0 (mm from the nearest point of the model)'],

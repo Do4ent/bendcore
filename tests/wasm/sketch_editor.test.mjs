@@ -482,3 +482,149 @@ describe('editSketch: offset; projectToSketch', () => {
     }
   });
 });
+
+describe('editSketch: move, copy, rotate, scale (docs/modeling/SKETCH_TRANSFORM.md)', () => {
+  const all = [1, 2, 3, 4];
+  const pointsOf = (doc, sketch) => doc.solveSketch('S', sketch).points.map((p) => [p.x, p.y]);
+  const near = (p, x, y, what) => {
+    close(p[0], x, 1e-7, `${what}.x`);
+    close(p[1], y, 1e-7, `${what}.y`);
+  };
+
+  test('move keeps every relation: the fixed corner takes the new place, the sketch stays fully defined', () => {
+    withSketch(rectangle(), (doc) => {
+      const s0 = doc.solveSketch('S', rectangle()).sketch;
+      const out = doc.editSketch('S', s0, { name: 'move', entities: all, vector: [15, -7] });
+      assert.equal(out.droppedConstraints, 0);
+      assert.equal(out.sketch.constraints.length, s0.constraints.length);
+      assert.equal(out.sketch.points[0].x, '15');
+      assert.equal(out.sketch.points[0].y, '-7');
+      const sol = doc.solveSketch('S', out.sketch);
+      assert.equal(sol.definition, 'fully-defined');
+      close(sol.profile.regions[0].area, 2400, 1e-6, 'area');
+      const p = pointsOf(doc, out.sketch);
+      near(p[0], 15, -7, 'p0');
+      near(p[1], 75, -7, 'p1');
+      near(p[2], 75, 33, 'p2');
+      near(p[3], 15, 33, 'p3');
+    });
+  });
+
+  test('move without relations drops every constraint of the entities', () => {
+    withSketch(rectangle(), (doc) => {
+      const s0 = doc.solveSketch('S', rectangle()).sketch;
+      const out = doc.editSketch('S', s0, { name: 'move', entities: all, vector: [15, -7], keepRelations: false });
+      assert.equal(out.droppedConstraints, 6);
+      assert.equal(out.sketch.constraints.length, 0);
+      const sol = doc.solveSketch('S', out.sketch);
+      assert.notEqual(sol.definition, 'fully-defined');
+      close(sol.profile.regions[0].area, 2400, 1e-6, 'area');
+      near(pointsOf(doc, out.sketch)[2], 75, 33, 'p2');
+    });
+  });
+
+  test('rotate by 90 degrees swaps horizontal and vertical; by 30 degrees they are dropped', () => {
+    withSketch(rectangle(), (doc) => {
+      const s0 = doc.solveSketch('S', rectangle()).sketch;
+      const q = doc.editSketch('S', s0, { name: 'rotate', entities: all, center: [0, 0], angle: 90 });
+      assert.equal(q.droppedConstraints, 0);
+      const types = q.sketch.constraints.map((c) => c.type).sort();
+      assert.deepEqual(types, [...s0.constraints.map((c) => c.type)].sort());
+      const solQ = doc.solveSketch('S', q.sketch);
+      assert.equal(solQ.definition, 'fully-defined');
+      const p = pointsOf(doc, q.sketch);
+      near(p[1], 0, 60, 'p1');
+      near(p[2], -40, 60, 'p2');
+      near(p[3], -40, 0, 'p3');
+
+      const t = doc.editSketch('S', s0, { name: 'rotate', entities: all, center: [0, 0], angle: 30 });
+      assert.equal(t.droppedConstraints, 4);
+      const c = Math.cos(PI / 6);
+      const sn = Math.sin(PI / 6);
+      const r = pointsOf(doc, t.sketch);
+      near(r[1], 60 * c, 60 * sn, 'p1');
+      near(r[2], 60 * c - 40 * sn, 60 * sn + 40 * c, 'p2');
+      close(doc.solveSketch('S', t.sketch).profile.regions[0].area, 2400, 1e-6, 'area');
+    });
+  });
+
+  test('scale multiplies the dimensions (numbers and expressions) and the area by k squared', () => {
+    const sketch = rectangle();
+    sketch.constraints[4].value = '30+30';
+    withSketch(sketch, (doc) => {
+      const s0 = doc.solveSketch('S', sketch).sketch;
+      const out = doc.editSketch('S', s0, { name: 'scale', entities: all, center: [0, 0], factor: 1.5 });
+      assert.equal(out.droppedConstraints, 0);
+      assert.equal(out.sketch.constraints[4].value, '(30+30)*1.5');
+      assert.equal(out.sketch.constraints[5].value, '60');
+      const sol = doc.solveSketch('S', out.sketch);
+      assert.equal(sol.definition, 'fully-defined');
+      close(sol.profile.regions[0].area, 2400 * 2.25, 1e-6, 'area');
+      near(pointsOf(doc, out.sketch)[2], 90, 60, 'p2');
+    });
+  });
+
+  test('scale of a circle about a base point: centre and radius by the formula', () => {
+    const sketch = rectangle();
+    sketch.points.push({ x: '50', y: '10', fixed: false });
+    sketch.geometry.push({ type: 'circle', center: 4, radius: '5' });
+    sketch.constraints.push({ type: 'radius', a: 5, b: -1, c: -1, value: '5' });
+    withSketch(sketch, (doc) => {
+      const s0 = doc.solveSketch('S', sketch).sketch;
+      const out = doc.editSketch('S', s0, { name: 'scale', entities: [5], center: [10, 10], factor: 1.5 });
+      const sol = doc.solveSketch('S', out.sketch);
+      near([sol.points[4].x, sol.points[4].y], 70, 10, 'centre');
+      close(sol.curves[4].radius, 7.5, 1e-9, 'radius');
+      assert.equal(out.sketch.constraints[6].value, '7.5');
+    });
+  });
+
+  test('copies: free, translated by k times the vector; with relations they repeat the dimension', () => {
+    const sketch = rectangle();
+    sketch.points.push({ x: '10', y: '5', fixed: true });
+    sketch.geometry.push({ type: 'circle', center: 4, radius: '5' });
+    sketch.constraints.push({ type: 'radius', a: 5, b: -1, c: -1, value: '5' });
+    withSketch(sketch, (doc) => {
+      const s0 = doc.solveSketch('S', sketch).sketch;
+      const free = doc.editSketch('S', s0, { name: 'copy', entities: [5], vector: [30, 0], count: 3 });
+      assert.equal(free.created.length, 3);
+      assert.equal(free.constraints.length, 0);
+      const sol = doc.solveSketch('S', free.sketch);
+      const centres = free.created.map((id) => sol.curves[id - 1].center[0]);
+      centres.forEach((x, k) => close(x, 10 + 30 * (k + 1), 1e-9, `copy ${k + 1}`));
+      sol.curves.slice(4).forEach((c) => close(c.radius, 5, 1e-9, 'radius'));
+
+      const kept = doc.editSketch('S', s0, { name: 'copy', entities: [5], vector: [30, 0], count: 2, keepRelations: true });
+      assert.equal(kept.constraints.length, 2);
+      assert.equal(kept.sketch.constraints.filter((c) => c.type === 'radius').length, 3);
+
+      const rotated = doc.editSketch('S', s0, { name: 'rotate', entities: [5], center: [0, 0], angle: 90, copy: true });
+      const solR = doc.solveSketch('S', rotated.sketch);
+      near(solR.curves[rotated.created[0] - 1].center, -5, 10, 'rotated copy');
+      near([solR.points[4].x, solR.points[4].y], 10, 5, 'the original stays');
+    });
+  });
+
+  test('errors: nothing to transform, degenerate parameters, entities that cannot be transformed', () => {
+    withSketch(rectangle(), (doc) => {
+      const s0 = doc.solveSketch('S', rectangle()).sketch;
+      const fails = (tool, re) => assert.throws(() => doc.editSketch('S', s0, tool), (e) => re.test(e.detail), JSON.stringify(tool));
+      const failedResult = (tool, re) => {
+        try {
+          doc.editSketch('S', s0, tool);
+        } catch (e) {
+          assert.match(e.detail ?? e.message, re);
+          return;
+        }
+        assert.fail(`${JSON.stringify(tool)} must fail`);
+      };
+      failedResult({ name: 'move', entities: all, vector: [0, 0] }, /zero vector/);
+      failedResult({ name: 'scale', entities: all, center: [0, 0], factor: 1 }, /factor is 1/);
+      failedResult({ name: 'scale', entities: all, center: [0, 0], factor: -1 }, /positive/);
+      failedResult({ name: 'rotate', entities: all, center: [0, 0], angle: 360 }, /full turn/);
+      fails({ name: 'move', entities: [], vector: [1, 0] }, /empty/);
+      fails({ name: 'move', entities: [9], vector: [1, 0] }, /no sketch entity 9/);
+      failedResult({ name: 'copy', entities: all, vector: [1, 0], count: 0 }, /1 \.\. 500/);
+    });
+  });
+});

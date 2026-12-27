@@ -269,6 +269,12 @@ void Sketch::set_point(Id p, double x, double y) {
     if (points_[p].fixed) points_[p].pin = {x, y};
 }
 
+void Sketch::set_curve_radius(Geo g, double radius) {
+    require(g, {GeoKind::Circle, GeoKind::Arc, GeoKind::Ellipse, GeoKind::EllipseArc}, "радиус");
+    if (!(radius > 0)) throw std::invalid_argument("радиус должен быть положительным");
+    crec_mut(g).radius = radius;
+}
+
 Id Sketch::add_curve(CurveRec rec) {
     for (Id p : curve_points(rec)) require(point_geo(p), {GeoKind::Point}, "кривая");
     auto& v = curves_[kind_index(rec.kind)];
@@ -1021,6 +1027,26 @@ void Sketch::set_driving(Id c, bool driving) {
         throw std::invalid_argument("смещение со ссылкой на другой размер не может быть справочным");
     }
     constraints_[c - 1].driving = driving;
+}
+
+Id Sketch::clone_constraint(Id c, Geo a, Geo b, Geo c2, double value) {
+    ConstraintInfo info = constraint(c);
+    info.a = a;
+    info.b = b;
+    info.c = c2;
+    info.value = value;
+    info.master = 0;
+    info.aux.clear();
+    info.removed = false;
+    return add_constraint(info);
+}
+
+void Sketch::set_fix_position(Id c, Point2 position) {
+    const ConstraintInfo& info = constraint(c);
+    if (info.kind != ConstraintKind::Fix) throw std::invalid_argument("не закрепление: ограничение " + std::to_string(c));
+    constraints_[c - 1].value = position.x;
+    constraints_[c - 1].value2 = position.y;
+    constraints_[c - 1].aux.clear();
 }
 
 void Sketch::set_constraint_value(Id c, double value) {
