@@ -894,11 +894,16 @@ export default function DrawingEditorApp({
     ...(sheet?.balloons ?? [])
       .filter((b) => b.id === null && b.view)
       .map((b) => ({ kind: 'autoBalloon' as const, id: `${b.view}-${b.definition}`, at: b.at, view: b.view!, definition: b.definition })),
+    // Free axes and free hatching contours are tied to the sheet by their points only: the points are dragged.
+    ...(sheet?.centerItems ?? []).flatMap((c) => (c.state === 'ok' ? (c.points ?? []) : []).map((at, index) => ({ kind: 'centerEnd' as const, id: c.id, at, index }))),
+    ...(sheet?.areaHatches ?? []).flatMap((a) => (a.state === 'ok' ? (a.points ?? []) : []).map((at, index) => ({ kind: 'hatchVertex' as const, id: a.id, at, index }))),
   ];
   const onMoveHandle = (h: Handle, x: number, y: number) => {
     const sid = sheetIdRef.current;
     if (!sid) return;
     if (h.kind === 'dimension') run(t('drawing.done.dimMoved'), (d) => d.moveDimension(sid, h.id, x, y));
+    else if (h.kind === 'centerEnd') run(t('drawing.done.centerMoved'), (d) => d.setCenterItem(sid, h.id, { point: { index: h.index === 1 ? 1 : 0, at: [x, y] } }));
+    else if (h.kind === 'hatchVertex') run(t('drawing.done.areaHatchMoved'), (d) => d.setAreaHatch(sid, h.id, { point: { index: h.index ?? 0, at: [x, y] } }));
     else if (h.kind === 'autoBalloon') run(t('drawing.done.balloonMoved'), (d) => d.setAutoBalloon(sid, h.view!, h.definition!, { at: [x, y] }));
     else run(t('drawing.done.balloonMoved'), (d) => d.setBalloon(sid, h.id, { at: [x, y] }));
   };
@@ -1596,6 +1601,18 @@ export default function DrawingEditorApp({
                   <li key={n.id} className={n.state === 'dangling' ? 'dr-dangling' : ''} data-testid={`hole-notes-${n.id}`} data-notes={(n.notes ?? []).join('|')} data-state={n.state ?? ''}>
                     <span>{n.id}</span> {n.state === 'ok' ? t('drawing.holeNotesItem', { notes: (n.notes ?? []).join('; ') }) : t('drawing.holeTableDangling', { id: n.view })}
                     <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.holeNotesRemoved'), (d) => d.removeAnnotation(sheet.id, n.id))}>×</button>
+                  </li>
+                ))}
+                {(sheet.centerItems ?? []).map((c) => (
+                  <li key={c.id} className={c.state === 'dangling' ? 'dr-dangling' : ''} data-testid={`center-item-${c.id}`} data-kind={c.kind} data-state={c.state ?? ''}>
+                    <span>{c.id}</span> {c.state === 'dangling' ? t('drawing.centerItemDangling', { id: c.id, kind: c.kind }) : t('drawing.centerItem', { kind: c.kind, view: c.view })}
+                    <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.centerRemoved'), (d) => d.removeAnnotation(sheet.id, c.id))}>×</button>
+                  </li>
+                ))}
+                {(sheet.areaHatches ?? []).map((a) => (
+                  <li key={a.id} className={a.state === 'dangling' ? 'dr-dangling' : ''} data-testid={`area-hatch-${a.id}`} data-area={a.area ?? ''} data-state={a.state ?? ''}>
+                    <span>{a.id}</span> {a.state === 'dangling' ? t('drawing.areaHatchDangling', { id: a.id }) : t('drawing.areaHatchItem', { view: a.view, area: (a.area ?? 0).toFixed(1) })}
+                    <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.areaHatchRemoved'), (d) => d.removeAnnotation(sheet.id, a.id))}>×</button>
                   </li>
                 ))}
                 {(sheet.threadNotes ?? []).map((n) => (

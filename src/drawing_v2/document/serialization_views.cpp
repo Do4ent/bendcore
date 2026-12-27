@@ -35,6 +35,11 @@ json viewToJson(const ViewDef& v) {
     if (!v.bearings) jv["bearings"] = false;
     if (v.fasteners) jv["fasteners"] = true;  // v6
     if (v.springs) jv["springs"] = true;      // v6
+    if (!v.centerSuppressed.empty()) {        // v8 (kFmtManualCenters)
+        json cs = json::array();
+        for (const modeling::TopoReference& r : v.centerSuppressed) cs.push_back(refJson(r));
+        jv["centerSuppressed"] = std::move(cs);
+    }
     if (v.rotated) jv["rotated"] = true;
     if (v.flatRotation != 0) jv["flatRotation"] = v.flatRotation;
     if (v.flatFlip) jv["flatFlip"] = true;
@@ -108,6 +113,14 @@ ViewDef viewFromJson(const json& jv, int version) {
             if (jv.contains(key) && version < 6) fail(std::string("view flag '") + key + "' needs format version 6");
         v.fasteners = flag(jv, "fasteners", false);
         v.springs = flag(jv, "springs", false);
+        if (jv.contains("centerSuppressed")) {
+            if (version < kFmtManualCenters) fail("hidden centre lines need format version " + std::to_string(kFmtManualCenters));
+            if (!jv.at("centerSuppressed").is_array()) fail("centerSuppressed must be an array");
+            for (const json& r : jv.at("centerSuppressed")) {
+                v.centerSuppressed.push_back(refFrom(r));
+                if (v.centerSuppressed.back().kind == modeling::ElementKind::Vertex) fail("centerSuppressed refers to a face or an edge");
+            }
+        }
         if (jv.contains("bearingSymbol")) {
             const std::string bsym = jv.at("bearingSymbol").is_string() ? jv.at("bearingSymbol").get<std::string>() : "";
             if (bsym == "diagonals") v.bearingSymbol = annotations::BearingSymbol::Diagonals;

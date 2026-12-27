@@ -4,6 +4,8 @@
 // "Tools").
 
 import { balloonTool, threadTool } from './annotationTools';
+import { areaHatchTool } from './areaHatch';
+import { centerAxisTool, centerHideTool, centerMarkTool, centerPitchTool } from './center';
 import { baselineTool, chainTool, dimensionTool } from './dimensionTools';
 import {
   arcLengthTool,
@@ -46,6 +48,11 @@ export const TOOLS: Record<DrawingTool, ToolDef> = {
   section: sectionTool,
   localSection: localSectionTool,
   detail: detailTool,
+  centerMark: centerMarkTool,
+  centerAxis: centerAxisTool,
+  centerPitch: centerPitchTool,
+  centerHide: centerHideTool,
+  areaHatch: areaHatchTool,
   modelItems: modelItemsTool,
 };
 

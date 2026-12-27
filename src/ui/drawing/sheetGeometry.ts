@@ -143,6 +143,11 @@ export type Tool =
   | 'section'
   | 'localSection'
   | 'detail'
+  | 'centerMark'
+  | 'centerAxis'
+  | 'centerPitch'
+  | 'centerHide'
+  | 'areaHatch'
   | 'modelItems';
 
 /** Level-2 dimension tools (format v5) and the number of edges each needs, all on one view. */
@@ -170,9 +175,22 @@ export type RangeTool = keyof typeof LEVEL2_RANGE;
 export function isRangeTool(tool: Tool): tool is RangeTool {
   return tool in LEVEL2_RANGE;
 }
-/** The tool picks edges of one view for a level-2 element (fixed or ranged count of picks). */
+/**
+ * Manual centre lines (format v8): the centre mark takes one circle or arc, the axis two edges (between edges or
+ * through points; a free axis is two clicks on the sheet), the centre circle three or more circles or arcs, sent with the button or Enter.
+ */
+export const CENTER_PICKS = { centerMark: 1, centerAxis: 2 } as const;
+export const CENTER_RANGE = { centerPitch: { min: 3, max: 99 } } as const;
+export type CenterPickTool = keyof typeof CENTER_PICKS;
+export function isCenterPickTool(tool: Tool): tool is CenterPickTool {
+  return tool in CENTER_PICKS;
+}
+export function isCenterRangeTool(tool: Tool): tool is keyof typeof CENTER_RANGE {
+  return tool in CENTER_RANGE;
+}
+/** The tool picks edges of one view for a level-2 element or a manual centre line (fixed or ranged count of picks). */
 export function isLevel2PickTool(tool: Tool): boolean {
-  return tool in LEVEL2_PICKS || tool in LEVEL2_RANGE;
+  return tool in LEVEL2_PICKS || tool in LEVEL2_RANGE || tool in CENTER_PICKS || tool in CENTER_RANGE;
 }
 export function isLevel2Tool(tool: Tool): tool is Level2Tool {
   return tool in LEVEL2_PICKS;
@@ -222,6 +240,22 @@ export function addPick(state: PickState, tool: Tool, pick: EdgePick): PickState
     }
     return { picks: [...state.picks, pick].slice(-LEVEL2_RANGE[tool].max), ready: false, message: null };
   }
+  if (isCenterRangeTool(tool)) {
+    if (pick.type !== 'circle' && pick.type !== 'arc') return { ...state, ready: false, message: 'drawing.pick.circular' };
+    if (state.picks.length > 0 && state.picks[0].view !== pick.view) {
+      return { picks: [pick], ready: false, message: 'drawing.pick.oneView' };
+    }
+    return { picks: [...state.picks, pick].slice(-CENTER_RANGE[tool].max), ready: false, message: null };
+  }
+  if (isCenterPickTool(tool)) {
+    const need = CENTER_PICKS[tool];
+    if (tool === 'centerMark' && pick.type !== 'circle' && pick.type !== 'arc') return { ...state, ready: false, message: 'drawing.pick.circular' };
+    if (state.picks.length > 0 && state.picks[0].view !== pick.view) {
+      return { picks: [pick], ready: need === 1, message: 'drawing.pick.oneView' };
+    }
+    const picks = [...state.picks, pick].slice(-need);
+    return { picks, ready: picks.length === need, message: null };
+  }
   if (isLevel2Tool(tool)) {
     const need = LEVEL2_PICKS[tool];
     if (state.picks.length > 0 && state.picks[0].view !== pick.view) {
@@ -253,6 +287,12 @@ export function addPick(state: PickState, tool: Tool, pick: EdgePick): PickState
 export function balloonShelf(state: PickState, p: Point): { view: string; index: number; at: Point } | null {
   if (state.picks.length !== 1) return null;
   return { view: state.picks[0].view, index: state.picks[0].index, at: [p[0], p[1]] };
+}
+
+/** The picks of the centre circle are complete: three or more circles or arcs of one view. */
+export function canCreateCenterPitch(picks: readonly { view: string }[]): boolean {
+  const r = CENTER_RANGE.centerPitch;
+  return picks.length >= r.min && picks.length <= r.max && picks.every((p) => p.view === picks[0].view);
 }
 
 /** Chain/baseline dimensions need at least two picked edges of one view. */

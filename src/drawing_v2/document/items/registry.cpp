@@ -18,6 +18,8 @@ extern const SheetItemKind threadNotesKind;
 extern const SheetItemKind balloonsKind;
 extern const SheetItemKind gearTableKind;
 extern const SheetItemKind underlaysKind;
+extern const SheetItemKind centerItemsKind;
+extern const SheetItemKind areaHatchKind;
 
 namespace {
 
@@ -46,7 +48,9 @@ const std::vector<const SheetItemKind*>& registry() {
         &threadNotesKind,
         &balloonsKind,
         &gearTableKind,
-        &underlaysKind
+        &underlaysKind,
+        &centerItemsKind,
+        &areaHatchKind
     };
     return kinds;
 }
@@ -116,5 +120,18 @@ std::size_t eraseSheetItemsOfViews(SheetDef& sheet, const std::set<std::string>&
 }
 
 std::size_t eraseSheetItem(SheetDef& sheet, const std::string& id) { return items::eraseItemById(sheet, id); }
+
+std::string freshItemId(const DrawingDocument& doc, const std::string& prefix) {
+    std::set<std::string> used;
+    for (const SheetDef& s : doc.sheets()) {
+        used.insert(s.id);
+        for (const ViewDef& v : s.views) used.insert(v.id);
+        for (const std::string& id : items::annotationIds(s)) used.insert(id);
+    }
+    for (int i = 1;; ++i) {
+        std::string id = prefix + std::to_string(i);
+        if (!used.count(id)) return id;
+    }
+}
 
 }  // namespace bendcore::drawing_v2::document

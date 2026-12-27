@@ -397,6 +397,10 @@ struct ViewDef {
     // Projected, Auxiliary and axial sections. Off by default: drawings of older files do not change (format v6).
     bool fasteners = false;
     bool springs = false;
+    // Automatic centre marks and axes that are not drawn (the command "hide centre line"; GOST 2.305 allows to leave out
+    // the centre lines that add nothing): the faces and edges of the model that made them. Applied after the automatic
+    // search; a reference that no longer resolves is reported as dangling and keeps its place in the list (v7).
+    std::vector<modeling::TopoReference> centerSuppressed;
     // Позиции ГОСТ 2.109 по составу сборки на этом виде: составная часть получает одну позицию на
     // листе — на первом таком виде, где она видна (линиями или фигурой сечения), а скрытая — на
     // ближайшем виде листа с разрезом, где видна. Полки — annotations::arrangeBalloons по линии
@@ -540,6 +544,45 @@ struct HoleNotesItem {
     int decimals = 2;
 };
 
+// Manual centre line of a view (v8, GOST 2.303 table 1; GOST 2.305). The geometry is drawn like the automatic centre lines
+// (renderCenterLines), so the line type and the overshoot do not differ.
+enum class CenterKind {
+    Mark,        // centre mark of a circle or arc edge (of any sweep) or of a cylinder face seen along its axis: refs[0]
+    AxisEdges,   // axis between two straight edges: the middle line of parallel edges, the bisector of meeting ones: refs[0..1] (edges)
+    AxisPoints,  // axis through two model points: refs[0..1]
+    PitchCircle, // circle of centres through three or more centres: refs[0..], the centres of circles or arcs
+    Free,        // axis between two free points in view coordinates (not associative): `free`
+};
+const char* toString(CenterKind kind) noexcept;
+
+struct CenterItem {
+    std::string id;
+    std::string view;
+    CenterKind kind = CenterKind::Mark;
+    std::vector<annotations::Anchor> refs;
+    std::vector<Point2> free;  // Free: two points, mm of the model in the view plane
+    // Mark: radius of the cross (mm of the model; empty - the radius of the circle). Axes: half of the width that decides
+    // between the dash-dot and the solid line (empty - half of the length for points, half of the distance for edges).
+    std::optional<double> radiusOverride;
+    std::string layer;  // empty - the layer of the automatic centre lines
+};
+
+// Hatching of a closed area of a view (v8, GOST 2.306): the region of a seed point or a free contour.
+struct AreaHatchSeed {
+    annotations::Anchor anchor;  // a point of the model that carries the seed
+    Point2 offset;               // the seed = the anchor point + offset, mm of the model in the view plane
+};
+struct AreaHatchItem {
+    std::string id;
+    std::string view;
+    std::optional<AreaHatchSeed> seed;  // the closed area of the view edges that contains the point
+    std::vector<Point2> loop;           // or a free polygon (mm of the model in the view plane); exactly one of the two
+    double angleDeg = 45.0;
+    std::optional<double> spacing;  // mm of the sheet, 1...10; empty - by the area (gostHatchSpacing)
+    std::optional<views::HatchMaterial> material;  // empty - metal
+    std::string layer;  // empty - the hatching layer HATCH
+};
+
 struct SheetDef {
     std::string id;
     SheetFormat format;
@@ -559,6 +602,9 @@ struct SheetDef {
     // одинаковых отверстий «N отв. ⌀d» (ГОСТ 2.318) на виде.
     std::vector<CoordinateTableItem> coordinateTables;
     std::vector<HoleNotesItem> holeNotes;
+    // v8: manual centre lines and the hatching of an area of a view.
+    std::vector<CenterItem> centerItems;
+    std::vector<AreaHatchItem> areaHatches;
     // v5: общие допуски (ГОСТ 30893.1/.2): строка выводится в технических требованиях листа после
     // пунктов technicalRequirements; пусто — без строки.
     std::optional<annotations::GeneralTolerances> generalTolerances;
@@ -685,6 +731,15 @@ struct ComputedSheet {
     // По SheetDef::coordinateTables / holeNotes: nullopt — не построено (причина — в UpdateReport::dangling).
     std::vector<std::optional<annotations::CoordinateTable>> coordinateTables;
     std::vector<std::optional<annotations::HoleRecognition>> holeNotes;
+    // By SheetDef::centerItems: the geometry in view coordinates; nullopt - dangling (the reason is in UpdateReport::dangling).
+    std::vector<std::optional<views::CenterGeometry>> centerItems;
+    // By SheetDef::areaHatches: the contours (view coordinates, even-odd), the area and the pitch used; nullopt - dangling.
+    struct AreaHatchResult {
+        std::vector<std::vector<Point2>> loops;
+        double areaMm2 = 0.0;    // mm2 of the model in the view plane
+        double spacingMm = 0.0;  // the hatching pitch on the sheet, mm
+    };
+    std::vector<std::optional<AreaHatchResult>> areaHatches;
 };
 
 // Графа таблицы исполнений. Ключи: «designation» — обозначение исполнения; «dim:<лист>/<размер>»
@@ -788,7 +843,10 @@ public:
     // v7 (kFmtModelItems) - DimensionItem::source (the element of the model a dimension was made from) and
     // SheetDef::completenessIgnored; files without them read as before.
     static constexpr int kFmtModelItems = 7;
-    static constexpr int kFormatVersion = kFmtModelItems;
+
+    // v8 - manual centre lines (SheetDef::centerItems), the hatching of an area of a view (SheetDef::areaHatches) and
+    // ViewDef::centerSuppressed. The number is the constant kFmtManualCenters (serialization_common.hpp).
+    static constexpr int kFormatVersion = 8;
 
     // The main model, models()[0].
     ModelLink& model() { return models_.front(); }

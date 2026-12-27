@@ -52,13 +52,15 @@ interface Props {
 }
 
 export interface Handle {
-  kind: 'dimension' | 'balloon' | 'autoBalloon';
+  kind: 'dimension' | 'balloon' | 'autoBalloon' | 'centerEnd' | 'hatchVertex';
   /** Dimension or manual position id; automatic position — "<view>-<definition>". */
   id: string;
   at: Point;
   /** Automatic position: its view and part definition (setAutoBalloon). */
   view?: string;
   definition?: number;
+  /** Free axis end (0 or 1) or free hatching vertex: the index of the point. */
+  index?: number;
 }
 
 interface Drag {
@@ -159,7 +161,7 @@ const SheetCanvas = React.forwardRef<SheetCanvasHandle, Props>(function SheetCan
       setDrag({ kind: 'view', view: viewId, start: s, startSheet: p, moved: false, pointerId: e.pointerId });
       return;
     }
-    if (tool === 'detail' || tool === 'section' || tool === 'balloon' || tool === 'localSection' || tool === 'thread')
+    if (tool === 'detail' || tool === 'section' || tool === 'balloon' || tool === 'localSection' || tool === 'thread' || tool === 'centerHide' || tool === 'areaHatch' || (tool === 'centerAxis' && props.outline !== undefined && props.outline !== null))
       props.onSheetClick(p, viewAt(picture.views, p));
   };
 
@@ -286,9 +288,9 @@ const SheetCanvas = React.forwardRef<SheetCanvasHandle, Props>(function SheetCan
               {tool === 'select' &&
                 (props.handles ?? []).map((h, i) => (
                   <circle
-                    key={`handle-${h.kind}-${h.id}`}
+                    key={`handle-${h.kind}-${h.id}-${h.index ?? ''}`}
                     data-handle={i}
-                    data-testid={`handle-${h.kind}-${h.id}`}
+                    data-testid={`handle-${h.kind}-${h.id}${h.index === undefined ? '' : `-${h.index}`}`}
                     className="dr-handle"
                     cx={h.at[0]}
                     cy={h.at[1]}

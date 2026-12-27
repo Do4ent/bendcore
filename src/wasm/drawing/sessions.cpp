@@ -153,19 +153,7 @@ json underlayJson(const dd::UnderlayItem& u) {
     return j;
 }
 
-// Identifier not used by any sheet, view or annotation of the document: prefix + number.
-std::string freshId(const dd::DrawingDocument& doc, const std::string& prefix) {
-    std::set<std::string> used;
-    for (const dd::SheetDef& s : doc.sheets()) {
-        used.insert(s.id);
-        for (const auto& v : s.views) used.insert(v.id);
-        // Every kind of sheet element (dd::sheetItemIds walks the registry of kinds).
-        for (const std::string& id : dd::sheetItemIds(s)) used.insert(id);
-    }
-    for (int i = 1;; ++i) {
-        std::string id = prefix + std::to_string(i);
-        if (!used.count(id)) return id;
-    }
-}
+// Identifier not used by any sheet, view or element of the document: prefix + number (dd::freshItemId walks the registry of kinds).
+std::string freshId(const dd::DrawingDocument& doc, const std::string& prefix) { return dd::freshItemId(doc, prefix); }
 
 }  // namespace dw
