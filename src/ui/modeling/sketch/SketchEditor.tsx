@@ -18,6 +18,7 @@ import type {
   SketchData,
   SketchSolution,
   SketchEditOutcome,
+  SketchRepairReport,
   SketchSolvedCurve,
   SketchTool,
 } from '../../../wasm/bendcore_modeling_api.mjs';
@@ -26,6 +27,9 @@ import { LatestRunner } from '../../worker/latestRunner';
 import SketchCanvas from './SketchCanvas';
 import ConstraintProposals from './ConstraintProposals';
 import { CHECK_FEATURES, checkSketchForFeature } from './sketchCheck';
+import { ModifyPanel, RepairPanel } from './SketchWholePanels';
+import { applyTools, buildModifyTools, buildRepairTool, modifyInputOf } from './sketchWhole';
+import type { ModifyFields, RepairInput } from './sketchWhole';
 import type { CheckFeature, CheckIssue } from './sketchCheck';
 import DxfImportPanel from './DxfImportPanel';
 import type { SketchCanvasHandle, SketchPointerEvent } from './SketchCanvas';
@@ -262,6 +266,9 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
   // undefined: the default axis (the last construction line); null: none chosen.
   const [checkAxis, setCheckAxis] = useState<number | null | undefined>(undefined);
   const [checkIssues, setCheckIssues] = useState<CheckIssue[] | null>(null);
+  // Ribbon group "Эскиз целиком": the open panel (repair, modify) and the report of the last repair.
+  const [wholePanel, setWholePanel] = useState<'repair' | 'modify' | null>(null);
+  const [repairReport, setRepairReport] = useState<SketchRepairReport | null>(null);
   const [params, setParams] = useState({
     filletRadius: '5',
     xfDx: '10',
@@ -658,6 +665,59 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
       return;
     }
     void runTool({ name: 'merge-points', points: [pts[0], pts[1]] }, (out) => t('sketch.relation.merged', { k: out.constraints[0] ?? 0 }));
+  };
+
+  /** Panel "Исправление эскиза": the kernel tool repair-sketch, the counters go to the message and the panel. */
+  const runRepair = (input: RepairInput) => {
+    const built = buildRepairTool(input);
+    if ('error' in built) {
+      setMessage(t(built.error as MessageKey));
+      return;
+    }
+    void runTool(built.tool, (out) => {
+      const rep = out.repair ?? null;
+      setRepairReport(rep);
+      if (!rep) return null;
+      return t(rep.degenerate + rep.merged + rep.closed === 0 ? 'sketch.repair.clean' : 'sketch.repair.done', {
+        d: rep.degenerate,
+        m: rep.merged,
+        c: rep.closed,
+        tol: formatValue(rep.tolerance),
+        r: rep.remaining.length,
+      });
+    });
+  };
+
+  /** Panel "Изменить эскиз": scale, rotate and move every curve, the kernel tools one after another, one step of the history. */
+  const applyModify = (fields: ModifyFields) => {
+    const only = selection.length === 1 && selPoints.length === 1 ? solutionRef.current?.points[selPoints[0]] : undefined;
+    const input = modifyInputOf(fields, only ? { x: only.x, y: only.y } : null);
+    if ('error' in input) {
+      setMessage(input.field ? t('sketch.needNumber', { what: t(`sketch.modify.${input.field}` as MessageKey) }) : t(input.error as MessageKey));
+      return;
+    }
+    const cur = dataRef.current;
+    const built = buildModifyTools(cur, input);
+    if ('error' in built) {
+      setMessage(t(built.error as MessageKey, built.values));
+      return;
+    }
+    void enqueue(async () => {
+      try {
+        const result = await applyTools((sketch, tool) => doc.editSketch(featureId, sketch, tool), cur, built.tools);
+        setOffsets({});
+        setSelection([]);
+        setSelectedConstraints([]);
+        const sol = await solveAndCommit(result.sketch, true);
+        if (!sol) return false;
+        setMessage(t('sketch.modify.done', { n: built.entities.length, k: result.dropped }));
+        canvasRef.current?.fit();
+        return true;
+      } catch (e) {
+        setMessage(errorText(e));
+        return false;
+      }
+    });
   };
 
   /** Straight lines of the sketch (the candidates of the revolve axis, construction ones first). */
@@ -1253,6 +1313,7 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
       canToggleConstruction: selEntities.some((id) => !isGroupId(id)),
       dynamicMirror: dynamicAxis !== null,
       checkOpen,
+      wholePanel,
       relationPanel,
       canAddRelation: applicableConstraints(data, selection, curveType).length > 0,
       canMergePoints: selection.length === 2 && selPoints.length === 2,
@@ -1265,6 +1326,11 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
         setRelationPanel(relationPanel === panel ? null : panel);
       },
       mergePoints: mergeSelectedPoints,
+      setWholePanel: (panel) => {
+        setTool('select');
+        setRepairReport(null);
+        setWholePanel(wholePanel === panel ? null : panel);
+      },
       toggleCheck: () => {
         setCheckIssues(null);
         setCheckOpen(!checkOpen);
@@ -1943,6 +2009,21 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
             </button>
           </fieldset>
         )}
+
+        {wholePanel === 'repair' && (
+          <RepairPanel
+            t={t}
+            report={repairReport}
+            onRun={runRepair}
+            onShow={(issue) => {
+              setTool('select');
+              setSelection(issue.entities.filter((e) => !isGroupId(e)).map(entityRef));
+              if (issue.location) setMessage(t('sketch.check.at', { at: `(${formatValue(issue.location[0])}; ${formatValue(issue.location[1])})` }));
+            }}
+            onClose={() => setWholePanel(null)}
+          />
+        )}
+        {wholePanel === 'modify' && <ModifyPanel t={t} onApply={applyModify} onClose={() => setWholePanel(null)} />}
 
         {relationPanel !== null && tool === 'select' && (
           <fieldset className="pm-group sk-tools" data-testid="sketch-relation-panel" data-mode={relationPanel}>

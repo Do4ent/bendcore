@@ -2051,7 +2051,10 @@ Result<SketchEditResult> stretchPoints(BoundSketch& s, const std::vector<Id>& po
 // Merge points
 // ---------------------------------------------------------------------------------------------
 
-Result<SketchEditResult> mergePoints(BoundSketch& s, Id first, Id second) {
+namespace {
+
+// mergePoints with points that must stay where they are besides the fixed ones (repairSketch: protected points).
+Result<SketchEditResult> mergePointsPinned(BoundSketch& s, Id first, Id second, const std::set<Id>& extraPinned) {
     using R = SketchEditResult;
     auto& sk = s.sketch();
     for (Id p : {first, second}) {
@@ -2073,7 +2076,7 @@ Result<SketchEditResult> mergePoints(BoundSketch& s, Id first, Id second) {
     }
     // A point is pinned in place by its fixed flag or by a Fix constraint.
     auto pinned = [&](Id p) {
-        if (sk.is_point_fixed(p)) return true;
+        if (sk.is_point_fixed(p) || extraPinned.count(p) > 0) return true;
         for (Id tag = 1; tag <= static_cast<Id>(sk.constraint_count()); ++tag) {
             const sketch2d::ConstraintInfo& info = sk.constraint(tag);
             if (!info.removed && info.kind == CK::Fix && info.a.id == p) return true;
@@ -2107,6 +2110,315 @@ Result<SketchEditResult> mergePoints(BoundSketch& s, Id first, Id second) {
         r.moved.push_back(mover);
     }
     r.constraints.push_back(sk.constrain_coincident(target, mover));
+    return r;
+}
+
+}  // namespace
+
+Result<SketchEditResult> mergePoints(BoundSketch& s, Id first, Id second) { return mergePointsPinned(s, first, second, {}); }
+
+// ---------------------------------------------------------------------------------------------
+// Repair sketch
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+
+constexpr double kProfileTolerance = 1e-6;  // the end points closer than this are already joined in a profile
+
+// Live coincident constraints: the points joined to `p` (directly).
+std::vector<Id> coincidentPartners(const BoundSketch& s, Id p) {
+    std::vector<Id> out;
+    const auto& sk = s.sketch();
+    for (Id tag : sk.constraints_of(sketch2d::point_geo(p))) {
+        const sketch2d::ConstraintInfo& info = sk.constraint(tag);
+        if (info.kind != CK::Coincident || info.a.kind != sketch2d::GeoKind::Point || info.b.kind != sketch2d::GeoKind::Point) continue;
+        out.push_back(info.a.id == p ? info.b.id : info.a.id);
+    }
+    return out;
+}
+
+// Are two points joined by a chain of coincident constraints that avoids the points in `avoid`?
+bool joinedAvoiding(const BoundSketch& s, Id from, Id to, const std::set<Id>& avoid) {
+    if (from == to) return true;
+    std::set<Id> seen{from};
+    std::vector<Id> stack{from};
+    while (!stack.empty()) {
+        const Id p = stack.back();
+        stack.pop_back();
+        for (Id q : coincidentPartners(s, p)) {
+            if (avoid.count(q) > 0 || !seen.insert(q).second) continue;
+            if (q == to) return true;
+            stack.push_back(q);
+        }
+    }
+    return false;
+}
+
+std::size_t constraintWeight(const BoundSketch& s, const BoundSketch::Entity& e) {
+    return s.sketch().constraints_of(e.geo).size();
+}
+
+// End points a profile joins (line, arc and elliptical arc ends; the end poles of a clamped open spline).
+std::vector<Id> endPointsOf(const BoundSketch& s, const BoundSketch::Entity& e) {
+    switch (e.kind) {
+        case K::Line:
+        case K::Arc:
+        case K::EllipticalArc: return {e.start, e.end};
+        case K::BSpline: {
+            const auto& d = s.sketch().bspline(e.geo.id);
+            if (d.periodic || d.poles.size() < 2 || d.multiplicities.empty()) return {};
+            if (d.multiplicities.front() != d.degree + 1 || d.multiplicities.back() != d.degree + 1) return {};
+            return {d.poles.front(), d.poles.back()};
+        }
+        default: return {};
+    }
+}
+
+bool near2(Point2 a, Point2 b, double eps) { return dist(a, b) <= eps; }
+
+// Two curves that coincide completely (same kind, same construction flag).
+bool sameCurve(const SketchCurve& x, const SketchCurve& y, double eps) {
+    if (x.construction != y.construction || x.geometry.index() != y.geometry.index()) return false;
+    if (const auto* a = std::get_if<LineSegment2d>(&x.geometry)) {
+        const auto& b = std::get<LineSegment2d>(y.geometry);
+        return (near2(a->start, b.start, eps) && near2(a->end, b.end, eps)) || (near2(a->start, b.end, eps) && near2(a->end, b.start, eps));
+    }
+    if (const auto* a = std::get_if<Circle2d>(&x.geometry)) {
+        const auto& b = std::get<Circle2d>(y.geometry);
+        return near2(a->center, b.center, eps) && std::abs(a->radius - b.radius) <= eps;
+    }
+    if (const auto* a = std::get_if<CircularArc2d>(&x.geometry)) {
+        const auto& b = std::get<CircularArc2d>(y.geometry);
+        if (!near2(a->center, b.center, eps)) return false;
+        // The same arc may be stored from its other end in the opposite direction.
+        if (a->counterClockwise == b.counterClockwise) return near2(a->start, b.start, eps) && near2(a->end, b.end, eps);
+        return near2(a->start, b.end, eps) && near2(a->end, b.start, eps);
+    }
+    if (const auto* a = std::get_if<Ellipse2d>(&x.geometry)) {
+        const auto& b = std::get<Ellipse2d>(y.geometry);
+        if (!near2(a->center, b.center, eps) || std::abs(a->majorRadius - b.majorRadius) > eps ||
+            std::abs(a->minorRadius - b.minorRadius) > eps) {
+            return false;
+        }
+        const Point2 ua = unit(a->majorDirection), ub = unit(b.majorDirection);
+        return std::abs(cross(ua, ub)) <= 1e-9 && std::abs(a->majorRadius - a->minorRadius) > eps;
+    }
+    if (const auto* a = std::get_if<EllipticalArc2d>(&x.geometry)) {
+        const auto& b = std::get<EllipticalArc2d>(y.geometry);
+        return near2(a->ellipse.center, b.ellipse.center, eps) && std::abs(a->ellipse.majorRadius - b.ellipse.majorRadius) <= eps &&
+               std::abs(a->ellipse.minorRadius - b.ellipse.minorRadius) <= eps &&
+               near2(unit(a->ellipse.majorDirection), unit(b.ellipse.majorDirection), 1e-9) &&
+               std::abs(a->startParameter - b.startParameter) <= 1e-9 && std::abs(a->endParameter - b.endParameter) <= 1e-9;
+    }
+    const auto& a = std::get<BSpline2d>(x.geometry);
+    const auto& b = std::get<BSpline2d>(y.geometry);
+    if (a.degree != b.degree || a.periodic != b.periodic || a.poles.size() != b.poles.size() || a.knots.size() != b.knots.size() ||
+        a.multiplicities != b.multiplicities || a.weights.size() != b.weights.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.poles.size(); ++i) {
+        if (!near2(a.poles[i], b.poles[i], eps)) return false;
+    }
+    for (std::size_t i = 0; i < a.knots.size(); ++i) {
+        if (std::abs(a.knots[i] - b.knots[i]) > 1e-9) return false;
+    }
+    for (std::size_t i = 0; i < a.weights.size(); ++i) {
+        if (std::abs(a.weights[i] - b.weights[i]) > 1e-9) return false;
+    }
+    return true;
+}
+
+// Removes a curve. The curves that met at it stay joined: the points the curve leaves (its own ones that nothing else
+// uses) are bridged with coincident constraints between their partners; `oneSpot` treats all of them as one place
+// (a curve of zero size). Points nothing uses any more are removed when only coincident constraints hold them.
+void removeCurve(BoundSketch& s, SketchEntityId id, bool oneSpot, SketchRepairResult& r) {
+    auto& sk = s.sketch();
+    const BoundSketch::Entity e = s.entity(id);
+    const std::vector<Id> own = entityPoints(s, e);
+    const std::set<Id> ownSet(own.begin(), own.end());
+    auto usedByOthers = [&](Id p) {
+        for (const sketch2d::Geo& g : sk.curves_using(p)) {
+            if (!(g == e.geo)) return true;
+        }
+        return false;
+    };
+    auto anchorsOf = [&](Id p) {
+        std::vector<Id> a;
+        if (usedByOthers(p)) a.push_back(p);
+        for (Id q : coincidentPartners(s, p)) {
+            if (ownSet.count(q) == 0 && std::find(a.begin(), a.end(), q) == a.end()) a.push_back(q);
+        }
+        return a;
+    };
+    std::vector<std::vector<Id>> groups;
+    if (oneSpot) {
+        std::vector<Id> all;
+        for (Id p : own) {
+            for (Id q : anchorsOf(p)) {
+                if (std::find(all.begin(), all.end(), q) == all.end()) all.push_back(q);
+            }
+        }
+        groups.push_back(std::move(all));
+    } else {
+        for (Id p : own) groups.push_back(anchorsOf(p));
+    }
+    for (const auto& g : groups) {
+        for (std::size_t i = 1; i < g.size(); ++i) {
+            if (!joinedAvoiding(s, g[0], g[i], ownSet)) r.constraints.push_back(sk.constrain_coincident(g[0], g[i]));
+        }
+    }
+    for (Id tag : sk.constraints_of(e.geo)) r.dropped.push_back(tag);
+    s.removeEntity(id);
+    r.removed.push_back(id);
+    for (Id p : own) {
+        if (sk.is_removed(sketch2d::point_geo(p)) || !sk.curves_using(p).empty()) continue;
+        bool onlyCoincident = true;
+        for (Id tag : sk.constraints_of(sketch2d::point_geo(p))) {
+            if (sk.constraint(tag).kind != CK::Coincident) onlyCoincident = false;
+        }
+        if (onlyCoincident) sk.remove(sketch2d::point_geo(p));
+    }
+}
+
+}  // namespace
+
+Result<SketchRepairResult> repairSketch(BoundSketch& s, const RepairOptions& options) {
+    using R = SketchRepairResult;
+    RepairOptions o = options;
+    // The points of a protected curve stay where they are.
+    for (SketchEntityId id : options.protectedEntities) {
+        if (id < 1 || id > s.entities().size()) continue;
+        for (Id p : entityPoints(s, s.entity(id))) o.protectedPoints.insert(p);
+    }
+    const double scale = sketchScale(s);
+    double tol = o.tolerance;
+    if (tol == 0.0) {
+        tol = std::min(1e-3 * scale, 0.1);
+    } else if (!std::isfinite(tol) || tol < kProfileTolerance || tol > 1.0) {
+        return err<R>("repair sketch: the tolerance must be between 1e-6 and 1 mm");
+    }
+    BoundSketch work = s;  // the sketch is changed only when everything succeeded
+    R r;
+    r.tolerance = tol;
+    auto live = [&](const BoundSketch::Entity& e) { return !e.removed && !work.sketch().is_construction(e.geo); };
+    auto isProtected = [&](SketchEntityId id) {
+        if (o.protectedEntities.count(id) > 0) return true;
+        for (Id p : entityPoints(work, work.entity(id))) {
+            if (o.protectedPoints.count(p) > 0) return true;
+        }
+        return false;
+    };
+    auto curvesOf = [&]() -> Result<std::vector<SketchCurve>> { return work.curves(kProfileTolerance); };
+
+    // 1. Degenerate curves.
+    if (o.dropDegenerate) {
+        auto curves = curvesOf();
+        if (!curves) return err<R>("repair sketch: " + curves.error().message);
+        std::set<SketchEntityId> bad;
+        for (const ProfileIssue& i : checkSketchCurves(curves.value())) {
+            if (i.kind == ProfileIssueKind::Degenerate) bad.insert(i.entities.begin(), i.entities.end());
+        }
+        for (SketchEntityId id : bad) {
+            if (isProtected(id)) continue;
+            removeCurve(work, id, true, r);
+            ++r.degenerate;
+        }
+    }
+
+    // 2. Exact duplicates.
+    if (o.mergeDuplicates) {
+        auto curves = curvesOf();
+        if (!curves) return err<R>("repair sketch: " + curves.error().message);
+        const auto& list = curves.value();
+        std::set<SketchEntityId> gone;
+        for (std::size_t i = 0; i < list.size(); ++i) {
+            if (gone.count(list[i].id) > 0) continue;
+            for (std::size_t j = i + 1; j < list.size(); ++j) {
+                if (gone.count(list[j].id) > 0 || gone.count(list[i].id) > 0) continue;
+                if (!sameCurve(list[i], list[j], kProfileTolerance)) continue;
+                // The curve with fewer constraints goes; a protected curve never goes.
+                SketchEntityId drop = list[j].id, keep = list[i].id;
+                if (constraintWeight(work, work.entity(drop)) > constraintWeight(work, work.entity(keep))) std::swap(drop, keep);
+                if (isProtected(drop)) std::swap(drop, keep);
+                if (isProtected(drop)) continue;
+                removeCurve(work, drop, false, r);
+                gone.insert(drop);
+                ++r.merged;
+            }
+        }
+    }
+
+    // 3. Gaps between free ends.
+    if (o.closeGaps) {
+        struct End {
+            SketchEntityId entity;
+            Id point;
+        };
+        std::vector<End> ends;
+        for (const auto& e : work.entities()) {
+            if (!live(e)) continue;
+            for (Id p : endPointsOf(work, e)) ends.push_back({e.id, p});
+        }
+        auto joined = [&](const End& a) {
+            for (const End& b : ends) {
+                if (b.entity == a.entity) continue;
+                if (b.point == a.point || dist(P(work, a.point), P(work, b.point)) <= kProfileTolerance) return true;
+            }
+            return false;
+        };
+        std::vector<End> freeEnds;
+        for (const End& a : ends) {
+            if (!joined(a)) freeEnds.push_back(a);
+        }
+        struct Pair {
+            std::size_t a, b;
+            double gap;
+        };
+        std::vector<Pair> pairs;
+        for (std::size_t i = 0; i < freeEnds.size(); ++i) {
+            for (std::size_t j = i + 1; j < freeEnds.size(); ++j) {
+                if (freeEnds[i].entity == freeEnds[j].entity || freeEnds[i].point == freeEnds[j].point) continue;
+                const double gap = dist(P(work, freeEnds[i].point), P(work, freeEnds[j].point));
+                if (gap <= tol) pairs.push_back({i, j, gap});
+            }
+        }
+        std::stable_sort(pairs.begin(), pairs.end(), [](const Pair& x, const Pair& y) { return x.gap < y.gap; });
+        std::set<std::size_t> used;
+        for (const Pair& pr : pairs) {
+            if (used.count(pr.a) > 0 || used.count(pr.b) > 0) continue;
+            Id keep = freeEnds[pr.a].point, move = freeEnds[pr.b].point;
+            auto weight = [&](Id p) {
+                std::size_t w = work.sketch().constraints_of(sketch2d::point_geo(p)).size();
+                for (const sketch2d::Geo& g : work.sketch().curves_using(p)) w += work.sketch().constraints_of(g).size();
+                return w;
+            };
+            if (weight(move) > weight(keep)) std::swap(keep, move);
+            auto merged = mergePointsPinned(work, keep, move, o.protectedPoints);
+            if (!merged) {
+                r.notes.push_back("gap " + detail::formatPoint(P(work, keep)) + ": " + merged.error().message);
+                continue;
+            }
+            used.insert(pr.a);
+            used.insert(pr.b);
+            for (Id p : merged.value().moved) r.moved.push_back(p);
+            for (Id c : merged.value().constraints) r.constraints.push_back(c);
+            ++r.closed;
+        }
+    }
+
+    // The closed gaps moved points: the solver settles the curves before the rest is judged.
+    if (r.closed > 0) {
+        const sketch2d::Report report = work.solve();
+        if (!report.converged || !report.conflicting.empty()) {
+            // The wording is that of the editor's conflict messages (one kernel template, the hint after the colon is nested).
+            return err<R>("after 'repair-sketch' the remaining constraints conflict (status " + report.status +
+                          "): turn the closing of gaps off or remove the constraint that holds the ends apart");
+        }
+    }
+    auto curves = curvesOf();
+    if (!curves) return err<R>("repair sketch: " + curves.error().message);
+    r.remaining = checkSketchCurves(curves.value());
+    s = std::move(work);
     return r;
 }
 

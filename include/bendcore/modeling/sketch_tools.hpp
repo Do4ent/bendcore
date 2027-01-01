@@ -10,6 +10,8 @@
 
 #include <bendcore/modeling/sketch_profile.hpp>
 
+#include <set>
+#include <string>
 #include <vector>
 
 namespace bendcore::modeling {
@@ -166,6 +168,42 @@ Result<SketchEditResult> stretchPoints(BoundSketch& sketch, const std::vector<sk
 // constraint) the first one moves instead. Rejected (sketch unchanged) when both points are fixed, are already
 // coincident, or are two points of one curve. The new constraint is in `constraints`.
 Result<SketchEditResult> mergePoints(BoundSketch& sketch, sketch2d::Id first, sketch2d::Id second);
+
+struct RepairOptions {
+    // Largest gap between two free ends that is closed (mm). 0: the default, 1e-3 of the sketch size (the
+    // largest coordinate, at least 1) but at most 0.1 mm. Explicit values: 1e-6 ... 1 mm.
+    double tolerance = 0.0;
+    bool dropDegenerate = true;   // remove curves of zero length or radius (profile issue Degenerate)
+    bool mergeDuplicates = true;  // remove a curve that lies exactly on another one of the same kind
+    bool closeGaps = true;        // join free ends closer than `tolerance` (coincident constraint)
+    // Curves the tool must not remove and points it must not move (texts, blocks, projected edges, conics,
+    // splines through points and their hidden poles).
+    std::set<SketchEntityId> protectedEntities;
+    std::set<sketch2d::Id> protectedPoints;
+};
+
+// What repairSketch did: `removed` (SketchEditResult) holds the removed curves, `moved` the moved points,
+// `constraints` the new coincident constraints, `dropped` the constraints that went away with a removed curve.
+struct SketchRepairResult : SketchEditResult {
+    int degenerate = 0;  // curves of zero size removed
+    int merged = 0;      // duplicate curves removed
+    int closed = 0;      // gaps closed
+    double tolerance = 0.0;                    // the tolerance that was used
+    std::vector<ProfileIssue> remaining;       // profile issues of the repaired sketch (nothing to repair them with)
+    std::vector<std::string> notes;            // gaps that were found but not closed, with the reason
+};
+
+// Repairs the defects that keep the curves of a solved sketch from forming a profile, in this order:
+//   1. Degenerate curves (zero length, zero radius, invalid data) are removed. Their points that nothing else
+//      uses are removed too; the neighbours that met at the removed curve stay joined (coincident).
+//   2. Exact duplicates (two lines on the same two points, equal circles and arcs, ...; construction flag equal) are
+//      reduced to one curve; the one with more constraints stays, constraints of the removed one go with it.
+//   3. Free ends of different curves that are closer than `tolerance` (more than the profile tolerance 1e-6 apart) are
+//      joined like mergePoints does it: the end with fewer constraints moves onto the other one, coincident is added.
+// The sketch is solved at the end; when the constraints then conflict, or the tolerance is invalid, the operation is
+// rejected and the sketch is not changed. `remaining` lists what is left (open contours, crossings, overlaps ...),
+// each with its place; nothing is done about them.
+Result<SketchRepairResult> repairSketch(BoundSketch& sketch, const RepairOptions& options = {});
 
 // Fillet of the corner where lines `a` and `b` meet (shared end point, or two coincident end
 // points): tangent arc of `radius`, the lines are shortened to the tangent points. The corner

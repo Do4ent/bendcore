@@ -343,11 +343,12 @@ export type SketchTool =
    * points only moves). In place (`move`, or `copy: false`) the relations are kept by default: lengths scale with
    * `scale`, horizontal/vertical swap at 90 degrees, angle dimensions follow; with `keepRelations: false` every
    * constraint of the entities is dropped (`droppedConstraints`). Copies (`copy` tool or `copy: true`, `count` of them,
-   * copy k at k times the vector / angle, factor^k) are free unless `keepRelations: true`. */
-  | { name: 'move'; entities: number[]; vector: [number, number]; keepRelations?: boolean }
+   * copy k at k times the vector / angle, factor^k) are free unless `keepRelations: true`. `points` (move, rotate, scale in
+   * place): further sketch points, drawn on their own, that move with the entities. */
+  | { name: 'move'; entities: number[]; vector: [number, number]; keepRelations?: boolean; points?: number[] }
   | { name: 'copy'; entities: number[]; vector: [number, number]; count?: number; keepRelations?: boolean }
-  | { name: 'rotate'; entities: number[]; center: [number, number]; /** degrees, counter-clockwise */ angle: number; copy?: boolean; count?: number; keepRelations?: boolean }
-  | { name: 'scale'; entities: number[]; center: [number, number]; /** > 0, not 1 */ factor: number; copy?: boolean; count?: number; keepRelations?: boolean }
+  | { name: 'rotate'; entities: number[]; center: [number, number]; /** degrees, counter-clockwise */ angle: number; copy?: boolean; count?: number; keepRelations?: boolean; points?: number[] }
+  | { name: 'scale'; entities: number[]; center: [number, number]; /** > 0, not 1 */ factor: number; copy?: boolean; count?: number; keepRelations?: boolean; points?: number[] }
   /** Splits a line, arc, elliptical arc or B-spline at one point (`picks` holds the point, projected onto the curve), a circle
    * or an ellipse at two points (two arcs). The pieces share the new point; a line's pieces are collinear. With `dimension`
    * the first piece gets a length dimension (the division point is then defined, otherwise it slides along the curve).
@@ -361,6 +362,13 @@ export type SketchTool =
   | { name: 'stretch'; points: number[]; vector: [number, number]; keepRelations?: boolean }
   /** Merge two sketch points: the second moves onto the first (or onto a fixed second), then a coincident constraint joins them. */
   | { name: 'merge-points'; points: [number, number] }
+  /** Repairs the defects that keep the curves from forming a profile (the sketch must be solved): curves of zero size are
+   * removed, exact duplicates are reduced to one curve, free ends of different curves closer than `tolerance` are joined
+   * (the end with fewer constraints moves, a coincident constraint is added). `repair` of the outcome counts them and lists
+   * what is left. Texts, blocks, derived curves, projected edges, conics and splines through points are never touched.
+   * `tolerance` (mm, 1e-6 ... 1): default 1e-3 of the sketch size, at most 0.1. Errors: tolerance out of range, remaining
+   * constraints that disagree after the gaps are closed (the sketch is not changed). */
+  | { name: 'repair-sketch'; tolerance?: number; dropDegenerate?: boolean; mergeDuplicates?: boolean; closeGaps?: boolean }
   | { name: 'fillet'; a: number; b: number; radius: number }
   | { name: 'chamfer'; a: number; b: number; d1: number; d2: number }
   /** regular polygon about a construction circle; inscribed: radius = circumradius, rotation = angle of the first vertex;
@@ -395,8 +403,25 @@ export interface SketchEditOutcome {
   kinds?: { kind: string; count: number }[];
   /** make-block, insert-block, explode-block */
   block?: number;
-  /** make-block, move, copy, rotate, scale: constraints removed from the sketch */
+  /** make-block, move, copy, rotate, scale, stretch, repair-sketch: constraints removed from the sketch */
   droppedConstraints?: number;
+  /** repair-sketch: what was repaired and what is left */
+  repair?: SketchRepairReport;
+}
+
+export interface SketchRepairReport {
+  /** curves of zero size removed */
+  degenerate: number;
+  /** duplicate curves removed */
+  merged: number;
+  /** gaps closed */
+  closed: number;
+  /** the tolerance that was used, mm */
+  tolerance: number;
+  /** profile problems of the repaired sketch (kind as in the profile issues, entity ids of the new data, place) */
+  remaining: { kind: string; entities: number[]; x: number; y: number }[];
+  /** gaps that were found but not closed, with the reason (kernel text) */
+  notes: string[];
 }
 
 export interface SketchDeriveOutcome {

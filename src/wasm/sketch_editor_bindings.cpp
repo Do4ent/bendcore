@@ -1150,6 +1150,7 @@ val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
 
         k::Result<m::SketchEditResult> r = k::Result<m::SketchEditResult>::failure(k::ErrorCode::InvalidInput, "");
         std::optional<m::AutoConstrainResult> autoResult;
+        std::optional<m::SketchRepairResult> repairResult;
         TransformInfo transform;
         if (name == "trim" || name == "extend") {
             const auto e = entityArg(b, tool["entity"], ng, "tool.entity");
@@ -1239,6 +1240,16 @@ val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
                     }
                 }
             }
+            // Points drawn on their own move with the entities (the whole-sketch modification); not in a copy.
+            if (present(tool["points"])) {
+                if (to.copy) throw InputError("tool.points: points move with the entities only in place, not in a copy");
+                for (const val& item : arrayItems(tool["points"], "tool.points")) {
+                    const int p = requireInt(item, "tool.points[]");
+                    if (p < 0 || static_cast<std::size_t>(p) >= data.points.size()) throw InputError("tool.points[]: no sketch point " + std::to_string(p));
+                    if (excludePoints.count(p)) throw InputError("tool.points[]: a point of a block, derived curve or spline through points cannot be transformed on its own");
+                    to.extraPoints.push_back(p);
+                }
+            }
             for (const auto& ip : b.interpolations) {
                 if (std::find(list.begin(), list.end(), ip.entity) != list.end()) {
                     to.extraPoints.insert(to.extraPoints.end(), ip.through.begin(), ip.through.end());
@@ -1251,8 +1262,7 @@ val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
                 // The relations that stay tie the moved entities to the rest of the sketch: solve again.
                 const s2::Report after = solve(b, std::nullopt);
                 if (!after.converged || !after.conflicting.empty()) {
-                    return failure("InvalidInput", "after '" + name + "' the remaining constraints conflict (status " + after.status +
-                                                       "); transform without relations");
+                    return failure("InvalidInput", "after '" + name + "' the remaining constraints conflict (status " + after.status + "): transform without relations");
                 }
             }
         } else if (name == "split") {
@@ -1291,8 +1301,7 @@ val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
                 // The relations that stay tie the stretched part to the rest of the sketch: solve again.
                 const s2::Report after = solve(b, std::nullopt);
                 if (!after.converged || !after.conflicting.empty()) {
-                    return failure("InvalidInput", "after 'stretch' the remaining constraints conflict (status " + after.status +
-                                                       "); stretch without relations");
+                    return failure("InvalidInput", "after '" + name + "' the remaining constraints conflict (status " + after.status + "): stretch without relations");
                 }
             }
         } else if (name == "merge-points") {
@@ -1317,9 +1326,33 @@ val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
                 // The moved point drags its curves: the remaining constraints must still agree.
                 const s2::Report after = solve(b, std::nullopt);
                 if (!after.converged || !after.conflicting.empty()) {
-                    return failure("InvalidInput", "after 'merge-points' the remaining constraints conflict (status " + after.status +
-                                                       "); remove the constraint that holds the points apart first");
+                    return failure("InvalidInput", "after '" + name + "' the remaining constraints conflict (status " + after.status + "): remove the constraint that holds the points apart first");
                 }
+            }
+        } else if (name == "repair-sketch") {
+            // Degenerate curves, exact duplicates and small gaps; the curves the tool cannot carry stay untouched.
+            m::RepairOptions ro;
+            if (present(tool["tolerance"])) ro.tolerance = numberArg(tool, "tolerance");
+            ro.dropDegenerate = optionalBool(tool, "dropDegenerate", true, "tool");
+            ro.mergeDuplicates = optionalBool(tool, "mergeDuplicates", true, "tool");
+            ro.closeGaps = optionalBool(tool, "closeGaps", true, "tool");
+            ro.protectedEntities = excludeEntities;
+            ro.protectedPoints = excludePoints;
+            for (std::size_t g = 0; g < ng; ++g) {
+                const m::SketchGeometryDef& def = data.geometry[g];
+                using GT = m::SketchGeometryType;
+                const bool carried = def.projection >= 0 || def.type == GT::Conic || def.type == GT::Parabola || def.type == GT::InterpolatedSpline;
+                if (carried && b.geometryEntity[g] != 0) ro.protectedEntities.insert(b.geometryEntity[g]);
+            }
+            auto rr = m::repairSketch(bs, ro);
+            if (!rr) return failure(rr.error());
+            repairResult = rr.value();
+            r = static_cast<m::SketchEditResult>(rr.value());
+            for (s2::Id p : r.value().moved) transform.movedPoints.insert(p);
+            const s2::Report after = solve(b, std::nullopt);
+            if (!after.converged || !after.conflicting.empty()) {
+                return failure("InvalidInput", "after '" + name + "' the remaining constraints conflict (status " + after.status +
+                                                       "): turn the closing of gaps off or remove the constraint that holds the ends apart");
             }
         } else if (name == "auto-constrain" || name == "auto-dimension") {
             k::Result<m::AutoConstrainResult> ar = k::Result<m::AutoConstrainResult>::failure(k::ErrorCode::InvalidInput, "");
@@ -1343,7 +1376,7 @@ val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
         } else {
             throw InputError("unknown tool '" + name +
                              "' (trim, extend, split, offset, mirror, linear-pattern, circular-pattern, fillet, chamfer, polygon, "
-                             "move, copy, rotate, scale, stretch, merge-points, auto-constrain, auto-dimension, make-block, insert-block, explode-block)");
+                             "move, copy, rotate, scale, stretch, merge-points, repair-sketch, auto-constrain, auto-dimension, make-block, insert-block, explode-block)");
         }
         if (!r) return failure(r.error());
         Converted c;
@@ -1387,8 +1420,29 @@ val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
             auto it = c.constraintMap.find(res.dimension);
             if (it != c.constraintMap.end()) o.set("dimension", it->second);
         }
-        if (name == "move" || name == "copy" || name == "rotate" || name == "scale" || name == "stretch") {
+        if (name == "move" || name == "copy" || name == "rotate" || name == "scale" || name == "stretch" || name == "repair-sketch") {
             o.set("droppedConstraints", static_cast<int>(res.dropped.size()));
+        }
+        if (repairResult) {
+            val rep = val::object();
+            rep.set("degenerate", repairResult->degenerate);
+            rep.set("merged", repairResult->merged);
+            rep.set("closed", repairResult->closed);
+            rep.set("tolerance", repairResult->tolerance);
+            val remaining = val::array();
+            for (const m::ProfileIssue& issue : repairResult->remaining) {
+                val item = val::object();
+                item.set("kind", std::string(m::toString(issue.kind)));
+                item.set("entities", ids(issue.entities));
+                item.set("x", issue.location.x);
+                item.set("y", issue.location.y);
+                remaining.call<void>("push", item);
+            }
+            rep.set("remaining", remaining);
+            val notes = val::array();
+            for (const std::string& note : repairResult->notes) notes.call<void>("push", note);
+            rep.set("notes", notes);
+            o.set("repair", rep);
         }
         if (autoResult) {
             o.set("dof", autoResult->dof);
