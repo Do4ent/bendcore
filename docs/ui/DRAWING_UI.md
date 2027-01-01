@@ -247,6 +247,12 @@ JS-интерфейс: `addSectionHatch(sheet, view, spec)`, `setSectionHatch(sh
 `sheetFormats.test.ts`, `icons.test.ts`, узловой `tests/wasm/drawing_sections.test.mjs`, Playwright
 `tests/e2e-drawing/sections_level2.spec.ts`.
 
+**Свободная геометрия листа (W2-2, формат `kFmtSheetShapes`; `docs/drawing/SHEET_GEOMETRY.md`).** JS-интерфейс: `addSheetShape(sheet, {id?, kind:
+'line' | 'circle' | 'arc' | 'polyline', view?, points, closed?, lineType?, layer?})` (точка — `{at: [x, y]}` в мм листа или `{edge, end: 'start' | 'end' | 'center',
+offset?}` с привязкой к модели, нужен `view`), `setSheetShape(sheet, id, {lineType?, layer?, closed?, point?: {index, at}})` (переносится только свободная точка),
+удаление — `removeAnnotation`, `describe().sheets[].sheetShapes[]` (`state`, разрешённые `points` в мм листа, `anchored[]`). Ядро — `src/wasm/drawing/sheet_shapes.cpp`;
+проверка — `tests/wasm/drawing_sheet_shapes.test.mjs`. Сообщения ядра — `kernel.msg.w22s*`.
+
 **Таблицы, обозначения отверстий, общие допуски, координатные размеры от начала.** Группа «Таблицы» ленты: «Таблица
 отверстий» (весь вид), «Таблица отверстий по грани» (`tool-holeTable`: первое ребро — грань входа, второе
 необязательное — база координат; кнопка или Enter), «Таблица координат» (`tool-coordinateTable`: первое ребро — начало,

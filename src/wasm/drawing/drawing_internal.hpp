@@ -333,6 +333,9 @@ void register_dimensions_edit();
 void register_tables();
 void register_center_items();
 void register_section_hatches();
+void register_sheet_shapes();
+// Name of the line type of a free shape of the sheet in the JS API (solidThick, solidThin, dashed, dashDotThin, dashDotThick, dashDotDot).
+const char* shapeLineTypeName(dv::LineType t);
 void register_model_items();
 void register_history();
 void register_picture();

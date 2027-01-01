@@ -361,6 +361,25 @@ json describe(Session& s) {
             }
             areaHatches.push_back(std::move(hj));
         }
+        // Free geometry of the sheet (v10): the state, the points on the sheet (mm, resolved; the editor drags the free ones) and which of
+        // them follow the model.
+        json sheetShapes = json::array();
+        for (std::size_t i = 0; i < sd.sheetShapes.size(); ++i) {
+            const dd::SheetShapeItem& h = sd.sheetShapes[i];
+            json anchored = json::array();
+            for (const dd::ShapePoint& p : h.points) anchored.push_back(p.anchor.has_value());
+            json pts = json::array();
+            json state = nullptr;
+            if (cs && i < cs->sheetShapes.size()) {
+                state = cs->sheetShapes[i] ? "ok" : "dangling";
+                if (cs->sheetShapes[i])
+                    for (const dv::Point2& p : *cs->sheetShapes[i]) pts.push_back(pointJson(p));
+            }
+            sheetShapes.push_back({{"id", h.id}, {"view", h.view}, {"kind", dd::toString(h.kind)},
+                                   {"lineType", shapeLineTypeName(h.lineType)},
+                                   {"layer", h.layer}, {"closed", h.closed}, {"state", state}, {"points", std::move(pts)},
+                                   {"anchored", std::move(anchored)}});
+        }
         // Manual hatching of the figures of sections (v9): the state and the regions of the section it applies to.
         json sectionHatches = json::array();
         for (std::size_t i = 0; i < sd.sectionHatches.size(); ++i) {
@@ -393,6 +412,7 @@ json describe(Session& s) {
                       {"centerItems", centerItems},
                       {"areaHatches", areaHatches},
                       {"sectionHatches", sectionHatches},
+                      {"sheetShapes", sheetShapes},
                       {"generalTolerances", generalTolerances},
                       {"format", enumName(sd.format.base, kFormats)},
                       {"multiplier", sd.format.multiplier},
