@@ -8,13 +8,13 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import { TOOLS, TOOL_ICONS } from '../tools/registry';
 import { defaultToolParams } from '../tools/toolTypes';
 import type { Drawing, ToolContext } from '../tools/toolTypes';
-import { emptyOutline, emptyPicks } from '../sheetGeometry';
+import { cutawayFor, emptyOutline, emptyPicks } from '../sheetGeometry';
 import type { PickState } from '../sheetGeometry';
 import { translate } from '../../app/i18n';
 import type { MessageKey } from '../../app/i18n';
-import type { PictureView, SheetPicture } from '../../../wasm/bendcore_drawing_api.mjs';
+import type { PictureView, Point, SheetPicture } from '../../../wasm/bendcore_drawing_api.mjs';
 
-const ALL = ['select', 'dimension', 'chain', 'baseline', 'chamfer', 'arcLength', 'circleDistance', 'ordinate', 'taper', 'slope', 'holeNotes', 'ordinateGroup', 'coordinateTable', 'holeTable', 'roughness', 'tolerance', 'datum', 'balloon', 'thread', 'section', 'localSection', 'detail', 'modelItems', 'centerMark', 'centerAxis', 'centerPitch', 'centerHide', 'areaHatch', 'sectionHatch'];
+const ALL = ['select', 'dimension', 'chain', 'baseline', 'chamfer', 'arcLength', 'circleDistance', 'ordinate', 'taper', 'slope', 'holeNotes', 'ordinateGroup', 'coordinateTable', 'holeTable', 'roughness', 'tolerance', 'datum', 'balloon', 'thread', 'section', 'localSection', 'cutaway', 'detail', 'modelItems', 'centerMark', 'centerAxis', 'centerPitch', 'centerHide', 'areaHatch', 'sectionHatch'];
 
 interface Call {
   method: string;
@@ -317,6 +317,48 @@ describe('tools of the sheet clicks', () => {
     TOOLS.localSection.onEnter?.(ctx);
     expect(calls).toEqual([]);
     expect(messages).toEqual([translate('en', 'drawing.help.localSection')]);
+  });
+
+  test('local section: the line of the boundary goes to the kernel', () => {
+    const picture = { views: [view] } as unknown as SheetPicture;
+    const pts: Point[] = [[110, 120], [150, 120], [150, 160]];
+    const plain = context({ picture, outline: { points: pts, closed: false } });
+    TOOLS.localSection.onEnter?.(plain.ctx);
+    expect(plain.calls[0].args[2]).toMatchObject({ breakStyle: 'wavy' });
+    const zig = context({ picture, params: { ...defaultToolParams('A'), localBreak: 'zigzag' }, outline: { points: pts, closed: false } });
+    TOOLS.localSection.onEnter?.(zig.ctx);
+    expect(zig.calls[0].args[2]).toMatchObject({ breakStyle: 'zigzag' });
+  });
+
+  test('cutaway: the directions face the viewer, a direction in the plane of the view takes the side from the flag', () => {
+    // Isometric view from (1, -1, 1): the edge along Z takes +X and -Y, along X takes -Y and +Z, along Y takes +X and +Z (cyclic order of the axes).
+    const iso = { ...view, kind: 'axonometric', frame: { toward: [0.57735, -0.57735, 0.57735], right: [0.7071, 0.7071, 0], up: [-0.40825, 0.40825, 0.8165] } } as unknown as PictureView;
+    const z = cutawayFor(iso, 'z', false, [1, 2, 3]);
+    expect(z).toEqual({ point: [1, 2, 3], a: [1, 0, 0], b: [0, -1, 0] });
+    expect(cutawayFor(iso, 'x', false, [0, 0, 0])).toMatchObject({ a: [0, -1, 0], b: [0, 0, 1] });
+    expect(cutawayFor(iso, 'y', true, [0, 0, 0])).toMatchObject({ a: [0, 0, 1], b: [1, 0, 0] });
+    // The front view looks along +Y (toward = -Y): the edge along Z takes -Y and the X side from the flag; along Y both faces are edge on.
+    expect(cutawayFor(view, 'z', false, [0, 0, 0])).toMatchObject({ a: [1, 0, 0], b: [0, -1, 0] });
+    expect(cutawayFor(view, 'z', true, [0, 0, 0])).toMatchObject({ a: [-1, 0, 0], b: [0, -1, 0] });
+    expect(cutawayFor(view, 'y', false, [0, 0, 0])).toBeNull();
+  });
+
+  test('cutaway: a click on a view sets the wedge, a click elsewhere or on a section view says why it cannot', () => {
+    const iso = { ...view, kind: 'axonometric', frame: { toward: [0.57735, -0.57735, 0.57735], right: [0.7071, 0.7071, 0], up: [-0.40825, 0.40825, 0.8165] } } as unknown as PictureView;
+    const ok = context();
+    TOOLS.cutaway.onSheetClick?.(ok.ctx, [100, 100], iso);
+    expect(ok.calls[0].method).toBe('setView');
+    expect(ok.calls[0].args).toEqual(['S1', 'V1', { cutaway: { point: [0, 0, 0], a: [1, 0, 0], b: [0, -1, 0] } }]);
+    const none = context();
+    TOOLS.cutaway.onSheetClick?.(none.ctx, [100, 100], null);
+    expect(none.calls).toEqual([]);
+    expect(none.messages).toEqual([translate('en', 'drawing.pick.clickView')]);
+    const onSection = context();
+    TOOLS.cutaway.onSheetClick?.(onSection.ctx, [100, 100], { ...iso, kind: 'section' } as PictureView);
+    expect(onSection.messages).toEqual([translate('en', 'drawing.cutaway.notView')]);
+    const along = context({ params: { ...defaultToolParams('A'), cutawayAxis: 'y' } });
+    TOOLS.cutaway.onSheetClick?.(along.ctx, [100, 100], { ...view, kind: 'base' } as PictureView);
+    expect(along.messages).toEqual([translate('en', 'drawing.cutaway.alongView')]);
   });
 });
 

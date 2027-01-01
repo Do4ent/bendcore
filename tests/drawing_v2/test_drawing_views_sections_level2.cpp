@@ -997,3 +997,222 @@ TEST(SectionsLevel2Half, QuarterToolWithTwoSectionFacesGivesBothFigures) {
     EXPECT_EQ(oblique.value().regions.size(), 2u);
     EXPECT_NEAR(oblique.value().sectionArea, 600.0, 1e-6);
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A1f: local sections on a section and on an axonometric view, the line of the boundary with breaks, the cutaway of a quarter
+// (docs/drawing/SECTIONS_LEVEL2.md, sections 11 and 12). References are closed-form values.
+// ---------------------------------------------------------------------------------------------------------------------
+namespace {
+
+Shape boxShape(double x, double y, double z) {
+    return Shape(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), x, y, z).Shape());
+}
+
+double polylineLength(const std::vector<Point2>& p) {
+    double s = 0;
+    for (std::size_t i = 0; i + 1 < p.size(); ++i) s += std::hypot(p[i + 1].x - p[i].x, p[i + 1].y - p[i].y);
+    return s;
+}
+
+LocalSection rectangleCut(double x0, double z0, double x1, double z1, double depth, BreakStyle style = BreakStyle::Wavy) {
+    LocalSection c;
+    c.boundary.points = {{x0, z0}, {x1, z0}, {x1, z1}, {x0, z1}};
+    c.depth = depth;
+    c.breakStyle = style;
+    return c;
+}
+
+// Area of the contours of one region (even-odd: the outer contour minus the holes).
+double regionArea(const std::vector<std::vector<Point2>>& region) {
+    std::vector<double> a;
+    for (const auto& loop : region) a.push_back(std::abs(polygonArea(loop)));
+    std::sort(a.rbegin(), a.rend());
+    double s = 0;
+    for (std::size_t i = 0; i < a.size(); ++i) s += i == 0 ? a[i] : -a[i];
+    return s;
+}
+
+}  // namespace
+
+// A plate 100 x 100 x 40 (y is the depth) cut by the plane y = 50 (the front half is removed): the figure of the plane is
+// 100 * 40 = 4000. A pocket 40 x 20 with the floor 10 mm behind the plane takes 800 out of the plane figure and adds the floor of 800:
+// the plane figure is 3200, the floor 800, the total stays 4000; the material left is 100 * 50 * 40 - 40 * 20 * 10 = 192000.
+TEST(SectionsLevel2Local, PocketOnASectionIsCountedFromTheCuttingPlane) {
+    const Shape b = boxShape(100, 100, 40);
+    const ViewFrame front = defaultFrontFrame();
+    const CuttingPlane plane{{0, 50, 0}, {0, 1, 0}};
+    auto sv = localSectionShape(b, front, {rectangleCut(20, 10, 60, 30, 10.0)}, {}, {}, &plane);
+    ASSERT_TRUE(sv.ok()) << sv.error().message;
+    const SectionView& s = sv.value();
+    EXPECT_NEAR(s.sectionArea, 4000.0, 1e-6);
+    ASSERT_EQ(s.regions.size(), 2u);
+    std::vector<double> areas{regionArea(s.regions[0]), regionArea(s.regions[1])};
+    std::sort(areas.begin(), areas.end());
+    EXPECT_NEAR(areas[0], 800.0, 1e-6);
+    EXPECT_NEAR(areas[1], 3200.0, 1e-6);
+    EXPECT_NEAR(volumeOf(s.remaining), 100.0 * 50.0 * 40.0 - 40.0 * 20.0 * 10.0, 1e-3);
+    // The walls of the pocket stand over material along the whole boundary: the line of the boundary has the perimeter 2 (40 + 20).
+    double total = 0;
+    for (const auto& line : s.breakLines) total += polylineLength(line);
+    EXPECT_NEAR(total, 120.0, 0.5);
+    EXPECT_TRUE(s.breakStyles.empty()) << "wavy everywhere is the default";
+}
+
+// The line of the boundary of a zigzag local section is marked zigzag, for every run of the boundary.
+TEST(SectionsLevel2Local, BreakStyleIsKeptPerBoundary) {
+    const Shape b = boxShape(100, 100, 40);
+    const ViewFrame front = defaultFrontFrame();
+    const CuttingPlane plane{{0, 50, 0}, {0, 1, 0}};
+    auto sv = localSectionShape(b, front, {rectangleCut(20, 10, 60, 30, 10.0, BreakStyle::Zigzag), rectangleCut(70, 10, 90, 30, 10.0)}, {}, {}, &plane);
+    ASSERT_TRUE(sv.ok()) << sv.error().message;
+    const SectionView& s = sv.value();
+    ASSERT_EQ(s.breakStyles.size(), s.breakLines.size());
+    double zig = 0, wavy = 0;
+    for (std::size_t i = 0; i < s.breakLines.size(); ++i) (s.breakStyles[i] == BreakStyle::Zigzag ? zig : wavy) += polylineLength(s.breakLines[i]);
+    EXPECT_NEAR(zig, 120.0, 0.5) << "the first boundary is 40 x 20";
+    EXPECT_NEAR(wavy, 80.0, 0.5) << "the second boundary is 20 x 20";
+}
+
+// A depth behind the model (from the plane: 50 mm of material) and a plane that misses the model are refused.
+TEST(SectionsLevel2Local, DepthOnASectionIsLimitedByTheMaterialBehindThePlane) {
+    const Shape b = boxShape(100, 100, 40);
+    const ViewFrame front = defaultFrontFrame();
+    const CuttingPlane plane{{0, 50, 0}, {0, 1, 0}};
+    auto deep = localSectionShape(b, front, {rectangleCut(20, 10, 60, 30, 50.0)}, {}, {}, &plane);
+    ASSERT_FALSE(deep.ok());
+    EXPECT_EQ(deep.error().code, ErrorCode::InvalidInput);
+    EXPECT_NE(deep.error().message.find("depth is beyond the model"), std::string::npos) << deep.error().message;
+    auto ok = localSectionShape(b, front, {rectangleCut(20, 10, 60, 30, 49.0)}, {}, {}, &plane);
+    EXPECT_TRUE(ok.ok()) << ok.error().message;
+    const CuttingPlane wrongSight{{0, 50, 0}, {0, -1, 0}};
+    EXPECT_FALSE(localSectionShape(b, front, {rectangleCut(20, 10, 60, 30, 10.0)}, {}, {}, &wrongSight).ok());
+}
+
+// An axonometric view (isometric): the floor of the pocket is parallel to the plane of the view, so its figure is not foreshortened:
+// a square 10 x 10 of the view takes 100 (not 100/sqrt(3) = 57.735 of a face of a coordinate plane; the decision Q2 of A1f). The pocket is
+// made at the corner of a cube 100: its centre is the projection of the corner, the depth 30 puts the floor inside the corner section.
+TEST(SectionsLevel2Local, PocketOnAnAxonometricViewHasAFloorParallelToTheView) {
+    const Shape cube = boxShape(100, 100, 100);
+    auto iso = makeFrame({1, -1, 1}, {1, 1, 0});
+    ASSERT_TRUE(iso.ok());
+    const Point2 c = iso.value().project({100, 0, 100});  // the corner nearest to the viewer
+    LocalSection cut;
+    cut.boundary.points = {{c.x - 5, c.y - 5}, {c.x + 5, c.y - 5}, {c.x + 5, c.y + 5}, {c.x - 5, c.y + 5}};
+    cut.depth = 30.0;
+    auto sv = localSectionShape(cube, iso.value(), {cut});
+    ASSERT_TRUE(sv.ok()) << sv.error().message;
+    const SectionView& s = sv.value();
+    ASSERT_EQ(s.regions.size(), 1u);
+    EXPECT_NEAR(s.sectionArea, 100.0, 1e-6);
+    EXPECT_NEAR(regionArea(s.regions[0]), 100.0, 1e-6);
+    EXPECT_NEAR(regionArea(s.regions[0]) * std::sqrt(3.0), 173.205, 1e-2) << "a face of a coordinate plane would be 100/sqrt(3) = 57.735";
+    // The walls of the pocket stand over material along the whole boundary of 4 * 10.
+    double total = 0;
+    for (const auto& line : s.breakLines) total += polylineLength(line);
+    EXPECT_NEAR(total, 40.0, 0.2);
+}
+
+// The line with breaks along a straight run of 100 mm: 3 breaks (one per 30 mm), 14 vertices (2 ends and 4 per break), the length
+// 100 - 3 * 4 + 3 * (2 * sqrt((4/3)^2 + 2.5^2) + sqrt((4/3)^2 + 5^2)) = 88 + 3 * 10.8415 = 120.52.
+TEST(SectionsLevel2Local, ZigzagLineOfAStraightRunHasThreeBreaksAndTheClosedFormLength) {
+    auto z = makeZigzagPath({{0, 0}, {100, 0}});
+    ASSERT_TRUE(z.ok()) << z.error().message;
+    const auto& p = z.value().points;
+    ASSERT_EQ(p.size(), 14u);
+    EXPECT_NEAR(polylineLength(p), 100.0 - 12.0 + 3.0 * (2.0 * std::hypot(4.0 / 3.0, 2.5) + std::hypot(4.0 / 3.0, 5.0)), 1e-9);
+    EXPECT_NEAR(polylineLength(p), 120.52, 0.01);
+    EXPECT_NEAR(p.front().x, 0.0, 1e-12);
+    EXPECT_NEAR(p.back().x, 100.0, 1e-12);
+    double maxY = 0;
+    for (const Point2& q : p) maxY = std::max(maxY, std::abs(q.y));
+    EXPECT_NEAR(maxY, 2.5, 1e-12);
+    // The centres of the breaks are at 100/6, 50 and 500/6 (evenly spread).
+    EXPECT_NEAR(p[5].x + p[8].x, 2.0 * 50.0, 1e-9) << "the middle break spans 48...52";
+    EXPECT_NEAR(p[5].x, 48.0, 1e-9);
+    EXPECT_NEAR(p[1].x + p[4].x, 2.0 * 100.0 / 6.0, 1e-9) << "the first break is centred at 100/6";
+}
+
+// A corner of the path stays a vertex when it lies outside the breaks, a vertex inside a break is absorbed; a short run stays plain;
+// a closed run starts and ends on the seam.
+TEST(SectionsLevel2Local, ZigzagLineFollowsTheCornersOfThePath) {
+    auto l = makeZigzagPath({{0, 0}, {60, 0}, {60, 60}});  // 120 mm: 4 breaks at 15, 45, 75, 105; the corner (60, 0) is free
+    ASSERT_TRUE(l.ok());
+    EXPECT_EQ(l.value().points.size(), 2u + 1u + 16u);
+    bool corner = false;
+    for (const Point2& q : l.value().points) corner = corner || (std::abs(q.x - 60.0) < 1e-12 && std::abs(q.y) < 1e-12);
+    EXPECT_TRUE(corner);
+    auto shortRun = makeZigzagPath({{0, 0}, {3, 0}});
+    ASSERT_TRUE(shortRun.ok());
+    EXPECT_EQ(shortRun.value().points.size(), 2u);
+    auto closed = makeZigzagPath({{0, 0}, {20, 0}, {20, 20}, {0, 20}, {0, 0}, });  // 80 mm closed: 2 breaks at 20 and 60 absorb the vertices
+    ASSERT_TRUE(closed.ok());
+    EXPECT_EQ(closed.value().points.size(), 5u - 2u + 8u);
+    EXPECT_FALSE(makeZigzagPath({{0, 0}}).ok());
+    EXPECT_FALSE(makeZigzagPath({{0, 0}, {10, 0}}, 0.0).ok());
+}
+
+// A cylinder R = 20, H = 30 (axis Z, the seam away from the cut planes) seen in the isometric view from (1, -1, 1); the wedge x >= 0 and
+// -y >= 0 (the edge along the axis) is cut out. Each face of the wedge is 20 * 30 = 600 (1200 in all), the volume removed is
+// pi 20^2 30 / 4 = 9424.78, the face seen at the angle of the isometry is 600 / sqrt(3) = 346.41 on the view. The faces are hatched
+// along the diagonals of the coordinate planes: the face of the plane y = 0 along x + z, projected at 30 degrees, the face of the
+// plane x = 0 along y + z, projected at 60 degrees (right = (1, 1, 0) / sqrt(2), up = (-1, 1, 2) / sqrt(6)).
+TEST(SectionsLevel2Cutaway, QuarterOfACylinderInTheIsometryMatchesTheClosedForm) {
+    const Shape cyl = bushing(gp_Dir(0, 0, 1), 0.0);
+    auto iso = makeFrame({1, -1, 1}, {1, 1, 0});
+    ASSERT_TRUE(iso.ok());
+    auto sv = cutawayShape(cyl, iso.value(), Cutaway{{0, 0, 0}, {1, 0, 0}, {0, -1, 0}}, true);
+    ASSERT_TRUE(sv.ok()) << sv.error().message;
+    const SectionView& s = sv.value();
+    EXPECT_NEAR(s.sectionArea, 1200.0, 1e-6);
+    ASSERT_EQ(s.regions.size(), 2u);
+    EXPECT_NEAR(regionArea(s.regions[0]), 600.0 / std::sqrt(3.0), 1e-6);
+    EXPECT_NEAR(regionArea(s.regions[1]), 600.0 / std::sqrt(3.0), 1e-6);
+    EXPECT_NEAR(regionsArea(s), 2.0 * 346.41, 1e-2);
+    EXPECT_NEAR(volumeOf(s.remaining), std::numbers::pi * 400.0 * 30.0 * 0.75, 1e-3);
+    EXPECT_NEAR(std::numbers::pi * 400.0 * 30.0 - volumeOf(s.remaining), 9424.78, 0.01);
+    ASSERT_EQ(s.regionAngleDeg.size(), 2u);
+    std::vector<double> angles;
+    for (const auto& a : s.regionAngleDeg) {
+        ASSERT_TRUE(a.has_value());
+        angles.push_back(*a);
+    }
+    std::sort(angles.begin(), angles.end());
+    EXPECT_NEAR(angles[0], 30.0, 1e-6);
+    EXPECT_NEAR(angles[1], 60.0, 1e-6);
+    // Without the diagonal rule the angles stay automatic.
+    auto plain = cutawayShape(cyl, iso.value(), Cutaway{{0, 0, 0}, {1, 0, 0}, {0, -1, 0}}, false);
+    ASSERT_TRUE(plain.ok());
+    EXPECT_TRUE(plain.value().regionAngleDeg.empty());
+}
+
+// In an orthographic view a direction along the view is the half section: the cut face with the normal along the view is the whole
+// figure, the other face is seen edge on.
+TEST(SectionsLevel2Cutaway, OrthographicViewWithOneDirectionAlongTheViewIsAHalfSection) {
+    const Shape b = bushing();
+    const ViewFrame front = defaultFrontFrame();
+    auto sv = cutawayShape(b, front, Cutaway{{0, 0, 0}, {1, 0, 0}, front.toward});
+    ASSERT_TRUE(sv.ok()) << sv.error().message;
+    EXPECT_NEAR(sv.value().sectionArea, 600.0, 1e-6);
+    EXPECT_NEAR(regionsArea(sv.value()), 300.0, 1e-6);
+}
+
+// A wedge that opens away from the viewer, directions that are not perpendicular, a wedge in the plane of the view and a wedge that
+// misses the model are refused.
+TEST(SectionsLevel2Cutaway, InvalidWedgesAreRefused) {
+    const Shape b = bushing();
+    auto iso = makeFrame({1, -1, 1}, {1, 1, 0});
+    ASSERT_TRUE(iso.ok());
+    auto refuse = [&](const Cutaway& c, const ViewFrame& f, const char* word) {
+        auto r = cutawayShape(b, f, c);
+        ASSERT_FALSE(r.ok()) << word;
+        EXPECT_EQ(r.error().code, ErrorCode::InvalidInput) << word;
+        EXPECT_NE(r.error().message.find(word), std::string::npos) << r.error().message;
+    };
+    refuse(Cutaway{{0, 0, 0}, {-1, 0, 0}, {0, -1, 0}}, iso.value(), "open toward the viewer");
+    refuse(Cutaway{{0, 0, 0}, {1, 0, 0}, {1, 1, 0}}, iso.value(), "perpendicular");
+    refuse(Cutaway{{0, 0, 0}, {1, 0, 0}, {0, 0, 1}}, defaultFrontFrame(), "open toward the viewer");
+    refuse(Cutaway{{0, 0, 0}, {0, 0, 0}, {0, -1, 0}}, iso.value(), "zero length");
+    refuse(Cutaway{{500, 0, 0}, {1, 0, 0}, {0, -1, 0}}, iso.value(), "does not meet the model");
+    EXPECT_FALSE(cutawayShape(Shape(), iso.value(), Cutaway{{0, 0, 0}, {1, 0, 0}, {0, -1, 0}}).ok());
+    EXPECT_FALSE(cutawayShape(b, iso.value(), Cutaway{{std::nan(""), 0, 0}, {1, 0, 0}, {0, -1, 0}}).ok());
+}

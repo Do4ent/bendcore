@@ -181,8 +181,16 @@ inline constexpr double kBlackenMinGap = 0.8;
 // лежали на ломаной; замкнутая ломаная — целое число волн). ГОСТ 2.303, табл. 1, п. 3.
 Result<Polyline> makeWavyPath(const std::vector<Point2>& path, double amplitude = 1.0, double wavelength = 8.0);
 
+// A1f (format v9): a solid thin line with breaks along the polyline `path` (mm of the sheet): the path itself, and at every break
+// (a zigzag of `zigWidth` along the line and `zigHeight` across it, as makeZigzagLine) that replaces the piece of the path.
+// The number of breaks is max(1, floor(L / pitch)) for a run of length L (an assumption: one break per `pitch` mm, docs/drawing/
+// SECTIONS_LEVEL2.md, section 11.2), they are spread evenly (centres at L (k + 1/2) / count). A run shorter than two breaks'
+// width stays a plain polyline. The vertices of the path inside a break are dropped.
+Result<Polyline> makeZigzagPath(const std::vector<Point2>& path, double pitch = 30.0, double zigHeight = 5.0, double zigWidth = 4.0);
+
 // Граница местного разреза (SectionView::breakLines) — сплошная волнистая тонкая (ГОСТ 2.303,
-// табл. 1, п. 3; ГОСТ 2.305, разд. 6), слой THIN.
+// табл. 1, п. 3; ГОСТ 2.305, разд. 6), слой THIN. A1f: with BreakStyle::Zigzag (SectionView::breakStyles) - a line with breaks
+// (LineType::SolidThinZigzag, makeZigzagPath).
 Status renderBreakLines(Drawing& drawing, const SheetView& view, const SectionView& section,
                         const RenderOptions& options = {}, double amplitude = 1.0,
                         double wavelength = 8.0);

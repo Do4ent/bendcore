@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <set>
 #include <filesystem>
 
 using namespace bendcore::drawing_v2;
@@ -1362,4 +1363,277 @@ TEST(SectionsLevel2DocHalf, TheKeyIsWrittenWhenSetRefusedInOlderFilesAndValidate
     DrawingDocument projected = modelitems::frontAndTop();
     projected.sheets()[0].views[1].halfSection = views::HalfSection{{0, 0, 0}, true, false};
     EXPECT_TRUE(projected.validate().ok()) << projected.validate().error().message;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A1f: local sections on a section and on an axonometric view, the line of the boundary with breaks, the cutaway of a quarter.
+// References (closed form): a plate 100 x 100 x H, the section by the plane y = 50 (the front half is removed, the figure is 100 * H =
+// 4000 at H = 40, 6000 at H = 60); a pocket 40 x 20 (view x in [20, 60], z in [10, 30]) 10 mm behind the plane keeps the total
+// figure (4000: the plane figure with the hole 3200 and the floor 800). A cube 100 in the isometric view, a square pocket 10 x 10
+// at the nearest corner, depth 30: the floor is parallel to the view, the figure is 100 (not 100 / sqrt(3) = 57.735). A cylinder
+// R = 20, H = 30 cut by the wedge x >= 0, y <= 0: each face is 600 (1200), on the isometry 600 / sqrt(3) = 346.41 each.
+// ---------------------------------------------------------------------------------------------------------------------
+namespace {
+
+std::unique_ptr<PartDocument> plateBox(int height) {
+    auto doc = std::make_unique<PartDocument>(partRegistry());
+    add(*doc, {"Box", "Plate", "", {{"length", "100"}, {"width", "100"}, {"height", std::to_string(height)}}, {}, {}, false});
+    return doc;
+}
+
+std::unique_ptr<PartDocument> cylinderPart() {
+    auto doc = std::make_unique<PartDocument>(partRegistry());
+    setVar(*doc, "Ro", 20);
+    SketchBuilder disc;
+    disc.fixedCircle("0", "0", "Ro");
+    FeatureSpec sk;
+    sk.type = "Sketch";
+    sk.id = "Disc";
+    sk.options = {{"plane", "XY"}};
+    sk.sketch = disc.build();
+    add(*doc, sk);
+    FeatureSpec ex;
+    ex.type = "Extrude";
+    ex.id = "Body";
+    ex.parameters = {{"distance", "30"}};
+    ex.links = {{"sketch", "Disc"}};
+    add(*doc, ex);
+    RebuildReport rep = doc->rebuild();
+    EXPECT_TRUE(rep.failed.empty()) << (rep.failed.empty() ? "" : rep.failed.front());
+    return doc;
+}
+
+// F, T and the section S (a cut by the plane y = 50 seen from the front) with one pocket; 1:1.
+DrawingDocument pocketSheet(const TrueTypeFont* font, views::BreakStyle style) {
+    DrawingDocument d = modelitems::frontAndTop();
+    d.setFont(font);
+    SheetDef& sd = d.sheets()[0];
+    sd.scale = views::ScaleRatio{1, 1};
+    ViewDef sec = view("S", ViewKind::Section);
+    sec.parent = "T";
+    sec.markView = "T";
+    sec.planePoint = {0, 50, 0};
+    sec.centerLines = false;
+    sec.scale = views::ScaleRatio{1, 1};
+    views::LocalSection c;
+    c.boundary.points = {{20, 10}, {60, 10}, {60, 30}, {20, 30}};
+    c.depth = 10.0;
+    c.breakStyle = style;
+    sec.localSections.push_back(c);
+    sd.views.push_back(sec);
+    return d;
+}
+
+// F, T and the axonometric view A (isometric, 1:1) with the wedge x >= 0, y <= 0 cut out.
+DrawingDocument cutawaySheet(const TrueTypeFont* font) {
+    DrawingDocument d = modelitems::frontAndTop();
+    d.setFont(font);
+    SheetDef& sd = d.sheets()[0];
+    sd.scale = views::ScaleRatio{1, 1};
+    ViewDef ax = view("A", ViewKind::Axonometric);
+    ax.parent = "F";
+    ax.scale = views::ScaleRatio{1, 1};
+    ax.cutaway = views::Cutaway{{0, 0, 0}, {1, 0, 0}, {0, -1, 0}};
+    sd.views.push_back(ax);
+    return d;
+}
+
+double lengthOfPolyline(const Polyline& p) {
+    double s = 0;
+    for (std::size_t i = 0; i + 1 < p.points.size(); ++i)
+        s += std::hypot(p.points[i + 1].x - p.points[i].x, p.points[i + 1].y - p.points[i].y);
+    return s;
+}
+
+}  // namespace
+
+TEST(SectionsLevel2DocLocal, PocketOnASectionIsHatchedWithItsFloorAndFollowsTheModel) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    auto part = plateBox(40);
+    ModelSnapshot m = plateSnapshot(*part);
+    views::ViewCache cache;
+    DrawingDocument wavy = pocketSheet(font, views::BreakStyle::Wavy);
+    ASSERT_TRUE(wavy.validate().ok()) << wavy.validate().error().message;
+    auto upd = wavy.update(m, cache);
+    ASSERT_TRUE(upd.ok()) << upd.error().message;
+    const ComputedView& cv = wavy.computedSheets().at(0).views.at(2);
+    ASSERT_TRUE(cv.section);
+    EXPECT_NEAR(cv.section->sectionArea, 4000.0, 1e-6);
+    EXPECT_EQ(cv.section->regions.size(), 2u);
+    auto sheets = wavy.render(font);
+    ASSERT_TRUE(sheets.ok()) << sheets.error().message;
+    EXPECT_NEAR(hatchedSheetArea(sheets.value()), 4000.0, 1e-2) << "the plane figure with the hole 3200 and the floor 800";
+    EXPECT_GE(countLines(sheets.value()[0], LineType::SolidWavy), 1u);
+    EXPECT_EQ(countLines(sheets.value()[0], LineType::SolidThinZigzag), 0u);
+    // The zigzag boundary: lines with breaks instead of the wavy ones; a closed run of 120 mm has 4 breaks, 6.84 mm longer each.
+    DrawingDocument zig = pocketSheet(font, views::BreakStyle::Zigzag);
+    ASSERT_TRUE(zig.update(m, cache).ok());
+    auto zigSheets = zig.render(font);
+    ASSERT_TRUE(zigSheets.ok()) << zigSheets.error().message;
+    const Drawing& zs = zigSheets.value()[0];
+    EXPECT_EQ(countLines(zs, LineType::SolidWavy), 0u);
+    EXPECT_GE(countLines(zs, LineType::SolidThinZigzag), 1u);
+    EXPECT_NEAR(hatchedSheetArea(zigSheets.value()), 4000.0, 1e-2) << "the hatching does not depend on the line of the boundary";
+    double zigLength = 0;
+    for (const Entity& e : zs.entities())
+        if (e.lineType == LineType::SolidThinZigzag)
+            if (const auto* p = std::get_if<Polyline>(&e.geometry)) zigLength += lengthOfPolyline(*p);
+    EXPECT_GT(zigLength, 120.0 + 3.0 * 6.8);
+    EXPECT_LT(zigLength, 120.0 + 4.0 * 6.9);
+    // Export: the polylines reach the DXF, PDF and SVG.
+    const std::string dir = dv2test::outPath("sections_level2_doc");
+    std::filesystem::create_directories(dir);
+    ASSERT_TRUE(saveToFile(dir + "/local_section_zigzag.dxf", writeDxf(zs).value()).ok());
+    std::size_t polys = 0;
+    for (const Entity& e : zs.entities()) polys += std::holds_alternative<Polyline>(e.geometry) ? 1u : 0u;
+    const std::string dxfText = writeDxf(zs).value();
+    std::size_t at = 0, inDxf = 0;
+    while ((at = dxfText.find("LWPOLYLINE", at)) != std::string::npos) {
+        ++inDxf;
+        at += 10;
+    }
+    EXPECT_GE(inDxf, polys);
+    auto pdf = writePdf(zs, PdfOptions{});
+    ASSERT_TRUE(pdf.ok());
+    EXPECT_EQ(pdf.value().rfind("%PDF-", 0), 0u);
+    EXPECT_NE(writeSvg(zs, SvgOptions{}).value(), writeSvg(sheets.value()[0], SvgOptions{}).value());
+    // The cache: the same document is not computed twice.
+    ASSERT_TRUE(zig.update(m, cache).ok());
+    EXPECT_TRUE(zig.computedSheets().at(0).views.at(2).fromCache);
+    // The section follows the model: the height 40 -> 60 gives 100 * 60 = 6000 (the pocket stays inside).
+    auto taller = plateBox(60);
+    ModelSnapshot m2 = plateSnapshot(*taller);
+    ASSERT_TRUE(wavy.update(m2, cache).ok());
+    EXPECT_NEAR(wavy.computedSheets().at(0).views.at(2).section->sectionArea, 6000.0, 1e-6);
+}
+
+TEST(SectionsLevel2DocLocal, TheKeysAreWrittenWhenSetRefusedInOlderFilesAndValidated) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    const std::string wavyText = pocketSheet(font, views::BreakStyle::Wavy).toJson().value();
+    EXPECT_EQ(wavyText.find("breakStyle"), std::string::npos) << "the default is not written";
+    const std::string text = pocketSheet(font, views::BreakStyle::Zigzag).toJson().value();
+    EXPECT_EQ(nlohmann::json::parse(text)["sheets"][0]["views"][2]["localSections"][0]["breakStyle"], "zigzag");
+    auto back = DrawingDocument::fromJson(text);
+    ASSERT_TRUE(back.ok()) << back.error().message;
+    ASSERT_EQ(back.value().sheets()[0].views[2].localSections.size(), 1u);
+    EXPECT_EQ(back.value().sheets()[0].views[2].localSections[0].breakStyle, views::BreakStyle::Zigzag);
+    EXPECT_EQ(back.value().toJson().value(), text);
+    auto old = nlohmann::json::parse(text);
+    old["version"] = DrawingDocument::kFmtSectionsStage - 1;
+    auto refused = DrawingDocument::fromJson(old.dump());
+    ASSERT_FALSE(refused.ok());
+    EXPECT_NE(refused.error().message.find("format version " + std::to_string(DrawingDocument::kFmtSectionsStage)), std::string::npos);
+    // A wavy local section on a section is refused in a file of an older version too (before v9 only base and projected views had it).
+    auto oldWavy = nlohmann::json::parse(wavyText);
+    oldWavy["version"] = DrawingDocument::kFmtSectionsStage - 1;
+    auto refusedWavy = DrawingDocument::fromJson(oldWavy.dump());
+    ASSERT_FALSE(refusedWavy.ok());
+    EXPECT_NE(refusedWavy.error().message.find("format version " + std::to_string(DrawingDocument::kFmtSectionsStage)), std::string::npos);
+    auto bad = nlohmann::json::parse(text);
+    bad["sheets"][0]["views"][2]["localSections"][0]["breakStyle"] = "curly";
+    EXPECT_FALSE(DrawingDocument::fromJson(bad.dump()).ok());
+    // Validation: a slice, a stepped section and a detail do not take local sections; a cutaway excludes them.
+    DrawingDocument slice = pocketSheet(font, views::BreakStyle::Wavy);
+    slice.sheets()[0].views[2].sectionKind = views::SectionKind::Slice;
+    EXPECT_FALSE(slice.validate().ok());
+    DrawingDocument stepped = pocketSheet(font, views::BreakStyle::Wavy);
+    stepped.sheets()[0].views[2].stepPoints = {{0, 50, 0}, {0, 60, 0}};
+    EXPECT_FALSE(stepped.validate().ok());
+    DrawingDocument detail = pocketSheet(font, views::BreakStyle::Wavy);
+    detail.sheets()[0].views[2].kind = ViewKind::Detail;
+    EXPECT_FALSE(detail.validate().ok());
+    DrawingDocument both = pocketSheet(font, views::BreakStyle::Wavy);
+    both.sheets()[0].views[2].cutaway = views::Cutaway{{0, 0, 0}, {1, 0, 0}, {0, 0, 1}};
+    EXPECT_FALSE(both.validate().ok());
+}
+
+TEST(SectionsLevel2DocLocal, PocketOnAnAxonometricViewKeepsAFloorParallelToTheView) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    auto part = plateBox(100);
+    ModelSnapshot m = plateSnapshot(*part);
+    views::ViewCache cache;
+    DrawingDocument d = modelitems::frontAndTop();
+    d.setFont(font);
+    SheetDef& sd = d.sheets()[0];
+    sd.scale = views::ScaleRatio{1, 1};
+    ViewDef ax = view("A", ViewKind::Axonometric);
+    ax.parent = "F";
+    ax.scale = views::ScaleRatio{1, 1};
+    sd.views.push_back(ax);
+    ASSERT_TRUE(d.update(m, cache).ok());
+    const views::ViewFrame frame = d.computedSheets().at(0).views.at(2).sheetView.view.frame;
+    const bendcore::drawing_v2::Point2 corner = frame.project({100, 0, 100});  // the corner nearest to the viewer
+    views::LocalSection c;
+    c.boundary.points = {{corner.x - 5, corner.y - 5}, {corner.x + 5, corner.y - 5}, {corner.x + 5, corner.y + 5}, {corner.x - 5, corner.y + 5}};
+    c.depth = 30.0;
+    c.breakStyle = views::BreakStyle::Zigzag;
+    d.sheets()[0].views[2].localSections.push_back(c);
+    ASSERT_TRUE(d.validate().ok()) << d.validate().error().message;
+    auto upd = d.update(m, cache);
+    ASSERT_TRUE(upd.ok()) << upd.error().message;
+    const ComputedView& cv = d.computedSheets().at(0).views.at(2);
+    ASSERT_TRUE(cv.section);
+    EXPECT_NEAR(cv.section->sectionArea, 100.0, 1e-6) << "the floor is parallel to the view: not 100 / sqrt(3) = 57.735";
+    auto sheets = d.render(font);
+    ASSERT_TRUE(sheets.ok()) << sheets.error().message;
+    EXPECT_NEAR(hatchedSheetArea(sheets.value()), 100.0 * cv.sheetView.scale * cv.sheetView.scale, 1e-2);
+    EXPECT_GE(countLines(sheets.value()[0], LineType::SolidThinZigzag), 1u);
+    // The second update of the same document comes from the cache.
+    ASSERT_TRUE(d.update(m, cache).ok());
+    EXPECT_TRUE(d.computedSheets().at(0).views.at(2).fromCache);
+}
+
+TEST(SectionsLevel2DocCutaway, QuarterOfACylinderOnTheIsometryIsHatchedAlongTheDiagonals) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    auto part = cylinderPart();
+    ModelSnapshot m = plateSnapshot(*part);
+    views::ViewCache cache;
+    DrawingDocument d = cutawaySheet(font);
+    ASSERT_TRUE(d.validate().ok()) << d.validate().error().message;
+    auto upd = d.update(m, cache);
+    ASSERT_TRUE(upd.ok()) << upd.error().message;
+    const ComputedView& cv = d.computedSheets().at(0).views.at(2);
+    ASSERT_TRUE(cv.section);
+    EXPECT_NEAR(cv.section->sectionArea, 1200.0, 1e-6);
+    ASSERT_EQ(cv.section->regions.size(), 2u);
+    const double s = cv.sheetView.scale;
+    auto sheets = d.render(font);
+    ASSERT_TRUE(sheets.ok()) << sheets.error().message;
+    EXPECT_NEAR(hatchedSheetArea(sheets.value()), 2.0 * 600.0 / std::sqrt(3.0) * s * s, 1e-1);
+    // The hatching lines of the two faces run at 30 and 60 degrees (the diagonals x + z and y + z of the isometry).
+    std::set<int> angles;
+    for (const Entity& e : sheets.value()[0].entities())
+        if (const auto* h = std::get_if<Hatch>(&e.geometry)) angles.insert(int(std::lround(h->angleDeg)));
+    EXPECT_TRUE(angles.count(30)) << "the face of the plane y = 0";
+    EXPECT_TRUE(angles.count(60)) << "the face of the plane x = 0";
+    // The file: written when set, read back, refused in an older version, validated.
+    const std::string text = d.toJson().value();
+    EXPECT_NE(text.find("cutaway"), std::string::npos);
+    auto back = DrawingDocument::fromJson(text);
+    ASSERT_TRUE(back.ok()) << back.error().message;
+    ASSERT_TRUE(back.value().sheets()[0].views[2].cutaway.has_value());
+    EXPECT_DOUBLE_EQ(back.value().sheets()[0].views[2].cutaway->b.y, -1.0);
+    EXPECT_EQ(back.value().toJson().value(), text);
+    auto old = nlohmann::json::parse(text);
+    old["version"] = DrawingDocument::kFmtSectionsStage - 1;
+    EXPECT_FALSE(DrawingDocument::fromJson(old.dump()).ok());
+    DrawingDocument skew = cutawaySheet(font);
+    skew.sheets()[0].views[2].cutaway->b = {1, 1, 0};
+    EXPECT_FALSE(skew.validate().ok());
+    DrawingDocument onDetail = cutawaySheet(font);
+    onDetail.sheets()[0].views[2].kind = ViewKind::Detail;
+    EXPECT_FALSE(onDetail.validate().ok());
+    // A wedge turned away from the viewer is refused by the update; cached the second time; the radius follows the model.
+    ASSERT_TRUE(d.update(m, cache).ok());
+    EXPECT_TRUE(d.computedSheets().at(0).views.at(2).fromCache);
+    DrawingDocument away = cutawaySheet(font);
+    away.sheets()[0].views[2].cutaway = views::Cutaway{{0, 0, 0}, {-1, 0, 0}, {0, -1, 0}};
+    EXPECT_FALSE(away.update(m, cache).ok());
+    const std::string dir = dv2test::outPath("sections_level2_doc");
+    std::filesystem::create_directories(dir);
+    ASSERT_TRUE(saveToFile(dir + "/cutaway_quarter.dxf", writeDxf(sheets.value()[0]).value()).ok());
 }

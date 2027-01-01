@@ -381,8 +381,13 @@ struct ViewDef {
     // of the axis of symmetry is shown cut (the quarter of the body in front of the plane through the axis is removed), the other
     // half shows the outside; hidden lines are not drawn, the axis is a thin chain line. Excludes localSections and hidden lines.
     std::optional<views::HalfSection> halfSection;
+    // Base/Projected/Axonometric (A1f, format v9; docs/drawing/SECTIONS_LEVEL2.md, section 12): a quarter of the body is cut out, both
+    // faces of the wedge are hatched. Excludes localSections and a half section on the same view.
+    std::optional<views::Cutaway> cutaway;
     // Base/Projected: местные разрезы (ГОСТ 2.305, разд. 6) — замкнутые области в координатах
     // этого вида (мм модели) и глубина от ближайшей к наблюдателю точки модели.
+    // A1f (format v9): also Axonometric (the floor is parallel to the view) and a Section by one plane (a Cut; the depth is counted
+    // from the cutting plane); LocalSection::breakStyle chooses the line of the boundary.
     std::vector<views::LocalSection> localSections;
     // Detail: окружность в координатах вида parent (мм модели).
     Point2 detailCenter;

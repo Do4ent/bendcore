@@ -74,6 +74,9 @@ json viewToJson(const ViewDef& v) {
         if (v.halfSection->flip) hs["flip"] = true;
         jv["halfSection"] = std::move(hs);
     }
+    if (v.cutaway) {  // v9 (kFmtSectionsStage)
+        jv["cutaway"] = {{"point", vec(v.cutaway->point)}, {"a", vec(v.cutaway->a)}, {"b", vec(v.cutaway->b)}};
+    }
     if (!v.stepPoints.empty()) {
         json sp = json::array();
         for (const Vec3& p : v.stepPoints) sp.push_back(vec(p));
@@ -84,7 +87,9 @@ json viewToJson(const ViewDef& v) {
         for (const LocalSection& c : v.localSections) {
             json pts = json::array();
             for (const Point2& p : c.boundary.points) pts.push_back(pt(p));
-            ls.push_back({{"points", std::move(pts)}, {"spline", c.boundary.spline}, {"depth", c.depth}});
+            json lj = {{"points", std::move(pts)}, {"spline", c.boundary.spline}, {"depth", c.depth}};
+            if (c.breakStyle == BreakStyle::Zigzag) lj["breakStyle"] = "zigzag";  // v9 (kFmtSectionsStage)
+            ls.push_back(std::move(lj));
         }
         jv["localSections"] = std::move(ls);
     }
@@ -238,8 +243,27 @@ ViewDef viewFromJson(const json& jv, int version) {
                 for (const json& p : pts) c.boundary.points.push_back(ptFrom(p));
                 c.boundary.spline = flag(jc, "spline", false);
                 c.depth = num(jc, "depth", 0);
+                if (jc.contains("breakStyle")) {
+                    if (version < kFmtSectionsStage) fail("a local section break style needs format version " + std::to_string(kFmtSectionsStage));
+                    const std::string style = jc.at("breakStyle").is_string() ? jc.at("breakStyle").get<std::string>() : std::string();
+                    if (style == "zigzag") c.breakStyle = BreakStyle::Zigzag;
+                    else if (style == "wavy") c.breakStyle = BreakStyle::Wavy;
+                    else fail("breakStyle must be 'wavy' or 'zigzag'");
+                }
                 v.localSections.push_back(std::move(c));
             }
+            if (version < kFmtSectionsStage && v.kind != ViewKind::Base && v.kind != ViewKind::Projected)
+                fail("local sections on this kind of view need format version " + std::to_string(kFmtSectionsStage));
+        }
+        if (jv.contains("cutaway")) {
+            if (version < kFmtSectionsStage) fail("a cutaway needs format version " + std::to_string(kFmtSectionsStage));
+            const json& jq = jv.at("cutaway");
+            if (!jq.is_object()) fail("cutaway must be an object");
+            views::Cutaway q;
+            q.point = vecFrom(field(jq, "point"));
+            q.a = vecFrom(field(jq, "a"));
+            q.b = vecFrom(field(jq, "b"));
+            v.cutaway = q;
         }
     return v;
 }

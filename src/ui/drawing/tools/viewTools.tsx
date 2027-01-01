@@ -42,7 +42,7 @@ function finishLocal(ctx: ToolContext, o: { points: Point[] }) {
   }
   setOutline(emptyOutline);
   run(t('drawing.done.localSection'), (d) =>
-    d.addLocalSection(sheetId, view.id, { points: o.points, spline: params.localSpline, depth: Number(params.localDepth) || 10 }),
+    d.addLocalSection(sheetId, view.id, { points: o.points, spline: params.localSpline, depth: Number(params.localDepth) || 10, breakStyle: params.localBreak }),
   );
 }
 
@@ -68,6 +68,13 @@ export const localSectionTool: ToolDef = {
         <label className="dr-check">
           <input type="checkbox" checked={params.localSpline} onChange={(e) => setParams({ localSpline: e.target.checked })} data-testid="local-spline" />
           {t('drawing.localSpline')}
+        </label>
+        <label>
+          {t('drawing.localBreak')}{' '}
+          <select data-testid="local-break" value={params.localBreak} onChange={(e) => setParams({ localBreak: e.target.value as 'wavy' | 'zigzag' })}>
+            <option value="wavy">{t('drawing.localBreak.wavy')}</option>
+            <option value="zigzag">{t('drawing.localBreak.zigzag')}</option>
+          </select>
         </label>
         <button data-testid="local-done" disabled={outline.points.length < 3} onClick={() => finishLocal(ctx, outline)}>{t('drawing.localDone')}</button>
         <div className="dr-muted">{t('drawing.localPoints', { count: outline.points.length })}</div>

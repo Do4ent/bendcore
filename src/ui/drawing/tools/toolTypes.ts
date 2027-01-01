@@ -35,6 +35,11 @@ export interface ToolParams {
   sectionAngle: string;
   localDepth: string;
   localSpline: boolean;
+  /** The line of the boundary of a local section (A1f): wavy or with breaks. */
+  localBreak: 'wavy' | 'zigzag';
+  /** Cutaway of a quarter (A1f): the axis of the edge of the wedge (model axis) and the side for a direction that lies in the plane of the view. */
+  cutawayAxis: 'x' | 'y' | 'z';
+  cutawayFlip: boolean;
   threadTol: string;
   threadLeader: boolean;
   /** Manual centre lines (format v8): how the axis is made and the radius typed (empty - from the edge). */
@@ -78,6 +83,9 @@ export function defaultToolParams(datumDefault: string): ToolParams {
     sectionAngle: '0',
     localDepth: '10',
     localSpline: false,
+    localBreak: 'wavy',
+    cutawayAxis: 'z',
+    cutawayFlip: false,
     threadTol: '6H',
     threadLeader: false,
     centerAxisMode: 'edges',

@@ -188,6 +188,7 @@ Result<double> renderSectionHatch(Drawing& drawing, const SheetView& view,
         if (material != HatchMaterial::Metal && std::abs(pattern.angleDeg - 45.0) > 1e-9 && pattern.spacingFactor == 1.0)
             pattern.spacingFactor = 0.6;
         double step = std::clamp(spacing * pattern.spacingFactor, 1.0, 10.0);
+        if (ri < section.regionAngleDeg.size() && section.regionAngleDeg[ri]) pattern.angleDeg = *section.regionAngleDeg[ri];  // A1f: cutaway
         if (manual) {
             if (manual->angleDeg) pattern.angleDeg = *manual->angleDeg;
             if (manual->spacing) step = std::clamp(*manual->spacing, 1.0, 10.0);  // manual pitch: no factor of the pattern
@@ -290,13 +291,74 @@ Result<Polyline> makeWavyPath(const std::vector<Point2>& path, double amplitude,
     return out;
 }
 
+Result<Polyline> makeZigzagPath(const std::vector<Point2>& path, double pitch, double zigHeight, double zigWidth) {
+    using R = Result<Polyline>;
+    if (!(pitch > 0) || !(zigHeight > 0) || !(zigWidth > 0) || !std::isfinite(pitch) || !std::isfinite(zigHeight) || !std::isfinite(zigWidth))
+        return R::failure(ErrorCode::InvalidInput, "zigzag line: pitch and sizes must be positive");
+    std::vector<Point2> p;
+    for (const Point2& q : path) {
+        if (!std::isfinite(q.x) || !std::isfinite(q.y)) return R::failure(ErrorCode::InvalidInput, "zigzag line: point is not finite");
+        if (!p.empty() && std::hypot(q.x - p.back().x, q.y - p.back().y) < 1e-9) continue;
+        p.push_back(q);
+    }
+    if (p.size() < 2) return R::failure(ErrorCode::InvalidInput, "zigzag line: the path has zero length");
+    std::vector<double> cum{0.0};
+    for (std::size_t i = 1; i < p.size(); ++i) cum.push_back(cum.back() + std::hypot(p[i].x - p[i - 1].x, p[i].y - p[i - 1].y));
+    const double S = cum.back();
+    Polyline out;
+    const int count = std::max(1, int(std::floor(S / pitch + 1e-9)));
+    if (S < 2.0 * zigWidth * count) {  // too short for the breaks: the plain line
+        out.points = p;
+        return out;
+    }
+    // Events along the path: (arc length, offset across the line). The vertices of the path come with offset 0, a break adds its four
+    // points at c - w/2, c - w/6, c + w/6, c + w/2 (offsets 0, +h/2, -h/2, 0: the shape of makeZigzagLine); path vertices inside
+    // a break are dropped.
+    struct Event {
+        double s, off;
+    };
+    std::vector<Event> ev;
+    std::vector<std::pair<double, double>> spans;
+    for (int k = 0; k < count; ++k) {
+        const double c = S * (k + 0.5) / count;
+        spans.push_back({c - zigWidth / 2.0, c + zigWidth / 2.0});
+        ev.push_back({c - zigWidth / 2.0, 0.0});
+        ev.push_back({c - zigWidth / 6.0, zigHeight / 2.0});
+        ev.push_back({c + zigWidth / 6.0, -zigHeight / 2.0});
+        ev.push_back({c + zigWidth / 2.0, 0.0});
+    }
+    for (std::size_t i = 0; i < p.size(); ++i) {
+        bool inside = false;
+        for (const auto& [lo, hi] : spans) inside = inside || (cum[i] > lo - 1e-9 && cum[i] < hi + 1e-9);
+        if (!inside) ev.push_back({cum[i], 0.0});
+    }
+    std::stable_sort(ev.begin(), ev.end(), [](const Event& x, const Event& y) { return x.s < y.s; });
+    std::size_t seg = 0;
+    for (const Event& e : ev) {
+        while (seg + 2 < p.size() && e.s > cum[seg + 1]) ++seg;
+        const double len = cum[seg + 1] - cum[seg];
+        const double u = std::clamp((e.s - cum[seg]) / len, 0.0, 1.0);
+        const double tx = (p[seg + 1].x - p[seg].x) / len, ty = (p[seg + 1].y - p[seg].y) / len;
+        out.points.push_back({p[seg].x + u * (p[seg + 1].x - p[seg].x) - ty * e.off, p[seg].y + u * (p[seg + 1].y - p[seg].y) + tx * e.off});
+    }
+    return out;
+}
+
 Status renderBreakLines(Drawing& drawing, const SheetView& view, const SectionView& section,
                         const RenderOptions& o, double amplitude, double wavelength) {
     Status st = ensureViewLayers(drawing, o);
     if (!st) return st;
-    for (const auto& line : section.breakLines) {
+    for (std::size_t li = 0; li < section.breakLines.size(); ++li) {
+        const auto& line = section.breakLines[li];
         std::vector<Point2> sheet;
         for (const Point2& q : line) sheet.push_back(view.toSheet(q));
+        if (li < section.breakStyles.size() && section.breakStyles[li] == BreakStyle::Zigzag) {
+            auto zig = makeZigzagPath(sheet);
+            if (!zig) return zig.error();
+            st = addEntity(drawing, std::move(zig).value(), o.thinLayer, LineType::SolidThinZigzag);
+            if (!st) return st;
+            continue;
+        }
         auto wavy = makeWavyPath(sheet, amplitude, wavelength);
         if (!wavy) return wavy.error();
         st = addEntity(drawing, std::move(wavy).value(), o.thinLayer, LineType::SolidWavy);

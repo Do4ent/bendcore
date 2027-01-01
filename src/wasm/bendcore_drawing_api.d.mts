@@ -99,6 +99,16 @@ export interface HalfSectionSpec {
   horizontal?: boolean;
   flip?: boolean;
 }
+/**
+ * Cutaway of a quarter (format v9): the wedge `{p : (p - point).a >= 0 and (p - point).b >= 0}` is cut out of the body and both of its
+ * faces are hatched; `a` and `b` are perpendicular directions of the model that point toward the viewer or lie in the plane of the view.
+ */
+export interface CutawaySpec {
+  point: [number, number, number];
+  a: [number, number, number];
+  b: [number, number, number];
+}
+export type BreakStyle = 'wavy' | 'zigzag';
 export interface ViewInfo {
   id: string;
   kind: ViewKind;
@@ -165,6 +175,8 @@ export interface ViewInfo {
   sectionRotation?: number;
   /** Half view and half section (format v9): the axis of symmetry point (mm of the model), its direction and the side; null - whole view. */
   halfSection: HalfSectionSpec | null;
+  /** Cutaway of a quarter (format v9); null - none. */
+  cutaway: CutawaySpec | null;
   /** Local sections of the view: boundary in view coordinates (model mm), depth from the front. */
   localSections: LocalSectionInfo[];
   /** Auxiliary view (GOST 2.305, 5.4-5.6): turned so that the parent's up is up on the sheet. */
@@ -202,6 +214,8 @@ export interface LocalSectionInfo {
   points: Point[];
   spline: boolean;
   depth: number;
+  /** The line of the boundary: wavy (GOST 2.303) or zigzag (a thin line with breaks); format v9. */
+  breakStyle: BreakStyle;
 }
 export interface ThreadNoteInfo {
   id: string;
@@ -720,6 +734,8 @@ export interface ViewSpec {
   sectionRotation?: number;
   /** base or projected view: half view and half section (format v9); null switches it off. */
   halfSection?: HalfSectionSpec | null;
+  /** base, projected or axonometric view: cutaway of a quarter (format v9); null switches it off. */
+  cutaway?: CutawaySpec | null;
   /** auxiliary: arrow direction on the parent view, degrees from its x axis (or toward). */
   arrowAngle?: number;
   rotated?: boolean;
@@ -834,7 +850,7 @@ export class DrawingHandle {
   addView(sheet: string, spec: ViewSpec): string;
   removeView(sheet: string, view: string): string[];
   moveView(sheet: string, view: string, x: number, y: number): EditResult & { moved: string; group: boolean };
-  setView(sheet: string, view: string, changes: Partial<Pick<ViewSpec, 'scale' | 'position' | 'hidden' | 'centerLines' | 'autoBalloons' | 'detailRadius' | 'balloonLine' | 'bearings' | 'bearingSymbol' | 'fasteners' | 'springs' | 'rotated' | 'hatchMaterial' | 'blackenBelow' | 'ribsUnhatched' | 'sectionPath' | 'sectionFlip' | 'sectionOverlay' | 'sectionRotation' | 'halfSection' | 'flatRotation' | 'flatFlip' | 'bendLines' | 'welds'>>): EditResult;
+  setView(sheet: string, view: string, changes: Partial<Pick<ViewSpec, 'scale' | 'position' | 'hidden' | 'centerLines' | 'autoBalloons' | 'detailRadius' | 'balloonLine' | 'bearings' | 'bearingSymbol' | 'fasteners' | 'springs' | 'rotated' | 'hatchMaterial' | 'blackenBelow' | 'ribsUnhatched' | 'sectionPath' | 'sectionFlip' | 'sectionOverlay' | 'sectionRotation' | 'halfSection' | 'cutaway' | 'flatRotation' | 'flatFlip' | 'bendLines' | 'welds'>>): EditResult;
   addDimension(
     sheet: string,
     view: string,
@@ -871,7 +887,11 @@ export class DrawingHandle {
   setBalloon(sheet: string, id: string, changes: { at: Point | null }): EditResult;
   setAutoBalloon(sheet: string, view: string, definition: number, changes: { at: Point | null }): EditResult;
   removeAnnotation(sheet: string, id: string): EditResult;
-  addLocalSection(sheet: string, view: string, spec: { points: Point[]; spline?: boolean; depth: number }): EditResult & { view: string; index: number };
+  /**
+   * Local section on a base, projected or axonometric view or on a section by one plane (format v9): points in sheet mm; depth from the
+   * nearest point of the model (on a section: from the cutting plane); breakStyle - the line of the boundary.
+   */
+  addLocalSection(sheet: string, view: string, spec: { points: Point[]; spline?: boolean; depth: number; breakStyle?: BreakStyle }): EditResult & { view: string; index: number };
   removeLocalSection(sheet: string, view: string, index: number): EditResult;
   addUnderlay(
     sheet: string,

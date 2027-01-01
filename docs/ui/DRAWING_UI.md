@@ -577,6 +577,16 @@ Playwright `tests/e2e-drawing/sections_level2.spec.ts`.
 `kernel.msg.a1s35`…`a1s38`. Проверки: узловой `tests/wasm/drawing_sections.test.mjs` («half view and half section»), Playwright
 `tests/e2e-drawing/sections_level2.spec.ts` («half view and half section»).
 
+### Местный разрез на разрезе и аксонометрии, граница с изломами, вырез четверти (формат v9, A1f)
+
+Инструмент «Местный разрез» работает и на виде-разрезе одной плоскостью, и на аксонометрии; выбор `local-break` («волнистая» / «с изломами») передаётся
+как `breakStyle` в `addLocalSection`; в панели вида строка местного разреза помечена «с изломами». Инструмент «Вырез четверти» (`tool-cutaway`, значок
+`view-cutaway`, группа «Разрезы»): параметры `cutaway-axis` (ось ребра выреза X/Y/Z) и `cutaway-flip`; щелчок по основному, проекционному или
+аксонометрическому виду вызывает `setView(..., {cutaway: {point, a, b}})` (`cutawayFor` в `sheetGeometry.ts`); строка `cutaway-<id>` в панели вида с
+кнопкой удаления. Тексты: `drawing.tool.cutaway`, `drawing.localBreak*`, `drawing.cutaway*`, `drawing.done.cutaway|cutawayRemoved`, `drawing.help.cutaway`,
+`ribbon.tip.tool.cutaway`; сообщения ядра `kernel.msg.a1s39`…`a1s46`. Проверки: `src/ui/drawing/__tests__/tools.test.tsx`, узловой
+`tests/wasm/drawing_sections.test.mjs`, Playwright `tests/e2e-drawing/sections_level2.spec.ts` («local section with a zigzag boundary…»).
+
 ### Вынесенное, наложенное и повёрнутое сечение (формат v9, A1d)
 
 Инструмент «Разрез»: поле «Изображение» (`section-figure`: «разрез», «сечение вынесенное», «сечение наложенное») и «Поворот, °»

@@ -51,6 +51,24 @@ void halfSectionApply(dd::ViewDef& v, const json& j) {
     v.halfSection = half;
 }
 
+// A1f: cutaway of a quarter of a base, a projected or an axonometric view: {point: [x, y, z], a: [x, y, z], b: [x, y, z]} or null
+// (off); the wedge {p : (p - point).a >= 0 and (p - point).b >= 0} is cut out, both faces are hatched.
+void cutawayApply(dd::ViewDef& v, const json& j) {
+    if (v.kind != dd::ViewKind::Base && v.kind != dd::ViewKind::Projected && v.kind != dd::ViewKind::Axonometric)
+        throw InputError("a cutaway belongs to a base, a projected or an axonometric view");
+    const json& q = j.at("cutaway");
+    if (q.is_null()) {
+        v.cutaway.reset();
+        return;
+    }
+    if (!q.is_object()) throw InputError("cutaway must be an object {point, a, b} or null");
+    vw::Cutaway c;
+    c.point = vec3From(need(q, "point"), "cutaway.point");
+    c.a = vec3From(need(q, "a"), "cutaway.a");
+    c.b = vec3From(need(q, "b"), "cutaway.b");
+    v.cutaway = c;
+}
+
 // Orientation of a base view from a standard view name relative to the default front view.
 void orientBase(dd::ViewDef& v, const json& j) {
     if (j.contains("toward") || j.contains("right")) {
@@ -90,6 +108,7 @@ std::string addView(std::uint32_t handle, std::string sheetId, std::string text)
                 if (v.parent.empty()) throw InputError("add a base view first");
             }
             if (j.contains("halfSection")) halfSectionApply(v, j);
+            if (j.contains("cutaway")) cutawayApply(v, j);
             switch (v.kind) {
                 case dd::ViewKind::Base:
                     for (const auto& o : sd.views)
@@ -308,6 +327,7 @@ std::string setView(std::uint32_t handle, std::string sheetId, std::string viewI
                 sectionSliceApply(*v, j);
             }
             if (j.contains("halfSection")) halfSectionApply(*v, j);
+            if (j.contains("cutaway")) cutawayApply(*v, j);
             if (j.contains("ribsUnhatched")) {
                 if (v->kind != dd::ViewKind::Section) throw InputError("ribs left unhatched belong to a section view");
                 v->ribsUnhatched = boolOr(j, "ribsUnhatched", false);

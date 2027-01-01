@@ -2,6 +2,22 @@
 
 Новые записи — сверху. Формат: дата, фаза, что сделано, решения, следующий шаг.
 
+## 2027-01-01 — Чертёж: разрезы и сечения уровня 2, шаг A1f (местный разрез на разрезе и аксонометрии, граница с изломами, вырез четверти)
+
+- Формат — тот же v9 (`kFmtSectionsStage`), новой версии нет: у `localSections[]` поле `breakStyle` (`"zigzag"`), у основного, проекционного и
+  аксонометрического вида `cutaway` (`{point, a, b}`); по умолчанию не пишутся; файл ниже v9 отвергает (`a1s39`…`a1s41`).
+- Ядро: местный разрез на виде-разрезе одной плоскостью (`localSectionShape(..., &plane)`, глубина от секущей плоскости; карман = плоскость с отверстием + дно)
+  и на аксонометрии (дно параллельно виду; решение Q2, площадь 100, эталон W2-4 57,735 остаётся расхождением); линия границы с изломами
+  (`makeZigzagPath`, 30/5/4, `SolidThinZigzag`); вырез четверти (`cutawayShape` поверх `quarterSection` A1e, клин обязан быть открыт к наблюдателю),
+  углы штриховки граней на аксонометрии (30° и 60° в изометрии, допущение). Ключи кэша — теги `Q` и `S`.
+- Интерфейс: выбор линии границы `local-break`; инструмент «Вырез четверти» (`tool-cutaway`, `cutaway-axis`, `cutaway-flip`), строка выреза в панели вида;
+  JS `setView({cutaway})`, `addLocalSection({breakStyle})`, `describe` (`cutaway`, `breakStyle`). Решение Q3 (`ribsUnhatched` у новых разрезов из интерфейса) уже
+  действует с A1b. Решение Q1: вырез не отложен.
+- Документы: `docs/drawing/SECTIONS_LEVEL2.md` (п. 11 и 12), `VIEWS.md`, `DRAWING_DOCUMENT.md`, `docs/ui/DRAWING_UI.md`, `USER_GUIDE/08_DRAWING.md`,
+  `STANDARDS_VERIFICATION.md`, `qa/HUMAN_VERIFICATION.md` (4-58), `COMMANDS_READINESS.md`, `V1_READINESS.md`.
+- Проверено: `SectionsLevel2Local.*` (6), `SectionsLevel2Cutaway.*` (3), `SectionsLevel2DocLocal.*` (3), `SectionsLevel2DocCutaway.*` (1), комплекты побайтно
+  (`kits.md5`); остальное — в отчёте шага.
+
 ## 2027-01-01 — Чертёж: разрезы и сечения уровня 2, шаг A1e (половина вида и половина разреза)
 
 - Формат — тот же v9 (`kFmtSectionsStage`), новой версии нет: у основного и проекционного вида `halfSection` (`{point, horizontal?, flip?}`),

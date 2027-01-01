@@ -21,6 +21,7 @@ import type {
   ArrowPlacement,
   CircleDistanceMode,
   ConfigurationTableInfo,
+  CutawaySpec,
   DrawingDescription,
   DrawingHandle,
   DimensionNotation,
@@ -122,6 +123,12 @@ declare global {
 }
 
 /** Scale of a list value "n:d" ('' — automatic). */
+/** The model axis along which the edge of a cutaway runs: the one that neither of its two directions uses. */
+function cutawayAxisOf(c: CutawaySpec): string {
+  const i = [0, 1, 2].findIndex((k) => Math.abs(c.a[k]) <= 1e-9 && Math.abs(c.b[k]) <= 1e-9);
+  return i < 0 ? '?' : 'XYZ'[i];
+}
+
 const scaleOf = (v: string): [number, number] | null => (v ? (v.split(':').map(Number) as [number, number]) : null);
 
 const scaleText = ([n, d]: [number, number]) => (n === 5 && d === 2 ? '2,5:1' : n === 2 && d === 5 ? '1:2,5' : `${n}:${d}`);
@@ -1491,9 +1498,15 @@ export default function DrawingEditorApp({
                       </select>
                     </label>
                   )}
+                  {selected.cutaway != null && (
+                    <div className="dr-row" data-testid={`cutaway-${selected.id}`}>
+                      {t('drawing.cutawayItem', { axis: cutawayAxisOf(selected.cutaway) })}
+                      <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.cutawayRemoved'), (d) => d.setView(sheet.id, selected.id, { cutaway: null }))}>×</button>
+                    </div>
+                  )}
                   {(selected.localSections ?? []).map((ls, i) => (
                     <div key={i} className="dr-row" data-testid={`local-section-${selected.id}-${i}`}>
-                      {t('drawing.localItem', { index: i + 1, depth: ls.depth })}
+                      {t(ls.breakStyle === 'zigzag' ? 'drawing.localItemZigzag' : 'drawing.localItem', { index: i + 1, depth: ls.depth })}
                       <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.localSectionRemoved'), (d) => d.removeLocalSection(sheet.id, selected.id, i))}>×</button>
                     </div>
                   ))}

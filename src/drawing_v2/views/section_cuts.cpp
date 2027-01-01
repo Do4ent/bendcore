@@ -70,6 +70,8 @@ struct CutTool {
     TopoDS_Shape solid;
     std::vector<TopoDS_Shape> sectionFaces;
     std::vector<TopoDS_Shape> wallFaces;
+    // A1f: the hatching angle of sectionFaces[i] on the view (degrees); empty or nullopt - automatic.
+    std::vector<std::optional<double>> sectionAngles;
 };
 
 struct CutSpec {
@@ -77,6 +79,7 @@ struct CutSpec {
     // Местный разрез: замкнутые границы областей в координатах вида — по ним строятся
     // участки волнистой линии (там, где стенки выреза пересекают модель).
     std::vector<std::vector<Point2>> boundaryLoops;
+    std::vector<BreakStyle> boundaryStyles;  // A1f: the style of every boundary loop (parallel to boundaryLoops)
 };
 
 // Образы грани инструмента в результате булевой операции.
@@ -262,6 +265,7 @@ Result<SectionView> cutAndProject(const kernel::Shape& shape, const ViewFrame& f
     struct SecFace {
         TopoDS_Face face;
         int owner;
+        std::optional<double> angle;
     };
     std::vector<SecFace> secFaces;
     ShapeList toolList;
@@ -323,11 +327,13 @@ Result<SectionView> cutAndProject(const kernel::Shape& shape, const ViewFrame& f
             ShapeSet rfaces;
             TopExp::MapShapes(r, TopAbs_FACE, rfaces);
             for (const CutTool& t : spec.tools) {
-                for (const TopoDS_Shape& sf : t.sectionFaces) {
+                for (std::size_t sk = 0; sk < t.sectionFaces.size(); ++sk) {
+                    const TopoDS_Shape& sf = t.sectionFaces[sk];
+                    const std::optional<double> angle = sk < t.sectionAngles.size() ? t.sectionAngles[sk] : std::nullopt;
                     std::vector<TopoDS_Face> img;
                     imagesOf(cut, sf, rfaces, img);
                     for (const TopoDS_Face& f : img) {
-                        secFaces.push_back({f, owner});
+                        secFaces.push_back({f, owner, angle});
                         TopExp::MapShapes(f, TopAbs_EDGE, *sectionEdges);
                     }
                 }
@@ -363,8 +369,11 @@ Result<SectionView> cutAndProject(const kernel::Shape& shape, const ViewFrame& f
             if (!loops.empty()) {
                 sv.regions.push_back(std::move(loops));
                 sv.regionOwner.push_back(sf.owner);
+                sv.regionAngleDeg.push_back(sf.angle);
             }
         }
+        if (std::none_of(sv.regionAngleDeg.begin(), sv.regionAngleDeg.end(), [](const std::optional<double>& a) { return a.has_value(); }))
+            sv.regionAngleDeg.clear();  // automatic everywhere: the result stays as before A1f
 
         detail::SourceMapper mapper;
         mapper.edge = [edgeMap](const TopoDS_Shape& s) -> std::optional<std::uint32_t> {
@@ -446,8 +455,15 @@ Result<SectionView> cutAndProject(const kernel::Shape& shape, const ViewFrame& f
                 if (!pts.empty()) wall.push_back(std::move(pts));
             }
             const double tol = 0.02 + 1e-5 * size + 2.0 * options.curveDeflection;
-            for (const auto& loop : spec.boundaryLoops)
-                for (auto& run : coveredRuns(loop, wall, tol)) sv.breakLines.push_back(std::move(run));
+            for (std::size_t li = 0; li < spec.boundaryLoops.size(); ++li) {
+                const BreakStyle style = li < spec.boundaryStyles.size() ? spec.boundaryStyles[li] : BreakStyle::Wavy;
+                for (auto& run : coveredRuns(spec.boundaryLoops[li], wall, tol)) {
+                    sv.breakLines.push_back(std::move(run));
+                    sv.breakStyles.push_back(style);
+                }
+            }
+            if (std::none_of(sv.breakStyles.begin(), sv.breakStyles.end(), [](BreakStyle b) { return b != BreakStyle::Wavy; }))
+                sv.breakStyles.clear();
         }
         return sv;
     } catch (const Standard_Failure& f) {
@@ -487,6 +503,24 @@ Status checkSight(const ViewFrame& frame, Vec3 n) {
     return okStatus();
 }
 
+// A1f: the hatching direction of a face whose normal is an axis of the model e(k): the projection of the diagonal e(k+1) + e(k+2) of a
+// square of that coordinate plane (indices cyclic; an assumption of docs/drawing/SECTIONS_LEVEL2.md, section 11.3). Degrees in
+// [0, 180); nullopt when the normal is not an axis or the diagonal is seen end on.
+std::optional<double> diagonalAngleDeg(const ViewFrame& frame, Vec3 n) {
+    const Vec3 axes[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    for (int k = 0; k < 3; ++k) {
+        if (std::abs(dot(n, axes[k])) < 1.0 - 1e-6) continue;
+        const Point2 p = frame.project(axes[(k + 1) % 3] + axes[(k + 2) % 3]);
+        if (std::hypot(p.x, p.y) < 1e-3) return std::nullopt;
+        double deg = std::atan2(p.y, p.x) * 180.0 / 3.14159265358979323846;
+        deg = std::fmod(deg, 180.0);
+        if (deg < 0) deg += 180.0;
+        if (deg > 180.0 - 1e-9) deg = 0.0;
+        return deg;
+    }
+    return std::nullopt;
+}
+
 }  // namespace
 
 Result<SectionView> sectionShape(const kernel::Shape& shape, const ViewFrame& frame, const CuttingPlane& plane,
@@ -505,7 +539,7 @@ Result<SectionView> sectionShape(const kernel::Shape& shape, const ViewFrame& fr
         const Vec3 yv = cross(-1.0 * n, xv);
         BRepPrimAPI_MakeBox mb = viewerBox(plane.point - L * xv - L * yv, n, xv, 2 * L, 2 * L, L);
         CutSpec spec;
-        spec.tools.push_back({mb.Shape(), {mb.BottomFace()}, {}});
+        spec.tools.push_back({mb.Shape(), {mb.BottomFace()}, {}, {}});
         return cutAndProject(shape, frame, spec, kind, options, parts);
     } catch (const Standard_Failure& f) {
         return R::failure(ErrorCode::OperationFailed, std::string("section: OCCT failure: ") + f.what());
@@ -546,7 +580,7 @@ Result<SectionView> steppedSectionShape(const kernel::Shape& shape, const ViewFr
             // Ось Y ящика — (−n) × a = −w: начало — на w = wc + L, ящик идёт до wc − L.
             const Vec3 origin = pts[i] + (lowU - ui) * a + ((wc + L) - dot(pts[i], w)) * w;
             BRepPrimAPI_MakeBox mb = viewerBox(origin, n, a, highU - lowU, 2 * L, L);
-            CutTool tool{mb.Shape(), {mb.BottomFace()}, {}};
+            CutTool tool{mb.Shape(), {mb.BottomFace()}, {}, {}};
             if (i > 0) tool.wallFaces.push_back(mb.BackFace());               // XMin — уступ
             if (i + 1 < pts.size()) tool.wallFaces.push_back(mb.FrontFace());  // XMax — уступ
             spec.tools.push_back(std::move(tool));
@@ -580,7 +614,7 @@ Result<SectionView> stripSection(const kernel::Shape& shape, const ViewFrame& fr
         const Vec3 yv = cross(-1.0 * n, xv);
         BRepPrimAPI_MakeBox mb = viewerBox(plane.point - L * xv - L * yv, n, xv, 2 * L, 2 * L, L);
         CutSpec spec;
-        spec.tools.push_back({mb.Shape(), {mb.BottomFace()}, {}});
+        spec.tools.push_back({mb.Shape(), {mb.BottomFace()}, {}, {}});
         for (const StripBound& b : bounds) {
             const Vec3 out = unit3(b.outward);
             // Any direction across the outward normal will do for the box axes: the box is 2L wide both ways.
@@ -589,7 +623,7 @@ Result<SectionView> stripSection(const kernel::Shape& shape, const ViewFrame& fr
             const gp_Ax2 ax(pnt(b.point - L * xb - L * yb), dir(out), dir(xb));
             BRepPrimAPI_MakeBox cutBox(ax, 2 * L, 2 * L, L);
             cutBox.Build();
-            spec.tools.push_back({cutBox.Shape(), {}, {cutBox.BottomFace()}});
+            spec.tools.push_back({cutBox.Shape(), {}, {cutBox.BottomFace()}, {}});
         }
         return cutAndProject(shape, frame, spec, kind, options, parts);
     } catch (const Standard_Failure& f) {
@@ -618,9 +652,14 @@ Result<SectionView> quarterSection(const kernel::Shape& shape, const ViewFrame& 
         BRepPrimAPI_MakeBox mb(ax, L, 2 * L, L);
         mb.Build();
         CutSpec spec;
-        CutTool tool{mb.Shape(), {mb.BottomFace()}, {}};
+        CutTool tool{mb.Shape(), {mb.BottomFace()}, {}, {}};
         if (quarter.wallIsSection) tool.sectionFaces.push_back(mb.BackFace());
         else tool.wallFaces.push_back(mb.BackFace());
+        if (quarter.diagonalHatch) {
+            // The exposed face of the plane b = 0 looks along +b, the one of the plane a = 0 along +a.
+            tool.sectionAngles.push_back(diagonalAngleDeg(frame, b));
+            if (quarter.wallIsSection) tool.sectionAngles.push_back(diagonalAngleDeg(frame, a));
+        }
         spec.tools.push_back(std::move(tool));
         return cutAndProject(shape, frame, spec, kind, options, parts);
     } catch (const Standard_Failure& f) {
@@ -656,7 +695,7 @@ Result<std::vector<Point2>> localBoundaryLoop(const LocalBoundary& boundary, dou
 
 Result<SectionView> localSectionShape(const kernel::Shape& shape, const ViewFrame& frame,
                                       const std::vector<LocalSection>& cuts, const HlrOptions& options,
-                                      const SectionParts& parts) {
+                                      const SectionParts& parts, const CuttingPlane* base) {
     using R = Result<SectionView>;
     if (shape.isNull()) return R::failure(ErrorCode::InvalidInput, "local section: shape is null");
     if (cuts.empty()) return R::failure(ErrorCode::InvalidInput, "local section: no regions");
@@ -669,15 +708,34 @@ Result<SectionView> localSectionShape(const kernel::Shape& shape, const ViewFram
     ViewFrame back{-1.0 * frame.toward, frame.right};
     auto rear = frontExtent(shape, back);
     if (!rear) return rear.error();
-    const double thickness = front.value() + rear.value();
+    // The depth is counted from the nearest point of the model or, on a section view (A1f), from the cutting plane.
+    double origin = front.value();
+    double thickness = front.value() + rear.value();
+    if (base) {
+        if (!(length(base->sight) > 1e-12) || !std::isfinite(length(base->point)))
+            return R::failure(ErrorCode::InvalidInput, "local section: invalid cutting plane");
+        if (auto st = checkSight(frame, unit3(base->sight)); !st) return st.error();
+        origin = dot(base->point, frame.toward);
+        thickness = origin + rear.value();  // the distance from the plane to the farthest point of the model behind it
+    }
     try {
         CutSpec spec;
+        if (base) {
+            auto bext = extentOf(shape, base->point);
+            if (!bext) return bext.error();
+            const double L = bext.value().L;
+            const Vec3 n = unit3(base->sight);
+            const Vec3 xv = std::abs(n.x) < 0.9 ? unit3(cross(n, Vec3{1, 0, 0})) : unit3(cross(n, Vec3{0, 1, 0}));
+            const Vec3 yv = cross(-1.0 * n, xv);
+            BRepPrimAPI_MakeBox mb = viewerBox(base->point - L * xv - L * yv, n, xv, 2 * L, 2 * L, L);
+            spec.tools.push_back({mb.Shape(), {mb.BottomFace()}, {}, {}});
+        }
         for (const LocalSection& c : cuts) {
             if (!(c.depth > 0) || !std::isfinite(c.depth))
                 return R::failure(ErrorCode::InvalidInput, "local section: depth must be positive");
             if (c.depth >= thickness)
                 return R::failure(ErrorCode::InvalidInput, "local section: depth is beyond the model");
-            const double w = front.value() - c.depth;
+            const double w = origin - c.depth;
             auto wire = boundaryWire(c.boundary, frame, w);
             if (!wire) return wire.error();
             auto loop = loopOf(wire.value(), frame, options.curveDeflection);
@@ -697,6 +755,7 @@ Result<SectionView> localSectionShape(const kernel::Shape& shape, const ViewFram
                     if (g.ShapeType() == TopAbs_FACE) tool.wallFaces.push_back(g);
             spec.tools.push_back(std::move(tool));
             spec.boundaryLoops.push_back(std::move(loop).value());
+            spec.boundaryStyles.push_back(c.breakStyle);
         }
         auto sv = cutAndProject(shape, frame, spec, SectionKind::Cut, options, parts);
         if (!sv) {
