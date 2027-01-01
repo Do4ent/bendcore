@@ -532,6 +532,40 @@ describe('half view and half section', () => {
 // (toward = (1, -1, 1) / sqrt(3), the nearest point of the model (60, -15, 8) at x - y + z = 83) a square pocket 3 x 3 at the point
 // (25, 0, 4) (x - y + z = 29, depth (83 - 29) / sqrt(3) = 31.177) has a floor parallel to the view: 9 mm2, not 9 / sqrt(3); the cutaway
 // x >= 20, y <= 0 (the edge along z) leaves the figures 40 * 8 - 8 * 8 = 256 (plane y = 0) and 15 * 8 = 120 (plane x = 20): 376.
+// W2-4 (docs/drawing/SECTIONS_LEVEL2.md, section 13): manual hatching of a half section goes with the figure; the prefix of a
+// dimension is in the description; the picture says which views have a figure of a section.
+describe('manual hatching of a half section', () => {
+  test('added on a half section, removed with it, brought back by one undo, reopened from the file', () => {
+    const d = kernel.createFromPart(partJson, { properties: PROPS });
+    try {
+      const F = d.addView('S1', { kind: 'base', standard: 'front' });
+      const viewOf = () => sheetOf(d).views.find((v) => v.id === F);
+      kernelError(() => d.addSectionHatch('S1', F, { target: 'view' }), 'InvalidInput');
+      assert.equal(d.sheetPicture('S1').views[0].sectionFigure, false);
+      d.setView('S1', F, { halfSection: { point: [40, 0, 0] } });
+      assert.equal(d.sheetPicture('S1').views[0].sectionFigure, true);
+      d.addSectionHatch('S1', F, { target: 'view', angle: 30 });
+      d.addSectionHatch('S1', F, { target: 'view', hatched: false });
+      const ids = sheetOf(d).sectionHatches.map((h) => h.id);
+      assert.equal(new Set(ids).size, 2);
+      assert.ok(Math.abs(viewOf().hatchedAreaMm2) < 1e-6);
+      d.setView('S1', F, { halfSection: null });
+      assert.equal(sheetOf(d).sectionHatches.length, 0);
+      d.undo();
+      assert.deepEqual(sheetOf(d).sectionHatches.map((h) => h.id), ids);
+      assert.notEqual(viewOf().halfSection, null);
+      const again = kernel.load(d.save(), partJson).drawing;
+      try {
+        assert.equal(sheetOf(again).sectionHatches.length, 2);
+      } finally {
+        again.dispose();
+      }
+    } finally {
+      d.dispose();
+    }
+  });
+});
+
 describe('local sections on a section and an axonometric view, cutaway of a quarter', () => {
   const viewOf = (d, id) => sheetOf(d).views.find((v) => v.id === id);
   const frontFrame = { toward: [0, -1, 0], right: [1, 0, 0] };
