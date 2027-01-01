@@ -17,11 +17,13 @@
 #include <gp_Vec2d.hxx>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <limits>
 #include <numbers>
 #include <set>
+#include <utility>
 
 namespace bendcore::modeling {
 
@@ -55,6 +57,8 @@ std::string exact(double v) {
 struct Compiled {
     formula::ASTNodePtr ast;
     std::string label;  // "y(x)", "x(t)", "r(t)": names the expression in messages
+    std::string text;   // the expression as typed
+    std::set<std::string> names;  // identifiers of the expression
 };
 
 // Walks the tree once: number of nodes, names used, a reference to a table cell (not allowed).
@@ -137,7 +141,7 @@ Result<Compiled> compile(const std::string& text, const std::string& label, cons
         if (name == parameter || name == "pi" || in.variables.count(name)) continue;
         return Result<Compiled>::failure(ErrorCode::InvalidInput, "equation " + label + ": unknown name '" + name + "' (the parameter is " + parameter + ")");
     }
-    return Compiled{ast, label};
+    return Compiled{ast, label, text, info.names};
 }
 
 // One evaluation context for the whole sampling: variables of the document, pi, the parameter.
@@ -235,6 +239,43 @@ private:
     Evaluator eval_;
 };
 
+// Expression text of the point P(t) for the sketch: the parameter replaced by its value, document variables kept.
+std::pair<std::string, std::string> pointExpression(EquationMode mode, const Compiled& a, const Compiled& b, const std::string& parameter, double t) {
+    const std::string value = exact(t);
+    const std::string arg = "(" + value + ")";
+    switch (mode) {
+        case EquationMode::Cartesian: return {arg, substituteParameter(a.text, parameter, value)};
+        case EquationMode::Parametric: return {substituteParameter(a.text, parameter, value), substituteParameter(b.text, parameter, value)};
+        case EquationMode::Polar: {
+            const std::string r = "(" + substituteParameter(a.text, parameter, value) + ")";
+            return {r + "*cos" + arg, r + "*sin" + arg};
+        }
+    }
+    return {arg, "0"};
+}
+
+// Direction of the curve at an end as an expression: the same one-sided difference of the fifth order as
+// Curve::direction, written over the point expressions; atan2 of the two sums (degrees in the formula language).
+std::string directionExpression(EquationMode mode, const Compiled& a, const Compiled& b, const std::string& parameter, double t0, double t1, bool atStart) {
+    const double h = (t1 - t0) * 1e-4;
+    const double sign = atStart ? 1.0 : -1.0;
+    const double base = atStart ? t0 : t1;
+    constexpr int w[5] = {-25, 48, -36, 16, -3};
+    std::string sumX, sumY;
+    for (int k = 0; k < 5; ++k) {
+        const auto [px, py] = pointExpression(mode, a, b, parameter, base + sign * k * h);
+        const std::string weight = "(" + std::to_string(w[k]) + ")*";
+        if (k > 0) {
+            sumX += "+";
+            sumY += "+";
+        }
+        sumX += weight + "(" + px + ")";
+        sumY += weight + "(" + py + ")";
+    }
+    const std::string s = atStart ? "" : "(-1)*";
+    return "atan2(" + s + "(" + sumY + ")," + s + "(" + sumX + "))";
+}
+
 // ------------------------------------------------------------------------------------------ the fit
 
 struct Fit {
@@ -299,6 +340,40 @@ const char* toString(EquationMode mode) noexcept {
         case EquationMode::Polar: return "polar";
     }
     return "cartesian";
+}
+
+std::string substituteParameter(const std::string& text, const std::string& parameter, const std::string& value) {
+    std::string out;
+    const std::size_t n = text.size();
+    auto identStart = [](char c) { return std::isalpha(static_cast<unsigned char>(c)) || c == '_'; };
+    auto identPart = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+    std::size_t i = 0;
+    while (i < n) {
+        const char c = text[i];
+        if (std::isdigit(static_cast<unsigned char>(c)) || (c == '.' && i + 1 < n && std::isdigit(static_cast<unsigned char>(text[i + 1])))) {
+            std::size_t j = i;
+            while (j < n && (std::isdigit(static_cast<unsigned char>(text[j])) || text[j] == '.')) ++j;
+            out.append(text, i, j - i);
+            i = j;
+        } else if (identStart(c) || (c == '$' && i + 1 < n && identStart(text[i + 1]))) {
+            std::size_t j = i + (c == '$' ? 1 : 0);
+            const std::size_t nameStart = j;
+            while (j < n && identPart(text[j])) ++j;
+            std::size_t k = j;
+            while (k < n && (text[k] == ' ' || text[k] == '\t')) ++k;
+            const bool call = k < n && text[k] == '(';
+            if (!call && text.compare(nameStart, j - nameStart, parameter) == 0 && j - nameStart == parameter.size()) {
+                out += "(" + value + ")";
+            } else {
+                out.append(text, i, j - i);
+            }
+            i = j;
+        } else {
+            out += c;
+            ++i;
+        }
+    }
+    return out;
 }
 
 Result<EquationSample> sampleEquationCurve(const EquationCurveInput& in) {
@@ -386,6 +461,26 @@ Result<EquationSample> sampleEquationCurve(const EquationCurveInput& in) {
             out.segments = n;
             out.deviation = dev;
             out.length = GCPnts_AbscissaPoint::Length(adaptor);
+            for (int i = 0; i <= n; ++i) out.parameters.push_back(i == n ? in.t1 : in.t0 + (in.t1 - in.t0) * i / n);
+            // Document variables the equation uses (the parameter is not one, even when a variable has its name).
+            std::set<std::string> used;
+            for (const Compiled* e : {&a, &b}) {
+                for (const std::string& name : e->names) {
+                    if (name != param && in.variables.count(name)) used.insert(name);
+                }
+            }
+            out.variablesUsed.assign(used.begin(), used.end());
+            if (in.linkVariables && !used.empty()) {
+                out.linked = true;
+                const std::size_t count = static_cast<std::size_t>(n) + 1 - (selfClosed ? 1 : 0);
+                for (std::size_t i = 0; i < count; ++i) {
+                    auto [px, py] = pointExpression(in.mode, a, b, param, out.parameters[i]);
+                    out.pointX.push_back(std::move(px));
+                    out.pointY.push_back(std::move(py));
+                }
+                if (startAngle) out.startAngleExpr = directionExpression(in.mode, a, b, param, in.t0, in.t1, true);
+                if (endAngle) out.endAngleExpr = directionExpression(in.mode, a, b, param, in.t0, in.t1, false);
+            }
             return out;
         }
         if (n >= kEquationMaxSegments) {
@@ -406,15 +501,16 @@ Result<SketchEquationResult> addEquationCurve(const SketchData& data, const Equa
     const int firstPoint = static_cast<int>(out.data.points.size());
     const std::size_t count = s.points.size() - (s.closedByCurve ? 1 : 0);
     for (std::size_t i = 0; i < count; ++i) {
-        out.data.points.push_back({exact(s.points[i].x), exact(s.points[i].y), true});
+        if (s.linked) out.data.points.push_back({s.pointX[i], s.pointY[i], true});
+        else out.data.points.push_back({exact(s.points[i].x), exact(s.points[i].y), true});
         out.points.push_back(firstPoint + static_cast<int>(i));
     }
     SketchGeometryDef spline;
     spline.type = SketchGeometryType::InterpolatedSpline;
     spline.poles = out.points;
     if (s.closedByCurve) spline.poles.push_back(out.points.front());
-    if (s.startAngle) spline.tangents.push_back({0, exact(*s.startAngle), "1"});
-    if (s.endAngle) spline.tangents.push_back({static_cast<int>(spline.poles.size()) - 1, exact(*s.endAngle), "1"});
+    if (s.startAngle) spline.tangents.push_back({0, s.linked ? s.startAngleExpr : exact(*s.startAngle), "1"});
+    if (s.endAngle) spline.tangents.push_back({static_cast<int>(spline.poles.size()) - 1, s.linked ? s.endAngleExpr : exact(*s.endAngle), "1"});
     out.data.geometry.push_back(spline);
     out.curve = static_cast<SketchEntityId>(out.data.geometry.size());
     if (input.closed && !s.closedByCurve) {

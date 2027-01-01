@@ -991,7 +991,7 @@ describe('editSketch: repair-sketch (docs/modeling/SKETCH_EDIT_TOOLS.md, E4.5)',
   });
 });
 
-describe('editSketch: equation-curve (docs/modeling/SKETCH_EQUATION_CURVE.md, E5a)', () => {
+describe('editSketch: equation-curve (docs/modeling/SKETCH_EQUATION_CURVE.md, E5a, E5b)', () => {
   const empty = () => ({ points: [], geometry: [], constraints: [], regions: [] });
   const failed = (doc, sketch, tool, re) => {
     try {
@@ -1045,15 +1045,66 @@ describe('editSketch: equation-curve (docs/modeling/SKETCH_EQUATION_CURVE.md, E5
     });
   });
 
-  test('polar r = R with a document variable: the value is taken once (points are numbers, a later change of R does not move the curve)', () => {
+  test('polar r = R with link: false takes the value of the document variable once (numbers, a later change of R does not move the curve)', () => {
     withSketch(empty(), (doc) => {
       doc.setVariable('R', '15');
       doc.rebuild(); // variables are evaluated by a rebuild
-      const out = doc.editSketch('S', empty(), { name: 'equation-curve', mode: 'polar', r: 'R', t0: 0, t1: 360, tolerance: 0.001, closed: true });
+      const out = doc.editSketch('S', empty(), { name: 'equation-curve', mode: 'polar', r: 'R', t0: 0, t1: 360, tolerance: 0.001, closed: true, link: false });
+      assert.equal(out.equation.linked, false);
+      assert.deepEqual(out.equation.variables, ['R'], 'the variable is reported even when it is not linked');
+      assert.ok(out.sketch.points.every((p) => !/R/.test(p.x + p.y)), 'numbers only');
       close(extrude(doc, out.sketch, 10), 2250 * PI, 10 * 30 * PI * 1e-3, 'volume pi * 15^2 * 10');
       doc.setVariable('R', '20');
       doc.rebuild();
       close(doc.properties('final').volume, 2250 * PI, 10 * 30 * PI * 1e-3, 'unchanged after R = 20');
+    });
+  });
+
+  test('E5b: circle R cos t, R sin t linked to R: area pi R^2 314.16 -> 706.86, extruded by 10: 3141.6 -> 7068.6, one solve, no degrees of freedom', () => {
+    withSketch(empty(), (doc) => {
+      doc.setVariable('R', '10');
+      doc.rebuild();
+      const out = doc.editSketch('S', empty(), { name: 'equation-curve', mode: 'parametric', x: 'R*cos(t)', y: 'R*sin(t)', t0: 0, t1: 360, tolerance: 0.001, closed: true });
+      assert.equal(out.equation.linked, true);
+      assert.deepEqual(out.equation.variables, ['R']);
+      assert.equal(out.equation.closed, 'curve');
+      assert.ok(out.sketch.points.every((p) => p.fixed === true && /R/.test(p.x + p.y)), 'every point is a fixed expression of R');
+      assert.ok(out.sketch.geometry[0].tangents.every((t) => /atan2/.test(t.angle)), 'the end tangents are expressions as well');
+      close(extrude(doc, out.sketch, 10), 1000 * PI, 10 * 20 * PI * 1e-3, 'volume pi * 10^2 * 10 = 3141.6');
+      assert.equal(doc.solveSketch('S', out.sketch).dof, 0);
+      doc.setVariable('R', '15');
+      doc.rebuild();
+      assert.equal(doc.feature('S').state, 'ok');
+      close(doc.properties('final').volume, 2250 * PI, 10 * 30 * PI * 1e-3 * 1.5, 'volume pi * 15^2 * 10 = 7068.6 after R = 15');
+      // The file keeps the expressions and opens again with the same result.
+      const reopened = doc.save();
+      assert.ok(!reopened.includes('R*cos(t)'), 'the equation text is not in the file');
+      assert.ok(reopened.includes('R*cos(('), 'the point expressions keep the variable name');
+    });
+  });
+
+  test('E5b: parabola y = x^2/k closed by the chord follows k: segment 2/3 * 20 * (100 / k), extruded by 10', () => {
+    withSketch(empty(), (doc) => {
+      doc.setVariable('k', '20');
+      doc.rebuild();
+      const out = doc.editSketch('S', empty(), { name: 'equation-curve', mode: 'cartesian', y: 'x^2/k', t0: -10, t1: 10, tolerance: 0.001, closed: true });
+      assert.equal(out.equation.linked, true);
+      close(extrude(doc, out.sketch, 10), 666.667, 0.2, 'k = 20');
+      for (const k of [40, 50]) {
+        doc.setVariable('k', String(k));
+        doc.rebuild();
+        assert.equal(doc.feature('S').state, 'ok', `sketch at k = ${k}`);
+        close(doc.properties('final').volume, 10 * (2 / 3) * 20 * (100 / k), 0.2, `k = ${k}`);
+      }
+    });
+  });
+
+  test('E5b: an equation without document variables is written as numbers, whatever link says', () => {
+    withSketch(empty(), (doc) => {
+      const out = doc.editSketch('S', empty(), { name: 'equation-curve', mode: 'cartesian', y: 'x^2/20', t0: -10, t1: 10, link: true });
+      assert.equal(out.equation.linked, false);
+      assert.deepEqual(out.equation.variables, []);
+      assert.ok(out.sketch.points.every((p) => !Number.isNaN(Number(p.x)) && !Number.isNaN(Number(p.y))), 'numbers');
     });
   });
 

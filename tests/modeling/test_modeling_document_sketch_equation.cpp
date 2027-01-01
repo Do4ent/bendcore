@@ -5,6 +5,7 @@
 
 #include "modeling_document_test_util.hpp"
 
+#include <bendcore/formula.hpp>
 #include <bendcore/modeling/sketch_equation.hpp>
 
 #include <GCPnts_AbscissaPoint.hxx>
@@ -16,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <map>
 #include <numbers>
 
 using namespace bendcore::modeling;
@@ -116,8 +118,9 @@ struct Built {
     FeatureInfo sketch;
 };
 
-std::unique_ptr<Built> build(const SketchData& data, double depth) {
+std::unique_ptr<Built> build(const SketchData& data, double depth, const std::map<std::string, double>& variables = {}) {
     auto b = std::make_unique<Built>();
+    for (const auto& [name, value] : variables) setVar(b->doc, name, value);
     add(b->doc, sketchOn("S", data));
     add(b->doc, extrudeOf("Body", "S", num(depth)));
     b->doc.rebuild();
@@ -253,7 +256,7 @@ TEST(SketchEquation, PolarCircleAndDocumentVariables) {
     const SketchEquationResult r = added({}, in);
     EXPECT_TRUE(r.sample.closedByCurve);
     EXPECT_NEAR(r.sample.length, 30 * kPi, 30 * kPi * 1e-3);
-    auto b = build(r.data, 10);
+    auto b = build(r.data, 10, {{"R", 15.0}});
     EXPECT_NEAR(b->area, kPi * 225, 30 * kPi * 1e-3);
     // The parameter wins over a variable of the same name: x is the parameter, not 99.
     EquationCurveInput shadow = cartesian("x", 0, 10);
@@ -445,4 +448,189 @@ TEST(SketchEquation, LargestCurveSolves) {
     const double k = kPi / 180.0;
     const double length = simpson([&](double x) { return std::sqrt(1.0 + std::pow(20.0 * k * std::cos(x * k), 2)); }, 0, 180);
     EXPECT_NEAR(b->area, 20.0 * 2.0 * 180.0 / kPi, (length + 180.0) * 1e-2);
+}
+
+// ------------------------------------------------------------------------------------------ E5b: document variables
+
+namespace {
+
+// Value of an expression of a sketch by the formula language with the given variables (what the rebuild does).
+double evalExpr(const std::string& text, const std::map<std::string, double>& vars) {
+    bendcore::formula::EvaluationContext ctx;
+    ctx.variables["pi"] = kPi;
+    ctx.variables["$pi"] = kPi;
+    for (const auto& [n, v] : vars) {
+        ctx.variables[n] = v;
+        ctx.variables["$" + n] = v;
+    }
+    return bendcore::formula::FormulaEvaluator::evaluate(bendcore::formula::FormulaParser::parse(text), ctx);
+}
+
+EquationCurveInput parabolaK(double k) {
+    EquationCurveInput in = cartesian("x^2/k", -10, 10);
+    in.closed = true;
+    in.variables = {{"k", k}};
+    return in;
+}
+
+// Arc length of y = x^2/k over [-10, 10]: 2 * (k/4) * (u sqrt(1 + u^2) + asinh u), u = 20/k (independent formula).
+double parabolaLength(double k) {
+    const double u = 20.0 / k;
+    return 2.0 * (k / 4.0) * (u * std::sqrt(1 + u * u) + std::asinh(u));
+}
+
+}  // namespace
+
+// The parameter is replaced token by token: `tan`, `max`, `tt`, `t2` keep their text, the function call `t(` is not a
+// parameter, `$t` is the parameter, the parts of numbers stay.
+TEST(SketchEquationVariables, SubstitutionWorksOnTokens) {
+    EXPECT_EQ(substituteParameter("t*tan(t)+max(t,1)+tt+$t+t2+2*t+1.5*t", "t", "5"), "(5)*tan((5))+max((5),1)+tt+(5)+t2+2*(5)+1.5*(5)");
+    EXPECT_EQ(substituteParameter("x^2/k+xk+ax", "x", "-2.5"), "(-2.5)^2/k+xk+ax");
+    // A variable of the document with the name of the parameter does not survive: the parameter wins.
+    EXPECT_EQ(substituteParameter("x + R", "x", "3"), "(3) + R");
+    EXPECT_EQ(substituteParameter("R", "t", "3"), "R");
+    EXPECT_EQ(substituteParameter("t (1)", "t", "3"), "t (1)");  // a function call with a space before the bracket
+}
+
+// Circle R cos t, R sin t with R = 10, then 15: area pi R^2 (314.16 -> 706.86), extruded by 10 the volume is 7068.6.
+// The points are expressions of R, the curve is rebuilt after the variable changes; no extra degrees of freedom.
+TEST(SketchEquationVariables, ParametricCircleFollowsTheVariable) {
+    EquationCurveInput in = parametric("R*cos(t)", "R*sin(t)", 0, 360, 1e-3);
+    in.closed = true;
+    in.variables = {{"R", 10.0}};
+    const SketchEquationResult r = added({}, in);
+    ASSERT_TRUE(r.sample.linked);
+    EXPECT_EQ(r.sample.variablesUsed, std::vector<std::string>{"R"});
+    EXPECT_TRUE(r.sample.closedByCurve);
+    // The expression of a point keeps the name and carries the value of the parameter: point 1 is at t = 360 / n.
+    ASSERT_EQ(r.data.points.size(), static_cast<std::size_t>(r.sample.segments));
+    const double t1 = 360.0 / r.sample.segments;
+    EXPECT_NEAR(evalExpr(r.data.points[1].x, {{"R", 10.0}}), 10 * std::cos(t1 * kPi / 180), 1e-9);
+    EXPECT_NE(r.data.points[1].x.find("R"), std::string::npos);
+    EXPECT_NE(r.data.points[1].x.find("cos"), std::string::npos);
+    EXPECT_EQ(r.data.points[1].x.find("t"), std::string::npos) << r.data.points[1].x;  // the parameter is gone
+
+    auto b = build(r.data, 10, {{"R", 10.0}});
+    EXPECT_NEAR(b->area, kPi * 100, 2 * kPi * 10 * 1e-3);
+    EXPECT_EQ(b->sketch.sketchResult->dof, 0);
+    EXPECT_NEAR(volume(b->doc.finalShape().shape()), 3141.59, 10 * 2 * kPi * 10 * 1e-3);
+    for (double radius : {15.0, 10.0, 5.0}) {
+        setVar(b->doc, "R", radius);
+        b->doc.rebuild();
+        ASSERT_EQ(info(b->doc, "S").state, FeatureState::Ok) << messages(info(b->doc, "S"));
+        ASSERT_EQ(info(b->doc, "Body").state, FeatureState::Ok) << messages(info(b->doc, "Body"));
+        // |A - pi R^2| <= L * tolerance, the deviation scales with R (the sampling is similar).
+        const double L = 2 * kPi * radius;
+        EXPECT_NEAR(volume(b->doc.finalShape().shape()), 10 * kPi * radius * radius, 10 * L * 1e-3 * radius / 10 + 1e-6) << radius;
+    }
+    setVar(b->doc, "R", 15.0);
+    b->doc.rebuild();
+    EXPECT_NEAR(volume(b->doc.finalShape().shape()), 7068.58, 10 * 2 * kPi * 15 * 1e-3 * 1.5);
+}
+
+// Polar circle r = R is linked as well: the point is (R) * cos(t), (R) * sin(t).
+TEST(SketchEquationVariables, PolarPointsCarryTheRadius) {
+    EquationCurveInput in;
+    in.mode = EquationMode::Polar;
+    in.r = "R";
+    in.t0 = 0;
+    in.t1 = 360;
+    in.tolerance = 1e-3;
+    in.closed = true;
+    in.variables = {{"R", 10.0}};
+    const SketchEquationResult r = added({}, in);
+    ASSERT_TRUE(r.sample.linked);
+    const double t = r.sample.parameters[3];
+    EXPECT_NEAR(evalExpr(r.data.points[3].x, {{"R", 7.0}}), 7.0 * std::cos(t * kPi / 180), 1e-9);
+    EXPECT_NEAR(evalExpr(r.data.points[3].y, {{"R", 7.0}}), 7.0 * std::sin(t * kPi / 180), 1e-9);
+}
+
+// Parabola y = x^2/k closed by the chord: the segment area (2/3) * 20 * (100 / k) (Archimedes), the length by the formula
+// above; k = 20 then 40 and 50 after the change of the variable. The end tangents are expressions and follow k too.
+TEST(SketchEquationVariables, ParabolaWithParameterK) {
+    const SketchEquationResult r = added({}, parabolaK(20));
+    ASSERT_TRUE(r.sample.linked);
+    EXPECT_EQ(r.sample.variablesUsed, std::vector<std::string>{"k"});
+    ASSERT_EQ(r.data.geometry[0].tangents.size(), 2u);
+    for (double k : {20.0, 40.0, 50.0}) {
+        // y' = 2x/k: the start direction atan(-20/k), the end direction atan(20/k).
+        EXPECT_NEAR(evalExpr(r.data.geometry[0].tangents[0].angle, {{"k", k}}), -std::atan(20.0 / k) * 180 / kPi, 1e-4) << k;
+        EXPECT_NEAR(evalExpr(r.data.geometry[0].tangents[1].angle, {{"k", k}}), std::atan(20.0 / k) * 180 / kPi, 1e-4) << k;
+    }
+    auto b = build(r.data, 10, {{"k", 20.0}});
+    EXPECT_NEAR(volume(b->doc.finalShape().shape()), 666.667, 0.1);
+    for (double k : {40.0, 50.0}) {
+        setVar(b->doc, "k", k);
+        b->doc.rebuild();
+        ASSERT_EQ(info(b->doc, "S").state, FeatureState::Ok) << messages(info(b->doc, "S"));
+        ASSERT_EQ(info(b->doc, "Body").state, FeatureState::Ok) << messages(info(b->doc, "Body"));
+        const double height = 100.0 / k;
+        EXPECT_NEAR(volume(b->doc.finalShape().shape()), 10.0 * (2.0 / 3.0) * 20.0 * height, 0.1) << k;
+        const auto curve = occt(std::get<BSpline2d>(curveOf(*info(b->doc, "S").sketchResult, r.curve).geometry));
+        EXPECT_NEAR(splineLength(curve), parabolaLength(k), parabolaLength(k) * 1e-3) << k;
+        EXPECT_LE(maxDeviation(curve, [k](double x) { return gp_Pnt2d(x, x * x / k); }, -10, 10, 1000), 2e-3) << k;
+    }
+    EXPECT_NEAR(parabolaLength(20), 22.9559, 1e-4);
+}
+
+// Closing does not matter: the open parabola follows k as well (the analytic length), and the tool keeps the refusal of
+// the name that is neither the parameter nor a variable.
+TEST(SketchEquationVariables, LinkOffKeepsNumbersAndUnusedVariablesChangeNothing) {
+    EquationCurveInput off = parabolaK(20);
+    off.linkVariables = false;
+    const SketchEquationResult n = added({}, off);
+    EXPECT_FALSE(n.sample.linked);
+    EXPECT_EQ(n.sample.variablesUsed, std::vector<std::string>{"k"});  // reported even when it is not linked
+    for (const auto& p : n.data.points) {
+        EXPECT_EQ(p.x.find("k"), std::string::npos);
+        EXPECT_EQ(p.y.find("k"), std::string::npos);
+    }
+    // No variable in the equation: numbers, whatever the flag says (the file stays what E5a wrote).
+    EquationCurveInput plain = cartesian("x^2/20", -10, 10);
+    plain.variables = {{"k", 20.0}};
+    const SketchEquationResult q = added({}, plain);
+    EXPECT_FALSE(q.sample.linked);
+    EXPECT_TRUE(q.sample.variablesUsed.empty());
+    // A variable with the name of the parameter is not used: the parameter wins.
+    EquationCurveInput shadow = cartesian("x", 0, 10);
+    shadow.variables = {{"x", 99.0}};
+    EXPECT_FALSE(added({}, shadow).sample.linked);
+    // Linked or not, the sampling is the same.
+    const SketchEquationResult l = added({}, parabolaK(20));
+    ASSERT_EQ(l.data.points.size(), n.data.points.size());
+    for (std::size_t i = 0; i < l.data.points.size(); ++i) {
+        EXPECT_NEAR(evalExpr(l.data.points[i].y, {{"k", 20.0}}), evalExpr(n.data.points[i].y, {}), 1e-9) << i;
+    }
+}
+
+// Saved and loaded: the expressions stay in the file (the variable is in the text, the equation is not), the rebuilt
+// body is the same; the format version is the one of E5a (no new field).
+TEST(SketchEquationVariables, SavedFileKeepsTheExpressions) {
+    const SketchEquationResult r = added({}, parabolaK(20));
+    auto b = build(r.data, 10, {{"k", 20.0}});
+    const std::string text = b->doc.toJson().value();
+    EXPECT_EQ(text.find("x^2/k"), std::string::npos);
+    EXPECT_NE(text.find("atan2"), std::string::npos);
+    auto loaded = PartDocument::fromJson(text, partRegistry());
+    ASSERT_TRUE(loaded) << loaded.error().message;
+    setVar(loaded.value(), "k", 40.0);
+    loaded.value().rebuild();
+    EXPECT_NEAR(volume(loaded.value().finalShape().shape()), 10.0 * (2.0 / 3.0) * 20.0 * 2.5, 0.1);
+    EXPECT_EQ(PartDocument::fromJson(text, partRegistry()).value().toJson().value(), text);
+}
+
+// A value of the variable for which the expression is not defined gives a failed sketch with a reason, not a crash.
+TEST(SketchEquationVariables, AVariableThatBreaksTheEquationFailsTheSketch) {
+    EquationCurveInput in = cartesian("10/k*x^2", 1, 10);
+    in.closed = true;
+    in.variables = {{"k", 2.0}};
+    const SketchEquationResult r = added({}, in);
+    ASSERT_TRUE(r.sample.linked);
+    auto b = build(r.data, 1, {{"k", 2.0}});
+    setVar(b->doc, "k", 0.0);
+    b->doc.rebuild();
+    EXPECT_EQ(info(b->doc, "S").state, FeatureState::Error);
+    setVar(b->doc, "k", 4.0);
+    b->doc.rebuild();
+    EXPECT_EQ(info(b->doc, "S").state, FeatureState::Ok) << messages(info(b->doc, "S"));
 }

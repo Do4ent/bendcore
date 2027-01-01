@@ -25,6 +25,8 @@ export interface EquationInput {
   /** empty: the kernel default (32) */
   segments: string;
   closed: boolean;
+  /** true: points and end tangents are expressions of the document variables the equation uses (E5b); false: numbers */
+  link: boolean;
 }
 
 export type EquationBuild = { tool: SketchTool } | { error: string; values?: Record<string, string> };
@@ -39,6 +41,7 @@ export const defaultEquationInput = (): EquationInput => ({
   tolerance: '0.01',
   segments: '',
   closed: false,
+  link: true,
 });
 
 /** The range the fields get when the mode changes (a sensible example of the mode). */
@@ -75,6 +78,7 @@ export function buildEquationTool(input: EquationInput): EquationBuild {
   if (!(t1 > t0)) return { error: 'sketch.equation.err.order' };
   if (input.mode === 'polar' && t1 - t0 > 3600) return { error: 'sketch.equation.err.angle' };
   const tool: Extract<SketchTool, { name: 'equation-curve' }> = { name: 'equation-curve', mode: input.mode, t0, t1, closed: input.closed };
+  if (!input.link) tool.link = false;
   if (input.mode === 'cartesian') tool.y = input.y.trim();
   if (input.mode === 'parametric') {
     tool.x = input.x.trim();
