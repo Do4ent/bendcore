@@ -27,9 +27,9 @@ import { LatestRunner } from '../../worker/latestRunner';
 import SketchCanvas from './SketchCanvas';
 import ConstraintProposals from './ConstraintProposals';
 import { CHECK_FEATURES, checkSketchForFeature } from './sketchCheck';
-import { RepairPanel } from './SketchWholePanels';
-import { buildRepairTool } from './sketchWhole';
-import type { RepairInput } from './sketchWhole';
+import { ModifyPanel, RepairPanel } from './SketchWholePanels';
+import { applyTools, buildModifyTools, buildRepairTool, modifyInputOf } from './sketchWhole';
+import type { ModifyFields, RepairInput } from './sketchWhole';
 import type { CheckFeature, CheckIssue } from './sketchCheck';
 import DxfImportPanel from './DxfImportPanel';
 import type { SketchCanvasHandle, SketchPointerEvent } from './SketchCanvas';
@@ -266,8 +266,8 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
   // undefined: the default axis (the last construction line); null: none chosen.
   const [checkAxis, setCheckAxis] = useState<number | null | undefined>(undefined);
   const [checkIssues, setCheckIssues] = useState<CheckIssue[] | null>(null);
-  // Ribbon group "Эскиз целиком": the open panel (repair) and the report of the last repair.
-  const [wholePanel, setWholePanel] = useState<'repair' | null>(null);
+  // Ribbon group "Эскиз целиком": the open panel (repair, modify) and the report of the last repair.
+  const [wholePanel, setWholePanel] = useState<'repair' | 'modify' | null>(null);
   const [repairReport, setRepairReport] = useState<SketchRepairReport | null>(null);
   const [params, setParams] = useState({
     filletRadius: '5',
@@ -685,6 +685,38 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
         tol: formatValue(rep.tolerance),
         r: rep.remaining.length,
       });
+    });
+  };
+
+  /** Panel "Изменить эскиз": scale, rotate and move every curve, the kernel tools one after another, one step of the history. */
+  const applyModify = (fields: ModifyFields) => {
+    const only = selection.length === 1 && selPoints.length === 1 ? solutionRef.current?.points[selPoints[0]] : undefined;
+    const input = modifyInputOf(fields, only ? { x: only.x, y: only.y } : null);
+    if ('error' in input) {
+      setMessage(input.field ? t('sketch.needNumber', { what: t(`sketch.modify.${input.field}` as MessageKey) }) : t(input.error as MessageKey));
+      return;
+    }
+    const cur = dataRef.current;
+    const built = buildModifyTools(cur, input);
+    if ('error' in built) {
+      setMessage(t(built.error as MessageKey, built.values));
+      return;
+    }
+    void enqueue(async () => {
+      try {
+        const result = await applyTools((sketch, tool) => doc.editSketch(featureId, sketch, tool), cur, built.tools);
+        setOffsets({});
+        setSelection([]);
+        setSelectedConstraints([]);
+        const sol = await solveAndCommit(result.sketch, true);
+        if (!sol) return false;
+        setMessage(t('sketch.modify.done', { n: built.entities.length, k: result.dropped }));
+        canvasRef.current?.fit();
+        return true;
+      } catch (e) {
+        setMessage(errorText(e));
+        return false;
+      }
     });
   };
 
@@ -1991,6 +2023,7 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
             onClose={() => setWholePanel(null)}
           />
         )}
+        {wholePanel === 'modify' && <ModifyPanel t={t} onApply={applyModify} onClose={() => setWholePanel(null)} />}
 
         {relationPanel !== null && tool === 'select' && (
           <fieldset className="pm-group sk-tools" data-testid="sketch-relation-panel" data-mode={relationPanel}>

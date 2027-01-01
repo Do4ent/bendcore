@@ -477,7 +477,7 @@ describe('sketch ribbon', () => {
     expect(ids(group(r, 'sketchEdit', 'dimensions'))).toEqual(['tool-dimension', 'tool-regions', 'sketch-auto-dimension']);
     expect(ids(group(r, 'sketchEdit', 'relations'))).toEqual(['sketch-relation-add', 'sketch-relation-list', 'sketch-relation-merge']);
     expect(ids(group(r, 'sketchEdit', 'check'))).toEqual(['sketch-check']);
-    expect(ids(group(r, 'sketchEdit', 'whole'))).toEqual(['sketch-repair']);
+    expect(ids(group(r, 'sketchEdit', 'whole'))).toEqual(['sketch-repair', 'sketch-modify']);
     expect(ids(group(r, 'sketchEdit', 'constrain'))).toEqual(['sketch-auto-constrain']);
     expect(ids(group(r, 'sketchEdit', 'blocks'))).toEqual(['sketch-make-block', 'tool-insert-block', 'sketch-explode-block']);
     expect(ids(group(r, 'sketchEdit', 'insert'))).toEqual(['tool-project', 'tool-derive-silhouette', 'tool-derive-section', 'tool-derive-offset', 'sketch-dxf-open']);
@@ -551,16 +551,19 @@ describe('sketch ribbon', () => {
     expect(toggleCheck).toHaveBeenCalledTimes(1);
   });
 
-  test('whole sketch: the repair button is pressed while its panel is open and toggles it', () => {
+  test('whole sketch: repair and modify buttons are pressed while their panel is open and toggle it', () => {
     const setWholePanel = jest.fn();
     const actions = { setTool: noop, exit: noop, cancel: noop, undo: noop, fit: noop, openDxf: noop, autoConstrain: noop, autoDimension: noop, makeBlock: noop, explodeBlock: noop, setEditCommand: noop, toggleConstruction: noop, toggleDynamicMirror: noop, setRelationPanel: noop, mergePoints: noop, toggleCheck: noop, setWholePanel, modes: () => null };
     const state = { tool: 'select' as const, canUndo: false, dxfOpen: false };
     const idle = allCommands(sketchRibbon(t, state, actions));
     expect(idle.find((c) => c.testId === 'sketch-repair')).toMatchObject({ active: false, icon: 'sketch-repair' });
-    const open = allCommands(sketchRibbon(t, { ...state, wholePanel: 'repair' }, actions));
-    expect(open.find((c) => c.testId === 'sketch-repair')).toMatchObject({ active: true, className: 'sk-active' });
+    expect(idle.find((c) => c.testId === 'sketch-modify')).toMatchObject({ active: false, icon: 'sketch-modify' });
+    const open = allCommands(sketchRibbon(t, { ...state, wholePanel: 'modify' }, actions));
+    expect(open.find((c) => c.testId === 'sketch-modify')).toMatchObject({ active: true, className: 'sk-active' });
+    expect(open.find((c) => c.testId === 'sketch-repair')).toMatchObject({ active: false });
     idle.find((c) => c.testId === 'sketch-repair')!.onClick!();
-    expect(setWholePanel.mock.calls).toEqual([['repair']]);
+    open.find((c) => c.testId === 'sketch-modify')!.onClick!();
+    expect(setWholePanel.mock.calls).toEqual([['repair'], ['modify']]);
   });
 
   test('constraint icons', () => {

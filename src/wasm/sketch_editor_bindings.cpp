@@ -1240,6 +1240,16 @@ val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
                     }
                 }
             }
+            // Points drawn on their own move with the entities (the whole-sketch modification); not in a copy.
+            if (present(tool["points"])) {
+                if (to.copy) throw InputError("tool.points: points move with the entities only in place, not in a copy");
+                for (const val& item : arrayItems(tool["points"], "tool.points")) {
+                    const int p = requireInt(item, "tool.points[]");
+                    if (p < 0 || static_cast<std::size_t>(p) >= data.points.size()) throw InputError("tool.points[]: no sketch point " + std::to_string(p));
+                    if (excludePoints.count(p)) throw InputError("tool.points[]: a point of a block, derived curve or spline through points cannot be transformed on its own");
+                    to.extraPoints.push_back(p);
+                }
+            }
             for (const auto& ip : b.interpolations) {
                 if (std::find(list.begin(), list.end(), ip.entity) != list.end()) {
                     to.extraPoints.insert(to.extraPoints.end(), ip.through.begin(), ip.through.end());

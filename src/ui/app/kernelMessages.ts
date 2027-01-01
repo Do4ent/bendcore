@@ -2491,6 +2491,8 @@ export const KERNEL_TEMPLATES: readonly (readonly [string, string])[] = [
   ['wasmTransformGroups', 'tool.entities: texts, block instances and derived curves cannot be transformed'],
   ['wasmStretchEmpty', 'tool.points must not be empty'],
   ['wasmStretchInterpolated', 'tool.points: a point of a spline through points cannot be stretched; move the spline or edit the point itself'],
+  ['wasmTransformPointsCopy', 'tool.points: points move with the entities only in place, not in a copy'],
+  ['wasmTransformPointGroup', 'tool.points[]: a point of a block, derived curve or spline through points cannot be transformed on its own'],
   ['wasmMergeCount', 'tool.points must hold exactly two point indices'],
   ['wasmMergeGroupPoint', 'tool.points[]: a point of a block, derived curve or spline through points cannot be merged'],
   ['wasmEditConic', '{w}: a conic or a parabola is defined by its construction points and cannot be edited by \'{t}\' yet'],

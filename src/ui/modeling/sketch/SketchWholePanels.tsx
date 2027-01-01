@@ -1,5 +1,5 @@
-// Panels of the ribbon group "Эскиз целиком" (docs/modeling/SKETCH_EDIT_TOOLS.md, E4.5): the repair of the sketch. The panel only
-// collects the input; SketchEditor runs the kernel tool.
+// Panels of the ribbon group "Эскиз целиком" (docs/modeling/SKETCH_EDIT_TOOLS.md, E4.5 and E4.6): the repair of the sketch and
+// the modification of the whole sketch by numbers. The panels only collect the input; SketchEditor runs the kernel tools.
 
 import React, { useState } from 'react';
 import type { SketchRepairReport } from '../../../wasm/bendcore_modeling_api.mjs';
@@ -7,7 +7,8 @@ import type { Translate } from '../../app/i18n';
 import { formatValue } from './dimensionLayout';
 import { checkIssueOfKind } from './sketchCheck';
 import type { CheckIssue } from './sketchCheck';
-import type { RepairInput } from './sketchWhole';
+import { DEFAULT_MODIFY_FIELDS } from './sketchWhole';
+import type { ModifyFields, RepairInput } from './sketchWhole';
 
 interface RepairPanelProps {
   t: Translate;
@@ -101,6 +102,58 @@ export function RepairPanel({ t, report, onRun, onShow, onClose }: RepairPanelPr
       )}
       <button type="button" data-testid="sketch-repair-close" onClick={onClose}>
         {t('sketch.repair.close')}
+      </button>
+    </fieldset>
+  );
+}
+
+interface ModifyPanelProps {
+  t: Translate;
+  onApply(fields: ModifyFields): void;
+  onClose(): void;
+}
+
+export function ModifyPanel({ t, onApply, onClose }: ModifyPanelProps) {
+  const [f, setF] = useState<ModifyFields>(DEFAULT_MODIFY_FIELDS);
+  const field = (key: 'dx' | 'dy' | 'angle' | 'factor' | 'cx' | 'cy') => (
+    <label className="sk-param">
+      <span>{t(`sketch.modify.${key}`)}</span>
+      <input value={f[key]} data-testid={`sketch-modify-${key}`} onChange={(e) => setF({ ...f, [key]: e.target.value })} />
+    </label>
+  );
+  return (
+    <fieldset className="pm-group sk-tools" data-testid="sketch-modify-panel">
+      <legend>{t('sketch.modify.title')}</legend>
+      <p>{t('sketch.modify.hint')}</p>
+      {field('factor')}
+      {field('angle')}
+      <label className="sk-param">
+        <span>{t('sketch.modify.center')}</span>
+        <select value={f.center} data-testid="sketch-modify-center" onChange={(e) => setF({ ...f, center: e.target.value as ModifyFields['center'] })}>
+          {(['origin', 'point', 'values'] as const).map((c) => (
+            <option key={c} value={c}>
+              {t(`sketch.modify.center.${c}`)}
+            </option>
+          ))}
+        </select>
+      </label>
+      {f.center === 'values' && (
+        <>
+          {field('cx')}
+          {field('cy')}
+        </>
+      )}
+      {field('dx')}
+      {field('dy')}
+      <label className="sk-check">
+        <input type="checkbox" checked={f.keep} data-testid="sketch-modify-keep" onChange={(e) => setF({ ...f, keep: e.target.checked })} />
+        {t('sketch.modify.keep')}
+      </label>
+      <button type="button" data-testid="sketch-modify-apply" onClick={() => onApply(f)}>
+        {t('sketch.modify.apply')}
+      </button>
+      <button type="button" data-testid="sketch-modify-close" onClick={onClose}>
+        {t('sketch.modify.close')}
       </button>
     </fieldset>
   );

@@ -102,8 +102,8 @@ export interface SketchRibbonState {
   dynamicMirror?: boolean;
   /** the panel "Проверка эскиза" is open */
   checkOpen?: boolean;
-  /** the panel of the group "Эскиз целиком" that is open (repair) */
-  wholePanel?: 'repair' | null;
+  /** the panel of the group "Эскиз целиком" that is open (repair, modify) */
+  wholePanel?: 'repair' | 'modify' | null;
   /** the relations panel that is open ('add': proposals for the selection, 'list': relations of the selection) */
   relationPanel?: 'add' | 'list' | null;
   /** the selection has relations that can be added */
@@ -135,8 +135,8 @@ export interface SketchRibbonActions {
   setRelationPanel(panel: 'add' | 'list'): void;
   /** Opens the panel that checks the sketch for an operation (a second click closes it). */
   toggleCheck(): void;
-  /** Opens the panel "Исправление эскиза" (a second click closes it). */
-  setWholePanel(panel: 'repair'): void;
+  /** Opens the panel "Исправление эскиза" or "Изменить эскиз" (a second click closes it). */
+  setWholePanel(panel: 'repair' | 'modify'): void;
   /** Merges the two selected points (kernel tool merge-points). */
   mergePoints(): void;
   /** Check boxes of the drawing modes (construction, grid snap, reference dimensions). */
@@ -240,18 +240,16 @@ export function sketchRibbon(t: Translate, s: SketchRibbonState, a: SketchRibbon
         {
           id: 'whole',
           label: t('ribbon.group.sketchWhole'),
-          items: [
-            {
-              id: 'whole-repair',
-              testId: 'sketch-repair',
-              icon: 'sketch-repair',
-              label: t('sketch.repair'),
-              tip: t('ribbon.tip.sketchRepair'),
-              active: s.wholePanel === 'repair',
-              className: s.wholePanel === 'repair' ? 'sk-active' : undefined,
-              onClick: () => a.setWholePanel('repair'),
-            },
-          ],
+          items: (['repair', 'modify'] as const).map((k) => ({
+            id: `whole-${k}`,
+            testId: `sketch-${k}`,
+            icon: `sketch-${k}`,
+            label: t(`sketch.${k}`),
+            tip: t(k === 'repair' ? 'ribbon.tip.sketchRepair' : 'ribbon.tip.sketchModify'),
+            active: s.wholePanel === k,
+            className: s.wholePanel === k ? 'sk-active' : undefined,
+            onClick: () => a.setWholePanel(k),
+          })),
         },
         {
           id: 'constrain',

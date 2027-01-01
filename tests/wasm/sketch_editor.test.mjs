@@ -991,6 +991,81 @@ describe('editSketch: repair-sketch (docs/modeling/SKETCH_EDIT_TOOLS.md, E4.5)',
   });
 });
 
+describe('editSketch: whole sketch by move, rotate and scale with `points` (docs/modeling/SKETCH_EDIT_TOOLS.md, E4.6)', () => {
+  const failed = (doc, sketch, tool, re) => {
+    try {
+      doc.editSketch('S', sketch, tool);
+    } catch (e) {
+      assert.match(e.detail ?? e.message, re, JSON.stringify(tool));
+      return;
+    }
+    assert.fail(`${JSON.stringify(tool)} must fail`);
+  };
+  // Rectangle 60 x 40 and a point drawn on its own at (10, 10): index 4.
+  const withFreePoint = () => {
+    const s = rectangle();
+    s.points.push({ x: '10', y: '10', fixed: false });
+    return s;
+  };
+  const all = [1, 2, 3, 4];
+
+  test('scale 2 about the origin: rectangle 120 x 80 = 9600, the free point at (20, 20), dimensions doubled, fully defined; the extrusion follows the width', () => {
+    withSketch(withFreePoint(), (doc) => {
+      const s0 = doc.solveSketch('S', withFreePoint()).sketch;
+      const out = doc.editSketch('S', s0, { name: 'scale', entities: all, points: [4], center: [0, 0], factor: 2 });
+      const sol = doc.solveSketch('S', out.sketch);
+      assert.equal(sol.definition, 'under-defined', 'the free point has no constraints');
+      assert.equal(sol.profile.issues.length, 0);
+      close(sol.profile.regions[0].area, 60 * 2 * 40 * 2, 1e-6, 'area k^2 * 2400');
+      close(Number(out.sketch.points[4].x), 20, 1e-9, 'free point x');
+      close(Number(out.sketch.points[4].y), 20, 1e-9, 'free point y');
+      assert.deepEqual(sol.constraintValues.slice(4), [120, 80]);
+      // Without `points` the free point stays where it was.
+      const plain = doc.editSketch('S', s0, { name: 'scale', entities: all, center: [0, 0], factor: 2 });
+      close(Number(plain.sketch.points[4].x), 10, 1e-9, 'untouched free point');
+      doc.editFeature('S', { sketch: out.sketch });
+      doc.addFeature({ type: 'Extrude', id: 'E', parameters: { distance: 5 }, links: { sketch: 'S' } });
+      doc.rebuild();
+      close(doc.properties('final').volume, 9600 * 5, 1e-3, 'volume 120 * 80 * 5');
+      const wider = structuredClone(out.sketch);
+      const width = wider.constraints.find((c) => c.type === 'distance' && String(c.value) === '120');
+      assert.ok(width, 'the width dimension is 120 after the scale');
+      width.value = '150';
+      doc.editFeature('S', { sketch: wider });
+      doc.rebuild();
+      close(doc.properties('final').volume, 150 * 80 * 5, 1e-3, 'volume after the width change');
+    });
+  });
+
+  test('rotate 90 degrees about the origin: corners (0,0), (0,60), (-40,60), (-40,0), horizontal and vertical swap, the free point at (-10, 10)', () => {
+    withSketch(withFreePoint(), (doc) => {
+      const s0 = doc.solveSketch('S', withFreePoint()).sketch;
+      const out = doc.editSketch('S', s0, { name: 'rotate', entities: all, points: [4], center: [0, 0], angle: 90 });
+      const sol = doc.solveSketch('S', out.sketch);
+      close(sol.profile.regions[0].area, 2400, 1e-6, 'area is kept');
+      const xs = out.sketch.points.slice(0, 4).map((p) => Math.round(Number(p.x) * 1e6) / 1e6).sort((a, b) => a - b);
+      const ys = out.sketch.points.slice(0, 4).map((p) => Math.round(Number(p.y) * 1e6) / 1e6).sort((a, b) => a - b);
+      assert.deepEqual(xs, [-40, -40, 0, 0]);
+      assert.deepEqual(ys, [0, 0, 60, 60]);
+      close(Number(out.sketch.points[4].x), -10, 1e-9, 'free point x');
+      close(Number(out.sketch.points[4].y), 10, 1e-9, 'free point y');
+      assert.equal(out.sketch.constraints.filter((c) => c.type === 'horizontal').length, 2, 'the two verticals became horizontals and vice versa: still 2 + 2');
+      assert.equal(out.sketch.constraints.filter((c) => c.type === 'vertical').length, 2);
+    });
+  });
+
+  test('move carries the free point; `points` errors: a copy, an unknown point', () => {
+    withSketch(withFreePoint(), (doc) => {
+      const s0 = doc.solveSketch('S', withFreePoint()).sketch;
+      const out = doc.editSketch('S', s0, { name: 'move', entities: all, points: [4], vector: [5, -3] });
+      close(Number(out.sketch.points[4].x), 15, 1e-9, 'free point x');
+      close(Number(out.sketch.points[4].y), 7, 1e-9, 'free point y');
+      failed(doc, s0, { name: 'rotate', entities: all, points: [4], center: [0, 0], angle: 30, copy: true }, /only in place/);
+      failed(doc, s0, { name: 'move', entities: all, points: [9], vector: [1, 0] }, /no sketch point 9/);
+    });
+  });
+});
+
 describe('solveSketch options.paths: diagnostics for the sketch check (docs/modeling/SKETCH_EDIT_TOOLS.md, E4.4)', () => {
   const lines = (pts, geo, extra = {}) => ({
     points: pts.map(([x, y]) => ({ x: String(x), y: String(y), fixed: false })),

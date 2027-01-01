@@ -343,11 +343,12 @@ export type SketchTool =
    * points only moves). In place (`move`, or `copy: false`) the relations are kept by default: lengths scale with
    * `scale`, horizontal/vertical swap at 90 degrees, angle dimensions follow; with `keepRelations: false` every
    * constraint of the entities is dropped (`droppedConstraints`). Copies (`copy` tool or `copy: true`, `count` of them,
-   * copy k at k times the vector / angle, factor^k) are free unless `keepRelations: true`. */
-  | { name: 'move'; entities: number[]; vector: [number, number]; keepRelations?: boolean }
+   * copy k at k times the vector / angle, factor^k) are free unless `keepRelations: true`. `points` (move, rotate, scale in
+   * place): further sketch points, drawn on their own, that move with the entities. */
+  | { name: 'move'; entities: number[]; vector: [number, number]; keepRelations?: boolean; points?: number[] }
   | { name: 'copy'; entities: number[]; vector: [number, number]; count?: number; keepRelations?: boolean }
-  | { name: 'rotate'; entities: number[]; center: [number, number]; /** degrees, counter-clockwise */ angle: number; copy?: boolean; count?: number; keepRelations?: boolean }
-  | { name: 'scale'; entities: number[]; center: [number, number]; /** > 0, not 1 */ factor: number; copy?: boolean; count?: number; keepRelations?: boolean }
+  | { name: 'rotate'; entities: number[]; center: [number, number]; /** degrees, counter-clockwise */ angle: number; copy?: boolean; count?: number; keepRelations?: boolean; points?: number[] }
+  | { name: 'scale'; entities: number[]; center: [number, number]; /** > 0, not 1 */ factor: number; copy?: boolean; count?: number; keepRelations?: boolean; points?: number[] }
   /** Splits a line, arc, elliptical arc or B-spline at one point (`picks` holds the point, projected onto the curve), a circle
    * or an ellipse at two points (two arcs). The pieces share the new point; a line's pieces are collinear. With `dimension`
    * the first piece gets a length dimension (the division point is then defined, otherwise it slides along the curve).

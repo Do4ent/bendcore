@@ -12,6 +12,8 @@
 //   - Repair sketch (ribbon group "Эскиз целиком"): a duplicate side is removed, a gap of 0.5 in a 4 x 2 contour stays open under the
 //     default tolerance and is listed with its place, closes under a tolerance of 1; then the dimensions, the extrusion 8 * d and
 //     the width change 5 x 2 (10 * d);
+//   - Modify sketch (same group): a 40 x 20 rectangle scaled by 2, rotated by 90 degrees and moved in one step (one undo restores
+//     it), the corners follow the formulas; scaled by 2 the extrusion is 3200 * d and follows the width;
 //   - Check sketch for a feature (ribbon "Проверка"): a closed rectangle has no problems for an extrude; without a
 //     side the only problem is an open contour, "Показать" selects its curves; a revolve profile on one side of the
 //     construction axis is fine and a profile across the axis is reported; the path check accepts an open chain.
@@ -438,6 +440,13 @@ test('check sketch for a revolve: the axis is the construction line, a profile a
 });
 
 
+/** The bounding box of the sketch points. */
+const boxOf = (s: EditorState) => {
+  const xs = s.points.map((p) => p.x);
+  const ys = s.points.map((p) => p.y);
+  return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+};
+
 test('repair sketch: a duplicate side goes, a gap beyond the tolerance is listed, a tolerance of 1 closes it; dimensions, extrusion and width change follow', async ({ page }) => {
   const D = 10;
   // A small contour (4 x 2) so that a gap of 0.5 is many pixels wide and is not snapped away by the mouse.
@@ -513,4 +522,72 @@ test('repair sketch: a duplicate side goes, a gap beyond the tolerance is listed
   expect(Math.abs(areas(s)[0] - 10)).toBeLessThan(1e-6);
   await page.getByTestId('sketch-exit').click();
   await expectVolume(page, 10 * D);
+});
+
+test('modify sketch: scale 2, rotate 90 and move in one step (one undo), the corners follow the formulas; the scaled sketch extrudes to 3200 d', async ({ page }) => {
+  const D = 10;
+  await rectangle(page, 40, 20);
+  await page.getByTestId('tool-select').click();
+  const before = await editor(page);
+  const b = boxOf(before);
+  expect(Math.abs(b.x1 - b.x0 - 40)).toBeLessThan(1e-6);
+  expect(Math.abs(b.y1 - b.y0 - 20)).toBeLessThan(1e-6);
+
+  await page.getByTestId('sketch-modify').click();
+  await expect(page.getByTestId('sketch-modify-panel')).toBeVisible();
+  await page.getByTestId('sketch-modify-factor').fill('2');
+  await page.getByTestId('sketch-modify-angle').fill('90');
+  await page.getByTestId('sketch-modify-dx').fill('10');
+  await page.getByTestId('sketch-modify-dy').fill('5');
+  await page.getByTestId('sketch-modify-apply').click();
+  // (x, y) -> scale 2 -> (2x, 2y) -> rotate 90 -> (-2y, 2x) -> move (10, 5) -> (10 - 2y, 5 + 2x).
+  let s = await until(page, (e) => {
+    const nb = boxOf(e);
+    return Math.abs(nb.x1 - nb.x0 - 40) < 1e-6 && Math.abs(nb.y1 - nb.y0 - 80) < 1e-6;
+  });
+  const a = boxOf(s);
+  expect(Math.abs(a.x0 - (10 - 2 * b.y1))).toBeLessThan(1e-6);
+  expect(Math.abs(a.x1 - (10 - 2 * b.y0))).toBeLessThan(1e-6);
+  expect(Math.abs(a.y0 - (5 + 2 * b.x0))).toBeLessThan(1e-6);
+  expect(Math.abs(a.y1 - (5 + 2 * b.x1))).toBeLessThan(1e-6);
+  expect(s.definition).toBe('fully-defined');
+  expect(Math.abs(areas(s)[0] - 3200)).toBeLessThan(1e-6);
+  expect(s.constraints.filter((c) => c.type === 'distance').map((c) => c.measured).sort((p, q) => p - q).map((v) => Math.round(v * 1e6) / 1e6)).toEqual([40, 80]);
+  expect(s.message).toMatch(/Эскиз изменён/);
+
+  // The three tools are one step of the history.
+  await page.getByTestId('sketch-undo').click();
+  s = await until(page, (e) => Math.abs(boxOf(e).x1 - boxOf(e).x0 - 40) < 1e-6 && Math.abs(boxOf(e).y1 - boxOf(e).y0 - 20) < 1e-6);
+  expect(Math.abs(boxOf(s).x0 - b.x0)).toBeLessThan(1e-6);
+  expect(Math.abs(areas(s)[0] - 800)).toBeLessThan(1e-6);
+
+  // Nothing to do / not a number: a message, the sketch stays.
+  await page.getByTestId('sketch-modify-factor').fill('1');
+  await page.getByTestId('sketch-modify-angle').fill('0');
+  await page.getByTestId('sketch-modify-dx').fill('0');
+  await page.getByTestId('sketch-modify-dy').fill('0');
+  await page.getByTestId('sketch-modify-apply').click();
+  s = await until(page, (e) => e.message !== null);
+  expect(s.message).toMatch(/изменять нечего/);
+  await page.getByTestId('sketch-modify-angle').fill('abc');
+  await page.getByTestId('sketch-modify-apply').click();
+  await expect.poll(async () => (await editor(page)).message).toMatch(/нужно число/);
+
+  // Scale 2 alone: 80 x 40 = 3200, fully defined, the extrusion is 3200 d and follows the width.
+  await page.getByTestId('sketch-modify-angle').fill('0');
+  await page.getByTestId('sketch-modify-factor').fill('2');
+  await page.getByTestId('sketch-modify-apply').click();
+  s = await until(page, (e) => (e.regions ?? []).length === 1 && Math.abs(areas(e)[0] - 3200) < 1e-6);
+  expect(s.definition).toBe('fully-defined');
+  await page.getByTestId('sketch-modify-close').click();
+  await expect(page.getByTestId('sketch-modify-panel')).toHaveCount(0);
+  const sketchId = await extrude(page, D);
+  await expectVolume(page, 3200 * D);
+  await editSketch(page, sketchId);
+  s = await editor(page);
+  await redimension(page, dimKey(s, 'distance', 80), '100');
+  s = await editor(page);
+  expect(Math.abs(areas(s)[0] - 4000)).toBeLessThan(1e-6);
+  await page.getByTestId('sketch-exit').click();
+  await expectVolume(page, 4000 * D);
 });
