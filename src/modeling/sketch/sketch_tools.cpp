@@ -1716,4 +1716,335 @@ Result<SketchEditResult> chamferCorner(BoundSketch& s, SketchEntityId a, SketchE
     return r;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Split
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+
+std::pair<Id, Id> endsOfEntity(const BoundSketch& s, const BoundSketch::Entity& e) {
+    if (e.kind == K::BSpline) {
+        const auto& d = s.sketch().bspline(e.geo.id);
+        return {d.poles.front(), d.poles.back()};
+    }
+    return {e.start, e.end};
+}
+
+// The ends of `e` that the curve `other` is attached to: bit 0 the start, bit 1 the end.
+int sharedEnds(const BoundSketch& s, const BoundSketch::Entity& e, const sketch2d::Geo& other) {
+    const auto oe = s.entityOf(other);
+    if (!oe) return 0;
+    const auto [a, b] = endsOfEntity(s, e);
+    int bits = 0;
+    for (Id p : entityPoints(s, s.entity(*oe))) {
+        if (p == a) bits |= 1;
+        if (p == b) bits |= 2;
+    }
+    return bits;
+}
+
+bool isEndBound(CK k) { return k == CK::Tangent || k == CK::EqualCurvature || k == CK::CurvatureContinuous; }
+
+// Constraints of `e` that move to the second piece (the piece that keeps the end of `e`), or an error naming
+// the constraints that cannot be carried over.
+Result<std::vector<Id>> planSplit(const BoundSketch& s, const BoundSketch::Entity& e) {
+    const auto& sk = s.sketch();
+    std::vector<Id> toSecond;
+    std::set<std::string> blocked;
+    for (Id tag : sk.constraints_of(e.geo)) {
+        const sketch2d::ConstraintInfo info = sk.constraint(tag);
+        const std::string name = sketch2d::to_string(info.kind);
+        bool ok = true;
+        if (e.kind == K::Circle || e.kind == K::Ellipse) {
+            ok = info.kind == CK::Radius || info.kind == CK::Diameter || info.kind == CK::Equal || info.kind == CK::Concentric ||
+                 info.kind == CK::Tangent || info.kind == CK::PointOn || info.kind == CK::MajorRadius || info.kind == CK::MinorRadius;
+        } else if (e.kind == K::BSpline) {
+            ok = isEndBound(info.kind);
+        } else if (e.kind == K::Line) {
+            ok = info.kind != CK::Equal && info.kind != CK::Midpoint && info.kind != CK::CurveLength;
+        } else {
+            ok = info.kind != CK::ArcLength && info.kind != CK::CurveLength && info.kind != CK::Midpoint;
+        }
+        if (ok && isEndBound(info.kind) && e.kind != K::Circle && e.kind != K::Ellipse) {
+            const sketch2d::Geo other = info.a == e.geo ? info.b : info.a;
+            const int bits = sharedEnds(s, e, other);
+            if (bits == 2) {
+                toSecond.push_back(tag);
+            } else if (bits == 0 && info.kind == CK::Tangent && e.kind != K::BSpline) {
+                // Tangent to a curve away from the ends: a property of the carrier, it holds for both pieces.
+            } else if (bits != 1) {
+                ok = false;
+            }
+        }
+        if (!ok) blocked.insert(name);
+    }
+    if (!blocked.empty()) {
+        std::string list;
+        for (const std::string& n : blocked) list += (list.empty() ? "" : ", ") + n;
+        return err<std::vector<Id>>("split: entity " + std::to_string(e.id) + " has constraints (" + list +
+                                    ") that would not hold for the pieces; remove them first");
+    }
+    return toSecond;
+}
+
+// Re-attaches the end-bound constraints `tags` of `e` to `second`.
+void moveConstraints(BoundSketch& s, SketchEditResult& r, const BoundSketch::Entity& e, const BoundSketch::Entity& second,
+                     const std::vector<Id>& tags) {
+    auto& sk = s.sketch();
+    for (Id tag : tags) {
+        const sketch2d::ConstraintInfo info = sk.constraint(tag);
+        auto swap = [&](const sketch2d::Geo& g) { return g == e.geo ? second.geo : g; };
+        const Id added = sk.clone_constraint(tag, swap(info.a), swap(info.b), swap(info.c), info.value);
+        sk.remove_constraint(tag);
+        r.constraints.push_back(added);
+    }
+}
+
+Result<SketchEditResult> splitSpline(BoundSketch& s, SketchEntityId id, const std::vector<Point2>& picks, bool dimension) {
+    using R = SketchEditResult;
+    const BoundSketch::Entity e = s.entity(id);
+    const sketch2d::BSplineData old = s.sketch().bspline(e.geo.id);
+    occ::handle<Geom2d_BSplineCurve> c = splineCurve(s, id);
+    const double u0 = c->FirstParameter(), u1 = c->LastParameter();
+    if (c->IsPeriodic()) return err<R>("split: a closed spline cannot be split yet; trim it at two intersections instead");
+    if (picks.size() != 1) return err<R>("split: a spline is split at one point");
+    auto plan = planSplit(s, e);
+    if (!plan) return plan.error();
+    const double scale = sketchScale(s);
+    const double eps = 1e-9 * scale;
+    const std::vector<double> us{nearestParameter(c, picks[0], u0, u1)};
+    const std::vector<Point2> qs{[&] {
+        const gp_Pnt2d q = c->Value(us[0]);
+        return Point2{q.X(), q.Y()};
+    }()};
+    SketchEditResult r;
+    const double tol = 1e-9 * (u1 - u0);
+    const Point2 pa = P(s, old.poles.front()), pb = P(s, old.poles.back());
+    if (us[0] <= u0 + tol || us[0] >= u1 - tol || dist(qs[0], pa) < eps || dist(qs[0], pb) < eps) {
+        return err<R>("split: the point is at an end of entity " + std::to_string(id));
+    }
+    const Id q = newPoint(s, r, qs[0]);
+    auto p1 = splinePiece(c, u0, us[0]);
+    auto p2 = splinePiece(c, us[0], u1);
+    if (!p1) return p1.error();
+    if (!p2) return p2.error();
+    std::vector<Id> taken1, taken2;
+    sketch2d::BSplineData d1 = splineData(s, r, p1.value(), {old.poles.front(), q}, taken1);
+    sketch2d::BSplineData d2 = splineData(s, r, p2.value(), {q, old.poles.back()}, taken2);
+    s.setBSpline(id, d1);
+    r.modified.push_back(id);
+    const SketchEntityId piece = s.addBSpline(d2, e.construction);
+    r.created.push_back(piece);
+    tieInnerPoles(s, r, d1, d1.poles.front(), old.poles);
+    tieInnerPoles(s, r, d2, d2.poles.back(), old.poles);
+    moveConstraints(s, r, e, s.entity(piece), plan.value());
+    removeUnusedPoles(s, old.poles);
+    if (dimension) {
+        r.dimension = s.sketch().constrain_curve_length(e.geo, s.sketch().curve_length(e.geo));
+        r.constraints.push_back(r.dimension);
+    }
+    return r;
+}
+
+}  // namespace
+
+Result<SketchEditResult> splitEntity(BoundSketch& s, SketchEntityId id, const std::vector<Point2>& picks, bool dimension) {
+    using R = SketchEditResult;
+    if (id == 0 || id > s.entities().size() || s.entity(id).removed) return err<R>("no live sketch entity " + std::to_string(id));
+    for (const Point2& p : picks) {
+        if (!std::isfinite(p.x) || !std::isfinite(p.y)) return err<R>("split: the point must be finite");
+    }
+    if (s.entity(id).kind == K::BSpline) return splitSpline(s, id, picks, dimension);
+    auto car = carrierOf(s, id);
+    if (!car) return car.error();
+    const Carrier c = car.value();
+    const BoundSketch::Entity e = s.entity(id);
+    const bool closed = c.closed();
+    if (picks.size() != (closed ? 2u : 1u)) {
+        return err<R>(std::string("split: ") + (closed ? "a circle or an ellipse is split at two points" : "one point is needed"));
+    }
+    auto plan = planSplit(s, e);
+    if (!plan) return plan.error();
+    auto& sk = s.sketch();
+    const double eps = 1e-9 * sketchScale(s);
+    SketchEditResult r;
+
+    if (closed) {
+        double u1 = paramOf(c, picks[0]), u2 = paramOf(c, picks[1]);
+        if (u1 > u2) std::swap(u1, u2);
+        const Point2 q1 = c.at(u1), q2 = c.at(u2);
+        if (dist(q1, q2) < eps) return err<R>("split: the two points of a " + std::string(c.kind == K::Circle ? "circle" : "ellipse") + " must differ");
+        const Id p1 = newPoint(s, r, q1), p2 = newPoint(s, r, q2);
+        SketchEntityId a1 = 0, a2 = 0;
+        if (c.kind == K::Circle) {
+            a1 = s.addArc(e.center, p1, p2, true, e.construction);
+            a2 = s.addArc(e.center, p2, p1, true, e.construction);
+        } else {
+            const double minor = sk.ellipse(e.geo.id).minor_radius;
+            a1 = s.addEllipticalArc(e.center, e.focus, minor, p1, p2, true, e.construction);
+            a2 = s.addEllipticalArc(e.center, e.focus, minor, p2, p1, true, e.construction);
+        }
+        r.created = {a1, a2};
+        retarget(s, r, e.geo, s.entity(a1).geo);
+        s.removeEntity(id);
+        r.removed.push_back(id);
+        if (dimension) {
+            r.dimension = sk.constrain_curve_length(s.entity(a1).geo, sk.curve_length(s.entity(a1).geo));
+            r.constraints.push_back(r.dimension);
+        }
+        return r;
+    }
+
+    const double t = paramOf(c, picks[0]);
+    Point2 q;
+    if (c.kind == K::Line) {
+        if (t < 0 || t > 1) return err<R>("split: the point is outside entity " + std::to_string(id));
+        q = add(c.a, mul(sub(c.b, c.a), t));
+    } else {
+        if (t > c.sweep) return err<R>("split: the point is outside entity " + std::to_string(id));
+        q = c.at(c.ccw ? c.startAngle + t : c.startAngle - t);
+    }
+    if (dist(q, P(s, e.start)) < eps || dist(q, P(s, e.end)) < eps) {
+        return err<R>("split: the point is at an end of entity " + std::to_string(id));
+    }
+    const Id start = e.start, finish = e.end;
+    const Id qp = newPoint(s, r, q);
+    SketchEntityId piece = 0;
+    if (c.kind == K::Line) {
+        s.setEndPoints(id, start, qp);
+        piece = s.addLine(qp, finish, e.construction);
+        r.constraints.push_back(sk.constrain_collinear(e.line, s.entity(piece).line));
+    } else if (c.kind == K::Arc) {
+        s.setEndPoints(id, start, qp);
+        piece = s.addArc(e.center, qp, finish, e.counterClockwise, e.construction);
+    } else {
+        const double minor = sk.ellipse_arc(e.geo.id).minor_radius;
+        s.setEndPoints(id, start, qp);
+        piece = s.addEllipticalArc(e.center, e.focus, minor, qp, finish, e.counterClockwise, e.construction);
+    }
+    r.modified.push_back(id);
+    r.created.push_back(piece);
+    moveConstraints(s, r, e, s.entity(piece), plan.value());
+    if (dimension) {
+        r.dimension = c.kind == K::Line ? sk.constrain_length(e.line, dist(P(s, start), q))
+                                        : sk.constrain_curve_length(e.geo, sk.curve_length(e.geo));
+        r.constraints.push_back(r.dimension);
+    }
+    return r;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Stretch
+// ---------------------------------------------------------------------------------------------
+
+Result<SketchEditResult> stretchPoints(BoundSketch& s, const std::vector<Id>& points, const Point2& vector, bool keepRelations) {
+    using R = SketchEditResult;
+    auto& sk = s.sketch();
+    if (points.empty()) return err<R>("stretch: no points selected");
+    if (!std::isfinite(vector.x) || !std::isfinite(vector.y) || std::hypot(vector.x, vector.y) < 1e-12) {
+        return err<R>("stretch: zero vector");
+    }
+    std::set<Id> group;
+    for (Id p : points) {
+        if (p < 0 || static_cast<std::size_t>(p) >= sk.point_count() || sk.is_removed(sketch2d::point_geo(p))) {
+            return err<R>("stretch: no sketch point " + std::to_string(p));
+        }
+        group.insert(p);
+    }
+    // Entities that have points in the group: moved as a whole or stretched.
+    enum class Part { None, Moved, Stretched };
+    std::map<SketchEntityId, Part> partOf;
+    std::vector<SketchEntityId> touched;
+    for (const auto& e : s.entities()) {
+        if (e.removed) continue;
+        const std::vector<Id> pts = entityPoints(s, e);
+        const auto inGroup = static_cast<std::size_t>(std::count_if(pts.begin(), pts.end(), [&](Id p) { return group.count(p) > 0; }));
+        if (inGroup == 0) continue;
+        const bool all = inGroup == pts.size();
+        if (!all && (e.kind == K::Arc || e.kind == K::EllipticalArc || e.kind == K::Ellipse)) {
+            return err<R>("stretch: entity " + std::to_string(e.id) + " is an arc or an ellipse with only some of its points selected; select all of its points (centre, ends) or none");
+        }
+        partOf[e.id] = all ? Part::Moved : Part::Stretched;
+        touched.push_back(e.id);
+    }
+    auto part = [&](const sketch2d::Geo& g) {
+        if (g.id < 0) return std::optional<Part>{};  // unused operand
+        if (g.kind == sketch2d::GeoKind::Point) return std::optional<Part>{group.count(g.id) ? Part::Moved : Part::None};
+        const auto e = s.entityOf(g);
+        if (!e) return std::optional<Part>{Part::None};
+        auto it = partOf.find(*e);
+        return std::optional<Part>{it == partOf.end() ? Part::None : it->second};
+    };
+
+    struct Related {
+        Id tag;
+        bool internal;  // every operand moves as a whole
+    };
+    std::vector<Related> related;
+    for (Id tag = 1; tag <= static_cast<Id>(sk.constraint_count()); ++tag) {
+        const sketch2d::ConstraintInfo& info = sk.constraint(tag);
+        if (info.removed) continue;
+        if (info.kind == CK::SplineThrough || info.kind == CK::SplineDerivative) continue;  // rebuilt with the data
+        bool any = false, internal = true;
+        for (const sketch2d::Geo* g : {&info.a, &info.b, &info.c}) {
+            const auto p = part(*g);
+            if (!p) continue;
+            if (*p != Part::None) any = true;
+            if (*p != Part::Moved) internal = false;
+        }
+        if (any) related.push_back({tag, internal});
+    }
+
+    SketchEditResult r;
+    std::vector<Id> dropped;
+    std::vector<Id> measured, checked;  // dimensions to re-measure, relations that must still hold
+    for (const Related& rel : related) {
+        const sketch2d::ConstraintInfo& info = sk.constraint(rel.tag);
+        if (!keepRelations) {
+            dropped.push_back(rel.tag);
+            continue;
+        }
+        if (rel.internal) continue;
+        if (sketch2d::is_dimension(info.kind)) {
+            if (info.driving && !(info.kind == CK::OffsetDistance && info.master != 0)) measured.push_back(rel.tag);
+        } else {
+            checked.push_back(rel.tag);
+        }
+    }
+
+    std::map<Id, Point2> before;
+    for (Id p : group) {
+        before[p] = P(s, p);
+        sk.set_point(p, before[p].x + vector.x, before[p].y + vector.y);
+    }
+    const double tol = 1e-6 * std::max(1.0, sketchScale(s));
+    std::set<std::string> broken;
+    for (Id tag : checked) {
+        if (sk.residual(tag) > tol) broken.insert(sketch2d::to_string(sk.constraint(tag).kind));
+    }
+    if (!broken.empty()) {
+        for (const auto& [p, at] : before) sk.set_point(p, at.x, at.y);
+        std::string list;
+        for (const std::string& n : broken) list += (list.empty() ? "" : ", ") + n;
+        return err<R>("stretch: the relations (" + list + ") between the moving and the fixed part would be violated; stretch without relations");
+    }
+    for (Id tag : measured) {
+        const double old = sk.constraint(tag).value;
+        const double now = sk.measure(tag);
+        if (std::abs(now - old) < 1e-12) continue;
+        sk.set_constraint_value(tag, now);
+        r.valueChanges.push_back({tag, 1.0, now - old});
+    }
+    for (const Related& rel : related) {
+        if (!keepRelations || !rel.internal) continue;
+        const sketch2d::ConstraintInfo& info = sk.constraint(rel.tag);
+        if (info.kind == CK::Fix) { const Point2 at = P(s, info.a.id); sk.set_fix_position(rel.tag, {at.x, at.y}); }
+    }
+    for (Id tag : dropped) sk.remove_constraint(tag);
+    r.dropped = dropped;
+    r.moved.assign(group.begin(), group.end());
+    r.modified = touched;
+    return r;
+}
+
 }  // namespace bendcore::modeling

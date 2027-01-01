@@ -1178,3 +1178,571 @@ TEST(SketchTransform, RejectsDegenerateInput) {
     b.removeEntity(line);
     EXPECT_FALSE(transformEntities(b, {line}, translateBy(1, 0)).ok());
 }
+
+// ---------------------------------------------------------------------------------------------
+// Split entities (E4.1). References are computed by formula: lengths of pieces, areas, arc lengths.
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+
+// Rectangle W x 20 with the fixed corner A at the origin; the top runs left to right (D -> C), so the
+// first piece of a split of the top is measured from the left.
+struct SplitRect {
+    BoundSketch b;
+    Id A, B, C, D;
+    SketchEntityId bottom, right, top, left;
+    Id width;
+    SplitRect() {
+        auto& s = b.sketch();
+        A = fixedPoint(b, 0, 0);
+        B = s.add_point(41, 1);
+        C = s.add_point(39, 21);
+        D = s.add_point(1, 19);
+        bottom = b.addLine(A, B);
+        right = b.addLine(B, C);
+        top = b.addLine(D, C);
+        left = b.addLine(A, D);
+        s.constrain_horizontal(A, B);
+        s.constrain_vertical(B, C);
+        s.constrain_horizontal(D, C);
+        s.constrain_vertical(A, D);
+        width = s.constrain_distance(A, B, 40);
+        s.constrain_distance(B, C, 20);
+    }
+};
+
+double lengthOf(const BoundSketch& b, SketchEntityId id) { return b.sketch().curve_length(b.entity(id).geo); }
+
+}  // namespace
+
+TEST(SketchSplit, LineSplitsIntoTwoCollinearPiecesWithACommonPoint) {
+    // Segment (0,0)-(40,0) cut at x = 15: lengths 15 and 25, sum 40, common point (15, 0).
+    BoundSketch b;
+    const Id p0 = fixedPoint(b, 0, 0), p1 = fixedPoint(b, 40, 0);
+    const auto line = b.addLine(p0, p1);
+    auto r = splitEntity(b, line, {{15, 3}});
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    ASSERT_EQ(r.value().created.size(), 1u);
+    const auto piece = r.value().created[0];
+    EXPECT_EQ(r.value().modified, (std::vector<SketchEntityId>{line}));
+    EXPECT_EQ(b.entity(line).start, p0);
+    EXPECT_EQ(b.entity(piece).end, p1);
+    EXPECT_EQ(b.entity(line).end, b.entity(piece).start);  // one shared point
+    expectPoint(b, b.entity(line).end, 15, 0);
+    EXPECT_NEAR(lengthOf(b, line), 15, kTol);
+    EXPECT_NEAR(lengthOf(b, piece), 25, kTol);
+    bool collinear = false;
+    for (Id c : b.sketch().constraints_of(b.entity(piece).geo)) collinear |= b.sketch().constraint(c).kind == bendcore::sketch2d::ConstraintKind::Collinear;
+    EXPECT_TRUE(collinear);
+    const auto report = b.solve();
+    EXPECT_TRUE(report.converged);
+    EXPECT_TRUE(report.redundant.empty());
+    EXPECT_TRUE(report.conflicting.empty());
+    EXPECT_EQ(report.dof, 1);  // the division point slides along the line
+    expectSatisfied(b);
+}
+
+TEST(SketchSplit, RectangleTopSplitKeepsTheAreaAndFollowsTheWidth) {
+    // 40 x 20 rectangle, top split at x = 15: five curves, one region of area 800; width 50 -> 1000.
+    SplitRect f;
+    EXPECT_EQ(f.b.solve().dof, 0);  // the tools work on a solved sketch
+    auto r = splitEntity(f.b, f.top, {{15, 20}});
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    std::size_t live = 0;
+    for (const auto& e : f.b.entities()) live += e.removed ? 0 : 1;
+    EXPECT_EQ(live, 5u);
+    EXPECT_NEAR(profileArea(f.b), 800, 1e-6);
+    auto report = f.b.solve();
+    EXPECT_EQ(report.dof, 1);  // the free division point
+    EXPECT_TRUE(report.redundant.empty());
+    f.b.sketch().set_constraint_value(f.width, 50);
+    report = f.b.solve();
+    ASSERT_TRUE(report.converged);
+    EXPECT_NEAR(profileArea(f.b), 1000, 1e-6);
+    EXPECT_NEAR(lengthOf(f.b, f.top) + lengthOf(f.b, r.value().created[0]), 50, 1e-6);
+}
+
+TEST(SketchSplit, DimensionKeepsTheFirstPieceAndTheDegreesOfFreedom) {
+    // With the dimension: pieces 15 and 35 at width 50, the same number of degrees of freedom as before.
+    SplitRect f;
+    ASSERT_TRUE(f.b.solve().converged);
+    auto r = splitEntity(f.b, f.top, {{15, 20}}, true);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    ASSERT_NE(r.value().dimension, 0);
+    EXPECT_NEAR(f.b.sketch().constraint(r.value().dimension).value, 15, kTol);
+    f.b.sketch().set_constraint_value(f.width, 50);
+    const auto report = f.b.solve();
+    ASSERT_TRUE(report.converged);
+    EXPECT_EQ(report.dof, 0);
+    EXPECT_TRUE(report.redundant.empty());
+    EXPECT_NEAR(lengthOf(f.b, f.top), 15, 1e-6);
+    EXPECT_NEAR(lengthOf(f.b, r.value().created[0]), 35, 1e-6);
+    EXPECT_NEAR(profileArea(f.b), 1000, 1e-6);
+}
+
+TEST(SketchSplit, ArcSplitsIntoArcsWithACommonCentreAndEqualRadii) {
+    // R10 arc of 90 degrees, cut 30 degrees from the start: lengths 10*pi/6 and 10*pi/3, sum 5*pi.
+    BoundSketch b;
+    auto& s = b.sketch();
+    const Id c = fixedPoint(b, 0, 0), p0 = s.add_point(10, 0), p1 = s.add_point(0, 10);
+    s.constrain_horizontal(c, p0);  // the ends stay on the axes, so the arc stays a quarter when R changes
+    s.constrain_vertical(c, p1);
+    const auto arc = b.addArc(c, p0, p1, true);
+    const auto radius = s.constrain_radius_of(b.entity(arc).geo, 10);
+    ASSERT_TRUE(b.solve().converged);
+    const double a = 30 * kPi / 180;
+    auto r = splitEntity(b, arc, {{12 * std::cos(a), 12 * std::sin(a)}});
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    const auto piece = r.value().created.at(0);
+    EXPECT_NEAR(lengthOf(b, arc), 10 * kPi / 6, 1e-8);
+    EXPECT_NEAR(lengthOf(b, piece), 10 * kPi / 3, 1e-8);
+    EXPECT_NEAR(lengthOf(b, arc) + lengthOf(b, piece), 5 * kPi, 1e-8);
+    EXPECT_EQ(b.entity(arc).center, c);
+    EXPECT_EQ(b.entity(piece).center, c);
+    EXPECT_EQ(b.entity(arc).end, b.entity(piece).start);
+    expectPoint(b, b.entity(arc).end, 10 * std::cos(a), 10 * std::sin(a));
+    EXPECT_TRUE(b.entity(arc).counterClockwise);
+    EXPECT_TRUE(b.entity(piece).counterClockwise);
+    const auto report = b.solve();
+    EXPECT_TRUE(report.converged);
+    EXPECT_TRUE(report.redundant.empty());
+    EXPECT_EQ(report.dof, 1);  // the division point slides along the circle
+    s.set_constraint_value(radius, 12);
+    ASSERT_TRUE(b.solve().converged);
+    EXPECT_NEAR(lengthOf(b, arc) + lengthOf(b, piece), 12 * kPi / 2, 1e-6);
+    EXPECT_NEAR(s.point(b.entity(arc).end).x * s.point(b.entity(arc).end).x + s.point(b.entity(arc).end).y * s.point(b.entity(arc).end).y, 144, 1e-6);
+}
+
+TEST(SketchSplit, CircleSplitsIntoTwoArcsAndTheRadiusStillDrivesThem) {
+    // R10 circle cut at 0 and 90 degrees: arcs of 90 and 270 degrees, 5*pi and 15*pi, sum 20*pi; the region
+    // is still pi*R^2, and radius 15 gives 225*pi.
+    BoundSketch b;
+    auto& s = b.sketch();
+    const Id c = fixedPoint(b, 0, 0);
+    const auto circle = b.addCircle(c, 10);
+    s.constrain_radius_of(b.entity(circle).geo, 10);
+    EXPECT_EQ(b.solve().dof, 0);
+    auto r = splitEntity(b, circle, {{30, 0}, {0, 20}});  // picks are projected: angles 0 and 90 degrees
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    ASSERT_EQ(r.value().created.size(), 2u);
+    EXPECT_TRUE(b.entity(circle).removed);
+    const auto a1 = r.value().created[0], a2 = r.value().created[1];
+    EXPECT_NEAR(lengthOf(b, a1), 5 * kPi, 1e-8);
+    EXPECT_NEAR(lengthOf(b, a2), 15 * kPi, 1e-8);
+    EXPECT_NEAR(lengthOf(b, a1) + lengthOf(b, a2), 20 * kPi, 1e-8);
+    EXPECT_EQ(b.entity(a1).start, b.entity(a2).end);
+    EXPECT_EQ(b.entity(a1).end, b.entity(a2).start);
+    EXPECT_NEAR(profileArea(b), 100 * kPi, 1e-6);
+    const auto report = b.solve();
+    EXPECT_TRUE(report.converged);
+    EXPECT_TRUE(report.redundant.empty());
+    EXPECT_TRUE(report.conflicting.empty());
+    EXPECT_EQ(report.dof, 2);  // two free points on the circle
+    // The radius dimension moved to the first arc and drives both.
+    bool moved = false;
+    for (Id t : s.constraints_of(b.entity(a1).geo)) {
+        if (s.constraint(t).kind == bendcore::sketch2d::ConstraintKind::Radius) {
+            s.set_constraint_value(t, 15);
+            moved = true;
+        }
+    }
+    ASSERT_TRUE(moved);
+    ASSERT_TRUE(b.solve().converged);
+    EXPECT_NEAR(profileArea(b), 225 * kPi, 1e-6);
+    EXPECT_NEAR(lengthOf(b, a1) + lengthOf(b, a2), 30 * kPi, 1e-6);
+}
+
+TEST(SketchSplit, EllipseSplitsIntoTwoEllipticalArcsOfTheSamePerimeter) {
+    // Ellipse a = 10, b = 5 cut at the end of the major axis and of the minor axis: quarter and three quarters;
+    // the quarter is integrated independently (Simpson, integrand sqrt(a^2 sin^2 t + b^2 cos^2 t)).
+    BoundSketch b;
+    const Id c = fixedPoint(b, 0, 0), f = fixedPoint(b, std::sqrt(75.0), 0);
+    const auto el = b.addEllipse(c, f, 5);
+    b.sketch().constrain_minor_radius(b.entity(el).geo, 5);
+    auto r = splitEntity(b, el, {{12, 0}, {0, 7}});
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    ASSERT_EQ(r.value().created.size(), 2u);
+    const int n = 2000;
+    auto quarter = [&](double t0, double t1) {
+        double sum = 0;
+        for (int i = 0; i <= n; ++i) {
+            const double t = t0 + (t1 - t0) * i / n;
+            const double g = std::sqrt(100 * std::sin(t) * std::sin(t) + 25 * std::cos(t) * std::cos(t));
+            sum += g * (i == 0 || i == n ? 1 : i % 2 ? 4 : 2);
+        }
+        return sum * (t1 - t0) / n / 3;
+    };
+    const double q = quarter(0, kPi / 2), all = quarter(0, 2 * kPi);
+    EXPECT_NEAR(lengthOf(b, r.value().created[0]), q, 1e-6);
+    EXPECT_NEAR(lengthOf(b, r.value().created[1]), all - q, 1e-6);
+    EXPECT_NEAR(profileArea(b), 50 * kPi, 1e-5);  // pi * a * b
+    const auto report = b.solve();
+    EXPECT_TRUE(report.converged);
+    EXPECT_TRUE(report.conflicting.empty());
+}
+
+TEST(SketchSplit, EllipticalArcKeepsCentreAndFocus) {
+    BoundSketch b;
+    const Id c = fixedPoint(b, 0, 0), f = fixedPoint(b, std::sqrt(75.0), 0);
+    const Id s0 = fixedPoint(b, 10, 0), s1 = fixedPoint(b, -10, 0);
+    const auto ea = b.addEllipticalArc(c, f, 5, s0, s1, true);  // the upper half
+    auto r = splitEntity(b, ea, {{0, 9}});
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    const auto piece = r.value().created.at(0);
+    EXPECT_EQ(b.entity(piece).center, c);
+    EXPECT_EQ(b.entity(piece).focus, f);
+    expectPoint(b, b.entity(ea).end, 0, 5);
+    EXPECT_NEAR(lengthOf(b, ea), lengthOf(b, piece), 1e-6);  // the two quarters are equal
+    EXPECT_TRUE(b.solve().converged);
+}
+
+TEST(SketchSplit, SplineSplitsInTwoSplinesWithTheSameCurve) {
+    // Cubic Bezier, cut at t = 0.3: the pieces lie on the original, their lengths add up to its length
+    // (relative 1e-6), the common point has a common tangent.
+    BoundSketch b;
+    const std::array<Point2, 4> poles{Point2{0, 0}, Point2{10, 20}, Point2{20, -20}, Point2{30, 0}};
+    const auto sp = addBezier(b, poles);
+    const double full = splineLength(b, sp);
+    const Point2 at = bezier(poles, 0.3);
+    auto r = splitEntity(b, sp, {{at.x + 0.3, at.y + 0.2}});
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    ASSERT_EQ(r.value().created.size(), 1u);
+    const auto piece = r.value().created[0];
+    EXPECT_NEAR((splineLength(b, sp) + splineLength(b, piece)) / full, 1.0, 1e-6);
+    const auto& d1 = b.sketch().bspline(b.entity(sp).geo.id);
+    const auto& d2 = b.sketch().bspline(b.entity(piece).geo.id);
+    EXPECT_EQ(d1.poles.back(), d2.poles.front());
+    EXPECT_LT(distanceToBezier(poles, {b.sketch().point(d1.poles.back()).x, b.sketch().point(d1.poles.back()).y}), 1e-6);
+    for (const SketchEntityId id : {sp, piece}) {
+        const auto [u0, u1] = splineRange(b, id);
+        for (int i = 0; i <= 10; ++i) EXPECT_LT(distanceToBezier(poles, splinePoint(b, id, u0 + (u1 - u0) * i / 10.0)), 1e-8);
+    }
+    const auto t1 = b.sketch().bspline_point(b.entity(sp).geo.id, splineRange(b, sp).second).d1;
+    const auto t2 = b.sketch().bspline_point(b.entity(piece).geo.id, splineRange(b, piece).first).d1;
+    EXPECT_NEAR(t1.x * t2.y - t1.y * t2.x, 0, 1e-6 * std::hypot(t1.x, t1.y) * std::hypot(t2.x, t2.y));
+    EXPECT_GT(t1.x * t2.x + t1.y * t2.y, 0);
+    EXPECT_TRUE(b.solve().converged);
+}
+
+TEST(SketchSplit, EndBoundRelationsFollowTheEndOfTheSplitCurve) {
+    // A line ends tangent to an arc at (0, 0). Cutting the line moves the tangency to the piece that keeps
+    // that end; cutting the arc keeps it on the first piece (they share the start).
+    auto build = [](BoundSketch& b, SketchEntityId& line, SketchEntityId& arc) {
+        auto& s = b.sketch();
+        const Id a = fixedPoint(b, -10, 0), o = s.add_point(0, 0), cc = fixedPoint(b, 0, 10), e = s.add_point(10, 10);
+        line = b.addLine(a, o);
+        arc = b.addArc(cc, o, e, true);
+        s.constrain_tangent(b.entity(line).geo, b.entity(arc).geo);
+    };
+    auto tangentOwner = [](const BoundSketch& b, SketchEntityId arc) {
+        for (Id t : b.sketch().constraints_of(b.entity(arc).geo)) {
+            const auto& c = b.sketch().constraint(t);
+            if (c.kind != bendcore::sketch2d::ConstraintKind::Tangent) continue;
+            return b.entityOf(c.a == b.entity(arc).geo ? c.b : c.a).value_or(0);
+        }
+        return SketchEntityId{0};
+    };
+    {
+        BoundSketch b;
+        SketchEntityId line = 0, arc = 0;
+        build(b, line, arc);
+        auto r = splitEntity(b, line, {{-4, 1}});
+        ASSERT_TRUE(r.ok()) << r.error().message;
+        EXPECT_EQ(tangentOwner(b, arc), r.value().created[0]);
+        EXPECT_TRUE(b.solve().converged);
+        expectSatisfied(b);
+    }
+    {
+        BoundSketch b;
+        SketchEntityId line = 0, arc = 0;
+        build(b, line, arc);
+        const double a = 45 * kPi / 180;
+        auto r = splitEntity(b, arc, {{10 * std::cos(a), 10 - 10 * std::sin(a)}});
+        ASSERT_TRUE(r.ok()) << r.error().message;
+        EXPECT_EQ(tangentOwner(b, line), arc);
+        EXPECT_TRUE(b.solve().converged);
+        expectSatisfied(b);
+    }
+}
+
+TEST(SketchSplit, RejectsWhatItCannotCarryAndLeavesTheSketchUntouched) {
+    BoundSketch b;
+    auto& s = b.sketch();
+    const Id p0 = fixedPoint(b, 0, 0), p1 = fixedPoint(b, 40, 0);
+    const auto line = b.addLine(p0, p1);
+    // A wrong number of points, a point outside, at an end.
+    EXPECT_FALSE(splitEntity(b, line, {}).ok());
+    EXPECT_FALSE(splitEntity(b, line, {{10, 0}, {20, 0}}).ok());
+    EXPECT_FALSE(splitEntity(b, line, {{50, 0}}).ok());
+    EXPECT_FALSE(splitEntity(b, line, {{-1, 0}}).ok());
+    EXPECT_FALSE(splitEntity(b, line, {{0, 5}}).ok());
+    EXPECT_FALSE(splitEntity(b, line, {{40, 5}}).ok());
+    EXPECT_FALSE(splitEntity(b, 99, {{10, 0}}).ok());
+    // An equal-length relation would stop meaning anything.
+    const auto other = b.addLine(fixedPoint(b, 0, 5), fixedPoint(b, 40, 5));
+    s.constrain_equal(b.entity(line).geo, b.entity(other).geo);
+    const std::size_t entities = b.entities().size(), constraints = s.constraint_count();
+    auto r = splitEntity(b, line, {{10, 0}});
+    ASSERT_FALSE(r.ok());
+    EXPECT_NE(r.error().message.find("equal"), std::string::npos) << r.error().message;
+    EXPECT_EQ(b.entities().size(), entities);
+    EXPECT_EQ(s.constraint_count(), constraints);
+    EXPECT_EQ(b.entity(line).end, p1);
+    // Circle and ellipse need two points; a curve needs one.
+    BoundSketch c;
+    const auto circle = c.addCircle(fixedPoint(c, 0, 0), 10);
+    EXPECT_FALSE(splitEntity(c, circle, {{10, 0}}).ok());
+    EXPECT_FALSE(splitEntity(c, circle, {{10, 0}, {20, 0}}).ok());  // the same point twice
+    EXPECT_TRUE(c.entity(circle).removed == false);
+    // An arc length dimension cannot be kept for the pieces.
+    BoundSketch d;
+    const auto arc = d.addArc(fixedPoint(d, 0, 0), fixedPoint(d, 10, 0), fixedPoint(d, 0, 10), true);
+    d.sketch().constrain_arc_length(d.entity(arc).arc, 5 * kPi);
+    auto ra = splitEntity(d, arc, {{7, 7}});
+    ASSERT_FALSE(ra.ok());
+    EXPECT_NE(ra.error().message.find("arc-length"), std::string::npos) << ra.error().message;
+    // A spline cut at its end.
+    BoundSketch e;
+    const auto sp = addBezier(e, {Point2{0, 0}, Point2{10, 20}, Point2{20, -20}, Point2{30, 0}});
+    EXPECT_FALSE(splitEntity(e, sp, {{0, 0}}).ok());
+    EXPECT_FALSE(splitEntity(e, sp, {{30, 0}}).ok());
+}
+
+TEST(SketchSplit, ArcsOfOneCircleCloseAProfileAndOverlapsAreReported) {
+    // Two arcs of the same circle that share both ends close a contour (the profile uses their own carrier
+    // instead of the general intersector); arcs that cover a common part of the circle overlap.
+    BoundSketch b;
+    auto& s = b.sketch();
+    const Id c = fixedPoint(b, 0, 0);
+    const Id p = fixedPoint(b, 10, 0), q = fixedPoint(b, -10, 0);
+    b.addArc(c, p, q, true);
+    b.addArc(c, q, p, true);
+    EXPECT_NEAR(profileArea(b), 100 * kPi, 1e-6);
+    BoundSketch o;
+    const Id oc = fixedPoint(o, 0, 0);
+    o.addArc(oc, fixedPoint(o, 10, 0), fixedPoint(o, 0, 10), true);                        // 0 .. 90 degrees
+    o.addArc(oc, fixedPoint(o, 7.0710678118654755, 7.0710678118654755), fixedPoint(o, -10, 0), true);  // 45 .. 180
+    auto curves = o.curves();
+    ASSERT_TRUE(curves.ok());
+    const auto issues = checkSketchCurves(curves.value());
+    bool overlap = false;
+    for (const auto& i : issues) overlap |= i.kind == ProfileIssueKind::Overlap;
+    EXPECT_TRUE(overlap);
+    (void)s;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Stretch entities (E4.2).
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+
+double gap(const BoundSketch& b, Id p, Id q) {
+    const auto a = b.sketch().point(p), c = b.sketch().point(q);
+    return std::hypot(c.x - a.x, c.y - a.y);
+}
+
+}  // namespace
+
+TEST(SketchStretch, RightSideOfARectangleStretchesAndTheWidthFollows) {
+    // 40 x 20 rectangle, the right vertices move by (10, 0): 50 x 20, area 1000, the width dimension 40 -> 50,
+    // still fully defined; the height 20 -> 30 then gives 50 * 30 = 1500.
+    Rect f;
+    ASSERT_TRUE(f.b.solve().converged);
+    ASSERT_EQ(f.b.solve().dof, 0);
+    auto r = stretchPoints(f.b, {f.p1, f.p2}, {10, 0});
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    expectPoint(f.b, f.p0, 0, 0);
+    expectPoint(f.b, f.p1, 50, 0);
+    expectPoint(f.b, f.p2, 50, 20);
+    expectPoint(f.b, f.p3, 0, 20);
+    EXPECT_NEAR(profileArea(f.b), 1000, 1e-8);
+    ASSERT_EQ(r.value().valueChanges.size(), 1u);  // only the width ties the moved part to the fixed one
+    EXPECT_EQ(r.value().valueChanges[0].constraint, f.width);
+    EXPECT_NEAR(f.b.sketch().constraint(f.width).value, 50, 1e-9);
+    EXPECT_EQ(r.value().moved.size(), 2u);
+    EXPECT_TRUE(r.value().dropped.empty());
+    const auto report = f.b.solve();
+    EXPECT_TRUE(report.converged);
+    EXPECT_EQ(report.dof, 0);
+    EXPECT_EQ(report.status, "определено");
+    expectSatisfied(f.b);
+    // The height is the second dimension (distance p1-p2 = 20).
+    for (Id c = 1; c <= static_cast<Id>(f.b.sketch().constraint_count()); ++c) {
+        const auto& info = f.b.sketch().constraint(c);
+        if (info.kind == bendcore::sketch2d::ConstraintKind::Distance && c != f.width) f.b.sketch().set_constraint_value(c, 30);
+    }
+    ASSERT_TRUE(f.b.solve().converged);
+    EXPECT_NEAR(profileArea(f.b), 1500, 1e-8);
+}
+
+TEST(SketchStretch, SelectingEveryVertexIsAMove) {
+    // All four vertices by (7, -3): the shape moves as a whole, the dimensions stay, the area stays 800.
+    Rect f;
+    ASSERT_TRUE(f.b.solve().converged);
+    auto r = stretchPoints(f.b, {f.p0, f.p1, f.p2, f.p3}, {7, -3});
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    expectPoint(f.b, f.p0, 7, -3);
+    expectPoint(f.b, f.p1, 47, -3);
+    expectPoint(f.b, f.p2, 47, 17);
+    expectPoint(f.b, f.p3, 7, 17);
+    EXPECT_TRUE(r.value().valueChanges.empty());
+    EXPECT_NEAR(profileArea(f.b), 800, 1e-8);
+    EXPECT_EQ(f.b.solve().dof, 0);
+    expectPoint(f.b, f.p0, 7, -3);  // the fixed corner moved with the rest
+}
+
+TEST(SketchStretch, TriangleApexStretchesTheHypotenuse) {
+    // (0,0), (30,0), (0,40); the apex moves to (0,50): hypotenuse sqrt(30^2 + 50^2) = 58.310, area 0.5*30*50 = 750.
+    BoundSketch b;
+    auto& s = b.sketch();
+    const Id p0 = fixedPoint(b, 0, 0), p1 = s.add_point(30, 0), p2 = s.add_point(0, 40);
+    b.addLine(p0, p1);
+    b.addLine(p1, p2);
+    b.addLine(p2, p0);
+    s.constrain_horizontal(p0, p1);
+    s.constrain_vertical(p0, p2);
+    s.constrain_distance(p0, p1, 30);
+    const Id height = s.constrain_distance(p0, p2, 40);
+    ASSERT_EQ(b.solve().dof, 0);
+    auto r = stretchPoints(b, {p2}, {0, 10});
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_NEAR(gap(b, p1, p2), std::sqrt(30.0 * 30.0 + 50.0 * 50.0), 1e-9);
+    EXPECT_NEAR(profileArea(b), 750, 1e-8);
+    EXPECT_NEAR(s.constraint(height).value, 50, 1e-9);
+    ASSERT_EQ(r.value().valueChanges.size(), 1u);
+    EXPECT_NEAR(r.value().valueChanges[0].offset, 10, 1e-9);
+    EXPECT_NEAR(r.value().valueChanges[0].factor, 1.0, 0);
+    EXPECT_EQ(b.solve().dof, 0);
+    expectSatisfied(b);
+}
+
+TEST(SketchStretch, AnAngleDimensionTakesTheMeasuredValue) {
+    // Lines (0,0)-(10,0) and (0,0)-(0,10) at 90 degrees; the end of the second moves by (10, 0): 45 degrees.
+    BoundSketch b;
+    auto& s = b.sketch();
+    const Id o = fixedPoint(b, 0, 0), a = fixedPoint(b, 10, 0), c = s.add_point(0, 10);
+    const auto l1 = b.addLine(o, a), l2 = b.addLine(o, c);
+    const Id angle = s.constrain_angle(b.entity(l1).line, b.entity(l2).line, 90);
+    ASSERT_TRUE(b.solve().converged);
+    auto r = stretchPoints(b, {c}, {10, 0});
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_NEAR(s.constraint(angle).value, 45, 1e-9);  // atan2(10, 10)
+    ASSERT_EQ(r.value().valueChanges.size(), 1u);
+    EXPECT_NEAR(r.value().valueChanges[0].offset, -45, 1e-9);
+    EXPECT_TRUE(b.solve().converged);
+    expectSatisfied(b);
+}
+
+TEST(SketchStretch, ARelationThatWouldBreakRejectsTheStretchAndLeavesTheSketch) {
+    // A horizontal segment: moving an end up by 5 breaks `horizontal`. Rejected without changes; without
+    // relations the relation is removed (counted) and the end moves.
+    BoundSketch b;
+    auto& s = b.sketch();
+    const Id a = fixedPoint(b, 0, 0), e = s.add_point(20, 0);
+    b.addLine(a, e);
+    s.constrain_horizontal(a, e);
+    s.constrain_distance(a, e, 20);
+    ASSERT_TRUE(b.solve().converged);
+    const std::size_t constraints = s.constraint_count();
+    auto bad = stretchPoints(b, {e}, {0, 5});
+    ASSERT_FALSE(bad.ok());
+    EXPECT_NE(bad.error().message.find("horizontal"), std::string::npos) << bad.error().message;
+    EXPECT_NE(bad.error().message.find("without relations"), std::string::npos) << bad.error().message;
+    expectPoint(b, e, 20, 0);
+    EXPECT_EQ(s.constraint_count(), constraints);
+    auto ok = stretchPoints(b, {e}, {0, 5}, false);
+    ASSERT_TRUE(ok.ok()) << ok.error().message;
+    EXPECT_EQ(ok.value().dropped.size(), 2u);  // horizontal and the distance both touch the end
+    expectPoint(b, e, 20, 5);
+    std::size_t live = 0;
+    for (Id c = 1; c <= static_cast<Id>(s.constraint_count()); ++c) live += s.constraint(c).removed ? 0 : 1;
+    EXPECT_EQ(live, 0u);
+}
+
+TEST(SketchStretch, WithoutRelationsTheConstraintsOfTheSelectionAreRemoved) {
+    // Rectangle, right vertices by (10, 0) without relations: the five constraints that touch p1 or p2 go
+    // (horizontal p0-p1, vertical p1-p2, horizontal p2-p3, the two distances); only vertical p3-p0 is left.
+    Rect f;
+    ASSERT_TRUE(f.b.solve().converged);
+    auto r = stretchPoints(f.b, {f.p1, f.p2}, {10, 0}, false);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_EQ(r.value().dropped.size(), 5u);
+    std::size_t live = 0;
+    for (Id c = 1; c <= static_cast<Id>(f.b.sketch().constraint_count()); ++c) live += f.b.sketch().constraint(c).removed ? 0 : 1;
+    EXPECT_EQ(live, 1u);
+    EXPECT_NEAR(profileArea(f.b), 1000, 1e-8);
+}
+
+TEST(SketchStretch, ACircleWithOnlyItsCentreSelectedMoves) {
+    // Centre (10, 5) by (20, 0): centre (30, 5), radius 5 (and its dimension) unchanged.
+    BoundSketch b;
+    auto& s = b.sketch();
+    const Id c = s.add_point(10, 5);
+    const auto circle = b.addCircle(c, 5);
+    const Id radius = s.constrain_radius_of(b.entity(circle).geo, 5);
+    s.constrain_fix(c);
+    ASSERT_TRUE(b.solve().converged);
+    auto r = stretchPoints(b, {c}, {20, 0});
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    expectPoint(b, c, 30, 5);
+    EXPECT_NEAR(s.circle(b.entity(circle).circle).radius, 5, 1e-12);
+    EXPECT_NEAR(s.constraint(radius).value, 5, 1e-12);
+    EXPECT_TRUE(r.value().valueChanges.empty());
+    // The fixing follows the centre: solving keeps it there.
+    ASSERT_TRUE(b.solve().converged);
+    expectPoint(b, c, 30, 5);
+}
+
+TEST(SketchStretch, ArcsAreMovedWholeOrNotAtAll) {
+    BoundSketch b;
+    auto& s = b.sketch();
+    const Id c = s.add_point(0, 0), p = s.add_point(10, 0), q = s.add_point(0, 10);
+    const auto arc = b.addArc(c, p, q, true);
+    auto partial = stretchPoints(b, {p}, {1, 0});
+    ASSERT_FALSE(partial.ok());
+    EXPECT_NE(partial.error().message.find("arc"), std::string::npos) << partial.error().message;
+    expectPoint(b, p, 10, 0);
+    auto whole = stretchPoints(b, {c, p, q}, {3, 4});
+    ASSERT_TRUE(whole.ok()) << whole.error().message;
+    expectPoint(b, p, 13, 4);
+    EXPECT_NEAR(s.arc_sweep(b.entity(arc).arc), kPi / 2, 1e-12);
+}
+
+TEST(SketchStretch, SplinePolesStretchTheCurve) {
+    // Moving the second pole of a cubic Bezier changes its length; the others stay.
+    BoundSketch b;
+    const std::array<Point2, 4> poles{Point2{0, 0}, Point2{10, 20}, Point2{20, -20}, Point2{30, 0}};
+    const auto sp = addBezier(b, poles, false);
+    const auto& d = b.sketch().bspline(b.entity(sp).geo.id);
+    const double before = splineLength(b, sp);
+    auto r = stretchPoints(b, {d.poles[1]}, {0, 10});
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    expectPoint(b, d.poles[1], 10, 30);
+    expectPoint(b, d.poles[0], 0, 0);
+    const std::array<Point2, 4> moved{poles[0], Point2{10, 30}, poles[2], poles[3]};
+    double expected = 0;
+    Point2 prev = bezier(moved, 0);
+    for (int i = 1; i <= 4000; ++i) {
+        const Point2 x = bezier(moved, i / 4000.0);
+        expected += std::hypot(x.x - prev.x, x.y - prev.y);
+        prev = x;
+    }
+    EXPECT_NEAR(splineLength(b, sp), expected, 1e-4);
+    EXPECT_GT(splineLength(b, sp), before);
+    EXPECT_EQ(r.value().modified, (std::vector<SketchEntityId>{sp}));
+}
+
+TEST(SketchStretch, RejectsDegenerateInput) {
+    Rect f;
+    EXPECT_FALSE(stretchPoints(f.b, {}, {1, 0}).ok());
+    EXPECT_FALSE(stretchPoints(f.b, {f.p1}, {0, 0}).ok());
+    EXPECT_FALSE(stretchPoints(f.b, {f.p1}, {std::nan(""), 0}).ok());
+    EXPECT_FALSE(stretchPoints(f.b, {99}, {1, 0}).ok());
+    EXPECT_FALSE(stretchPoints(f.b, {-1}, {1, 0}).ok());
+    f.b.sketch().remove_constraint(f.width);
+    f.b.removeEntity(f.bottom);
+    f.b.removeEntity(f.left);
+    f.b.sketch().remove(bendcore::sketch2d::point_geo(f.p0));
+    EXPECT_FALSE(stretchPoints(f.b, {f.p0}, {1, 0}).ok());
+}
