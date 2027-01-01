@@ -354,7 +354,7 @@ export function drawingRibbon(t: Translate, s: DrawingRibbonState, a: DrawingRib
         {
           id: 'centers',
           label: t('ribbon.group.centers'),
-          items: [tool('centerMark'), tool('centerAxis'), tool('centerPitch'), tool('centerHide'), tool('areaHatch')],
+          items: [tool('centerMark'), tool('centerAxis'), tool('centerPitch'), tool('centerHide'), tool('areaHatch'), tool('sectionHatch')],
         },
       ],
     },

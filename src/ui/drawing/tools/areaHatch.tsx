@@ -2,12 +2,13 @@
 // vertices of a free contour.
 
 import React from 'react';
+import { HATCH_MATERIALS } from '../documentSettings';
 import { addOutlinePoint, emptyOutline, viewAt } from '../sheetGeometry';
 import type { HatchMaterial, Point } from '../../../wasm/bendcore_drawing_api.mjs';
 import type { ToolContext, ToolDef } from './toolTypes';
 import type { MessageKey } from '../../app/i18n';
 
-const MATERIALS = ['', 'metal', 'nonmetal', 'wood', 'glass', 'concrete', 'liquid'] as const;
+const MATERIALS = ['', ...HATCH_MATERIALS] as const;
 
 /** Angle, pitch and material typed in the panel as the options of the kernel call. */
 function hatchOptions(ctx: ToolContext) {

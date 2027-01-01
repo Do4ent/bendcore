@@ -395,6 +395,19 @@ export class DrawingHandle {
     return this.#call('setAreaHatch', sheet, id, text(changes));
   }
 
+  /**
+   * Manual hatching of the figure of a section (format v9): spec { id?, target?: 'view' | 'seed' | 'part', at?: [x, y] (seed: a sheet
+   * point inside a figure), part?, angle?, spacing?, shift?, material?, hatched?, layer? }. Returns { id }.
+   */
+  addSectionHatch(sheet, view, spec) {
+    return this.#call('addSectionHatch', sheet, view, text(spec));
+  }
+
+  /** Changes a section hatching: { angle, spacing, shift, material, hatched, layer } (null - automatic). Removal: removeAnnotation. */
+  setSectionHatch(sheet, id, changes) {
+    return this.#call('setSectionHatch', sheet, id, text(changes));
+  }
+
   setHoleTable(sheet, id, changes) {
     return this.#call('setHoleTable', sheet, id, text(changes));
   }

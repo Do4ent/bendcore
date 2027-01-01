@@ -117,7 +117,7 @@ detail}` с кодом ошибки ядра (`InvalidInput`, `ParseError`, `Ope
 | `setView(sheet, view, {balloonLine})` | линия полок позиций вида: `auto` (справа, иначе слева, сверху, снизу), `right`, `left`, `above`, `below` |
 | `setView(sheet, view, {bearings, bearingSymbol})` | подшипники качения в разрезе через ось — условно по ГОСТ 2.420 (по умолчанию `true`); символ `diagonals` (контур с диагоналями) или `rollingElement` (контур с окружностью тела качения) |
 | `setView(sheet, view, {fasteners, springs})` | упрощённое изображение крепежа сборки (болты, винты, гайки, шайбы, штифты; ГОСТ 2.315) и пружин сжатия (ГОСТ 2.401) вместо линий модели; по умолчанию `false`; на виде изображаются детали, видимые на нём, в разрезе — с осью в секущей плоскости (не штрихуются); флажки «упрощённое изображение крепежа» и «пружины по ГОСТ 2.401» (`view-fasteners`, `view-springs`) в свойствах вида сборки; формат файла v6 (`docs/drawing/ANNOTATIONS.md`, «Крепёж и пружины») |
-| `setView(sheet, view, {hatchMaterial})` | обозначение материала в сечениях вида по ГОСТ 2.306, табл. 1: `metal`, `nonmetal`, `wood`, `glass`, `concrete`, `liquid` или `null` — по материалу детали; `describe()` вида — `hatchMaterial` и у разреза `hatchMaterialsShown` (обозначения, выведенные на виде) |
+| `setView(sheet, view, {hatchMaterial})` | обозначение материала в сечениях вида по ГОСТ 2.306, табл. 1: `metal`, `nonmetal`, `wood`, `glass`, `concrete`, `liquid`, `stone`, `ceramic`, `soil` или `null` — по материалу детали; `describe()` вида — `hatchMaterial` и у разреза `hatchMaterialsShown` (обозначения, выведенные на виде) |
 | `setSettings({zones: {enabled, fieldLength}})` | разметка зон на полях листов (ГОСТ 2.104, ISO 5457), длина поля 25…75 мм; после каждого обновления зоны номеров позиций записываются в графу «Зона» спецификации (`specification().sections[].items[].zone`); `describe().zones`; правка, отменяется |
 | `setSheet(id, {format, multiplier})` | формат листа: основной `A0`…`A4` и кратность табл. 2 ГОСТ 2.301 (`A4` × 3…9 и т. д.; недопустимая — ошибка «GOST 2.301 has no format»); в оформлении ISO — удлинённый формат ISO 5457 |
 | `arrangeBalloons(sheet, view?)` | «Разнести позиции»: ручные позиции листа (или вида) — `arranged`, их полки ставятся вместе с автоматическими позициями вида на одну линию (`DrawingDocument::arrangeBalloons`); результат `{arranged, views: [{view, line, ordered, crossings}]}` |
@@ -227,6 +227,25 @@ detail}` с кодом ошибки ядра (`InvalidInput`, `ParseError`, `Ope
 `tools/areaHatch.tsx`, `tools/registry.ts`, `tools/toolTypes.ts`, `sheetGeometry.ts` (`CENTER_PICKS`, `CENTER_RANGE`),
 `drawingRibbon.ts`, значки `center-*`/`area-hatch` в `icons/cad.ts`, тексты `drawing.tool.center*`/`drawing.help.*`/`drawing.center.*`/
 `drawing.hatch.*` и `ribbon.tip.tool.*`, сообщения ядра `kernel.msg.w21c*`.
+
+### Штриховка разреза (формат v9)
+
+Инструмент «Штриховка разреза» (`tool-sectionHatch`, вкладка «Обозначения», группа «Осевые и штриховка») задаёт угол,
+шаг (1…10 мм), сдвиг (мм листа) и обозначение материала фигуры вида-разреза или сечения; пустое поле — автоматическое
+значение. Цель: «фигуре под щелчком» (затравка привязана к элементу модели, элемент следует за моделью) или «всем
+фигурам вида»; флажок «Не штриховать» оставляет контур без штриховки. Щелчок вне вида-разреза сообщает причину и ничего
+не меняет. Поля панели: `section-hatch-target|angle|spacing|shift|material|off`. Панель листа перечисляет элементы
+(`section-hatch-<id>`, `data-state`, `data-regions`) с кнопкой удаления; у вида-разреза флажок «Зачернять узкие
+сечения» (`view-blacken`) ставит порог 2 мм (`setView(..., {blackenBelow})`). В списке обозначений материала вида и
+элементов — новые `stone`, `ceramic`, `soil` (`HATCH_MATERIALS`).
+JS-интерфейс: `addSectionHatch(sheet, view, spec)`, `setSectionHatch(sheet, id, changes)` (удаление —
+`removeAnnotation`), `describe().sheets[].sectionHatches[]` (`state`, `regions`), `describe().sheets[].views[].blackenBelow`,
+`shift` у `areaHatches[]`. Ядро — `src/wasm/drawing/section_hatches.cpp`. Файлы интерфейса: `tools/sectionHatch.tsx`,
+`tools/registry.ts`, `tools/toolTypes.ts`, `sheetGeometry.ts`, `SheetCanvas.tsx`, `drawingRibbon.ts`, `DrawingEditorApp.tsx`,
+значок `section-hatch`, тексты `drawing.sectionHatch.*`, `drawing.help.sectionHatch.*`, `drawing.hatchMaterial.stone|ceramic|soil`,
+`drawing.blackenBelow*`, `ribbon.tip.tool.sectionHatch`, сообщения ядра `kernel.msg.a1s*`. Проверки: Jest `tools.test.tsx`,
+`sheetFormats.test.ts`, `icons.test.ts`, узловой `tests/wasm/drawing_sections.test.mjs`, Playwright
+`tests/e2e-drawing/sections_level2.spec.ts`.
 
 **Таблицы, обозначения отверстий, общие допуски, координатные размеры от начала.** Группа «Таблицы» ленты: «Таблица
 отверстий» (весь вид), «Таблица отверстий по грани» (`tool-holeTable`: первое ребро — грань входа, второе

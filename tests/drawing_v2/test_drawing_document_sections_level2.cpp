@@ -13,13 +13,21 @@
 #include <TopoDS.hxx>
 #include <gtest/gtest.h>
 
+#include <bendcore/drawing_v2/export.hpp>
+#include <bendcore/drawing_v2/sheet_items.hpp>
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
 #include <cmath>
+#include <functional>
+#include <filesystem>
 
 using namespace bendcore::drawing_v2;
 using namespace bendcore::drawing_v2::document;
 using bendcore::drawing_v2::views::Vec3;
 using namespace bendcore::modeling;
 using namespace bendcore::modeling::testutil;
+using namespace ddtest;
 
 namespace {
 
@@ -38,8 +46,9 @@ FeatureSpec openSketch(const std::string& id, const std::string& plane, SketchDa
 PartDocument bracket() {
     PartDocument doc(partRegistry());
     setVar(doc, "t", 6);
+    setVar(doc, "Hw", 80);
     add(doc, {"Box", "Base", "", {{"length", "100"}, {"width", "60"}, {"height", "10"}}, {}, {}, false});
-    add(doc, {"Box", "Wall", "", {{"length", "10"}, {"width", "60"}, {"height", "80"}}, {}, {}, false});
+    add(doc, {"Box", "Wall", "", {{"length", "10"}, {"width", "60"}, {"height", "Hw"}}, {}, {}, false});
     SketchBuilder sb;
     sb.line(sb.point("10", "60", true), sb.point("80", "10", true));
     add(doc, openSketch("RibLine", "XZ", sb.build(), "-30"));
@@ -98,4 +107,327 @@ TEST(SectionsLevel2Doc, RibSideFacesIdentifyTheRibRegionOfALongitudinalSection) 
         EXPECT_NEAR(a, 1750.0, 1e-6);
     }
     EXPECT_NEAR(sec.value().sectionArea - 1750.0, 1700.0, 1e-6);
+}
+
+namespace {
+
+ViewDef view(const std::string& id, ViewKind kind) {
+    ViewDef v;
+    v.id = id;
+    v.kind = kind;
+    v.hidden = false;
+    return v;
+}
+
+// Section y = 30 of the bracket (plane of the rib) on a sheet 1:1: view F (front) and S (section).
+DrawingDocument sectionSheet(const TrueTypeFont* font) {
+    DrawingDocument d;
+    d.setFont(font);
+    SheetDef sd;
+    sd.id = "S1";
+    sd.format = {GostFormat::A3, 1, Orientation::Landscape};
+    sd.scale = views::ScaleRatio{1, 1};
+    ViewDef f = view("F", ViewKind::Base);
+    ViewDef t = view("T", ViewKind::Projected);
+    t.parent = "F";
+    t.side = views::SheetSide::Below;
+    ViewDef sec = view("S", ViewKind::Section);
+    sec.toward = {0, -1, 0};
+    sec.right = {1, 0, 0};
+    sec.planePoint = {0, 30, 0};
+    sec.markView = "T";
+    sec.centerLines = false;
+    sd.views = {f, t, sec};
+    d.sheets().push_back(std::move(sd));
+    return d;
+}
+
+std::vector<const Hatch*> hatchesOf(const std::vector<Drawing>& sheets) {
+    std::vector<const Hatch*> out;
+    for (const Entity& e : sheets[0].entities())
+        if (const auto* h = std::get_if<Hatch>(&e.geometry)) out.push_back(h);
+    return out;
+}
+
+}  // namespace
+
+// Manual hatching of a section figure (A1a): whole view, region of a seed point, part; the items follow the model, go dangling with
+// a reason, and the export carries them. References: figure = 3450 mm2 (P1).
+TEST(SectionsLevel2Doc, ManualSectionHatchingFollowsTheModel) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    PartDocument part = bracket();
+    ASSERT_TRUE(part.rebuild().failed.empty());
+    ModelSnapshot m = snapshotPart(part, ModelProperties{}).value();
+    DrawingDocument d = sectionSheet(font);
+    SectionHatchItem all;
+    all.id = "SH1";
+    all.view = "S";
+    all.angleDeg = 30.0;
+    all.spacing = 4.0;
+    all.shift = 1.0;
+    d.sheets()[0].sectionHatches.push_back(all);
+    views::ViewCache cache;
+    auto rep = d.update(m, cache);
+    ASSERT_TRUE(rep.ok()) << rep.error().message;
+    const ComputedView& cv = d.computedSheets().at(0).views.at(2);
+    ASSERT_TRUE(cv.section);
+    EXPECT_NEAR(cv.section->sectionArea, 3450.0, 1e-6);
+    ASSERT_EQ(d.computedSheets().at(0).sectionHatches.size(), 1u);
+    ASSERT_TRUE(d.computedSheets().at(0).sectionHatches[0]);
+    EXPECT_EQ(d.computedSheets().at(0).sectionHatches[0]->regions, std::vector<std::size_t>{0});
+    auto sheets = d.render(font);
+    ASSERT_TRUE(sheets.ok()) << sheets.error().message;
+    auto hs = hatchesOf(sheets.value());
+    ASSERT_EQ(hs.size(), 1u);
+    EXPECT_DOUBLE_EQ(hs[0]->angleDeg, 30.0);
+    EXPECT_DOUBLE_EQ(hs[0]->spacing, 4.0);
+    EXPECT_DOUBLE_EQ(hs[0]->phase, 1.0);
+    // Without the item the hatching is automatic: 45 degrees, the pitch by the area (sqrt(3450) / 10 = 5.87 -> 6.0).
+    DrawingDocument plain = sectionSheet(font);
+    ASSERT_TRUE(plain.update(m, cache).ok());
+    auto plainSheets = plain.render(font);
+    ASSERT_TRUE(plainSheets.ok());
+    auto ph = hatchesOf(plainSheets.value());
+    ASSERT_EQ(ph.size(), 1u);
+    EXPECT_DOUBLE_EQ(ph[0]->angleDeg, 45.0);
+    EXPECT_DOUBLE_EQ(ph[0]->spacing, 6.0);
+    EXPECT_DOUBLE_EQ(ph[0]->phase, 0.0);
+
+    // Export: the lines of the hatching in the DXF have the direction 30 degrees and lie on the layer HATCH.
+    const std::string dir = dv2test::outPath("sections_level2_doc");
+    std::filesystem::create_directories(dir);
+    const std::string dxf = dir + "/manual_hatch.dxf";
+    ASSERT_TRUE(saveToFile(dxf, writeDxf(sheets.value()[0]).value()).ok());
+    const DxfContent content = readDxf(dxf);
+    int hatchLines = 0;
+    for (const auto& l : content.lines) {
+        if (l.layer != "HATCH") continue;
+        ++hatchLines;
+        double a = std::atan2(l.y1 - l.y0, l.x1 - l.x0) * 180.0 / 3.14159265358979323846;
+        a = std::fmod(std::fmod(a, 180.0) + 180.0, 180.0);
+        EXPECT_NEAR(a, 30.0, 1e-3);
+    }
+    EXPECT_GT(hatchLines, 10);
+    auto svg = writeSvg(sheets.value()[0], SvgOptions{});
+    ASSERT_TRUE(svg.ok());
+    auto svgPlain = writeSvg(plainSheets.value()[0], SvgOptions{});
+    ASSERT_TRUE(svgPlain.ok());
+    EXPECT_NE(svg.value(), svgPlain.value());
+    auto pdf = writePdf(sheets.value()[0], PdfOptions{});
+    ASSERT_TRUE(pdf.ok());
+    EXPECT_EQ(pdf.value().rfind("%PDF-", 0), 0u);
+
+    // A later item wins: the region is left without hatching (the outline stays).
+    SectionHatchItem off;
+    off.id = "SH2";
+    off.view = "S";
+    off.target = SectionHatchTarget::Part;
+    off.part = 0;
+    off.hatched = false;
+    d.sheets()[0].sectionHatches.push_back(off);
+    ASSERT_TRUE(d.update(m, cache).ok());
+    auto noHatch = d.render(font);
+    ASSERT_TRUE(noHatch.ok());
+    EXPECT_TRUE(hatchesOf(noHatch.value()).empty());
+    // A part that the section does not have: dangling with a reason.
+    d.sheets()[0].sectionHatches[1].part = 3;
+    rep = d.update(m, cache);
+    ASSERT_TRUE(rep.ok());
+    EXPECT_FALSE(d.computedSheets().at(0).sectionHatches[1].has_value());
+    EXPECT_FALSE(rep.value().dangling.empty());
+
+    // Seed: a point of the model (vertex 0, 0, 0) and an offset into the figure; the item follows the model.
+    d.sheets()[0].sectionHatches.pop_back();
+    SectionHatchItem seeded;
+    seeded.id = "SH3";
+    seeded.view = "S";
+    seeded.target = SectionHatchTarget::Seed;
+    seeded.seed = AreaHatchSeed{anchorOn(m, bendcore::modeling::ElementKind::Vertex, vertexAt(m, {0, 0, 0}), annotations::AnchorKind::Point), {5, 3}};
+    seeded.material = views::HatchMaterial::Stone;
+    d.sheets()[0].sectionHatches.push_back(seeded);
+    ASSERT_TRUE(d.update(m, cache).ok());
+    ASSERT_TRUE(d.computedSheets().at(0).sectionHatches[1]);
+    EXPECT_EQ(d.computedSheets().at(0).sectionHatches[1]->regions, std::vector<std::size_t>{0});
+    // The wall grows 80 -> 90: the area of the figure follows (+10 * 10), the item stays.
+    setVar(part, "Hw", 90);
+    ASSERT_TRUE(part.rebuild().failed.empty());
+    m = snapshotPart(part, ModelProperties{}).value();
+    rep = d.update(m, cache);
+    ASSERT_TRUE(rep.ok()) << rep.error().message;
+    EXPECT_NEAR(d.computedSheets().at(0).views.at(2).section->sectionArea, 3550.0, 1e-6);
+    ASSERT_TRUE(d.computedSheets().at(0).sectionHatches[1]);
+    // The seed outside the figure: dangling, the reason is reported.
+    d.sheets()[0].sectionHatches[1].seed->offset = {90, 70};
+    rep = d.update(m, cache);
+    ASSERT_TRUE(rep.ok());
+    EXPECT_FALSE(d.computedSheets().at(0).sectionHatches[1].has_value());
+    EXPECT_FALSE(rep.value().dangling.empty());
+}
+
+// Blackened narrow section (A1a): a plate 100 x 60 x 1.5 cut through the middle at 1:1 is 1.5 mm wide, below the threshold 2 mm: filled
+// (fills add up to 150 mm2), no hatching; the threshold is off by default; a view without a section cannot have a threshold.
+TEST(SectionsLevel2Doc, NarrowPlateIsFilledAndTheThresholdIsValidated) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    PartDocument plate(partRegistry());
+    add(plate, {"Box", "Plate", "", {{"length", "100"}, {"width", "60"}, {"height", "1.5"}}, {}, {}, false});
+    ASSERT_TRUE(plate.rebuild().failed.empty());
+    const ModelSnapshot m = snapshotPart(plate, ModelProperties{}).value();
+    views::ViewCache cache;
+    for (bool blacken : {false, true}) {
+        DrawingDocument d = sectionSheet(font);
+        if (blacken) d.sheets()[0].views[2].blackenBelow = 2.0;
+        auto rep = d.update(m, cache);
+        ASSERT_TRUE(rep.ok()) << rep.error().message;
+        EXPECT_NEAR(d.computedSheets().at(0).views.at(2).section->sectionArea, 150.0, 1e-6);
+        auto sheets = d.render(font);
+        ASSERT_TRUE(sheets.ok()) << sheets.error().message;
+        double fills = 0;
+        for (const Entity& e : sheets.value()[0].entities())
+            if (const auto* f = std::get_if<SolidFill>(&e.geometry); f && e.layer == "HATCH") {
+                double a = 0;
+                for (std::size_t i = 0; i < f->points.size(); ++i) {
+                    const auto& p = f->points[i];
+                    const auto& q = f->points[(i + 1) % f->points.size()];
+                    a += p.x * q.y - q.x * p.y;
+                }
+                fills += std::abs(a) / 2;
+            }
+        EXPECT_EQ(hatchesOf(sheets.value()).empty(), blacken);
+        if (blacken) EXPECT_NEAR(fills, 150.0, 1e-6);
+        else EXPECT_EQ(fills, 0.0);
+    }
+    // At 2:1 the width on the sheet is 3 mm: hatched.
+    DrawingDocument big = sectionSheet(font);
+    big.sheets()[0].scale = views::ScaleRatio{2, 1};
+    big.sheets()[0].views[2].scale = views::ScaleRatio{2, 1};  // a section without a side has its own scale
+    big.sheets()[0].views[2].blackenBelow = 2.0;
+    ASSERT_TRUE(big.update(m, cache).ok());
+    auto bigSheets = big.render(font);
+    ASSERT_TRUE(bigSheets.ok());
+    EXPECT_FALSE(hatchesOf(bigSheets.value()).empty());
+    EXPECT_DOUBLE_EQ(big.computedSheets().at(0).views.at(2).sheetView.scale, 2.0);
+    // A threshold outside 0.5...10, or on a view that is not a section.
+    DrawingDocument bad = sectionSheet(font);
+    bad.sheets()[0].views[2].blackenBelow = 20.0;
+    EXPECT_FALSE(bad.validate().ok());
+    bad.sheets()[0].views[2].blackenBelow = 2.0;
+    bad.sheets()[0].views[0].blackenBelow = 2.0;
+    EXPECT_FALSE(bad.validate().ok());
+}
+
+// The format (A1a): one number for the stage; the keys are written only when set and refused in an older file.
+TEST(SectionsLevel2Doc, FormatKeysAreWrittenOnlyWhenSetAndRefusedInOlderFiles) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    EXPECT_GE(DrawingDocument::kFormatVersion, DrawingDocument::kFmtSectionsStage);
+    DrawingDocument d = sectionSheet(font);
+    const std::string plainText = d.toJson().value();
+    for (const char* key : {"sectionHatches", "blackenBelow", "shift"}) EXPECT_EQ(plainText.find(key), std::string::npos) << key;
+    auto plain = nlohmann::json::parse(plainText);
+    EXPECT_EQ(plain["version"], DrawingDocument::kFormatVersion);
+    // Every key of the stage, set.
+    d.sheets()[0].views[2].blackenBelow = 2.0;
+    d.sheets()[0].views[2].hatchMaterial = views::HatchMaterial::Soil;
+    SectionHatchItem h;
+    h.id = "SH1";
+    h.view = "S";
+    h.target = SectionHatchTarget::Part;
+    h.part = 0;
+    h.angleDeg = 30;
+    h.spacing = 3;
+    h.shift = 0.5;
+    h.material = views::HatchMaterial::Ceramic;
+    h.hatched = false;
+    h.layer = "MY_HATCH";
+    d.sheets()[0].sectionHatches.push_back(h);
+    AreaHatchItem a;
+    a.id = "AH1";
+    a.view = "F";
+    a.loop = {{0, 0}, {20, 0}, {20, 10}};
+    a.shift = 1.5;
+    a.material = views::HatchMaterial::Stone;
+    d.sheets()[0].areaHatches.push_back(a);
+    ASSERT_TRUE(d.validate().ok()) << d.validate().error().message;
+    const std::string text = d.toJson().value();
+    auto back = DrawingDocument::fromJson(text);
+    ASSERT_TRUE(back.ok()) << back.error().message;
+    EXPECT_EQ(back.value().toJson().value(), text);
+    const SheetDef& s = back.value().sheets()[0];
+    ASSERT_EQ(s.sectionHatches.size(), 1u);
+    EXPECT_EQ(s.sectionHatches[0].target, SectionHatchTarget::Part);
+    EXPECT_EQ(s.sectionHatches[0].material, views::HatchMaterial::Ceramic);
+    EXPECT_FALSE(s.sectionHatches[0].hatched);
+    EXPECT_EQ(s.sectionHatches[0].layer, "MY_HATCH");
+    EXPECT_EQ(s.areaHatches[0].shift, 1.5);
+    EXPECT_EQ(s.views[2].blackenBelow, 2.0);
+    // A file of the previous version refuses each key and names the version of the stage.
+    const std::string need = std::to_string(DrawingDocument::kFmtSectionsStage);
+    auto old = nlohmann::json::parse(text);
+    old["version"] = DrawingDocument::kFmtSectionsStage - 1;
+    auto refused = DrawingDocument::fromJson(old.dump());
+    ASSERT_FALSE(refused.ok());
+    EXPECT_NE(refused.error().message.find("format version " + need), std::string::npos) << refused.error().message;
+    // Each key alone: the file of the previous version is refused, the file of the stage is read.
+    const std::vector<std::pair<const char*, std::function<void(DrawingDocument&)>>> cases = {
+        {"sectionHatches", [&](DrawingDocument& x) { x.sheets()[0].sectionHatches.push_back(h); }},
+        {"blackenBelow", [](DrawingDocument& x) { x.sheets()[0].views[2].blackenBelow = 2.0; }},
+        {"view material", [](DrawingDocument& x) { x.sheets()[0].views[2].hatchMaterial = views::HatchMaterial::Soil; }},
+        {"area shift", [&](DrawingDocument& x) { AreaHatchItem y = a; y.material.reset(); x.sheets()[0].areaHatches.push_back(y); }},
+        {"area material", [&](DrawingDocument& x) { AreaHatchItem y = a; y.shift.reset(); x.sheets()[0].areaHatches.push_back(y); }},
+    };
+    for (const auto& [what, set] : cases) {
+        DrawingDocument one = sectionSheet(font);
+        set(one);
+        ASSERT_TRUE(one.validate().ok()) << what << ": " << one.validate().error().message;
+        auto j = nlohmann::json::parse(one.toJson().value());
+        ASSERT_TRUE(DrawingDocument::fromJson(j.dump()).ok()) << what;
+        j["version"] = DrawingDocument::kFmtSectionsStage - 1;
+        auto r = DrawingDocument::fromJson(j.dump());
+        ASSERT_FALSE(r.ok()) << what;
+        EXPECT_NE(r.error().message.find("format version " + need), std::string::npos) << what << ": " << r.error().message;
+    }
+    // A file from the future is refused.
+    auto future = nlohmann::json::parse(text);
+    future["version"] = DrawingDocument::kFormatVersion + 1;
+    EXPECT_FALSE(DrawingDocument::fromJson(future.dump()).ok());
+}
+
+// The registry kind "sectionHatches" (A1a): two elements of one view get different ids (freshItemId sees the ids of the kind),
+// sheetItemIds lists both, eraseSheetItem removes one and keeps the other, the view takes both with it, a duplicate id is refused.
+TEST(SectionsLevel2Doc, TwoSectionHatchesOfOneViewGetDifferentIds) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    DrawingDocument d = sectionSheet(font);
+    SheetDef& s = d.sheets()[0];
+    SectionHatchItem first;
+    first.view = "S";
+    first.id = document::freshItemId(d, "SH");
+    s.sectionHatches.push_back(first);
+    SectionHatchItem second = first;
+    second.id = document::freshItemId(d, "SH");
+    EXPECT_NE(first.id, second.id);
+    s.sectionHatches.push_back(second);
+    auto ids = document::sheetItemIds(s);
+    std::sort(ids.begin(), ids.end());
+    EXPECT_EQ(ids, (std::vector<std::string>{first.id, second.id}));
+    EXPECT_TRUE(d.validate().ok()) << d.validate().error().message;
+    // A duplicate id is refused, also against an element of another kind.
+    s.sectionHatches[1].id = first.id;
+    auto dup = d.validate();
+    ASSERT_FALSE(dup.ok());
+    EXPECT_NE(dup.error().message.find("duplicate annotation id"), std::string::npos) << dup.error().message;
+    s.sectionHatches[1].id = second.id;
+    // One goes by its id, the other stays; the view takes the rest with it.
+    EXPECT_EQ(document::eraseSheetItem(s, first.id), 1u);
+    ASSERT_EQ(s.sectionHatches.size(), 1u);
+    EXPECT_EQ(s.sectionHatches[0].id, second.id);
+    EXPECT_EQ(document::eraseSheetItemsOfViews(s, {"S"}), 1u);
+    EXPECT_TRUE(s.sectionHatches.empty());
+    // An element of a view that is not a section is refused.
+    SectionHatchItem wrong = first;
+    wrong.view = "F";
+    s.sectionHatches.push_back(wrong);
+    EXPECT_FALSE(d.validate().ok());
 }

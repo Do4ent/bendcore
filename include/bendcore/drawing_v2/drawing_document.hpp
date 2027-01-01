@@ -417,6 +417,8 @@ struct ViewDef {
     // пусто — по материалу детали (hatchMaterialOf: свойства документа детали, графа «Материал»
     // листа; у сборки — материал каждой детали).
     std::optional<views::HatchMaterial> hatchMaterial;
+    // v9: a figure of a section whose width on the sheet is below this threshold (mm) is filled instead of hatched; empty - off.
+    std::optional<double> blackenBelow;
     // Index into DrawingDocument::models(): the model this view shows (format v4; always 0 while
     // a document holds a single model).
     std::size_t model = 0;
@@ -580,7 +582,26 @@ struct AreaHatchItem {
     double angleDeg = 45.0;
     std::optional<double> spacing;  // mm of the sheet, 1...10; empty - by the area (gostHatchSpacing)
     std::optional<views::HatchMaterial> material;  // empty - metal
+    std::optional<double> shift;  // v9: mm of the sheet along the normal of the hatching lines; empty - 0
     std::string layer;  // empty - the hatching layer HATCH
+};
+
+// v9 (A1a): manual hatching of the figure of a section (docs/drawing/SECTIONS_LEVEL2.md). The target is the whole
+// view, the region of a seed point or the regions of one part (SectionView::regionOwner); the parameters that are
+// empty keep the automatic ones (angle and pitch by GOST 2.306, material of the part). Later items win.
+enum class SectionHatchTarget { View, Seed, Part };
+struct SectionHatchItem {
+    std::string id;
+    std::string view;  // a view of kind Section
+    SectionHatchTarget target = SectionHatchTarget::View;
+    std::optional<AreaHatchSeed> seed;  // Seed: a point of the model + offset in the view plane
+    int part = 0;                       // Part: regionOwner of the regions
+    std::optional<double> angleDeg;
+    std::optional<double> spacing;  // mm of the sheet, 1...10
+    std::optional<double> shift;    // mm of the sheet along the normal of the lines
+    std::optional<views::HatchMaterial> material;
+    bool hatched = true;  // false: the region is not hatched (the outline stays)
+    std::string layer;    // empty - the hatching layer
 };
 
 struct SheetDef {
@@ -605,6 +626,8 @@ struct SheetDef {
     // v8: manual centre lines and the hatching of an area of a view.
     std::vector<CenterItem> centerItems;
     std::vector<AreaHatchItem> areaHatches;
+    // v9: manual hatching of the figures of sections.
+    std::vector<SectionHatchItem> sectionHatches;
     // v5: общие допуски (ГОСТ 30893.1/.2): строка выводится в технических требованиях листа после
     // пунктов technicalRequirements; пусто — без строки.
     std::optional<annotations::GeneralTolerances> generalTolerances;
@@ -693,6 +716,8 @@ struct ComputedView {
     // Обозначение материала фигур сечения по номеру детали области (SectionView::regionOwner;
     // деталь — один элемент). Нет элемента — металл.
     std::vector<views::HatchMaterial> ownerMaterials;
+    // v9: manual hatching of the regions of `section` (by SheetDef::sectionHatches, parallel to section->regions; empty - none).
+    std::vector<views::RegionHatchOverride> hatchOverrides;
     // Auxiliary: поворот относительно ориентации по стрелке (0 — не повернут) и стрелка на parent.
     double rotationDeg = 0.0;
     std::optional<views::ViewArrowGeometry> arrow;
@@ -740,6 +765,11 @@ struct ComputedSheet {
         double spacingMm = 0.0;  // the hatching pitch on the sheet, mm
     };
     std::vector<std::optional<AreaHatchResult>> areaHatches;
+    // By SheetDef::sectionHatches: the indices of the regions of the section the item applies to (SectionView::regions); nullopt - dangling.
+    struct SectionHatchResult {
+        std::vector<std::size_t> regions;
+    };
+    std::vector<std::optional<SectionHatchResult>> sectionHatches;
 };
 
 // Графа таблицы исполнений. Ключи: «designation» — обозначение исполнения; «dim:<лист>/<размер>»
@@ -846,7 +876,12 @@ public:
 
     // v8 - manual centre lines (SheetDef::centerItems), the hatching of an area of a view (SheetDef::areaHatches) and
     // ViewDef::centerSuppressed. The number is the constant kFmtManualCenters (serialization_common.hpp).
-    static constexpr int kFormatVersion = 8;
+    // v9 (kFmtSectionsStage) - the sections of level 2 (docs/drawing/SECTIONS_LEVEL2.md): SectionHatchItem (sheet key
+    // "sectionHatches"), the shift of the hatching (AreaHatchItem::shift), the materials stone, ceramic and soil,
+    // ViewDef::blackenBelow; later steps of the stage add their keys under the same number. One number for the whole stage;
+    // a merge takes the maximum.
+    static constexpr int kFmtSectionsStage = 9;
+    static constexpr int kFormatVersion = kFmtSectionsStage;
 
     // The main model, models()[0].
     ModelLink& model() { return models_.front(); }

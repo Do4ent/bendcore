@@ -244,6 +244,11 @@ std::string setView(std::uint32_t handle, std::string sheetId, std::string viewI
                     v->hatchMaterial = *m;
                 }
             }
+            if (j.contains("blackenBelow")) {
+                // null - off; otherwise the width on the sheet (mm) below which a figure of a section is filled (format v9).
+                if (j.at("blackenBelow").is_null()) v->blackenBelow.reset();
+                else v->blackenBelow = numOr(j, "blackenBelow", 2.0);
+            }
             if (j.contains("bearingSymbol")) {
                 const std::string sym = strOr(j, "bearingSymbol");
                 if (sym == "diagonals") v->bearingSymbol = an::BearingSymbol::Diagonals;

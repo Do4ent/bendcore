@@ -14,7 +14,7 @@ import { translate } from '../../app/i18n';
 import type { MessageKey } from '../../app/i18n';
 import type { PictureView, SheetPicture } from '../../../wasm/bendcore_drawing_api.mjs';
 
-const ALL = ['select', 'dimension', 'chain', 'baseline', 'chamfer', 'arcLength', 'circleDistance', 'ordinate', 'taper', 'slope', 'holeNotes', 'ordinateGroup', 'coordinateTable', 'holeTable', 'roughness', 'tolerance', 'datum', 'balloon', 'thread', 'section', 'localSection', 'detail', 'modelItems', 'centerMark', 'centerAxis', 'centerPitch', 'centerHide', 'areaHatch'];
+const ALL = ['select', 'dimension', 'chain', 'baseline', 'chamfer', 'arcLength', 'circleDistance', 'ordinate', 'taper', 'slope', 'holeNotes', 'ordinateGroup', 'coordinateTable', 'holeTable', 'roughness', 'tolerance', 'datum', 'balloon', 'thread', 'section', 'localSection', 'detail', 'modelItems', 'centerMark', 'centerAxis', 'centerPitch', 'centerHide', 'areaHatch', 'sectionHatch'];
 
 interface Call {
   method: string;
@@ -322,5 +322,27 @@ describe('manual centre lines and area hatching (format v8)', () => {
     TOOLS.areaHatch.onEnter?.(ok.ctx);
     expect(ok.calls[0].method).toBe('addAreaHatch');
     expect(ok.calls[0].args[2]).toMatchObject({ loop: [[10, 10], [60, 10], [60, 40]], angle: 45 });
+  });
+
+  test('section hatching: a click in a section figure sends the seed with the typed values; the whole view and the off flag; other views are refused', () => {
+    const section = { ...view, kind: 'section' } as unknown as PictureView;
+    const params = { ...defaultToolParams('A'), sectionHatchAngle: '30', sectionHatchSpacing: '4', sectionHatchShift: '1,5', sectionHatchMaterial: 'stone' as const };
+    const seed = context({ params });
+    TOOLS.sectionHatch.onSheetClick?.(seed.ctx, [50, 60], section);
+    expect(seed.calls[0]).toEqual({
+      method: 'addSectionHatch',
+      args: ['S1', 'V1', { target: 'seed', at: [50, 60], angle: 30, spacing: 4, shift: 1.5, material: 'stone' }],
+    });
+    const whole = context({ params: { ...defaultToolParams('A'), sectionHatchTarget: 'view' as const, sectionHatchOff: true } });
+    TOOLS.sectionHatch.onSheetClick?.(whole.ctx, [1, 2], section);
+    expect(whole.calls[0]).toEqual({ method: 'addSectionHatch', args: ['S1', 'V1', { target: 'view', hatched: false }] });
+    const other = context({});
+    TOOLS.sectionHatch.onSheetClick?.(other.ctx, [1, 2], { ...view, kind: 'base' } as unknown as PictureView);
+    expect(other.calls).toEqual([]);
+    expect(other.messages).toHaveLength(1);
+    TOOLS.sectionHatch.onSheetClick?.(other.ctx, [1, 2], null);
+    expect(other.messages).toHaveLength(2);
+    render(<div>{TOOLS.sectionHatch.options(seed.ctx)}</div>);
+    expect(screen.getByTestId('section-hatch-material')).toBeTruthy();
   });
 });

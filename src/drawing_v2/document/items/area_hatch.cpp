@@ -24,6 +24,7 @@ void toJson(const SheetDef& s, json& js) {
         }
         jh["spacing"] = h.spacing ? json(*h.spacing) : json(nullptr);
         jh["material"] = h.material ? json(toString(*h.material)) : json(nullptr);
+        if (h.shift) jh["shift"] = *h.shift;  // v9 (kFmtSectionsStage)
         if (!h.layer.empty()) jh["layer"] = h.layer;
         items.push_back(std::move(jh));
     }
@@ -51,8 +52,14 @@ void fromJson(const json& js, SheetDef& s, int version) {
         if (jh.contains("spacing") && !jh.at("spacing").is_null()) h.spacing = num(jh, "spacing", 0);
         if (jh.contains("material") && !jh.at("material").is_null()) {
             const auto m = jh.at("material").is_string() ? hatchMaterialFromString(jh.at("material").get<std::string>()) : std::nullopt;
-            if (!m) fail("unknown hatch material (metal, nonmetal, wood, glass, concrete, liquid)");
+            if (!m) fail("unknown hatch material (metal, nonmetal, wood, glass, concrete, liquid, stone, ceramic, soil)");
+            if (isSectionsStageMaterial(*m) && version < kFmtSectionsStage)
+                fail("this hatch material needs format version " + std::to_string(kFmtSectionsStage));
             h.material = *m;
+        }
+        if (jh.contains("shift") && !jh.at("shift").is_null()) {
+            if (version < kFmtSectionsStage) fail("the shift of hatching needs format version " + std::to_string(kFmtSectionsStage));
+            h.shift = num(jh, "shift", 0.0);
         }
         h.layer = str(jh, "layer");
         s.areaHatches.push_back(std::move(h));
@@ -83,6 +90,7 @@ Status validate(const SheetDef& s, ValidateEnv& env) {
         if (!std::isfinite(h.angleDeg)) return invalid("drawing: area hatching '" + h.id + "': the angle is not finite");
         if (h.spacing && !(*h.spacing >= 1.0 && *h.spacing <= 10.0))
             return invalid("drawing: area hatching '" + h.id + "': the pitch must be 1...10 mm");
+        if (h.shift && !std::isfinite(*h.shift)) return invalid("drawing: area hatching '" + h.id + "': the shift is not finite");
         if (!layerNameOk(h.layer)) return invalid("drawing: area hatching '" + h.id + "': the layer name must be ASCII letters, digits, '_' or '-' (31 characters at most)");
     }
     return okStatus();
@@ -158,7 +166,8 @@ Status render(RenderEnv& e) {
             loops.push_back(std::move(sheet));
         }
         if (auto st = renderRegionHatch(e.d, loops, item.material.value_or(HatchMaterial::Metal), item.angleDeg,
-                                        e.cs.areaHatches[i]->spacingMm, item.layer.empty() ? "HATCH" : item.layer);
+                                        e.cs.areaHatches[i]->spacingMm, item.layer.empty() ? "HATCH" : item.layer,
+                                        item.shift.value_or(0.0));
             !st)
             return Error{st.error().code, "sheet '" + e.cs.id + "', area hatching '" + item.id + "': " + st.error().message};
     }

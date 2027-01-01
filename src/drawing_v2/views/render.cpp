@@ -155,7 +155,8 @@ std::vector<HatchPattern> hatchPatterns(const SectionView& section, double tol) 
 
 Result<double> renderSectionHatch(Drawing& drawing, const SheetView& view,
                                   const SectionView& section, double spacing,
-                                  const RenderOptions& o, const std::vector<HatchMaterial>& materials) {
+                                  const RenderOptions& o, const std::vector<HatchMaterial>& materials,
+                                  const std::vector<RegionHatchOverride>& overrides, std::optional<double> blackenBelowMm) {
     Status st = ensureViewLayers(drawing, o);
     if (!st) return st.error();
     if (section.regions.empty())
@@ -168,36 +169,62 @@ Result<double> renderSectionHatch(Drawing& drawing, const SheetView& view,
     }
     const std::vector<HatchPattern> patterns = hatchPatterns(section);
     for (std::size_t ri = 0; ri < section.regions.size(); ++ri) {
-        const HatchMaterial material = ri < materials.size() ? materials[ri] : HatchMaterial::Metal;
+        const RegionHatchOverride* manual = ri < overrides.size() ? &overrides[ri] : nullptr;
+        if (manual && !manual->hatched) continue;
+        std::string layer = o.hatchLayer;
+        if (manual && !manual->layer.empty()) {
+            layer = manual->layer;
+            if (!drawing.findLayer(layer)) {
+                st = drawing.addLayer(Layer{layer, 8});
+                if (!st) return st.error();
+            }
+        }
+        HatchMaterial material = ri < materials.size() ? materials[ri] : HatchMaterial::Metal;
+        if (manual && manual->material) material = *manual->material;
         // Металлы: 45° к линиям рамки (ГОСТ 2.306, п. 3); смежные детали — встречный наклон
         // или другой шаг (ГОСТ 2.306, п. 4). У сетки неметалла и узоров без наклона встречный
         // наклон не различим — смежная деталь получает другой шаг (×0,6).
         HatchPattern pattern = patterns[ri];
         if (material != HatchMaterial::Metal && std::abs(pattern.angleDeg - 45.0) > 1e-9 && pattern.spacingFactor == 1.0)
             pattern.spacingFactor = 0.6;
-        const double step = std::clamp(spacing * pattern.spacingFactor, 1.0, 10.0);
+        double step = std::clamp(spacing * pattern.spacingFactor, 1.0, 10.0);
+        if (manual) {
+            if (manual->angleDeg) pattern.angleDeg = *manual->angleDeg;
+            if (manual->spacing) step = std::clamp(*manual->spacing, 1.0, 10.0);  // manual pitch: no factor of the pattern
+            if (manual->shift) pattern.shiftMm = *manual->shift;
+        }
         std::vector<std::vector<Point2>> loops;
         for (const auto& loop : section.regions[ri]) {
             std::vector<Point2> l;
             for (const Point2& p : loop) l.push_back(view.toSheet(p));
             loops.push_back(std::move(l));
         }
+        if (blackenBelowMm && thinnestWidth(loops) < *blackenBelowMm) {
+            // A narrow section is filled instead of hatched (format v9).
+            auto parts = convexParts(loops);
+            if (!parts) return parts.error();
+            for (std::vector<Point2>& part : parts.value()) {
+                st = addEntity(drawing, SolidFill{std::move(part)}, layer, LineType::SolidThin);
+                if (!st) return st.error();
+            }
+            continue;
+        }
         auto g = materialHatchGeometry(loops, material, pattern, step);
         if (!g) return g.error();
         for (Hatch& h : g.value().hatches) {
-            st = addEntity(drawing, std::move(h), o.hatchLayer, LineType::SolidThin);
+            st = addEntity(drawing, std::move(h), layer, LineType::SolidThin);
             if (!st) return st.error();
         }
         for (const LineSeg& l : g.value().lines) {
-            st = addEntity(drawing, l, o.hatchLayer, LineType::SolidThin);
+            st = addEntity(drawing, l, layer, LineType::SolidThin);
             if (!st) return st.error();
         }
         for (Polyline& p : g.value().polylines) {
-            st = addEntity(drawing, std::move(p), o.hatchLayer, LineType::SolidThin);
+            st = addEntity(drawing, std::move(p), layer, LineType::SolidThin);
             if (!st) return st.error();
         }
         for (const Circle& c : g.value().dots) {
-            st = addEntity(drawing, c, o.hatchLayer, LineType::SolidThin);
+            st = addEntity(drawing, c, layer, LineType::SolidThin);
             if (!st) return st.error();
         }
     }

@@ -6,7 +6,7 @@
 import type { ReactNode } from 'react';
 import type { Translate } from '../../app/i18n';
 import type { Remote } from '../../worker/wasmClient';
-import type { DrawingHandle, GeometricCharacteristic, PictureView, Point, SheetPicture } from '../../../wasm/bendcore_drawing_api.mjs';
+import type { DrawingHandle, GeometricCharacteristic, HatchMaterial, PictureView, Point, SheetPicture } from '../../../wasm/bendcore_drawing_api.mjs';
 import type { Outline, PickState, Tool } from '../sheetGeometry';
 
 export type DrawingTool = Tool;
@@ -38,7 +38,14 @@ export interface ToolParams {
   hatchMode: 'seed' | 'contour';
   hatchAngle: string;
   hatchSpacing: string;
-  hatchMaterial: '' | 'metal' | 'nonmetal' | 'wood' | 'glass' | 'concrete' | 'liquid';
+  hatchMaterial: '' | HatchMaterial;
+  /** Manual hatching of a section figure (format v9): the figure under the click or the whole view, the typed values (empty - automatic). */
+  sectionHatchTarget: 'seed' | 'view';
+  sectionHatchAngle: string;
+  sectionHatchSpacing: string;
+  sectionHatchShift: string;
+  sectionHatchMaterial: '' | HatchMaterial;
+  sectionHatchOff: boolean;
   /** Model items panel: automatic dimensioning of a view (W2-5). */
   autoOverall: boolean;
   autoHoles: boolean;
@@ -70,6 +77,12 @@ export function defaultToolParams(datumDefault: string): ToolParams {
     hatchAngle: '45',
     hatchSpacing: '',
     hatchMaterial: '',
+    sectionHatchTarget: 'seed',
+    sectionHatchAngle: '',
+    sectionHatchSpacing: '',
+    sectionHatchShift: '',
+    sectionHatchMaterial: '',
+    sectionHatchOff: false,
     autoOverall: true,
     autoHoles: true,
     autoHoleNotes: false,

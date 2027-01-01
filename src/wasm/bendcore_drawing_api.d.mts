@@ -112,6 +112,8 @@ export interface ViewInfo {
   springs: boolean;
   /** Material symbol of the section figures set by hand (ГОСТ 2.306); null — by the part material. */
   hatchMaterial: HatchMaterial | null;
+  /** Format v9: a figure of a section narrower than this width on the sheet (mm) is filled instead of hatched; null - off. */
+  blackenBelow: number | null;
   /** Automatic centre marks and axes hidden by the user in this view (format v8). */
   centerSuppressed: number;
   /** Section views: material symbols drawn (by part or by hand). */
@@ -257,6 +259,8 @@ export interface AreaHatchInfo {
   /** true: a free contour; false: the closed area of a seed point that follows the model. */
   free: boolean;
   spacing: number | null;
+  /** Format v9: mm of the sheet along the normal of the lines; null - 0. */
+  shift: number | null;
   material: HatchMaterial | null;
   layer: string;
   state: 'ok' | 'dangling' | null;
@@ -265,6 +269,37 @@ export interface AreaHatchInfo {
   usedSpacing?: number;
   /** Free contour: its vertices on the sheet (mm); the editor drags them. */
   points?: Point[];
+}
+/** Manual hatching of the figure of a section (format v9). Empty (null) values keep the automatic ones (ГОСТ 2.306). */
+export interface SectionHatchSpec {
+  id?: string;
+  /** Default: 'seed' with `at`, 'part' with `part`, else 'view'. */
+  target?: 'view' | 'seed' | 'part';
+  /** Seed: a point of the sheet (mm) inside a figure of the section. */
+  at?: Point;
+  part?: number;
+  angle?: number | null;
+  spacing?: number | null;
+  shift?: number | null;
+  material?: HatchMaterial | null;
+  hatched?: boolean;
+  layer?: string;
+}
+export interface SectionHatchInfo {
+  id: string;
+  view: string;
+  target: 'view' | 'seed' | 'part';
+  part: number;
+  angle: number | null;
+  spacing: number | null;
+  shift: number | null;
+  material: HatchMaterial | null;
+  /** false: the region is not hatched (the outline stays). */
+  hatched: boolean;
+  layer: string;
+  state: 'ok' | 'dangling' | null;
+  /** Indices of the regions of the section the item applies to. */
+  regions?: number[];
 }
 export interface GeneralTolerancesInfo {
   linear: 'f' | 'm' | 'c' | 'v';
@@ -408,6 +443,8 @@ export interface SheetInfo {
   /** Format v7: manual centre lines and the hatching of an area of a view. */
   centerItems: CenterItemInfo[];
   areaHatches: AreaHatchInfo[];
+  /** Manual hatching of the figures of sections (format v9). */
+  sectionHatches: SectionHatchInfo[];
   generalTolerances: GeneralTolerancesInfo | null;
   underlays: UnderlayInfo[];
   name?: string;
@@ -426,7 +463,7 @@ export interface SheetInfo {
 export type TextFont = 'gost2304' | 'truetype';
 
 /** Graphic symbols of materials in sections, ГОСТ 2.306-68, table 1. */
-export type HatchMaterial = 'metal' | 'nonmetal' | 'wood' | 'glass' | 'concrete' | 'liquid';
+export type HatchMaterial = 'metal' | 'nonmetal' | 'wood' | 'glass' | 'concrete' | 'liquid' | 'stone' | 'ceramic' | 'soil';
 
 /** Zone marking on the sheet margins (ГОСТ 2.104, ISO 5457): field length 25…75 mm. */
 export interface ZoneSettings { enabled: boolean; fieldLength: number }
@@ -663,6 +700,8 @@ export interface ViewSpec {
   springs?: boolean;
   /** setView only: material symbol by hand; null — by the part material. */
   hatchMaterial?: HatchMaterial | null;
+  /** setView only (format v9): width on the sheet (mm) below which a figure of a section is filled; null - off. */
+  blackenBelow?: number | null;
 }
 export interface SheetOptions {
   id?: string;
@@ -753,7 +792,7 @@ export class DrawingHandle {
   addView(sheet: string, spec: ViewSpec): string;
   removeView(sheet: string, view: string): string[];
   moveView(sheet: string, view: string, x: number, y: number): EditResult & { moved: string; group: boolean };
-  setView(sheet: string, view: string, changes: Partial<Pick<ViewSpec, 'scale' | 'position' | 'hidden' | 'centerLines' | 'autoBalloons' | 'detailRadius' | 'balloonLine' | 'bearings' | 'bearingSymbol' | 'fasteners' | 'springs' | 'rotated' | 'hatchMaterial' | 'flatRotation' | 'flatFlip' | 'bendLines' | 'welds'>>): EditResult;
+  setView(sheet: string, view: string, changes: Partial<Pick<ViewSpec, 'scale' | 'position' | 'hidden' | 'centerLines' | 'autoBalloons' | 'detailRadius' | 'balloonLine' | 'bearings' | 'bearingSymbol' | 'fasteners' | 'springs' | 'rotated' | 'hatchMaterial' | 'blackenBelow' | 'flatRotation' | 'flatFlip' | 'bendLines' | 'welds'>>): EditResult;
   addDimension(
     sheet: string,
     view: string,
@@ -816,8 +855,11 @@ export class DrawingHandle {
   setCenterItem(sheet: string, id: string, changes: { radius?: number | null; layer?: string; points?: Point[]; point?: { index: 0 | 1; at: Point } }): EditResult;
   hideCenter(sheet: string, view: string, spec: { at: Point }): EditResult & { hidden: 'mark' | 'axis' };
   showCenters(sheet: string, view?: string): EditResult & { restored: number };
-  addAreaHatch(sheet: string, view: string, spec: { id?: string; at?: Point; loop?: Point[]; angle?: number; spacing?: number | null; material?: HatchMaterial | null; layer?: string }): EditResult & { id: string };
-  setAreaHatch(sheet: string, id: string, changes: { angle?: number; spacing?: number | null; material?: HatchMaterial | null; layer?: string; point?: { index: number; at: Point } }): EditResult;
+  addAreaHatch(sheet: string, view: string, spec: { id?: string; at?: Point; loop?: Point[]; angle?: number; spacing?: number | null; shift?: number | null; material?: HatchMaterial | null; layer?: string }): EditResult & { id: string };
+  setAreaHatch(sheet: string, id: string, changes: { angle?: number; spacing?: number | null; shift?: number | null; material?: HatchMaterial | null; layer?: string; point?: { index: number; at: Point } }): EditResult;
+  /** Manual hatching of the figure of a section (format v9); removal - removeAnnotation. */
+  addSectionHatch(sheet: string, view: string, spec: SectionHatchSpec): EditResult & { id: string };
+  setSectionHatch(sheet: string, id: string, changes: Partial<Omit<SectionHatchSpec, 'id' | 'target' | 'at' | 'part'>>): EditResult;
   setHoleTable(sheet: string, id: string, changes: HoleTableSpec): EditResult;
   undo(): EditResult & { label: string; history: HistoryInfo };
   redo(): EditResult & { label: string; history: HistoryInfo };

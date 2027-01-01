@@ -267,6 +267,23 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
                 for (const assembly_v2::DefinitionId id : model.childOwner)
                     cv.ownerMaterials.push_back(hatchMaterialOf(model.assembly->definition(id).properties.material));
             }
+            if (v.blackenBelow) {
+                // Format v9: narrow figures are filled; fills closer than the minimum gap merge into one black area.
+                std::vector<std::vector<std::vector<Point2>>> narrow;
+                for (const auto& region : cv.section->regions) {
+                    std::vector<std::vector<Point2>> loops;
+                    for (const auto& loop : region) {
+                        std::vector<Point2> l;
+                        for (const Point2& p : loop) l.push_back(cv.sheetView.toSheet(p));
+                        loops.push_back(std::move(l));
+                    }
+                    if (views::thinnestWidth(loops) < *v.blackenBelow) narrow.push_back(std::move(loops));
+                }
+                bool close = false;
+                for (std::size_t a = 0; a < narrow.size() && !close; ++a)
+                    for (std::size_t b = a + 1; b < narrow.size() && !close; ++b) close = views::regionGap(narrow[a], narrow[b]) < views::kBlackenMinGap;
+                if (close) u.report.warnings.push_back(sd.id + "/" + v.id + ": narrow sections are closer than the minimum gap, the fills merge");
+            }
         }
         if (v.kind == ViewKind::Auxiliary) {
             // ГОСТ 2.305, п. 5.4: буква над видом; масштаб — в скобках, если отличается от масштаба

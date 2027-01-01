@@ -17,6 +17,7 @@ add_library(bendcore_drawing_views STATIC
   src/drawing_v2/views/center_manual.cpp
   src/drawing_v2/views/view_regions.cpp
   src/drawing_v2/views/hatch_materials.cpp
+  src/drawing_v2/views/section_blacken.cpp
   src/drawing_v2/views/sheet_layout.cpp
   src/drawing_v2/views/render.cpp
 )

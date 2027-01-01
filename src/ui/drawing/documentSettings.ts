@@ -54,7 +54,7 @@ export function sheetFormatOf(value: string): SheetFormatOption | undefined {
 }
 
 /** Material symbols of sections, GOST 2.306 table 1 (the kernel's views::HatchMaterial). */
-export const HATCH_MATERIALS: readonly HatchMaterial[] = ['metal', 'nonmetal', 'wood', 'glass', 'concrete', 'liquid'];
+export const HATCH_MATERIALS: readonly HatchMaterial[] = ['metal', 'nonmetal', 'wood', 'glass', 'concrete', 'liquid', 'stone', 'ceramic', 'soil'];
 export function isHatchMaterial(v: string): v is HatchMaterial {
   return (HATCH_MATERIALS as readonly string[]).includes(v);
 }

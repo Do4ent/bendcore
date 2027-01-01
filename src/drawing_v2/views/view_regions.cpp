@@ -305,13 +305,13 @@ Result<ViewRegion> regionAtPoint(const std::vector<ViewEdge>& edges, Point2 seed
 }
 
 Status renderRegionHatch(Drawing& drawing, const std::vector<std::vector<Point2>>& sheetLoops, HatchMaterial material,
-                         double angleDeg, double spacing, const std::string& layer) {
+                         double angleDeg, double spacing, const std::string& layer, double shift) {
     if (sheetLoops.empty()) return Status::failure(ErrorCode::InvalidInput, "area hatching: no contour");
     if (!drawing.findLayer(layer)) {
         Status st = drawing.addLayer(Layer{layer, 8});
         if (!st) return st;
     }
-    auto g = materialHatchGeometry(sheetLoops, material, HatchPattern{angleDeg, 1.0}, spacing);
+    auto g = materialHatchGeometry(sheetLoops, material, HatchPattern{angleDeg, 1.0, shift}, spacing);
     if (!g) return g.error();
     for (Hatch& h : g.value().hatches)
         if (Status st = addEntity(drawing, std::move(h), layer, LineType::SolidThin); !st) return st;

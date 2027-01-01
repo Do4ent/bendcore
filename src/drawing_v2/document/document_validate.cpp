@@ -70,6 +70,11 @@ Status DrawingDocument::validate() const {
             }
             if (v.kind != ViewKind::Flat && (v.flatRotation != 0 || v.flatFlip))
                 return invalid("drawing: " + where + ": rotation and flip belong to a flat pattern view");
+            if (v.blackenBelow) {
+                if (v.kind != ViewKind::Section) return invalid("drawing: " + where + ": the blackening of narrow sections belongs to a section view");
+                if (!(*v.blackenBelow >= 0.5 && *v.blackenBelow <= 10.0))
+                    return invalid("drawing: " + where + ": the blackening threshold must be 0.5...10 mm");
+            }
             if (!v.localSections.empty()) {
                 if (v.kind != ViewKind::Base && v.kind != ViewKind::Projected)
                     return invalid("drawing: " + where + ": local sections are made on the base or a projected view");

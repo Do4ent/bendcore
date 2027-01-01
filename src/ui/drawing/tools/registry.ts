@@ -5,6 +5,7 @@
 
 import { balloonTool, threadTool } from './annotationTools';
 import { areaHatchTool } from './areaHatch';
+import { sectionHatchTool } from './sectionHatch';
 import { centerAxisTool, centerHideTool, centerMarkTool, centerPitchTool } from './center';
 import { baselineTool, chainTool, dimensionTool } from './dimensionTools';
 import {
@@ -53,6 +54,7 @@ export const TOOLS: Record<DrawingTool, ToolDef> = {
   centerPitch: centerPitchTool,
   centerHide: centerHideTool,
   areaHatch: areaHatchTool,
+  sectionHatch: sectionHatchTool,
   modelItems: modelItemsTool,
 };
 

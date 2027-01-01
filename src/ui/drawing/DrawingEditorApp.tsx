@@ -1322,6 +1322,22 @@ export default function DrawingEditorApp({
                       </select>
                     </label>
                   )}
+                  {selected.kind === 'section' && (
+                    <label className="dr-check" title={t('drawing.blackenBelowHint')}>
+                      <input
+                        type="checkbox"
+                        data-testid="view-blacken"
+                        checked={selected.blackenBelow != null}
+                        onChange={(e) => {
+                          const blackenBelow = e.target.checked ? 2 : null;
+                          run(t('drawing.done.blackenBelow', { value: blackenBelow === null ? '-' : `${blackenBelow} mm` }), (d) =>
+                            d.setView(sheet.id, selected.id, { blackenBelow }),
+                          );
+                        }}
+                      />{' '}
+                      {t('drawing.blackenBelow')}
+                    </label>
+                  )}
                   {(selected.kind === 'section' || (selected.localSections ?? []).length > 0) && (
                     <label className="dr-check" title={t('drawing.hatchMaterialHint')}>
                       {t('drawing.hatchMaterial')}{' '}
@@ -1613,6 +1629,12 @@ export default function DrawingEditorApp({
                   <li key={a.id} className={a.state === 'dangling' ? 'dr-dangling' : ''} data-testid={`area-hatch-${a.id}`} data-area={a.area ?? ''} data-state={a.state ?? ''}>
                     <span>{a.id}</span> {a.state === 'dangling' ? t('drawing.areaHatchDangling', { id: a.id }) : t('drawing.areaHatchItem', { view: a.view, area: (a.area ?? 0).toFixed(1) })}
                     <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.areaHatchRemoved'), (d) => d.removeAnnotation(sheet.id, a.id))}>×</button>
+                  </li>
+                ))}
+                {(sheet.sectionHatches ?? []).map((h) => (
+                  <li key={h.id} className={h.state === 'dangling' ? 'dr-dangling' : ''} data-testid={`section-hatch-${h.id}`} data-state={h.state ?? ''} data-regions={(h.regions ?? []).join(',')}>
+                    <span>{h.id}</span> {h.state === 'dangling' ? t('drawing.sectionHatchDangling', { id: h.id }) : t('drawing.sectionHatchItem', { view: h.view, count: (h.regions ?? []).length })}
+                    <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.sectionHatchRemoved'), (d) => d.removeAnnotation(sheet.id, h.id))}>×</button>
                   </li>
                 ))}
                 {(sheet.threadNotes ?? []).map((n) => (

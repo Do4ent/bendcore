@@ -16,13 +16,16 @@ namespace bendcore::drawing_v2::views {
 
 namespace {
 
-constexpr std::array<std::pair<HatchMaterial, const char*>, 6> kNames = {{
+constexpr std::array<std::pair<HatchMaterial, const char*>, 9> kNames = {{
     {HatchMaterial::Metal, "metal"},
     {HatchMaterial::NonMetal, "nonmetal"},
     {HatchMaterial::Wood, "wood"},
     {HatchMaterial::Glass, "glass"},
     {HatchMaterial::Concrete, "concrete"},
     {HatchMaterial::Liquid, "liquid"},
+    {HatchMaterial::Stone, "stone"},
+    {HatchMaterial::Ceramic, "ceramic"},
+    {HatchMaterial::Soil, "soil"},
 }};
 
 // Нижний регистр ASCII и русских букв UTF-8 (А–Я, Ё → а–я, ё).
@@ -191,9 +194,17 @@ std::optional<HatchMaterial> hatchMaterialFromString(std::string_view text) noex
     return std::nullopt;
 }
 
+bool isSectionsStageMaterial(HatchMaterial m) noexcept {
+    return m == HatchMaterial::Stone || m == HatchMaterial::Ceramic || m == HatchMaterial::Soil;
+}
+
 HatchMaterial hatchMaterialByName(std::string_view material) {
     const std::string t = lowerUtf8(material);
     if (t.empty()) return HatchMaterial::Metal;
+    // Format v9: only the safe keywords (not general words): stone, ceramics, soil.
+    if (hasAny(t, {"гранит", "мрамор"}) || hasToken(t, {"granite", "marble"})) return HatchMaterial::Stone;
+    if (hasAny(t, {"керамик"}) || hasToken(t, {"ceramic", "ceramics"})) return HatchMaterial::Ceramic;
+    if (hasAny(t, {"грунт", "песок"}) || hasToken(t, {"soil"})) return HatchMaterial::Soil;
     // Стекло и другие светопрозрачные материалы (п. 7), в том числе органическое стекло.
     if (hasAny(t, {"стекл", "glass", "pmma", "плексиглас", "акрил"})) {
         // «Стеклотекстолит», «стеклопластик», «стекловолокно» — неметаллы (п. 2), не прозрачные.
@@ -217,8 +228,94 @@ HatchMaterial hatchMaterialByName(std::string_view material) {
     return HatchMaterial::Metal;
 }
 
-Result<MaterialHatchGeometry> materialHatchGeometry(const std::vector<std::vector<Point2>>& loops, HatchMaterial material,
-                                                    const HatchPattern& pattern, double spacing) {
+namespace {
+
+// Pattern of the materials of format v9 (working drawings, docs/drawing/SECTIONS_LEVEL2.md): the lattice starts at the anchor
+// (the lower left corner of the box of the region), so that the rows of a region of height h are floor(h / s) (for h / s not an
+// integer). The anchor is a parameter, because the shift moves the lattice against the region, not the region with the lattice.
+MaterialHatchGeometry sectionsStagePattern(const Loops& L, const Bounds& b, Point2 anchor, HatchMaterial material,
+                                           const HatchPattern& pattern, double s) {
+    MaterialHatchGeometry g;
+    switch (material) {
+        case HatchMaterial::Stone: {
+            // Rows of horizontal lines at y0 + k*s; between the lines vertical joints of the length s at the pitch s, the joints of the
+            // neighbour rows are shifted by s/2.
+            for (long k = long(std::floor((b.y0 - anchor.y) / s)) + 1;; ++k) {
+                const double y = anchor.y + double(k) * s;
+                if (!(y < b.y1 - 1e-9)) break;
+                for (const auto& [t0, t1] : clipParams(L, {b.x0 - 1.0, y}, {b.x1 + 1.0, y}))
+                    g.lines.push_back({lerp({b.x0 - 1.0, y}, {b.x1 + 1.0, y}, t0), lerp({b.x0 - 1.0, y}, {b.x1 + 1.0, y}, t1)});
+                const double off = ((k - 1) % 2 + 2) % 2 ? 0.5 * s : 0.0;
+                for (long j = long(std::ceil((b.x0 - anchor.x - off) / s - 1e-9));; ++j) {
+                    const double x = anchor.x + off + double(j) * s;
+                    if (!(x < b.x1)) break;
+                    const Point2 p{x, y}, q{x, y + s};
+                    if (wholeInside(L, p, q)) g.lines.push_back({p, q});
+                }
+            }
+            return g;
+        }
+        case HatchMaterial::Ceramic: {
+            // Lines at the pattern angle (one Hatch) with transverse ticks of the length s/2 every 2s, the ticks of the neighbour lines
+            // shifted by s.
+            g.hatches.push_back(Hatch{L, pattern.angleDeg, s, pattern.shiftMm});
+            const double a = pattern.angleDeg * std::numbers::pi / 180.0;
+            const Point2 u{std::cos(a), std::sin(a)}, n{-u.y, u.x};
+            double vmin = 1e300, vmax = -1e300, umin = 1e300, umax = -1e300;
+            for (const auto& l : L)
+                for (const Point2& p : l) {
+                    vmin = std::min(vmin, p.x * n.x + p.y * n.y);
+                    vmax = std::max(vmax, p.x * n.x + p.y * n.y);
+                    umin = std::min(umin, p.x * u.x + p.y * u.y);
+                    umax = std::max(umax, p.x * u.x + p.y * u.y);
+                }
+            for (long k = long(std::ceil((vmin - pattern.shiftMm) / s - 0.5)); k <= long(std::floor((vmax - pattern.shiftMm) / s - 0.5)); ++k) {
+                const double v = (double(k) + 0.5) * s + pattern.shiftMm;
+                const double off = (k % 2 != 0) ? s : 0.0;
+                for (double w = std::floor((umin - off) / (2.0 * s)) * (2.0 * s) + off; w <= umax; w += 2.0 * s) {
+                    const Point2 c{w * u.x + v * n.x, w * u.y + v * n.y};
+                    const Point2 p{c.x - 0.25 * s * n.x, c.y - 0.25 * s * n.y}, q{c.x + 0.25 * s * n.x, c.y + 0.25 * s * n.y};
+                    if (wholeInside(L, p, q)) g.lines.push_back({p, q});
+                }
+            }
+            return g;
+        }
+        case HatchMaterial::Soil: {
+            // Rows of strokes at 45 degrees, the length 2s, the pitch 3s along the row, the rows at the distance s, the neighbour
+            // rows shifted by s.
+            const double len = 2.0 * s, pitch = 3.0 * s, h = 0.5 * len / std::sqrt(2.0);
+            for (long k = long(std::floor((b.y0 - anchor.y) / s)) + 1;; ++k) {
+                const double y = anchor.y + double(k) * s;
+                if (!(y < b.y1)) break;
+                const double off = ((k - 1) % 2 + 2) % 2 ? s : 0.0;
+                for (long j = long(std::floor((b.x0 - anchor.x - off) / pitch));; ++j) {
+                    const double x = anchor.x + off + double(j) * pitch;
+                    if (!(x < b.x1 + pitch)) break;
+                    const Point2 p{x - h, y - h}, q{x + h, y + h};
+                    if (wholeInside(L, p, q)) g.lines.push_back({p, q});
+                }
+            }
+            return g;
+        }
+        default:
+            return g;
+    }
+}
+
+MaterialHatchGeometry translated(MaterialHatchGeometry g, Point2 d) {
+    for (Hatch& h : g.hatches)
+        for (auto& l : h.loops)
+            for (Point2& p : l) p = {p.x + d.x, p.y + d.y};
+    for (LineSeg& l : g.lines) l = {{l.a.x + d.x, l.a.y + d.y}, {l.b.x + d.x, l.b.y + d.y}};
+    for (Polyline& pl : g.polylines)
+        for (Point2& p : pl.points) p = {p.x + d.x, p.y + d.y};
+    for (Circle& c : g.dots) c.center = {c.center.x + d.x, c.center.y + d.y};
+    return g;
+}
+
+Result<MaterialHatchGeometry> materialHatchGeometryAt(const std::vector<std::vector<Point2>>& loops, HatchMaterial material,
+                                                      const HatchPattern& pattern, double spacing,
+                                                      std::optional<Point2> anchorOverride = std::nullopt) {
     using R = Result<MaterialHatchGeometry>;
     if (!(spacing >= 1.0 - 1e-9 && spacing <= 10.0 + 1e-9))
         return R::failure(ErrorCode::InvalidInput, "material hatch: spacing must be 1..10 mm (GOST 2.306)");
@@ -243,13 +340,17 @@ Result<MaterialHatchGeometry> materialHatchGeometry(const std::vector<std::vecto
     const double s = spacing;
     switch (material) {
         case HatchMaterial::Metal:
-            g.hatches.push_back(Hatch{L, pattern.angleDeg, s});
+            g.hatches.push_back(Hatch{L, pattern.angleDeg, s, pattern.shiftMm});
             return g;
         case HatchMaterial::NonMetal:
             // Сетка (п. 2): линии под 45° в обе стороны с одним шагом.
-            g.hatches.push_back(Hatch{L, 45.0, s});
-            g.hatches.push_back(Hatch{L, 135.0, s});
+            g.hatches.push_back(Hatch{L, 45.0, s, pattern.shiftMm});
+            g.hatches.push_back(Hatch{L, 135.0, s, pattern.shiftMm});
             return g;
+        case HatchMaterial::Stone:
+        case HatchMaterial::Ceramic:
+        case HatchMaterial::Soil:
+            return sectionsStagePattern(L, b, anchorOverride.value_or(Point2{b.x0, b.y0}), material, pattern, s);
         case HatchMaterial::Wood: {
             // Волнистые линии вдоль волокон: синусоида амплитудой s/4, длина волны 4s, ряды через s
             // (направление — по наклону узора: 45° → горизонтально, 135° → вертикально).
@@ -335,6 +436,32 @@ Result<MaterialHatchGeometry> materialHatchGeometry(const std::vector<std::vecto
         }
     }
     return g;
+}
+
+}  // namespace
+
+Result<MaterialHatchGeometry> materialHatchGeometry(const std::vector<std::vector<Point2>>& loops, HatchMaterial material,
+                                                    const HatchPattern& pattern, double spacing) {
+    // Metal, non-metal and ceramic carry the shift as the phase of their lines.
+    if (pattern.shiftMm == 0.0 || material == HatchMaterial::Metal || material == HatchMaterial::NonMetal || material == HatchMaterial::Ceramic)
+        return materialHatchGeometryAt(loops, material, pattern, spacing);
+    if (!std::isfinite(pattern.shiftMm))
+        return Result<MaterialHatchGeometry>::failure(ErrorCode::InvalidInput, "material hatch: shift is not finite");
+    // The marks are not lines: the region is moved against the shift, the mark is built and moved back.
+    const double a = pattern.angleDeg * std::numbers::pi / 180.0;
+    const Point2 d{-std::sin(a) * pattern.shiftMm, std::cos(a) * pattern.shiftMm};
+    std::vector<std::vector<Point2>> moved = loops;
+    for (auto& l : moved)
+        for (Point2& p : l) p = {p.x - d.x, p.y - d.y};
+    HatchPattern plain = pattern;
+    plain.shiftMm = 0.0;
+    // The lattice of the marks starts at the corner of the box of the region as it is, the region alone is moved against the shift.
+    Point2 corner{1e300, 1e300};
+    for (const auto& l : loops)
+        for (const Point2& p : l) corner = {std::min(corner.x, p.x), std::min(corner.y, p.y)};
+    auto g = materialHatchGeometryAt(moved, material, plain, spacing, corner);
+    if (!g) return g;
+    return translated(std::move(g).value(), d);
 }
 
 }  // namespace bendcore::drawing_v2::views

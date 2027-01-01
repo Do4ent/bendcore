@@ -13,12 +13,14 @@ const Table<dd::CenterKind> kCenterKinds = {{dd::CenterKind::Mark, "mark"},
                                             {dd::CenterKind::PitchCircle, "pitchCircle"},
                                             {dd::CenterKind::Free, "free"}};
 
+bool isCircular(const vw::ViewEdge& e) { return std::holds_alternative<dv::Circle>(e.curve) || std::holds_alternative<dv::Arc>(e.curve); }
+
+}  // namespace
+
 // Point of the view (mm of the model in the view plane) of a point of the sheet (mm).
 dv::Point2 viewPointOf(const dd::ComputedView& cv, dv::Point2 p) {
     return {(p.x - cv.sheetView.anchor.x) / cv.sheetView.scale, (p.y - cv.sheetView.anchor.y) / cv.sheetView.scale};
 }
-
-bool isCircular(const vw::ViewEdge& e) { return std::holds_alternative<dv::Circle>(e.curve) || std::holds_alternative<dv::Arc>(e.curve); }
 
 dv::Point2 representativePoint(const vw::ViewEdge& e) {
     if (const auto* l = std::get_if<dv::LineSeg>(&e.curve)) return l->a;
@@ -32,8 +34,6 @@ void applyLayer(std::string& layer, const json& j) {
     if (!j.contains("layer")) return;
     layer = j.at("layer").is_null() ? std::string() : strOr(j, "layer");
 }
-
-}  // namespace
 
 // A manual centre line of a view: {id?, kind: mark | axisEdges | axisPoints | pitchCircle | free, picks: [view edge indices]
 // (mark: a circle or an arc; axisEdges: two straight edges; axisPoints: two edges, the point is the end of a line or the centre of a
@@ -196,9 +196,10 @@ std::string addAreaHatch(std::uint32_t handle, std::string sheetId, std::string 
             item.view = viewId;
             if (j.contains("angle")) item.angleDeg = numOr(j, "angle", 45.0);
             if (j.contains("spacing") && !j.at("spacing").is_null()) item.spacing = numOr(j, "spacing", 0.0);
+            if (j.contains("shift") && !j.at("shift").is_null()) item.shift = numOr(j, "shift", 0.0);
             if (j.contains("material") && !j.at("material").is_null()) {
                 const auto mat = vw::hatchMaterialFromString(strOr(j, "material"));
-                if (!mat) throw InputError("unknown hatch material (metal, nonmetal, wood, glass, concrete, liquid)");
+                if (!mat) throw InputError("unknown hatch material (metal, nonmetal, wood, glass, concrete, liquid, stone, ceramic, soil)");
                 item.material = *mat;
             }
             applyLayer(item.layer, j);
@@ -250,12 +251,16 @@ std::string setAreaHatch(std::uint32_t handle, std::string sheetId, std::string 
                     if (j.at("spacing").is_null()) h.spacing.reset();
                     else h.spacing = numOr(j, "spacing", 0.0);
                 }
+                if (j.contains("shift")) {
+                    if (j.at("shift").is_null()) h.shift.reset();
+                    else h.shift = numOr(j, "shift", 0.0);
+                }
                 if (j.contains("material")) {
                     if (j.at("material").is_null()) {
                         h.material.reset();
                     } else {
                         const auto mat = vw::hatchMaterialFromString(strOr(j, "material"));
-                        if (!mat) throw InputError("unknown hatch material (metal, nonmetal, wood, glass, concrete, liquid)");
+                        if (!mat) throw InputError("unknown hatch material (metal, nonmetal, wood, glass, concrete, liquid, stone, ceramic, soil)");
                         h.material = *mat;
                     }
                 }
