@@ -74,6 +74,7 @@ export const FEATURE_PLACES: Record<string, FeaturePlace> = {
   SheetForm: { tab: 'features', group: 'sheetMetal', icon: 'sheet-form', size: 'small' },
   SheetUnfold: { tab: 'features', group: 'sheetMetal', icon: 'sheet-unfold', size: 'large' },
   SheetFold: { tab: 'features', group: 'sheetMetal', icon: 'sheet-fold', size: 'large' },
+  SheetNoBends: { tab: 'features', group: 'sheetMetal', icon: 'sheet-no-bends', size: 'small' },
   BodyBoolean: { tab: 'features', group: 'bodies', icon: 'boolean', size: 'small' },
   SplitBody: { tab: 'features', group: 'bodies', icon: 'body-split', size: 'small' },
   MoveBody: { tab: 'features', group: 'bodies', icon: 'body-move', size: 'small' },

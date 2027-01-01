@@ -189,6 +189,7 @@ export const CAD_ICONS: Record<string, CadIcon> = {
   'sheet-form': { section: 'feature', body: p('M3 18h5l2 -7h4l2 7h5', 'M10 11v-4', 'M14 11v-4', 'M10 7h4') },
   'sheet-convert': { section: 'feature', body: p('M4 8l8 -5l8 5v8l-8 5l-8 -5z', 'M4 8l8 5l8 -5', 'M12 13v8') },
   'sheet-unfold': { section: 'feature', body: p('M3 19h6', 'M9 19a5 5 0 0 0 5 -5v-9', 'M14 19h7', 'M18 16l3 3l-3 3') },
+  'sheet-no-bends': { section: 'feature', body: p('M3 13h18', 'M3 17h18', 'M8 9l8 0', 'M8 5l8 8') },
   'sheet-fold': { section: 'feature', body: p('M3 19h7', 'M14 19h7', 'M10 19a5 5 0 0 1 5 -5v-9', 'M7 16l-3 3l3 3') },
   'curve-helix': { section: 'feature', body: p('M6 5c8 0 12 1.5 12 3.5s-4 3.5 -12 3.5', 'M6 12c8 0 12 1.5 12 3.5s-4 3.5 -12 3.5', 'M6 5v0') },
   'curve-points': { section: 'feature', body: c(4, 18, 1.5) + c(10, 8, 1.5) + c(16, 14, 1.5) + c(21, 5, 1.5) + p('M5 17c2 -4 3 -8 5 -9', 'M11 9c3 1 3 4 5 5', 'M17 13c2 -2 3 -5 4 -7') },

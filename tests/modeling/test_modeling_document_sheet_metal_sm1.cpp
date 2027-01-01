@@ -550,6 +550,95 @@ TEST(ModelingDocumentSheetBends, RebuildKeepsTheChosenBends) {
     }
 }
 
+// ---------------------------------------------------------------- no bends
+
+// Without bends: the chosen bend is replaced by flat material for good: the same geometry as the partial
+// unfold, but the body is an ordinary sheet (one bend left), and the developed area of the flat
+// pattern does not change: L * depth with L = straight parts + 2 * BA.
+TEST(ModelingDocumentSheetNoBends, ReplacesTheBendByFlatMaterialAndKeepsTheFlatPattern) {
+    Channel c;
+    auto before = documentFlatPattern(c.doc);
+    ASSERT_TRUE(before.ok()) << before.error().message;
+    ASSERT_EQ(before.value().pattern.bends.size(), 2u);
+    const double area0 = before.value().pattern.area;
+    EXPECT_NEAR(area0, (c.straight() + 2 * c.BA()) * c.depth, 1e-4);
+    FeatureSpec nb;
+    nb.type = "SheetNoBends";
+    nb.id = "NoBend";
+    nb.references["bends"] = {c.bend(true, false)};
+    add(c.doc, nb);
+    c.doc.rebuild();
+    ASSERT_EQ(info(c.doc, "NoBend").state, FeatureState::Ok) << messages(info(c.doc, "NoBend"));
+    const Box b = boxOf(c.shape().shape());
+    const double legStraight = c.leg - c.outer();
+    EXPECT_NEAR(b.x0, c.outer() - c.BA() - legStraight, 1e-5);
+    EXPECT_NEAR(b.x1, c.base, 1e-5);
+    EXPECT_NEAR(volume(c.shape().shape()), c.depth * c.s * (c.straight() + c.BA()) + c.sector(), 1e-4);
+    auto after = documentFlatPattern(c.doc);
+    ASSERT_TRUE(after.ok()) << after.error().message;
+    EXPECT_EQ(after.value().pattern.bends.size(), 1u);
+    EXPECT_NEAR(after.value().pattern.area, area0, 1e-4);
+}
+
+// No bends of every bend gives a plate with the developed length; refusals: no selection, a wall face.
+TEST(ModelingDocumentSheetNoBends, AllBendsGiveAPlateAndRefusalsExplainWhy) {
+    Channel c;
+    FeatureSpec nb;
+    nb.type = "SheetNoBends";
+    nb.id = "NoBends";
+    nb.references["bends"] = {c.bend(true, true), c.bend(false, true)};
+    add(c.doc, nb);
+    c.doc.rebuild();
+    ASSERT_EQ(info(c.doc, "NoBends").state, FeatureState::Ok) << messages(info(c.doc, "NoBends"));
+    const Box b = boxOf(c.shape().shape());
+    EXPECT_NEAR(b.x1 - b.x0, c.straight() + 2 * c.BA(), 1e-5);
+    EXPECT_NEAR(b.y1 - b.y0, c.s, 1e-5);
+    EXPECT_NEAR(volume(c.shape().shape()), c.depth * c.s * (c.straight() + 2 * c.BA()), 1e-4);
+
+    Channel d;
+    FeatureSpec none;
+    none.type = "SheetNoBends";
+    none.id = "Empty";
+    add(d.doc, none);
+    FeatureSpec wall;
+    wall.type = "SheetNoBends";
+    wall.id = "Wall";
+    wall.references["bends"] = {refTo(d.shape(), planarFace(d.shape().shape(), -gp::DY(), 0.0))};
+    add(d.doc, wall);
+    d.doc.rebuild();
+    EXPECT_EQ(info(d.doc, "Empty").state, FeatureState::Error);
+    EXPECT_NE(messages(info(d.doc, "Empty")).find("needs at least one face"), std::string::npos) << messages(info(d.doc, "Empty"));
+    EXPECT_EQ(info(d.doc, "Wall").state, FeatureState::Error);
+    EXPECT_NE(messages(info(d.doc, "Wall")).find("not a bend of the sheet"), std::string::npos) << messages(info(d.doc, "Wall"));
+}
+
+// Scenario "change sizes -> the rebuild keeps the dependents": the operation after no-bends (a normal cut
+// is not needed: the flat pattern of the result) follows the radius and the thickness.
+TEST(ModelingDocumentSheetNoBends, RebuildKeepsTheOperation) {
+    Channel c;
+    FeatureSpec nb;
+    nb.type = "SheetNoBends";
+    nb.id = "NoBend";
+    nb.references["bends"] = {c.bend(true, true)};
+    add(c.doc, nb);
+    c.doc.rebuild();
+    ASSERT_EQ(info(c.doc, "NoBend").state, FeatureState::Ok) << messages(info(c.doc, "NoBend"));
+    for (auto [R, s] : {std::pair{4.0, 2.0}, std::pair{2.0, 1.0}}) {
+        SheetMetalSettings m = *c.doc.sheetMetal();
+        m.thickness = num(s);
+        m.radius = num(R);
+        ASSERT_TRUE(c.doc.setSheetMetal(m).ok());
+        c.doc.rebuild();
+        c.s = s;
+        c.R = R;
+        ASSERT_EQ(info(c.doc, "NoBend").state, FeatureState::Ok) << messages(info(c.doc, "NoBend"));
+        const FeatureInfo fi = info(c.doc, "NoBend");
+        ASSERT_EQ(fi.referenceReports.size(), 1u);
+        EXPECT_NE(fi.referenceReports[0].resolution.method, ResolveMethod::Broken);
+        EXPECT_NEAR(volume(c.shape().shape()), c.depth * c.s * (c.straight() + c.BA()) + c.sector(), 1e-4);
+    }
+}
+
 // Hat profile (0,20)-(0,0)-(30,0)-(30,20)-(60,20): three bends in a chain. Every subset of the bends can be
 // folded back; the parts behind a bend that stays flat follow the parent wall, so the body stays one solid
 // and its volume is the straight parts + the sectors of the folded bends + the strips of the flat ones.

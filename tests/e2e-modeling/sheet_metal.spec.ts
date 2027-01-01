@@ -44,7 +44,7 @@ const sheetLength = (a: number, b: number, s: number, R: number, K: number) =>
 
 const SHEET_TYPES = [
   'SheetBaseFlange', 'SheetTab', 'SheetConvert', 'SheetEdgeFlange', 'SheetContourFlange', 'SheetHem', 'SheetSketchedBend', 'SheetJog',
-  'SheetNormalCut', 'SheetCornerRelief', 'SheetCloseCorner', 'SheetForm', 'SheetUnfold', 'SheetFold',
+  'SheetNormalCut', 'SheetCornerRelief', 'SheetCloseCorner', 'SheetForm', 'SheetUnfold', 'SheetFold', 'SheetNoBends',
 ];
 
 test.beforeEach(async ({ page }) => {

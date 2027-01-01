@@ -601,6 +601,38 @@ public:
     }
 };
 
+// ---------------------------------------------------------------- без гибов
+
+// Permanently replaces the selected bends by flat material of the developed length (no fold data,
+// the body stays an ordinary sheet): the same kernel unfolding of a part of the bends as SheetUnfold,
+// but without the unfolded state and without the data for folding back.
+class SheetNoBendsFeature final : public Feature {
+public:
+    std::string type() const override { return "SheetNoBends"; }
+    std::vector<ParameterSpec> parameterSpecs() const override { return {}; }
+    std::vector<ReferenceSlot> referenceSlots() const override {
+        return {{"fixedFace", ElementKind::Face, false, true}, {"bends", ElementKind::Face, true, false}};
+    }
+    std::vector<OptionSpec> optionSpecs() const override { return {}; }
+    Result<FeatureOutput> execute(const FeatureContext& ctx) const override {
+        auto sheet = inputSheet(ctx);
+        if (!sheet) return sheet.error();
+        auto fixed = fixedFaceOf(ctx);
+        if (!fixed) return fail(fixed.error().code, fixed.error().message);
+        SheetAnalysisOptions opt;
+        opt.bendsToUnfold = ctx.references("bends");
+        opt.formFaces = sheetFormFaces(ctx.input());
+        auto flat = unfoldSheetByParams(ctx.input().shape(), fixed.value(), sheet.value(), opt);
+        if (!flat) return fail(flat.error().code, flat.error().message);
+        FeatureOutput out;
+        out.shape = flat.value().shape;
+        out.history = flat.value().history;
+        out.warnings = flat.value().warnings;
+        tagSheet(out, sheet.value());
+        return out;
+    }
+};
+
 }  // namespace
 
 void addSheetMetalFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all) {
@@ -617,6 +649,7 @@ void addSheetMetalFeatures(std::vector<std::pair<std::string, FeatureRegistry::F
     all.emplace_back("SheetConvert", [] { return std::make_unique<SheetConvertFeature>(); });
     all.emplace_back("SheetUnfold", [] { return std::make_unique<SheetUnfoldFeature>(); });
     all.emplace_back("SheetFold", [] { return std::make_unique<SheetFoldFeature>(); });
+    all.emplace_back("SheetNoBends", [] { return std::make_unique<SheetNoBendsFeature>(); });
     addSheetTabFeatures(all);
 }
 
