@@ -1746,3 +1746,97 @@ TEST(SketchStretch, RejectsDegenerateInput) {
     f.b.sketch().remove(bendcore::sketch2d::point_geo(f.p0));
     EXPECT_FALSE(stretchPoints(f.b, {f.p0}, {1, 0}).ok());
 }
+
+// ---------------------------------------------------------------------------------------------
+// Merge points (E4.3).
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+
+std::size_t openContourIssues(const BoundSketch& b) {
+    auto curves = b.curves();
+    EXPECT_TRUE(curves.ok());
+    std::size_t n = 0;
+    for (const auto& i : checkSketchCurves(curves.value())) n += i.kind == ProfileIssueKind::OpenContour ? 1 : 0;
+    return n;
+}
+
+// 40 x 20 rectangle of four lines; the left line ends 0.02 / 0.01 away from the end of the top line.
+struct GappedRect {
+    BoundSketch b;
+    Id p0, p1, p2, p3, p3b;
+    GappedRect() {
+        p0 = fixedPoint(b, 0, 0);
+        p1 = b.sketch().add_point(40, 0);
+        p2 = b.sketch().add_point(40, 20);
+        p3 = b.sketch().add_point(0, 20);
+        p3b = b.sketch().add_point(0.02, 20.01);
+        b.addLine(p0, p1);
+        b.addLine(p1, p2);
+        b.addLine(p2, p3);
+        b.addLine(p3b, p0);
+    }
+};
+
+}  // namespace
+
+TEST(SketchMerge, GapInACornerIsClosedAndTheAreaIsTheRectangle) {
+    // Open corner before (one OpenContour issue group, no material region), after the merge: the second point
+    // lands on the first one, a coincident constraint holds them, the profile is the 40 x 20 rectangle = 800.
+    GappedRect f;
+    EXPECT_GT(openContourIssues(f.b), 0u);
+    auto r = mergePoints(f.b, f.p3, f.p3b);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_EQ(r.value().constraints.size(), 1u);
+    EXPECT_EQ(r.value().moved, (std::vector<Id>{f.p3b}));
+    EXPECT_EQ(f.b.sketch().constraint(r.value().constraints[0]).kind, bendcore::sketch2d::ConstraintKind::Coincident);
+    ASSERT_TRUE(f.b.solve().converged);
+    expectPoint(f.b, f.p3b, 0, 20);
+    expectPoint(f.b, f.p3, 0, 20);
+    EXPECT_EQ(openContourIssues(f.b), 0u);
+    EXPECT_NEAR(profileArea(f.b), 800, 1e-8);
+}
+
+TEST(SketchMerge, AFixedSecondPointStaysAndTheFirstOneTravels) {
+    GappedRect f;
+    f.b.sketch().fix_point(f.p3b);
+    auto r = mergePoints(f.b, f.p3, f.p3b);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_EQ(r.value().moved, (std::vector<Id>{f.p3}));
+    ASSERT_TRUE(f.b.solve().converged);
+    expectPoint(f.b, f.p3, 0.02, 20.01);
+    expectPoint(f.b, f.p3b, 0.02, 20.01);
+    EXPECT_EQ(openContourIssues(f.b), 0u);
+}
+
+TEST(SketchMerge, PointsAtTheSamePlaceMoveNothing) {
+    GappedRect f;
+    const Id twin = f.b.sketch().add_point(0, 20);
+    auto r = mergePoints(f.b, f.p3, twin);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_TRUE(r.value().moved.empty());
+    EXPECT_EQ(r.value().constraints.size(), 1u);
+}
+
+TEST(SketchMerge, Rejections) {
+    GappedRect f;
+    const Id fixedA = fixedPoint(f.b, 5, 5), fixedB = fixedPoint(f.b, 6, 5), fixedC = fixedPoint(f.b, 5, 5);
+    auto different = mergePoints(f.b, fixedA, fixedB);
+    ASSERT_FALSE(different.ok());
+    EXPECT_NE(different.error().message.find("different places"), std::string::npos);
+    auto same = mergePoints(f.b, fixedA, fixedC);
+    ASSERT_FALSE(same.ok());
+    EXPECT_NE(same.error().message.find("nothing to merge"), std::string::npos);
+    // Two ends of one line would collapse it.
+    auto ends = mergePoints(f.b, f.p0, f.p1);
+    ASSERT_FALSE(ends.ok());
+    EXPECT_NE(ends.error().message.find("one curve"), std::string::npos);
+    EXPECT_FALSE(mergePoints(f.b, f.p3, f.p3).ok());
+    EXPECT_FALSE(mergePoints(f.b, f.p3, 99).ok());
+    EXPECT_FALSE(mergePoints(f.b, -1, f.p3).ok());
+    // Already coincident.
+    ASSERT_TRUE(mergePoints(f.b, f.p3, f.p3b).ok());
+    auto again = mergePoints(f.b, f.p3b, f.p3);
+    ASSERT_FALSE(again.ok());
+    EXPECT_NE(again.error().message.find("already coincident"), std::string::npos);
+}

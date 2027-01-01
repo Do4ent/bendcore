@@ -100,6 +100,14 @@ export interface SketchRibbonState {
   canToggleConstruction?: boolean;
   /** the dynamic mirror is on: shapes drawn are mirrored at once */
   dynamicMirror?: boolean;
+  /** the panel "Проверка эскиза" is open */
+  checkOpen?: boolean;
+  /** the relations panel that is open ('add': proposals for the selection, 'list': relations of the selection) */
+  relationPanel?: 'add' | 'list' | null;
+  /** the selection has relations that can be added */
+  canAddRelation?: boolean;
+  /** exactly two points are selected: they can be merged */
+  canMergePoints?: boolean;
 }
 
 export interface SketchRibbonActions {
@@ -121,6 +129,12 @@ export interface SketchRibbonActions {
   toggleConstruction(): void;
   /** Turns the dynamic mirror on (axis: the selected line) or off. */
   toggleDynamicMirror(): void;
+  /** Opens the relations panel (a second click closes it). */
+  setRelationPanel(panel: 'add' | 'list'): void;
+  /** Opens the panel that checks the sketch for an operation (a second click closes it). */
+  toggleCheck(): void;
+  /** Merges the two selected points (kernel tool merge-points). */
+  mergePoints(): void;
   /** Check boxes of the drawing modes (construction, grid snap, reference dimensions). */
   modes(): ReactNode;
 }
@@ -201,6 +215,22 @@ export function sketchRibbon(t: Translate, s: SketchRibbonState, a: SketchRibbon
           items: [
             ...DIMENSION_TOOLS.map(tool),
             { id: 'auto-dimension', testId: 'sketch-auto-dimension', icon: 'sketch-auto-dimension', label: t('sketch.autoDimension'), tip: t('ribbon.tip.sketchAutoDimension'), onClick: a.autoDimension },
+          ],
+        },
+        {
+          id: 'relations',
+          label: t('ribbon.group.relations'),
+          items: [
+            { id: 'relation-add', testId: 'sketch-relation-add', icon: 'constraint', label: t('sketch.relation.add'), tip: t('ribbon.tip.sketchRelation.add'), active: s.relationPanel === 'add', className: s.relationPanel === 'add' ? 'sk-active' : undefined, disabled: !s.canAddRelation && s.relationPanel !== 'add', onClick: () => a.setRelationPanel('add') },
+            { id: 'relation-list', testId: 'sketch-relation-list', icon: 'sketch-relation-list', label: t('sketch.relation.list'), tip: t('ribbon.tip.sketchRelation.list'), active: s.relationPanel === 'list', className: s.relationPanel === 'list' ? 'sk-active' : undefined, onClick: () => a.setRelationPanel('list') },
+            { id: 'relation-merge', testId: 'sketch-relation-merge', icon: 'sketch-relation-merge', label: t('sketch.relation.merge'), tip: t('ribbon.tip.sketchRelation.merge'), disabled: !s.canMergePoints, onClick: a.mergePoints },
+          ],
+        },
+        {
+          id: 'check',
+          label: t('ribbon.group.sketchCheck'),
+          items: [
+            { id: 'check', testId: 'sketch-check', icon: 'sketch-check', label: t('sketch.check'), tip: t('ribbon.tip.sketchCheck'), active: s.checkOpen === true, className: s.checkOpen ? 'sk-active' : undefined, onClick: a.toggleCheck },
           ],
         },
         {

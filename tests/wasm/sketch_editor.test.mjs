@@ -808,3 +808,156 @@ describe('editSketch: split, stretch (docs/modeling/SKETCH_EDIT_TOOLS.md)', () =
     });
   });
 });
+
+describe('editSketch: merge-points (docs/modeling/SKETCH_EDIT_TOOLS.md)', () => {
+  const failed = (doc, sketch, tool, re) => {
+    try {
+      doc.editSketch('S', sketch, tool);
+    } catch (e) {
+      assert.match(e.detail ?? e.message, re, JSON.stringify(tool));
+      return;
+    }
+    assert.fail(`${JSON.stringify(tool)} must fail`);
+  };
+  // Rectangle 60 x 40 whose left side ends in the extra point 4 at (0.02, 40.01) instead of the corner 3 (0, 40):
+  // the contour is open by a gap of sqrt(0.02^2 + 0.01^2).
+  const gapped = () => {
+    const s = rectangle();
+    s.points.push({ x: '0.02', y: '40.01', fixed: false });
+    const left = s.geometry[3];
+    if (left.start === 3) left.start = 4;
+    else left.end = 4;
+    for (const c of s.constraints) {
+      if (c.type === 'vertical' && ((c.a === 3 && c.b === 0) || (c.a === 0 && c.b === 3))) {
+        if (c.a === 3) c.a = 4;
+        else c.b = 4;
+      }
+    }
+    return s;
+  };
+  const opens = (doc, sketch) => doc.solveSketch('S', sketch).profile.issues.filter((i) => i.kind === 'open-contour' || i.kind === 'OpenContour').length;
+
+  test('the gap in a corner: the contour is open, after the merge the region is 60 x 40 and it extrudes', () => {
+    withSketch(gapped(), (doc) => {
+      const s0 = doc.solveSketch('S', gapped()).sketch;
+      assert.equal(doc.solveSketch('S', s0).profile.regions.length, 0, 'open contour: no region');
+      assert.ok(doc.solveSketch('S', s0).profile.issues.length > 0);
+      const out = doc.editSketch('S', s0, { name: 'merge-points', points: [3, 4] });
+      assert.equal(out.constraints.length, 1);
+      const added = out.sketch.constraints[out.constraints[0] - 1];
+      assert.equal(added.type, 'coincident');
+      assert.deepEqual([added.a, added.b].sort(), [3, 4]);
+      const sol = doc.solveSketch('S', out.sketch);
+      assert.equal(sol.definition, 'fully-defined');
+      assert.equal(sol.profile.issues.length, 0);
+      close(sol.profile.regions[0].area, 2400, 1e-6, 'area');
+      assert.equal(out.sketch.points[4].x, '0');
+      assert.equal(out.sketch.points[4].y, '40');
+      // The dependent operation follows a size change: width 60 -> 80, 80 x 40 x 5 = 16000.
+      doc.editFeature('S', { sketch: out.sketch });
+      doc.addFeature({ type: 'Extrude', id: 'E', parameters: { distance: 5 }, links: { sketch: 'S' } });
+      doc.rebuild();
+      close(doc.properties('final').volume, 2400 * 5, 1e-3, 'volume');
+      const wider = structuredClone(out.sketch);
+      wider.constraints[4].value = '80';
+      doc.editFeature('S', { sketch: wider });
+      doc.rebuild();
+      close(doc.properties('final').volume, 3200 * 5, 1e-3, 'volume after the width change');
+    });
+  });
+
+  test('merge-points errors: count, unknown point, two ends of one curve, already coincident, conflicting constraints', () => {
+    withSketch(gapped(), (doc) => {
+      const s0 = doc.solveSketch('S', gapped()).sketch;
+      failed(doc, s0, { name: 'merge-points', points: [3] }, /exactly two/);
+      failed(doc, s0, { name: 'merge-points', points: [3, 9] }, /no sketch point 9/);
+      failed(doc, s0, { name: 'merge-points', points: [3, 3] }, /two different points/);
+      failed(doc, s0, { name: 'merge-points', points: [0, 1] }, /one curve/);
+      failed(doc, s0, { name: 'merge-points', points: [1, 4] }, /conflict/);
+      const out = doc.editSketch('S', s0, { name: 'merge-points', points: [3, 4] });
+      failed(doc, out.sketch, { name: 'merge-points', points: [4, 3] }, /already coincident/);
+    });
+  });
+});
+
+describe('solveSketch options.paths: diagnostics for the sketch check (docs/modeling/SKETCH_EDIT_TOOLS.md, E4.4)', () => {
+  const lines = (pts, geo, extra = {}) => ({
+    points: pts.map(([x, y]) => ({ x: String(x), y: String(y), fixed: false })),
+    geometry: geo.map(([a, b]) => ({ type: 'line', start: a, end: b })),
+    constraints: [],
+    regions: [],
+    ...extra,
+  });
+  const solve = (doc, sketch, options = { paths: true }) => doc.solveSketch('S', sketch, options);
+  const open = (issues) => issues.filter((i) => i.kind === 'open contour');
+
+  test('without options.paths the profile has no path fields; with it, a closed rectangle is a valid closed path', () => {
+    withSketch(rectangle(), (doc) => {
+      const plain = solve(doc, rectangle(), {});
+      assert.equal(plain.profile.pathIssues, undefined);
+      assert.equal(plain.profile.pathError, undefined);
+      const sol = solve(doc, rectangle());
+      assert.deepEqual(sol.profile.issues, []);
+      assert.deepEqual(sol.profile.pathIssues, []);
+      assert.equal(sol.profile.pathError, null);
+      assert.equal(sol.profile.regions.length, 1);
+    });
+  });
+
+  test('the rectangle 60 x 40 without its top side: one open contour for a profile, no blocking issue for a path', () => {
+    const sketch = rectangle();
+    sketch.geometry.splice(2, 1);
+    withSketch(rectangle(), (doc) => {
+      const sol = solve(doc, sketch);
+      assert.equal(sol.profile.issues.length, 1, JSON.stringify(sol.profile.issues));
+      assert.equal(sol.profile.issues[0].kind, 'open contour');
+      assert.equal(sol.profile.issues[0].entities.length, 3);
+      // The free ends of the chain are the corners (60, 40) and (0, 40).
+      const [x, y] = sol.profile.issues[0].location;
+      assert.ok((Math.abs(x) < 1e-9 || Math.abs(x - 60) < 1e-9) && Math.abs(y - 40) < 1e-9, `location ${x}, ${y}`);
+      assert.deepEqual(sol.profile.regions, []);
+      assert.equal(open(sol.profile.pathIssues).length, sol.profile.pathIssues.length, 'only open ends');
+      assert.equal(sol.profile.pathError, null);
+    });
+  });
+
+  test('two crossing diagonals: the strict path check reports the crossing at (5, 5) and the builder refuses', () => {
+    const x = lines([[0, 0], [10, 10], [0, 10], [10, 0]], [[0, 1], [2, 3]]);
+    withSketch(x, (doc) => {
+      const sol = solve(doc, x);
+      const crossing = sol.profile.pathIssues.filter((i) => i.kind === 'intersection');
+      assert.equal(crossing.length, 1, JSON.stringify(sol.profile.pathIssues));
+      close(crossing[0].location[0], 5, 1e-9, 'x');
+      close(crossing[0].location[1], 5, 1e-9, 'y');
+      assert.deepEqual(crossing[0].entities.slice().sort(), [1, 2]);
+      assert.match(sol.profile.pathError, /intersect|cross/i);
+    });
+  });
+
+  test('two separate chains are a path error, one chain of two lines is not', () => {
+    const apart = lines([[0, 0], [10, 0], [20, 0], [30, 0]], [[0, 1], [2, 3]]);
+    const chain = lines([[0, 0], [10, 0], [10, 10]], [[0, 1], [1, 2]]);
+    withSketch(apart, (doc) => {
+      assert.match(solve(doc, apart).profile.pathError, /several separate chains/);
+      const ok = solve(doc, chain);
+      assert.equal(ok.profile.pathError, null);
+      assert.equal(open(ok.profile.issues).length, ok.profile.issues.length);
+    });
+  });
+
+  test('curves of the solution carry what the revolve check measures: a construction axis line and the sampled profile', () => {
+    const s = modeling.sketchTemplate({ profiles: [{ kind: 'rectangle', x: 5, y: 0, width: 10, height: 20 }] });
+    s.points.push({ x: '0', y: '-10', fixed: false }, { x: '0', y: '40', fixed: false });
+    s.geometry.push({ type: 'line', start: 4, end: 5, construction: true });
+    withSketch(s, (doc) => {
+      const sol = solve(doc, s);
+      const axis = sol.curves.find((c) => c.entity === 5);
+      assert.equal(axis.type, 'line');
+      assert.equal(axis.construction, true);
+      assert.deepEqual(Array.from(axis.polyline), [0, -10, 0, 40]);
+      assert.deepEqual(sol.profile.issues, []);
+      const xs = sol.curves.filter((c) => !c.construction).flatMap((c) => Array.from(c.polyline).filter((_, i) => i % 2 === 0));
+      assert.ok(Math.min(...xs) >= 5 - 1e-9 && Math.max(...xs) <= 15 + 1e-9, 'the profile stays at x in [5, 15], on one side of x = 0');
+    });
+  });
+});

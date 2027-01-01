@@ -24,6 +24,9 @@ import type {
 import type { Remote } from '../../worker/wasmClient';
 import { LatestRunner } from '../../worker/latestRunner';
 import SketchCanvas from './SketchCanvas';
+import ConstraintProposals from './ConstraintProposals';
+import { CHECK_FEATURES, checkSketchForFeature } from './sketchCheck';
+import type { CheckFeature, CheckIssue } from './sketchCheck';
 import DxfImportPanel from './DxfImportPanel';
 import type { SketchCanvasHandle, SketchPointerEvent } from './SketchCanvas';
 import { dimensionGraphic, formatValue, offsetFor, twoPointDimension } from './dimensionLayout';
@@ -46,6 +49,7 @@ import {
   applicableConstraints,
   cloneSketch,
   constraintState,
+  constraintsOfSelection,
   cornerLines,
   definitionState,
   emptySketch,
@@ -70,7 +74,6 @@ import { ContextMenu } from '../../ContextMenu';
 import type { ContextMenuAction } from '../../ContextMenu';
 import { Icon } from '../../icons';
 import { sketchRibbon } from './sketchRibbon';
-import { constraintIcon } from './sketchRibbon';
 import type { SketchRibbonTool } from './sketchRibbon';
 import './SketchEditor.css';
 
@@ -97,7 +100,7 @@ const isDrawTool = (t: EditorTool): t is DrawTool => (DRAW_TOOLS as string[]).in
 const SLOT_TOOLS: EditorTool[] = ['slot', 'slot-ends', 'slot-arc-3', 'slot-arc'];
 const isKernelDrawTool = (t: EditorTool): t is KernelDrawTool => t === 'polygon';
 /** Tools that add constraints or dimensions to the same data (numbers of the old ones do not change). */
-const isAutomatic = (spec: SketchTool): boolean => spec.name === 'auto-constrain' || spec.name === 'auto-dimension';
+const isAutomatic = (spec: SketchTool): boolean => spec.name === 'auto-constrain' || spec.name === 'auto-dimension' || spec.name === 'merge-points';
 
 /** Captions sketch.tool.<tool> and hints sketch.hint.<tool> of the tools other than drawing. */
 
@@ -250,6 +253,15 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
   const [angleMode, setAngleMode] = useState<'step' | 'equal'>('step');
   // Dynamic mirror (ribbon toggle): every shape drawn is mirrored about this line entity (null: off).
   const [dynamicAxis, setDynamicAxis] = useState<number | null>(null);
+  // Relations panel of the ribbon group "Взаимосвязи": proposals for the selection or its relations (checked ones to delete).
+  const [relationPanel, setRelationPanel] = useState<'add' | 'list' | null>(null);
+  const [checkedRelations, setCheckedRelations] = useState<number[]>([]);
+  // Ribbon "Проверка эскиза": the panel, the operation to check for, the axis (revolve) and the issues found (null: not computed).
+  const [checkOpen, setCheckOpen] = useState(false);
+  const [checkFeature, setCheckFeature] = useState<CheckFeature>('extrude');
+  // undefined: the default axis (the last construction line); null: none chosen.
+  const [checkAxis, setCheckAxis] = useState<number | null | undefined>(undefined);
+  const [checkIssues, setCheckIssues] = useState<CheckIssue[] | null>(null);
   const [params, setParams] = useState({
     filletRadius: '5',
     xfDx: '10',
@@ -623,6 +635,65 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
     }
     addConstraint(next, p.type, p.a, p.b, p.c, value);
     void commit(next).then((sol) => sol && setSelection([]));
+  };
+
+  /** Deletes constraints by number; the text offsets of the dimensions that remain follow their new numbers. */
+  const removeConstraintNumbers = (numbers: number[]) =>
+    enqueue(async () => {
+      const { data: next, constraintMap } = removeItems(dataRef.current, [], numbers);
+      const sol = await solveAndCommit(next, true);
+      if (!sol) return;
+      const moved: Record<number, { x: number; y: number }> = {};
+      for (const [key, o] of Object.entries(offsets)) if (constraintMap[Number(key)] > 0) moved[constraintMap[Number(key)]] = o;
+      setOffsets(moved);
+      setSelectedConstraints([]);
+      setCheckedRelations([]);
+    });
+
+  /** Ribbon "Слияние точек": the second selected point moves onto the first, a coincident relation joins them. */
+  const mergeSelectedPoints = () => {
+    const pts = selection.filter((r): r is { kind: 'point'; index: number } => r.kind === 'point').map((r) => r.index);
+    if (pts.length !== 2 || selection.length !== 2) {
+      setMessage(t('sketch.relation.needSelection'));
+      return;
+    }
+    void runTool({ name: 'merge-points', points: [pts[0], pts[1]] }, (out) => t('sketch.relation.merged', { k: out.constraints[0] ?? 0 }));
+  };
+
+  /** Straight lines of the sketch (the candidates of the revolve axis, construction ones first). */
+  const axisCandidates = (solution?.curves ?? [])
+    .filter((c) => c.type === 'line' && !isGroupId(c.entity))
+    .sort((a, b) => Number(b.construction) - Number(a.construction) || a.entity - b.entity)
+    .map((c) => c.entity);
+  const defaultAxis = (solution?.curves ?? []).filter((c) => c.type === 'line' && c.construction && !isGroupId(c.entity)).map((c) => c.entity).pop();
+  const axisEntity = checkAxis === undefined ? defaultAxis : checkAxis !== null && axisCandidates.includes(checkAxis) ? checkAxis : undefined;
+
+  // The check runs on every change of the data while the panel is open (a solve with the path diagnostics).
+  useEffect(() => {
+    if (!checkOpen) return undefined;
+    let cancelled = false;
+    doc
+      .solveSketch(featureId, dataRef.current, { paths: true })
+      .then((sol) => {
+        if (!cancelled) setCheckIssues(checkSketchForFeature(sol, checkFeature, { axisEntity }));
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setCheckIssues(null);
+        setMessage(errorText(e));
+      });
+    return () => {
+      cancelled = true;
+    };
+    // dataRef follows data; errorText and doc are stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [checkOpen, checkFeature, axisEntity, data]);
+
+  /** "Показать" of a check issue: selects its curves. */
+  const showIssue = (issue: CheckIssue) => {
+    setTool('select');
+    setSelection(issue.entities.filter((e) => !isGroupId(e)).map(entityRef));
+    if (issue.location) setMessage(t('sketch.check.at', { at: `(${formatValue(issue.location[0])}; ${formatValue(issue.location[1])})` }));
   };
 
   const toggleDriven = (k: number) => {
@@ -1076,6 +1147,7 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
 
   const curveType = (id: number) => solvedCurve(solution, id)?.type;
   const proposals = tool === 'select' ? applicableConstraints(data, selection, curveType) : [];
+  const relationNumbers = constraintsOfSelection(data, selection);
   const selEntities = selection.filter((r) => r.kind === 'entity').map((r) => (r as { id: number }).id);
   const selPoints = selection.filter((r) => r.kind === 'point').map((r) => (r as { index: number }).index);
   const definition = solution?.definition ?? 'under-defined';
@@ -1180,8 +1252,23 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
       editCommand,
       canToggleConstruction: selEntities.some((id) => !isGroupId(id)),
       dynamicMirror: dynamicAxis !== null,
+      checkOpen,
+      relationPanel,
+      canAddRelation: applicableConstraints(data, selection, curveType).length > 0,
+      canMergePoints: selection.length === 2 && selPoints.length === 2,
     },
     {
+      setRelationPanel: (panel) => {
+        setTool('select');
+        setEditCommand(null);
+        setCheckedRelations([]);
+        setRelationPanel(relationPanel === panel ? null : panel);
+      },
+      mergePoints: mergeSelectedPoints,
+      toggleCheck: () => {
+        setCheckIssues(null);
+        setCheckOpen(!checkOpen);
+      },
       toggleDynamicMirror: () => {
         if (dynamicAxis !== null) {
           setDynamicAxis(null);
@@ -1801,6 +1888,123 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
           </fieldset>
         )}
 
+        {checkOpen && (
+          <fieldset className="pm-group sk-tools" data-testid="sketch-check-panel">
+            <legend>{t('sketch.check.title')}</legend>
+            <label className="sk-param">
+              <span>{t('sketch.check.feature')}</span>
+              <select value={checkFeature} data-testid="sketch-check-feature" onChange={(e) => setCheckFeature(e.target.value as CheckFeature)}>
+                {CHECK_FEATURES.map((f) => (
+                  <option key={f} value={f}>
+                    {t(`sketch.check.feature.${f}`)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {checkFeature === 'revolve' && (
+              <label className="sk-param">
+                <span>{t('sketch.check.axis')}</span>
+                <select
+                  value={axisEntity ?? ''}
+                  data-testid="sketch-check-axis"
+                  onChange={(e) => setCheckAxis(e.target.value === '' ? null : Number(e.target.value))}
+                >
+                  <option value="">{t('sketch.check.axisNone')}</option>
+                  {axisCandidates.map((id) => (
+                    <option key={id} value={id}>
+                      {t('sketch.check.axisLine', { n: id })}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {checkIssues === null && <p data-testid="sketch-check-pending">{t('sketch.check.pending')}</p>}
+            {checkIssues !== null && checkIssues.length === 0 && <p data-testid="sketch-check-ok">{t('sketch.check.ok')}</p>}
+            {checkIssues !== null && (
+              <ul className="sk-constraints" data-testid="sketch-check-issues">
+                {checkIssues.map((issue, k) => (
+                  <li key={`${issue.code}-${k}`} className="sk-c-conflict" data-testid={`sketch-check-issue-${k + 1}`} data-code={issue.code}>
+                    <span>
+                      {t(`sketch.check.issue.${issue.code}`, {
+                        entities: issue.entities.join(', '),
+                        detail: issue.detail,
+                        at: issue.location ? `(${formatValue(issue.location[0])}; ${formatValue(issue.location[1])})` : '',
+                      })}
+                    </span>
+                    <button type="button" data-testid={`sketch-check-show-${k + 1}`} onClick={() => showIssue(issue)}>
+                      {t('sketch.check.show')}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <button type="button" data-testid="sketch-check-close" onClick={() => setCheckOpen(false)}>
+              {t('sketch.check.close')}
+            </button>
+          </fieldset>
+        )}
+
+        {relationPanel !== null && tool === 'select' && (
+          <fieldset className="pm-group sk-tools" data-testid="sketch-relation-panel" data-mode={relationPanel}>
+            <legend>
+              {relationPanel === 'add' ? t('sketch.relation.addTitle') : t('sketch.relation.listTitle', { count: relationNumbers.length })}
+            </legend>
+            {selection.length === 0 && <p data-testid="sketch-relation-hint">{t('sketch.relation.needSelection')}</p>}
+            {relationPanel === 'add' && selection.length > 0 && (
+              <>
+                <ConstraintProposals t={t} proposals={proposals} onApply={applyConstraint} />
+                {proposals.length === 0 && <p data-testid="sketch-relation-hint">{t('sketch.relation.noProposals')}</p>}
+              </>
+            )}
+            {relationPanel === 'list' && selection.length > 0 && (
+              <>
+                {relationNumbers.length === 0 && <p data-testid="sketch-relation-hint">{t('sketch.relation.none')}</p>}
+                <ul className="sk-constraints" data-testid="sketch-relation-rows">
+                  {relationNumbers.map((k) => {
+                    const c = data.constraints[k - 1];
+                    const st = constraintState(k, marks);
+                    return (
+                      <li key={k} className={`sk-c-${st}`} data-testid={`relation-row-${k}`} data-state={st} data-type={c.type}>
+                        <label>
+                          <input
+                            type="checkbox"
+                            aria-label={t('sketch.relation.check', { k })}
+                            data-testid={`relation-check-${k}`}
+                            checked={checkedRelations.includes(k)}
+                            onChange={() => setCheckedRelations(checkedRelations.includes(k) ? checkedRelations.filter((n) => n !== k) : [...checkedRelations, k])}
+                          />
+                          #{k} {describeConstraint(c, solution?.constraintValues[k - 1], t)}
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <button
+                  type="button"
+                  data-testid="sketch-relation-remove-checked"
+                  disabled={checkedRelations.length === 0}
+                  onClick={() => void removeConstraintNumbers(checkedRelations).then(() => setMessage(t('sketch.relation.removed', { n: checkedRelations.length })))}
+                >
+                  <Icon name="delete" size={16} />
+                  {t('sketch.relation.removeChecked')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="sketch-relation-remove-all"
+                  disabled={relationNumbers.length === 0}
+                  onClick={() => void removeConstraintNumbers(relationNumbers).then(() => setMessage(t('sketch.relation.removed', { n: relationNumbers.length })))}
+                >
+                  <Icon name="delete" size={16} />
+                  {t('sketch.relation.removeAll')}
+                </button>
+              </>
+            )}
+            <button type="button" data-testid="sketch-relation-close" onClick={() => setRelationPanel(null)}>
+              {t('sketch.relation.close')}
+            </button>
+          </fieldset>
+        )}
+
         {tool === 'select' && selection.length > 0 && (
           <fieldset className="pm-group sk-tools" data-testid="sketch-selection">
             <legend>
@@ -1859,12 +2063,7 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
                 </label>
               </div>
             )}
-            {proposals.map((p) => (
-              <button type="button" key={p.caption ?? p.type} data-testid={`constraint-${p.caption ?? p.type}`} onClick={() => applyConstraint(p)}>
-                <Icon name={constraintIcon(p.type)} size={16} />
-                {constraintCaption(t, p.caption ?? p.type)}
-              </button>
-            ))}
+            {relationPanel !== 'add' && <ConstraintProposals t={t} proposals={proposals} onApply={applyConstraint} />}
             {selEntities.length > 0 && (
               <button type="button" data-testid="sketch-toggle-construction" onClick={() => void commit(toggleConstruction(data, selEntities))}>
                 <Icon name="sketch-construction" size={16} />
@@ -2045,16 +2244,7 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
                     type="button"
                     aria-label={t('sketch.removeConstraint', { k })}
                     data-testid={`constraint-remove-${k}`}
-                    onClick={() => {
-                      const { data: next, constraintMap } = removeItems(data, [], [k]);
-                      void commit(next).then((sol) => {
-                        if (!sol) return;
-                        const moved: Record<number, { x: number; y: number }> = {};
-                        for (const [key, o] of Object.entries(offsets)) if (constraintMap[Number(key)] > 0) moved[constraintMap[Number(key)]] = o;
-                        setOffsets(moved);
-                        setSelectedConstraints([]);
-                      });
-                    }}
+                    onClick={() => removeConstraintNumbers([k])}
                   >
                     ×
                   </button>

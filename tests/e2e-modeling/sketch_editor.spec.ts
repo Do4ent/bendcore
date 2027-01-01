@@ -125,7 +125,13 @@ test('rounded rectangle with a hole: dimensions to full definition, conflict, re
   // Fillets R5 at the four corners (kernel corner fillet: tangent arcs, radius, virtual sharps).
   await page.getByTestId('tool-fillet').click();
   await page.getByTestId('sketch-param-filletRadius').fill(String(r));
-  for (const [x, y] of [[W, 0], [W, H], [0, H], [0, 0]]) await click(page, x, y);
+  // Every click is handled after the commit queue: wait for each fillet before the next click.
+  let fillets = 0;
+  for (const [x, y] of [[W, 0], [W, H], [0, H], [0, 0]]) {
+    await click(page, x, y);
+    fillets += 1;
+    await expect.poll(async () => (await editor(page)).curves.filter((c) => c.type === 'arc').length).toBe(fillets);
+  }
   s = await editor(page);
   expect(s.message).toBeNull();
   expect(s.curves.filter((c) => c.type === 'arc')).toHaveLength(4);

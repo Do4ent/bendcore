@@ -50,7 +50,8 @@ SolidWorks/КОМПАС: рисование мышью с привязками �
 - система координат — из последнего результата узла; до первого успешного построения базовые
   плоскости XY/XZ/YZ со смещением ставятся напрямую (эскиз на грани или вспомогательной
   плоскости требует построенного узла — иначе `InvalidInput` с сообщением узла);
-- точки проецированных кривых закреплены в положениях последнего результата узла.
+- точки проецированных кривых закреплены в положениях последнего результата узла;
+- `options.paths: true` (E4.4, проверка эскиза для элемента): `profile` дополнительно содержит `pathIssues` (проблемы в строгом режиме траектории: пересечения и ветвления — ошибки, открытый конец допустим) и `pathError` (отказ `buildSketchPath`, например «several separate chains», или `null`); без опции эти поля не считаются.
 
 Результат:
 
@@ -189,6 +190,8 @@ DXF…; «Режимы» — вспомогательная геометрия, 
   (4 × `tangent`; у прямого `equal` концевых дуг; ширина — последний щелчок или поле `sketch-param-slotWidth`).
   `sketch-cmd-dynamic-mirror` (переключатель; ось — выбранный отрезок): каждая нарисованная фигура сразу отражается
   инструментом `mirror` со связью, оригинал и отражение — один шаг истории. Формат детали не меняется.
+- **Взаимосвязи и слияние точек** (этап E4.3, `docs/modeling/SKETCH_EDIT_TOOLS.md`, п. 5): группа ленты «Взаимосвязи». `sketch-relation-add` открывает панель `sketch-relation-panel` с предложениями для выбора (`constraint-<тип>`, компонент `ConstraintProposals`; пока панель открыта, в панели выбора кнопок нет); `sketch-relation-list` — список взаимосвязей выбранных элементов (`relation-row-<k>`, `relation-check-<k>`, `sketch-relation-remove-checked`, `sketch-relation-remove-all`, `sketch-relation-close`); `sketch-relation-merge` (две выбранные точки) — инструмент ядра `merge-points`: вторая точка переезжает в первую и ставится `coincident`. Формат детали не меняется.
+- **Проверка эскиза для элемента** (этап E4.4, `docs/modeling/SKETCH_EDIT_TOOLS.md`, п. 6): кнопка `sketch-check` (группа «Проверка») открывает панель `sketch-check-panel`: операция `sketch-check-feature` (выдавливание и вырез, вращение, траектория, сечение), для вращения ось `sketch-check-axis`; результат — `sketch-check-ok` или строки `sketch-check-issue-<k>` (`data-code`) с кнопкой «Показать» `sketch-check-show-<k>` (выбор кривых проблемы). Чистая функция `checkSketchForFeature` (`sketchCheck.ts`) над `solveSketch(..., { paths: true })`. Формат детали не меняется.
 - **Преобразования** (этап E3, `docs/modeling/SKETCH_TRANSFORM.md`): группа ленты «Преобразования» — режимы `sketch-cmd-move`,
   `sketch-cmd-copy`, `sketch-cmd-rotate`, `sketch-cmd-scale` с блоком параметров (`sketch-edit-command`): вектор числами
   (`sketch-param-xfDx`, `xfDy`) или двумя выбранными точками (`sketch-xf-vector-mode`), центр (`sketch-xf-center-mode`:

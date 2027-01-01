@@ -364,20 +364,33 @@ std::optional<std::size_t> regionOfEntity(const m::SketchProfile& profile, m::Sk
     return best;
 }
 
-val profileJs(const m::SketchData& data, const std::vector<m::SketchCurve>& curves, double tol) {
+val issueJs(const m::ProfileIssue& i) {
+    val o = val::object();
+    o.set("kind", std::string(m::toString(i.kind)));
+    val ents = val::array();
+    for (auto e : i.entities) ents.call<void>("push", static_cast<double>(e));
+    o.set("entities", ents);
+    o.set("location", xyArray(i.location.x, i.location.y));
+    o.set("detail", i.detail);
+    return o;
+}
+
+// `paths`: also the diagnostics of a sweep path (options.paths of solveSketch): the issues in the strict mode of
+// buildSketchPath (crossings and branchings are errors there, not split points) and the error that function gives.
+val profileJs(const m::SketchData& data, const std::vector<m::SketchCurve>& curves, double tol, bool paths = false) {
     val out = val::object();
     val issues = val::array();
-    for (const m::ProfileIssue& i : m::checkSketchCurves(curves, m::ProfileOptions{tol})) {
-        val o = val::object();
-        o.set("kind", std::string(m::toString(i.kind)));
-        val ents = val::array();
-        for (auto e : i.entities) ents.call<void>("push", static_cast<double>(e));
-        o.set("entities", ents);
-        o.set("location", xyArray(i.location.x, i.location.y));
-        o.set("detail", i.detail);
-        issues.call<void>("push", o);
-    }
+    for (const m::ProfileIssue& i : m::checkSketchCurves(curves, m::ProfileOptions{tol})) issues.call<void>("push", issueJs(i));
     out.set("issues", issues);
+    if (paths) {
+        val strictIssues = val::array();
+        m::ProfileOptions strict{tol};
+        strict.splitAtIntersections = false;
+        for (const m::ProfileIssue& i : m::checkSketchCurves(curves, strict)) strictIssues.call<void>("push", issueJs(i));
+        out.set("pathIssues", strictIssues);
+        auto path = m::buildSketchPath(m::SketchPlacement::fromPlane(gp_Pln()), curves, m::ProfileOptions{tol});
+        out.set("pathError", path ? val::null() : val(path.error().message));
+    }
     out.set("regions", val::array());
     out.set("error", val::null());
     const bool hasProfile =
@@ -638,7 +651,7 @@ val docSketchSolve(std::uint32_t handle, val featureId, val sketch, val options)
         o.set("intersections", inters);
 
         if (exact) {
-            o.set("profile", lite ? val::null() : profileJs(data, profileCurves, tol));
+            o.set("profile", lite ? val::null() : profileJs(data, profileCurves, tol, present(options) && optionalBool(options, "paths", false, "options")));
             o.set("sketch", toJs(solvedData(b, data)));
         } else {
             o.set("profile", val::null());
@@ -1282,6 +1295,32 @@ val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
                                                        "); stretch without relations");
                 }
             }
+        } else if (name == "merge-points") {
+            // Two sketch points become one: a coincident constraint, the second point first moves onto the first.
+            const auto items = arrayItems(tool["points"], "tool.points");
+            if (items.size() != 2) throw InputError("tool.points must hold exactly two point indices");
+            s2::Id ids[2];
+            for (int i = 0; i < 2; ++i) {
+                const int p = requireInt(items[i], "tool.points[]");
+                if (p < 0 || static_cast<std::size_t>(p) >= data.points.size()) throw InputError("tool.points[]: no sketch point " + std::to_string(p));
+                if (excludePoints.count(p)) throw InputError("tool.points[]: a point of a block, derived curve or spline through points cannot be merged");
+                ids[i] = p;
+            }
+            for (s2::Id p : ids) {
+                for (const s2::Geo& g : bs.sketch().curves_using(p)) {
+                    if (auto e = bs.entityOf(g)) requireShapeEditable(b, data, *e, name, "tool.points");
+                }
+            }
+            r = m::mergePoints(bs, ids[0], ids[1]);
+            if (r) {
+                for (s2::Id p : r.value().moved) transform.movedPoints.insert(p);
+                // The moved point drags its curves: the remaining constraints must still agree.
+                const s2::Report after = solve(b, std::nullopt);
+                if (!after.converged || !after.conflicting.empty()) {
+                    return failure("InvalidInput", "after 'merge-points' the remaining constraints conflict (status " + after.status +
+                                                       "); remove the constraint that holds the points apart first");
+                }
+            }
         } else if (name == "auto-constrain" || name == "auto-dimension") {
             k::Result<m::AutoConstrainResult> ar = k::Result<m::AutoConstrainResult>::failure(k::ErrorCode::InvalidInput, "");
             if (name == "auto-constrain") {
@@ -1304,7 +1343,7 @@ val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
         } else {
             throw InputError("unknown tool '" + name +
                              "' (trim, extend, split, offset, mirror, linear-pattern, circular-pattern, fillet, chamfer, polygon, "
-                             "move, copy, rotate, scale, stretch, auto-constrain, auto-dimension, make-block, insert-block, explode-block)");
+                             "move, copy, rotate, scale, stretch, merge-points, auto-constrain, auto-dimension, make-block, insert-block, explode-block)");
         }
         if (!r) return failure(r.error());
         Converted c;
