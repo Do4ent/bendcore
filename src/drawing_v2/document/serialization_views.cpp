@@ -47,6 +47,12 @@ json viewToJson(const ViewDef& v) {
     if (v.bearingSymbol == annotations::BearingSymbol::RollingElement) jv["bearingSymbol"] = "rollingElement";
     if (v.hatchMaterial) jv["hatchMaterial"] = toString(*v.hatchMaterial);
     if (v.blackenBelow) jv["blackenBelow"] = *v.blackenBelow;  // v9 (kFmtSectionsStage)
+    if (v.ribsUnhatched) jv["ribsUnhatched"] = true;          // v9 (kFmtSectionsStage)
+    if (!v.ribFaces.empty()) {                                // v9 (kFmtSectionsStage)
+        json rf = json::array();
+        for (const modeling::TopoReference& r : v.ribFaces) rf.push_back(refJson(r));
+        jv["ribFaces"] = std::move(rf);
+    }
     if (v.model != 0) jv["model"] = v.model;  // v4: index into the "models" list (0 is implied)
     if (v.balloonLine != annotations::BalloonLine::Auto) jv["balloonLine"] = annotations::toString(v.balloonLine);
     if (!v.balloonShelves.empty()) {
@@ -161,6 +167,18 @@ ViewDef viewFromJson(const json& jv, int version) {
         if (jv.contains("blackenBelow") && !jv.at("blackenBelow").is_null()) {
             if (version < kFmtSectionsStage) fail("blackening of narrow sections needs format version " + std::to_string(kFmtSectionsStage));
             v.blackenBelow = num(jv, "blackenBelow", 0.0);
+        }
+        if (jv.contains("ribsUnhatched")) {
+            if (version < kFmtSectionsStage) fail("ribs left unhatched need format version " + std::to_string(kFmtSectionsStage));
+            v.ribsUnhatched = flag(jv, "ribsUnhatched", false);
+        }
+        if (jv.contains("ribFaces")) {
+            if (version < kFmtSectionsStage) fail("ribs left unhatched need format version " + std::to_string(kFmtSectionsStage));
+            if (!jv.at("ribFaces").is_array()) fail("ribFaces must be an array");
+            for (const json& r : jv.at("ribFaces")) {
+                v.ribFaces.push_back(refFrom(r));
+                if (v.ribFaces.back().kind != modeling::ElementKind::Face) fail("ribFaces refers to a face");
+            }
         }
         if (jv.contains("stepPoints")) {
             if (!jv.at("stepPoints").is_array()) fail("stepPoints must be an array");

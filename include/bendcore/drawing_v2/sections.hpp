@@ -22,6 +22,15 @@ enum class SectionKind {
     Slice,  // сечение: только фигура в секущей плоскости (ГОСТ 2.305, разд. 7)
 };
 
+// A region of a section split into the hatched part and the unhatched parts (ribs, thin walls): contours in view coordinates,
+// one contour list (even-odd) per piece.
+struct RegionSplit {
+    std::size_t region = 0;
+    std::vector<std::vector<std::vector<Point2>>> hatched;
+    std::vector<std::vector<std::vector<Point2>>> unhatched;
+    double unhatchedArea = 0.0;
+};
+
 struct SectionView {
     ProjectedView view;  // рёбра в системе координат вида; привязка — к исходной форме
     // Контуры фигуры сечения в координатах вида (по одному списку контуров на грань сечения;
@@ -36,7 +45,33 @@ struct SectionView {
     // пересекает модель), — ломаные в координатах вида; выводятся сплошной волнистой линией
     // (ГОСТ 2.303, табл. 1, п. 3). Замкнутый участок — первая точка повторена в конце.
     std::vector<std::vector<Point2>> breakLines;
+    // A1b (format v9): parts of the regions that are not hatched - ribs and thin walls in a longitudinal section (see
+    // splitRibRegions). Set by the document after the conventions of assemblies have changed `regions`; indices refer to it.
+    std::vector<RegionSplit> splits;
+    double unhatchedAreaMm2 = 0.0;  // total area of the unhatched parts, mm2 of the model
+    // Area of the hatched figure, mm2 of the model: sectionArea without the ribs and thin walls left unhatched.
+    double hatchedAreaMm2() const { return sectionArea - unhatchedAreaMm2; }
 };
+
+// Result of splitRibRegions: the splits, the lines where a rib meets the hatched part (class SectionCut, to be added to the view:
+// the boundary of the hatched part stays a visible line), and the number of rib faces that took part.
+struct RibSplitResult {
+    std::vector<RegionSplit> splits;
+    std::vector<ViewEdge> boundary;
+    double unhatchedArea = 0.0;
+    std::size_t ribFaces = 0;
+};
+
+// Longitudinal section: the figure of a rib or a thin wall is not hatched (GOST 2.305-2008, sect. 6; the clause is not verified, see
+// docs/STANDARDS_VERIFICATION.md). sideFaces are the indices (kernel::TopologyIndex of `shape`) of the side faces of ribs and
+// thin walls. A face counts when it is planar, parallel to the section plane (|n x toward| <= parallelTolerance, the threshold
+// of the axial rule of assemblies) and some plane of planePoints passes between it and the parallel face that faces it (the
+// nearest planar face with the opposite normal and an overlapping projection): the plane cuts the wall lengthwise. The part
+// of each region inside the projected outline of such a face is unhatched; the rest stays hatched. Faces that do not
+// qualify are ignored (a cross section hatches the whole figure).
+Result<RibSplitResult> splitRibRegions(const SectionView& section, const kernel::Shape& shape, const ViewFrame& frame,
+                                       const std::vector<Vec3>& planePoints, const std::vector<std::uint32_t>& sideFaces,
+                                       double curveDeflection = 0.01, double parallelTolerance = 0.1);
 
 // Разрез сборки (ГОСТ 2.305-2008, разд. 9; ГОСТ 2.109-73; ISO 128-50): детали,
 // которые в разрезе показываются нерассечёнными. perChild — дочерние формы компаунда

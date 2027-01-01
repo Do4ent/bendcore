@@ -424,6 +424,33 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
                 });
             }
         }
+        // A1b (format v9): ribs and thin walls of a longitudinal section are not hatched. Done after the conventions of assemblies
+        // have changed the regions of the section; the lines where a rib meets the hatched part join the edges of the view.
+        if (cv.section && v.kind == ViewKind::Section && (v.ribsUnhatched || !v.ribFaces.empty())) {
+            std::vector<std::uint32_t> faces = v.ribsUnhatched ? ribSideFaces(model) : std::vector<std::uint32_t>{};
+            for (const modeling::TopoReference& r : v.ribFaces) {
+                ModelRef mr;
+                mr.kind = annotations::RefKind::Face;
+                mr.persistent = r;
+                const auto rb = annotations::rebindRef(mr, binding);
+                if (!rb.ok) {
+                    report.dangling.push_back(sd.id + "/" + v.id + ": rib face: reference is broken: " + rb.detail);
+                    continue;
+                }
+                faces.push_back(std::uint32_t(mr.index));
+            }
+            std::vector<Vec3> planePoints{v.planePoint};
+            planePoints.insert(planePoints.end(), v.stepPoints.begin(), v.stepPoints.end());
+            auto split = splitRibRegions(*cv.section, model.shape, cv.sheetView.view.frame, planePoints, faces);
+            if (!split) return Error{split.error().code, "sheet '" + sd.id + "', view '" + v.id + "': " + split.error().message};
+            if (!split.value().splits.empty()) {
+                SectionView ribbed = *cv.section;
+                ribbed.splits = split.value().splits;
+                ribbed.unhatchedAreaMm2 = split.value().unhatchedArea;
+                cv.section = std::make_shared<const SectionView>(std::move(ribbed));
+                for (ViewEdge& e : split.value().boundary) cv.sheetView.view.edges.push_back(std::move(e));
+            }
+        }
         // Траектории разнесённого вида: полилинии через центры компонентов, в координатах вида.
         if (!model.explodeLines.empty() && v.kind != ViewKind::Flat) {
             for (const assembly_v2::ExplodeLine& line : model.explodeLines) {
@@ -492,6 +519,43 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
         }
     }
     return std::monostate{};
+}
+
+double ComputedView::hatchedAreaMm2() const {
+    if (!section) return 0.0;
+    double area = section->hatchedAreaMm2();
+    // Regions that a manual item leaves unhatched: the area of the region (polygon by the even-odd rule) less its unhatched part
+    // that is already taken off.
+    for (std::size_t i = 0; i < section->regions.size() && i < hatchOverrides.size(); ++i) {
+        if (hatchOverrides[i].hatched) continue;
+        double whole = 0.0;
+        for (const auto& loop : section->regions[i]) {
+            double a = 0.0;
+            for (std::size_t k = 0; k < loop.size(); ++k) {
+                const Point2& p = loop[k];
+                const Point2& q = loop[(k + 1) % loop.size()];
+                a += p.x * q.y - q.x * p.y;
+            }
+            // Outer contours add, holes subtract: a contour inside an odd number of others is a hole.
+            int depth = 0;
+            for (std::size_t j = 0; j < section->regions[i].size(); ++j) {
+                if (j == static_cast<std::size_t>(&loop - section->regions[i].data())) continue;
+                const auto& other = section->regions[i][j];
+                bool in = false;
+                for (std::size_t m = 0, n = other.size() - 1; m < other.size(); n = m++)
+                    if ((other[m].y > loop[0].y) != (other[n].y > loop[0].y) &&
+                        loop[0].x < (other[n].x - other[m].x) * (loop[0].y - other[m].y) / (other[n].y - other[m].y) + other[m].x)
+                        in = !in;
+                if (in) ++depth;
+            }
+            whole += (depth % 2 == 0 ? 1.0 : -1.0) * std::abs(0.5 * a);
+        }
+        double rib = 0.0;
+        for (const RegionSplit& sp : section->splits)
+            if (sp.region == i) rib = sp.unhatchedArea;
+        area -= std::max(0.0, whole - rib);
+    }
+    return std::max(0.0, area);
 }
 
 }  // namespace bendcore::drawing_v2::document

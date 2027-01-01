@@ -450,3 +450,150 @@ TEST(SectionsLevel2, ManualOverridesReachTheDrawing) {
     ASSERT_NE(h2, nullptr);
     EXPECT_DOUBLE_EQ(h2->spacing, 10.0);
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A1b: ribs and thin walls of a longitudinal section are not hatched (views::splitRibRegions).
+// Plate 100 x 60 x 10 (x 0...100, y 0...60, z 0...10) with a rib 6 x 50 x 30 in the middle (x 47...53, y 5...55, z 10...40).
+// References (closed form): section x = 50: plate 60 x 10 + rib 50 x 30 = 600 + 1500 = 2100 mm2, of which 600 are hatched;
+// section y = 30 (across the rib): 100 x 10 + 6 x 30 = 1180 mm2, all hatched; the line where the rib meets the plate is 50 mm.
+// ---------------------------------------------------------------------------------------------------------------------
+#include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
+
+namespace {
+
+Shape ribbedPlate(bool withHole = false) {
+    TopoDS_Shape plate = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 100, 60, 10).Shape();
+    TopoDS_Shape rib = BRepPrimAPI_MakeBox(gp_Pnt(47, 5, 10), 6, 50, 30).Shape();
+    TopoDS_Shape body = BRepAlgoAPI_Fuse(plate, rib).Shape();
+    if (withHole) {
+        // Lightening hole through the rib: diameter 10 along X at y = 30, z = 25.
+        TopoDS_Shape hole = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(40, 30, 25), gp_Dir(1, 0, 0)), 5.0, 20.0).Shape();
+        body = BRepAlgoAPI_Cut(body, hole).Shape();
+    }
+    return Shape(body);
+}
+
+// The side faces of the rib: planar faces with the normal along X at x = 47 and x = 53 above the plate.
+std::vector<std::uint32_t> ribSides(const Shape& shape) {
+    std::vector<std::uint32_t> out;
+    auto idx = bendcore::kernel::TopologyIndex::build(shape);
+    if (!idx) return out;
+    for (std::uint32_t i = 0; i < idx.value().faces().size(); ++i) {
+        BRepAdaptor_Surface s(idx.value().faces()[i].face, false);
+        if (s.GetType() != GeomAbs_Plane) continue;
+        GProp_GProps g;
+        BRepGProp::SurfaceProperties(idx.value().faces()[i].face, g);
+        const gp_Pnt c = g.CentreOfMass();
+        if (std::abs(std::abs(s.Plane().Axis().Direction().X()) - 1.0) < 1e-9 && (std::abs(c.X() - 47.0) < 1e-6 || std::abs(c.X() - 53.0) < 1e-6) && c.Z() > 10.5)
+            out.push_back(i);
+    }
+    return out;
+}
+
+ViewFrame frameAlongX() { return makeFrame({-1, 0, 0}, {0, -1, 0}).value(); }  // the observer at x = -inf, z up, y to the left
+
+double piecesArea(const std::vector<std::vector<std::vector<Point2>>>& pieces) {
+    double a = 0;
+    for (const auto& piece : pieces) {
+        std::vector<double> areas;
+        for (const auto& loop : piece) areas.push_back(std::abs(polygonArea(loop)));
+        std::sort(areas.rbegin(), areas.rend());
+        for (std::size_t i = 0; i < areas.size(); ++i) a += i == 0 ? areas[i] : -areas[i];  // the outer contour, then its holes
+    }
+    return a;
+}
+
+}  // namespace
+
+TEST(SectionsLevel2Ribs, LongitudinalSectionLeavesTheRibUnhatched) {
+    const Shape body = ribbedPlate();
+    const auto sides = ribSides(body);
+    ASSERT_EQ(sides.size(), 2u);
+    const ViewFrame frame = frameAlongX();
+    auto sec = sectionShape(body, frame, CuttingPlane{{50, 0, 0}, {1, 0, 0}});
+    ASSERT_TRUE(sec.ok()) << sec.error().message;
+    EXPECT_NEAR(sec.value().sectionArea, 2100.0, 1e-6);
+    EXPECT_NEAR(sec.value().hatchedAreaMm2(), 2100.0, 1e-6) << "without a split the whole figure is hatched";
+    auto split = splitRibRegions(sec.value(), body, frame, {{50, 0, 0}}, sides);
+    ASSERT_TRUE(split.ok()) << split.error().message;
+    EXPECT_EQ(split.value().ribFaces, 2u);
+    ASSERT_EQ(split.value().splits.size(), 1u);
+    const RegionSplit& sp = split.value().splits[0];
+    EXPECT_EQ(sp.region, 0u);
+    EXPECT_NEAR(sp.unhatchedArea, 1500.0, 1e-6);
+    EXPECT_NEAR(piecesArea(sp.unhatched), 1500.0, 1e-6);
+    EXPECT_NEAR(piecesArea(sp.hatched), 600.0, 1e-6);  // 2100 - 1500
+    SectionView ribbed = sec.value();
+    ribbed.splits = split.value().splits;
+    ribbed.unhatchedAreaMm2 = split.value().unhatchedArea;
+    EXPECT_NEAR(ribbed.hatchedAreaMm2(), 600.0, 1e-6);
+    EXPECT_NEAR(ribbed.sectionArea, 2100.0, 1e-6) << "the whole figure does not change";
+    // The line where the rib meets the hatched plate stays visible: one segment of 50 mm at z = 10.
+    ASSERT_EQ(split.value().boundary.size(), 1u);
+    const auto* line = std::get_if<LineSeg>(&split.value().boundary[0].curve);
+    ASSERT_NE(line, nullptr);
+    EXPECT_NEAR(std::hypot(line->b.x - line->a.x, line->b.y - line->a.y), 50.0, 1e-6);
+    EXPECT_NEAR(line->a.y, 10.0, 1e-6);
+    EXPECT_NEAR(line->b.y, 10.0, 1e-6);
+    EXPECT_EQ(split.value().boundary[0].cls, EdgeClass::SectionCut);
+}
+
+TEST(SectionsLevel2Ribs, CrossSectionAndPlanesOutsideTheWallHatchEverything) {
+    const Shape body = ribbedPlate();
+    const auto sides = ribSides(body);
+    ASSERT_EQ(sides.size(), 2u);
+    // Across the rib (y = 30): the side faces are not parallel to the plane. References: 100 x 10 + 6 x 30 = 1180.
+    const ViewFrame front = defaultFrontFrame();
+    auto cross = sectionShape(body, front, CuttingPlane{{0, 30, 0}, {0, 1, 0}});
+    ASSERT_TRUE(cross.ok()) << cross.error().message;
+    EXPECT_NEAR(cross.value().sectionArea, 1180.0, 1e-6);
+    auto none = splitRibRegions(cross.value(), body, front, {{0, 30, 0}}, sides);
+    ASSERT_TRUE(none.ok());
+    EXPECT_TRUE(none.value().splits.empty());
+    EXPECT_EQ(none.value().ribFaces, 0u);
+    EXPECT_TRUE(none.value().boundary.empty());
+    // A lengthwise plane that misses the rib (x = 60, the wall is x 47...53): the plate alone, 60 x 10 = 600, is hatched.
+    auto beside = sectionShape(body, frameAlongX(), CuttingPlane{{60, 0, 0}, {1, 0, 0}});
+    ASSERT_TRUE(beside.ok());
+    EXPECT_NEAR(beside.value().sectionArea, 600.0, 1e-6);
+    auto out = splitRibRegions(beside.value(), body, frameAlongX(), {{60, 0, 0}}, sides);
+    ASSERT_TRUE(out.ok());
+    EXPECT_TRUE(out.value().splits.empty());
+    // The faces are exactly parallel to the plane, so even the tolerance 0 accepts them; a negative tolerance is an error.
+    auto along = sectionShape(body, frameAlongX(), CuttingPlane{{50, 0, 0}, {1, 0, 0}});
+    ASSERT_TRUE(along.ok());
+    auto exact = splitRibRegions(along.value(), body, frameAlongX(), {{50, 0, 0}}, sides, 0.01, 0.0);
+    ASSERT_TRUE(exact.ok());
+    EXPECT_EQ(exact.value().splits.size(), 1u);
+}
+
+TEST(SectionsLevel2Ribs, AToleranceBelowZeroIsRejected) {
+    const Shape body = ribbedPlate();
+    auto sec = sectionShape(body, frameAlongX(), CuttingPlane{{50, 0, 0}, {1, 0, 0}});
+    ASSERT_TRUE(sec.ok());
+    auto bad = splitRibRegions(sec.value(), body, frameAlongX(), {{50, 0, 0}}, ribSides(body), 0.01, -1.0);
+    ASSERT_FALSE(bad.ok());
+    EXPECT_EQ(bad.error().code, ErrorCode::InvalidInput);
+}
+
+// A rib with a lightening hole: the hole is a hole of the rib piece and of the figure; slivers between the two flattened circles do
+// not appear as pieces. References: rib 1500 - hole pi 5^2 = 1421.46 mm2 (the polygon of a circle with the sag 0.01 is 0.3 mm2 smaller).
+TEST(SectionsLevel2Ribs, ALighteningHoleStaysAHoleOfTheRib) {
+    const Shape body = ribbedPlate(true);
+    const auto sides = ribSides(body);
+    ASSERT_EQ(sides.size(), 2u);
+    auto sec = sectionShape(body, frameAlongX(), CuttingPlane{{50, 0, 0}, {1, 0, 0}});
+    ASSERT_TRUE(sec.ok()) << sec.error().message;
+    EXPECT_NEAR(sec.value().sectionArea, 2100.0 - std::numbers::pi * 25.0, 1e-6);
+    auto split = splitRibRegions(sec.value(), body, frameAlongX(), {{50, 0, 0}}, sides);
+    ASSERT_TRUE(split.ok()) << split.error().message;
+    ASSERT_EQ(split.value().splits.size(), 1u);
+    const RegionSplit& sp = split.value().splits[0];
+    EXPECT_NEAR(sp.unhatchedArea, 1500.0 - std::numbers::pi * 25.0, 0.5);
+    EXPECT_NEAR(piecesArea(sp.hatched), 600.0, 0.5);
+    ASSERT_EQ(sp.hatched.size(), 1u) << "the plate is one hatched piece";
+    EXPECT_EQ(sp.unhatched.size(), 1u) << "the rib is one piece with one hole";
+    EXPECT_EQ(sp.unhatched[0].size(), 2u) << "outer contour and the hole";
+}

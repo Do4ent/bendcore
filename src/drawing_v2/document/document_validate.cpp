@@ -75,6 +75,10 @@ Status DrawingDocument::validate() const {
                 if (!(*v.blackenBelow >= 0.5 && *v.blackenBelow <= 10.0))
                     return invalid("drawing: " + where + ": the blackening threshold must be 0.5...10 mm");
             }
+            if ((v.ribsUnhatched || !v.ribFaces.empty()) && v.kind != ViewKind::Section)
+                return invalid("drawing: " + where + ": ribs left unhatched belong to a section view");
+            for (const modeling::TopoReference& r : v.ribFaces)
+                if (r.kind != modeling::ElementKind::Face) return invalid("drawing: " + where + ": a rib reference must refer to a face");
             if (!v.localSections.empty()) {
                 if (v.kind != ViewKind::Base && v.kind != ViewKind::Projected)
                     return invalid("drawing: " + where + ": local sections are made on the base or a projected view");

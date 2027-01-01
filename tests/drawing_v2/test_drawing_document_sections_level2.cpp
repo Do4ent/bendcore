@@ -324,7 +324,7 @@ TEST(SectionsLevel2Doc, FormatKeysAreWrittenOnlyWhenSetAndRefusedInOlderFiles) {
     EXPECT_GE(DrawingDocument::kFormatVersion, DrawingDocument::kFmtSectionsStage);
     DrawingDocument d = sectionSheet(font);
     const std::string plainText = d.toJson().value();
-    for (const char* key : {"sectionHatches", "blackenBelow", "shift"}) EXPECT_EQ(plainText.find(key), std::string::npos) << key;
+    for (const char* key : {"sectionHatches", "blackenBelow", "shift", "ribsUnhatched", "ribFaces"}) EXPECT_EQ(plainText.find(key), std::string::npos) << key;
     auto plain = nlohmann::json::parse(plainText);
     EXPECT_EQ(plain["version"], DrawingDocument::kFormatVersion);
     // Every key of the stage, set.
@@ -373,6 +373,7 @@ TEST(SectionsLevel2Doc, FormatKeysAreWrittenOnlyWhenSetAndRefusedInOlderFiles) {
     const std::vector<std::pair<const char*, std::function<void(DrawingDocument&)>>> cases = {
         {"sectionHatches", [&](DrawingDocument& x) { x.sheets()[0].sectionHatches.push_back(h); }},
         {"blackenBelow", [](DrawingDocument& x) { x.sheets()[0].views[2].blackenBelow = 2.0; }},
+        {"ribsUnhatched", [](DrawingDocument& x) { x.sheets()[0].views[2].ribsUnhatched = true; }},
         {"view material", [](DrawingDocument& x) { x.sheets()[0].views[2].hatchMaterial = views::HatchMaterial::Soil; }},
         {"area shift", [&](DrawingDocument& x) { AreaHatchItem y = a; y.material.reset(); x.sheets()[0].areaHatches.push_back(y); }},
         {"area material", [&](DrawingDocument& x) { AreaHatchItem y = a; y.shift.reset(); x.sheets()[0].areaHatches.push_back(y); }},
@@ -430,4 +431,196 @@ TEST(SectionsLevel2Doc, TwoSectionHatchesOfOneViewGetDifferentIds) {
     wrong.view = "F";
     s.sectionHatches.push_back(wrong);
     EXPECT_FALSE(d.validate().ok());
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A1b: ribs and thin walls in a longitudinal section (ViewDef::ribsUnhatched, ViewDef::ribFaces). The model is the bracket
+// of P1: the rib (operation "Rib", thickness 6) is the triangle of 1750 mm2 in the plane y = 30; the figure of the section y = 30
+// is 3450 mm2 (base 1000 + wall 700 + rib 1750), of which 1700 are hatched.
+// ---------------------------------------------------------------------------------------------------------------------
+namespace {
+
+// Area enclosed by the contours of the Hatch entities of a rendered sheet (the even-odd rule: the outer contour minus its holes), mm2.
+double hatchedSheetArea(const std::vector<Drawing>& sheets) {
+    double total = 0;
+    for (const Entity& e : sheets[0].entities()) {
+        const auto* h = std::get_if<Hatch>(&e.geometry);
+        if (!h) continue;
+        std::vector<double> areas;
+        for (const auto& loop : h->loops) {
+            double a = 0;
+            for (std::size_t i = 0; i < loop.size(); ++i) a += loop[i].x * loop[(i + 1) % loop.size()].y - loop[(i + 1) % loop.size()].x * loop[i].y;
+            areas.push_back(std::abs(0.5 * a));
+        }
+        std::sort(areas.rbegin(), areas.rend());
+        for (std::size_t i = 0; i < areas.size(); ++i) total += i == 0 ? areas[i] : -areas[i];
+    }
+    return total;
+}
+
+// The section S of sectionSheet() (plane y = 30, through the rib) with the flag set or not.
+DrawingDocument lengthwiseSheet(const TrueTypeFont* font, bool ribsUnhatched) {
+    DrawingDocument d = sectionSheet(font);
+    d.sheets()[0].views[2].ribsUnhatched = ribsUnhatched;
+    return d;
+}
+
+}  // namespace
+
+TEST(SectionsLevel2DocRibs, TheRibOfAnOperationIsUnhatchedInALengthwiseSection) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    PartDocument part = bracket();
+    RebuildReport rep = part.rebuild();
+    ASSERT_TRUE(rep.failed.empty()) << messages(info(part, rep.failed.front()));
+    ModelSnapshot m = snapshotPart(part, ModelProperties{}).value();
+    const auto faces = ribSideFaces(m);
+    ASSERT_EQ(faces.size(), 2u) << "SideA and SideB of the rib";
+
+    views::ViewCache cache;
+    DrawingDocument off = lengthwiseSheet(font, false);
+    ASSERT_TRUE(off.update(m, cache).ok());
+    const ComputedView& cvOff = off.computedSheets().at(0).views.at(2);
+    ASSERT_TRUE(cvOff.section);
+    EXPECT_NEAR(cvOff.section->sectionArea, 3450.0, 1e-6);
+    EXPECT_TRUE(cvOff.section->splits.empty());
+    EXPECT_NEAR(cvOff.hatchedAreaMm2(), 3450.0, 1e-6);
+    auto sheetsOff = off.render(font);
+    ASSERT_TRUE(sheetsOff.ok());
+    EXPECT_NEAR(hatchedSheetArea(sheetsOff.value()), 3450.0, 1e-2);
+
+    DrawingDocument on = lengthwiseSheet(font, true);
+    ASSERT_TRUE(on.update(m, cache).ok());
+    const ComputedView& cvOn = on.computedSheets().at(0).views.at(2);
+    ASSERT_TRUE(cvOn.section);
+    EXPECT_NEAR(cvOn.section->sectionArea, 3450.0, 1e-6) << "the whole figure does not change";
+    ASSERT_EQ(cvOn.section->splits.size(), 1u);
+    EXPECT_NEAR(cvOn.section->unhatchedAreaMm2, 1750.0, 1e-6);
+    EXPECT_NEAR(cvOn.hatchedAreaMm2(), 1700.0, 1e-6);
+    auto sheetsOn = on.render(font);
+    ASSERT_TRUE(sheetsOn.ok());
+    EXPECT_NEAR(hatchedSheetArea(sheetsOn.value()), 1700.0, 1e-2) << "the base and the wall are hatched, the rib is not";
+    // The line where the rib meets the hatched part joins the edges of the view: the side of the rib triangle along the wall
+    // (x = 10, z 10...60) is 50 mm, along the base (z = 10, x 10...80) 70 mm: the edges are 120 mm longer than without the flag.
+    double extra = 0;
+    auto length = [](const ComputedView& cv) {
+        double l = 0;
+        for (const views::ViewEdge& e : cv.sheetView.view.edges)
+            if (const auto* s = std::get_if<LineSeg>(&e.curve)) l += std::hypot(s->b.x - s->a.x, s->b.y - s->a.y);
+        return l;
+    };
+    extra = length(cvOn) - length(cvOff);
+    EXPECT_NEAR(extra, 120.0, 1e-6);
+}
+
+// A cross section through the rib hatches everything, even when the flag is set. References: base 100 x 10 = 1000 is cut by x = 50
+// as 60 x 10 = 600; the rib (thickness 6) at x = 50 stands from the base (z = 10) to the line z = 60 - (x - 10) * 50 / 70 = 31.4286,
+// 6 x 21.4286 = 128.5714; the figure is 728.5714 mm2.
+TEST(SectionsLevel2DocRibs, ACrossSectionHatchesTheRib) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    PartDocument part = bracket();
+    RebuildReport rep = part.rebuild();
+    ASSERT_TRUE(rep.failed.empty()) << messages(info(part, rep.failed.front()));
+    ModelSnapshot m = snapshotPart(part, ModelProperties{}).value();
+    DrawingDocument d = lengthwiseSheet(font, true);
+    ViewDef& sec = d.sheets()[0].views[2];
+    sec.toward = {-1, 0, 0};
+    sec.right = {0, -1, 0};
+    sec.planePoint = {50, 0, 0};
+    sec.markView = "F";
+    views::ViewCache cache;
+    auto upd = d.update(m, cache);
+    ASSERT_TRUE(upd.ok()) << upd.error().message;
+    const ComputedView& cv = d.computedSheets().at(0).views.at(2);
+    ASSERT_TRUE(cv.section);
+    EXPECT_NEAR(cv.section->sectionArea, 600.0 + 6.0 * (60.0 - 40.0 * 50.0 / 70.0 - 10.0), 1e-6);
+    EXPECT_TRUE(cv.section->splits.empty());
+    EXPECT_NEAR(cv.hatchedAreaMm2(), cv.section->sectionArea, 1e-9);
+}
+
+// The flag is refused on views that are not sections; the file keeps it and reads it back.
+TEST(SectionsLevel2DocRibs, TheFlagBelongsToASectionViewAndIsValidated) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    DrawingDocument d = lengthwiseSheet(font, false);
+    d.sheets()[0].views[0].ribsUnhatched = true;  // the front view
+    auto bad = d.validate();
+    ASSERT_FALSE(bad.ok());
+    EXPECT_NE(bad.error().message.find("ribs left unhatched belong to a section view"), std::string::npos) << bad.error().message;
+    d.sheets()[0].views[0].ribsUnhatched = false;
+    d.sheets()[0].views[2].ribsUnhatched = true;
+    ASSERT_TRUE(d.validate().ok());
+    auto j = nlohmann::json::parse(d.toJson().value());
+    EXPECT_TRUE(j["sheets"][0]["views"][2].contains("ribsUnhatched"));
+    EXPECT_FALSE(j["sheets"][0]["views"][0].contains("ribsUnhatched"));
+    auto back = DrawingDocument::fromJson(j.dump());
+    ASSERT_TRUE(back.ok()) << back.error().message;
+    EXPECT_TRUE(back.value().sheets()[0].views[2].ribsUnhatched);
+}
+
+// A thin wall chosen by hand (ViewDef::ribFaces): one side face is enough, the other side is the nearest parallel face that faces it.
+// The flag ribsUnhatched is off: the manual list works alone.
+TEST(SectionsLevel2DocRibs, ASideFaceChosenByHandLeavesTheWallUnhatched) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    PartDocument part = bracket();
+    RebuildReport rep = part.rebuild();
+    ASSERT_TRUE(rep.failed.empty()) << messages(info(part, rep.failed.front()));
+    ModelSnapshot m = snapshotPart(part, ModelProperties{}).value();
+    const auto faces = ribSideFaces(m);
+    ASSERT_EQ(faces.size(), 2u);
+    DrawingDocument d = lengthwiseSheet(font, false);
+    auto ref = elementReference(m, ElementKind::Face, faces[0]);
+    ASSERT_TRUE(ref.ok()) << ref.error().message;
+    d.sheets()[0].views[2].ribFaces.push_back(ref.value());
+    ASSERT_TRUE(d.validate().ok()) << d.validate().error().message;
+    views::ViewCache cache;
+    auto upd = d.update(m, cache);
+    ASSERT_TRUE(upd.ok()) << upd.error().message;
+    EXPECT_TRUE(upd.value().dangling.empty());
+    const ComputedView& cv = d.computedSheets().at(0).views.at(2);
+    ASSERT_EQ(cv.section->splits.size(), 1u);
+    EXPECT_NEAR(cv.hatchedAreaMm2(), 1700.0, 1e-6);
+    EXPECT_NEAR(cv.section->unhatchedAreaMm2, 1750.0, 1e-6);
+    // The file keeps the reference and reads it back; an older file refuses it.
+    const std::string text = d.toJson().value();
+    auto back = DrawingDocument::fromJson(text);
+    ASSERT_TRUE(back.ok()) << back.error().message;
+    EXPECT_EQ(back.value().sheets()[0].views[2].ribFaces.size(), 1u);
+    EXPECT_EQ(back.value().toJson().value(), text);
+    auto old = nlohmann::json::parse(text);
+    old["version"] = DrawingDocument::kFmtSectionsStage - 1;
+    auto refused = DrawingDocument::fromJson(old.dump());
+    ASSERT_FALSE(refused.ok());
+    EXPECT_NE(refused.error().message.find("format version " + std::to_string(DrawingDocument::kFmtSectionsStage)), std::string::npos);
+    // A reference to a vertex is refused by validation.
+    DrawingDocument bad = lengthwiseSheet(font, false);
+    auto vref = elementReference(m, ElementKind::Vertex, 0);
+    ASSERT_TRUE(vref.ok());
+    bad.sheets()[0].views[2].ribFaces.push_back(vref.value());
+    EXPECT_FALSE(bad.validate().ok());
+}
+
+// The area of the hatched figure also leaves out the regions that a manual item keeps unhatched (path (b) of the plan: the region
+// chosen by a point); ribs already taken off are not taken twice. References: figure 3450, rib 1750.
+TEST(SectionsLevel2DocRibs, TheHatchedAreaLeavesOutRegionsOfManualItems) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    PartDocument part = bracket();
+    ASSERT_TRUE(part.rebuild().failed.empty());
+    ModelSnapshot m = snapshotPart(part, ModelProperties{}).value();
+    for (bool ribs : {false, true}) {
+        DrawingDocument d = lengthwiseSheet(font, ribs);
+        SectionHatchItem none;
+        none.id = "SH1";
+        none.view = "S";
+        none.hatched = false;
+        d.sheets()[0].sectionHatches.push_back(none);
+        views::ViewCache cache;
+        ASSERT_TRUE(d.update(m, cache).ok());
+        const ComputedView& cv = d.computedSheets().at(0).views.at(2);
+        EXPECT_NEAR(cv.hatchedAreaMm2(), 0.0, 1e-6) << "ribs " << ribs;
+        EXPECT_NEAR(cv.section->sectionArea, 3450.0, 1e-6);
+    }
 }
