@@ -125,5 +125,6 @@ void addHoleFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory
 // SheetUnfold, SheetFold, SheetNoBends (sheet_metal_features.cpp); SheetTab (sheet_metal_tab.cpp).
 void addSheetMetalFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 void addSheetTabFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);  // sheet_metal_tab.cpp
+void addSheetCornerFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);  // sheet_metal_corners.cpp
 
 }  // namespace bendcore::modeling::features
