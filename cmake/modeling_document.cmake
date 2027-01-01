@@ -34,6 +34,7 @@ add_library(bendcore_modeling_document STATIC
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/hole_features.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/body_features.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/derived_parts.cpp
+  ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/sheet_feature_common.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/sheet_metal_features.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/configuration_table.cpp
   ${BENDCORE_MODELING_DOC_ROOT}/src/modeling/document/configuration_xlsx.cpp
