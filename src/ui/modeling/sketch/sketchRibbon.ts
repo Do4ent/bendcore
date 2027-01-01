@@ -102,6 +102,8 @@ export interface SketchRibbonState {
   dynamicMirror?: boolean;
   /** the panel "Проверка эскиза" is open */
   checkOpen?: boolean;
+  /** the panel of the group "Эскиз целиком" that is open (repair) */
+  wholePanel?: 'repair' | null;
   /** the relations panel that is open ('add': proposals for the selection, 'list': relations of the selection) */
   relationPanel?: 'add' | 'list' | null;
   /** the selection has relations that can be added */
@@ -133,6 +135,8 @@ export interface SketchRibbonActions {
   setRelationPanel(panel: 'add' | 'list'): void;
   /** Opens the panel that checks the sketch for an operation (a second click closes it). */
   toggleCheck(): void;
+  /** Opens the panel "Исправление эскиза" (a second click closes it). */
+  setWholePanel(panel: 'repair'): void;
   /** Merges the two selected points (kernel tool merge-points). */
   mergePoints(): void;
   /** Check boxes of the drawing modes (construction, grid snap, reference dimensions). */
@@ -231,6 +235,22 @@ export function sketchRibbon(t: Translate, s: SketchRibbonState, a: SketchRibbon
           label: t('ribbon.group.sketchCheck'),
           items: [
             { id: 'check', testId: 'sketch-check', icon: 'sketch-check', label: t('sketch.check'), tip: t('ribbon.tip.sketchCheck'), active: s.checkOpen === true, className: s.checkOpen ? 'sk-active' : undefined, onClick: a.toggleCheck },
+          ],
+        },
+        {
+          id: 'whole',
+          label: t('ribbon.group.sketchWhole'),
+          items: [
+            {
+              id: 'whole-repair',
+              testId: 'sketch-repair',
+              icon: 'sketch-repair',
+              label: t('sketch.repair'),
+              tip: t('ribbon.tip.sketchRepair'),
+              active: s.wholePanel === 'repair',
+              className: s.wholePanel === 'repair' ? 'sk-active' : undefined,
+              onClick: () => a.setWholePanel('repair'),
+            },
           ],
         },
         {

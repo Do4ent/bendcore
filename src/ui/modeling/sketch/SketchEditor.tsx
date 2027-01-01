@@ -18,6 +18,7 @@ import type {
   SketchData,
   SketchSolution,
   SketchEditOutcome,
+  SketchRepairReport,
   SketchSolvedCurve,
   SketchTool,
 } from '../../../wasm/bendcore_modeling_api.mjs';
@@ -26,6 +27,9 @@ import { LatestRunner } from '../../worker/latestRunner';
 import SketchCanvas from './SketchCanvas';
 import ConstraintProposals from './ConstraintProposals';
 import { CHECK_FEATURES, checkSketchForFeature } from './sketchCheck';
+import { RepairPanel } from './SketchWholePanels';
+import { buildRepairTool } from './sketchWhole';
+import type { RepairInput } from './sketchWhole';
 import type { CheckFeature, CheckIssue } from './sketchCheck';
 import DxfImportPanel from './DxfImportPanel';
 import type { SketchCanvasHandle, SketchPointerEvent } from './SketchCanvas';
@@ -262,6 +266,9 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
   // undefined: the default axis (the last construction line); null: none chosen.
   const [checkAxis, setCheckAxis] = useState<number | null | undefined>(undefined);
   const [checkIssues, setCheckIssues] = useState<CheckIssue[] | null>(null);
+  // Ribbon group "Эскиз целиком": the open panel (repair) and the report of the last repair.
+  const [wholePanel, setWholePanel] = useState<'repair' | null>(null);
+  const [repairReport, setRepairReport] = useState<SketchRepairReport | null>(null);
   const [params, setParams] = useState({
     filletRadius: '5',
     xfDx: '10',
@@ -658,6 +665,27 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
       return;
     }
     void runTool({ name: 'merge-points', points: [pts[0], pts[1]] }, (out) => t('sketch.relation.merged', { k: out.constraints[0] ?? 0 }));
+  };
+
+  /** Panel "Исправление эскиза": the kernel tool repair-sketch, the counters go to the message and the panel. */
+  const runRepair = (input: RepairInput) => {
+    const built = buildRepairTool(input);
+    if ('error' in built) {
+      setMessage(t(built.error as MessageKey));
+      return;
+    }
+    void runTool(built.tool, (out) => {
+      const rep = out.repair ?? null;
+      setRepairReport(rep);
+      if (!rep) return null;
+      return t(rep.degenerate + rep.merged + rep.closed === 0 ? 'sketch.repair.clean' : 'sketch.repair.done', {
+        d: rep.degenerate,
+        m: rep.merged,
+        c: rep.closed,
+        tol: formatValue(rep.tolerance),
+        r: rep.remaining.length,
+      });
+    });
   };
 
   /** Straight lines of the sketch (the candidates of the revolve axis, construction ones first). */
@@ -1253,6 +1281,7 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
       canToggleConstruction: selEntities.some((id) => !isGroupId(id)),
       dynamicMirror: dynamicAxis !== null,
       checkOpen,
+      wholePanel,
       relationPanel,
       canAddRelation: applicableConstraints(data, selection, curveType).length > 0,
       canMergePoints: selection.length === 2 && selPoints.length === 2,
@@ -1265,6 +1294,11 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
         setRelationPanel(relationPanel === panel ? null : panel);
       },
       mergePoints: mergeSelectedPoints,
+      setWholePanel: (panel) => {
+        setTool('select');
+        setRepairReport(null);
+        setWholePanel(wholePanel === panel ? null : panel);
+      },
       toggleCheck: () => {
         setCheckIssues(null);
         setCheckOpen(!checkOpen);
@@ -1942,6 +1976,20 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
               {t('sketch.check.close')}
             </button>
           </fieldset>
+        )}
+
+        {wholePanel === 'repair' && (
+          <RepairPanel
+            t={t}
+            report={repairReport}
+            onRun={runRepair}
+            onShow={(issue) => {
+              setTool('select');
+              setSelection(issue.entities.filter((e) => !isGroupId(e)).map(entityRef));
+              if (issue.location) setMessage(t('sketch.check.at', { at: `(${formatValue(issue.location[0])}; ${formatValue(issue.location[1])})` }));
+            }}
+            onClose={() => setWholePanel(null)}
+          />
         )}
 
         {relationPanel !== null && tool === 'select' && (

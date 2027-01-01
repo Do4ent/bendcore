@@ -880,6 +880,117 @@ describe('editSketch: merge-points (docs/modeling/SKETCH_EDIT_TOOLS.md)', () => 
   });
 });
 
+describe('editSketch: repair-sketch (docs/modeling/SKETCH_EDIT_TOOLS.md, E4.5)', () => {
+  const failed = (doc, sketch, tool, re) => {
+    try {
+      doc.editSketch('S', sketch, tool);
+    } catch (e) {
+      assert.match(e.detail ?? e.message, re, JSON.stringify(tool));
+      return;
+    }
+    assert.fail(`${JSON.stringify(tool)} must fail`);
+  };
+  // Rectangle 60 x 40 whose left side ends in the extra point 4 at (0.02, 40.01) instead of the corner 3 (0, 40).
+  const gapped = (gapY = 0.01) => {
+    const s = rectangle();
+    s.points.push({ x: '0.02', y: String(40 + gapY), fixed: false });
+    const left = s.geometry[3];
+    if (left.start === 3) left.start = 4;
+    else left.end = 4;
+    for (const c of s.constraints) {
+      if (c.type === 'vertical' && ((c.a === 3 && c.b === 0) || (c.a === 0 && c.b === 3))) {
+        if (c.a === 3) c.a = 4;
+        else c.b = 4;
+      }
+    }
+    return s;
+  };
+  // A stray line of zero length (points 5, 6) and a copy of the bottom side on points of its own (7, 8).
+  const damaged = () => {
+    const s = gapped();
+    s.points.push({ x: '10', y: '10', fixed: false }, { x: '10', y: '10', fixed: false });
+    s.geometry.push({ type: 'line', start: 5, end: 6 });
+    s.points.push({ x: '0', y: '0', fixed: false }, { x: '60', y: '0', fixed: false });
+    s.geometry.push({ type: 'line', start: 7, end: 8 });
+    return s;
+  };
+
+  test('degenerate line, duplicate side and a gap: repaired, the region is 60 x 40 and follows the width', () => {
+    withSketch(damaged(), (doc) => {
+      const s0 = doc.solveSketch('S', damaged()).sketch;
+      const before = doc.solveSketch('S', s0);
+      assert.equal(before.profile.regions.length, 0, 'the open contour has no region');
+      const out = doc.editSketch('S', s0, { name: 'repair-sketch' });
+      assert.equal(out.repair.degenerate, 1);
+      assert.equal(out.repair.merged, 1);
+      assert.equal(out.repair.closed, 1);
+      assert.deepEqual(out.repair.remaining, []);
+      assert.deepEqual(out.repair.notes, []);
+      assert.equal(out.removed.length, 2);
+      assert.equal(out.sketch.geometry.length, 4, 'the stray line and the copy are gone');
+      assert.equal(out.sketch.points.length, 5, 'their points are gone, the gap point stays (joined to the corner)');
+      const sol = doc.solveSketch('S', out.sketch);
+      assert.equal(sol.profile.issues.length, 0);
+      close(sol.profile.regions[0].area, 2400, 1e-6, 'area 60 * 40');
+      doc.editFeature('S', { sketch: out.sketch });
+      doc.addFeature({ type: 'Extrude', id: 'E', parameters: { distance: 5 }, links: { sketch: 'S' } });
+      doc.rebuild();
+      close(doc.properties('final').volume, 2400 * 5, 1e-3, 'volume 60 * 40 * 5');
+      const wider = structuredClone(out.sketch);
+      const width = wider.constraints.find((c) => c.type === 'distance' && String(c.value) === '60');
+      assert.ok(width, 'the width dimension survived the repair');
+      width.value = '80';
+      doc.editFeature('S', { sketch: wider });
+      doc.rebuild();
+      close(doc.properties('final').volume, 3200 * 5, 1e-3, 'volume after the width change, 80 * 40 * 5');
+    });
+  });
+
+  test('a gap beyond the tolerance is reported with its place; options switch the steps off', () => {
+    const wide = gapped(1.98); // free ends (0, 40) and (0.02, 41.98): about 1.98 apart
+    withSketch(wide, (doc) => {
+      const s0 = doc.solveSketch('S', wide).sketch;
+      const out = doc.editSketch('S', s0, { name: 'repair-sketch', tolerance: 0.1 });
+      assert.equal(out.repair.closed, 0);
+      close(out.repair.tolerance, 0.1, 1e-12, 'tolerance');
+      assert.equal(out.repair.remaining.length > 0, true);
+      const open = out.repair.remaining.find((i) => i.kind === 'open contour');
+      assert.ok(open, JSON.stringify(out.repair.remaining));
+      assert.ok(Number.isFinite(open.x) && Number.isFinite(open.y));
+      assert.ok(open.entities.length > 0);
+      const off = doc.editSketch('S', doc.solveSketch('S', gapped()).sketch, { name: 'repair-sketch', closeGaps: false });
+      assert.equal(off.repair.closed, 0);
+      assert.ok(off.repair.remaining.length > 0);
+    });
+  });
+
+  test('default tolerance is 1e-3 of the sketch size; a clean sketch changes nothing', () => {
+    withSketch(rectangle(), (doc) => {
+      const s0 = doc.solveSketch('S', rectangle()).sketch;
+      const out = doc.editSketch('S', s0, { name: 'repair-sketch' });
+      close(out.repair.tolerance, 0.06, 1e-12, 'default tolerance 1e-3 * 60');
+      assert.deepEqual([out.repair.degenerate, out.repair.merged, out.repair.closed], [0, 0, 0]);
+      assert.deepEqual(out.removed, []);
+      assert.deepEqual(out.sketch.geometry, s0.geometry);
+      assert.equal(out.sketch.constraints.length, s0.constraints.length);
+    });
+  });
+
+  test('errors: tolerance out of range, constraints that disagree after the gap is closed', () => {
+    withSketch(gapped(), (doc) => {
+      const s0 = doc.solveSketch('S', gapped()).sketch;
+      failed(doc, s0, { name: 'repair-sketch', tolerance: 5 }, /tolerance must be between/);
+      failed(doc, s0, { name: 'repair-sketch', tolerance: -1 }, /tolerance must be between/);
+      // Point 4 is held at its distance from the origin, the corner 3 at another one: the merge cannot satisfy both.
+      const held = structuredClone(s0);
+      held.constraints.push({ type: 'distance', a: 0, b: 3, value: '40' }, { type: 'distance', a: 0, b: 4, value: '40.01' });
+      const solved = doc.solveSketch('S', held);
+      assert.equal(solved.conflicting.length, 0, 'the sketch itself is consistent before the repair');
+      failed(doc, solved.sketch, { name: 'repair-sketch' }, /remaining constraints conflict/);
+    });
+  });
+});
+
 describe('solveSketch options.paths: diagnostics for the sketch check (docs/modeling/SKETCH_EDIT_TOOLS.md, E4.4)', () => {
   const lines = (pts, geo, extra = {}) => ({
     points: pts.map(([x, y]) => ({ x: String(x), y: String(y), fixed: false })),

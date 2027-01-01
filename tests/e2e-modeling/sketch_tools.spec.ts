@@ -76,11 +76,14 @@ async function rectangle(page: Page, W: number, H: number) {
   await page.getByTestId('tool-rectangle').click();
   await click(page, 0.2, 0.1);
   await click(page, 50, 30);
+  // A click is handled after the commit queue: the dimension picks a curve of the solved sketch, so wait for the state first.
+  await expect.poll(async () => (await editor(page)).curves.length).toBe(4);
   await page.getByTestId('tool-dimension').click();
   await dimension(page, [[25, 0]], [25, -8], String(W));
+  await expect.poll(async () => (await editor(page)).constraints.length).toBe(5);
   await page.getByTestId('sketch-fit').click();
   await dimension(page, [[W, 15]], [W + 8, 15], String(H));
-  expect((await editor(page)).definition).toBe('fully-defined');
+  await expect.poll(async () => (await editor(page)).definition).toBe('fully-defined');
   await page.getByTestId('sketch-fit').click();
 }
 

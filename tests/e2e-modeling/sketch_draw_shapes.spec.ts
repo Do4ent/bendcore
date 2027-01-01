@@ -226,6 +226,7 @@ test('rectangles by 3 points: a rotated one and one about the centre', async ({ 
   await click(page, 0, 0);
   await click(page, 40 * Math.cos(a30), 40 * Math.sin(a30));
   await click(page, -15 * Math.sin(a30), 15 * Math.cos(a30));
+  await expect.poll(async () => (await editor(page)).curves.filter((c) => c.type === 'line').length).toBe(4);
   let s = await editor(page);
   expect(s.message).toBeNull();
   expect(s.curves.filter((c) => c.type === 'line')).toHaveLength(4);
@@ -248,6 +249,8 @@ test('rectangle about the centre by 3 points: 40 x 15, symmetric about the centr
   await click(page, 0, 0);
   await click(page, 20, 0);
   await click(page, 5, 7.5);
+  // A click is handled after the commit queue: wait for the four sides before reading the state.
+  await expect.poll(async () => (await editor(page)).curves.filter((c) => c.type === 'line').length).toBe(4);
   const s = await editor(page);
   expect(s.message).toBeNull();
   expect(s.curves.filter((c) => c.type === 'line')).toHaveLength(4);
@@ -275,7 +278,7 @@ test('centre line is construction; dynamic mirror draws the mirror image and fol
 
   // The mirror needs an axis: not selected -> a message and the toggle stays off.
   await page.getByTestId('sketch-cmd-dynamic-mirror').click();
-  expect((await editor(page)).message).not.toBeNull();
+  await expect.poll(async () => (await editor(page)).message).not.toBeNull();
   await click(page, 0, 20);
   await page.getByTestId('sketch-cmd-dynamic-mirror').click();
   await expect(page.getByTestId('sketch-cmd-dynamic-mirror')).toHaveClass(/sk-active/);

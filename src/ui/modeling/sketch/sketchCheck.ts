@@ -71,6 +71,14 @@ const fromProfileIssue = (i: SketchProfileIssue): CheckIssue => ({
   detail: i.detail || i.kind,
 });
 
+/** A problem the kernel named by its profile issue kind (repair-sketch lists what it could not repair this way). */
+export const checkIssueOfKind = (kind: string, entities: number[], x: number, y: number, detail = ''): CheckIssue => ({
+  code: KIND_CODES[kind] ?? 'profile-error',
+  entities: [...entities],
+  location: [x, y],
+  detail: detail || kind,
+});
+
 /** Issues of the closed profile (the sketch node: SketchProfile::build) or the reason there is none. */
 function closedIssues(sol: SketchSolution): CheckIssue[] {
   const p = sol.profile;

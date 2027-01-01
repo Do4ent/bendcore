@@ -306,3 +306,23 @@ describe('localization', () => {
     expect(f.original).toBe('fillet radius 2.500000 failed: x');
   });
 });
+
+describe('conflict of the remaining sketch constraints (one template, the hint is a nested message)', () => {
+  const cases: [string, string, string][] = [
+    ["after 'move' the remaining constraints conflict (status conflict): transform without relations", 'После операции «move» оставшиеся условия противоречат друг другу (статус conflict): выполните без сохранения взаимосвязей', 'wasmConflictAfter'],
+    ["after 'stretch' the remaining constraints conflict (status conflict): stretch without relations", 'После операции «stretch» оставшиеся условия противоречат друг другу (статус conflict): выполните растяжение без взаимосвязей', 'wasmConflictAfter'],
+    ["after 'merge-points' the remaining constraints conflict (status conflict): remove the constraint that holds the points apart first", 'После операции «merge-points» оставшиеся условия противоречат друг другу (статус conflict): сначала удалите взаимосвязь, удерживающую точки врозь', 'wasmConflictAfter'],
+    ["after 'repair-sketch' the remaining constraints conflict (status conflict): turn the closing of gaps off or remove the constraint that holds the ends apart", 'После операции «repair-sketch» оставшиеся условия противоречат друг другу (статус conflict): отключите закрытие зазоров или удалите взаимосвязь, удерживающую концы врозь', 'wasmConflictAfter'],
+  ];
+  test.each(cases)('%s', (original, russian, template) => {
+    const ruText = localizeKernelMessage(tRu, 'InvalidInput', original);
+    expect(ruText.template).toBe(template);
+    expect(ruText.text).toBe(russian);
+    expect(localizeKernelMessage(tEn, 'InvalidInput', original).text).toBe(original);
+  });
+
+  test('an unknown hint is not translated word by word: the message falls back to the code title and the original', () => {
+    const unknown = "after 'move' the remaining constraints conflict (status conflict): do something else";
+    expect(localizeKernelMessage(tRu, 'InvalidInput', unknown).text).toBeNull();
+  });
+});

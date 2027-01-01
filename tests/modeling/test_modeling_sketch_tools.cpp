@@ -1840,3 +1840,291 @@ TEST(SketchMerge, Rejections) {
     ASSERT_FALSE(again.ok());
     EXPECT_NE(again.error().message.find("already coincident"), std::string::npos);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Repair sketch (E4.5).
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+
+using bendcore::sketch2d::ConstraintKind;
+
+// 40 x 20 rectangle fully defined by dimensions (W = 40 between p0 and p1, H = 20 between p1 and p2); the left line
+// starts at p3b, 0.02 / 0.01 away from the end p3 of the top line (the gap of a badly closed contour).
+struct DimensionedGap {
+    BoundSketch b;
+    Id p0, p1, p2, p3, p3b;
+    SketchEntityId bottom, right, top, left;
+    Id width, height;
+    explicit DimensionedGap(double gapX = 0.02, double gapY = 0.01) {
+        auto& s = b.sketch();
+        p0 = fixedPoint(b, 0, 0);
+        p1 = s.add_point(40, 0);
+        p2 = s.add_point(40, 20);
+        p3 = s.add_point(0, 20);
+        p3b = s.add_point(gapX, 20 + gapY);
+        bottom = b.addLine(p0, p1);
+        right = b.addLine(p1, p2);
+        top = b.addLine(p2, p3);
+        left = b.addLine(p3b, p0);
+        s.constrain_horizontal(p0, p1);
+        s.constrain_vertical(p1, p2);
+        s.constrain_horizontal(p2, p3);
+        width = s.constrain_distance(p0, p1, 40);
+        height = s.constrain_distance(p1, p2, 20);
+    }
+};
+
+std::size_t issuesOf(const BoundSketch& b, ProfileIssueKind kind) {
+    auto curves = b.curves();
+    EXPECT_TRUE(curves.ok());
+    std::size_t n = 0;
+    for (const auto& i : checkSketchCurves(curves.value())) n += i.kind == kind ? 1 : 0;
+    return n;
+}
+
+}  // namespace
+
+TEST(SketchRepair, GapAndZeroLengthLineAreRepairedAndTheAreaIsTheRectangle) {
+    // Reference: the rectangle 40 x 20 has area 40 * 20 = 800. The stray line of zero length has its own two points.
+    DimensionedGap f;
+    const Id a = f.b.sketch().add_point(5, 5), c = f.b.sketch().add_point(5, 5);
+    const auto stray = f.b.addLine(a, c);
+    ASSERT_TRUE(f.b.solve().converged);
+    EXPECT_EQ(issuesOf(f.b, ProfileIssueKind::Degenerate), 1u);
+    EXPECT_GT(issuesOf(f.b, ProfileIssueKind::OpenContour), 0u);
+    auto r = repairSketch(f.b);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_EQ(r.value().degenerate, 1);
+    EXPECT_EQ(r.value().merged, 0);
+    EXPECT_EQ(r.value().closed, 1);
+    EXPECT_EQ(r.value().removed, (std::vector<SketchEntityId>{stray}));
+    EXPECT_TRUE(r.value().remaining.empty());
+    EXPECT_TRUE(r.value().notes.empty());
+    EXPECT_TRUE(f.b.sketch().is_removed(bendcore::sketch2d::point_geo(a)));
+    EXPECT_TRUE(f.b.sketch().is_removed(bendcore::sketch2d::point_geo(c)));
+    ASSERT_TRUE(f.b.solve().converged);
+    expectPoint(f.b, f.p3b, 0, 20);
+    EXPECT_NEAR(profileArea(f.b), 800, 1e-6 * 40);
+    // Rebuild: the width dimension still drives the repaired contour (50 * 20 = 1000).
+    f.b.sketch().set_constraint_value(f.width, 50);
+    ASSERT_TRUE(f.b.solve().converged);
+    EXPECT_NEAR(profileArea(f.b), 1000, 1e-6 * 50);
+}
+
+TEST(SketchRepair, ACurveOfZeroSizeBetweenTwoCornersKeepsTheNeighboursJoined) {
+    // The corner (0, 20) of the top and the left line has a zero-length line between two of its own points; the
+    // neighbours use those points, so after the removal they must stay joined (a coincident constraint replaces the line).
+    BoundSketch b;
+    auto& s = b.sketch();
+    const Id p0 = fixedPoint(b, 0, 0), p1 = s.add_point(40, 0), p2 = s.add_point(40, 20);
+    const Id a = s.add_point(0, 20), c = s.add_point(0, 20);
+    b.addLine(p0, p1);
+    b.addLine(p1, p2);
+    b.addLine(p2, a);
+    const auto tiny = b.addLine(a, c);
+    b.addLine(c, p0);
+    ASSERT_TRUE(b.solve().converged);
+    auto r = repairSketch(b);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_EQ(r.value().degenerate, 1);
+    EXPECT_EQ(r.value().removed, (std::vector<SketchEntityId>{tiny}));
+    ASSERT_EQ(r.value().constraints.size(), 1u);
+    const auto& joint = b.sketch().constraint(r.value().constraints[0]);
+    EXPECT_EQ(joint.kind, ConstraintKind::Coincident);
+    EXPECT_TRUE((joint.a.id == a && joint.b.id == c) || (joint.a.id == c && joint.b.id == a));
+    EXPECT_TRUE(r.value().remaining.empty());
+    EXPECT_NEAR(profileArea(b), 800, 1e-6 * 40);
+}
+
+TEST(SketchRepair, ADuplicateLineIsRemovedAndTheAreaDoesNotChange) {
+    // Two lines on the same ends (the second one is stored backwards with its own points): one of them goes.
+    DimensionedGap f(0, 0);
+    const Id q0 = f.b.sketch().add_point(40, 0), q1 = f.b.sketch().add_point(0, 0);
+    const auto dup = f.b.addLine(q0, q1);
+    f.b.sketch().constrain_coincident(f.p3, f.p3b);
+    ASSERT_TRUE(f.b.solve().converged);
+    EXPECT_GT(issuesOf(f.b, ProfileIssueKind::Overlap), 0u);
+    auto r = repairSketch(f.b);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_EQ(r.value().merged, 1);
+    EXPECT_EQ(r.value().degenerate, 0);
+    EXPECT_EQ(r.value().closed, 0);
+    EXPECT_EQ(r.value().removed, (std::vector<SketchEntityId>{dup}));
+    EXPECT_TRUE(r.value().dropped.empty());
+    EXPECT_TRUE(f.b.sketch().is_removed(bendcore::sketch2d::point_geo(q0)));
+    EXPECT_TRUE(r.value().remaining.empty());
+    EXPECT_NEAR(profileArea(f.b), 800, 1e-6 * 40);
+}
+
+TEST(SketchRepair, TheDuplicateWithMoreConstraintsStaysAndEqualCirclesAreOne) {
+    // The copy carries an equal-length constraint, so the original goes; its constraints (none) vanish, the copy's stay.
+    DimensionedGap f(0, 0);
+    f.b.sketch().constrain_coincident(f.p3, f.p3b);
+    const Id q0 = f.b.sketch().add_point(40, 0), q1 = f.b.sketch().add_point(0, 0);
+    const auto dup = f.b.addLine(q0, q1);
+    const Id eq = f.b.sketch().constrain_equal_length(f.b.entity(dup).line, f.b.entity(f.top).line);
+    // Two circles of radius 3 at the same place, outside the rectangle.
+    const Id c1 = f.b.sketch().add_point(60, 10), c2 = f.b.sketch().add_point(60, 10);
+    const auto k1 = f.b.addCircle(c1, 3);
+    const auto k2 = f.b.addCircle(c2, 3);
+    ASSERT_TRUE(f.b.solve().converged);
+    auto r = repairSketch(f.b);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_EQ(r.value().merged, 2);
+    EXPECT_EQ(r.value().removed.size(), 2u);
+    EXPECT_TRUE(f.b.entity(f.bottom).removed);
+    EXPECT_FALSE(f.b.entity(dup).removed);
+    EXPECT_FALSE(f.b.sketch().constraint(eq).removed);
+    EXPECT_TRUE(f.b.entity(k2).removed);
+    EXPECT_FALSE(f.b.entity(k1).removed);
+}
+
+TEST(SketchRepair, AGapBeyondTheToleranceIsReportedWithItsPlace) {
+    // Gap 2 mm: with tolerance 0.1 nothing is closed, the open contour stays with the free end at (0, 20) ... (0, 22).
+    DimensionedGap f(0, 2);
+    ASSERT_TRUE(f.b.solve().converged);
+    RepairOptions o;
+    o.tolerance = 0.1;
+    auto r = repairSketch(f.b, o);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_EQ(r.value().closed, 0);
+    EXPECT_NEAR(r.value().tolerance, 0.1, 1e-15);
+    ASSERT_FALSE(r.value().remaining.empty());
+    bool found = false;
+    for (const auto& i : r.value().remaining) {
+        if (i.kind == ProfileIssueKind::OpenContour && std::abs(i.location.x) < 1e-9 && (std::abs(i.location.y - 20) < 1e-9 || std::abs(i.location.y - 22) < 1e-9)) found = true;
+    }
+    EXPECT_TRUE(found);
+    expectPoint(f.b, f.p3b, 0, 22);
+    // The same gap closes when the tolerance allows 2 mm.
+    o.tolerance = 2.0;
+    EXPECT_FALSE(repairSketch(f.b, o).ok());  // above the limit of 1 mm
+    o.tolerance = 1.0;
+    auto none = repairSketch(f.b, o);
+    ASSERT_TRUE(none.ok());
+    EXPECT_EQ(none.value().closed, 0);
+}
+
+TEST(SketchRepair, TheDefaultToleranceFollowsTheSketchSizeAndIsCapped) {
+    // Size 40: 1e-3 * 40 = 0.04; a gap 0.02 (length 0.0224) closes, a gap 0.06 does not.
+    DimensionedGap small;
+    ASSERT_TRUE(small.b.solve().converged);
+    auto r = repairSketch(small.b);
+    ASSERT_TRUE(r.ok());
+    EXPECT_NEAR(r.value().tolerance, 0.04, 1e-12);
+    EXPECT_EQ(r.value().closed, 1);
+    DimensionedGap wide(0.06, 0.0);
+    ASSERT_TRUE(wide.b.solve().converged);
+    auto w = repairSketch(wide.b);
+    ASSERT_TRUE(w.ok());
+    EXPECT_EQ(w.value().closed, 0);
+    // A sketch of size 1000: 1e-3 * 1000 = 1 is capped to 0.1.
+    BoundSketch big;
+    big.sketch().add_point(1000, 0);
+    auto capped = repairSketch(big);
+    ASSERT_TRUE(capped.ok());
+    EXPECT_NEAR(capped.value().tolerance, 0.1, 1e-12);
+}
+
+TEST(SketchRepair, InvalidToleranceAndSwitchedOffStepsAreHonoured) {
+    DimensionedGap f;
+    ASSERT_TRUE(f.b.solve().converged);
+    for (double bad : {-1.0, 1e-9, 1.5, std::nan("")}) {
+        RepairOptions o;
+        o.tolerance = bad;
+        EXPECT_FALSE(repairSketch(f.b, o).ok()) << bad;
+    }
+    RepairOptions off;
+    off.closeGaps = false;
+    auto r = repairSketch(f.b, off);
+    ASSERT_TRUE(r.ok());
+    EXPECT_EQ(r.value().closed, 0);
+    EXPECT_GT(issuesOf(f.b, ProfileIssueKind::OpenContour), 0u);
+    // Degenerate and duplicate steps can be switched off separately.
+    const Id a = f.b.sketch().add_point(5, 5), c = f.b.sketch().add_point(5, 5);
+    f.b.addLine(a, c);
+    RepairOptions keep;
+    keep.dropDegenerate = false;
+    keep.mergeDuplicates = false;
+    auto k = repairSketch(f.b, keep);
+    ASSERT_TRUE(k.ok());
+    EXPECT_EQ(k.value().degenerate, 0);
+    EXPECT_EQ(k.value().closed, 1);
+    EXPECT_EQ(k.value().remaining.size(), 1u);
+    EXPECT_EQ(k.value().remaining[0].kind, ProfileIssueKind::Degenerate);
+}
+
+TEST(SketchRepair, ProtectedCurvesAndPointsAreLeftAlone) {
+    DimensionedGap f;
+    const Id a = f.b.sketch().add_point(5, 5), c = f.b.sketch().add_point(5, 5);
+    const auto stray = f.b.addLine(a, c);
+    ASSERT_TRUE(f.b.solve().converged);
+    RepairOptions o;
+    o.protectedEntities.insert(stray);
+    o.protectedPoints.insert(f.p3);  // the gap may only close by moving the other end
+    auto r = repairSketch(f.b, o);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_EQ(r.value().degenerate, 0);
+    EXPECT_FALSE(f.b.entity(stray).removed);
+    EXPECT_EQ(r.value().closed, 1);
+    EXPECT_EQ(r.value().moved, (std::vector<Id>{f.p3b}));
+    // Both ends protected: the gap is not closed and the note says why.
+    DimensionedGap g;
+    RepairOptions both;
+    both.protectedPoints = {g.p3, g.p3b};
+    ASSERT_TRUE(g.b.solve().converged);
+    auto n = repairSketch(g.b, both);
+    ASSERT_TRUE(n.ok());
+    EXPECT_EQ(n.value().closed, 0);
+    EXPECT_EQ(n.value().notes.size(), 1u);
+}
+
+TEST(SketchRepair, ConflictingConstraintsRejectTheRepairAndLeaveTheSketchUnchanged) {
+    // p3 and p3b are held at different distances from p0 (20 and the measured 20.0100...): one coincident point cannot
+    // satisfy both, so the repair is rejected and nothing changes.
+    DimensionedGap f;
+    f.b.sketch().constrain_distance(f.p0, f.p3, 20);
+    f.b.sketch().constrain_distance(f.p0, f.p3b, std::hypot(0.02, 20.01));
+    ASSERT_TRUE(f.b.solve().converged);
+    const auto before = f.b.sketch().point(f.p3b);
+    const std::size_t constraintsBefore = f.b.sketch().constraint_count();
+    auto r = repairSketch(f.b);
+    ASSERT_FALSE(r.ok());
+    EXPECT_NE(r.error().message.find("conflict"), std::string::npos) << r.error().message;
+    EXPECT_EQ(f.b.sketch().constraint_count(), constraintsBefore);
+    expectPoint(f.b, f.p3b, before.x, before.y, 1e-12);
+    EXPECT_GT(issuesOf(f.b, ProfileIssueKind::OpenContour), 0u);
+}
+
+TEST(SketchRepair, ACleanSketchChangesNothing) {
+    Rect f;
+    ASSERT_TRUE(f.b.solve().converged);
+    auto r = repairSketch(f.b);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_EQ(r.value().degenerate + r.value().merged + r.value().closed, 0);
+    EXPECT_TRUE(r.value().removed.empty());
+    EXPECT_TRUE(r.value().constraints.empty());
+    EXPECT_TRUE(r.value().remaining.empty());
+    EXPECT_NEAR(profileArea(f.b), 800, 1e-6 * 40);
+}
+
+TEST(SketchRepair, ArcEndsAreClosedAndTheSolverSettlesTheArc) {
+    // A quarter arc (centre (0,0), radius 10, from (10,0) to (0,10)) and a line from (0.005, 10) to the centre;
+    // The line starts 0.005 away from the arc end (default tolerance 1e-3 * 10 = 0.01): after the repair both share the place and the arc keeps its radius.
+    BoundSketch b;
+    auto& s = b.sketch();
+    const Id c = fixedPoint(b, 0, 0), st = s.add_point(10, 0), en = s.add_point(0, 10), ls = s.add_point(0.005, 10);
+    const auto arc = b.addArc(c, st, en, true);
+    b.addLine(ls, c);
+    b.addLine(c, st);
+    s.constrain_radius_of(b.entity(arc).geo, 10);
+    s.constrain_horizontal(c, st);
+    ASSERT_TRUE(b.solve().converged);
+    auto r = repairSketch(b);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_EQ(r.value().closed, 1);
+    EXPECT_TRUE(r.value().remaining.empty()) << r.value().remaining.size();
+    // Quarter disc: area pi * 10^2 / 4.
+    EXPECT_NEAR(profileArea(b), std::numbers::pi * 100 / 4, 1e-6 * 10);
+}
