@@ -2,6 +2,16 @@
 
 Новые записи — сверху. Формат: дата, фаза, что сделано, решения, следующий шаг.
 
+## 2027-01-01 — Чертёж: свободная геометрия листа, W2-2 шаг 3 (интерфейс)
+
+- Инструменты `shapeLine`, `shapeCircle`, `shapeArc`, `shapePolyline` (`src/ui/drawing/tools/shapes.tsx`), группа ленты «Геометрия листа», значки `shape-*`,
+  тексты RU и EN. Один ввод — один вызов `addSheetShape` (один шаг отмены).
+- Привязка `snapPoint` (`sheetGeometry.ts`): концы и центры (привязаны к модели, если у ребра есть `edgeIndex`) > квадранты > середины (свободные); радиус захвата
+  8 px, маркер `snap-marker`. Если у фигуры точки привязаны к разным видам, привязка остаётся у первого вида (остальные точки свободные) — допущение.
+- Ручки свободных точек `shapePoint` (`setSheetShape`), строка списка листа `sheet-shape-<id>`.
+- Тесты: Jest (`tools.test.tsx`, `sheetGeometry.test.ts`, `ribbon.test.tsx`, значки, i18n), Playwright `tests/e2e-drawing/sheet_shapes.spec.ts` (запуск — в конце этапа после сборки WASM).
+- Документы: `docs/ui/DRAWING_UI.md`, `docs/USER_GUIDE/08_DRAWING.md` (8.3в).
+
 ## 2027-01-01 — Чертёж: свободная геометрия листа, W2-2 шаг 2 (привязки WASM, JS API, описание листа)
 
 - `addSheetShape`, `setSheetShape` (`src/wasm/drawing/sheet_shapes.cpp`), удаление — существующий `removeAnnotation`; `describe().sheets[].sheetShapes[]`.

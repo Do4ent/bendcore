@@ -9,11 +9,14 @@ import {
   curvePath,
   downloadName,
   emptyPicks,
+  addShapePoint,
+  emptyOutline,
   fitTransform,
   panBy,
   screenToSheet,
   sheetToScreen,
   sheetToViewPoint,
+  snapPoint,
   viewAt,
   viewPointToModel,
   freeSectionFrame,
@@ -181,5 +184,41 @@ describe('picks of the edge tools', () => {
     expect(downloadName('ВТ.01.000 СБ', '', 'pdf')).toBe('VT.01.000_SB.pdf');
     expect(downloadName('  ', '', 'pdf')).toBe('drawing.pdf');
     expect(downloadName('Щит/Ёж: 1', '', 'svg')).toBe('Shchit_Ezh_1.svg');
+  });
+
+  describe('snapPoint', () => {
+    const edge = (over: Record<string, unknown>) => ({ index: 0, visible: true, class: 'visible', edgeIndex: 1, faceIndex: null, ...over });
+    const pic = (edges: unknown[]) => ({ views: [{ id: 'F', edges }] }) as unknown as Parameters<typeof snapPoint>[0];
+    const circle = edge({ type: 'circle', center: [100, 100], radius: 5, index: 3, edgeIndex: 7 });
+    const line = edge({ type: 'line', points: [[0, 0], [40, 0]], index: 4, edgeIndex: 2 });
+
+    test('the centre of a circle wins over its quadrants and follows the model', () => {
+      expect(snapPoint(pic([circle]), [103, 102], 5)).toEqual({ point: [100, 100], kind: 'center', ref: { view: 'F', edge: 3, end: 'center' } });
+      expect(snapPoint(pic([circle]), [110, 110], 5)).toBeNull();
+    });
+    test('quadrants of a circle are free points', () => {
+      expect(snapPoint(pic([circle]), [104.8, 100.3], 1)).toEqual({ point: [105, 100], kind: 'quadrant', ref: null });
+    });
+    test('the middle of a line is free, its ends follow the model', () => {
+      expect(snapPoint(pic([line]), [21, 1], 3)).toEqual({ point: [20, 0], kind: 'middle', ref: null });
+      expect(snapPoint(pic([line]), [39, 1], 3)).toEqual({ point: [40, 0], kind: 'end', ref: { view: 'F', edge: 4, end: 'end' } });
+      expect(snapPoint(pic([line]), [1, 1], 3)?.ref).toEqual({ view: 'F', edge: 4, end: 'start' });
+    });
+    test('hidden edges are skipped; an edge without a model edge snaps without a reference', () => {
+      expect(snapPoint(pic([{ ...line, visible: false }]), [39, 1], 3)).toBeNull();
+      expect(snapPoint(pic([{ ...line, edgeIndex: null }]), [39, 1], 3)).toEqual({ point: [40, 0], kind: 'end', ref: null });
+    });
+  });
+
+  test('addShapePoint keeps the snaps parallel to the points', () => {
+    const ref = { view: 'F', edge: 1, end: 'end' as const };
+    let o = addShapePoint(emptyOutline, [0, 0], null);
+    o = addShapePoint(o, [10, 0], ref);
+    o = addShapePoint(o, [10, 10], null);
+    expect(o.points).toHaveLength(3);
+    expect(o.snaps).toEqual([null, ref, null]);
+    const closed = addShapePoint(o, [0.5, 0.5], null);
+    expect(closed.closed).toBe(true);
+    expect(closed.points).toHaveLength(3);
   });
 });

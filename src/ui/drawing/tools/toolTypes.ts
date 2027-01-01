@@ -6,8 +6,8 @@
 import type { ReactNode } from 'react';
 import type { Translate } from '../../app/i18n';
 import type { Remote } from '../../worker/wasmClient';
-import type { DrawingHandle, GeometricCharacteristic, HatchMaterial, PictureView, Point, SheetPicture } from '../../../wasm/bendcore_drawing_api.mjs';
-import type { Outline, PickState, Tool } from '../sheetGeometry';
+import type { DrawingHandle, GeometricCharacteristic, HatchMaterial, PictureView, Point, SheetPicture, SheetShapeLineType } from '../../../wasm/bendcore_drawing_api.mjs';
+import type { Outline, PickState, Snap, Tool } from '../sheetGeometry';
 
 export type DrawingTool = Tool;
 export type Drawing = Remote<DrawingHandle>;
@@ -57,6 +57,11 @@ export interface ToolParams {
   sectionHatchShift: string;
   sectionHatchMaterial: '' | HatchMaterial;
   sectionHatchOff: boolean;
+  /** Free geometry of the sheet (W2-2): line type, layer (empty - GEOMETRY), snapping to the drawing, typed radius of a circle (mm of the sheet; empty - by a click). */
+  shapeLineType: SheetShapeLineType;
+  shapeLayer: string;
+  shapeSnap: boolean;
+  shapeRadius: string;
   /** Model items panel: automatic dimensioning of a view (W2-5). */
   autoOverall: boolean;
   autoHoles: boolean;
@@ -100,6 +105,10 @@ export function defaultToolParams(datumDefault: string): ToolParams {
     sectionHatchShift: '',
     sectionHatchMaterial: '',
     sectionHatchOff: false,
+    shapeLineType: 'solidThin',
+    shapeLayer: '',
+    shapeSnap: true,
+    shapeRadius: '',
     autoOverall: true,
     autoHoles: true,
     autoHoleNotes: false,
@@ -138,6 +147,6 @@ export interface ToolDef {
   usesOutline?(params: ToolParams): boolean;
   /** Enter key; returns nothing, the tool checks that its input is complete. */
   onEnter?(ctx: ToolContext): void;
-  /** Click on the sheet; `view` is the view under the point, if any. */
-  onSheetClick?(ctx: ToolContext, p: Point, view: PictureView | null): void;
+  /** Click on the sheet; `view` is the view under the point, if any; `snap` is the drawing point the click snapped to (shape tools; `p` is then its point). */
+  onSheetClick?(ctx: ToolContext, p: Point, view: PictureView | null, snap?: Snap | null): void;
 }

@@ -356,6 +356,11 @@ export function drawingRibbon(t: Translate, s: DrawingRibbonState, a: DrawingRib
           label: t('ribbon.group.centers'),
           items: [tool('centerMark'), tool('centerAxis'), tool('centerPitch'), tool('centerHide'), tool('areaHatch'), tool('sectionHatch')],
         },
+        {
+          id: 'shapes',
+          label: t('ribbon.group.shapes'),
+          items: [tool('shapeLine'), tool('shapeCircle'), tool('shapeArc'), tool('shapePolyline')],
+        },
       ],
     },
     {
