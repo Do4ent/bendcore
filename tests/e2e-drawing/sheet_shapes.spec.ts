@@ -61,6 +61,8 @@ test('shapes of the sheet: drawn by clicks, undone, saved, opened, a free point 
   await expect(page.getByTestId('sheet-svg').locator('svg')).toHaveCount(1);
   await page.getByTestId('add-base').click();
   await expect(page.getByTestId('view-V1')).toHaveCount(1);
+  await page.getByTestId('add-top').click();
+  await expect(page.getByTestId('view-list').locator('li')).toHaveCount(2);
   await expectNoError(page);
   await page.getByTestId('ribbon-tab-annotations').click();
 
@@ -121,7 +123,7 @@ test('shapes of the sheet: drawn by clicks, undone, saved, opened, a free point 
   await page.getByTestId('tool-shapeLine').click();
   await page.getByTestId('shape-snap').click();
   await expect(page.getByTestId('shape-snap')).toBeChecked();
-  const hole = await page.locator('[data-view="V1"][data-kind="circle"][data-visible="1"]').first().evaluate((el) => {
+  const hole = await page.locator('[data-view="V2"][data-kind="circle"][data-visible="1"]').first().evaluate((el) => {
     const r = (el as unknown as SVGPathElement).getBoundingClientRect();
     return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
   });
@@ -133,7 +135,7 @@ test('shapes of the sheet: drawn by clicks, undone, saved, opened, a free point 
   await expectNoError(page);
   list = await shapes(page);
   expect(list).toHaveLength(5);
-  expect(list[4].view).toBe('V1');
+  expect(list[4].view).toBe('V2');
   expect(list[4].anchored).toEqual([true, false]);
   await page.screenshot({ path: path.join(out, 'sheet_shapes.png') });
 
@@ -143,8 +145,8 @@ test('shapes of the sheet: drawn by clicks, undone, saved, opened, a free point 
   await download.saveAs(saved);
   const fileJson = JSON.parse(fs.readFileSync(saved, 'utf8'));
   expect(JSON.parse(fileJson.drawing).sheets[0].sheetShapes).toHaveLength(5);
-  await page.getByTestId('open-model').setInputFiles(bracket);
-  await expect.poll(async () => (await shapes(page).catch(() => [])).length).toBe(0);
+  await page.getByTestId(`sheet-shape-${list[0].id}`).getByRole('button').click();
+  await expect.poll(async () => (await shapes(page)).length).toBe(4);
   await page.getByTestId('open-drawing').setInputFiles(saved);
   await expect.poll(async () => (await shapes(page)).length).toBe(5);
   await expectNoError(page);

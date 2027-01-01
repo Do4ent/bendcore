@@ -67,11 +67,6 @@ dd::ShapePoint shapePointFrom(const Session& s, const dd::ComputedView* cv, cons
     return p;
 }
 
-void applyLayer(std::string& layer, const json& j) {
-    if (!j.contains("layer")) return;
-    layer = j.at("layer").is_null() ? std::string() : strOr(j, "layer");
-}
-
 dd::SheetShapeItem& shapeOf(dd::SheetDef& sd, const std::string& id) {
     for (dd::SheetShapeItem& h : sd.sheetShapes)
         if (h.id == id) return h;
