@@ -5,6 +5,7 @@
 #include "test_drawing_document_support.hpp"
 
 #include "../modeling/reference_parts.hpp"
+#include "model_items_fixture.hpp"
 
 #include <BRepGProp.hxx>
 #include <BRep_Tool.hxx>
@@ -623,4 +624,186 @@ TEST(SectionsLevel2DocRibs, TheHatchedAreaLeavesOutRegionsOfManualItems) {
         EXPECT_NEAR(cv.hatchedAreaMm2(), 0.0, 1e-6) << "ribs " << ribs;
         EXPECT_NEAR(cv.section->sectionArea, 3450.0, 1e-6);
     }
+}
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A1c: broken section and section by a plane at an angle on documents (ViewDef::sectionPath, format v9).
+// The plate 100 x 60 x 10 with four holes dh = 8 at (15, 15), (85, 15), (15, 45), (85, 45) (model_items_fixture.hpp); the marking
+// view T is the top view (x right, y up). Path (-5, 15) -> (50, 15) -> (50, 45): the plane y = 15 from x = 0 to the bend (bisector
+// x + y = 65, the strip x <= 50): 50 x 10 less the hole 8 x 10 = 420; the plane x = 50 from y = 15 up to the edge y = 60: 45 x 10 = 450
+// (no hole on x = 50); the figure 870 mm2 (closed form), the image 50 + 45 = 95 wide. With dh = 10: 400 + 450 = 850.
+namespace {
+
+const std::vector<bendcore::drawing_v2::Point2> kPlatePath{{-5, 15}, {50, 15}, {50, 45}};
+
+DrawingDocument brokenSheet(const TrueTypeFont* font, std::vector<bendcore::drawing_v2::Point2> path, bool flip = false) {
+    DrawingDocument d = modelitems::frontAndTop();
+    d.setFont(font);
+    SheetDef& sd = d.sheets()[0];
+    sd.scale = views::ScaleRatio{1, 1};
+    ViewDef sec = view("S", ViewKind::Section);
+    sec.parent = "T";
+    sec.markView = "T";
+    sec.sectionPath = std::move(path);
+    sec.sectionFlip = flip;
+    sec.centerLines = false;
+    sec.scale = views::ScaleRatio{1, 1};
+    sd.views.push_back(sec);
+    return d;
+}
+
+ModelSnapshot plateSnapshot(PartDocument& part) {
+    RebuildReport rep = part.rebuild();
+    EXPECT_TRUE(rep.failed.empty());
+    return snapshotPart(part, ModelProperties{}).value();
+}
+
+}  // namespace
+
+TEST(SectionsLevel2DocBroken, TheFigureIsTheSumOfTheStripsAndFollowsAParameterOfTheModel) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    auto part = modelitems::plate();
+    ModelSnapshot m = plateSnapshot(*part);
+    DrawingDocument d = brokenSheet(font, kPlatePath);
+    ASSERT_TRUE(d.validate().ok()) << d.validate().error().message;
+    views::ViewCache cache;
+    auto upd = d.update(m, cache);
+    ASSERT_TRUE(upd.ok()) << upd.error().message;
+    const ComputedView& cv = d.computedSheets().at(0).views.at(2);
+    ASSERT_TRUE(cv.section);
+    EXPECT_NEAR(cv.section->sectionArea, 870.0, 1e-6);
+    // The hole (15, 15) cuts the figure of the first plane into two pieces (x 0...11 and 19...50): 2 + 1 regions.
+    ASSERT_EQ(cv.section->regions.size(), 3u);
+    EXPECT_EQ(cv.section->segments.size(), 2u);
+    double minX = 1e9, maxX = -1e9;
+    for (const auto& region : cv.section->regions)
+        for (const auto& loop : region)
+            for (const bendcore::drawing_v2::Point2& p : loop) {
+                minX = std::min(minX, p.x);
+                maxX = std::max(maxX, p.x);
+            }
+    EXPECT_NEAR(maxX - minX, 95.0, 1e-6);
+    // Hatched on the sheet 1:1: the whole figure; the marks of the cutting line (two ends with the letter) are on the sheet.
+    auto sheets = d.render(font);
+    ASSERT_TRUE(sheets.ok()) << sheets.error().message;
+    EXPECT_NEAR(hatchedSheetArea(sheets.value()), 870.0, 1e-2);
+    int letters = 0, strokes = 0;
+    for (const Entity& e : sheets.value()[0].entities()) {
+        if (const auto* t = std::get_if<Text>(&e.geometry))
+            if (t->utf8 == cv.letter) ++letters;
+        if (e.lineType == LineType::Open) ++strokes;
+    }
+    EXPECT_EQ(letters, 2);
+    EXPECT_EQ(strokes, 4) << "two ends and a stroke on each side of the bend";
+    // The same section again comes from the cache; a new diameter of the holes rebuilds it: 400 + 450.
+    ASSERT_TRUE(d.update(m, cache).ok());
+    EXPECT_TRUE(d.computedSheets().at(0).views.at(2).fromCache);
+    ASSERT_TRUE(part->setVariable("dh", "10").ok());
+    ModelSnapshot m2 = plateSnapshot(*part);
+    ASSERT_TRUE(d.update(m2, cache).ok());
+    const ComputedView& cv2 = d.computedSheets().at(0).views.at(2);
+    EXPECT_FALSE(cv2.fromCache);
+    EXPECT_NEAR(cv2.section->sectionArea, 850.0, 1e-6);
+    // The flip walks the path the other way: the same figure, the other sight.
+    DrawingDocument f = brokenSheet(font, kPlatePath, true);
+    ASSERT_TRUE(f.update(m, cache).ok());
+    EXPECT_NEAR(f.computedSheets().at(0).views.at(2).section->sectionArea, 870.0, 1e-6);
+}
+
+// Two points: one plane at an angle to the axes of the marking view: the plane through (0, 0) and (100, 60) cuts the plate along its
+// diagonal, the chord is sqrt(100^2 + 60^2) = 116.619 mm and the figure 116.619 * 10 mm2 (closed form). None of the holes lies on
+// the plane: the distances of the centres from the line 0.6 x - y = 0 are 6 / sqrt(1.36) = 5.145 and 36 / sqrt(1.36) = 30.9, more
+// than the radius 4, so the figure is whole.
+TEST(SectionsLevel2DocBroken, TwoPointsCutTheDiagonalOfThePlate) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    auto part = modelitems::plate();
+    ModelSnapshot m = plateSnapshot(*part);
+    DrawingDocument d = brokenSheet(font, {{-10, -6}, {110, 66}});
+    views::ViewCache cache;
+    auto upd = d.update(m, cache);
+    ASSERT_TRUE(upd.ok()) << upd.error().message;
+    const ComputedView& cv = d.computedSheets().at(0).views.at(2);
+    const double chord = std::hypot(100.0, 60.0);
+    EXPECT_NEAR(cv.section->sectionArea, chord * 10.0, 1e-4);
+    EXPECT_EQ(cv.section->regions.size(), 1u);
+    auto sheets = d.render(font);
+    ASSERT_TRUE(sheets.ok());
+    EXPECT_NEAR(hatchedSheetArea(sheets.value()), chord * 10.0, 1e-1);
+}
+
+// The combinations: ribs left unhatched are not done for a path (a warning, ordinary hatching); a manual item that keeps the region
+// of a seed point unhatched takes the right region (the regions of a broken section are never compressed, so their indices hold).
+// The seed is anchored to a vertex of the model, whose projection is that of the first segment: a vertex anchor is right on the first
+// segment only (docs/drawing/SECTIONS_LEVEL2.md, item 8.7).
+TEST(SectionsLevel2DocBroken, RibsGiveAWarningAndManualHatchingKeepsItsRegion) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    auto part = modelitems::plate();
+    ModelSnapshot m = plateSnapshot(*part);
+    DrawingDocument d = brokenSheet(font, kPlatePath);
+    d.sheets()[0].views[2].ribsUnhatched = true;
+    SectionHatchItem none;
+    none.id = "SH1";
+    none.view = "S";
+    none.target = SectionHatchTarget::Seed;
+    // A vertex of the plate at the origin lies in the picture of the first segment; the seed (5, 5) from it is not inside the
+    // figure there (the figure of the first plane is at the height of the plate z 0...10 of the picture: y in 0...10): (5, 5).
+    none.seed = AreaHatchSeed{anchorOn(m, bendcore::modeling::ElementKind::Vertex, vertexAt(m, {0, 0, 0}), annotations::AnchorKind::Point), {5, 5}};
+    none.hatched = false;
+    d.sheets()[0].sectionHatches.push_back(none);
+    views::ViewCache cache;
+    auto upd = d.update(m, cache);
+    ASSERT_TRUE(upd.ok()) << upd.error().message;
+    bool warned = false;
+    for (const std::string& w : upd.value().warnings)
+        if (w.find("broken section") != std::string::npos && w.find("ribs") != std::string::npos) warned = true;
+    EXPECT_TRUE(warned);
+    const ComputedView& cv = d.computedSheets().at(0).views.at(2);
+    EXPECT_TRUE(cv.section->splits.empty());
+    EXPECT_NEAR(cv.section->unhatchedAreaMm2, 0.0, 1e-12);
+    // The vertex (0, 0, 0) of the plate projects in the frame of the first segment to (0, 0), the seed (5, 5) falls in the piece of
+    // the first plane left of the hole (x 0...11, 11 x 10 = 110 mm2): 870 - 110 = 760 stay hatched.
+    EXPECT_TRUE(upd.value().dangling.empty()) << (upd.value().dangling.empty() ? "" : upd.value().dangling.front());
+    EXPECT_NEAR(cv.hatchedAreaMm2(), 760.0, 1e-6);
+}
+
+TEST(SectionsLevel2DocBroken, TheFileKeepsThePathAndOlderFilesRefuseIt) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    DrawingDocument plain = modelitems::frontAndTop();
+    const std::string plainText = plain.toJson().value();
+    EXPECT_EQ(plainText.find("sectionPath"), std::string::npos) << "the default is not written";
+    EXPECT_EQ(plainText.find("sectionFlip"), std::string::npos);
+    DrawingDocument d = brokenSheet(font, kPlatePath, true);
+    const std::string text = d.toJson().value();
+    EXPECT_NE(text.find("sectionPath"), std::string::npos);
+    auto back = DrawingDocument::fromJson(text);
+    ASSERT_TRUE(back.ok()) << back.error().message;
+    const ViewDef& v = back.value().sheets()[0].views[2];
+    ASSERT_EQ(v.sectionPath.size(), 3u);
+    EXPECT_DOUBLE_EQ(v.sectionPath[1].x, 50.0);
+    EXPECT_TRUE(v.sectionFlip);
+    EXPECT_EQ(back.value().toJson().value(), text);
+    auto old = nlohmann::json::parse(text);
+    old["version"] = DrawingDocument::kFmtSectionsStage - 1;
+    auto refused = DrawingDocument::fromJson(old.dump());
+    ASSERT_FALSE(refused.ok());
+    EXPECT_NE(refused.error().message.find("format version " + std::to_string(DrawingDocument::kFmtSectionsStage)), std::string::npos);
+    // Validation: one point, a path with steps, a side, a path on a view that is not a section, coincident points.
+    DrawingDocument one = brokenSheet(font, {{0, 0}});
+    EXPECT_FALSE(one.validate().ok());
+    DrawingDocument steps = brokenSheet(font, kPlatePath);
+    steps.sheets()[0].views[2].stepPoints.push_back({1, 1, 0});
+    EXPECT_FALSE(steps.validate().ok());
+    DrawingDocument side = brokenSheet(font, kPlatePath);
+    side.sheets()[0].views[2].side = views::SheetSide::Below;
+    EXPECT_FALSE(side.validate().ok());
+    DrawingDocument notSection = brokenSheet(font, kPlatePath);
+    notSection.sheets()[0].views[1].sectionPath = kPlatePath;
+    EXPECT_FALSE(notSection.validate().ok());
+    DrawingDocument same = brokenSheet(font, {{0, 0}, {0, 0}, {5, 5}});
+    EXPECT_FALSE(same.validate().ok());
 }

@@ -58,7 +58,12 @@ Status DrawingDocument::updateOrientations(UpdateCtx& u, SheetCtx& c) {
             case ViewKind::Projected: f = projectedFrame(frames.at(v.parent), *v.side, settings_.projection); break;
             case ViewKind::Axonometric: f = axonometricFrame(frames.at(v.parent), v.axonometry); break;
             case ViewKind::Section: {
-                if (v.side) {
+                if (!v.sectionPath.empty()) {
+                    // A1c: the orientation is the one of the first segment of the path (broken section, plane at an angle).
+                    auto segs = brokenSectionSegments(frames.at(v.markView), v.sectionPath, v.sectionFlip);
+                    if (!segs) return Error{segs.error().code, where + ": " + segs.error().message};
+                    f = segs.value().front().frame;
+                } else if (v.side) {
                     f = projectedFrame(frames.at(v.parent), *v.side, settings_.projection);
                 } else {
                     auto fr = makeFrame(v.toward, v.right);
@@ -148,6 +153,44 @@ Status DrawingDocument::updateViewRequests(UpdateCtx& u, SheetCtx& c) {
             pending[v.id] = cache.request(ViewRequest{v.kind == ViewKind::Flat ? flatShape : model.shape, frames[v.id], ho, v.autoMethod});
             const ViewCacheStats a = cache.stats();
             cachedFlag[v.id] = a.computed == b.computed;
+        } else if (v.kind == ViewKind::Section && !v.sectionPath.empty()) {
+            // A1c: broken section or section by a plane at an angle; the cache key holds the path, the flip and, per segment,
+            // the conventions of the assembly (they depend on the sight).
+            const ViewFrame& f = frames[v.id];
+            const ViewFrame& mark = frames.at(v.markView);
+            auto segs = brokenSectionSegments(mark, v.sectionPath, v.sectionFlip);
+            if (!segs) return Error{segs.error().code, "sheet '" + sd.id + "', section '" + v.id + "': " + segs.error().message};
+            std::vector<SectionParts> parts;
+            for (const BrokenSegment& s : segs.value()) parts.push_back(sectionParts(model, s.sight));
+            std::uint64_t key = 1469598103934665603ull;
+            key = fnv(key, &model.contentHash, sizeof model.contentHash);
+            const std::uint64_t ph = viewParametersHash(f, ho);
+            key = fnv(key, &ph, sizeof ph);
+            const int tag = 0x42;  // 'B': broken section
+            key = fnv(key, &tag, sizeof tag);
+            const int kind = int(v.sectionKind);
+            key = fnv(key, &kind, sizeof kind);
+            const int flip = v.sectionFlip ? 1 : 0;
+            key = fnv(key, &flip, sizeof flip);
+            for (const Point2& p : v.sectionPath) key = fnvDouble(fnvDouble(key, p.x), p.y);
+            for (const double c : {mark.toward.x, mark.toward.y, mark.toward.z, mark.right.x, mark.right.y, mark.right.z}) key = fnvDouble(key, c);
+            for (const SectionParts& sp : parts)
+                for (bool k : sp.keepWhole) key = fnv(key, &k, sizeof k);
+            auto it = sectionCache_.find(key);
+            if (it != sectionCache_.end()) {
+                sections[v.id] = it->second;
+                cachedFlag[v.id] = true;
+                ++sectionsCached;
+            } else {
+                auto sec = brokenSectionShape(model.shape, mark, v.sectionPath, v.sectionFlip, v.sectionKind, ho, parts);
+                if (!sec) return Error{sec.error().code, "sheet '" + sd.id + "', section '" + v.id + "': " + sec.error().message};
+                auto ptr = std::make_shared<const SectionView>(std::move(sec).value());
+                if (sectionCache_.size() >= 64) sectionCache_.erase(sectionCache_.begin());
+                sectionCache_[key] = ptr;
+                sections[v.id] = ptr;
+                cachedFlag[v.id] = false;
+                ++sectionsComputed;
+            }
         } else if (v.kind == ViewKind::Section) {
             const ViewFrame& f = frames[v.id];
             const CuttingPlane plane{v.planePoint, -1.0 * f.toward};
@@ -313,7 +356,9 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
         if (v.centerLines && v.kind != ViewKind::Axonometric && v.kind != ViewKind::Detail) {
             const kernel::Shape flatShape = v.kind == ViewKind::Flat ? kernel::Shape(model.flat->pattern.shape) : kernel::Shape();
             const kernel::Shape& src = v.kind == ViewKind::Section ? cv.section->remaining : v.kind == ViewKind::Flat ? flatShape : model.shape;
-            auto cg = findCenterGeometry(src, frames[v.id]);
+            // A1c: the centre lines of a broken section come from the strip of every segment, moved into the joined picture.
+            auto cg = (v.kind == ViewKind::Section && !v.sectionPath.empty()) ? brokenCenterGeometry(*cv.section)
+                                                                              : findCenterGeometry(src, frames[v.id]);
             if (!cg) return Error{cg.error().code, "sheet '" + sd.id + "', view '" + v.id + "': " + cg.error().message};
             cv.centers = std::move(cg).value();
             // Automatic marks and axes that the user hid (ViewDef::centerSuppressed, format v8): by the face or edge that made them.
@@ -346,7 +391,7 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
         };
         if (v.gears && !model.gears.empty() && v.kind != ViewKind::Axonometric && v.kind != ViewKind::Detail && v.kind != ViewKind::Flat) {
             std::optional<CuttingPlane> plane;
-            if (v.kind == ViewKind::Section && v.stepPoints.empty())
+            if (v.kind == ViewKind::Section && v.stepPoints.empty() && v.sectionPath.empty())
                 plane = CuttingPlane{v.planePoint, -1.0 * cv.sheetView.view.frame.toward};
             auto gi = annotations::gearImages(model.gears, cv.sheetView.view.frame, plane, {}, model.gearChild);
             if (!gi) return Error{gi.error().code, "sheet '" + sd.id + "', view '" + v.id + "': " + gi.error().message};
@@ -367,7 +412,7 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
             }
         }
         // Подшипники качения в разрезе через ось — условно по ГОСТ 2.420 (не штрихуются).
-        if (v.bearings && !model.bearings.empty() && v.kind == ViewKind::Section && v.stepPoints.empty() && cv.section) {
+        if (v.bearings && !model.bearings.empty() && v.kind == ViewKind::Section && v.stepPoints.empty() && v.sectionPath.empty() && cv.section) {
             const CuttingPlane plane{v.planePoint, -1.0 * cv.sheetView.view.frame.toward};
             cv.bearings = annotations::bearingImages(model.bearings, cv.sheetView.view.frame, plane);
             if (!cv.bearings.empty()) {
@@ -384,7 +429,7 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
         // model lines of those parts. A part is drawn when it has a visible edge on the view (in an axial section: when
         // its axis lies in the cutting plane), so a part hidden behind others does not appear.
         const bool outlineKind = v.kind == ViewKind::Base || v.kind == ViewKind::Projected || v.kind == ViewKind::Auxiliary ||
-                                 (v.kind == ViewKind::Section && v.stepPoints.empty() && cv.section);
+                                 (v.kind == ViewKind::Section && v.stepPoints.empty() && v.sectionPath.empty() && cv.section);
         if ((v.fasteners || v.springs) && outlineKind) {
             for (const std::string& w : model.fastenerWarnings)
                 report.warnings.push_back("sheet '" + sd.id + "', view '" + v.id + "': " + w);
@@ -426,7 +471,19 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
         }
         // A1b (format v9): ribs and thin walls of a longitudinal section are not hatched. Done after the conventions of assemblies
         // have changed the regions of the section; the lines where a rib meets the hatched part join the edges of the view.
-        if (cv.section && v.kind == ViewKind::Section && (v.ribsUnhatched || !v.ribFaces.empty())) {
+        // A1c: the conventions of the assembly that change the regions (gear teeth, bearings, fasteners, springs) and the unhatched ribs
+        // are made for one plane; a broken section or a plane at an angle gets the ordinary hatching and a warning. The regions of such a
+        // section are never compressed, so the data kept by the index of a region (manual hatching, blackening) stays in place.
+        const bool brokenSection = v.kind == ViewKind::Section && !v.sectionPath.empty();
+        if (brokenSection) {
+            const std::string tag = "sheet '" + sd.id + "', section '" + v.id + "': ";
+            if (v.ribsUnhatched || !v.ribFaces.empty())
+                report.warnings.push_back(tag + "ribs and thin walls of a broken section are hatched like the rest (not supported for a path)");
+            if ((v.gears && !model.gears.empty()) || (v.bearings && !model.bearings.empty()) || (v.fasteners && !model.fasteners.empty()) ||
+                (v.springs && !model.springs.empty()))
+                report.warnings.push_back(tag + "the conventional images of gears, bearings, fasteners and springs are not made in a broken section");
+        }
+        if (cv.section && v.kind == ViewKind::Section && !brokenSection && (v.ribsUnhatched || !v.ribFaces.empty())) {
             std::vector<std::uint32_t> faces = v.ribsUnhatched ? ribSideFaces(model) : std::vector<std::uint32_t>{};
             for (const modeling::TopoReference& r : v.ribFaces) {
                 ModelRef mr;
@@ -509,6 +566,7 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
     for (const ComputedView& cv : cs.views) {
         if (cv.kind != ViewKind::Section) continue;
         const ComputedView& mark = cs.views[indexOf.at(cv.def.markView)];
+        if (!cv.def.sectionPath.empty()) continue;  // the path is given in the coordinates of the marking view: it is always visible there
         std::vector<Vec3> pts{cv.def.planePoint};
         pts.insert(pts.end(), cv.def.stepPoints.begin(), cv.def.stepPoints.end());
         for (const Vec3& p : pts) {

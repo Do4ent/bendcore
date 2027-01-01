@@ -60,6 +60,12 @@ json viewToJson(const ViewDef& v) {
         for (const auto& [def, at] : v.balloonShelves) bs.push_back({{"definition", def}, {"at", pt(at)}});
         jv["balloonShelves"] = std::move(bs);
     }
+    if (!v.sectionPath.empty()) {  // v9 (kFmtSectionsStage)
+        json sp = json::array();
+        for (const Point2& p : v.sectionPath) sp.push_back(pt(p));
+        jv["sectionPath"] = std::move(sp);
+    }
+    if (v.sectionFlip) jv["sectionFlip"] = true;  // v9 (kFmtSectionsStage)
     if (!v.stepPoints.empty()) {
         json sp = json::array();
         for (const Vec3& p : v.stepPoints) sp.push_back(vec(p));
@@ -179,6 +185,15 @@ ViewDef viewFromJson(const json& jv, int version) {
                 v.ribFaces.push_back(refFrom(r));
                 if (v.ribFaces.back().kind != modeling::ElementKind::Face) fail("ribFaces refers to a face");
             }
+        }
+        if (jv.contains("sectionPath")) {
+            if (version < kFmtSectionsStage) fail("a broken section needs format version " + std::to_string(kFmtSectionsStage));
+            if (!jv.at("sectionPath").is_array()) fail("sectionPath must be an array of [x, y] points");
+            for (const json& p : jv.at("sectionPath")) v.sectionPath.push_back(ptFrom(p));
+        }
+        if (jv.contains("sectionFlip")) {
+            if (version < kFmtSectionsStage) fail("a broken section needs format version " + std::to_string(kFmtSectionsStage));
+            v.sectionFlip = flag(jv, "sectionFlip", false);
         }
         if (jv.contains("stepPoints")) {
             if (!jv.at("stepPoints").is_array()) fail("stepPoints must be an array");

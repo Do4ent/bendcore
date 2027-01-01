@@ -26,7 +26,9 @@ export interface ToolParams {
   datumLetter: string;
   detailRadius: string;
   sectionSide: string;
-  sectionMode: 'simple' | 'stepped';
+  sectionMode: 'simple' | 'stepped' | 'broken' | 'angled';
+  /** Section by a path (broken, at an angle): walk the path from the last point to the first. */
+  sectionFlip: boolean;
   localDepth: string;
   localSpline: boolean;
   threadTol: string;
@@ -67,6 +69,7 @@ export function defaultToolParams(datumDefault: string): ToolParams {
     detailRadius: '10',
     sectionSide: 'leftOf',
     sectionMode: 'simple',
+    sectionFlip: false,
     localDepth: '10',
     localSpline: false,
     threadTol: '6H',

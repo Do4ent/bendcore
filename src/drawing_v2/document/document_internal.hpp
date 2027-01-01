@@ -222,7 +222,12 @@ inline Status renderViewMarks(Drawing& d, const ComputedView& cv, const std::map
         if (auto st = renderViewLabel(d, cv.sheetView, cv.label, ro); !st) return st;
     if (cv.kind == ViewKind::Section && byId.count(cv.def.markView)) {
         const SheetView& parent = byId.at(cv.def.markView)->sheetView;
-        if (cv.def.stepPoints.empty()) {
+        if (!cv.def.sectionPath.empty()) {
+            auto segs = brokenSectionSegments(parent.view.frame, cv.def.sectionPath, cv.def.sectionFlip);
+            if (!segs) return segs.error();
+            auto mk = renderBrokenPlaneMark(d, parent, segs.value(), cv.letter, 12.0, ro);
+            if (!mk) return mk.error();
+        } else if (cv.def.stepPoints.empty()) {
             const CuttingPlane plane{cv.def.planePoint, -1.0 * cv.sheetView.view.frame.toward};
             auto mk = renderCuttingPlaneMark(d, parent, plane, cv.letter, 12.0, ro);
             if (!mk) return mk.error();

@@ -146,6 +146,9 @@ export interface ViewInfo {
   detailRadius?: number;
   /** Stepped section: further plane points (ГОСТ 2.305). */
   stepPoints?: [number, number, number][];
+  /** Section by a path (format v9): the cutting line in the coordinates of markView, mm of the model; empty for the other sections. */
+  sectionPath?: Point[];
+  sectionFlip?: boolean;
   /** Local sections of the view: boundary in view coordinates (model mm), depth from the front. */
   localSections: LocalSectionInfo[];
   /** Auxiliary view (GOST 2.305, 5.4-5.6): turned so that the parent's up is up on the sheet. */
@@ -687,6 +690,13 @@ export interface ViewSpec {
   detailCenter?: Point;
   detailRadius?: number;
   stepPoints?: [number, number, number][];
+  /**
+   * Section (format v9): the cutting line in the coordinates of markView (mm of the model). Two points - one plane at any angle to
+   * the axes; three and more - a broken section. Excludes stepPoints and side; planePoint is not used.
+   */
+  sectionPath?: [number, number][];
+  /** Section with sectionPath: walk the path from the last point to the first (the sight is the opposite one). */
+  sectionFlip?: boolean;
   /** auxiliary: arrow direction on the parent view, degrees from its x axis (or toward). */
   arrowAngle?: number;
   rotated?: boolean;
@@ -801,7 +811,7 @@ export class DrawingHandle {
   addView(sheet: string, spec: ViewSpec): string;
   removeView(sheet: string, view: string): string[];
   moveView(sheet: string, view: string, x: number, y: number): EditResult & { moved: string; group: boolean };
-  setView(sheet: string, view: string, changes: Partial<Pick<ViewSpec, 'scale' | 'position' | 'hidden' | 'centerLines' | 'autoBalloons' | 'detailRadius' | 'balloonLine' | 'bearings' | 'bearingSymbol' | 'fasteners' | 'springs' | 'rotated' | 'hatchMaterial' | 'blackenBelow' | 'ribsUnhatched' | 'flatRotation' | 'flatFlip' | 'bendLines' | 'welds'>>): EditResult;
+  setView(sheet: string, view: string, changes: Partial<Pick<ViewSpec, 'scale' | 'position' | 'hidden' | 'centerLines' | 'autoBalloons' | 'detailRadius' | 'balloonLine' | 'bearings' | 'bearingSymbol' | 'fasteners' | 'springs' | 'rotated' | 'hatchMaterial' | 'blackenBelow' | 'ribsUnhatched' | 'sectionPath' | 'sectionFlip' | 'flatRotation' | 'flatFlip' | 'bendLines' | 'welds'>>): EditResult;
   addDimension(
     sheet: string,
     view: string,

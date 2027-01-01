@@ -3,6 +3,7 @@
 // Внутренние функции модуля видов: расчёт HLR над произвольной формой с отображением
 // подформ на индексы исходной модели, удаление совпадающих линий, проекция рёбер.
 
+#include <bendcore/drawing_v2/sections.hpp>
 #include <bendcore/drawing_v2/views.hpp>
 
 #include <BRepAdaptor_Curve.hxx>
@@ -52,6 +53,16 @@ void removeOverlaps(std::vector<ViewEdge>& edges);
 void chainSegments(std::vector<ViewEdge>& edges);
 
 Box2 boundsOf(const std::vector<ViewEdge>& edges);
+
+// A1c: a half-space cut away beyond a bend of a broken section: the plane through `point` with the outward normal `outward`.
+struct StripBound {
+    Vec3 point;
+    Vec3 outward;
+};
+// Section by `plane` of the part of the model inside a strip (section_cuts.cpp); the walls of the strip are not drawn.
+Result<SectionView> stripSection(const kernel::Shape& shape, const ViewFrame& frame, const CuttingPlane& plane,
+                                 const std::vector<StripBound>& bounds, SectionKind kind, const HlrOptions& options,
+                                 const SectionParts& parts);
 void addCurveToBox(Box2& box, const Curve2& c);
 
 }  // namespace bendcore::drawing_v2::views::detail

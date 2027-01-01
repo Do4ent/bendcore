@@ -557,6 +557,17 @@ B — «50», таблица 60/80/60, «нет» у -02, обозначение
 («ribs and thin walls»), Playwright `tests/e2e-drawing/sections_level2.spec.ts`, фикстура `tests/wasm/fixtures/ribbed_bracket.part.json`
 (`make_ribbed_bracket_part.mjs`).
 
+### Ломаный разрез и плоскость под углом (формат v9, A1c)
+
+Инструмент «Разрез», поле «Плоскости»: «ломаный разрез» (щелчки вершин на виде, не меньше трёх, затем «Создать разрез» — `section-create` — или
+Enter) и «плоскость под углом» (два щелчка, второй создаёт разрез). Флажок «обратить направление взгляда» (`section-flip`) в настройках
+инструмента и на панели выбранного вида (`view-section-flip`, `setView(..., {sectionFlip})`); путь меняется `setView(..., {sectionPath})`.
+В этих режимах список сторон проекционной связи скрыт: вид стоит вне связи. Флажок рёбер на панели такого вида не показывается.
+Рёбра и условные изображения сборок для пути не выполняются — предупреждение в отчёте обновления. Тексты: `drawing.sectionBroken`,
+`drawing.sectionAngled`, `drawing.sectionBrokenHint`, `drawing.sectionAngledHint`, `drawing.sectionFlip*`, `drawing.done.broken|angled|sectionFlip`;
+сообщения ядра `kernel.msg.a1s23…a1s32`. Проверки: Jest `tools.test.tsx`, узловой `tests/wasm/drawing_sections.test.mjs` («broken section»),
+Playwright `tests/e2e-drawing/sections_level2.spec.ts`.
+
 ### Подложка DXF
 
 «Виды → Подложка → Подложка DXF» открывает файл `.dxf`; ядро разбирает его

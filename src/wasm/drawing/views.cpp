@@ -14,6 +14,18 @@ void flatApply(dd::ViewDef& v, const json& j) {
     if (j.contains("bendLines")) v.bendLines = boolOr(j, "bendLines", true);
 }
 
+// A1c: the cutting line of a section in the coordinates of its marking view ([x, y] points, mm of the model) and the flip of
+// the sight; validated by the document (two or more points, no coincident neighbours).
+void sectionPathApply(dd::ViewDef& v, const json& j) {
+    if (j.contains("sectionPath")) {
+        if (!j.at("sectionPath").is_array()) throw InputError("sectionPath must be an array of [x, y] points");
+        v.sectionPath.clear();
+        for (const json& p : j.at("sectionPath")) v.sectionPath.push_back(point2From(p, "sectionPath[]"));
+        if (v.sectionPath.size() < 2) throw InputError("sectionPath needs at least two points");
+    }
+    if (j.contains("sectionFlip")) v.sectionFlip = boolOr(j, "sectionFlip", false);
+}
+
 // Orientation of a base view from a standard view name relative to the default front view.
 void orientBase(dd::ViewDef& v, const json& j) {
     if (j.contains("toward") || j.contains("right")) {
@@ -93,6 +105,16 @@ std::string addView(std::uint32_t handle, std::string sheetId, std::string text)
                     if (j.contains("axonometry")) v.axonometry = enumFrom(j.at("axonometry"), kAxo, "axonometry");
                     break;
                 case dd::ViewKind::Section: {
+                    if (j.contains("sectionPath")) {
+                        // A1c: a broken section or a plane at an angle; the orientation comes from the path.
+                        if (j.contains("stepPoints") && !j.at("stepPoints").empty()) throw InputError("sectionPath excludes stepPoints");
+                        if (j.contains("side") && !j.at("side").is_null()) throw InputError("a section by a path stands outside the projection relation");
+                        sectionPathApply(v, j);
+                        if (j.contains("sectionKind")) v.sectionKind = enumFrom(j.at("sectionKind"), kSecKinds, "section kind");
+                        v.markView = strOr(j, "markView", v.parent);
+                        v.ribsUnhatched = boolOr(j, "ribsUnhatched", false);
+                        break;
+                    }
                     v.planePoint = vec3From(need(j, "planePoint"), "planePoint");
                     if (j.contains("sectionKind")) v.sectionKind = enumFrom(j.at("sectionKind"), kSecKinds, "section kind");
                     v.markView = strOr(j, "markView", v.parent);
@@ -249,6 +271,10 @@ std::string setView(std::uint32_t handle, std::string sheetId, std::string viewI
                 // null - off; otherwise the width on the sheet (mm) below which a figure of a section is filled (format v9).
                 if (j.at("blackenBelow").is_null()) v->blackenBelow.reset();
                 else v->blackenBelow = numOr(j, "blackenBelow", 2.0);
+            }
+            if (j.contains("sectionPath") || j.contains("sectionFlip")) {
+                if (v->kind != dd::ViewKind::Section) throw InputError("a section path belongs to a section view");
+                sectionPathApply(*v, j);
             }
             if (j.contains("ribsUnhatched")) {
                 if (v->kind != dd::ViewKind::Section) throw InputError("ribs left unhatched belong to a section view");

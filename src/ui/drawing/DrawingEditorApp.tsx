@@ -1338,7 +1338,21 @@ export default function DrawingEditorApp({
                       {t('drawing.blackenBelow')}
                     </label>
                   )}
-                  {selected.kind === 'section' && (
+                  {selected.kind === 'section' && (selected.sectionPath ?? []).length > 0 && (
+                    <label className="dr-check" title={t('drawing.sectionFlipHint')}>
+                      <input
+                        type="checkbox"
+                        data-testid="view-section-flip"
+                        checked={selected.sectionFlip === true}
+                        onChange={(e) => {
+                          const sectionFlip = e.target.checked;
+                          run(t('drawing.done.sectionFlip'), (d) => d.setView(sheet.id, selected.id, { sectionFlip }));
+                        }}
+                      />{' '}
+                      {t('drawing.sectionFlip')}
+                    </label>
+                  )}
+                  {selected.kind === 'section' && (selected.sectionPath ?? []).length === 0 && (
                     <label className="dr-check" title={t('drawing.ribsUnhatchedHint')}>
                       <input
                         type="checkbox"

@@ -31,6 +31,14 @@ struct RegionSplit {
     double unhatchedArea = 0.0;
 };
 
+// A1c (format v9): one segment of a broken section - the part of the model that the plane of this segment cuts, its view frame and
+// the shift that moved its image into the common picture (`x_common = x_segment + shiftX`; the vertical coordinate is shared).
+struct SectionSegment {
+    kernel::Shape remaining;  // what is left of the model in the strip of the segment (for centre lines)
+    ViewFrame frame;
+    double shiftX = 0.0;
+};
+
 struct SectionView {
     ProjectedView view;  // рёбра в системе координат вида; привязка — к исходной форме
     // Контуры фигуры сечения в координатах вида (по одному списку контуров на грань сечения;
@@ -48,6 +56,9 @@ struct SectionView {
     // A1b (format v9): parts of the regions that are not hatched - ribs and thin walls in a longitudinal section (see
     // splitRibRegions). Set by the document after the conventions of assemblies have changed `regions`; indices refer to it.
     std::vector<RegionSplit> splits;
+    // A1c: the segments of a broken section (empty for the other sections); `view`, `regions` and `breakLines` are already in
+    // the common (unfolded) coordinates of the first segment, `remaining` is the remainder of the first segment.
+    std::vector<SectionSegment> segments;
     double unhatchedAreaMm2 = 0.0;  // total area of the unhatched parts, mm2 of the model
     // Area of the hatched figure, mm2 of the model: sectionArea without the ribs and thin walls left unhatched.
     double hatchedAreaMm2() const { return sectionArea - unhatchedAreaMm2; }
@@ -105,6 +116,40 @@ Result<SectionView> steppedSectionShape(const kernel::Shape& shape, const ViewFr
                                         SectionKind kind = SectionKind::Cut,
                                         const HlrOptions& options = {},
                                         const SectionParts& parts = {});
+
+// Broken section and a section by a plane at an angle (A1c, format v9; GOST 2.305-2008, sect. 6; the clause is not verified, see
+// docs/STANDARDS_VERIFICATION.md). The cutting line is a polyline `path` in the coordinates of the marking view `mark` (mm of the
+// model); it is the trace of vertical planes - planes parallel to `mark.toward` - one per segment. Two points: one plane at any
+// angle to the axes of the marking view; three or more: a broken section. With `flip` the path is walked from the last point to the
+// first, so the sight is the opposite one.
+//
+// Segment i looks along sight = mark.toward x direction (the viewer stands on the left of the walk seen from the marking view
+// when the view is looked at from the front), its view has `right` = the direction of the segment and `up` = mark.toward, so the
+// vertical of the pictures of all segments is the same. The plane of a segment works in the strip between the bisector planes
+// of the neighbouring bends (perpendicular to the marking view, through the bend, along the mean of the two directions); the first and
+// the last strip are open. Every strip is cut and projected on its own (the model outside the strip does not appear, the walls of
+// the strip are not drawn), then the pictures are joined: the part of segment i is moved along `right` by the lengths of the
+// previous segments - the turn of the plane round the axis of the bend is a shift in the picture. Edges keep their references
+// to the model (indices of the source shape), the figures of the segments are separate regions (hatched alike).
+struct BrokenSegment {
+    Point2 from, to;   // the ends of the segment in the coordinates of the marking view (mm of the model)
+    Vec3 direction;    // unit direction of the segment in space
+    Vec3 sight;        // direction of looking (from the viewer to the model)
+    ViewFrame frame;   // frame of the view of the segment
+    double length = 0.0;
+    double offset = 0.0;  // total length of the previous segments
+};
+
+// The segments of a path. Errors (InvalidInput): fewer than two points, a point that is not finite, coincident neighbouring
+// points, a turn back (the directions of neighbouring segments sum to less than 0.1).
+Result<std::vector<BrokenSegment>> brokenSectionSegments(const ViewFrame& mark, const std::vector<Point2>& path, bool flip);
+
+// The section by the strips of the path. `parts` - one SectionParts per segment (the conventions of assemblies depend on the
+// sight), or empty. Errors as of sectionShape; in addition: the bisector planes of two neighbouring bends cross inside the model
+// (the strips overlap) and a segment whose plane does not cut the model. The result has `segments`.
+Result<SectionView> brokenSectionShape(const kernel::Shape& shape, const ViewFrame& mark, const std::vector<Point2>& path, bool flip,
+                                       SectionKind kind = SectionKind::Cut, const HlrOptions& options = {},
+                                       const std::vector<SectionParts>& parts = {});
 
 // Граница местного разреза — замкнутый контур в координатах вида (мм модели): ломаная по
 // вершинам или замкнутый интерполяционный кубический сплайн через точки (spline = true,
