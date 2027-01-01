@@ -63,6 +63,7 @@ export const FEATURE_PLACES: Record<string, FeaturePlace> = {
   SheetBaseFlange: { tab: 'features', group: 'sheetMetal', icon: 'sheet-base', size: 'large' },
   SheetRip: { tab: 'features', group: 'sheetMetal', icon: 'sheet-rip', size: 'small' },
   SheetInsertBends: { tab: 'features', group: 'sheetMetal', icon: 'sheet-insert-bends', size: 'small' },
+  SheetWeldCorner: { tab: 'features', group: 'sheetMetal', icon: 'sheet-weld-corner', size: 'small' },
   SheetTab: { tab: 'features', group: 'sheetMetal', icon: 'sheet-tab', size: 'small' },
   SheetConvert: { tab: 'features', group: 'sheetMetal', icon: 'sheet-convert', size: 'large' },
   SheetEdgeFlange: { tab: 'features', group: 'sheetMetal', icon: 'sheet-edge-flange', size: 'large' },

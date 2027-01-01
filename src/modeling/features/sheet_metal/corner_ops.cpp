@@ -254,4 +254,83 @@ Result<InsertBendsResult> insertBends(const TopoDS_Shape& body, const std::vecto
     }
 }
 
+Result<FeatureResult> weldCorner(const TopoDS_Shape& body, const TopoDS_Shape& faceA, const TopoDS_Shape& faceB, double leg) {
+    using R = Result<FeatureResult>;
+    if (!(leg > 0) || !std::isfinite(leg)) return R::failure(ErrorCode::InvalidInput, "sheet weld corner: the weld leg must be > 0");
+    try {
+        if (faceA.IsNull() || faceB.IsNull() || faceA.ShapeType() != TopAbs_FACE || faceB.ShapeType() != TopAbs_FACE)
+            return R::failure(ErrorCode::InvalidInput, "sheet weld corner: the references must be faces");
+        if (faceA.IsSame(faceB)) return R::failure(ErrorCode::InvalidInput, "sheet weld corner: select two different faces");
+        const TopoDS_Face fa = TopoDS::Face(faceA), fb = TopoDS::Face(faceB);
+        if (BRepAdaptor_Surface(fa, false).GetType() != GeomAbs_Plane || BRepAdaptor_Surface(fb, false).GetType() != GeomAbs_Plane)
+            return R::failure(ErrorCode::InvalidInput, "sheet weld corner: the faces must be planar (flat sides of the flanges)");
+        auto pa = interiorPoint(fa), pb = interiorPoint(fb);
+        if (!pa || !pb) return R::failure(ErrorCode::InvalidInput, "sheet weld corner: a face has no interior point");
+        const gp_Vec nA(pa->normal), nB(pb->normal);
+        const double c = nA.Dot(nB);
+        if (c > 1.0 - 1e-9 || c < -1.0 + 1e-9)
+            return R::failure(ErrorCode::InvalidInput, "sheet weld corner: the faces are parallel: no corner between them");
+        gp_Vec L = nA.Crossed(nB);
+        L.Normalize();
+        // Overlap of the faces along the corner line.
+        const gp_Pnt O = BRepAdaptor_Surface(fa, false).Plane().Location();
+        auto range = [&](const TopoDS_Face& f) {
+            double lo = 1e300, hi = -1e300;
+            for (TopExp_Explorer ex(f, TopAbs_VERTEX); ex.More(); ex.Next()) {
+                const double s = gp_Vec(O, BRep_Tool::Pnt(TopoDS::Vertex(ex.Current()))).Dot(L);
+                lo = std::min(lo, s);
+                hi = std::max(hi, s);
+            }
+            return std::make_pair(lo, hi);
+        };
+        const auto ra = range(fa), rb = range(fb);
+        const double lo = std::max(ra.first, rb.first), hi = std::min(ra.second, rb.second);
+        const double tol = 1e-6 * std::max(1.0, extentOf(body));
+        if (hi - lo <= tol) return R::failure(ErrorCode::InvalidInput, "sheet weld corner: the faces do not overlap along the corner line");
+        // Apex of the weld on the corner line at the start of the overlap: the intersection of the planes of both faces
+        // with the plane s = lo.
+        const gp_Pnt OB = BRepAdaptor_Surface(fb, false).Plane().Location();
+        const double d1 = nA.Dot(gp_Vec(O.XYZ())), d2 = nB.Dot(gp_Vec(OB.XYZ())), d3 = L.Dot(gp_Vec(O.XYZ())) + lo;
+        const gp_Vec c23 = nB.Crossed(L), c31 = L.Crossed(nA), c12 = nA.Crossed(nB);
+        const double det = nA.Dot(c23);
+        const gp_Pnt P((c23 * d1 + c31 * d2 + c12 * d3).XYZ() / det);
+        // A concave corner: each face lies in front of the plane of the other one (the weld fills the angle between them).
+        if (!(gp_Vec(P, pa->point).Dot(nB) > tol) || !(gp_Vec(P, pb->point).Dot(nA) > tol))
+            return R::failure(ErrorCode::InvalidInput, "sheet weld corner: the faces do not form a concave corner: the weld lies in the angle between the flanges");
+        // Legs: in the plane of a face, normal to the corner line, into the wedge in front of the other face.
+        gp_Vec dA = L.Crossed(nA), dB = L.Crossed(nB);
+        dA.Normalize();
+        dB.Normalize();
+        if (dA.Dot(nB) < 0) dA.Reverse();
+        if (dB.Dot(nA) < 0) dB.Reverse();
+        BRepBuilderAPI_MakePolygon poly(P, P.Translated(dA * leg), P.Translated(dB * leg), Standard_True);
+        const TopoDS_Face tri = BRepBuilderAPI_MakeFace(poly.Wire(), Standard_True).Face();
+        const TopoDS_Shape tool = BRepPrimAPI_MakePrism(tri, L * (hi - lo)).Shape();
+        const double vt = volumeOf(tool);
+        const double v0 = volumeOf(body);
+        auto fuse = detail::booleanWithHistory(kernel::BooleanType::Fuse, {body}, {tool}, true, true);
+        if (!fuse) return R::failure(fuse.error().code, "sheet weld corner: " + fuse.error().message);
+        const double v1 = volumeOf(fuse.value().shape);
+        if (std::abs((v1 - v0) - vt) > 1e-6 * std::max(1.0, vt))
+            return R::failure(ErrorCode::InvalidInput, "sheet weld corner: the weld overlaps the sheet: check the faces");
+        if (detail::countSolids(fuse.value().shape) != detail::countSolids(body))
+            return R::failure(ErrorCode::InvalidInput, "sheet weld corner: the weld does not touch the flanges: increase the leg or check the faces");
+        FeatureResult out;
+        out.shape = fuse.value().shape;
+        out.history = fuse.value().history;
+        out.warnings = fuse.value().warnings;
+        out.tool = tool;
+        // The face of the weld opposite to the corner line.
+        const gp_Vec hyp = nA + nB;
+        for (const TopoDS_Face& f : facesOf(tool)) {
+            auto fp = interiorPoint(f);
+            if (fp && gp_Vec(fp->normal).Crossed(hyp).Magnitude() < 1e-6 * hyp.Magnitude() && gp_Vec(fp->normal).Dot(hyp) > 0.0)
+                out.roles.push_back({f, "Weld.Face"});
+        }
+        return out;
+    } catch (const Standard_Failure& ex) {
+        return R::failure(ErrorCode::OperationFailed, detail::occtMessage("sheet weld corner", ex.GetMessageString()));
+    }
+}
+
 }  // namespace bendcore::modeling

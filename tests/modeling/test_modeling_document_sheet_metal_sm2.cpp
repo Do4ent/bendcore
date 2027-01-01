@@ -317,3 +317,127 @@ TEST(ModelingDocumentSheetInsertBends, Refusals) {
     }
 }
 
+namespace {
+
+// Plate 100 x 60 with two edge flanges and a closed corner between them (gap 0.5): the flanges stand
+// at x = 98..100 (y up to 52 + extension 57.5) and y = 58..60 (x from 5.5 + ... to 97.5); the straight
+// part of both inner faces is 15 high (z from R + t = 5 to 20).
+struct Corner {
+    PartDocument doc{partRegistry()};
+    Corner() {
+        sheetSettings(doc, 2, 3);
+        setVar(doc, "W", 100);
+        setVar(doc, "H", 60);
+        SketchBuilder b;
+        b.fixedPolygon({{"0", "0"}, {"W", "0"}, {"W", "H"}, {"0", "H"}});
+        FeatureSpec sk;
+        sk.type = "Sketch";
+        sk.id = "Outline";
+        sk.options = {{"plane", "XY"}};
+        sk.sketch = b.build();
+        add(doc, sk);
+        FeatureSpec bf;
+        bf.type = "SheetBaseFlange";
+        bf.id = "Base";
+        bf.links = {{"sketch", "Outline"}};
+        add(doc, bf);
+        doc.rebuild();
+        FeatureSpec f1;
+        f1.type = "SheetEdgeFlange";
+        f1.id = "FlangeA";
+        f1.parameters = {{"length", "20"}, {"radius", "3"}, {"offsetStart", "0"}, {"offsetEnd", "8"}};
+        f1.references["edges"] = {refTo(shape(), singleLine(shape().shape(), 1, 100, 2))};
+        add(doc, f1);
+        doc.rebuild();
+        FeatureSpec f2;
+        f2.type = "SheetEdgeFlange";
+        f2.id = "FlangeB";
+        f2.parameters = {{"length", "20"}, {"radius", "3"}, {"offsetStart", "5.5"}, {"offsetEnd", "8"}};
+        f2.references["edges"] = {refTo(shape(), singleLine(shape().shape(), 0, 60, 2))};
+        add(doc, f2);
+        doc.rebuild();
+        FeatureSpec cc;
+        cc.type = "SheetCloseCorner";
+        cc.id = "Close";
+        cc.parameters = {{"gap", "0.5"}};
+        cc.references["endA"] = {refTo(shape(), planarFace(shape().shape(), gp::DY(), 52))};
+        cc.references["endB"] = {refTo(shape(), planarFace(shape().shape(), gp::DX(), 94.5))};
+        add(doc, cc);
+        doc.rebuild();
+    }
+    NamedShape shape() const { return doc.finalShape(); }
+    std::string weld(const std::string& id, const std::string& leg) {
+        FeatureSpec f;
+        f.type = "SheetWeldCorner";
+        f.id = id;
+        f.parameters = {{"leg", leg}};
+        f.references["faceA"] = {refTo(shape(), planarFace(shape().shape(), -gp::DX(), -98))};
+        f.references["faceB"] = {refTo(shape(), planarFace(shape().shape(), -gp::DY(), -58))};
+        return add(doc, f);
+    }
+};
+
+}  // namespace
+
+// Weld: a triangular bead with the legs in the concave corner of the inner faces x = 98 and y = 58:
+// volume leg^2 / 2 * 15; one solid; the sheet parameters stay.
+TEST(ModelingDocumentSheetWeldCorner, TriangularBeadVolume) {
+    Corner c;
+    ASSERT_EQ(info(c.doc, "Close").state, FeatureState::Ok) << messages(info(c.doc, "Close"));
+    const double v0 = volume(c.shape().shape());
+    const int n0 = solids(c.shape().shape());
+    c.weld("Weld", "1.5");
+    c.doc.rebuild();
+    ASSERT_EQ(info(c.doc, "Weld").state, FeatureState::Ok) << messages(info(c.doc, "Weld"));
+    EXPECT_NEAR(volume(c.shape().shape()), v0 + 1.5 * 1.5 / 2.0 * 15.0, 1e-6);
+    EXPECT_EQ(solids(c.shape().shape()), n0);
+    EXPECT_TRUE(sheetParamsOf(c.shape()).ok());
+    EXPECT_TRUE(BRepCheck_Analyzer(c.shape().shape()).IsValid());
+}
+
+// Change of the leg and of the thickness of the sheet: the weld keeps its references (the faces by name).
+TEST(ModelingDocumentSheetWeldCorner, RebuildKeepsTheWeld) {
+    Corner c;
+    setVar(c.doc, "Leg", 1.5);
+    c.weld("Weld", "Leg");
+    c.doc.rebuild();
+    ASSERT_EQ(info(c.doc, "Weld").state, FeatureState::Ok) << messages(info(c.doc, "Weld"));
+    const double v0 = volume(c.shape().shape()) - 1.5 * 1.5 / 2.0 * 15.0;
+    for (double leg : {2.0, 3.0}) {
+        setVar(c.doc, "Leg", leg);
+        c.doc.rebuild();
+        ASSERT_EQ(info(c.doc, "Weld").state, FeatureState::Ok) << messages(info(c.doc, "Weld"));
+        EXPECT_NEAR(volume(c.shape().shape()), v0 + leg * leg / 2.0 * 15.0, 1e-6);
+    }
+}
+
+// Refusals: a leg too short to reach the flanges through the gap, a zero leg, faces that are not a concave corner.
+TEST(ModelingDocumentSheetWeldCorner, Refusals) {
+    {
+        Corner c;
+        c.weld("Weld", "0.2");
+        c.doc.rebuild();
+        EXPECT_EQ(info(c.doc, "Weld").state, FeatureState::Error);
+        EXPECT_NE(messages(info(c.doc, "Weld")).find("does not touch"), std::string::npos) << messages(info(c.doc, "Weld"));
+    }
+    {
+        Corner c;
+        c.weld("Weld", "0");
+        c.doc.rebuild();
+        EXPECT_EQ(info(c.doc, "Weld").state, FeatureState::Error);
+        EXPECT_NE(messages(info(c.doc, "Weld")).find("weld leg must be > 0"), std::string::npos);
+    }
+    {
+        // Outer faces x = 100 and y = 60: a convex corner.
+        Corner c;
+        FeatureSpec f;
+        f.type = "SheetWeldCorner";
+        f.id = "Weld";
+        f.references["faceA"] = {refTo(c.shape(), largestPlanar(c.shape().shape(), gp::DX(), 100))};
+        f.references["faceB"] = {refTo(c.shape(), largestPlanar(c.shape().shape(), gp::DY(), 60))};
+        add(c.doc, f);
+        c.doc.rebuild();
+        EXPECT_EQ(info(c.doc, "Weld").state, FeatureState::Error);
+        EXPECT_NE(messages(info(c.doc, "Weld")).find("concave corner"), std::string::npos) << "MSG " << messages(info(c.doc, "Weld"));
+    }
+}

@@ -181,6 +181,7 @@ export const CAD_ICONS: Record<string, CadIcon> = {
   'sheet-contour-flange': { section: 'feature', body: p('M3 20h8', 'M11 20l5 -5v-6l5 -5', 'M3 18h8') },
   'sheet-rip': { section: 'feature', body: p('M3 6h8l2 4-4 4 2 4h8', 'M3 6v12', 'M21 6v12') },
   'sheet-insert-bends': { section: 'feature', body: p('M3 4v12a4 4 0 0 0 4 4h14', 'M8 4v8a2 2 0 0 0 2 2h11') },
+  'sheet-weld-corner': { section: 'feature', body: p('M4 4v16h16', 'M8 4v12h12', 'M8 16l5-1-1 5') },
   'sheet-tab': { section: 'feature', body: p('M3 13h10v6h-10z', 'M13 13h8v-6h-8', 'M13 19h8v-6') },
   'sheet-hem': { section: 'feature', body: p('M3 8h14a4 4 0 0 1 0 8h-14', 'M3 12h12') },
   'sheet-bend': { section: 'feature', body: p('M3 19h8', 'M11 19a6 6 0 0 0 6 -6v-9', 'M3 17h8', 'M5 3v18') },

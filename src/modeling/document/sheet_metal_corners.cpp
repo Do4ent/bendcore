@@ -61,11 +61,32 @@ public:
     }
 };
 
+class SheetWeldCornerFeature final : public Feature {
+public:
+    std::string type() const override { return "SheetWeldCorner"; }
+    std::vector<ParameterSpec> parameterSpecs() const override { return {{"leg", "2"}}; }
+    std::vector<ReferenceSlot> referenceSlots() const override {
+        return {{"faceA", ElementKind::Face, false, false}, {"faceB", ElementKind::Face, false, false}};
+    }
+    std::vector<OptionSpec> optionSpecs() const override { return {}; }
+    Result<FeatureOutput> execute(const FeatureContext& ctx) const override {
+        auto sheet = inputSheet(ctx);
+        if (!sheet) return sheet.error();
+        auto res = weldCorner(ctx.input().shape(), ctx.references("faceA").front(), ctx.references("faceB").front(), ctx.parameter("leg"));
+        if (!res) return fail(res.error().code, res.error().message);
+        FeatureOutput out = outputOf(std::move(res).value());
+        out.toolMode = FeatureMode::Boss;
+        tagSheet(out, sheet.value());
+        return out;
+    }
+};
+
 }  // namespace
 
 void addSheetCornerFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all) {
     all.emplace_back("SheetRip", [] { return std::make_unique<SheetRipFeature>(); });
     all.emplace_back("SheetInsertBends", [] { return std::make_unique<SheetInsertBendsFeature>(); });
+    all.emplace_back("SheetWeldCorner", [] { return std::make_unique<SheetWeldCornerFeature>(); });
 }
 
 }  // namespace bendcore::modeling::features

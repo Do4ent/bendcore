@@ -380,6 +380,12 @@ struct InsertBendsResult {
 };
 Result<InsertBendsResult> insertBends(const TopoDS_Shape& body, const std::vector<TopoDS_Shape>& edges, double radius);
 
+// Weld corner: a fillet weld of triangular section with legs `leg` on the planar faces faceA and
+// faceB in the concave corner they form (the closed corner of two flanges, also with a gap between
+// them). Length = the overlap of the faces along the corner line. Volume added: leg^2 sin(phi) / 2 * length,
+// phi - the angle between the outward normals (leg^2 / 2 * length for a right angle).
+Result<FeatureResult> weldCorner(const TopoDS_Shape& body, const TopoDS_Shape& faceA, const TopoDS_Shape& faceB, double leg);
+
 enum class FormType { Louver, Dimple, ExtrudedHole, Bead };
 
 struct FormParams {
