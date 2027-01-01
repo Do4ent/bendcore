@@ -114,10 +114,17 @@ export interface ViewInfo {
   hatchMaterial: HatchMaterial | null;
   /** Format v9: a figure of a section narrower than this width on the sheet (mm) is filled instead of hatched; null - off. */
   blackenBelow: number | null;
+  /** Format v9 (section views): the figures of ribs and thin walls are not hatched in a longitudinal section. */
+  ribsUnhatched: boolean;
+  /** Format v9: side faces of thin walls chosen by hand (setRibFaces). */
+  ribFaces: number;
   /** Automatic centre marks and axes hidden by the user in this view (format v8). */
   centerSuppressed: number;
   /** Section views: material symbols drawn (by part or by hand). */
   hatchMaterialsShown?: HatchMaterial[];
+  /** Section views (format v9): area of the whole figure and of its hatched part, mm2 of the model. */
+  sectionAreaMm2?: number;
+  hatchedAreaMm2?: number;
   /** flat: rotation of the flat pattern in the view plane (0, 90, 180, 270 degrees). */
   flatRotation?: number;
   /** flat: seen from side B of the sheet (the bend directions swap). */
@@ -702,6 +709,8 @@ export interface ViewSpec {
   hatchMaterial?: HatchMaterial | null;
   /** setView only (format v9): width on the sheet (mm) below which a figure of a section is filled; null - off. */
   blackenBelow?: number | null;
+  /** addView (section) and setView (format v9): the figures of ribs and thin walls are not hatched in a longitudinal section. */
+  ribsUnhatched?: boolean;
 }
 export interface SheetOptions {
   id?: string;
@@ -792,7 +801,7 @@ export class DrawingHandle {
   addView(sheet: string, spec: ViewSpec): string;
   removeView(sheet: string, view: string): string[];
   moveView(sheet: string, view: string, x: number, y: number): EditResult & { moved: string; group: boolean };
-  setView(sheet: string, view: string, changes: Partial<Pick<ViewSpec, 'scale' | 'position' | 'hidden' | 'centerLines' | 'autoBalloons' | 'detailRadius' | 'balloonLine' | 'bearings' | 'bearingSymbol' | 'fasteners' | 'springs' | 'rotated' | 'hatchMaterial' | 'blackenBelow' | 'flatRotation' | 'flatFlip' | 'bendLines' | 'welds'>>): EditResult;
+  setView(sheet: string, view: string, changes: Partial<Pick<ViewSpec, 'scale' | 'position' | 'hidden' | 'centerLines' | 'autoBalloons' | 'detailRadius' | 'balloonLine' | 'bearings' | 'bearingSymbol' | 'fasteners' | 'springs' | 'rotated' | 'hatchMaterial' | 'blackenBelow' | 'ribsUnhatched' | 'flatRotation' | 'flatFlip' | 'bendLines' | 'welds'>>): EditResult;
   addDimension(
     sheet: string,
     view: string,
@@ -859,6 +868,11 @@ export class DrawingHandle {
   setAreaHatch(sheet: string, id: string, changes: { angle?: number; spacing?: number | null; shift?: number | null; material?: HatchMaterial | null; layer?: string; point?: { index: number; at: Point } }): EditResult;
   /** Manual hatching of the figure of a section (format v9); removal - removeAnnotation. */
   addSectionHatch(sheet: string, view: string, spec: SectionHatchSpec): EditResult & { id: string };
+  /**
+   * Side faces of thin walls (format v9; an API only: faces are not picked with the mouse in this step): the figure of the wall is
+   * not hatched in a longitudinal section. faces are indices of the faces of the model (TopologyIndex); an empty list clears them.
+   */
+  setRibFaces(sheet: string, view: string, faces: number[]): EditResult & { count: number };
   setSectionHatch(sheet: string, id: string, changes: Partial<Omit<SectionHatchSpec, 'id' | 'target' | 'at' | 'part'>>): EditResult;
   setHoleTable(sheet: string, id: string, changes: HoleTableSpec): EditResult;
   undo(): EditResult & { label: string; history: HistoryInfo };

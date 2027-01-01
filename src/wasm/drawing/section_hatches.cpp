@@ -120,7 +120,32 @@ std::string setSectionHatch(std::uint32_t handle, std::string sheetId, std::stri
     });
 }
 
+// Side faces of thin walls of a section view that are left unhatched in a longitudinal section (ViewDef::ribFaces): {faces: [model
+// face index, ...]}; an empty list clears them. Each face becomes a persistent reference (name and signature).
+std::string setRibFaces(std::uint32_t handle, std::string sheetId, std::string viewId, std::string text) {
+    return guarded([&]() -> json {
+        Session& s = session(handle);
+        const json j = parseArg(text, "rib faces");
+        return transaction(s, "setRibFaces", [&]() -> json {
+            dd::SheetDef& sd = sheetOf(s, sheetId);
+            dd::ViewDef& vd = viewDefOf(sd, viewId);
+            if (vd.kind != dd::ViewKind::Section) throw InputError("ribs left unhatched belong to a section view");
+            std::vector<m::TopoReference> refs;
+            if (j.contains("faces")) {
+                if (!j.at("faces").is_array()) throw InputError("faces must be an array of face indices");
+                for (const json& f : j.at("faces")) {
+                    if (!f.is_number_integer() || f.get<long long>() < 0) throw InputError("a face index is a non-negative integer");
+                    refs.push_back(take(dd::elementReference(*s.shown, m::ElementKind::Face, std::uint32_t(f.get<long long>()))));
+                }
+            }
+            vd.ribFaces = std::move(refs);
+            return {{"count", vd.ribFaces.size()}};
+        });
+    });
+}
+
 void register_section_hatches() {
+    emscripten::function("setRibFaces", &setRibFaces);
     emscripten::function("addSectionHatch", &addSectionHatch);
     emscripten::function("setSectionHatch", &setSectionHatch);
 }

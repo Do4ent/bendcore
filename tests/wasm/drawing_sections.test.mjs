@@ -178,3 +178,98 @@ describe('manual hatching of a section', () => {
     }
   });
 });
+
+// Ribs and thin walls (A1b): the bracket of tests/wasm/fixtures/ribbed_bracket.part.json (made by make_ribbed_bracket_part.mjs):
+// base 100 x 60 x 10, wall 10 x 60 x 80, a rib of thickness 6 (operation "Rib", the triangle 70 x 50 / 2 = 1750 mm2 in the plane y = 30).
+// References (closed form): the section y = 30 is 1000 + 700 + 1750 = 3450 mm2; without the rib 1700 mm2 are hatched; the section
+// x = 50 is 600 + 6 x (60 - 40 x 50 / 70 - 10) = 728.5714 mm2 and is hatched completely.
+describe('ribs and thin walls in a lengthwise section', () => {
+  const ribbedJson = fs.readFileSync(path.join(here, 'fixtures/ribbed_bracket.part.json'), 'utf8');
+  const viewOf = (d, id) => sheetOf(d).views.find((v) => v.id === id);
+
+  // The top view and, below it, the front section by the plane y = 30 through the rib.
+  function lengthwise() {
+    const d = kernel.createFromPart(ribbedJson, { properties: PROPS });
+    const T = d.addView('S1', { kind: 'base', standard: 'top' });
+    const S = d.addView('S1', { kind: 'section', parent: T, markView: T, side: 'below', planePoint: [0, 30, 0] });
+    return { d, T, S };
+  }
+
+  test('the flag leaves the rib unhatched, the whole figure does not change, undo restores it', () => {
+    const { d, S } = lengthwise();
+    try {
+      assert.equal(viewOf(d, S).ribsUnhatched, false);
+      assert.ok(Math.abs(viewOf(d, S).sectionAreaMm2 - 3450) < 1e-6, String(viewOf(d, S).sectionAreaMm2));
+      assert.ok(Math.abs(viewOf(d, S).hatchedAreaMm2 - 3450) < 1e-6);
+      d.setView('S1', S, { ribsUnhatched: true });
+      assert.equal(viewOf(d, S).ribsUnhatched, true);
+      assert.ok(Math.abs(viewOf(d, S).sectionAreaMm2 - 3450) < 1e-6);
+      assert.ok(Math.abs(viewOf(d, S).hatchedAreaMm2 - 1700) < 1e-6, String(viewOf(d, S).hatchedAreaMm2));
+      const saved = JSON.parse(Buffer.from(d.save()).toString('utf8'));
+      assert.equal(saved.sheets[0].views.find((v) => v.id === S).ribsUnhatched, true);
+      d.undo();
+      assert.equal(viewOf(d, S).ribsUnhatched, false);
+      assert.ok(Math.abs(viewOf(d, S).hatchedAreaMm2 - 3450) < 1e-6);
+      d.redo();
+      assert.ok(Math.abs(viewOf(d, S).hatchedAreaMm2 - 1700) < 1e-6);
+    } finally {
+      d.dispose();
+    }
+  });
+
+  test('a section view made with the flag, and the flag refused on other views', () => {
+    const { d, T } = lengthwise();
+    try {
+      const S2 = d.addView('S1', { kind: 'section', parent: T, markView: T, side: 'rightOf', planePoint: [50, 0, 0], ribsUnhatched: true });
+      assert.equal(viewOf(d, S2).ribsUnhatched, true);
+      kernelError(() => d.setView('S1', T, { ribsUnhatched: true }), 'InvalidInput');
+    } finally {
+      d.dispose();
+    }
+  });
+
+  test('a cross section hatches the rib even with the flag', () => {
+    const d = kernel.createFromPart(ribbedJson, { properties: PROPS });
+    try {
+      const F = d.addView('S1', { kind: 'base', standard: 'front' });
+      const S = d.addView('S1', { kind: 'section', parent: F, markView: F, side: 'leftOf', planePoint: [50, 0, 0], ribsUnhatched: true });
+      const expected = 600 + 6 * (60 - (40 * 50) / 70 - 10);
+      assert.ok(Math.abs(viewOf(d, S).sectionAreaMm2 - expected) < 1e-6, String(viewOf(d, S).sectionAreaMm2));
+      assert.ok(Math.abs(viewOf(d, S).hatchedAreaMm2 - expected) < 1e-6, 'everything is hatched');
+    } finally {
+      d.dispose();
+    }
+  });
+
+  test('side faces chosen by hand: two faces of the rib give the same result as the operation, the list is validated and undone', () => {
+    const { d, S } = lengthwise();
+    try {
+      // The rib faces are the faces whose choice leaves 1700 mm2 hatched (the faces of the base and the wall parallel to the plane
+      // would take the whole figure with them).
+      const found = [];
+      for (let i = 0; i < 80 && found.length < 2; i++) {
+        try {
+          d.setRibFaces('S1', S, [i]);
+        } catch (e) {
+          if (!(e instanceof api.KernelError)) throw e;
+          continue;
+        }
+        if (Math.abs(viewOf(d, S).hatchedAreaMm2 - 1700) < 1e-6) found.push(i);
+      }
+      assert.equal(found.length, 2, `the two side faces of the rib: ${found}`);
+      assert.equal(d.setRibFaces('S1', S, [found[0]]).count, 1);
+      assert.equal(viewOf(d, S).ribFaces, 1);
+      assert.ok(Math.abs(viewOf(d, S).hatchedAreaMm2 - 1700) < 1e-6);
+      const saved = JSON.parse(Buffer.from(d.save()).toString('utf8'));
+      assert.equal(saved.sheets[0].views.find((v) => v.id === S).ribFaces.length, 1);
+      assert.equal(d.setRibFaces('S1', S, []).count, 0);
+      assert.ok(Math.abs(viewOf(d, S).hatchedAreaMm2 - 3450) < 1e-6);
+      kernelError(() => d.setRibFaces('S1', S, [-1]), 'InvalidInput');
+      kernelError(() => d.setRibFaces('S1', S, [100000]), 'InvalidInput');
+      d.undo();
+      assert.equal(viewOf(d, S).ribFaces, 1, 'undo brings the list back');
+    } finally {
+      d.dispose();
+    }
+  });
+});

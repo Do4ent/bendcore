@@ -403,6 +403,11 @@ export class DrawingHandle {
     return this.#call('addSectionHatch', sheet, view, text(spec));
   }
 
+  /** Side faces of thin walls left unhatched in a longitudinal section (format v9): faces - model face indices; [] clears. */
+  setRibFaces(sheet, view, faces) {
+    return this.#call('setRibFaces', sheet, view, text({ faces }));
+  }
+
   /** Changes a section hatching: { angle, spacing, shift, material, hatched, layer } (null - automatic). Removal: removeAnnotation. */
   setSectionHatch(sheet, id, changes) {
     return this.#call('setSectionHatch', sheet, id, text(changes));

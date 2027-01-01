@@ -96,6 +96,7 @@ std::string addView(std::uint32_t handle, std::string sheetId, std::string text)
                     v.planePoint = vec3From(need(j, "planePoint"), "planePoint");
                     if (j.contains("sectionKind")) v.sectionKind = enumFrom(j.at("sectionKind"), kSecKinds, "section kind");
                     v.markView = strOr(j, "markView", v.parent);
+                    v.ribsUnhatched = boolOr(j, "ribsUnhatched", false);
                     if (j.contains("stepPoints")) {
                         if (!j.at("stepPoints").is_array()) throw InputError("stepPoints must be an array of [x, y, z]");
                         for (const json& p : j.at("stepPoints")) v.stepPoints.push_back(vec3From(p, "stepPoints[]"));
@@ -248,6 +249,10 @@ std::string setView(std::uint32_t handle, std::string sheetId, std::string viewI
                 // null - off; otherwise the width on the sheet (mm) below which a figure of a section is filled (format v9).
                 if (j.at("blackenBelow").is_null()) v->blackenBelow.reset();
                 else v->blackenBelow = numOr(j, "blackenBelow", 2.0);
+            }
+            if (j.contains("ribsUnhatched")) {
+                if (v->kind != dd::ViewKind::Section) throw InputError("ribs left unhatched belong to a section view");
+                v->ribsUnhatched = boolOr(j, "ribsUnhatched", false);
             }
             if (j.contains("bearingSymbol")) {
                 const std::string sym = strOr(j, "bearingSymbol");

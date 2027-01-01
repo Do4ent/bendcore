@@ -90,7 +90,7 @@ function finishStepped(ctx: ToolContext, o: { points: Point[] }) {
     return;
   }
   const planes = o.points.map((q) => viewPointToModel(view, sheetToViewPoint(view, q)));
-  const spec: ViewSpec = { kind: 'section', parent: view.id, planePoint: planes[0], stepPoints: planes.slice(1), markView: view.id };
+  const spec: ViewSpec = { kind: 'section', parent: view.id, planePoint: planes[0], stepPoints: planes.slice(1), markView: view.id, ribsUnhatched: true };
   if (params.sectionSide !== 'none') spec.side = params.sectionSide as ViewSpec['side'];
   else Object.assign(spec, freeSectionFrame(view));
   setOutline(emptyOutline);
@@ -116,7 +116,7 @@ export const sectionTool: ToolDef = {
       return;
     }
     const vp = sheetToViewPoint(view, p);
-    const spec: ViewSpec = { kind: 'section', parent: view.id, planePoint: viewPointToModel(view, vp), markView: view.id };
+    const spec: ViewSpec = { kind: 'section', parent: view.id, planePoint: viewPointToModel(view, vp), markView: view.id, ribsUnhatched: true };
     if (params.sectionSide !== 'none') spec.side = params.sectionSide as ViewSpec['side'];
     else Object.assign(spec, freeSectionFrame(view));
     run(t('drawing.done.section'), (d) => d.addView(sheetId, spec));

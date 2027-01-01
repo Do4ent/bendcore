@@ -193,39 +193,51 @@ Result<double> renderSectionHatch(Drawing& drawing, const SheetView& view,
             if (manual->spacing) step = std::clamp(*manual->spacing, 1.0, 10.0);  // manual pitch: no factor of the pattern
             if (manual->shift) pattern.shiftMm = *manual->shift;
         }
-        std::vector<std::vector<Point2>> loops;
-        for (const auto& loop : section.regions[ri]) {
-            std::vector<Point2> l;
-            for (const Point2& p : loop) l.push_back(view.toSheet(p));
-            loops.push_back(std::move(l));
+        // A1b: a region with ribs or thin walls is hatched only where it is not a rib (RegionSplit); otherwise as a whole.
+        std::vector<const std::vector<std::vector<Point2>>*> pieces;
+        const RegionSplit* split = nullptr;
+        for (const RegionSplit& sp : section.splits)
+            if (sp.region == ri) split = &sp;
+        if (split) {
+            for (const auto& piece : split->hatched) pieces.push_back(&piece);
+        } else {
+            pieces.push_back(&section.regions[ri]);
         }
-        if (blackenBelowMm && thinnestWidth(loops) < *blackenBelowMm) {
-            // A narrow section is filled instead of hatched (format v9).
-            auto parts = convexParts(loops);
-            if (!parts) return parts.error();
-            for (std::vector<Point2>& part : parts.value()) {
-                st = addEntity(drawing, SolidFill{std::move(part)}, layer, LineType::SolidThin);
+        for (const auto* piece : pieces) {
+            std::vector<std::vector<Point2>> loops;
+            for (const auto& loop : *piece) {
+                std::vector<Point2> l;
+                for (const Point2& p : loop) l.push_back(view.toSheet(p));
+                loops.push_back(std::move(l));
+            }
+            if (blackenBelowMm && thinnestWidth(loops) < *blackenBelowMm) {
+                // A narrow section is filled instead of hatched (format v9).
+                auto parts = convexParts(loops);
+                if (!parts) return parts.error();
+                for (std::vector<Point2>& part : parts.value()) {
+                    st = addEntity(drawing, SolidFill{std::move(part)}, layer, LineType::SolidThin);
+                    if (!st) return st.error();
+                }
+                continue;
+            }
+            auto g = materialHatchGeometry(loops, material, pattern, step);
+            if (!g) return g.error();
+            for (Hatch& h : g.value().hatches) {
+                st = addEntity(drawing, std::move(h), layer, LineType::SolidThin);
                 if (!st) return st.error();
             }
-            continue;
-        }
-        auto g = materialHatchGeometry(loops, material, pattern, step);
-        if (!g) return g.error();
-        for (Hatch& h : g.value().hatches) {
-            st = addEntity(drawing, std::move(h), layer, LineType::SolidThin);
-            if (!st) return st.error();
-        }
-        for (const LineSeg& l : g.value().lines) {
-            st = addEntity(drawing, l, layer, LineType::SolidThin);
-            if (!st) return st.error();
-        }
-        for (Polyline& p : g.value().polylines) {
-            st = addEntity(drawing, std::move(p), layer, LineType::SolidThin);
-            if (!st) return st.error();
-        }
-        for (const Circle& c : g.value().dots) {
-            st = addEntity(drawing, c, layer, LineType::SolidThin);
-            if (!st) return st.error();
+            for (const LineSeg& l : g.value().lines) {
+                st = addEntity(drawing, l, layer, LineType::SolidThin);
+                if (!st) return st.error();
+            }
+            for (Polyline& p : g.value().polylines) {
+                st = addEntity(drawing, std::move(p), layer, LineType::SolidThin);
+                if (!st) return st.error();
+            }
+            for (const Circle& c : g.value().dots) {
+                st = addEntity(drawing, c, layer, LineType::SolidThin);
+                if (!st) return st.error();
+            }
         }
     }
     return spacing;

@@ -544,6 +544,19 @@ B — «50», таблица 60/80/60, «нет» у -02, обозначение
 - `window.bendcoreDrawingEditor` — состояние страницы для тестов (описание документа, отчёт,
   выбор).
 
+### Рёбра в продольном разрезе (формат v9, A1b)
+
+У выбранного вида-разреза флажок «Рёбра в продольном разрезе не штрихуются» (`view-ribs-unhatched`, `setView(..., {ribsUnhatched})`):
+фигура ребра жёсткости (операция «Ребро»), рассечённого вдоль, остаётся без штриховки, контур на месте; в поперечном разрезе
+штрихуется всё. Новый вид-разрез, созданный инструментом «Разрез» (простой и ступенчатый), получает флажок включённым
+(`ribsUnhatched: true` в `addView`); у файлов и видов, созданных иначе, флаг выключен. `describe().sheets[].views[]` —
+`ribsUnhatched`, `ribFaces` (число граней, выбранных вручную), у разреза `sectionAreaMm2` и `hatchedAreaMm2` (мм² модели).
+`setRibFaces(sheet, view, faces)` — боковые грани тонких стенок вне операции «Ребро» по индексам граней модели (только API,
+выбор грани мышью не сделан; пустой список очищает). Тексты: `drawing.ribsUnhatched*`, `drawing.done.ribsUnhatchedOn|Off`,
+сообщения ядра `kernel.msg.a1s14…a1s22`. Проверки: Jest `tools.test.tsx`, узловой `tests/wasm/drawing_sections.test.mjs`
+(«ribs and thin walls»), Playwright `tests/e2e-drawing/sections_level2.spec.ts`, фикстура `tests/wasm/fixtures/ribbed_bracket.part.json`
+(`make_ribbed_bracket_part.mjs`).
+
 ### Подложка DXF
 
 «Виды → Подложка → Подложка DXF» открывает файл `.dxf`; ядро разбирает его

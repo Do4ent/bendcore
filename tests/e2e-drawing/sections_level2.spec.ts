@@ -28,7 +28,7 @@ interface EditorState {
   error: { code: string; message: string } | null;
   description: {
     sheets: {
-      views: { id: string; kind: string; blackenBelow?: number | null; bounds?: { minX: number; minY: number; maxX: number; maxY: number } }[];
+      views: { id: string; kind: string; blackenBelow?: number | null; ribsUnhatched?: boolean; sectionAreaMm2?: number; hatchedAreaMm2?: number; bounds?: { minX: number; minY: number; maxX: number; maxY: number } }[];
       sectionHatches: SectionHatch[];
       computedScale: { ratio: [number, number] };
     }[];
@@ -119,10 +119,34 @@ test('section hatching: a figure by a click, the whole view without hatching, re
   await expectNoError(page);
   expect((await sheet(page)).views[1].blackenBelow ?? null).toBeNull();
 
+  // Ribs in a lengthwise section (A1b): a section made by the tool has the flag on. The flag is switched off, on, and Ctrl+Z / Ctrl+Y follow it.
+  expect((await sheet(page)).views[1].ribsUnhatched).toBe(true);
+  await expect(page.getByTestId('view-ribs-unhatched')).toBeChecked();
+  await page.getByTestId('view-ribs-unhatched').click();
+  await expect(page.getByTestId('status')).toContainText('Рёбра в продольном разрезе штрихуются как остальное');
+  await expectNoError(page);
+  expect((await sheet(page)).views[1].ribsUnhatched).toBe(false);
+  await page.getByTestId('view-ribs-unhatched').click();
+  await expect(page.getByTestId('status')).toContainText('Рёбра в продольном разрезе не штрихуются');
+  expect((await sheet(page)).views[1].ribsUnhatched).toBe(true);
+  const ribbed = (await sheet(page)).views[1];
+  expect(ribbed.sectionAreaMm2).toBeGreaterThan(0);
+  expect(ribbed.hatchedAreaMm2).toBe(0);  // the item of the whole view above leaves every figure unhatched
+  await page.getByTestId('tool-select').click();
+  await page.locator('body').press('Control+z');
+  await expect(page.getByTestId('status')).toContainText('Отменено');
+  expect((await sheet(page)).views[1].ribsUnhatched).toBe(false);
+  await page.locator('body').press('Control+y');
+  await expect(page.getByTestId('status')).toContainText('Повторено');
+  expect((await sheet(page)).views[1].ribsUnhatched).toBe(true);
+
   // Both items are removed from the sheet panel.
   for (const i of items) {
     await page.getByTestId(`section-hatch-${i.id}`).getByRole('button').click();
   }
   await expectNoError(page);
   expect((await sheet(page)).sectionHatches).toHaveLength(0);
+  // Without the items the whole figure is hatched again (no operation "Rib" in the bracket).
+  const last = (await sheet(page)).views[1];
+  expect(last.hatchedAreaMm2).toBeCloseTo(last.sectionAreaMm2 ?? -1, 6);
 });

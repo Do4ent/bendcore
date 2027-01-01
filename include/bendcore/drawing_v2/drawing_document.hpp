@@ -283,6 +283,11 @@ bool longitudinalSection(const TopoDS_Shape& part, views::Vec3 sight);
 // формы компаунда по childOwner, keepWhole — по sectionRule и longitudinalSection.
 views::SectionParts sectionParts(const ModelSnapshot& model, views::Vec3 sight);
 
+// A1b: indices (TopologyIndex of model.shape) of the side faces of the ribs that the operation "Rib" made, found by the names of the
+// faces ("<id>:SideA" / "<id>:SideB" for a rib parallel to the sketch plane, "<id>:Wall.E<k>.A" / ".B" for a rib perpendicular to it)
+// whose feature is of the type Rib. Empty for a model without names (an assembly, an imported body).
+std::vector<std::uint32_t> ribSideFaces(const ModelSnapshot& model);
+
 // Ссылка на элемент модели по индексу TopologyIndex её формы (имя + сигнатура; у сборки — только
 // сигнатура). Ошибка InvalidInput — индекс вне формы.
 Result<modeling::TopoReference> elementReference(const ModelSnapshot& model, modeling::ElementKind kind,
@@ -419,6 +424,12 @@ struct ViewDef {
     std::optional<views::HatchMaterial> hatchMaterial;
     // v9: a figure of a section whose width on the sheet is below this threshold (mm) is filled instead of hatched; empty - off.
     std::optional<double> blackenBelow;
+    // v9 (A1b): in a longitudinal section the figure of a rib or a thin wall is not hatched (views::splitRibRegions; GOST 2.305,
+    // docs/drawing/SECTIONS_LEVEL2.md). `ribsUnhatched` finds the side faces of the operation "Rib" by their names in the model;
+    // `ribFaces` are side faces of thin walls chosen by hand (an API only: the faces are not picked with the mouse in this step)
+    // and count whether or not the flag is set. Default off: the drawings of older files do not change. Section views only.
+    bool ribsUnhatched = false;
+    std::vector<modeling::TopoReference> ribFaces;
     // Index into DrawingDocument::models(): the model this view shows (format v4; always 0 while
     // a document holds a single model).
     std::size_t model = 0;
@@ -722,6 +733,9 @@ struct ComputedView {
     double rotationDeg = 0.0;
     std::optional<views::ViewArrowGeometry> arrow;
     bool fromCache = false;
+    // v9 (A1b): area of the hatched figure of `section`, mm2 of the model: without the ribs and thin walls left unhatched and
+    // without the regions that a SectionHatchItem leaves unhatched (hatchOverrides). 0 when the view is not a section.
+    double hatchedAreaMm2() const;
 };
 
 struct ComputedSheet {

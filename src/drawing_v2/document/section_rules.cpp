@@ -17,6 +17,7 @@
 #include <cctype>
 #include <cmath>
 #include <optional>
+#include <set>
 
 namespace bendcore::drawing_v2::document {
 
@@ -125,6 +126,27 @@ views::SectionParts sectionParts(const ModelSnapshot& model, views::Vec3 sight) 
         }
     }
     return parts;
+}
+
+std::vector<std::uint32_t> ribSideFaces(const ModelSnapshot& model) {
+    std::vector<std::uint32_t> out;
+    if (!model.named) return out;
+    std::set<std::string> ribFeatures;
+    for (const ModelSnapshot::FeatureEntry& f : model.features)
+        if (f.type == "Rib") ribFeatures.insert(f.id);
+    if (ribFeatures.empty()) return out;
+    const auto& records = model.named->records(modeling::ElementKind::Face);
+    for (std::size_t i = 0; i < records.size(); ++i) {
+        const modeling::ElementRecord& r = records[i];
+        if (!ribFeatures.count(r.feature)) continue;
+        const std::size_t colon = r.name.rfind(':');
+        if (colon == std::string::npos) continue;
+        const std::string role = r.name.substr(colon + 1);
+        const bool wallSide = role.rfind("Wall.E", 0) == 0 && role.size() > 2 &&
+                              (role.compare(role.size() - 2, 2, ".A") == 0 || role.compare(role.size() - 2, 2, ".B") == 0);
+        if (role == "SideA" || role == "SideB" || wallSide) out.push_back(std::uint32_t(i));
+    }
+    return out;
 }
 
 }  // namespace bendcore::drawing_v2::document

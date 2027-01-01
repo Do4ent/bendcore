@@ -240,7 +240,7 @@ describe('tools of the sheet clicks', () => {
     const simple = context();
     TOOLS.section.onSheetClick?.(simple.ctx, [110, 120], view);
     expect(simple.calls[0].method).toBe('addView');
-    expect(simple.calls[0].args[1]).toMatchObject({ kind: 'section', parent: 'V1', markView: 'V1', side: 'leftOf' });
+    expect(simple.calls[0].args[1]).toMatchObject({ kind: 'section', parent: 'V1', markView: 'V1', side: 'leftOf', ribsUnhatched: true });
     const outlines: unknown[] = [];
     const stepped = context({ params: { ...defaultToolParams('A'), sectionMode: 'stepped' }, setOutline: (o) => outlines.push(o) });
     TOOLS.section.onSheetClick?.(stepped.ctx, [110, 120], view);

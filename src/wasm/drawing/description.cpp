@@ -28,7 +28,9 @@ json viewDefJson(const dd::ViewDef& v) {
               {"bearingSymbol", v.bearingSymbol == an::BearingSymbol::RollingElement ? "rollingElement" : "diagonals"},
               {"hatchMaterial", v.hatchMaterial ? json(vw::toString(*v.hatchMaterial)) : json(nullptr)},
               {"blackenBelow", v.blackenBelow ? json(*v.blackenBelow) : json(nullptr)},
-              {"centerSuppressed", v.centerSuppressed.size()}};
+              {"centerSuppressed", v.centerSuppressed.size()},
+              {"ribsUnhatched", v.ribsUnhatched},
+              {"ribFaces", v.ribFaces.size()}};
     if (v.kind == dd::ViewKind::Axonometric) j["axonometry"] = enumName(v.axonometry, kAxo);
     if (v.kind == dd::ViewKind::Section) {
         j["planePoint"] = vec3Json(v.planePoint);
@@ -121,6 +123,9 @@ json describe(Session& s) {
                                                      : vw::HatchMaterial::Metal));
                     }
                     v["hatchMaterialsShown"] = used;
+                    // Format v9: the whole figure and the hatched part (ribs and thin walls left unhatched are taken off), mm2 of the model.
+                    v["sectionAreaMm2"] = cv.section->sectionArea;
+                    v["hatchedAreaMm2"] = cv.hatchedAreaMm2();
                 }
                 if (cv.kind == dd::ViewKind::Auxiliary) {
                     v["letter"] = cv.letter;

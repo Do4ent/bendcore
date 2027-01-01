@@ -1,0 +1,115 @@
+{
+ "features": [
+  {
+   "id": "Base",
+   "label": "Base",
+   "links": {},
+   "options": {},
+   "parameters": {
+    "height": "10",
+    "length": "100",
+    "width": "60",
+    "x": "0",
+    "y": "0",
+    "z": "0"
+   },
+   "references": {},
+   "suppressed": false,
+   "type": "Box"
+  },
+  {
+   "id": "Wall",
+   "label": "Wall",
+   "links": {},
+   "options": {},
+   "parameters": {
+    "height": "80",
+    "length": "10",
+    "width": "60",
+    "x": "0",
+    "y": "0",
+    "z": "0"
+   },
+   "references": {},
+   "suppressed": false,
+   "type": "Box"
+  },
+  {
+   "id": "RibLine",
+   "label": "RibLine",
+   "links": {},
+   "options": {
+    "contour": "open",
+    "plane": "XZ"
+   },
+   "parameters": {
+    "offset": "-30",
+    "originX": "0",
+    "originY": "0",
+    "originZ": "0"
+   },
+   "references": {
+    "derived": [],
+    "face": [],
+    "projected": []
+   },
+   "sketch": {
+    "constraints": [],
+    "geometry": [
+     {
+      "center": -1,
+      "construction": false,
+      "counterClockwise": true,
+      "end": 1,
+      "projection": -1,
+      "radius": "1",
+      "start": 0,
+      "type": "line"
+     }
+    ],
+    "points": [
+     {
+      "fixed": true,
+      "x": "10",
+      "y": "60"
+     },
+     {
+      "fixed": true,
+      "x": "80",
+      "y": "10"
+     }
+    ],
+    "regions": []
+   },
+   "suppressed": false,
+   "type": "Sketch"
+  },
+  {
+   "id": "Rib",
+   "label": "Rib",
+   "links": {
+    "sketch": "RibLine"
+   },
+   "options": {
+    "direction": "parallel",
+    "flip": "auto",
+    "side": "symmetric"
+   },
+   "parameters": {
+    "thickness": "t"
+   },
+   "references": {},
+   "suppressed": false,
+   "type": "Rib"
+  }
+ ],
+ "format": "bendcore-part",
+ "rollback": null,
+ "variables": [
+  {
+   "expression": "6",
+   "name": "t"
+  }
+ ],
+ "version": 3
+}

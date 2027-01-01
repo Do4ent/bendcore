@@ -1338,6 +1338,22 @@ export default function DrawingEditorApp({
                       {t('drawing.blackenBelow')}
                     </label>
                   )}
+                  {selected.kind === 'section' && (
+                    <label className="dr-check" title={t('drawing.ribsUnhatchedHint')}>
+                      <input
+                        type="checkbox"
+                        data-testid="view-ribs-unhatched"
+                        checked={selected.ribsUnhatched === true}
+                        onChange={(e) => {
+                          const ribsUnhatched = e.target.checked;
+                          run(t(ribsUnhatched ? 'drawing.done.ribsUnhatchedOn' : 'drawing.done.ribsUnhatchedOff'), (d) =>
+                            d.setView(sheet.id, selected.id, { ribsUnhatched }),
+                          );
+                        }}
+                      />{' '}
+                      {t('drawing.ribsUnhatched')}
+                    </label>
+                  )}
                   {(selected.kind === 'section' || (selected.localSections ?? []).length > 0) && (
                     <label className="dr-check" title={t('drawing.hatchMaterialHint')}>
                       {t('drawing.hatchMaterial')}{' '}
