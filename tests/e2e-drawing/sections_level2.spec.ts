@@ -204,6 +204,7 @@ test('broken section and section by a plane at an angle: created from the tool, 
   await expect(page.getByTestId('status')).toContainText('Направление взгляда разреза изменено');
   await expectNoError(page);
   expect((await sheet(page)).views[2].sectionFlip).toBe(true);
+  await page.getByTestId('tool-select').click();
   await page.locator('body').press('Control+z');
   await expect(page.getByTestId('status')).toContainText('Отменено');
   expect((await sheet(page)).views[2].sectionFlip ?? false).toBe(false);
