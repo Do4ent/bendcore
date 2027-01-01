@@ -1,0 +1,249 @@
+// Editing tools of the sketch ribbon, stage E4 (docs/modeling/SKETCH_EDIT_TOOLS.md), end to end:
+//   - Split Entities: a side of a 40 x 20 rectangle is split, the area stays 800 and the volume of the
+//     extrusion is 800 * d; with the dimension option the division point is defined and the part follows
+//     the width (50 x 20: 1000 * d);
+//   - a circle is split at two clicks into two arcs, the region stays pi R^2;
+//   - Stretch Entities: the points inside a selection rectangle move by a vector, the width dimension
+//     follows (50 x 20, area 1000, volume 1000 * d) and the height 20 -> 30 gives 1500.
+// State is read through window.bendcoreSketchEditor / window.bendcorePartModeler; clicks go to sketch
+// coordinates.
+import { expect, test, Page } from '@playwright/test';
+
+interface EditorState {
+  tool: string;
+  definition: string;
+  dof: number;
+  constraints: { type: string; a: number; b: number; c: number; value: string; driven: boolean; measured: number; state: string }[];
+  points: { x: number; y: number; fixed: boolean; defined: boolean }[];
+  curves: { entity: number; type: string; construction?: boolean; defined: boolean; projection: number }[];
+  regions: { index: number; area: number; selected: boolean }[] | null;
+  selection: string[];
+  message: string | null;
+}
+
+declare global {
+  interface Window {
+    bendcoreSketchEditor?: { getState(): EditorState; sketchToClient(x: number, y: number): { x: number; y: number } };
+    bendcorePartModeler?: {
+      getState(): {
+        features: { id: string; type: string; state: string; messages: string[] }[];
+        properties: { volume: number | null } | null;
+        error: string | null;
+      };
+      idle(): Promise<void>;
+    };
+  }
+}
+
+const editor = (page: Page) =>
+  page.evaluate(async () => {
+    await window.bendcorePartModeler!.idle();
+    return window.bendcoreSketchEditor!.getState();
+  });
+const modeler = (page: Page) =>
+  page.evaluate(async () => {
+    await window.bendcorePartModeler!.idle();
+    return window.bendcorePartModeler!.getState();
+  });
+
+async function click(page: Page, x: number, y: number) {
+  const p = await page.evaluate(([a, b]) => window.bendcoreSketchEditor!.sketchToClient(a, b), [x, y]);
+  await page.mouse.move(p.x, p.y);
+  await page.mouse.down();
+  await page.mouse.up();
+}
+
+/** Drags a selection rectangle between two sketch positions (mode Select, starting on empty space). */
+async function drag(page: Page, from: [number, number], to: [number, number]) {
+  const a = await page.evaluate(([x, y]) => window.bendcoreSketchEditor!.sketchToClient(x, y), from);
+  const b = await page.evaluate(([x, y]) => window.bendcoreSketchEditor!.sketchToClient(x, y), to);
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.mouse.move((a.x + b.x) / 2, (a.y + b.y) / 2, { steps: 4 });
+  await page.mouse.move(b.x, b.y, { steps: 4 });
+  await expect(page.getByTestId('sketch-marquee')).toBeVisible();
+  await page.mouse.up();
+  await expect(page.getByTestId('sketch-marquee')).toHaveCount(0);
+}
+
+async function dimension(page: Page, picks: [number, number][], text: [number, number], value: string) {
+  for (const [x, y] of picks) await click(page, x, y);
+  await click(page, text[0], text[1]);
+  const input = page.getByTestId('dim-input');
+  await expect(input).toBeVisible();
+  await input.fill(value);
+  await input.press('Enter');
+  await expect(input).toHaveCount(0);
+}
+
+/** Rectangle from the origin, dimensioned W x H (fully defined). */
+async function rectangle(page: Page, W: number, H: number) {
+  await page.getByTestId('tool-rectangle').click();
+  await click(page, 0.2, 0.1);
+  await click(page, 50, 30);
+  await page.getByTestId('tool-dimension').click();
+  await dimension(page, [[25, 0]], [25, -8], String(W));
+  await page.getByTestId('sketch-fit').click();
+  await dimension(page, [[W, 15]], [W + 8, 15], String(H));
+  expect((await editor(page)).definition).toBe('fully-defined');
+  await page.getByTestId('sketch-fit').click();
+}
+
+/** Changes the dimension number k (1-based, sketch data order) in place: double click on its text. */
+async function redimension(page: Page, k: number, value: string) {
+  await page.getByTestId(`sketch-dim-${k}`).dblclick();
+  await page.getByTestId('dim-input').fill(value);
+  await page.getByTestId('dim-input').press('Enter');
+  await expect(page.getByTestId('dim-input')).toHaveCount(0);
+}
+
+/** The editor state once `ready` holds (a click is handled after the commit queue: the state may lag a moment). */
+async function until(page: Page, ready: (s: EditorState) => boolean): Promise<EditorState> {
+  await expect.poll(async () => ready(await editor(page))).toBe(true);
+  return editor(page);
+}
+
+const areas = (s: EditorState) => (s.regions ?? []).map((r) => r.area).sort((a, b) => a - b);
+const dimKey = (s: EditorState, type: string, value: number) => s.constraints.findIndex((c) => c.type === type && !c.driven && Math.abs(c.measured - value) < 1e-6) + 1;
+
+async function expectVolume(page: Page, expected: number) {
+  await expect
+    .poll(async () => {
+      const v = (await modeler(page)).properties?.volume;
+      return v === null || v === undefined ? Infinity : Math.abs(v - expected) / expected;
+    })
+    .toBeLessThan(1e-7);
+}
+
+async function extrude(page: Page, distance: number) {
+  await page.getByTestId('sketch-exit').click();
+  const sketchId = (await modeler(page)).features[0].id;
+  await page.getByTestId('add-Extrude').click();
+  await expect(page.getByTestId('link-sketch')).toHaveValue(sketchId);
+  await page.getByTestId('param-distance').fill(String(distance));
+  await page.getByTestId('panel-ok').click();
+  await expect(page.getByTestId('feature-panel')).toHaveCount(0);
+  return sketchId;
+}
+
+async function editSketch(page: Page, sketchId: string) {
+  await page.getByTestId(`tree-menu-${sketchId}`).click();
+  await page.getByTestId('action-editSketch').click();
+  await expect(page.getByTestId('sketch-panel')).toBeVisible();
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByTestId('modeling-status')).toHaveText('Ядро готово');
+  await page.getByTestId('sketch-draw').click();
+  await expect(page.getByTestId('sketch-panel')).toBeVisible();
+});
+
+test('split a side of the rectangle: five curves, area 800, volume 800 d; with the dimension the part follows the width', async ({ page }) => {
+  const D = 10;
+  await rectangle(page, 40, 20);
+  await page.getByTestId('tool-split').click();
+  await expect(page.getByTestId('sketch-split-params')).toBeVisible();
+  await page.getByTestId('sketch-split-dimension').check();
+  await click(page, 15, 20); // the top side
+  let s = await until(page, (e) => e.curves.length === 5);
+  expect(s.message).toMatch(/Кривая разделена/);
+  expect(s.curves).toHaveLength(5);
+  expect(areas(s)).toHaveLength(1);
+  expect(Math.abs(areas(s)[0] - 800)).toBeLessThan(1e-6);
+  // The dimension keeps the first piece: 25 or 15 by the direction of the side; either way it is a dimension of the split.
+  const pieces = s.constraints.filter((c) => c.type === 'distance' && !c.driven && Math.abs(c.measured - 40) > 1e-6 && Math.abs(c.measured - 20) > 1e-6);
+  expect(pieces).toHaveLength(1);
+  const first = pieces[0].measured;
+  expect(Math.abs(first - 15) < 1e-6 || Math.abs(first - 25) < 1e-6).toBe(true);
+  expect(s.dof).toBe(0);
+
+  const sketchId = await extrude(page, D);
+  await expectVolume(page, 800 * D);
+  await editSketch(page, sketchId);
+  s = await editor(page);
+  await redimension(page, dimKey(s, 'distance', 40), '50');
+  s = await editor(page);
+  expect(Math.abs(areas(s)[0] - 1000)).toBeLessThan(1e-6);
+  expect(s.definition).toBe('fully-defined');
+  await page.getByTestId('sketch-exit').click();
+  await expectVolume(page, 1000 * D);
+});
+
+test('split without the dimension leaves the division point free', async ({ page }) => {
+  await rectangle(page, 40, 20);
+  await page.getByTestId('tool-split').click();
+  await click(page, 15, 20);
+  const s = await until(page, (e) => e.curves.length === 5);
+  expect(s.curves).toHaveLength(5);
+  expect(s.dof).toBe(1);
+  expect(Math.abs(areas(s)[0] - 800)).toBeLessThan(1e-6);
+  await page.getByTestId('sketch-cancel').click();
+});
+
+test('split a circle at two clicks: two arcs, the region stays pi R^2', async ({ page }) => {
+  await page.getByTestId('tool-circle').click();
+  await click(page, 0, 0);
+  await click(page, 10, 0);
+  await page.getByTestId('tool-split').click();
+  await click(page, 0, 10);
+  let s = await until(page, (e) => /вторую точку/.test(e.message ?? ''));
+  expect(s.message).toMatch(/вторую точку/);
+  expect(s.curves.filter((c) => c.type === 'circle')).toHaveLength(1);
+  await click(page, -10, 0);
+  s = await until(page, (e) => /Кривая разделена/.test(e.message ?? ''));
+  expect(s.message).toMatch(/Кривая разделена/);
+  expect(s.curves.filter((c) => c.type === 'arc')).toHaveLength(2);
+  expect(s.curves.filter((c) => c.type === 'circle')).toHaveLength(0);
+  expect(Math.abs(areas(s)[0] - Math.PI * 100)).toBeLessThan(1e-4);
+  await page.getByTestId('sketch-cancel').click();
+});
+
+test('stretch: a selection rectangle takes the right vertices, the width follows, the height 20 -> 30 gives area 1500', async ({ page }) => {
+  const D = 10;
+  await rectangle(page, 40, 20);
+  await page.getByTestId('tool-select').click();
+  await drag(page, [30, -6], [46, 26]);
+  let s = await until(page, (e) => e.selection.length === 2);
+  expect(s.selection).toHaveLength(2);
+  await page.getByTestId('sketch-cmd-stretch').click();
+  await expect(page.getByTestId('sketch-edit-command')).toBeVisible();
+  await page.getByTestId('sketch-param-xfDx').fill('10');
+  await page.getByTestId('sketch-param-xfDy').fill('0');
+  await page.getByTestId('sketch-cmd-apply').click();
+  s = await until(page, (e) => e.message === 'Преобразование выполнено');
+  expect(s.message).toBe('Преобразование выполнено');
+  expect(s.definition).toBe('fully-defined');
+  expect(Math.abs(areas(s)[0] - 1000)).toBeLessThan(1e-6);
+  expect(s.constraints.some((c) => !c.driven && Math.abs(c.measured - 50) < 1e-6)).toBe(true);
+  expect(s.constraints.some((c) => !c.driven && Math.abs(c.measured - 20) < 1e-6)).toBe(true);
+
+  const sketchId = await extrude(page, D);
+  await expectVolume(page, 1000 * D);
+  await editSketch(page, sketchId);
+  s = await editor(page);
+  await redimension(page, dimKey(s, 'distance', 20), '30');
+  s = await editor(page);
+  expect(Math.abs(areas(s)[0] - 1500)).toBeLessThan(1e-6);
+  await page.getByTestId('sketch-exit').click();
+  await expectVolume(page, 1500 * D);
+});
+
+test('stretch refuses a relation that would break and says so; without relations it goes through', async ({ page }) => {
+  await rectangle(page, 40, 20);
+  await page.getByTestId('tool-select').click();
+  await click(page, 40, 0); // one vertex of the right side
+  await page.getByTestId('sketch-cmd-stretch').click();
+  await page.getByTestId('sketch-param-xfDx').fill('0');
+  await page.getByTestId('sketch-param-xfDy').fill('5');
+  await page.getByTestId('sketch-cmd-apply').click();
+  let s = await until(page, (e) => /horizontal|vertical/i.test(e.message ?? ''));
+  expect(s.message).toMatch(/horizontal|vertical/i);
+  expect(Math.abs(areas(s)[0] - 800)).toBeLessThan(1e-6);
+  await page.getByTestId('sketch-xf-keep').uncheck();
+  await page.getByTestId('sketch-cmd-apply').click();
+  s = await until(page, (e) => /снято связей/.test(e.message ?? ''));
+  expect(s.message).toMatch(/снято связей/);
+  expect(Math.abs(areas(s)[0] - 800)).toBeGreaterThan(1e-3);
+  await page.getByTestId('sketch-cancel').click();
+});

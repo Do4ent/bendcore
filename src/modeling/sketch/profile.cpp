@@ -20,6 +20,9 @@
 #include <Geom2dAPI_InterCurveCurve.hxx>
 #include <Geom2dAPI_ProjectPointOnCurve.hxx>
 #include <Geom2d_BSplineCurve.hxx>
+#include <Geom2d_Circle.hxx>
+#include <Geom2d_Conic.hxx>
+#include <Geom2d_Ellipse.hxx>
 #include <Geom2d_Line.hxx>
 #include <Geom2d_TrimmedCurve.hxx>
 #include <GeomAPI.hxx>
@@ -79,6 +82,69 @@ struct Crossing {
     gp_Pnt2d point;
     double reach = 0.0;  // touching curves: half-length of the piece where they are within tol
 };
+
+// Two arcs on the same circle or ellipse (a split circle, two arcs that close a contour): the general curve
+// intersector fails on coincident conics (Geom2d_TrimmedCurve::U1 == U2), so their overlap is computed on the
+// carrier itself. nullopt when the curves are not arcs of one conic.
+struct ConicOverlap {
+    double length = 0.0;  // parameter length of the common part (radians of the eccentric angle)
+    double size = 0.0;    // length * major radius: a lower bound of the length of the common part
+    gp_Pnt2d from, to;    // the common part when length > 0
+};
+
+std::optional<ConicOverlap> sameConicOverlap(const Prepared& a, const Prepared& b, double tol) {
+    const auto ca = occ::down_cast<Geom2d_Conic>(a.segment.basis);
+    const auto cb = occ::down_cast<Geom2d_Conic>(b.segment.basis);
+    if (ca.IsNull() || cb.IsNull()) return std::nullopt;
+    const bool circleA = !occ::down_cast<Geom2d_Circle>(ca).IsNull(), circleB = !occ::down_cast<Geom2d_Circle>(cb).IsNull();
+    if (circleA != circleB) return std::nullopt;
+    const double ra = circleA ? occ::down_cast<Geom2d_Circle>(ca)->Radius() : occ::down_cast<Geom2d_Ellipse>(ca)->MajorRadius();
+    const double rb = circleA ? ra : occ::down_cast<Geom2d_Ellipse>(ca)->MinorRadius();
+    const double sa = circleB ? occ::down_cast<Geom2d_Circle>(cb)->Radius() : occ::down_cast<Geom2d_Ellipse>(cb)->MajorRadius();
+    const double sb = circleB ? sa : occ::down_cast<Geom2d_Ellipse>(cb)->MinorRadius();
+    const gp_Pnt2d c = ca->Location();
+    if (c.Distance(cb->Location()) > tol || std::abs(ra - sa) > tol || std::abs(rb - sb) > tol) return std::nullopt;
+    // Common frame: the major axis of `a` (any direction for a circle); `b` must have the same axis.
+    const gp_Dir2d u = ca->XAxis().Direction();
+    const gp_Dir2d v(-u.Y(), u.X());
+    if (!circleA && std::abs(u.X() * cb->XAxis().Direction().Y() - u.Y() * cb->XAxis().Direction().X()) > 1e-9) return std::nullopt;
+    auto angleOf = [&](const gp_Pnt2d& p) {
+        const double dx = p.X() - c.X(), dy = p.Y() - c.Y();
+        return std::atan2((dx * v.X() + dy * v.Y()) / rb, (dx * u.X() + dy * u.Y()) / ra);
+    };
+    constexpr double kTwoPiLocal = 6.283185307179586;
+    // Counter-clockwise interval [start, start + length] of a prepared arc in the common frame.
+    auto interval = [&](const Prepared& p, const occ::handle<Geom2d_Conic>& conic) {
+        const double length = p.segment.closed ? kTwoPiLocal : p.segment.last - p.segment.first;
+        const gp_Pnt2d f = p.segment.basis->Value(p.segment.first), l = p.segment.basis->Value(p.segment.last);
+        const double start = conic->XAxis().Direction().Crossed(conic->YAxis().Direction()) > 0 ? angleOf(f) : angleOf(l);
+        return std::pair<double, double>{start, length};
+    };
+    const auto [a0, alen] = interval(a, ca);
+    const auto [b0, blen] = interval(b, cb);
+    double d = std::fmod(b0 - a0, kTwoPiLocal);
+    if (d < 0) d += kTwoPiLocal;
+    ConicOverlap out;
+    double bestFrom = 0.0;
+    for (double shift : {d, d - kTwoPiLocal}) {
+        const double lo = std::max(0.0, shift), hi = std::min(alen, shift + blen);
+        if (hi - lo > out.length) {
+            out.length = hi - lo;
+            bestFrom = lo;
+        }
+    }
+    auto at = [&](double t) {
+        const double ang = a0 + t;
+        return gp_Pnt2d(c.X() + ra * std::cos(ang) * u.X() + rb * std::sin(ang) * v.X(),
+                        c.Y() + ra * std::cos(ang) * u.Y() + rb * std::sin(ang) * v.Y());
+    };
+    out.size = out.length * ra;
+    if (out.length > 0) {
+        out.from = at(bestFrom);
+        out.to = at(bestFrom + out.length);
+    }
+    return out;
+}
 
 // Part of a curve between split points (the whole curve when nothing crosses it).
 struct Piece {
@@ -336,6 +402,14 @@ Analysis analyse(const std::vector<SketchCurve>& input, const ProfileOptions& op
             const Prepared& a = result.curves[i];
             const Prepared& b = result.curves[j];
             if (a.box.IsOut(b.box)) continue;
+            if (const auto same = sameConicOverlap(a, b, tol)) {
+                if (same->size > contactLength) {
+                    addIssue(result.issues, ProfileIssueKind::Overlap, {a.id, b.id}, toPoint2(same->from),
+                             "curves " + std::to_string(a.id) + " and " + std::to_string(b.id) + " overlap from " +
+                                 formatPoint(toPoint2(same->from)) + " to " + formatPoint(toPoint2(same->to)));
+                }
+                continue;  // arcs of one conic meet only at shared end points
+            }
             const Geom2dAPI_InterCurveCurve inter(a.trimmed, b.trimmed, tol);
             for (int k = 1; k <= inter.NbSegments(); ++k) {
                 occ::handle<Geom2d_Curve> s1;

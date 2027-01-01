@@ -628,3 +628,183 @@ describe('editSketch: move, copy, rotate, scale (docs/modeling/SKETCH_TRANSFORM.
     });
   });
 });
+
+describe('editSketch: split, stretch (docs/modeling/SKETCH_EDIT_TOOLS.md)', () => {
+  const failed = (doc, sketch, tool, re) => {
+    try {
+      doc.editSketch('S', sketch, tool);
+    } catch (e) {
+      assert.match(e.detail ?? e.message, re, JSON.stringify(tool));
+      return;
+    }
+    assert.fail(`${JSON.stringify(tool)} must fail`);
+  };
+  const area = (doc, sketch) => doc.solveSketch('S', sketch).profile.regions[0].area;
+  const extruded = new WeakSet();
+  const extrudedVolume = (doc, sketch, distance) => {
+    doc.editFeature('S', { sketch });
+    if (!extruded.has(doc)) {
+      doc.addFeature({ type: 'Extrude', id: 'E', parameters: { distance }, links: { sketch: 'S' } });
+      extruded.add(doc);
+    }
+    doc.rebuild();
+    return doc.properties('final').volume;
+  };
+  // Length of the sampled curve (exact for lines, a lower bound within the sampling tolerance for arcs).
+  const sampledLength = (c) => {
+    let sum = 0;
+    for (let i = 2; i < c.polyline.length; i += 2) sum += Math.hypot(c.polyline[i] - c.polyline[i - 2], c.polyline[i + 1] - c.polyline[i - 1]);
+    return sum;
+  };
+  const circleSketch = () => ({
+    points: [{ x: '0', y: '0', fixed: true }],
+    geometry: [{ type: 'circle', center: 0, radius: '10' }],
+    constraints: [{ type: 'radius', a: 1, b: -1, c: -1, value: '10' }],
+    regions: [],
+  });
+
+  test('split a rectangle side: five curves, area unchanged, free division point, then the width follows', () => {
+    withSketch(rectangle(), (doc) => {
+      const s0 = doc.solveSketch('S', rectangle()).sketch;
+      const out = doc.editSketch('S', s0, { name: 'split', entity: 3, picks: [[45, 41]] });
+      assert.equal(out.sketch.geometry.length, 5);
+      assert.equal(out.created.length, 1);
+      assert.deepEqual(out.modified, [3]);
+      assert.equal(out.points.length, 1);
+      const sol = doc.solveSketch('S', out.sketch);
+      assert.equal(sol.dof, 1, 'the division point slides along the side');
+      close(area(doc, out.sketch), 2400, 1e-6, 'area');
+      const wider = structuredClone(out.sketch);
+      wider.constraints[4].value = '80';
+      close(area(doc, wider), 3200, 1e-6, 'area after the width change');
+      close(extrudedVolume(doc, wider, 10), 32000, 1e-3, 'extruded volume');
+    });
+  });
+
+  test('split with a dimension: pieces 15 and 45 (width 60) become 15 and 65 at width 80, degrees of freedom unchanged', () => {
+    withSketch(rectangle(), (doc) => {
+      const s0 = doc.solveSketch('S', rectangle()).sketch;
+      const out = doc.editSketch('S', s0, { name: 'split', entity: 3, picks: [[45, 40]], dimension: true });
+      assert.ok(out.dimension > 0);
+      assert.equal(doc.solveSketch('S', out.sketch).dof, 0);
+      const wider = structuredClone(out.sketch);
+      wider.constraints[4].value = '80';
+      const sol = doc.solveSketch('S', wider);
+      assert.equal(sol.definition, 'fully-defined');
+      const q = sol.points[out.points[0]];
+      close(q.x, 65, 1e-7, 'division point x = 80 - 15');
+      close(q.y, 40, 1e-7, 'division point y');
+      close(sol.profile.regions[0].area, 3200, 1e-6, 'area');
+      close(sampledLength(sol.curves.find((c) => c.entity === 3)), 15, 1e-7, 'first piece of the top');
+      close(sampledLength(sol.curves.find((c) => c.entity === out.created[0])), 65, 1e-7, 'second piece of the top');
+    });
+  });
+
+  test('split a circle at two points: arcs of 90 and 270 degrees, the radius still drives them', () => {
+    const sketch = circleSketch();
+    withSketch(sketch, (doc) => {
+      const s0 = doc.solveSketch('S', sketch).sketch;
+      const out = doc.editSketch('S', s0, { name: 'split', entity: 1, picks: [[30, 0], [0, 25]] });
+      assert.equal(out.created.length, 2);
+      assert.deepEqual(out.removed, [1]);
+      assert.equal(out.sketch.geometry.filter((g) => g.type === 'arc').length, 2);
+      assert.equal(out.sketch.geometry.filter((g) => g.type === 'circle').length, 0);
+      const sol = doc.solveSketch('S', out.sketch);
+      const lengths = sol.curves.map(sampledLength).sort((a, b) => a - b);
+      close(lengths[0], 5 * PI, 5 * PI * 2e-3, 'arc of 90 degrees');
+      close(lengths[1], 15 * PI, 15 * PI * 2e-3, 'arc of 270 degrees');
+      close(area(doc, out.sketch), 100 * PI, 1e-6, 'area');
+      close(extrudedVolume(doc, out.sketch, 10), 1000 * PI, 1e-6 * 1000 * PI, 'volume');
+      const bigger = structuredClone(out.sketch);
+      const radius = bigger.constraints.find((c) => c.type === 'radius');
+      assert.ok(radius, 'the radius dimension moved to the first arc');
+      radius.value = '15';
+      close(extrudedVolume(doc, bigger, 10), 2250 * PI, 1e-6 * 2250 * PI, 'volume at radius 15');
+    });
+  });
+
+  test('split errors: a point at an end, a wrong number of points, a missing entity, a spline through points', () => {
+    withSketch(rectangle(), (doc) => {
+      const s0 = doc.solveSketch('S', rectangle()).sketch;
+      failed(doc, s0, { name: 'split', entity: 3, picks: [[60, 40]] }, /at an end/);
+      failed(doc, s0, { name: 'split', entity: 3, picks: [[20, 40], [30, 40]] }, /one point/);
+      failed(doc, s0, { name: 'split', entity: 3, picks: [[80, 40]] }, /outside/);
+      failed(doc, s0, { name: 'split', entity: 9, picks: [[1, 1]] }, /no sketch entity 9/);
+      failed(doc, s0, { name: 'split', entity: 3, picks: [] }, /one point/);
+    });
+    const spline = {
+      points: [{ x: '0', y: '0', fixed: true }, { x: '20', y: '15' }, { x: '40', y: '-5' }, { x: '60', y: '10' }],
+      geometry: [{ type: 'interpolated-spline', poles: [0, 1, 2, 3], tangents: [] }],
+      constraints: [],
+      regions: [],
+    };
+    withSketch(spline, (doc) => {
+      const s0 = doc.solveSketch('S', spline).sketch;
+      failed(doc, s0, { name: 'split', entity: 1, picks: [[30, 5]] }, /spline through points/);
+      failed(doc, s0, { name: 'stretch', points: [1], vector: [1, 0] }, /spline through points/);
+    });
+  });
+
+  test('stretch the right side of the rectangle: 70 x 40, the width follows, still fully defined', () => {
+    withSketch(rectangle(), (doc) => {
+      const s0 = doc.solveSketch('S', rectangle()).sketch;
+      const out = doc.editSketch('S', s0, { name: 'stretch', points: [1, 2], vector: [10, 0] });
+      assert.equal(out.droppedConstraints, 0);
+      assert.equal(out.sketch.constraints[4].value, '70');
+      assert.equal(out.sketch.constraints[5].value, '40');
+      const sol = doc.solveSketch('S', out.sketch);
+      assert.equal(sol.definition, 'fully-defined');
+      close(sol.profile.regions[0].area, 70 * 40, 1e-6, 'area');
+      close(extrudedVolume(doc, out.sketch, 5), 70 * 40 * 5, 1e-3, 'volume');
+      const taller = structuredClone(out.sketch);
+      taller.constraints[5].value = '30';
+      close(area(doc, taller), 70 * 30, 1e-6, 'area after the height change');
+    });
+  });
+
+  test('stretch keeps the expressions of dimensions that follow variables', () => {
+    const sketch = rectangle();
+    sketch.constraints[4].value = 'W';
+    const doc = modeling.createDocument();
+    try {
+      doc.setVariable('W', '60');
+      doc.addFeature({ type: 'Sketch', id: 'S', options: { plane: 'XY' }, sketch });
+      doc.rebuild();
+      const s0 = doc.solveSketch('S', sketch).sketch;
+      const out = doc.editSketch('S', s0, { name: 'stretch', points: [1, 2], vector: [10, 0] });
+      assert.equal(out.sketch.constraints[4].value, '(W)+10');
+      doc.setVariable('W', '100');
+      doc.rebuild();
+      close(area(doc, out.sketch), 110 * 40, 1e-6, 'area follows the variable');
+    } finally {
+      doc.dispose();
+    }
+  });
+
+  test('stretch of every vertex is a move; without relations the constraints of the points are dropped', () => {
+    withSketch(rectangle(), (doc) => {
+      const s0 = doc.solveSketch('S', rectangle()).sketch;
+      const moved = doc.editSketch('S', s0, { name: 'stretch', points: [0, 1, 2, 3], vector: [7, -3] });
+      assert.equal(moved.droppedConstraints, 0);
+      assert.equal(moved.sketch.constraints.length, s0.constraints.length);
+      assert.equal(moved.sketch.constraints[4].value, '60');
+      assert.equal(moved.sketch.points[0].x, '7');
+      assert.equal(moved.sketch.points[0].y, '-3');
+      close(area(doc, moved.sketch), 2400, 1e-6, 'area');
+      const free = doc.editSketch('S', s0, { name: 'stretch', points: [1, 2], vector: [10, 0], keepRelations: false });
+      assert.equal(free.droppedConstraints, 5);
+      assert.equal(free.sketch.constraints.length, 1);
+      close(area(doc, free.sketch), 70 * 40, 1e-6, 'area');
+    });
+  });
+
+  test('stretch errors: a relation that would break, no points, unknown point, zero vector', () => {
+    withSketch(rectangle(), (doc) => {
+      const s0 = doc.solveSketch('S', rectangle()).sketch;
+      failed(doc, s0, { name: 'stretch', points: [1], vector: [0, 5] }, /horizontal.*without relations/);
+      failed(doc, s0, { name: 'stretch', points: [], vector: [1, 0] }, /must not be empty/);
+      failed(doc, s0, { name: 'stretch', points: [9], vector: [1, 0] }, /no sketch point 9/);
+      failed(doc, s0, { name: 'stretch', points: [1, 2], vector: [0, 0] }, /zero vector/);
+    });
+  });
+});

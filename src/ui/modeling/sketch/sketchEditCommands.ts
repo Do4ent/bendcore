@@ -3,7 +3,7 @@
 // ordered chains, an axis entity and a centre point; these functions prepare them from the
 // selection, so the editor only wires them to the panel.
 
-import type { SketchData, SketchGeometryDef } from '../../../wasm/bendcore_modeling_api.mjs';
+import type { SketchData, SketchGeometryDef, SketchTool } from '../../../wasm/bendcore_modeling_api.mjs';
 import { addGeometry, addPoint, cloneSketch, originPoint } from './sketchModel';
 
 /** Editing commands that are modes of the ribbon (a parameter block shows while the mode is on). */
@@ -154,4 +154,46 @@ export function circularStep(count: number, angle: number, mode: 'step' | 'equal
   if (mode === 'step') return angle;
   const full = Math.abs(Math.abs(angle) - 360) < 1e-9;
   return full ? angle / count : angle / Math.max(1, count - 1);
+}
+
+/** Indices of the points inside the rectangle spanned by `a` and `b` (corners in any order, edges included). */
+export function pointsInRect(points: readonly { x: number; y: number }[], a: { x: number; y: number }, b: { x: number; y: number }): number[] {
+  const [x0, x1] = a.x <= b.x ? [a.x, b.x] : [b.x, a.x];
+  const [y0, y1] = a.y <= b.y ? [a.y, b.y] : [b.y, a.y];
+  const out: number[] = [];
+  points.forEach((p, i) => {
+    if (p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1) out.push(i);
+  });
+  return out;
+}
+
+/** The selection after a marquee: the points inside are added to the current ones (`add`) or replace them. */
+export function marqueeSelection(current: readonly number[], inside: readonly number[], add: boolean): number[] {
+  return add ? [...current, ...inside.filter((i) => !current.includes(i))] : [...inside];
+}
+
+/** Points a split needs: a closed curve (circle, ellipse) is cut at two points, any other curve at one. */
+export function splitPickCount(type: string | undefined): number {
+  return type === 'circle' || type === 'ellipse' ? 2 : 1;
+}
+
+/** Curves the split tool cannot take (texts, blocks, derived curves, conics, splines through points, projections, closed splines). */
+export function splittable(g: SketchGeometryDef | undefined): boolean {
+  if (!g || g.projection >= 0) return false;
+  const type: string = g.type;
+  return !['text', 'block-instance', 'derived', 'conic', 'parabola', 'interpolated-spline', 'point'].includes(type);
+}
+
+/** The kernel tool of a split, or the message key of the reason it cannot be built. */
+export function buildSplitTool(
+  data: SketchData,
+  entity: number,
+  picks: [number, number][],
+  dimension: boolean,
+): { tool: SketchTool } | { error: string } {
+  const g = data.geometry[entity - 1];
+  if (!splittable(g)) return { error: 'sketch.split.err.kind' };
+  if (picks.length !== splitPickCount(g.type)) return { error: 'sketch.split.err.picks' };
+  if (picks.length === 2 && Math.hypot(picks[0][0] - picks[1][0], picks[0][1] - picks[1][1]) < 1e-9) return { error: 'sketch.split.err.same' };
+  return { tool: { name: 'split', entity, picks, ...(dimension ? { dimension: true } : {}) } };
 }

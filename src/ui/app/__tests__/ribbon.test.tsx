@@ -471,9 +471,9 @@ describe('sketch ribbon', () => {
       'tool-arc-tangent', 'tool-ellipse', 'tool-elliptical-arc', 'tool-spline', 'tool-spline-fit', 'tool-conic', 'tool-parabola', 'tool-polygon',
       'tool-point', 'tool-text',
     ]);
-    expect(ids(group(r, 'sketchEdit', 'edit'))).toEqual(['tool-trim', 'tool-extend', 'tool-fillet', 'tool-chamfer', 'sketch-cmd-construction']);
+    expect(ids(group(r, 'sketchEdit', 'edit'))).toEqual(['tool-trim', 'tool-extend', 'tool-split', 'tool-fillet', 'tool-chamfer', 'sketch-cmd-construction']);
     expect(ids(group(r, 'sketchEdit', 'copy'))).toEqual(['sketch-cmd-offset', 'sketch-cmd-mirror', 'sketch-cmd-linear', 'sketch-cmd-circular', 'sketch-cmd-dynamic-mirror']);
-    expect(ids(group(r, 'sketchEdit', 'transform'))).toEqual(['sketch-cmd-move', 'sketch-cmd-copy', 'sketch-cmd-rotate', 'sketch-cmd-scale']);
+    expect(ids(group(r, 'sketchEdit', 'transform'))).toEqual(['sketch-cmd-move', 'sketch-cmd-copy', 'sketch-cmd-rotate', 'sketch-cmd-scale', 'sketch-cmd-stretch']);
     expect(ids(group(r, 'sketchEdit', 'dimensions'))).toEqual(['tool-dimension', 'tool-regions', 'sketch-auto-dimension']);
     expect(ids(group(r, 'sketchEdit', 'constrain'))).toEqual(['sketch-auto-constrain']);
     expect(ids(group(r, 'sketchEdit', 'blocks'))).toEqual(['sketch-make-block', 'tool-insert-block', 'sketch-explode-block']);
@@ -498,10 +498,16 @@ describe('sketch ribbon', () => {
     expect(open.find((c) => c.testId === 'sketch-cmd-offset')!.active).toBe(false);
     open.find((c) => c.testId === 'sketch-cmd-linear')!.onClick!();
     expect(setEditCommand).toHaveBeenCalledWith('linear');
-    for (const k of ['move', 'copy', 'rotate', 'scale']) expect(none.find((c) => c.testId === `sketch-cmd-${k}`)).toMatchObject({ active: false });
+    for (const k of ['move', 'copy', 'rotate', 'scale', 'stretch']) expect(none.find((c) => c.testId === `sketch-cmd-${k}`)).toMatchObject({ active: false });
     expect(open.find((c) => c.testId === 'sketch-cmd-move')!.active).toBe(false);
     open.find((c) => c.testId === 'sketch-cmd-rotate')!.onClick!();
     expect(setEditCommand).toHaveBeenCalledWith('rotate');
+    open.find((c) => c.testId === 'sketch-cmd-stretch')!.onClick!();
+    expect(setEditCommand).toHaveBeenCalledWith('stretch');
+    const stretching = allCommands(sketchRibbon(t, { tool: 'select', canUndo: false, dxfOpen: false, editCommand: 'stretch' }, actions));
+    expect(stretching.find((c) => c.testId === 'sketch-cmd-stretch')).toMatchObject({ active: true, className: 'sk-active', icon: 'sketch-stretch' });
+    const splitting = allCommands(sketchRibbon(t, { tool: 'split', canUndo: false, dxfOpen: false }, actions));
+    expect(splitting.find((c) => c.testId === 'tool-split')).toMatchObject({ active: true, icon: 'sketch-split' });
     const cons = open.find((c) => c.testId === 'sketch-cmd-construction')!;
     expect(cons.disabled).toBe(false);
     cons.onClick!();

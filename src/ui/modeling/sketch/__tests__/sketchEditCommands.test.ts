@@ -3,7 +3,7 @@
 // References are independent: hand-counted chains and the arithmetic of the grid.
 
 import { addGeometry, addPoint, emptySketch } from '../sketchModel';
-import { AXIS_LINE_LENGTH, chainFrom, circularStep, ensureAxisLine, ensureOrigin, gridOffsets, orderChain } from '../sketchEditCommands';
+import { AXIS_LINE_LENGTH, buildSplitTool, chainFrom, circularStep, ensureAxisLine, ensureOrigin, gridOffsets, marqueeSelection, orderChain, pointsInRect, splitPickCount, splittable } from '../sketchEditCommands';
 import { translate } from '../../../app/i18n';
 
 /** A polyline through the given points; returns the data and the entity ids. */
@@ -135,5 +135,53 @@ describe('captions', () => {
         expect(translate(lang, `ribbon.tip.sketchCmd.${k}` as never)).not.toBe(`ribbon.tip.sketchCmd.${k}`);
       }
     }
+  });
+});
+
+describe('pointsInRect / marqueeSelection (selection rectangle)', () => {
+  // Points of a 40 x 20 rectangle and one point far away; the reference is counted by hand.
+  const pts = [{ x: 0, y: 0 }, { x: 40, y: 0 }, { x: 40, y: 20 }, { x: 0, y: 20 }, { x: 100, y: 100 }];
+
+  it('takes the points inside, edges included, whatever the order of the corners', () => {
+    expect(pointsInRect(pts, { x: 30, y: -5 }, { x: 45, y: 25 })).toEqual([1, 2]); // the right side
+    expect(pointsInRect(pts, { x: 45, y: 25 }, { x: 30, y: -5 })).toEqual([1, 2]);
+    expect(pointsInRect(pts, { x: 0, y: 0 }, { x: 40, y: 20 })).toEqual([0, 1, 2, 3]); // the boundary counts
+    expect(pointsInRect(pts, { x: 1, y: 1 }, { x: 39, y: 19 })).toEqual([]);
+    expect(pointsInRect([], { x: 0, y: 0 }, { x: 1, y: 1 })).toEqual([]);
+  });
+
+  it('adds to the selection with Shift/Ctrl (no duplicates) and replaces it otherwise', () => {
+    expect(marqueeSelection([0, 1], [1, 2], true)).toEqual([0, 1, 2]);
+    expect(marqueeSelection([0, 1], [1, 2], false)).toEqual([1, 2]);
+    expect(marqueeSelection([], [], false)).toEqual([]);
+  });
+});
+
+describe('buildSplitTool', () => {
+  const d = emptySketch();
+  const [a, b, c] = [addPoint(d, 0, 0), addPoint(d, 40, 0), addPoint(d, 10, 10)];
+  const line = addGeometry(d, { type: 'line', start: a, end: b });
+  const circle = addGeometry(d, { type: 'circle', center: c, radius: '5' });
+  const text = addGeometry(d, { type: 'text', start: a });
+  const spline = addGeometry(d, { type: 'interpolated-spline', poles: [a, c, b] });
+  const projected = addGeometry(d, { type: 'line', start: a, end: b, projection: 0 });
+
+  it('needs one point for an open curve and two for a circle or an ellipse', () => {
+    expect(splitPickCount('line')).toBe(1);
+    expect(splitPickCount('arc')).toBe(1);
+    expect(splitPickCount('circle')).toBe(2);
+    expect(splitPickCount('ellipse')).toBe(2);
+    expect(buildSplitTool(d, line, [[15, 0]], false)).toEqual({ tool: { name: 'split', entity: line, picks: [[15, 0]] } });
+    expect(buildSplitTool(d, line, [[15, 0]], true)).toEqual({ tool: { name: 'split', entity: line, picks: [[15, 0]], dimension: true } });
+    expect(buildSplitTool(d, circle, [[5, 0], [0, 5]], false)).toEqual({ tool: { name: 'split', entity: circle, picks: [[5, 0], [0, 5]] } });
+  });
+
+  it('refuses a wrong number of points, equal points and curves the kernel cannot split', () => {
+    expect(buildSplitTool(d, line, [], false)).toEqual({ error: 'sketch.split.err.picks' });
+    expect(buildSplitTool(d, line, [[1, 0], [2, 0]], false)).toEqual({ error: 'sketch.split.err.picks' });
+    expect(buildSplitTool(d, circle, [[5, 0]], false)).toEqual({ error: 'sketch.split.err.picks' });
+    expect(buildSplitTool(d, circle, [[5, 0], [5, 0]], false)).toEqual({ error: 'sketch.split.err.same' });
+    for (const id of [text, spline, projected, 99]) expect(buildSplitTool(d, id, [[1, 0]], false)).toEqual({ error: 'sketch.split.err.kind' });
+    expect(splittable(undefined)).toBe(false);
   });
 });

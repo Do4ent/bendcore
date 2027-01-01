@@ -344,6 +344,17 @@ export type SketchTool =
   | { name: 'copy'; entities: number[]; vector: [number, number]; count?: number; keepRelations?: boolean }
   | { name: 'rotate'; entities: number[]; center: [number, number]; /** degrees, counter-clockwise */ angle: number; copy?: boolean; count?: number; keepRelations?: boolean }
   | { name: 'scale'; entities: number[]; center: [number, number]; /** > 0, not 1 */ factor: number; copy?: boolean; count?: number; keepRelations?: boolean }
+  /** Splits a line, arc, elliptical arc or B-spline at one point (`picks` holds the point, projected onto the curve), a circle
+   * or an ellipse at two points (two arcs). The pieces share the new point; a line's pieces are collinear. With `dimension`
+   * the first piece gets a length dimension (the division point is then defined, otherwise it slides along the curve).
+   * Errors: a point at an end or off the curve, a relation that cannot be carried over (equal length, midpoint, arc
+   * length), a spline through points. */
+  | { name: 'split'; entity: number; picks: [number, number][]; dimension?: boolean }
+  /** Moves the sketch points `points` (indices of the sketch data) by `vector`: curves with all their points moved move as
+   * a whole, the others stretch (lines, splines; an arc or ellipse needs all or none of its points). Dimensions between
+   * the moved and the fixed part take the measured value; a relation that no longer holds (horizontal, coincident, ...)
+   * rejects the tool unless `keepRelations` is false, which removes every constraint of the points (`droppedConstraints`). */
+  | { name: 'stretch'; points: number[]; vector: [number, number]; keepRelations?: boolean }
   | { name: 'fillet'; a: number; b: number; radius: number }
   | { name: 'chamfer'; a: number; b: number; d1: number; d2: number }
   /** regular polygon about a construction circle; inscribed: radius = circumradius, rotation = angle of the first vertex;

@@ -1045,6 +1045,33 @@ val kindsJs(const m::AutoConstrainResult& r) {
     return kinds;
 }
 
+// Geometry the split and stretch tools cannot carry: texts, blocks, derived curves, projected model edges,
+// curves of groups, conics and parabolas (defined by construction points) and splines through points (their
+// hidden poles follow the interpolation). `e` is the solver entity; `what` names the argument.
+void requireShapeEditable(const Built& b, const m::SketchData& data, m::SketchEntityId e, const std::string& tool,
+                          const std::string& what) {
+    for (const auto& [gid, ge] : b.groupEntity) {
+        if (ge == e) {
+            throw InputError(what + ": a curve of a block, text or derived curve cannot be edited by '" + tool + "' on its own");
+        }
+    }
+    for (std::size_t g = 0; g < data.geometry.size(); ++g) {
+        if (b.geometryEntity[g] != e) continue;
+        const m::SketchGeometryDef& def = data.geometry[g];
+        using GT = m::SketchGeometryType;
+        if (def.projection >= 0) throw InputError(what + ": a projected model edge follows the model and cannot be edited by '" + tool + "'");
+        if (def.type == GT::Text || def.type == GT::BlockInstance || def.type == GT::Derived) {
+            throw InputError(what + ": texts, block instances and derived curves cannot be edited by '" + tool + "'");
+        }
+        if (def.type == GT::Conic || def.type == GT::Parabola) {
+            throw InputError(what + ": a conic or a parabola is defined by its construction points and cannot be edited by '" + tool + "' yet");
+        }
+        if (def.type == GT::InterpolatedSpline) {
+            throw InputError(what + ": a spline through points cannot be edited by '" + tool + "' (its hidden poles follow the interpolation); trim it or edit its points");
+        }
+    }
+}
+
 val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
     return withDocument(handle, [&](m::PartDocument& doc) {
         const m::FeatureInfo f = sketchFeature(doc, featureId);
@@ -1215,6 +1242,46 @@ val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
                                                        "); transform without relations");
                 }
             }
+        } else if (name == "split") {
+            const auto e = entityArg(b, tool["entity"], ng, "tool.entity");
+            requireShapeEditable(b, data, e, name, "tool.entity");
+            std::vector<m::Point2> picks;
+            for (const val& pick : arrayItems(tool["picks"], "tool.picks")) picks.push_back(xyArg(pick, "tool.picks[]"));
+            r = m::splitEntity(bs, e, picks, optionalBool(tool, "dimension", false, "tool"));
+        } else if (name == "stretch") {
+            std::vector<s2::Id> pts;
+            std::set<s2::Id> selected;
+            for (const val& v : arrayItems(tool["points"], "tool.points")) {
+                const int p = requireInt(v, "tool.points[]");
+                if (p < 0 || static_cast<std::size_t>(p) >= data.points.size()) throw InputError("tool.points[]: no sketch point " + std::to_string(p));
+                if (selected.insert(p).second) pts.push_back(p);
+            }
+            if (pts.empty()) throw InputError("tool.points must not be empty");
+            for (const auto& ip : b.interpolations) {
+                for (s2::Id p : ip.through) {
+                    if (selected.count(p)) throw InputError("tool.points: a point of a spline through points cannot be stretched; move the spline or edit the point itself");
+                }
+            }
+            std::set<m::SketchEntityId> used;
+            for (s2::Id p : pts) {
+                for (const s2::Geo& g : bs.sketch().curves_using(p)) {
+                    if (auto e = bs.entityOf(g)) used.insert(*e);
+                }
+            }
+            for (m::SketchEntityId e : used) requireShapeEditable(b, data, e, name, "tool.points");
+            const m::Point2 vector = xyArg(tool["vector"], "tool.vector");
+            const bool keepRelations = optionalBool(tool, "keepRelations", true, "tool");
+            r = m::stretchPoints(bs, pts, vector, keepRelations);
+            if (r) {
+                for (s2::Id p : r.value().moved) transform.movedPoints.insert(p);
+                for (const auto& vc : r.value().valueChanges) transform.valueChanges[vc.constraint] = vc;
+                // The relations that stay tie the stretched part to the rest of the sketch: solve again.
+                const s2::Report after = solve(b, std::nullopt);
+                if (!after.converged || !after.conflicting.empty()) {
+                    return failure("InvalidInput", "after 'stretch' the remaining constraints conflict (status " + after.status +
+                                                       "); stretch without relations");
+                }
+            }
         } else if (name == "auto-constrain" || name == "auto-dimension") {
             k::Result<m::AutoConstrainResult> ar = k::Result<m::AutoConstrainResult>::failure(k::ErrorCode::InvalidInput, "");
             if (name == "auto-constrain") {
@@ -1236,8 +1303,8 @@ val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
             r = static_cast<m::SketchEditResult>(ar.value());
         } else {
             throw InputError("unknown tool '" + name +
-                             "' (trim, extend, offset, mirror, linear-pattern, circular-pattern, fillet, chamfer, polygon, "
-                             "move, copy, rotate, scale, auto-constrain, auto-dimension, make-block, insert-block, explode-block)");
+                             "' (trim, extend, split, offset, mirror, linear-pattern, circular-pattern, fillet, chamfer, polygon, "
+                             "move, copy, rotate, scale, stretch, auto-constrain, auto-dimension, make-block, insert-block, explode-block)");
         }
         if (!r) return failure(r.error());
         Converted c;
@@ -1281,7 +1348,7 @@ val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
             auto it = c.constraintMap.find(res.dimension);
             if (it != c.constraintMap.end()) o.set("dimension", it->second);
         }
-        if (name == "move" || name == "copy" || name == "rotate" || name == "scale") {
+        if (name == "move" || name == "copy" || name == "rotate" || name == "scale" || name == "stretch") {
             o.set("droppedConstraints", static_cast<int>(res.dropped.size()));
         }
         if (autoResult) {

@@ -132,6 +132,35 @@ struct TransformOptions {
 Result<SketchEditResult> transformEntities(BoundSketch& sketch, const std::vector<SketchEntityId>& entities,
                                            const TransformOptions& options);
 
+// Splits a line, arc, elliptical arc or B-spline at the projection of `picks[0]` into two curves that share
+// a new point (the original keeps the start, the new entity gets the end), or a closed curve (circle,
+// ellipse, closed spline) at two points into two arcs (splines: two splines). A point at a curve end or
+// outside the curve is rejected, as is a wrong number of picks.
+//   Line: the pieces are made collinear (so the direction, point-on, parallel, ... relations of the line
+//     keep holding for both). Arc, elliptical arc: the pieces share centre (and focus); their radii follow
+//     from the shared point. Circle, ellipse: radius, equal, concentric, tangent and point-on relations move
+//     to the first arc (the second one shares centre and both ends). Relations that tie a curve at one end
+//     (tangent, equal curvature, G2) move to the piece that keeps that end.
+//   Relations that would silently stop holding (equal length, midpoint, curve and arc length of the split
+//     curve, quadrant and offset dimensions of a circle, dimensions tied to a spline) reject the operation and
+//     name their kinds; the sketch is not changed then.
+//   `dimension`: adds a length dimension to the first piece (line: distance of its ends, others: curve
+//     length) taken from the geometry, so the division point is defined (`SketchEditResult::dimension`);
+//     without it the point stays free along the curve (one degree of freedom, two for a closed curve).
+Result<SketchEditResult> splitEntity(BoundSketch& sketch, SketchEntityId entity, const std::vector<Point2>& picks,
+                                     bool dimension = false);
+
+// Stretches: moves the sketch points `points` by `vector`. Curves whose points are all selected move as a
+// whole, curves with some of their points selected (lines, splines) stretch; arcs, ellipses and elliptical
+// arcs must have all or none of their points selected. Positions are exact; the sketch is not solved.
+//   Constraints whose operands all move keep their value (a `Fix` follows its point). Constraints between
+//   moving and fixed parts: dimensions get the value measured after the move (`valueChanges`: factor 1,
+//   offset = new - old); relations (horizontal, vertical, coincident, parallel, tangent, ...) stay when they
+//   still hold, otherwise the operation is rejected (sketch unchanged) and recommends `keepRelations = false`.
+//   With `keepRelations = false` every constraint that touches the selection is removed (`dropped`).
+Result<SketchEditResult> stretchPoints(BoundSketch& sketch, const std::vector<sketch2d::Id>& points, const Point2& vector,
+                                       bool keepRelations = true);
+
 // Fillet of the corner where lines `a` and `b` meet (shared end point, or two coincident end
 // points): tangent arc of `radius`, the lines are shortened to the tangent points. The corner
 // point stays as a "virtual sharp" constrained onto both lines, so dimensions to it survive.
