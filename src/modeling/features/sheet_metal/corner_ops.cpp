@@ -217,4 +217,41 @@ Result<FeatureResult> ripCorners(const TopoDS_Shape& body, const std::vector<Top
     }
 }
 
+Result<InsertBendsResult> insertBends(const TopoDS_Shape& body, const std::vector<TopoDS_Shape>& edges, double radius) {
+    using R = Result<InsertBendsResult>;
+    if (edges.empty()) return R::failure(ErrorCode::InvalidInput, "select at least one edge");
+    if (!(radius > 0) || !std::isfinite(radius)) return R::failure(ErrorCode::InvalidInput, "bend radius must be > 0");
+    try {
+        std::vector<WallCorner> corners;
+        for (const auto& e : edges) {
+            auto wc = wallCorner(body, e);
+            if (!wc) return R::failure(wc.error().code, "insert bends: " + wc.error().message);
+            bool dup = false;
+            for (const auto& c : corners) dup = dup || c.outer.IsSame(wc.value().outer);
+            if (!dup) corners.push_back(wc.value());
+        }
+        const double t = corners.front().thickness;
+        for (const auto& c : corners)
+            if (std::abs(c.thickness - t) > 1e-6 * std::max(1.0, t))
+                return R::failure(ErrorCode::InvalidInput, "insert bends: the corners belong to walls of different thickness (" + num(t) + " and " +
+                                                               num(c.thickness) + " mm)");
+        BRepFilletAPI_MakeFillet mk(body);
+        for (const auto& c : corners) {
+            mk.Add(radius + t, c.outer);
+            mk.Add(radius, c.inner);
+        }
+        mk.Build();
+        if (!mk.IsDone()) return R::failure(ErrorCode::OperationFailed, "insert bends: the bends do not fit at radius " + num(radius) + " mm");
+        if (!BRepCheck_Analyzer(mk.Shape()).IsValid() || detail::countSolids(mk.Shape()) != detail::countSolids(body))
+            return R::failure(ErrorCode::OperationFailed, "insert bends: the bends do not fit at radius " + num(radius) + " mm");
+        InsertBendsResult out;
+        out.thickness = t;
+        out.result.shape = mk.Shape();
+        out.result.history = detail::algoHistory(body, mk);
+        return out;
+    } catch (const Standard_Failure& ex) {
+        return R::failure(ErrorCode::OperationFailed, detail::occtMessage("insert bends", ex.GetMessageString()));
+    }
+}
+
 }  // namespace bendcore::modeling

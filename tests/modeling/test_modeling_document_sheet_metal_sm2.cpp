@@ -170,3 +170,150 @@ TEST(ModelingDocumentSheetRip, Refusals) {
     }
 }
 
+namespace {
+
+// L-bracket: an extruded polygon with sharp corners, legs A (x) and B (y) outside, wall t, width D.
+struct Bracket {
+    PartDocument doc{partRegistry()};
+    double a, b, t, d;
+    Bracket(double A = 40, double B = 30, double T = 2, double D = 30, double r = 3) : a(A), b(B), t(T), d(D) {
+        sheetSettings(doc, T, r);
+        setVar(doc, "A", A);
+        setVar(doc, "B", B);
+        setVar(doc, "T", T);
+        setVar(doc, "D", D);
+        SketchBuilder sb;
+        sb.fixedPolygon({{"0", "0"}, {"A", "0"}, {"A", "T"}, {"T", "T"}, {"T", "B"}, {"0", "B"}});
+        FeatureSpec sk;
+        sk.type = "Sketch";
+        sk.id = "Profile";
+        sk.options = {{"plane", "XY"}};
+        sk.sketch = sb.build();
+        add(doc, sk);
+        FeatureSpec ex;
+        ex.type = "Extrude";
+        ex.id = "Body";
+        ex.options = {{"mode", "boss"}, {"extent", "blind"}};
+        ex.parameters = {{"distance", "D"}};
+        ex.links = {{"sketch", "Profile"}};
+        add(doc, ex);
+        doc.rebuild();
+    }
+    NamedShape shape() const { return doc.finalShape(); }
+    std::string bends(const std::string& id, const TopoDS_Shape& edge, const std::string& radius = "") {
+        FeatureSpec f;
+        f.type = "SheetInsertBends";
+        f.id = id;
+        if (!radius.empty()) f.parameters = {{"radius", radius}};
+        f.references["edges"] = {refTo(shape(), edge)};
+        return add(doc, f);
+    }
+};
+
+double bracketVolume(double a, double b, double t, double d) { return (a * t + (b - t) * t) * d; }
+
+}  // namespace
+
+// Insert bends on the outer corner: volume change -(1 - pi/4)((R + t)^2 - R^2) D; the body becomes a
+// sheet of thickness t and radius R; the flat pattern length is (A - R - t) + (B - R - t) + pi/2 (R + K t).
+TEST(ModelingDocumentSheetInsertBends, OuterCornerBecomesABend) {
+    Bracket br;
+    const double v0 = volume(br.shape().shape());
+    ASSERT_NEAR(v0, bracketVolume(40, 30, 2, 30), 1e-6);
+    br.bends("Bend", singleLine(br.shape().shape(), 2, 0, 0), "3");
+    br.doc.rebuild();
+    ASSERT_EQ(info(br.doc, "Bend").state, FeatureState::Ok) << messages(info(br.doc, "Bend"));
+    const double R = 3, t = 2, K = 0.44;
+    EXPECT_NEAR(volume(br.shape().shape()), v0 - (1.0 - kPi / 4.0) * ((R + t) * (R + t) - R * R) * 30.0, 1e-6);
+    EXPECT_TRUE(BRepCheck_Analyzer(br.shape().shape()).IsValid());
+    auto sp = sheetParamsOf(br.shape());
+    ASSERT_TRUE(sp.ok()) << sp.error().message;
+    EXPECT_NEAR(sp.value().thickness, 2.0, 1e-9);
+    EXPECT_NEAR(sp.value().radius, 3.0, 1e-9);
+    auto fp = documentFlatPattern(br.doc);
+    ASSERT_TRUE(fp.ok()) << fp.error().message;
+    const double len = (40 - R - t) + (30 - R - t) + kPi / 2.0 * (R + K * t);
+    EXPECT_NEAR(fp.value().pattern.area, len * 30.0, 1e-3);
+    EXPECT_EQ(fp.value().pattern.bends.size(), 1u);
+}
+
+// The inner edge selects the same corner; the radius defaults to the radius of the sheet settings.
+TEST(ModelingDocumentSheetInsertBends, InnerEdgeAndDefaultRadius) {
+    Bracket br;
+    const double v0 = volume(br.shape().shape());
+    br.bends("Bend", singleLine(br.shape().shape(), 2, 2, 2));
+    br.doc.rebuild();
+    ASSERT_EQ(info(br.doc, "Bend").state, FeatureState::Ok) << messages(info(br.doc, "Bend"));
+    const double R = 3, t = 2;
+    EXPECT_NEAR(volume(br.shape().shape()), v0 - (1.0 - kPi / 4.0) * ((R + t) * (R + t) - R * R) * 30.0, 1e-6);
+}
+
+// Change of a size of the sketch and of the radius: the bend keeps its reference, the pattern follows.
+TEST(ModelingDocumentSheetInsertBends, RebuildKeepsTheBend) {
+    Bracket br;
+    br.bends("Bend", singleLine(br.shape().shape(), 2, 0, 0), "R");
+    setVar(br.doc, "R", 3);
+    br.doc.rebuild();
+    ASSERT_EQ(info(br.doc, "Bend").state, FeatureState::Ok) << messages(info(br.doc, "Bend"));
+    for (auto [a, b, r, d] : {std::tuple{60.0, 45.0, 4.0, 25.0}, std::tuple{35.0, 28.0, 2.5, 40.0}}) {
+        setVar(br.doc, "A", a);
+        setVar(br.doc, "B", b);
+        setVar(br.doc, "D", d);
+        setVar(br.doc, "R", r);
+        br.doc.rebuild();
+        ASSERT_EQ(info(br.doc, "Bend").state, FeatureState::Ok) << messages(info(br.doc, "Bend"));
+        EXPECT_NEAR(volume(br.shape().shape()),
+                    bracketVolume(a, b, 2, d) - (1.0 - kPi / 4.0) * ((r + 2) * (r + 2) - r * r) * d, 1e-5);
+        auto fp = documentFlatPattern(br.doc);
+        ASSERT_TRUE(fp.ok()) << fp.error().message;
+        EXPECT_NEAR(fp.value().pattern.area, ((a - r - 2) + (b - r - 2) + kPi / 2.0 * (r + 0.44 * 2)) * d, 1e-3);
+    }
+}
+
+// The result is a sheet: the unfold node follows and gives a plate of volume (flat length) * D * t.
+TEST(ModelingDocumentSheetInsertBends, ResultUnfoldsToAPlate) {
+    Bracket br;
+    br.bends("Bend", singleLine(br.shape().shape(), 2, 0, 0), "3");
+    FeatureSpec uf;
+    uf.type = "SheetUnfold";
+    uf.id = "Flat";
+    add(br.doc, uf);
+    br.doc.rebuild();
+    ASSERT_EQ(info(br.doc, "Flat").state, FeatureState::Ok) << messages(info(br.doc, "Flat"));
+    const double len = (40 - 3 - 2) + (30 - 3 - 2) + kPi / 2.0 * (3 + 0.44 * 2);
+    EXPECT_NEAR(volume(br.shape().shape()), len * 30.0 * 2.0, 1e-3);
+}
+
+
+// Refusals: a solid block (walls of different thickness), a radius that does not fit, a zero radius.
+TEST(ModelingDocumentSheetInsertBends, Refusals) {
+    {
+        PartDocument doc(partRegistry());
+        sheetSettings(doc, 2, 3);
+        add(doc, {"Box", "Block", "", {{"length", "100"}, {"width", "60"}, {"height", "20"}}, {}, {}, false});
+        doc.rebuild();
+        FeatureSpec f;
+        f.type = "SheetInsertBends";
+        f.id = "Bend";
+        f.references["edges"] = {refTo(doc.finalShape(), singleLine(doc.finalShape().shape(), 2, 0, 0))};
+        add(doc, f);
+        doc.rebuild();
+        EXPECT_EQ(info(doc, "Bend").state, FeatureState::Error);
+        EXPECT_NE(messages(info(doc, "Bend")).find("differ in thickness"), std::string::npos) << messages(info(doc, "Bend"));
+    }
+    {
+        Bracket br;
+        br.bends("Bend", singleLine(br.shape().shape(), 2, 0, 0), "0");
+        br.doc.rebuild();
+        EXPECT_EQ(info(br.doc, "Bend").state, FeatureState::Error);
+        EXPECT_NE(messages(info(br.doc, "Bend")).find("bend radius must be > 0"), std::string::npos);
+    }
+    {
+        Bracket br;
+        br.bends("Bend", singleLine(br.shape().shape(), 2, 0, 0), "80");
+        br.doc.rebuild();
+        EXPECT_EQ(info(br.doc, "Bend").state, FeatureState::Error);
+        EXPECT_NE(messages(info(br.doc, "Bend")).find("do not fit"), std::string::npos) << messages(info(br.doc, "Bend"));
+    }
+}
+

@@ -371,6 +371,15 @@ Result<WallCorner> wallCorner(const TopoDS_Shape& body, const TopoDS_Shape& edge
 // Result: body with slits; `tool` - the slit prisms.
 Result<FeatureResult> ripCorners(const TopoDS_Shape& body, const std::vector<TopoDS_Shape>& edges, double gap);
 
+// Insert bends: every corner in `edges` becomes a bend of inner radius `radius` (the outer edge is
+// filleted with radius + t, the inner one with radius, both arcs share the axis). The thickness t
+// is measured on the body.
+struct InsertBendsResult {
+    FeatureResult result;
+    double thickness = 0.0;
+};
+Result<InsertBendsResult> insertBends(const TopoDS_Shape& body, const std::vector<TopoDS_Shape>& edges, double radius);
+
 enum class FormType { Louver, Dimple, ExtrudedHole, Bead };
 
 struct FormParams {

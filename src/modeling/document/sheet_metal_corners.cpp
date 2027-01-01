@@ -31,10 +31,41 @@ public:
     }
 };
 
+class SheetInsertBendsFeature final : public Feature {
+public:
+    std::string type() const override { return "SheetInsertBends"; }
+    std::vector<ParameterSpec> parameterSpecs() const override {
+        return {{"radius", "BendRadius"}, {"kFactor", "KFactor"}, {"reliefWidth", "ReliefWidth"}, {"reliefDepth", "ReliefDepth"}};
+    }
+    std::vector<ReferenceSlot> referenceSlots() const override { return {{"edges", ElementKind::Edge, true, false}}; }
+    std::vector<OptionSpec> optionSpecs() const override { return sheetOptionSpecs(); }
+    Result<FeatureOutput> execute(const FeatureContext& ctx) const override {
+        if (ctx.input().isNull()) return fail(ErrorCode::InvalidInput, "insert bends needs a body of constant thickness before it");
+        auto res = insertBends(ctx.input().shape(), ctx.references("edges"), ctx.parameter("radius"));
+        if (!res) return fail(res.error().code, res.error().message);
+        InsertBendsResult b = std::move(res).value();
+        SheetParams p;
+        p.thickness = b.thickness;
+        p.radius = ctx.parameter("radius");
+        p.kFactor = ctx.parameter("kFactor");
+        p.kSource = ctx.option("kSource") == "din6935" ? KFactorSource::Din6935 : KFactorSource::Value;
+        const std::string& rel = ctx.option("relief");
+        p.relief = rel == "obround" ? BendReliefType::Obround : rel == "tear" ? BendReliefType::Tear : BendReliefType::Rectangular;
+        p.reliefWidth = ctx.parameter("reliefWidth");
+        p.reliefDepth = ctx.parameter("reliefDepth");
+        p.material = ctx.option("material") == "none" ? std::string() : ctx.option("material");
+        FeatureOutput out = outputOf(std::move(b.result));
+        tagSheet(out, p);
+        checkGauge(out, p);
+        return out;
+    }
+};
+
 }  // namespace
 
 void addSheetCornerFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all) {
     all.emplace_back("SheetRip", [] { return std::make_unique<SheetRipFeature>(); });
+    all.emplace_back("SheetInsertBends", [] { return std::make_unique<SheetInsertBendsFeature>(); });
 }
 
 }  // namespace bendcore::modeling::features
