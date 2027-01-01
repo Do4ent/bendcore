@@ -39,7 +39,7 @@ Another Claude session sent a message:
      - `document_views.cpp:110`, `document_validate.cpp:73–75`, `document_annotations.cpp:85`, `serialization_views.cpp`;
      - `entry_points.cpp:151–172`, `annotations.hpp:124`, `DrawingEditorApp.tsx:1642–1644`, `views/render.cpp:34`;
      - `viewTools.tsx` вместо несуществующих `tools/section.tsx` и `tools/localSection.tsx`.
-  2. **§2.1.** Поля `describe` в реестре нет, вместо него `description.cpp` и `.d.mts`. В `registry.cpp` нужны две строки, `registry_list.txt` не упоминать. Для каждого нового вида обязательно указывать `ResolveStage`, `RenderSlot` и порядок.
+  2. **§2.1.** Поля `describe` в реестре нет, вместо него `description.cpp` и `.d.mts`. В `registry.cpp` нужны две строки; отдельный список `registry_list.txt` удалён, не упоминать. Для каждого нового вида обязательно указывать `ResolveStage`, `RenderSlot` и порядок.
   3. **§2.3, версии.**
      - Версии v8…v14 убраны, номера выдаются при слиянии: v4 это A0, v5 это B1, v6 это C2a, v7 за A1, дальше следующая свободная.
      - Номер хранится именованной константой `kFmt…` в `serialization_common.hpp`, шаблон ошибки ядра пишется с `{n:num}`. Синтаксис `{name:num}` есть в `kernelMessages.ts`.
@@ -63,7 +63,7 @@ Another Claude session sent a message:
      - Альтернатива: вынести этап в SM как SM-5. Решение за вами, оно в §7 W2 как вопрос 6.
   
   **SM (`sheetmetal_annot/PLAN.md`)**
-  1. **AN-1 переписан.** `holeCallouts`, `hole_callouts.cpp`, `holeCallout.tsx` и `registry_list.txt` не вводятся. Расширяется `HoleNotesItem` полями `holes`, `textOverride`, `at`, `layer` (ключ `holeNotes`, файл `items/hole_notes.cpp`). Срок 2–3 дня вместо 6, итого по AN 14–15 дней, по плану 72–73 (было 76).
+  1. **AN-1 переписан.** `holeCallouts`, `hole_callouts.cpp`, `holeCallout.tsx` и отдельный файл-список `registry_list.txt` (удалён) не вводятся. Расширяется `HoleNotesItem` полями `holes`, `textOverride`, `at`, `layer` (ключ `holeNotes`, файл `items/hole_notes.cpp`). Срок 2–3 дня вместо 6, итого по AN 14–15 дней, по плану 72–73 (было 76).
   2. **Эталон AN-1.** «⌀8» для одного отверстия и «4 отв. ⌀6,6» без слова «сквозное» (ГОСТ 2.318, номер пункта не указан, `verified=false`). Для глухих отверстий «⌀8 глуб. 10». Окончание выноски 45° (4,666905) уже есть в `holes.cpp:541`.
   3. **Допустимые виды (D-5).** Принято правило `holeNotes`: ортогональные виды без `Flat`. Согласование с `holeTables` на шаге 1.
   4. **AN-2.** Версия «следующая свободная». AN-2b: перечислены 12 видов реестра, B1-виды, одиночные таблицы без `id`, предусловие D-1. AN-2c: шаг 1 уже решён по отчёту (`render` вызывается один раз на вид, `item_kind.hpp:55`), нужен вывод во временный `Drawing`, риск повышен до «средний–высокий». Перечислены обязательные файлы UI-инструментов, `registry.cpp` (две строки), `collectIds`, `description.cpp`.
