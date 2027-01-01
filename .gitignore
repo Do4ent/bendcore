@@ -15,7 +15,7 @@ __pycache__/
 # (completed by DevOps agent)
 
 # Node modules
-node_modules/
+node_modules
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
