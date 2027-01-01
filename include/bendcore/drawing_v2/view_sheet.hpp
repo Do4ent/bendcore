@@ -85,6 +85,8 @@ double gostHatchSpacing(double sheetAreaMm2);
 struct HatchPattern {
     double angleDeg = 45.0;
     double spacingFactor = 1.0;
+    // Manual shift of the pattern along the normal of its lines, mm of the sheet (format v9); 0 - as before.
+    double shiftMm = 0.0;
 };
 
 // Штриховки деталей разреза (по SectionView::regionOwner): у всех фигур одной детали — одна
@@ -103,8 +105,13 @@ enum class HatchMaterial {
     Glass,     // п. 7 — стекло и другие светопрозрачные материалы: группы коротких штрихов под 45°
     Concrete,  // п. 6 — бетон: точки и мелкие треугольники (щебень)
     Liquid,    // п. 8 — жидкости: горизонтальные штрихи рядами со сдвигом
+    // Format v9 (docs/drawing/SECTIONS_LEVEL2.md): the drawings are working assumptions and wait for the check of a person
+    // against the table of the standard (docs/qa/HUMAN_VERIFICATION.md).
+    Stone,    // natural stone: rows of lines with short vertical joints, the joints of the neighbour rows shifted by half a pitch
+    Ceramic,  // ceramics: lines at the pattern angle with short transverse ticks
+    Soil,     // soil: rows of short strokes at 45 degrees, the rows shifted
 };
-const char* toString(HatchMaterial m) noexcept;  // "metal", "nonmetal", "wood", "glass", "concrete", "liquid"
+const char* toString(HatchMaterial m) noexcept;  // "metal", "nonmetal", "wood", "glass", "concrete", "liquid", "stone", "ceramic", "soil"
 std::optional<HatchMaterial> hatchMaterialFromString(std::string_view text) noexcept;
 
 // Обозначение по наименованию материала (ключевые слова по-русски и по-английски, без учёта
@@ -113,6 +120,8 @@ std::optional<HatchMaterial> hatchMaterialFromString(std::string_view text) noex
 // бетон; «вода», «масло», «жидкость» — жидкость). Неизвестное наименование и пустое — металл.
 // Материалы библиотеки ядра по id/наименованию — document::hatchMaterialOf.
 HatchMaterial hatchMaterialByName(std::string_view material);
+// True for the materials added by format v9 (stone, ceramic, soil): a file older than v9 has no such names.
+bool isSectionsStageMaterial(HatchMaterial m) noexcept;
 
 // Линии обозначения материала в области (контуры в мм листа, внешний и внутренние — по правилу
 // чётности, как у Hatch): металл — один Hatch (наклон pattern.angleDeg, шаг spacing); неметалл —
@@ -133,10 +142,37 @@ Result<MaterialHatchGeometry> materialHatchGeometry(const std::vector<std::vecto
 // суммарной площади (шаг с множителем ограничивается 1…10 мм). materials — обозначение материала
 // для каждой области (по SectionView::regions; пусто или короче — металл), materialHatchGeometry.
 // Возвращает базовый шаг.
+//
+// Manual hatching of a region (format v9; SectionHatchItem): overrides[i] applies to section.regions[i] (empty or shorter -
+// automatic). The angle, the pitch (1...10 mm, not multiplied by the factor of the pattern), the shift along the normal of the
+// lines and the material replace the automatic ones; hatched = false leaves the region without hatching. blackenBelowMm
+// (ViewDef::blackenBelow): a region whose width on the sheet is below the threshold is filled instead of hatched
+// (thinnestWidth, blackenRegion).
+struct RegionHatchOverride {
+    std::optional<double> angleDeg;
+    std::optional<double> spacing;
+    std::optional<double> shift;
+    std::optional<HatchMaterial> material;
+    bool hatched = true;
+    std::string layer;  // empty - RenderOptions::hatchLayer
+};
 Result<double> renderSectionHatch(Drawing& drawing, const SheetView& view,
                                   const SectionView& section, double spacing = 0.0,
                                   const RenderOptions& options = {},
-                                  const std::vector<HatchMaterial>& materials = {});
+                                  const std::vector<HatchMaterial>& materials = {},
+                                  const std::vector<RegionHatchOverride>& overrides = {},
+                                  std::optional<double> blackenBelowMm = std::nullopt);
+
+// --- Blackened narrow sections (views/section_blacken.cpp; format v9) ---
+// Width of a region on the sheet: the diameter of the largest circle that fits into the figure (contours in mm of the sheet,
+// even-odd rule). The threshold of ViewDef::blackenBelow is compared with it; an error of the search is below 1e-3 mm.
+double thinnestWidth(const std::vector<std::vector<Point2>>& sheetLoops);
+// Convex parts (triangles) of a region given by contours (even-odd, holes allowed); their areas add up to the area of the region.
+Result<std::vector<std::vector<Point2>>> convexParts(const std::vector<std::vector<Point2>>& sheetLoops);
+// Distance between two regions on the sheet, mm (0 when the contours touch or cross).
+double regionGap(const std::vector<std::vector<Point2>>& a, const std::vector<std::vector<Point2>>& b);
+// Minimum gap between the fills of neighbouring narrow sections, mm of the sheet (an assumption, docs/drawing/SECTIONS_LEVEL2.md).
+inline constexpr double kBlackenMinGap = 0.8;
 
 // Сплошная волнистая линия вдоль ломаной path (мм листа): синусоида с амплитудой amplitude по
 // нормали к ломаной и длиной волны около wavelength (число полуволн округляется, чтобы концы
@@ -236,7 +272,7 @@ Result<ViewRegion> regionAtPoint(const std::vector<ViewEdge>& edges, Point2 seed
 // Hatching lines of a region given in sheet coordinates (the contours by the even-odd rule): the material mark of GOST 2.306
 // (table 1) at the angle `angleDeg` and the pitch `spacing` (1...10 mm); the layer is created when it is missing.
 Status renderRegionHatch(Drawing& drawing, const std::vector<std::vector<Point2>>& sheetLoops, HatchMaterial material,
-                         double angleDeg, double spacing, const std::string& layer);
+                         double angleDeg, double spacing, const std::string& layer, double shift = 0.0);
 
 // --- Обозначения ---
 // Буквы русского алфавита для обозначений без Ё, З, Й, О, Х, Ъ, Ы, Ь (ГОСТ 2.316): index 0 → «А».

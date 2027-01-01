@@ -197,6 +197,11 @@ an::Anchor anchorTo(const Session& s, an::RefKind kind, std::uint32_t index, an:
 const vw::ViewEdge& pickedEdge(const dd::ComputedView& cv, const json& pick);
 std::optional<dv::Point2> lineDirection(const vw::ViewEdge& e);
 std::pair<an::Anchor, dv::Point2> featurePoint(const Session& s, const vw::ViewEdge& e);
+// Point of the view (mm of the model in the view plane) of a point of the sheet (mm); a representative point of a view edge; the
+// optional "layer" of an item (null - the default layer). Shared by the items that are placed on a view (center_items.cpp).
+dv::Point2 viewPointOf(const dd::ComputedView& cv, dv::Point2 p);
+dv::Point2 representativePoint(const vw::ViewEdge& e);
+void applyLayer(std::string& layer, const json& j);
 an::DimensionDef dimensionFromPicks(const Session& s, const dd::ComputedView& cv, const json& picks, const json& opts);
 std::string addDimension(std::uint32_t handle, std::string sheetId, std::string viewId, std::string picksText, std::string optsText);
 std::string addReferenceDimension(std::uint32_t handle, std::string sheetId, std::string viewId, std::string measurementId,
@@ -327,6 +332,7 @@ void register_underlay();
 void register_dimensions_edit();
 void register_tables();
 void register_center_items();
+void register_section_hatches();
 void register_model_items();
 void register_history();
 void register_picture();

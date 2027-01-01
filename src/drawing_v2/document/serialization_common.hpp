@@ -24,6 +24,9 @@ namespace ser {
 // Format version that introduced manual centre lines, the area hatching and ViewDef::centerSuppressed. The merge takes the next
 // free number: only this constant (and kFormatVersion) change.
 inline constexpr int kFmtManualCenters = 8;
+// Format version of the sections of level 2 (docs/drawing/SECTIONS_LEVEL2.md): one number for the whole stage, defined with the
+// document (DrawingDocument::kFmtSectionsStage); a merge takes the maximum of the free numbers.
+inline constexpr int kFmtSectionsStage = DrawingDocument::kFmtSectionsStage;
 
 
 struct ParseFailure {

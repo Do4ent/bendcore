@@ -69,6 +69,9 @@ struct Hatch {
     std::vector<std::vector<Point2>> loops;
     double angleDeg = 45.0;
     double spacing = 2.0;  // 1…10 мм (ГОСТ 2.306)
+    // Shift of the lines along their normal, mm (format v9, manual hatching shift): the lines lie at
+    // v = (k + 1/2) * spacing + phase from the sheet origin; 0 - as before.
+    double phase = 0.0;
 };
 
 // Залитый выпуклый многоугольник: стрелки размерных линий (ГОСТ 2.307), треугольник

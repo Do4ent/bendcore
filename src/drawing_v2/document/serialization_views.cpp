@@ -46,6 +46,7 @@ json viewToJson(const ViewDef& v) {
     if (!v.bendLines) jv["bendLines"] = false;
     if (v.bearingSymbol == annotations::BearingSymbol::RollingElement) jv["bearingSymbol"] = "rollingElement";
     if (v.hatchMaterial) jv["hatchMaterial"] = toString(*v.hatchMaterial);
+    if (v.blackenBelow) jv["blackenBelow"] = *v.blackenBelow;  // v9 (kFmtSectionsStage)
     if (v.model != 0) jv["model"] = v.model;  // v4: index into the "models" list (0 is implied)
     if (v.balloonLine != annotations::BalloonLine::Auto) jv["balloonLine"] = annotations::toString(v.balloonLine);
     if (!v.balloonShelves.empty()) {
@@ -152,8 +153,14 @@ ViewDef viewFromJson(const json& jv, int version) {
         if (jv.contains("hatchMaterial") && !jv.at("hatchMaterial").is_null()) {
             const json& hm = jv.at("hatchMaterial");
             const auto m = hm.is_string() ? hatchMaterialFromString(hm.get<std::string>()) : std::nullopt;
-            if (!m) fail("unknown hatch material (metal, nonmetal, wood, glass, concrete, liquid)");
+            if (!m) fail("unknown hatch material (metal, nonmetal, wood, glass, concrete, liquid, stone, ceramic, soil)");
+            if (isSectionsStageMaterial(*m) && version < kFmtSectionsStage)
+                fail("this hatch material needs format version " + std::to_string(kFmtSectionsStage));
             v.hatchMaterial = *m;
+        }
+        if (jv.contains("blackenBelow") && !jv.at("blackenBelow").is_null()) {
+            if (version < kFmtSectionsStage) fail("blackening of narrow sections needs format version " + std::to_string(kFmtSectionsStage));
+            v.blackenBelow = num(jv, "blackenBelow", 0.0);
         }
         if (jv.contains("stepPoints")) {
             if (!jv.at("stepPoints").is_array()) fail("stepPoints must be an array");

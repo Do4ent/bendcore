@@ -37,7 +37,9 @@ DrawingDocument allKinds() {
     d.model().path = "p.json";
     SheetDef s;
     s.id = "S1";
-    s.views = {view("F", ViewKind::Base), view("P", ViewKind::Flat)};
+    ViewDef section = view("S", ViewKind::Section);
+    section.markView = "F";
+    s.views = {view("F", ViewKind::Base), view("P", ViewKind::Flat), section};
     DimensionItem dim;
     dim.id = "D1";
     dim.view = "F";
@@ -109,6 +111,10 @@ DrawingDocument allKinds() {
     hatch.view = "F";
     hatch.loop = {{0, 0}, {20, 0}, {20, 10}};
     s.areaHatches.push_back(hatch);
+    SectionHatchItem sectionHatch;  // format v9
+    sectionHatch.id = "SH1";
+    sectionHatch.view = "S";
+    s.sectionHatches.push_back(sectionHatch);
     d.sheets().push_back(s);
     return d;
 }
@@ -137,6 +143,7 @@ TEST(DrawingDocumentRegistry, EveryKindIsWrittenAndRead) {
     EXPECT_EQ(j["sheets"][0]["underlays"][0]["id"], "U1");
     EXPECT_EQ(j["sheets"][0]["centerItems"][0]["id"], "C1");
     EXPECT_EQ(j["sheets"][0]["areaHatches"][0]["id"], "A1");
+    EXPECT_EQ(j["sheets"][0]["sectionHatches"][0]["id"], "SH1");
     auto back = DrawingDocument::fromJson(text);
     ASSERT_TRUE(back.ok()) << back.error().message;
     EXPECT_EQ(back.value().toJson().value(), text);
@@ -155,6 +162,7 @@ TEST(DrawingDocumentRegistry, EveryKindIsWrittenAndRead) {
     EXPECT_EQ(s.underlays.size(), 1u);
     EXPECT_EQ(s.centerItems.size(), 1u);
     EXPECT_EQ(s.areaHatches.size(), 1u);
+    EXPECT_EQ(s.sectionHatches.size(), 1u);
 }
 
 TEST(DrawingDocumentRegistry, IdsAreSharedByTheKindsOfASheet) {
@@ -163,7 +171,7 @@ TEST(DrawingDocumentRegistry, IdsAreSharedByTheKindsOfASheet) {
     std::sort(ids.begin(), ids.end());
     // Annotation kinds, the coordinate tables, hole notes, hole tables and the underlays; the bend table and gear
     // table are single per sheet and are not in the editor's id list.
-    EXPECT_EQ(ids, (std::vector<std::string>{"A1", "B1", "C1", "CT1", "D1", "H1", "HN1", "HT1", "P1", "R1", "T1", "U1"}));
+    EXPECT_EQ(ids, (std::vector<std::string>{"A1", "B1", "C1", "CT1", "D1", "H1", "HN1", "HT1", "P1", "R1", "SH1", "T1", "U1"}));
     // An id used by two kinds of the same sheet is rejected.
     d.sheets()[0].roughness[0].id = "D1";
     auto st = d.validate();
@@ -184,6 +192,9 @@ TEST(DrawingDocumentRegistry, ElementsGoWithTheirView) {
     EXPECT_TRUE(s.balloons.empty() && s.threadNotes.empty() && s.holeTables.empty());
     EXPECT_TRUE(s.coordinateTables.empty() && s.holeNotes.empty());
     EXPECT_TRUE(s.centerItems.empty() && s.areaHatches.empty());
+    EXPECT_EQ(s.sectionHatches.size(), 1u);  // on the section view S, not on F
+    EXPECT_EQ(document::eraseSheetItemsOfViews(d.sheets()[0], {"S"}), 1u);
+    EXPECT_TRUE(d.sheets()[0].sectionHatches.empty());
     EXPECT_EQ(s.underlays.size(), 1u);
     EXPECT_TRUE(s.gearTable.has_value());
 }
@@ -191,7 +202,7 @@ TEST(DrawingDocumentRegistry, ElementsGoWithTheirView) {
 TEST(DrawingDocumentRegistry, RemoveByIdAndUndo) {
     DrawingDocument d = allKinds();
     const std::string before = d.toJson().value();
-    for (const std::string& id : {"D1", "R1", "T1", "B1", "P1", "H1", "HT1", "CT1", "HN1", "C1", "A1"}) {
+    for (const std::string& id : {"D1", "R1", "T1", "B1", "P1", "H1", "HT1", "CT1", "HN1", "C1", "A1", "SH1"}) {
         DrawingDocument e = allKinds();
         EXPECT_EQ(document::eraseSheetItem(e.sheets()[0], id), 1u) << id;
         EXPECT_NE(e.toJson().value(), before) << id;
@@ -203,7 +214,7 @@ TEST(DrawingDocumentRegistry, RemoveByIdAndUndo) {
     // Undo and redo bring every kind back.
     DrawingHistory history;
     history.record(captureEditState(d), "remove everything");
-    document::eraseSheetItemsOfViews(d.sheets()[0], {"F", "P"});
+    document::eraseSheetItemsOfViews(d.sheets()[0], {"F", "P", "S"});
     ASSERT_NE(d.toJson().value(), before);
     ASSERT_TRUE(history.undo(d).ok());
     EXPECT_EQ(d.toJson().value(), before);
@@ -233,6 +244,7 @@ TEST(DrawingDocumentRegistry, TwoElementsOfOneKindGetDifferentIds) {
         {"HT", [&](const std::string& id) { annotations::HoleTableDef x = s.holeTables[0]; x.id = id; s.holeTables.push_back(x); }},
         {"C", [&](const std::string& id) { CenterItem x = s.centerItems[0]; x.id = id; s.centerItems.push_back(x); }},
         {"A", [&](const std::string& id) { AreaHatchItem x = s.areaHatches[0]; x.id = id; s.areaHatches.push_back(x); }},
+        {"SH", [&](const std::string& id) { SectionHatchItem x = s.sectionHatches[0]; x.id = id; s.sectionHatches.push_back(x); }},
     };
     for (const Kind& k : kinds) {
         const std::string first = next(k.prefix);

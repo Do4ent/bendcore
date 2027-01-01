@@ -56,7 +56,7 @@ Result<std::vector<Drawing>> DrawingDocument::render(const TrueTypeFont* font) c
                     materials.push_back(owner >= 0 && std::size_t(owner) < cv.ownerMaterials.size() ? cv.ownerMaterials[std::size_t(owner)]
                                                                                                  : HatchMaterial::Metal);
                 }
-                if (auto h = renderSectionHatch(d, cv.sheetView, *cv.section, 0.0, ro, materials); !h) return fail(h.error());
+                if (auto h = renderSectionHatch(d, cv.sheetView, *cv.section, 0.0, ro, materials, cv.hatchOverrides, cv.def.blackenBelow); !h) return fail(h.error());
                 if (!cv.section->breakLines.empty())
                     if (auto st = renderBreakLines(d, cv.sheetView, *cv.section, ro); !st) return fail(st.error());
             }

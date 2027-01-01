@@ -161,7 +161,7 @@ const SheetCanvas = React.forwardRef<SheetCanvasHandle, Props>(function SheetCan
       setDrag({ kind: 'view', view: viewId, start: s, startSheet: p, moved: false, pointerId: e.pointerId });
       return;
     }
-    if (tool === 'detail' || tool === 'section' || tool === 'balloon' || tool === 'localSection' || tool === 'thread' || tool === 'centerHide' || tool === 'areaHatch' || (tool === 'centerAxis' && props.outline !== undefined && props.outline !== null))
+    if (tool === 'detail' || tool === 'section' || tool === 'balloon' || tool === 'localSection' || tool === 'thread' || tool === 'centerHide' || tool === 'areaHatch' || tool === 'sectionHatch' || (tool === 'centerAxis' && props.outline !== undefined && props.outline !== null))
       props.onSheetClick(p, viewAt(picture.views, p));
   };
 

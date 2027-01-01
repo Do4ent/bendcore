@@ -31,7 +31,7 @@ test('the list holds the five basic sizes and every multiple of table 2', () => 
 });
 
 test('hatch materials have labels in both languages', () => {
-  expect(HATCH_MATERIALS).toEqual(['metal', 'nonmetal', 'wood', 'glass', 'concrete', 'liquid']);
+  expect(HATCH_MATERIALS).toEqual(['metal', 'nonmetal', 'wood', 'glass', 'concrete', 'liquid', 'stone', 'ceramic', 'soil']);
   expect(isHatchMaterial('wood')).toBe(true);
   expect(isHatchMaterial('steel')).toBe(false);
   for (const m of HATCH_MATERIALS) {

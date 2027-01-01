@@ -135,7 +135,7 @@ Status validateGeometry(const Entity& e, const LineTypeSpec& spec) {
                 if (e.lineType != LineType::SolidThin) {
                     return invalid("GOST 2.306: hatch lines are solid thin lines");
                 }
-                if (!std::isfinite(g.angleDeg)) return invalid("hatch: non-finite angle");
+                if (!std::isfinite(g.angleDeg) || !std::isfinite(g.phase)) return invalid("hatch: non-finite angle");  // the phase is checked with the angle
                 if (!std::isfinite(g.spacing) || g.spacing < 1.0 - kEps || g.spacing > 10.0 + kEps) {
                     return invalid("GOST 2.306: hatch spacing must be 1..10 mm");
                 }
@@ -368,7 +368,7 @@ Result<Polyline> makeZigzagLine(Point2 a, Point2 b, int count, double zigHeight,
 }
 
 Result<std::vector<LineSeg>> hatchSegments(const Hatch& hatch) {
-    if (!std::isfinite(hatch.spacing) || hatch.spacing <= 0.0 || !std::isfinite(hatch.angleDeg)) {
+    if (!std::isfinite(hatch.spacing) || hatch.spacing <= 0.0 || !std::isfinite(hatch.angleDeg) || !std::isfinite(hatch.phase)) {
         return Error{ErrorCode::InvalidInput, "hatch: invalid spacing or angle"};
     }
     const double ang = hatch.angleDeg * std::numbers::pi / 180.0;
@@ -392,11 +392,11 @@ Result<std::vector<LineSeg>> hatchSegments(const Hatch& hatch) {
         loops.push_back(std::move(l));
     }
     std::vector<LineSeg> out;
-    const long kFirst = long(std::ceil(vmin / hatch.spacing - 0.5));
-    const long kLast = long(std::floor(vmax / hatch.spacing - 0.5));
+    const long kFirst = long(std::ceil((vmin - hatch.phase) / hatch.spacing - 0.5));
+    const long kLast = long(std::floor((vmax - hatch.phase) / hatch.spacing - 0.5));
     std::vector<double> xs;
     for (long k = kFirst; k <= kLast; ++k) {
-        const double v = (double(k) + 0.5) * hatch.spacing;
+        const double v = (double(k) + 0.5) * hatch.spacing + hatch.phase;
         xs.clear();
         for (const auto& l : loops) {
             for (std::size_t i = 0; i < l.size(); ++i) {

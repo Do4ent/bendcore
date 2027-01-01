@@ -27,6 +27,7 @@ json viewDefJson(const dd::ViewDef& v) {
               {"springs", v.springs},
               {"bearingSymbol", v.bearingSymbol == an::BearingSymbol::RollingElement ? "rollingElement" : "diagonals"},
               {"hatchMaterial", v.hatchMaterial ? json(vw::toString(*v.hatchMaterial)) : json(nullptr)},
+              {"blackenBelow", v.blackenBelow ? json(*v.blackenBelow) : json(nullptr)},
               {"centerSuppressed", v.centerSuppressed.size()}};
     if (v.kind == dd::ViewKind::Axonometric) j["axonometry"] = enumName(v.axonometry, kAxo);
     if (v.kind == dd::ViewKind::Section) {
@@ -318,6 +319,7 @@ json describe(Session& s) {
             const dd::AreaHatchItem& h = sd.areaHatches[i];
             json hj = {{"id", h.id}, {"view", h.view}, {"angle", h.angleDeg}, {"free", !h.seed},
                        {"spacing", h.spacing ? json(*h.spacing) : json(nullptr)},
+                       {"shift", h.shift ? json(*h.shift) : json(nullptr)},
                        {"material", h.material ? json(vw::toString(*h.material)) : json(nullptr)}, {"layer", h.layer}, {"state", nullptr}};
             if (cs && i < cs->areaHatches.size()) {
                 hj["state"] = cs->areaHatches[i] ? "ok" : "dangling";
@@ -336,6 +338,23 @@ json describe(Session& s) {
             }
             areaHatches.push_back(std::move(hj));
         }
+        // Manual hatching of the figures of sections (v9): the state and the regions of the section it applies to.
+        json sectionHatches = json::array();
+        for (std::size_t i = 0; i < sd.sectionHatches.size(); ++i) {
+            const dd::SectionHatchItem& h = sd.sectionHatches[i];
+            const char* target = h.target == dd::SectionHatchTarget::Seed ? "seed" : h.target == dd::SectionHatchTarget::Part ? "part" : "view";
+            json hj = {{"id", h.id}, {"view", h.view}, {"target", target}, {"part", h.part},
+                       {"angle", h.angleDeg ? json(*h.angleDeg) : json(nullptr)},
+                       {"spacing", h.spacing ? json(*h.spacing) : json(nullptr)},
+                       {"shift", h.shift ? json(*h.shift) : json(nullptr)},
+                       {"material", h.material ? json(vw::toString(*h.material)) : json(nullptr)},
+                       {"hatched", h.hatched}, {"layer", h.layer}, {"state", nullptr}};
+            if (cs && i < cs->sectionHatches.size()) {
+                hj["state"] = cs->sectionHatches[i] ? "ok" : "dangling";
+                if (cs->sectionHatches[i]) hj["regions"] = cs->sectionHatches[i]->regions;
+            }
+            sectionHatches.push_back(std::move(hj));
+        }
         json generalTolerances = nullptr;
         if (sd.generalTolerances) {
             generalTolerances = {{"linear", std::string(1, an::classLetter(sd.generalTolerances->linear))},
@@ -350,6 +369,7 @@ json describe(Session& s) {
                       {"holeNotes", holeNotes},
                       {"centerItems", centerItems},
                       {"areaHatches", areaHatches},
+                      {"sectionHatches", sectionHatches},
                       {"generalTolerances", generalTolerances},
                       {"format", enumName(sd.format.base, kFormats)},
                       {"multiplier", sd.format.multiplier},

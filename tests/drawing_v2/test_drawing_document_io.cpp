@@ -157,8 +157,10 @@ TEST(DrawingDocumentIo, MigratesVersion1) {
 TEST(DrawingDocumentIo, ErrorsAndDangling) {
     EXPECT_EQ(DrawingDocument::fromJson("not json").error().code, ErrorCode::ParseError);
     EXPECT_EQ(DrawingDocument::fromJson(R"({"format":"bendcore-part","version":3})").error().code, ErrorCode::ParseError);
-    EXPECT_EQ(DrawingDocument::fromJson(R"({"format":"bendcore-drawing","version":9,"sheets":[]})").error().code,
-              ErrorCode::Unsupported);
+    // A file of the next version after the current one is refused (the number comes from the constant, not from a literal).
+    const std::string future = R"({"format":"bendcore-drawing","version":)" + std::to_string(DrawingDocument::kFormatVersion + 1) +
+                               R"(,"sheets":[]})";
+    EXPECT_EQ(DrawingDocument::fromJson(future).error().code, ErrorCode::Unsupported);
     // Вид с родителем, объявленным позже, — ошибка проверки определений.
     const char* badParent = R"({"format":"bendcore-drawing","version":2,"model":{"kind":"part","path":"p.json"},
       "sheets":[{"id":"S1","format":{"base":"A3","multiplier":1,"orientation":"landscape"},

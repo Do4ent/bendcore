@@ -78,6 +78,7 @@ add_executable(test_drawing_document
   tests/drawing_v2/test_drawing_document_level2_items.cpp
   tests/drawing_v2/test_drawing_document_registry.cpp
   tests/drawing_v2/test_drawing_document_manual_centers.cpp
+  tests/drawing_v2/test_drawing_document_sections_level2.cpp
   tests/drawing_v2/test_drawing_document_sections.cpp
   tests/drawing_v2/test_drawing_gears.cpp
   tests/drawing_v2/test_drawing_assembly_conventions.cpp
