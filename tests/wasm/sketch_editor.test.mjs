@@ -991,6 +991,125 @@ describe('editSketch: repair-sketch (docs/modeling/SKETCH_EDIT_TOOLS.md, E4.5)',
   });
 });
 
+describe('editSketch: equation-curve (docs/modeling/SKETCH_EQUATION_CURVE.md, E5a)', () => {
+  const empty = () => ({ points: [], geometry: [], constraints: [], regions: [] });
+  const failed = (doc, sketch, tool, re) => {
+    try {
+      doc.editSketch('S', sketch, tool);
+    } catch (e) {
+      assert.match(e.detail ?? e.message, re, JSON.stringify(tool));
+      return;
+    }
+    assert.fail(`${JSON.stringify(tool)} must fail`);
+  };
+  const extrude = (doc, sketch, distance) => {
+    doc.editFeature('S', { sketch });
+    doc.addFeature({ type: 'Extrude', id: 'E', parameters: { distance }, links: { sketch: 'S' } });
+    doc.rebuild();
+    return doc.properties('final').volume;
+  };
+
+  test('parabola y = x^2/20 over [-10, 10] closed by a line: length 22.956, Archimedes segment 66.667, extruded by 10: 666.67', () => {
+    withSketch(empty(), (doc) => {
+      const out = doc.editSketch('S', empty(), { name: 'equation-curve', mode: 'cartesian', y: 'x^2/20', t0: -10, t1: 10, tolerance: 0.001, closed: true });
+      const length = 10 * (Math.sqrt(2) + Math.asinh(1));
+      assert.equal(out.equation.mode, 'cartesian');
+      assert.equal(out.equation.closed, 'line');
+      assert.ok(out.equation.deviation <= 0.001, `deviation ${out.equation.deviation}`);
+      close(out.equation.length, length, length * 1e-3, 'arc length 2 * 5 * (sqrt 2 + asinh 1)');
+      assert.deepEqual(out.created, [1, 2], 'the spline and the closing line');
+      assert.equal(out.sketch.geometry[0].type, 'interpolated-spline');
+      assert.equal(out.sketch.geometry[1].type, 'line');
+      assert.equal(out.points.length, out.equation.segments + 1);
+      assert.ok(out.sketch.points.every((p) => p.fixed === true), 'every sampled point is fixed');
+      const sol = doc.solveSketch('S', out.sketch);
+      assert.equal(sol.definition, 'fully-defined');
+      assert.equal(sol.dof, 0);
+      close(sol.profile.regions[0].area, (2 / 3) * 20 * 5, (length + 20) * 1e-3, 'Archimedes segment 2/3 * 20 * 5');
+      close(extrude(doc, out.sketch, 10), 666.667, 10 * (length + 20) * 1e-3, 'volume 66.667 * 10');
+    });
+  });
+
+  test('circle x = 10 cos t, y = 10 sin t over [0, 360]: one closed spline, area pi R^2, perimeter 2 pi R', () => {
+    withSketch(empty(), (doc) => {
+      const out = doc.editSketch('S', empty(), { name: 'equation-curve', mode: 'parametric', x: '10*cos(t)', y: '10*sin(t)', t0: 0, t1: 360, tolerance: 0.001, closed: true });
+      assert.equal(out.equation.closed, 'curve');
+      assert.deepEqual(out.created, [1]);
+      const perimeter = 20 * PI;
+      close(out.equation.length, perimeter, perimeter * 1e-3, 'perimeter');
+      const spline = out.sketch.geometry[0];
+      assert.equal(spline.poles[0], spline.poles[spline.poles.length - 1], 'the spline ends where it starts');
+      const sol = doc.solveSketch('S', out.sketch);
+      close(sol.profile.regions[0].area, 100 * PI, perimeter * 1e-3, 'area pi R^2');
+      close(extrude(doc, out.sketch, 10), 1000 * PI, 10 * perimeter * 1e-3, 'volume pi R^2 * 10');
+    });
+  });
+
+  test('polar r = R with a document variable: the value is taken once (points are numbers, a later change of R does not move the curve)', () => {
+    withSketch(empty(), (doc) => {
+      doc.setVariable('R', '15');
+      doc.rebuild(); // variables are evaluated by a rebuild
+      const out = doc.editSketch('S', empty(), { name: 'equation-curve', mode: 'polar', r: 'R', t0: 0, t1: 360, tolerance: 0.001, closed: true });
+      close(extrude(doc, out.sketch, 10), 2250 * PI, 10 * 30 * PI * 1e-3, 'volume pi * 15^2 * 10');
+      doc.setVariable('R', '20');
+      doc.rebuild();
+      close(doc.properties('final').volume, 2250 * PI, 10 * 30 * PI * 1e-3, 'unchanged after R = 20');
+    });
+  });
+
+  test('Archimedean spiral r = t * pi / 180 over [0, 360] degrees: length 0.5 * (a sqrt(1 + a^2) + asinh a), a = 2 pi; limits may be expressions', () => {
+    withSketch(empty(), (doc) => {
+      doc.setVariable('TURN', '360');
+      doc.rebuild();
+      const out = doc.editSketch('S', empty(), { name: 'equation-curve', mode: 'polar', r: 't*pi/180', t0: 0, t1: 'TURN', tolerance: 0.001 });
+      const a = 2 * PI;
+      const length = 0.5 * (a * Math.sqrt(1 + a * a) + Math.asinh(a));
+      assert.equal(out.equation.closed, 'none');
+      close(out.equation.length, length, length * 1e-3, 'spiral length');
+    });
+  });
+
+  test('the curve is added to an existing sketch without touching it', () => {
+    const base = rectangle();
+    withSketch(base, (doc) => {
+      const s0 = doc.solveSketch('S', base).sketch;
+      const out = doc.editSketch('S', s0, { name: 'equation-curve', mode: 'cartesian', y: '5*sin(x)', t0: 0, t1: 180, tolerance: 0.01 });
+      assert.deepEqual(out.created, [5]);
+      assert.equal(out.sketch.geometry.length, s0.geometry.length + 1);
+      assert.equal(out.sketch.constraints.length, s0.constraints.length);
+      assert.deepEqual(out.sketch.points.slice(0, s0.points.length), s0.points);
+      assert.equal(out.points[0], s0.points.length);
+    });
+  });
+
+  test('errors: range, unknown name, syntax, unsafe text, non-finite value, missing fields, tolerance, segments, unreachable tolerance', () => {
+    withSketch(empty(), (doc) => {
+      const s = empty();
+      const base = { name: 'equation-curve', mode: 'cartesian', y: 'x', t0: 0, t1: 1 };
+      failed(doc, s, { ...base, t0: 1, t1: 1 }, /t0 < t1/);
+      failed(doc, s, { ...base, t1: 'nonsense(' }, /tool\.t1/);
+      failed(doc, s, { ...base, y: 'k*x' }, /unknown name 'k'/);
+      failed(doc, s, { ...base, y: 't' }, /unknown name 't'/);
+      failed(doc, s, { ...base, y: 'x*' }, /cannot be parsed/);
+      failed(doc, s, { ...base, y: 'x; 1' }, /equation y\(x\)/);
+      failed(doc, s, { ...base, y: '=BOM.B5' }, /equation y\(x\)/);
+      failed(doc, s, { ...base, y: 'x'.repeat(600) }, /longer than 512/);
+      failed(doc, s, { ...base, y: '('.repeat(40) + 'x' + ')'.repeat(40) }, /nests parentheses/);
+      failed(doc, s, { ...base, y: '1/x' }, /at x = 0/);
+      failed(doc, s, { ...base, y: 'sqrt(x)', t0: -1 }, /at x = /);
+      failed(doc, s, { ...base, y: 'pow(10, 400)' }, /not finite/);
+      failed(doc, s, { ...base, y: '2000000*x' }, /farther than/);
+      failed(doc, s, { name: 'equation-curve', mode: 'parametric', x: 't', t0: 0, t1: 1 }, /tool\.y/);
+      failed(doc, s, { name: 'equation-curve', mode: 'parametric', x: '5', y: '5', t0: 0, t1: 1 }, /stands still/);
+      failed(doc, s, { name: 'equation-curve', mode: 'spiral', y: 'x', t0: 0, t1: 1 }, /tool\.mode/);
+      failed(doc, s, { ...base, tolerance: 1e-9 }, /tolerance/);
+      failed(doc, s, { ...base, segments: 2 }, /segments/);
+      failed(doc, s, { ...base, segments: 300 }, /segments/);
+      failed(doc, s, { ...base, y: '50*sin(x*100)', t0: 0, t1: 3600, tolerance: 1e-6 }, /best deviation/);
+    });
+  });
+});
+
 describe('editSketch: whole sketch by move, rotate and scale with `points` (docs/modeling/SKETCH_EDIT_TOOLS.md, E4.6)', () => {
   const failed = (doc, sketch, tool, re) => {
     try {

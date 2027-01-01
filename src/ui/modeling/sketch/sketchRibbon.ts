@@ -103,7 +103,7 @@ export interface SketchRibbonState {
   /** the panel "Проверка эскиза" is open */
   checkOpen?: boolean;
   /** the panel of the group "Эскиз целиком" that is open (repair, modify) */
-  wholePanel?: 'repair' | 'modify' | null;
+  wholePanel?: 'repair' | 'modify' | 'equation' | null;
   /** the relations panel that is open ('add': proposals for the selection, 'list': relations of the selection) */
   relationPanel?: 'add' | 'list' | null;
   /** the selection has relations that can be added */
@@ -136,7 +136,7 @@ export interface SketchRibbonActions {
   /** Opens the panel that checks the sketch for an operation (a second click closes it). */
   toggleCheck(): void;
   /** Opens the panel "Исправление эскиза" or "Изменить эскиз" (a second click closes it). */
-  setWholePanel(panel: 'repair' | 'modify'): void;
+  setWholePanel(panel: 'repair' | 'modify' | 'equation'): void;
   /** Merges the two selected points (kernel tool merge-points). */
   mergePoints(): void;
   /** Check boxes of the drawing modes (construction, grid snap, reference dimensions). */
@@ -165,7 +165,25 @@ export function sketchRibbon(t: Translate, s: SketchRibbonState, a: SketchRibbon
       id: 'sketchEdit',
       label: t('ribbon.tab.sketchEdit'),
       groups: [
-        { id: 'draw', label: t('sketch.drawing'), items: [tool('select'), ...DRAW_TOOLS.map(tool)] },
+        {
+          id: 'draw',
+          label: t('sketch.drawing'),
+          items: [
+            tool('select'),
+            ...DRAW_TOOLS.map(tool),
+            {
+              id: 'equation-curve',
+              testId: 'tool-equation-curve',
+              icon: 'sketch-equation',
+              label: t('sketch.equation'),
+              tip: t('ribbon.tip.sketchEquation'),
+              size: 'small',
+              active: s.wholePanel === 'equation',
+              className: s.wholePanel === 'equation' ? 'sk-active' : undefined,
+              onClick: () => a.setWholePanel('equation'),
+            },
+          ],
+        },
         {
           id: 'edit',
           label: t('ribbon.group.edit'),
