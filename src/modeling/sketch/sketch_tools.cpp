@@ -2047,4 +2047,67 @@ Result<SketchEditResult> stretchPoints(BoundSketch& s, const std::vector<Id>& po
     return r;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Merge points
+// ---------------------------------------------------------------------------------------------
+
+Result<SketchEditResult> mergePoints(BoundSketch& s, Id first, Id second) {
+    using R = SketchEditResult;
+    auto& sk = s.sketch();
+    for (Id p : {first, second}) {
+        if (p < 0 || static_cast<std::size_t>(p) >= sk.point_count() || sk.is_removed(sketch2d::point_geo(p))) {
+            return err<R>("merge points: no sketch point " + std::to_string(p));
+        }
+    }
+    if (first == second) return err<R>("merge points: select two different points");
+    // The two points must not belong to one curve: merging them would collapse the curve.
+    for (const auto& e : s.entities()) {
+        if (e.removed) continue;
+        const std::vector<Id> pts = entityPoints(s, e);
+        const bool hasFirst = std::find(pts.begin(), pts.end(), first) != pts.end();
+        const bool hasSecond = std::find(pts.begin(), pts.end(), second) != pts.end();
+        if (hasFirst && hasSecond) {
+            return err<R>("merge points: points " + std::to_string(first) + " and " + std::to_string(second) +
+                          " belong to one curve (entity " + std::to_string(e.id) + "); merging them would collapse it");
+        }
+    }
+    // A point is pinned in place by its fixed flag or by a Fix constraint.
+    auto pinned = [&](Id p) {
+        if (sk.is_point_fixed(p)) return true;
+        for (Id tag = 1; tag <= static_cast<Id>(sk.constraint_count()); ++tag) {
+            const sketch2d::ConstraintInfo& info = sk.constraint(tag);
+            if (!info.removed && info.kind == CK::Fix && info.a.id == p) return true;
+        }
+        return false;
+    };
+    for (Id tag = 1; tag <= static_cast<Id>(sk.constraint_count()); ++tag) {
+        const sketch2d::ConstraintInfo& info = sk.constraint(tag);
+        if (info.removed || info.kind != CK::Coincident) continue;
+        if ((info.a.id == first && info.b.id == second) || (info.a.id == second && info.b.id == first)) {
+            return err<R>("merge points: the points are already coincident (constraint " + std::to_string(tag) + ")");
+        }
+    }
+    const Point2 at1 = P(s, first);
+    const Point2 at2 = P(s, second);
+    const double tol = 1e-9 * std::max(1.0, sketchScale(s));
+    const bool pin1 = pinned(first), pin2 = pinned(second);
+    // The second point travels to the first one; a pinned second point stays and the first one travels.
+    Id mover = second, target = first;
+    if (pin1 && pin2) {
+        return err<R>(std::hypot(at1.x - at2.x, at1.y - at2.y) > tol
+                          ? "merge points: both points are fixed in different places; free one of them first"
+                          : "merge points: both points are fixed at the same place, there is nothing to merge");
+    }
+    if (pin2) std::swap(mover, target);
+    const Point2 from = P(s, mover);
+    const Point2 to = P(s, target);
+    SketchEditResult r;
+    if (std::hypot(from.x - to.x, from.y - to.y) > tol) {
+        sk.set_point(mover, to.x, to.y);
+        r.moved.push_back(mover);
+    }
+    r.constraints.push_back(sk.constrain_coincident(target, mover));
+    return r;
+}
+
 }  // namespace bendcore::modeling

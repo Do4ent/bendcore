@@ -355,6 +355,8 @@ export type SketchTool =
    * the moved and the fixed part take the measured value; a relation that no longer holds (horizontal, coincident, ...)
    * rejects the tool unless `keepRelations` is false, which removes every constraint of the points (`droppedConstraints`). */
   | { name: 'stretch'; points: number[]; vector: [number, number]; keepRelations?: boolean }
+  /** Merge two sketch points: the second moves onto the first (or onto a fixed second), then a coincident constraint joins them. */
+  | { name: 'merge-points'; points: [number, number] }
   | { name: 'fillet'; a: number; b: number; radius: number }
   | { name: 'chamfer'; a: number; b: number; d1: number; d2: number }
   /** regular polygon about a construction circle; inscribed: radius = circumradius, rotation = angle of the first vertex;

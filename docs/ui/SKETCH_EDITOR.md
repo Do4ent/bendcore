@@ -189,6 +189,7 @@ DXF…; «Режимы» — вспомогательная геометрия, 
   (4 × `tangent`; у прямого `equal` концевых дуг; ширина — последний щелчок или поле `sketch-param-slotWidth`).
   `sketch-cmd-dynamic-mirror` (переключатель; ось — выбранный отрезок): каждая нарисованная фигура сразу отражается
   инструментом `mirror` со связью, оригинал и отражение — один шаг истории. Формат детали не меняется.
+- **Взаимосвязи и слияние точек** (этап E4.3, `docs/modeling/SKETCH_EDIT_TOOLS.md`, п. 5): группа ленты «Взаимосвязи». `sketch-relation-add` открывает панель `sketch-relation-panel` с предложениями для выбора (`constraint-<тип>`, компонент `ConstraintProposals`; пока панель открыта, в панели выбора кнопок нет); `sketch-relation-list` — список взаимосвязей выбранных элементов (`relation-row-<k>`, `relation-check-<k>`, `sketch-relation-remove-checked`, `sketch-relation-remove-all`, `sketch-relation-close`); `sketch-relation-merge` (две выбранные точки) — инструмент ядра `merge-points`: вторая точка переезжает в первую и ставится `coincident`. Формат детали не меняется.
 - **Преобразования** (этап E3, `docs/modeling/SKETCH_TRANSFORM.md`): группа ленты «Преобразования» — режимы `sketch-cmd-move`,
   `sketch-cmd-copy`, `sketch-cmd-rotate`, `sketch-cmd-scale` с блоком параметров (`sketch-edit-command`): вектор числами
   (`sketch-param-xfDx`, `xfDy`) или двумя выбранными точками (`sketch-xf-vector-mode`), центр (`sketch-xf-center-mode`:

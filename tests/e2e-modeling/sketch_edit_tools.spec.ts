@@ -4,7 +4,11 @@
 //     the width (50 x 20: 1000 * d);
 //   - a circle is split at two clicks into two arcs, the region stays pi R^2;
 //   - Stretch Entities: the points inside a selection rectangle move by a vector, the width dimension
-//     follows (50 x 20, area 1000, volume 1000 * d) and the height 20 -> 30 gives 1500.
+//     follows (50 x 20, area 1000, volume 1000 * d) and the height 20 -> 30 gives 1500;
+//   - Merge points (ribbon group "Взаимосвязи"): an open contour with a gap of 6 in the left side has no
+//     region; after the merge the region is 40 x 20 = 800, the extrusion is 800 * d and follows the width;
+//   - the relations panel: proposals for a selection (the same test ids as in the selection panel, shown
+//     once), the list of relations of a selected side, "Удалить выбранные" and "Удалить все".
 // State is read through window.bendcoreSketchEditor / window.bendcorePartModeler; clicks go to sketch
 // coordinates.
 import { expect, test, Page } from '@playwright/test';
@@ -245,5 +249,117 @@ test('stretch refuses a relation that would break and says so; without relations
   s = await until(page, (e) => /снято связей/.test(e.message ?? ''));
   expect(s.message).toMatch(/снято связей/);
   expect(Math.abs(areas(s)[0] - 800)).toBeGreaterThan(1e-3);
+  await page.getByTestId('sketch-cancel').click();
+});
+
+/** A click with Shift held: adds to the selection. */
+async function shiftClick(page: Page, x: number, y: number) {
+  await page.keyboard.down('Shift');
+  await click(page, x, y);
+  await page.keyboard.up('Shift');
+}
+
+/** The three sides 0,0 -> 40,0 -> 40,20 -> 0,20 and the left side from (0,14) to (0,0): the corner (0,20) stays 6 away from (0,14). */
+async function gappedRectangle(page: Page) {
+  await page.getByTestId('tool-line').click();
+  await click(page, 0, 0);
+  await click(page, 40, 0.1);
+  await click(page, 40, 20);
+  await click(page, 0.1, 20);
+  await page.keyboard.press('Escape');
+  await click(page, 0, 14);
+  await click(page, 0, 0);
+  await page.keyboard.press('Escape');
+  await until(page, (e) => e.curves.length === 4);
+}
+
+test('merge points: the gap closes, the region is 40 x 20, the extrusion is 800 d and follows the width', async ({ page }) => {
+  const D = 10;
+  await gappedRectangle(page);
+  let s = await editor(page);
+  expect(s.regions ?? []).toHaveLength(0);
+  await page.getByTestId('tool-select').click();
+  await expect(page.getByTestId('sketch-relation-merge')).toBeDisabled();
+  await click(page, 0, 20);
+  await shiftClick(page, 0, 14);
+  s = await until(page, (e) => e.selection.length === 2);
+  expect(s.selection.every((k) => k.startsWith('p'))).toBe(true);
+  await expect(page.getByTestId('sketch-relation-merge')).toBeEnabled();
+  await page.getByTestId('sketch-relation-merge').click();
+  s = await until(page, (e) => (e.regions ?? []).length === 1);
+  expect(s.constraints.some((c) => c.type === 'coincident')).toBe(true);
+  expect(s.message).toMatch(/Точки объединены/);
+  await page.getByTestId('tool-dimension').click();
+  await dimension(page, [[20, 0]], [20, -8], '40');
+  await page.getByTestId('sketch-fit').click();
+  await dimension(page, [[40, 10]], [48, 10], '20');
+  s = await until(page, (e) => e.definition === 'fully-defined');
+  expect(Math.abs(areas(s)[0] - 800)).toBeLessThan(1e-6);
+
+  const sketchId = await extrude(page, D);
+  await expectVolume(page, 800 * D);
+  await editSketch(page, sketchId);
+  s = await editor(page);
+  await redimension(page, dimKey(s, 'distance', 40), '50');
+  s = await editor(page);
+  expect(Math.abs(areas(s)[0] - 1000)).toBeLessThan(1e-6);
+  await page.getByTestId('sketch-exit').click();
+  await expectVolume(page, 1000 * D);
+});
+
+test('merge points refuses the two ends of one side and leaves the sketch as it was', async ({ page }) => {
+  await rectangle(page, 40, 20);
+  await page.getByTestId('tool-select').click();
+  await click(page, 0, 0);
+  await shiftClick(page, 40, 0);
+  await until(page, (e) => e.selection.length === 2);
+  const before = await editor(page);
+  await page.getByTestId('sketch-relation-merge').click();
+  const s = await until(page, (e) => e.message !== null);
+  expect(s.message).toMatch(/одной кривой|one curve|collapse/i);
+  expect(s.constraints).toHaveLength(before.constraints.length);
+  expect(Math.abs(areas(s)[0] - 800)).toBeLessThan(1e-6);
+  await page.getByTestId('sketch-cancel').click();
+});
+
+test('relations panel: proposals appear once, the list follows the selected side, delete checked and delete all', async ({ page }) => {
+  await rectangle(page, 40, 20);
+  await page.getByTestId('tool-select').click();
+  await expect(page.getByTestId('sketch-relation-add')).toBeDisabled();
+  await click(page, 20, 0); // the bottom side
+  await until(page, (e) => e.selection.length === 1);
+  await expect(page.getByTestId('sketch-relation-add')).toBeEnabled();
+  // Proposals: in the selection panel; with the panel of the ribbon open they are shown there instead, never twice.
+  await expect(page.getByTestId('constraint-horizontal')).toHaveCount(1);
+  await page.getByTestId('sketch-relation-add').click();
+  await expect(page.getByTestId('sketch-relation-panel')).toHaveAttribute('data-mode', 'add');
+  await expect(page.getByTestId('constraint-horizontal')).toHaveCount(1);
+  await expect(page.getByTestId('sketch-relation-panel').getByTestId('constraint-horizontal')).toHaveCount(1);
+  await page.getByTestId('sketch-relation-add').click();
+  await expect(page.getByTestId('sketch-relation-panel')).toHaveCount(0);
+  await expect(page.getByTestId('sketch-selection').getByTestId('constraint-horizontal')).toHaveCount(1);
+
+  // The list: the relations of the side only (its horizontal and the width), fewer than all of the sketch.
+  const total = (await editor(page)).constraints.length;
+  await page.getByTestId('sketch-relation-list').click();
+  const rows = page.locator('[data-testid^="relation-row-"]');
+  await expect.poll(async () => rows.count()).toBeGreaterThanOrEqual(2);
+  const n = await rows.count();
+  expect(n).toBeLessThan(total);
+  const types = await rows.evaluateAll((els) => els.map((e) => e.getAttribute('data-type')));
+  expect(types).toContain('horizontal');
+  expect(types).toContain('distance');
+  // Delete the checked one.
+  await rows.first().locator('input[type="checkbox"]').check();
+  await page.getByTestId('sketch-relation-remove-checked').click();
+  await until(page, (e) => e.constraints.length === total - 1);
+  await expect.poll(async () => rows.count()).toBe(n - 1);
+  // Delete all of the side.
+  await page.getByTestId('sketch-relation-remove-all').click();
+  await until(page, (e) => e.constraints.length === total - n);
+  await expect.poll(async () => rows.count()).toBe(0);
+  await expect(page.getByTestId('sketch-relation-hint')).toBeVisible();
+  await page.getByTestId('sketch-relation-close').click();
+  await expect(page.getByTestId('sketch-relation-panel')).toHaveCount(0);
   await page.getByTestId('sketch-cancel').click();
 });

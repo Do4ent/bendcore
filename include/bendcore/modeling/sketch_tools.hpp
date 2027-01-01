@@ -161,6 +161,12 @@ Result<SketchEditResult> splitEntity(BoundSketch& sketch, SketchEntityId entity,
 Result<SketchEditResult> stretchPoints(BoundSketch& sketch, const std::vector<sketch2d::Id>& points, const Point2& vector,
                                        bool keepRelations = true);
 
+// Merges two sketch points: adds a coincident constraint between them. Before that the second point moves onto
+// the first one (`moved`), so the solver does not jump; when the second point is fixed (fixed flag or a Fix
+// constraint) the first one moves instead. Rejected (sketch unchanged) when both points are fixed, are already
+// coincident, or are two points of one curve. The new constraint is in `constraints`.
+Result<SketchEditResult> mergePoints(BoundSketch& sketch, sketch2d::Id first, sketch2d::Id second);
+
 // Fillet of the corner where lines `a` and `b` meet (shared end point, or two coincident end
 // points): tangent arc of `radius`, the lines are shortened to the tangent points. The corner
 // point stays as a "virtual sharp" constrained onto both lines, so dimensions to it survive.

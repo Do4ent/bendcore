@@ -207,6 +207,38 @@ export function constraintRefs(c: SketchConstraintDef): SketchRef[] {
   return out;
 }
 
+/**
+ * Numbers (1-based) of the constraints that belong to a selection: the constraint refers to a selected
+ * curve, to a selected point, or all its point operands are points of the selected curves (so the
+ * horizontal and the width of one side belong to it, the vertical of the neighbour side does not).
+ */
+export function constraintsOfSelection(data: SketchData, selection: SketchRef[]): number[] {
+  const entities = new Set<number>();
+  const points = new Set<number>();
+  const owned = new Set<number>();
+  for (const r of selection) {
+    if (r.kind === 'point') points.add(r.index);
+    else {
+      entities.add(r.id);
+      const g = data.geometry[r.id - 1];
+      if (g && !isGroupId(r.id)) for (const p of curvePoints(g)) owned.add(p);
+    }
+  }
+  const out: number[] = [];
+  data.constraints.forEach((c, i) => {
+    const refs = constraintRefs(c);
+    if (refs.length === 0) return;
+    const entityRefs = refs.filter((r): r is { kind: 'entity'; id: number } => r.kind === 'entity');
+    const pointRefs = refs.filter((r): r is { kind: 'point'; index: number } => r.kind === 'point');
+    const hit =
+      entityRefs.some((r) => entities.has(r.id)) ||
+      pointRefs.some((r) => points.has(r.index)) ||
+      (entityRefs.length === 0 && pointRefs.length > 0 && pointRefs.every((r) => owned.has(r.index)));
+    if (hit) out.push(i + 1);
+  });
+  return out;
+}
+
 /** Index of the fixed point at (0, 0) — the sketch origin — or -1. */
 export function originPoint(data: SketchData): number {
   return data.points.findIndex((p) => p.fixed && Number(p.x) === 0 && Number(p.y) === 0);

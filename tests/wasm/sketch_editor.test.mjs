@@ -808,3 +808,74 @@ describe('editSketch: split, stretch (docs/modeling/SKETCH_EDIT_TOOLS.md)', () =
     });
   });
 });
+
+describe('editSketch: merge-points (docs/modeling/SKETCH_EDIT_TOOLS.md)', () => {
+  const failed = (doc, sketch, tool, re) => {
+    try {
+      doc.editSketch('S', sketch, tool);
+    } catch (e) {
+      assert.match(e.detail ?? e.message, re, JSON.stringify(tool));
+      return;
+    }
+    assert.fail(`${JSON.stringify(tool)} must fail`);
+  };
+  // Rectangle 60 x 40 whose left side ends in the extra point 4 at (0.02, 40.01) instead of the corner 3 (0, 40):
+  // the contour is open by a gap of sqrt(0.02^2 + 0.01^2).
+  const gapped = () => {
+    const s = rectangle();
+    s.points.push({ x: '0.02', y: '40.01', fixed: false });
+    const left = s.geometry[3];
+    if (left.start === 3) left.start = 4;
+    else left.end = 4;
+    for (const c of s.constraints) {
+      if (c.type === 'vertical' && ((c.a === 3 && c.b === 0) || (c.a === 0 && c.b === 3))) {
+        if (c.a === 3) c.a = 4;
+        else c.b = 4;
+      }
+    }
+    return s;
+  };
+  const opens = (doc, sketch) => doc.solveSketch('S', sketch).profile.issues.filter((i) => i.kind === 'open-contour' || i.kind === 'OpenContour').length;
+
+  test('the gap in a corner: the contour is open, after the merge the region is 60 x 40 and it extrudes', () => {
+    withSketch(gapped(), (doc) => {
+      const s0 = doc.solveSketch('S', gapped()).sketch;
+      assert.equal(doc.solveSketch('S', s0).profile.regions.length, 0, 'open contour: no region');
+      assert.ok(doc.solveSketch('S', s0).profile.issues.length > 0);
+      const out = doc.editSketch('S', s0, { name: 'merge-points', points: [3, 4] });
+      assert.equal(out.constraints.length, 1);
+      const added = out.sketch.constraints[out.constraints[0] - 1];
+      assert.equal(added.type, 'coincident');
+      assert.deepEqual([added.a, added.b].sort(), [3, 4]);
+      const sol = doc.solveSketch('S', out.sketch);
+      assert.equal(sol.definition, 'fully-defined');
+      assert.equal(sol.profile.issues.length, 0);
+      close(sol.profile.regions[0].area, 2400, 1e-6, 'area');
+      assert.equal(out.sketch.points[4].x, '0');
+      assert.equal(out.sketch.points[4].y, '40');
+      // The dependent operation follows a size change: width 60 -> 80, 80 x 40 x 5 = 16000.
+      doc.editFeature('S', { sketch: out.sketch });
+      doc.addFeature({ type: 'Extrude', id: 'E', parameters: { distance: 5 }, links: { sketch: 'S' } });
+      doc.rebuild();
+      close(doc.properties('final').volume, 2400 * 5, 1e-3, 'volume');
+      const wider = structuredClone(out.sketch);
+      wider.constraints[4].value = '80';
+      doc.editFeature('S', { sketch: wider });
+      doc.rebuild();
+      close(doc.properties('final').volume, 3200 * 5, 1e-3, 'volume after the width change');
+    });
+  });
+
+  test('merge-points errors: count, unknown point, two ends of one curve, already coincident, conflicting constraints', () => {
+    withSketch(gapped(), (doc) => {
+      const s0 = doc.solveSketch('S', gapped()).sketch;
+      failed(doc, s0, { name: 'merge-points', points: [3] }, /exactly two/);
+      failed(doc, s0, { name: 'merge-points', points: [3, 9] }, /no sketch point 9/);
+      failed(doc, s0, { name: 'merge-points', points: [3, 3] }, /two different points/);
+      failed(doc, s0, { name: 'merge-points', points: [0, 1] }, /one curve/);
+      failed(doc, s0, { name: 'merge-points', points: [1, 4] }, /conflict/);
+      const out = doc.editSketch('S', s0, { name: 'merge-points', points: [3, 4] });
+      failed(doc, out.sketch, { name: 'merge-points', points: [4, 3] }, /already coincident/);
+    });
+  });
+});
