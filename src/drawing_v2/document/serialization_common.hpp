@@ -27,6 +27,8 @@ inline constexpr int kFmtManualCenters = 8;
 // Format version of the sections of level 2 (docs/drawing/SECTIONS_LEVEL2.md): one number for the whole stage, defined with the
 // document (DrawingDocument::kFmtSectionsStage); a merge takes the maximum of the free numbers.
 inline constexpr int kFmtSectionsStage = DrawingDocument::kFmtSectionsStage;
+// Format version of the free geometry of the sheet (W2-2, DrawingDocument::kFmtSheetShapes).
+inline constexpr int kFmtSheetShapes = DrawingDocument::kFmtSheetShapes;
 
 
 struct ParseFailure {

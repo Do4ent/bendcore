@@ -640,6 +640,34 @@ struct SectionHatchItem {
     std::string layer;    // empty - the hatching layer
 };
 
+// Free geometry of the sheet (W2-2, docs/drawing/SHEET_GEOMETRY.md): a line, a circle, an arc or a contour drawn by the designer.
+// Line types are the ones of GOST 2.303 that are a stamp on a path (no wavy, zigzag or open line).
+enum class SheetShapeKind {
+    Line,      // 2 points
+    Circle,    // 2 points: the centre and a point of the circle
+    Arc,       // 3 points: the centre, the start and a point on the ray of the end; counter-clockwise from the start to the ray
+    Polyline,  // 2 points or more (3 or more when closed)
+};
+const char* toString(SheetShapeKind kind) noexcept;
+
+// A point of a shape: free (`at` only) or bound to the model (`anchor`; `at` is then the offset in mm of the model in the view plane).
+struct ShapePoint {
+    std::optional<annotations::Anchor> anchor;
+    Point2 at;
+};
+
+struct SheetShapeItem {
+    std::string id;
+    // Empty: the shape is fixed on the sheet and the points are in mm of the sheet. Otherwise a view: the points are in mm of the model
+    // in the view plane (like CenterItem::free) and the shape follows the scale and the place of the view.
+    std::string view;
+    SheetShapeKind kind = SheetShapeKind::Line;
+    std::vector<ShapePoint> points;
+    bool closed = false;  // Polyline only
+    LineType lineType = LineType::SolidThin;
+    std::string layer;  // empty - the layer GEOMETRY
+};
+
 struct SheetDef {
     std::string id;
     SheetFormat format;
@@ -664,6 +692,8 @@ struct SheetDef {
     std::vector<AreaHatchItem> areaHatches;
     // v9: manual hatching of the figures of sections.
     std::vector<SectionHatchItem> sectionHatches;
+    // v10 (kFmtSheetShapes): free geometry of the sheet.
+    std::vector<SheetShapeItem> sheetShapes;
     // v5: общие допуски (ГОСТ 30893.1/.2): строка выводится в технических требованиях листа после
     // пунктов technicalRequirements; пусто — без строки.
     std::optional<annotations::GeneralTolerances> generalTolerances;
@@ -812,6 +842,8 @@ struct ComputedSheet {
         std::vector<std::size_t> regions;
     };
     std::vector<std::optional<SectionHatchResult>> sectionHatches;
+    // By SheetDef::sheetShapes: the points on the sheet (mm); nullopt - dangling (the reason is in UpdateReport::dangling).
+    std::vector<std::optional<std::vector<Point2>>> sheetShapes;
 };
 
 // Графа таблицы исполнений. Ключи: «designation» — обозначение исполнения; «dim:<лист>/<размер>»
@@ -923,7 +955,9 @@ public:
     // ViewDef::blackenBelow; later steps of the stage add their keys under the same number. One number for the whole stage;
     // a merge takes the maximum.
     static constexpr int kFmtSectionsStage = 9;
-    static constexpr int kFormatVersion = kFmtSectionsStage;
+    // W2-2 - free geometry of the sheet (SheetDef::sheetShapes, docs/drawing/SHEET_GEOMETRY.md). A merge takes the next free number.
+    static constexpr int kFmtSheetShapes = 10;
+    static constexpr int kFormatVersion = kFmtSheetShapes > kFmtSectionsStage ? kFmtSheetShapes : kFmtSectionsStage;
 
     // The main model, models()[0].
     ModelLink& model() { return models_.front(); }
