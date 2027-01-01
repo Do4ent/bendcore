@@ -568,6 +568,17 @@ Enter) и «плоскость под углом» (два щелчка, вто�
 сообщения ядра `kernel.msg.a1s23…a1s32`. Проверки: Jest `tools.test.tsx`, узловой `tests/wasm/drawing_sections.test.mjs` («broken section»),
 Playwright `tests/e2e-drawing/sections_level2.spec.ts`.
 
+### Вынесенное, наложенное и повёрнутое сечение (формат v9, A1d)
+
+Инструмент «Разрез»: поле «Изображение» (`section-figure`: «разрез», «сечение вынесенное», «сечение наложенное») и «Поворот, °»
+(`section-angle`) для сечений; поле «Сторона» относится к разрезу и вынесенному сечению без поворота. Наложенное и повёрнутое
+создаются вне проекционной связи (`freeSectionFrame`, без `side`). Панель выбранного вида-сечения (`sectionKind: 'slice'`): флажок
+`view-section-overlay` и поле `view-section-rotation` (`setView(..., {sectionOverlay})`, `{sectionRotation}`). Тексты:
+`drawing.sectionFigure*`, `drawing.sectionAngle*`, `drawing.sectionOverlay*`, `drawing.sectionRotation`,
+`drawing.done.slice|overlay|sectionOverlay|sectionRotation`; сообщения ядра `kernel.msg.a1s33`, `a1s34`. Проверки: Jest `tools.test.tsx`
+(«the figure of the tool»), узловой `tests/wasm/drawing_sections.test.mjs` («extracted, overlaid and turned sections»), Playwright
+`tests/e2e-drawing/sections_level2.spec.ts`.
+
 ### Подложка DXF
 
 «Виды → Подложка → Подложка DXF» открывает файл `.dxf`; ядро разбирает его

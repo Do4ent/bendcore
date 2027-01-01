@@ -368,6 +368,15 @@ struct ViewDef {
     // to the first, so the sight is the opposite one.
     std::vector<Point2> sectionPath;
     bool sectionFlip = false;
+    // Section with sectionKind = Slice (A1d, format v9; docs/drawing/SECTIONS_LEVEL2.md): an overlaid section - the figure is drawn on
+    // the marking view at the trace of the plane (the centre of the bounding box of the figure lies at the projection of planePoint
+    // onto markView), at the scale of that view, with a thin solid outline and hatching; no letter, no plane mark, no label.
+    // Excludes sectionPath, stepPoints, side, position and scale.
+    bool sectionOverlay = false;
+    // Section with sectionKind = Slice (A1d): the picture is turned counter-clockwise by this angle (degrees) - the roll of the view
+    // frame round the sight; the figure keeps its area, the sign "turned" (GOST 2.305, rotation sign) stands beside the label of an
+    // extracted section. Excludes sectionPath and side (a turned picture is not in projection relation).
+    double sectionRotation = 0.0;
     // Base/Projected: местные разрезы (ГОСТ 2.305, разд. 6) — замкнутые области в координатах
     // этого вида (мм модели) и глубина от ближайшей к наблюдателю точки модели.
     std::vector<views::LocalSection> localSections;

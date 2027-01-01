@@ -66,6 +66,8 @@ json viewToJson(const ViewDef& v) {
         jv["sectionPath"] = std::move(sp);
     }
     if (v.sectionFlip) jv["sectionFlip"] = true;  // v9 (kFmtSectionsStage)
+    if (v.sectionOverlay) jv["sectionOverlay"] = true;               // v9 (kFmtSectionsStage)
+    if (v.sectionRotation != 0.0) jv["sectionRotation"] = v.sectionRotation;  // v9 (kFmtSectionsStage)
     if (!v.stepPoints.empty()) {
         json sp = json::array();
         for (const Vec3& p : v.stepPoints) sp.push_back(vec(p));
@@ -194,6 +196,14 @@ ViewDef viewFromJson(const json& jv, int version) {
         if (jv.contains("sectionFlip")) {
             if (version < kFmtSectionsStage) fail("a broken section needs format version " + std::to_string(kFmtSectionsStage));
             v.sectionFlip = flag(jv, "sectionFlip", false);
+        }
+        if (jv.contains("sectionOverlay")) {
+            if (version < kFmtSectionsStage) fail("an overlaid section needs format version " + std::to_string(kFmtSectionsStage));
+            v.sectionOverlay = flag(jv, "sectionOverlay", false);
+        }
+        if (jv.contains("sectionRotation")) {
+            if (version < kFmtSectionsStage) fail("a turned section needs format version " + std::to_string(kFmtSectionsStage));
+            v.sectionRotation = num(jv, "sectionRotation", 0.0);
         }
         if (jv.contains("stepPoints")) {
             if (!jv.at("stepPoints").is_array()) fail("stepPoints must be an array");

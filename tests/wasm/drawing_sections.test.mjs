@@ -338,3 +338,90 @@ describe('broken section and section by a plane at an angle', () => {
     }
   });
 });
+
+// Extracted, overlaid and turned sections (A1d, format v9: sectionKind 'slice', sectionOverlay, sectionRotation). The top view of the
+// bracket is the marking view; the plane y = 0 (through the axis of the hole) is seen from the front.
+describe('extracted, overlaid and turned sections', () => {
+  function withTop() {
+    const d = kernel.createFromPart(partJson, { properties: PROPS });
+    d.addView('S1', { kind: 'base', standard: 'front' });
+    const T = d.addView('S1', { kind: 'projected', standard: 'top' });
+    return { d, T };
+  }
+  const viewOf = (d, id) => sheetOf(d).views.find((v) => v.id === id);
+  const pictureOf = (d, id) => d.sheetPicture('S1').views.find((v) => v.id === id);
+  const near = (a, b, tol = 1e-6) => Math.abs(a - b) < tol * Math.max(1, Math.abs(b));
+  const frontFrame = { toward: [0, -1, 0], right: [1, 0, 0] };
+
+  test('an extracted section keeps the figure of the cut, a turn keeps the area and swaps the bounds', () => {
+    const { d, T } = withTop();
+    try {
+      const cut = d.addView('S1', { kind: 'section', parent: T, markView: T, planePoint: [0, 0, 0], ...frontFrame });
+      const slice = d.addView('S1', { kind: 'section', parent: T, markView: T, planePoint: [0, 0, 0], sectionKind: 'slice', ...frontFrame });
+      assert.equal(viewOf(d, slice).sectionKind, 'slice');
+      assert.equal(viewOf(d, slice).sectionOverlay, false);
+      assert.equal(viewOf(d, slice).sectionRotation, 0);
+      assert.ok(near(viewOf(d, slice).sectionAreaMm2, viewOf(d, cut).sectionAreaMm2));
+      const b0 = pictureOf(d, slice).bounds;
+      d.setView('S1', slice, { sectionRotation: 90 });
+      assert.equal(viewOf(d, slice).sectionRotation, 90);
+      assert.ok(near(viewOf(d, slice).sectionAreaMm2, viewOf(d, cut).sectionAreaMm2), 'the area does not change');
+      const b1 = pictureOf(d, slice).bounds;
+      const w0 = b0.maxX - b0.minX, h0 = b0.maxY - b0.minY, w1 = b1.maxX - b1.minX, h1 = b1.maxY - b1.minY;
+      assert.ok(near(w1, h0, 1e-6) && near(h1, w0, 1e-6), `${w0}x${h0} -> ${w1}x${h1}`);
+      d.undo();
+      assert.equal(viewOf(d, slice).sectionRotation, 0, 'undo brings the turn back');
+      // The keys are saved only when set and read back.
+      const saved = JSON.parse(Buffer.from(d.save()).toString('utf8'));
+      const sv = saved.sheets[0].views.find((v) => v.id === slice);
+      assert.equal(sv.sectionKind, 'slice');
+      assert.equal('sectionRotation' in sv, false);
+      assert.equal('sectionOverlay' in sv, false);
+    } finally {
+      d.dispose();
+    }
+  });
+
+  test('an overlaid section lies at the trace of the plane at the scale of the view and takes no letter', () => {
+    const { d, T } = withTop();
+    try {
+      const S = d.addView('S1', { kind: 'section', parent: T, markView: T, planePoint: [30, 0, 0], sectionKind: 'slice', sectionOverlay: true, ...frontFrame });
+      const view = viewOf(d, S);
+      assert.equal(view.sectionOverlay, true);
+      assert.ok(view.sectionAreaMm2 > 0);
+      const top = pictureOf(d, T), pic = pictureOf(d, S);
+      assert.ok(near(pic.factor, top.factor), 'the scale of the marking view');
+      // The centre of the bounds of the figure = the projection of the plane point on the marking view (sheet mm).
+      const r = top.frame.right, u = top.frame.up, p = [30, 0, 0];
+      const x = top.anchor[0] + top.factor * (p[0] * r[0] + p[1] * r[1] + p[2] * r[2]);
+      const y = top.anchor[1] + top.factor * (p[0] * u[0] + p[1] * u[1] + p[2] * u[2]);
+      assert.ok(Math.abs(0.5 * (pic.bounds.minX + pic.bounds.maxX) - x) < 1e-6, `${0.5 * (pic.bounds.minX + pic.bounds.maxX)} vs ${x}`);
+      assert.ok(Math.abs(0.5 * (pic.bounds.minY + pic.bounds.maxY) - y) < 1e-6);
+      // No letter: a next extracted section is "A".
+      const E = d.addView('S1', { kind: 'section', parent: T, markView: T, planePoint: [0, 0, 0], sectionKind: 'slice', ...frontFrame });
+      assert.equal(pictureOf(d, E).label, 'А–А');
+      assert.equal(pictureOf(d, S).label, '', 'no label over an overlaid section');
+      // Switching the flag on an existing section and back; undo.
+      d.setView('S1', E, { sectionOverlay: true });
+      assert.equal(viewOf(d, E).sectionOverlay, true);
+      d.undo();
+      assert.equal(viewOf(d, E).sectionOverlay, false);
+    } finally {
+      d.dispose();
+    }
+  });
+
+  test('the errors are refused: a cut cannot be overlaid or turned, a turn stays within 360 degrees, no side', () => {
+    const { d, T } = withTop();
+    try {
+      kernelError(() => d.addView('S1', { kind: 'section', parent: T, markView: T, planePoint: [0, 0, 0], sectionOverlay: true, ...frontFrame }), 'InvalidInput');
+      kernelError(() => d.addView('S1', { kind: 'section', parent: T, markView: T, planePoint: [0, 0, 0], sectionKind: 'slice', sectionRotation: 400, ...frontFrame }), 'InvalidInput');
+      kernelError(() => d.addView('S1', { kind: 'section', parent: T, markView: T, side: 'leftOf', planePoint: [0, 0, 0], sectionKind: 'slice', sectionRotation: 90 }), 'InvalidInput');
+      kernelError(() => d.addView('S1', { kind: 'section', parent: T, markView: T, planePoint: [0, 0, 0], sectionKind: 'slice', sectionOverlay: true, scale: [2, 1], ...frontFrame }), 'InvalidInput');
+      kernelError(() => d.setView('S1', T, { sectionOverlay: true }), 'InvalidInput');
+      kernelError(() => d.setView('S1', T, { sectionRotation: 30 }), 'InvalidInput');
+    } finally {
+      d.dispose();
+    }
+  });
+});

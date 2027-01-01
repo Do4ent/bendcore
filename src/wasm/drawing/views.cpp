@@ -26,6 +26,13 @@ void sectionPathApply(dd::ViewDef& v, const json& j) {
     if (j.contains("sectionFlip")) v.sectionFlip = boolOr(j, "sectionFlip", false);
 }
 
+// A1d: an overlaid section (drawn on the marking view at the trace of the plane) and the turn of a section picture, degrees
+// counter-clockwise; both belong to a slice (sectionKind "slice") and are validated by the document.
+void sectionSliceApply(dd::ViewDef& v, const json& j) {
+    if (j.contains("sectionOverlay")) v.sectionOverlay = boolOr(j, "sectionOverlay", false);
+    if (j.contains("sectionRotation")) v.sectionRotation = numOr(j, "sectionRotation", 0.0);
+}
+
 // Orientation of a base view from a standard view name relative to the default front view.
 void orientBase(dd::ViewDef& v, const json& j) {
     if (j.contains("toward") || j.contains("right")) {
@@ -105,6 +112,7 @@ std::string addView(std::uint32_t handle, std::string sheetId, std::string text)
                     if (j.contains("axonometry")) v.axonometry = enumFrom(j.at("axonometry"), kAxo, "axonometry");
                     break;
                 case dd::ViewKind::Section: {
+                    sectionSliceApply(v, j);
                     if (j.contains("sectionPath")) {
                         // A1c: a broken section or a plane at an angle; the orientation comes from the path.
                         if (j.contains("stepPoints") && !j.at("stepPoints").empty()) throw InputError("sectionPath excludes stepPoints");
@@ -275,6 +283,10 @@ std::string setView(std::uint32_t handle, std::string sheetId, std::string viewI
             if (j.contains("sectionPath") || j.contains("sectionFlip")) {
                 if (v->kind != dd::ViewKind::Section) throw InputError("a section path belongs to a section view");
                 sectionPathApply(*v, j);
+            }
+            if (j.contains("sectionOverlay") || j.contains("sectionRotation")) {
+                if (v->kind != dd::ViewKind::Section) throw InputError("an overlaid or turned section belongs to a section view");
+                sectionSliceApply(*v, j);
             }
             if (j.contains("ribsUnhatched")) {
                 if (v->kind != dd::ViewKind::Section) throw InputError("ribs left unhatched belong to a section view");

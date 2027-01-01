@@ -79,6 +79,7 @@ Result<UpdateReport> DrawingDocument::update(const ModelSnapshot& model, ViewCac
         for (std::size_t si = 0; si < sheets_.size(); ++si) {
             for (const ViewDef& v : sheets_[si].views) {
                 if (v.kind != ViewKind::Section && v.kind != ViewKind::Detail && v.kind != ViewKind::Auxiliary) continue;
+                if (isOverlay(v)) continue;  // an overlaid section has no letter (A1d)
                 std::string l = v.letter;
                 while (l.empty()) {
                     std::string cand = designationLetter(next++);

@@ -43,6 +43,8 @@ json viewDefJson(const dd::ViewDef& v) {
         for (const dv::Point2& p : v.sectionPath) path.push_back(pointJson(p));
         j["sectionPath"] = path;
         j["sectionFlip"] = v.sectionFlip;
+        j["sectionOverlay"] = v.sectionOverlay;
+        j["sectionRotation"] = v.sectionRotation;
     }
     json ls = json::array();
     for (const vw::LocalSection& c : v.localSections) {

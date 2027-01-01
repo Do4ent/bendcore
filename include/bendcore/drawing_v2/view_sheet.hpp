@@ -68,6 +68,8 @@ struct RenderOptions {
     std::string symbolLayer = "SYMBOLS";
     double centerOvershoot = 3.0;  // выход осевых за контур, мм листа (ГОСТ 2.303: 2…5)
     double letterHeight = 7.0;     // буквы обозначений (ГОСТ 2.305: ≈ 2× цифр размеров 3,5)
+    // A1d: the visible outline is drawn solid thin (an overlaid section: GOST 2.305, sect. 7) instead of solid thick.
+    bool thinOutline = false;
 };
 
 // Создаёт слои вида (если их нет): VISIBLE 7, HIDDEN 1, THIN 3, CENTER 4, HATCH 8, SYMBOLS 2.

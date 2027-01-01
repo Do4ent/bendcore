@@ -149,6 +149,10 @@ export interface ViewInfo {
   /** Section by a path (format v9): the cutting line in the coordinates of markView, mm of the model; empty for the other sections. */
   sectionPath?: Point[];
   sectionFlip?: boolean;
+  /** Section (slice) drawn on its marking view at the trace of the plane, at the scale of that view (format v9). */
+  sectionOverlay?: boolean;
+  /** Section (slice): the picture turned counter-clockwise by this angle, degrees (format v9). */
+  sectionRotation?: number;
   /** Local sections of the view: boundary in view coordinates (model mm), depth from the front. */
   localSections: LocalSectionInfo[];
   /** Auxiliary view (GOST 2.305, 5.4-5.6): turned so that the parent's up is up on the sheet. */
@@ -697,6 +701,10 @@ export interface ViewSpec {
   sectionPath?: [number, number][];
   /** Section with sectionPath: walk the path from the last point to the first (the sight is the opposite one). */
   sectionFlip?: boolean;
+  /** section with sectionKind 'slice': draw the figure on the marking view at the trace of the plane (an overlaid section); no own position or scale. */
+  sectionOverlay?: boolean;
+  /** section with sectionKind 'slice': turn the picture counter-clockwise by this angle, degrees, -360...360 (not with a path or a side). */
+  sectionRotation?: number;
   /** auxiliary: arrow direction on the parent view, degrees from its x axis (or toward). */
   arrowAngle?: number;
   rotated?: boolean;
@@ -811,7 +819,7 @@ export class DrawingHandle {
   addView(sheet: string, spec: ViewSpec): string;
   removeView(sheet: string, view: string): string[];
   moveView(sheet: string, view: string, x: number, y: number): EditResult & { moved: string; group: boolean };
-  setView(sheet: string, view: string, changes: Partial<Pick<ViewSpec, 'scale' | 'position' | 'hidden' | 'centerLines' | 'autoBalloons' | 'detailRadius' | 'balloonLine' | 'bearings' | 'bearingSymbol' | 'fasteners' | 'springs' | 'rotated' | 'hatchMaterial' | 'blackenBelow' | 'ribsUnhatched' | 'sectionPath' | 'sectionFlip' | 'flatRotation' | 'flatFlip' | 'bendLines' | 'welds'>>): EditResult;
+  setView(sheet: string, view: string, changes: Partial<Pick<ViewSpec, 'scale' | 'position' | 'hidden' | 'centerLines' | 'autoBalloons' | 'detailRadius' | 'balloonLine' | 'bearings' | 'bearingSymbol' | 'fasteners' | 'springs' | 'rotated' | 'hatchMaterial' | 'blackenBelow' | 'ribsUnhatched' | 'sectionPath' | 'sectionFlip' | 'sectionOverlay' | 'sectionRotation' | 'flatRotation' | 'flatFlip' | 'bendLines' | 'welds'>>): EditResult;
   addDimension(
     sheet: string,
     view: string,

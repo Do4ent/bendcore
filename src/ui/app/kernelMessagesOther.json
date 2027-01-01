@@ -667,6 +667,7 @@
   "message\t{}OCCT warnings: {}": "occt-diagnostic",
   "message\t{}SimplifyResult rejected: {}": "occt-diagnostic",
   "InvalidInput\ta section by a path stands outside the projection relation": "js-api-contract",
+  "InvalidInput\tan overlaid or turned section belongs to a section view": "js-api-contract",
   "InvalidInput\ta section path belongs to a section view": "js-api-contract",
   "InvalidInput\tbroken plane mark: no segments": "api-contract",
   "InvalidInput\tbroken plane mark: stroke length must be 8..20 mm (GOST 2.303)": "api-contract",

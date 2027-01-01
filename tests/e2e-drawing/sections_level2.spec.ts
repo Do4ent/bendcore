@@ -28,7 +28,7 @@ interface EditorState {
   error: { code: string; message: string } | null;
   description: {
     sheets: {
-      views: { id: string; kind: string; sectionPath?: [number, number][]; sectionFlip?: boolean; blackenBelow?: number | null; ribsUnhatched?: boolean; sectionAreaMm2?: number; hatchedAreaMm2?: number; bounds?: { minX: number; minY: number; maxX: number; maxY: number } }[];
+      views: { id: string; kind: string; sectionKind?: string; sectionOverlay?: boolean; sectionRotation?: number; sectionPath?: [number, number][]; sectionFlip?: boolean; blackenBelow?: number | null; ribsUnhatched?: boolean; sectionAreaMm2?: number; hatchedAreaMm2?: number; bounds?: { minX: number; minY: number; maxX: number; maxY: number } }[];
       sectionHatches: SectionHatch[];
       computedScale: { ratio: [number, number] };
     }[];
@@ -210,4 +210,68 @@ test('broken section and section by a plane at an angle: created from the tool, 
   expect((await sheet(page)).views[2].sectionFlip ?? false).toBe(false);
   // The ribs flag is not offered for a view with a path.
   await expect(page.getByTestId('view-ribs-unhatched')).toHaveCount(0);
+});
+
+// A1d: an extracted, an overlaid and a turned cross-section from the tool "Разрез" (the field "Изображение" and the turn), the flags in
+// the panel of the view, undo. The overlaid figure lies on the front view at the trace of the plane, at its scale, without a letter.
+test('extracted, overlaid and turned cross-sections: created from the tool, changed in the panel, undone', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByTestId('status')).toContainText('Откройте документ', { timeout: 120_000 });
+  await page.getByTestId('open-model').setInputFiles(bracket);
+  await expect(page.getByTestId('sheet-svg').locator('svg')).toHaveCount(1);
+  await page.getByTestId('add-base').click();
+  await expect(page.getByTestId('view-V1')).toHaveCount(1);
+  // The layout moves when a view joins the projection group: the front view is measured again before every click.
+  const at = async (dx: number, dy: number) => {
+    const sh = await sheet(page);
+    const front = sh.views[0].bounds!;
+    const k = sh.computedScale.ratio[0] / sh.computedScale.ratio[1];
+    return screenOf(page, [front.minX + dx * k, front.minY + dy * k]);
+  };
+
+  // An extracted cross-section: plane x = 30 from a click in the front view; the free orientation is not needed, the side stays.
+  await page.getByTestId('tool-section').click();
+  await page.getByTestId('section-figure').selectOption('slice');
+  const c1 = await at(30, 4);
+  await page.mouse.click(c1.x, c1.y);
+  await expect(page.getByTestId('status')).toContainText('Вынесенное сечение добавлено');
+  await expectNoError(page);
+  let views = (await sheet(page)).views as Array<Record<string, unknown>>;
+  expect(views).toHaveLength(2);
+  expect(views[1].sectionKind).toBe('slice');
+  expect(views[1].sectionAreaMm2 as number).toBeGreaterThan(0);
+
+  // An overlaid one from the same tool: stands outside the projection relation, no letter, at the scale of the front view.
+  await page.getByTestId('section-figure').selectOption('overlay');
+  const c2 = await at(20, 4);
+  await page.mouse.click(c2.x, c2.y);
+  await expect(page.getByTestId('status')).toContainText('Наложенное сечение добавлено');
+  await expectNoError(page);
+  views = (await sheet(page)).views as Array<Record<string, unknown>>;
+  expect(views).toHaveLength(3);
+  expect(views[2].sectionOverlay).toBe(true);
+
+  // A turned extracted one: the turn field of the tool.
+  await page.getByTestId('section-figure').selectOption('slice');
+  await page.getByTestId('section-angle').fill('90');
+  const c3 = await at(40, 4);
+  await page.mouse.click(c3.x, c3.y);
+  await expect(page.getByTestId('status')).toContainText('Вынесенное сечение добавлено');
+  await expectNoError(page);
+  views = (await sheet(page)).views as Array<Record<string, unknown>>;
+  expect(views).toHaveLength(4);
+  expect(views[3].sectionRotation).toBe(90);
+
+  // The panel of the extracted section: the overlay flag and the turn; both are undone.
+  await page.getByTestId('tool-select').click();
+  await page.getByTestId('view-list').locator('li').nth(3).click();
+  await expect(page.getByTestId('view-section-overlay')).not.toBeChecked();
+  await page.getByTestId('view-section-rotation').fill('30');
+  await expect(page.getByTestId('status')).toContainText('Поворот сечения изменён');
+  await expectNoError(page);
+  expect(((await sheet(page)).views as Array<Record<string, unknown>>)[3].sectionRotation).toBe(30);
+  await page.getByTestId('tool-select').click();
+  await page.locator('body').press('Control+z');
+  await expect(page.getByTestId('status')).toContainText('Отменено');
+  expect(((await sheet(page)).views as Array<Record<string, unknown>>)[3].sectionRotation).toBe(90);
 });

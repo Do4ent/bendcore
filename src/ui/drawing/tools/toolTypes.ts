@@ -29,6 +29,10 @@ export interface ToolParams {
   sectionMode: 'simple' | 'stepped' | 'broken' | 'angled';
   /** Section by a path (broken, at an angle): walk the path from the last point to the first. */
   sectionFlip: boolean;
+  /** Section tool figure: a section (cut), an extracted section (slice) or an overlaid section (A1d). */
+  sectionFigure: 'cut' | 'slice' | 'overlay';
+  /** Turn of an extracted or overlaid section, degrees counter-clockwise (text of the field). */
+  sectionAngle: string;
   localDepth: string;
   localSpline: boolean;
   threadTol: string;
@@ -70,6 +74,8 @@ export function defaultToolParams(datumDefault: string): ToolParams {
     sectionSide: 'leftOf',
     sectionMode: 'simple',
     sectionFlip: false,
+    sectionFigure: 'cut',
+    sectionAngle: '0',
     localDepth: '10',
     localSpline: false,
     threadTol: '6H',

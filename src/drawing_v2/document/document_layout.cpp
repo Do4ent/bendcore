@@ -39,7 +39,7 @@ Status DrawingDocument::updateLayout(UpdateCtx& u, SheetCtx& c) {
     // Лист без главного вида (только развёртки) размещает виды в области группы целиком.
     anyGroup = std::any_of(sd.views.begin(), sd.views.end(), [](const ViewDef& v) { return isGroupView(v); });
     hasSecondary = false;
-    for (const ViewDef& v : sd.views) hasSecondary = hasSecondary || (!isGroupView(v) && anyGroup);
+    for (const ViewDef& v : sd.views) hasSecondary = hasSecondary || (!isGroupView(v) && !isOverlay(v) && anyGroup);
     const double groupTableRoom = si == 0 && group_ ? annotations::groupTableHeight(group_->table, groupTableOptions(style.font)) : 0.0;
     reg = computeRegions(cs.sheet, sd, settings_, hasSecondary, style, groupTableRoom, tablesHeight);
     if (!reg.group.valid()) return invalid("sheet '" + sd.id + "': no room for views on the sheet");
@@ -86,7 +86,7 @@ Status DrawingDocument::updateLayout(UpdateCtx& u, SheetCtx& c) {
     // заданный (или масштаб листа). Явный масштаб не уменьшается и без положения; выход за
     // ячейку, перекрытие видов, основной надписи и рамки — предупреждения (проверка ниже).
     for (const ViewDef& v : sd.views)
-        if (!isGroupView(v)) secondary.push_back(&v);
+        if (!isGroupView(v) && !isOverlay(v)) secondary.push_back(&v);
     if (!secondary.empty()) {
         Rect2 area = reg.secondary.valid() && anyGroup ? reg.secondary : reg.group;
         std::size_t cells = 0;
@@ -144,6 +144,28 @@ Status DrawingDocument::updateLayout(UpdateCtx& u, SheetCtx& c) {
             secScale[v.id] = {chosen.value() * factor, chosen};
             secAnchor[v.id] = anchorForCenter(pv, chosen.value() * factor, c, room);
         }
+    }
+    // A1d: overlaid sections - the scale of the marking view, the centre of the figure (the middle of its bounding box) at the trace
+    // of the plane: the projection of the plane point onto the marking view. They come after their views are placed.
+    for (const ViewDef& v : sd.views) {
+        if (!isOverlay(v)) continue;
+        const ProjectedView& pv = projected[v.id];
+        const ProjectedView& mark = projected.at(v.markView);
+        double scale = 1.0;
+        ScaleRatio ratio = pg.scale;
+        Point2 anchor{0, 0};
+        const auto markDef = std::find_if(sd.views.begin(), sd.views.end(), [&](const ViewDef& w) { return w.id == v.markView; });
+        if (isGroupView(*markDef)) {
+            scale = pg.scale.value();
+            anchor = pg.anchors.at(v.markView);
+        } else {
+            scale = secScale.at(v.markView).first;
+            ratio = secScale.at(v.markView).second;
+            anchor = secAnchor.at(v.markView);
+        }
+        const Point2 trace = SheetView{mark, scale, anchor}.toSheet(mark.frame.project(v.planePoint));
+        secScale[v.id] = {scale, ratio};
+        secAnchor[v.id] = anchorForCenter(pv, scale, trace, 0.0);
     }
     return std::monostate{};
 }
