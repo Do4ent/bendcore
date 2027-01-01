@@ -343,6 +343,18 @@ Result<int> renderSteppedPlaneMark(Drawing& drawing, const SheetView& parent,
                                    const std::vector<CuttingPlane>& planes, const std::string& letter,
                                    double strokeLen = 12.0, const RenderOptions& options = {});
 
+// Mark of a broken section or of a section by a plane at an angle (A1c; GOST 2.305-2008, sect. 6; the clause is not verified):
+// `segments` are from brokenSectionSegments (coordinates of the marking view `parent`). The ends get what renderCuttingPlaneMark
+// gives (stroke outside the bounds of the marking view, arrow of the sight of the end segment, letter); at each bend there is a
+// stroke along both adjoining segments, strokeLen long, or half of the segment when that is shorter (not below 8 mm, the limit of an open-line stroke; no steps, unlike
+// renderSteppedPlaneMark). Returns the number of the marks made (two ends and two strokes per bend).
+Result<int> renderBrokenPlaneMark(Drawing& drawing, const SheetView& parent, const std::vector<BrokenSegment>& segments,
+                                  const std::string& letter, double strokeLen = 12.0, const RenderOptions& options = {});
+
+// Centre marks and axes of a broken section: findCenterGeometry of every segment on the remainder of its strip, moved into the common
+// picture (SectionSegment::shiftX). Pitch-circle members are renumbered.
+Result<CenterGeometry> brokenCenterGeometry(const SectionView& section, double minSweepRad = 3.141592653589793);
+
 // Обозначение выносного элемента на виде parent: окружность сплошной тонкой линией,
 // линия-выноска с полкой и буквой (ГОСТ 2.305, разд. 8).
 Status renderDetailMark(Drawing& drawing, const SheetView& parent, Point2 center, double radius,

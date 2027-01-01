@@ -361,6 +361,13 @@ struct ViewDef {
     // Section: ступенчатый разрез (ГОСТ 2.305, разд. 6) — ещё точки плоскостей, параллельных
     // первой (planePoint); уступы — посередине между соседними точками вдоль следа на markView.
     std::vector<views::Vec3> stepPoints;
+    // Section (A1c, format v9, docs/drawing/SECTIONS_LEVEL2.md): the cutting line as a polyline in the coordinates of markView (mm of
+    // the model). Two points - one plane at any angle to the axes of the marking view; three and more - a broken section
+    // (views::brokenSectionShape). The orientation of the section comes from the path (toward/right/side/planePoint are not used;
+    // the view stands outside the projection relation); it excludes stepPoints. sectionFlip walks the path from the last point
+    // to the first, so the sight is the opposite one.
+    std::vector<Point2> sectionPath;
+    bool sectionFlip = false;
     // Base/Projected: местные разрезы (ГОСТ 2.305, разд. 6) — замкнутые области в координатах
     // этого вида (мм модели) и глубина от ближайшей к наблюдателю точки модели.
     std::vector<views::LocalSection> localSections;

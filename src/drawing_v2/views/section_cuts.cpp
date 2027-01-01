@@ -557,6 +557,48 @@ Result<SectionView> steppedSectionShape(const kernel::Shape& shape, const ViewFr
     }
 }
 
+namespace detail {
+
+// One strip of a broken section (A1c): the viewer side of the plane and, beyond each bound, the half-space that is cut away
+// (its wall is not drawn, so the strip shows no edge where it was cut off).
+Result<SectionView> stripSection(const kernel::Shape& shape, const ViewFrame& frame, const CuttingPlane& plane,
+                                 const std::vector<StripBound>& bounds, SectionKind kind, const HlrOptions& options,
+                                 const SectionParts& parts) {
+    using R = Result<SectionView>;
+    if (shape.isNull()) return R::failure(ErrorCode::InvalidInput, "section: shape is null");
+    if (!(length(plane.sight) > 1e-12) || !std::isfinite(length(plane.point)))
+        return R::failure(ErrorCode::InvalidInput, "section: invalid cutting plane");
+    const Vec3 n = unit3(plane.sight);
+    if (auto st = checkSight(frame, n); !st) return st.error();
+    auto ext = extentOf(shape, plane.point);
+    if (!ext) return ext.error();
+    double L = ext.value().L;
+    for (const StripBound& b : bounds)
+        L = std::max(L, length(b.point - ext.value().center) + length(ext.value().hi - ext.value().lo) + 10.0);
+    try {
+        const Vec3 xv = frame.right;
+        const Vec3 yv = cross(-1.0 * n, xv);
+        BRepPrimAPI_MakeBox mb = viewerBox(plane.point - L * xv - L * yv, n, xv, 2 * L, 2 * L, L);
+        CutSpec spec;
+        spec.tools.push_back({mb.Shape(), {mb.BottomFace()}, {}});
+        for (const StripBound& b : bounds) {
+            const Vec3 out = unit3(b.outward);
+            // Any direction across the outward normal will do for the box axes: the box is 2L wide both ways.
+            const Vec3 xb = std::abs(out.z) < 0.9 ? unit3(cross(out, Vec3{0, 0, 1})) : unit3(cross(out, Vec3{1, 0, 0}));
+            const Vec3 yb = cross(out, xb);
+            const gp_Ax2 ax(pnt(b.point - L * xb - L * yb), dir(out), dir(xb));
+            BRepPrimAPI_MakeBox cutBox(ax, 2 * L, 2 * L, L);
+            cutBox.Build();
+            spec.tools.push_back({cutBox.Shape(), {}, {cutBox.BottomFace()}});
+        }
+        return cutAndProject(shape, frame, spec, kind, options, parts);
+    } catch (const Standard_Failure& f) {
+        return R::failure(ErrorCode::OperationFailed, std::string("broken section: OCCT failure: ") + f.what());
+    }
+}
+
+}  // namespace detail
+
 Result<double> frontExtent(const kernel::Shape& shape, const ViewFrame& frame) {
     using R = Result<double>;
     if (shape.isNull()) return R::failure(ErrorCode::InvalidInput, "front extent: shape is null");

@@ -251,6 +251,31 @@ describe('tools of the sheet clicks', () => {
     expect(TOOLS.localSection.usesOutline?.(simple.ctx.params)).toBe(true);
   });
 
+  test('section: the broken mode collects the points and creates a section by a path, the angled mode on the second click', () => {
+    const picture = { views: [view] } as unknown as SheetPicture;
+    const broken = context({ picture, params: { ...defaultToolParams('A'), sectionMode: 'broken', sectionFlip: true }, outline: { points: [[110, 120], [112, 130]], closed: false } });
+    TOOLS.section.onEnter?.(broken.ctx);
+    expect(broken.calls).toEqual([]);
+    expect(broken.messages).toEqual([translate('en', 'drawing.sectionBrokenHint')]);
+    const done = context({ picture, params: { ...defaultToolParams('A'), sectionMode: 'broken', sectionFlip: true }, outline: { points: [[110, 120], [112, 130], [115, 121]], closed: false } });
+    TOOLS.section.onEnter?.(done.ctx);
+    expect(done.calls[0].method).toBe('addView');
+    const spec = done.calls[0].args[1] as { sectionPath: number[][]; sectionFlip?: boolean; side?: string };
+    expect(spec).toMatchObject({ kind: 'section', parent: 'V1', markView: 'V1', sectionFlip: true });
+    expect(spec.sectionPath).toHaveLength(3);
+    expect(spec.side).toBeUndefined();
+    const outlines: unknown[] = [];
+    const first = context({ picture, params: { ...defaultToolParams('A'), sectionMode: 'angled' }, setOutline: (o) => outlines.push(o) });
+    TOOLS.section.onSheetClick?.(first.ctx, [110, 120], view);
+    expect(first.calls).toEqual([]);
+    expect(outlines).toEqual([{ points: [[110, 120]], closed: false }]);
+    const second = context({ picture, params: { ...defaultToolParams('A'), sectionMode: 'angled' }, outline: { points: [[110, 120]], closed: false } });
+    TOOLS.section.onSheetClick?.(second.ctx, [118, 128], view);
+    expect(second.calls[0].method).toBe('addView');
+    expect((second.calls[0].args[1] as { sectionPath: number[][] }).sectionPath).toHaveLength(2);
+    expect(TOOLS.section.usesOutline?.(second.ctx.params)).toBe(true);
+  });
+
   test('local section: fewer than three points are refused with the help text', () => {
     const picture = { views: [view] } as unknown as SheetPicture;
     const { ctx, calls, messages } = context({ picture, outline: { points: [[110, 120]], closed: false } });

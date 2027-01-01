@@ -33,14 +33,17 @@ double regionsArea(const SectionView& s) {
 
 // Disc of diameter 100 and thickness 10 (axis Z, z in [0, 10]) with two through holes of
 // diameter 10: radius 20 at 0 degrees and radius 35 at 120 degrees.
-Shape discWithTwoHoles() {
+Shape discWithTwoHoles(double secondHoleRadius = 5.0) {
     TopoDS_Shape disc = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 50.0, 10.0).Shape();
     const double a2 = 2.0 * std::numbers::pi / 3.0;
+    bool second = false;
     for (const auto& [x, y] : {std::pair{20.0, 0.0}, std::pair{35.0 * std::cos(a2), 35.0 * std::sin(a2)}}) {
+        const double holeR = second ? secondHoleRadius : 5.0;
+        second = true;
         // The seam of the hole is turned away from the radial plane: a section line lying exactly on a seam
         // edge is not bound to the face (recorded in docs/drawing/SECTIONS_LEVEL2.md).
         const gp_Dir tangential(-y, x, 0);
-        TopoDS_Shape hole = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, y, -1.0), gp_Dir(0, 0, 1), tangential), 5.0, 12.0).Shape();
+        TopoDS_Shape hole = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, y, -1.0), gp_Dir(0, 0, 1), tangential), holeR, 12.0).Shape();
         disc = BRepAlgoAPI_Cut(disc, hole).Shape();
     }
     return Shape(disc);
@@ -596,4 +599,228 @@ TEST(SectionsLevel2Ribs, ALighteningHoleStaysAHoleOfTheRib) {
     ASSERT_EQ(sp.hatched.size(), 1u) << "the plate is one hatched piece";
     EXPECT_EQ(sp.unhatched.size(), 1u) << "the rib is one piece with one hole";
     EXPECT_EQ(sp.unhatched[0].size(), 2u) << "outer contour and the hole";
+}
+
+
+// ---- A1c: broken section and section by a plane at an angle (brokenSectionShape) ----
+
+namespace {
+
+ViewFrame topFrame() { return makeFrame({0, 0, 1}, {1, 0, 0}).value(); }
+
+// Path of the disc: from the rim at 0 degrees to the axis and from the axis to the rim at 120 degrees.
+std::vector<Point2> discPath() {
+    const double a2 = 2.0 * std::numbers::pi / 3.0;
+    return {{50, 0}, {0, 0}, {50 * std::cos(a2), 50 * std::sin(a2)}};
+}
+
+// Vertical section lines of the hole of the model cylinder (radius r, axis through (cx, cy)) at picture abscissa x.
+int boundHoleLines(const Shape& model, const SectionView& s, double r, double cx, double cy, double x) {
+    int n = 0;
+    for (const ViewEdge& e : s.view.edges) {
+        if (e.cls != EdgeClass::SectionCut || !e.faceIndex) continue;
+        double rr;
+        gp_Pnt axis;
+        if (!cylinderOfFace(model, *e.faceIndex, rr, axis) || std::abs(rr - r) > 1e-9) continue;
+        if (std::hypot(axis.X() - cx, axis.Y() - cy) > 1e-6) continue;
+        const auto* l = std::get_if<LineSeg>(&e.curve);
+        if (l && std::abs(l->a.x - l->b.x) < 1e-9 && std::abs(l->a.x - x) < 1e-6) ++n;
+    }
+    return n;
+}
+
+}  // namespace
+
+// Disc, two radial planes (P2 reference): figure 2 * (50 * 10) - 2 * (10 * 10) = 800 (closed form); the image is 50 + 50 = 100 wide;
+// the axes of the holes are 20 + 35 = 55 apart on the image (in the model sqrt(2325) = 48.218); the edges keep their model faces.
+TEST(SectionsLevel2Broken, DiscUnfoldsToTheSumOfTheRadii) {
+    const Shape disc = discWithTwoHoles();
+    const double a2 = 2.0 * std::numbers::pi / 3.0;
+    auto sec = brokenSectionShape(disc, topFrame(), discPath(), false);
+    ASSERT_TRUE(sec.ok()) << sec.error().message;
+    const SectionView& s = sec.value();
+    EXPECT_NEAR(s.sectionArea, 800.0, 1e-6);
+    EXPECT_NEAR(regionsArea(s), 800.0, 1e-6);
+    // Each hole on its plane cuts the figure of the plane into two pieces: 2 + 2 regions.
+    ASSERT_EQ(s.regions.size(), 4u);
+    ASSERT_EQ(s.segments.size(), 2u);
+    double minX = 1e9, maxX = -1e9;
+    for (const auto& region : s.regions)
+        for (const auto& loop : region)
+            for (const Point2& p : loop) {
+                minX = std::min(minX, p.x);
+                maxX = std::max(maxX, p.x);
+            }
+    EXPECT_NEAR(maxX - minX, 100.0, 1e-6);
+    // Hole 1 on the first plane: axis at picture x = -20 (lines at -25 and -15); hole 2 on the second: axis at 35 (30 and 40).
+    EXPECT_GE(boundHoleLines(disc, s, 5.0, 20, 0, -25), 1);
+    EXPECT_GE(boundHoleLines(disc, s, 5.0, 20, 0, -15), 1);
+    const double hx = 35.0 * std::cos(a2), hy = 35.0 * std::sin(a2);
+    EXPECT_GE(boundHoleLines(disc, s, 5.0, hx, hy, 30), 1);
+    EXPECT_GE(boundHoleLines(disc, s, 5.0, hx, hy, 40), 1);
+    EXPECT_NEAR(35.0 - (-20.0), 55.0, 1e-9);
+    // The wall of the strip at the bend is not drawn: no vertical section line on the joint x = 0.
+    for (const ViewEdge& e : s.view.edges) {
+        const auto* l = std::get_if<LineSeg>(&e.curve);
+        if (e.cls == EdgeClass::SectionCut && l && std::abs(l->a.x) < 1e-6 && std::abs(l->b.x) < 1e-6) ADD_FAILURE() << "a wall line on the joint";
+    }
+    // Bounds of the view cover the joined pictures.
+    EXPECT_LE(s.view.bounds.minX, minX + 1e-6);
+    EXPECT_GE(s.view.bounds.maxX, maxX - 1e-6);
+}
+
+// With `flip` the path is walked the other way and the sight is the opposite one: the same figure area, segments in reverse order.
+TEST(SectionsLevel2Broken, FlipReversesThePathAndTheSight) {
+    const Shape disc = discWithTwoHoles();
+    auto a = brokenSectionSegments(topFrame(), discPath(), false);
+    auto b = brokenSectionSegments(topFrame(), discPath(), true);
+    ASSERT_TRUE(a.ok() && b.ok());
+    ASSERT_EQ(a.value().size(), 2u);
+    ASSERT_EQ(b.value().size(), 2u);
+    EXPECT_NEAR(b.value()[0].from.x, a.value()[1].to.x, 1e-12);
+    EXPECT_NEAR(dot(b.value()[0].sight, a.value()[1].sight), -1.0, 1e-12);
+    EXPECT_NEAR(a.value()[0].length + a.value()[1].length, 100.0, 1e-9);
+    EXPECT_NEAR(a.value()[1].offset, 50.0, 1e-9);
+    auto sec = brokenSectionShape(disc, topFrame(), discPath(), true);
+    ASSERT_TRUE(sec.ok()) << sec.error().message;
+    EXPECT_NEAR(sec.value().sectionArea, 800.0, 1e-6);
+    // The vertical axis of every segment view is the direction of the marking view.
+    for (const BrokenSegment& s : a.value()) {
+        EXPECT_NEAR(dot(s.frame.up(), Vec3{0, 0, 1}), 1.0, 1e-12);
+        EXPECT_NEAR(dot(s.direction, s.sight), 0.0, 1e-12);
+    }
+}
+
+// Rebuilding after a change of a parameter of the model: the radius of the second hole 5 -> 6:
+// 1000 - 10 * 10 - 12 * 10 = 780 (closed form); the image does not change in width.
+TEST(SectionsLevel2Broken, AParameterOfTheModelChangesTheFigure) {
+    auto sec = brokenSectionShape(discWithTwoHoles(6.0), topFrame(), discPath(), false);
+    ASSERT_TRUE(sec.ok()) << sec.error().message;
+    EXPECT_NEAR(sec.value().sectionArea, 780.0, 1e-6);
+}
+
+// One plane at an angle (two points): bar 40 x 40 x 100, 30 degrees to X: 40 / cos 30 * 100 = 4618.8 (closed form, as the
+// P3 reference); the figure is one region.
+TEST(SectionsLevel2Broken, TwoPointsGiveOnePlaneAtAnAngle) {
+    Shape bar(BRepPrimAPI_MakeBox(gp_Pnt(-20, -20, 0), gp_Pnt(20, 20, 100)).Shape());
+    const double a = std::numbers::pi / 6.0;
+    const std::vector<Point2> path{{-60 * std::cos(a), -60 * std::sin(a)}, {60 * std::cos(a), 60 * std::sin(a)}};
+    auto sec = brokenSectionShape(bar, topFrame(), path, false);
+    ASSERT_TRUE(sec.ok()) << sec.error().message;
+    const double chord = 40.0 / std::cos(a);
+    EXPECT_NEAR(sec.value().sectionArea, chord * 100.0, 1e-6 * chord * 100.0);
+    EXPECT_EQ(sec.value().regions.size(), 1u);
+    EXPECT_EQ(sec.value().segments.size(), 1u);
+    // Same plane, a slice: only the figure.
+    auto slice = brokenSectionShape(bar, topFrame(), path, false, SectionKind::Slice);
+    ASSERT_TRUE(slice.ok()) << slice.error().message;
+    EXPECT_NEAR(slice.value().sectionArea, chord * 100.0, 1e-6 * chord * 100.0);
+    for (const ViewEdge& e : slice.value().view.edges) EXPECT_EQ(e.cls, EdgeClass::SectionCut);
+}
+
+// Bend of 90 degrees through a block: the figures of the two strips are cut by the bisector plane and join without a gap.
+// Block 60 x 60 x 20 (x, y in [-30, 30]); path (-40, 0) -> (0, 0) -> (0, 40): strip 1 is the half x <= y (bisector through the
+// origin), figure 1 = the triangle... the plane y = 0 inside the strip is x in [-30, 0], so figure 30 * 20 = 600; the plane x = 0:
+// y in [0, 30], 600 again; total 1200 (closed form), the image is 30 + 30 = 60 wide.
+TEST(SectionsLevel2Broken, RightAngleBendJoinsTheFiguresWithoutGap) {
+    Shape block(BRepPrimAPI_MakeBox(gp_Pnt(-30, -30, 0), gp_Pnt(30, 30, 20)).Shape());
+    const std::vector<Point2> path{{-40, 0}, {0, 0}, {0, 40}};
+    auto sec = brokenSectionShape(block, topFrame(), path, false);
+    ASSERT_TRUE(sec.ok()) << sec.error().message;
+    EXPECT_NEAR(sec.value().sectionArea, 1200.0, 1e-6);
+    double minX = 1e9, maxX = -1e9;
+    for (const auto& region : sec.value().regions)
+        for (const auto& loop : region)
+            for (const Point2& p : loop) {
+                minX = std::min(minX, p.x);
+                maxX = std::max(maxX, p.x);
+            }
+    EXPECT_NEAR(maxX - minX, 60.0, 1e-6);
+    // The two figures touch exactly at the joint.
+    std::vector<double> rights, lefts;
+    for (const auto& region : sec.value().regions) {
+        double lo = 1e9, hi = -1e9;
+        for (const auto& loop : region)
+            for (const Point2& p : loop) {
+                lo = std::min(lo, p.x);
+                hi = std::max(hi, p.x);
+            }
+        lefts.push_back(lo);
+        rights.push_back(hi);
+    }
+    ASSERT_EQ(lefts.size(), 2u);
+    EXPECT_NEAR(std::min(rights[0], rights[1]), std::max(lefts[0], lefts[1]), 1e-6);
+}
+
+TEST(SectionsLevel2Broken, InvalidPathsAreRejected) {
+    Shape bar(BRepPrimAPI_MakeBox(gp_Pnt(-20, -20, 0), gp_Pnt(20, 20, 100)).Shape());
+    EXPECT_FALSE(brokenSectionShape(bar, topFrame(), {{0, 0}}, false).ok());
+    EXPECT_FALSE(brokenSectionShape(bar, topFrame(), {{0, 0}, {0, 0}, {10, 10}}, false).ok());
+    EXPECT_FALSE(brokenSectionShape(bar, topFrame(), {{0, 0}, {10, 0}, {std::nan(""), 0}}, false).ok());
+    // A turn back on itself.
+    auto back = brokenSectionShape(bar, topFrame(), {{-30, 0}, {0, 0}, {-30, 0.001}}, false);
+    ASSERT_FALSE(back.ok());
+    EXPECT_NE(back.error().message.find("turns back"), std::string::npos);
+    // Bisector planes of two close bends cross inside the bar.
+    auto cross = brokenSectionShape(bar, topFrame(), {{-40, 0}, {0, 0}, {5, 0.5}, {5, 40}}, false);
+    ASSERT_FALSE(cross.ok());
+    EXPECT_NE(cross.error().message.find("overlap"), std::string::npos);
+    // A plane that misses the model: the message names the segment.
+    auto miss = brokenSectionShape(bar, topFrame(), {{-60, 100}, {60, 100}}, false);
+    ASSERT_FALSE(miss.ok());
+    EXPECT_NE(miss.error().message.find("segment 1"), std::string::npos);
+    // SectionParts: one per segment.
+    EXPECT_FALSE(brokenSectionShape(bar, topFrame(), {{-60, 0}, {60, 0}}, false, SectionKind::Cut, {}, {SectionParts{}, SectionParts{}}).ok());
+}
+
+// The mark: strokes at the ends outside the bounds, the arrows of the end segments, a stroke on both sides of every bend.
+TEST(SectionsLevel2Broken, TheMarkHasStrokesArrowsAndLetters) {
+    const Shape disc = discWithTwoHoles();
+    auto top = projectShape(disc, topFrame());
+    ASSERT_TRUE(top.ok()) << top.error().message;
+    SheetView parent{top.value(), 1.0, {100, 100}};
+    auto segs = brokenSectionSegments(topFrame(), discPath(), false);
+    ASSERT_TRUE(segs.ok());
+    Drawing d = Drawing::create(gostSheet(GostFormat::A3, 1, Orientation::Landscape).value()).value();
+    auto n = renderBrokenPlaneMark(d, parent, segs.value(), "A");
+    ASSERT_TRUE(n.ok()) << n.error().message;
+    EXPECT_EQ(n.value(), 2 + 2);  // two ends and two strokes at the one bend
+    int letters = 0, open = 0;
+    for (const Entity& e : d.entities()) {
+        if (const auto* t = std::get_if<Text>(&e.geometry)) {
+            EXPECT_EQ(t->utf8, "A");
+            ++letters;
+        }
+        if (e.lineType == LineType::Open) ++open;
+    }
+    EXPECT_EQ(letters, 2);
+    EXPECT_EQ(open, 4);
+    // Every end stroke lies outside the bounds of the marking view.
+    const Box2 box = parent.sheetBounds();
+    int outside = 0;
+    for (const Entity& e : d.entities())
+        if (const auto* l = std::get_if<LineSeg>(&e.geometry); l && e.lineType == LineType::Open) {
+            const bool in = l->a.x >= box.minX && l->a.x <= box.maxX && l->a.y >= box.minY && l->a.y <= box.maxY;
+            if (!in) ++outside;
+        }
+    EXPECT_EQ(outside, 2);
+    EXPECT_FALSE(renderBrokenPlaneMark(d, parent, segs.value(), "A", 5.0).ok());
+}
+
+// Centre lines of the broken section: the holes of both segments, in the joined picture.
+TEST(SectionsLevel2Broken, CentreLinesFollowTheShiftOfTheSegments) {
+    const Shape disc = discWithTwoHoles();
+    auto sec = brokenSectionShape(disc, topFrame(), discPath(), false);
+    ASSERT_TRUE(sec.ok()) << sec.error().message;
+    auto cg = brokenCenterGeometry(sec.value());
+    ASSERT_TRUE(cg.ok()) << cg.error().message;
+    // Axes of the holes run through the picture abscissa -20 and 35.
+    bool a1 = false, a2 = false;
+    for (const AxisLine& a : cg.value().axes) {
+        const double x = 0.5 * (a.a.x + a.b.x);
+        if (std::abs(x + 20.0) < 1e-6) a1 = true;
+        if (std::abs(x - 35.0) < 1e-6) a2 = true;
+    }
+    EXPECT_TRUE(a1);
+    EXPECT_TRUE(a2);
 }

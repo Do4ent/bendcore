@@ -273,3 +273,68 @@ describe('ribs and thin walls in a lengthwise section', () => {
     }
   });
 });
+
+// Broken section and section by a plane at an angle (A1c, format v9, ViewDef::sectionPath). The bracket of the fixture: the top
+// view (x right, y up) is the marking view; the plane y = 0 passes through the axis of the hole (x = hx = 40).
+describe('broken section and section by a plane at an angle', () => {
+  function withTop() {
+    const d = kernel.createFromPart(partJson, { properties: PROPS });
+    d.addView('S1', { kind: 'base', standard: 'front' });
+    const T = d.addView('S1', { kind: 'projected', standard: 'top' });
+    return { d, T };
+  }
+  const viewOf = (d, id) => sheetOf(d).views.find((v) => v.id === id);
+  const near = (a, b) => Math.abs(a - b) < 1e-6 * Math.max(1, Math.abs(b));
+
+  test('a collinear path and a two-point path give the figure of the simple section; flip keeps the plane', () => {
+    const { d, T } = withTop();
+    try {
+      const simple = d.addView('S1', { kind: 'section', parent: T, markView: T, planePoint: [0, 0, 0], toward: [0, -1, 0], right: [1, 0, 0] });
+      const area = viewOf(d, simple).sectionAreaMm2;
+      assert.ok(area > 0, String(area));
+      const broken = d.addView('S1', { kind: 'section', parent: T, markView: T, sectionPath: [[-5, 0], [30, 0], [70, 0]] });
+      assert.ok(near(viewOf(d, broken).sectionAreaMm2, area), `${viewOf(d, broken).sectionAreaMm2} vs ${area}`);
+      assert.deepEqual(viewOf(d, broken).sectionPath, [[-5, 0], [30, 0], [70, 0]]);
+      assert.equal(viewOf(d, broken).sectionFlip, false);
+      const angled = d.addView('S1', { kind: 'section', parent: T, markView: T, sectionPath: [[-5, 0], [70, 0]] });
+      assert.ok(near(viewOf(d, angled).sectionAreaMm2, area));
+      d.setView('S1', angled, { sectionFlip: true });
+      assert.equal(viewOf(d, angled).sectionFlip, true);
+      assert.ok(near(viewOf(d, angled).sectionAreaMm2, area), 'the same plane seen from the other side');
+      // The path is saved, read back and changed by setView.
+      const saved = JSON.parse(Buffer.from(d.save()).toString('utf8'));
+      const sv = saved.sheets[0].views.find((v) => v.id === angled);
+      assert.deepEqual(sv.sectionPath, [[-5, 0], [70, 0]]);
+      assert.equal(sv.sectionFlip, true);
+      d.setView('S1', angled, { sectionPath: [[-5, 0], [20, 0], [70, 0]] });
+      assert.equal(viewOf(d, angled).sectionPath.length, 3);
+      assert.ok(near(viewOf(d, angled).sectionAreaMm2, area));
+      d.undo();
+      assert.equal(viewOf(d, angled).sectionPath.length, 2, 'undo brings the path back');
+    } finally {
+      d.dispose();
+    }
+  });
+
+  test('a bend gives two figures, the marks are on the sheet, ribs give a warning, the errors are refused', () => {
+    const { d, T } = withTop();
+    try {
+      const S = d.addView('S1', { kind: 'section', parent: T, markView: T, sectionPath: [[-5, 0], [40, 0], [40, 20]], ribsUnhatched: true });
+      const view = viewOf(d, S);
+      assert.ok(view.sectionAreaMm2 > 0);
+      const pic = d.sheetPicture('S1').views.find((v) => v.id === S);
+      assert.ok(pic.bounds.maxX > pic.bounds.minX);
+      // Ribs left unhatched are made for one plane: the update says so and the figure is hatched as it is.
+      const report = d.updateFromModel();
+      assert.ok(report.warnings.some((m) => m.includes('broken section') && m.includes('ribs')), JSON.stringify(report.warnings));
+      assert.ok(near(viewOf(d, S).hatchedAreaMm2, viewOf(d, S).sectionAreaMm2), 'hatched as a whole');
+      kernelError(() => d.addView('S1', { kind: 'section', parent: T, markView: T, sectionPath: [[0, 0]] }), 'InvalidInput');
+      kernelError(() => d.addView('S1', { kind: 'section', parent: T, markView: T, sectionPath: [[0, 0], [0, 0], [5, 5]] }), 'InvalidInput');
+      kernelError(() => d.addView('S1', { kind: 'section', parent: T, markView: T, sectionPath: [[0, 0], [5, 5]], stepPoints: [[1, 1, 1]] }), 'InvalidInput');
+      kernelError(() => d.addView('S1', { kind: 'section', parent: T, markView: T, side: 'leftOf', sectionPath: [[0, 0], [5, 5]] }), 'InvalidInput');
+      kernelError(() => d.setView('S1', T, { sectionFlip: true }), 'InvalidInput');
+    } finally {
+      d.dispose();
+    }
+  });
+});

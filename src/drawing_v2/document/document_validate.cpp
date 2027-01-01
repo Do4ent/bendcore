@@ -89,6 +89,17 @@ Status DrawingDocument::validate() const {
                     if (!(c.depth > 0) || !std::isfinite(c.depth)) return invalid("drawing: " + where + ": local section depth must be positive");
                 }
             }
+            if (!v.sectionPath.empty() || v.sectionFlip) {
+                if (v.kind != ViewKind::Section) return invalid("drawing: " + where + ": a section path belongs to a section view");
+                if (v.sectionPath.size() < 2) return invalid("drawing: " + where + ": a section path needs at least two points");
+                if (!v.stepPoints.empty()) return invalid("drawing: " + where + ": a section path excludes step points");
+                if (v.side) return invalid("drawing: " + where + ": a section by a path stands outside the projection relation (no side)");
+                for (const Point2& p : v.sectionPath)
+                    if (!std::isfinite(p.x) || !std::isfinite(p.y)) return invalid("drawing: " + where + ": non-finite section path point");
+                for (std::size_t i = 0; i + 1 < v.sectionPath.size(); ++i)
+                    if (std::hypot(v.sectionPath[i + 1].x - v.sectionPath[i].x, v.sectionPath[i + 1].y - v.sectionPath[i].y) < 1e-6)
+                        return invalid("drawing: " + where + ": neighbouring section path points coincide");
+            }
             if (!v.stepPoints.empty()) {
                 if (v.kind != ViewKind::Section) return invalid("drawing: " + where + ": step points belong to a section");
                 for (const Vec3& p : v.stepPoints)

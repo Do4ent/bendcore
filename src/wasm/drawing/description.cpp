@@ -39,6 +39,10 @@ json viewDefJson(const dd::ViewDef& v) {
         json sp = json::array();
         for (const vw::Vec3& p : v.stepPoints) sp.push_back(vec3Json(p));
         j["stepPoints"] = sp;
+        json path = json::array();
+        for (const dv::Point2& p : v.sectionPath) path.push_back(pointJson(p));
+        j["sectionPath"] = path;
+        j["sectionFlip"] = v.sectionFlip;
     }
     json ls = json::array();
     for (const vw::LocalSection& c : v.localSections) {

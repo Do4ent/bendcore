@@ -4,7 +4,7 @@ import React from 'react';
 import { SHEET_SIDES } from '../labels';
 import { addOutlinePoint, emptyOutline, freeSectionFrame, sheetToViewPoint, viewAt, viewPointToModel } from '../sheetGeometry';
 import type { Point, ViewSpec } from '../../../wasm/bendcore_drawing_api.mjs';
-import type { ToolContext, ToolDef } from './toolTypes';
+import type { ToolContext, ToolDef, ToolParams } from './toolTypes';
 
 export const detailTool: ToolDef = {
   id: 'detail',
@@ -97,17 +97,53 @@ function finishStepped(ctx: ToolContext, o: { points: Point[] }) {
   run(t('drawing.done.stepped'), (d) => d.addView(sheetId, spec));
 }
 
+/**
+ * Broken section (three or more points) or section by a plane at an angle (two points) from the picked cutting line: the points are
+ * kept in the coordinates of the marking view (format v9, sectionPath).
+ */
+function finishPath(ctx: ToolContext, o: { points: Point[] }) {
+  const { t, run, sheetId, picture, params, setMessage, setOutline } = ctx;
+  if (!picture || o.points.length === 0) return;
+  const view = viewAt(picture.views, o.points[0]);
+  if (!view) {
+    setMessage(t('drawing.pick.clickView'));
+    return;
+  }
+  const angled = params.sectionMode === 'angled';
+  if (o.points.length < (angled ? 2 : 3)) {
+    setMessage(t(angled ? 'drawing.sectionAngledHint' : 'drawing.sectionBrokenHint'));
+    return;
+  }
+  const sectionPath = o.points.map((q) => sheetToViewPoint(view, q));
+  const spec: ViewSpec = { kind: 'section', parent: view.id, markView: view.id, sectionPath };
+  if (params.sectionFlip) spec.sectionFlip = true;
+  setOutline(emptyOutline);
+  run(t(angled ? 'drawing.done.angled' : 'drawing.done.broken'), (d) => d.addView(sheetId, spec));
+}
+
+function pathMode(params: { sectionMode: string }): boolean {
+  return params.sectionMode === 'broken' || params.sectionMode === 'angled';
+}
+
 export const sectionTool: ToolDef = {
   id: 'section',
   icon: 'view-section',
-  usesOutline: (params) => params.sectionMode === 'stepped',
-  finishOutline: finishStepped,
+  usesOutline: (params) => params.sectionMode !== 'simple',
+  finishOutline: (ctx, o) => (pathMode(ctx.params) ? finishPath(ctx, o) : finishStepped(ctx, o)),
   onEnter: (ctx) => {
     if (ctx.params.sectionMode === 'stepped') finishStepped(ctx, ctx.outline);
+    else if (pathMode(ctx.params)) finishPath(ctx, ctx.outline);
   },
   onSheetClick: (ctx, p, view) => {
     const { t, run, sheetId, params, outline, setOutline, setMessage } = ctx;
-    if (params.sectionMode === 'stepped') {
+    if (params.sectionMode === 'angled') {
+      // Two clicks make the plane: the second one creates the section.
+      const points = [...outline.points, p];
+      if (points.length < 2) setOutline({ points, closed: false });
+      else finishPath(ctx, { points });
+      return;
+    }
+    if (params.sectionMode === 'stepped' || params.sectionMode === 'broken') {
       setOutline({ points: [...outline.points, p], closed: false });
       return;
     }
@@ -131,13 +167,27 @@ export const sectionTool: ToolDef = {
             value={params.sectionMode}
             data-testid="section-mode"
             onChange={(e) => {
-              setParams({ sectionMode: e.target.value as 'simple' | 'stepped' });
+              setParams({ sectionMode: e.target.value as ToolParams['sectionMode'] });
               setOutline(emptyOutline);
             }}
           >
             <option value="simple">{t('drawing.sectionSimple')}</option>
             <option value="stepped">{t('drawing.sectionStepped')}</option>
+            <option value="broken">{t('drawing.sectionBroken')}</option>
+            <option value="angled">{t('drawing.sectionAngled')}</option>
           </select>
+          {pathMode(params) && (
+            <>
+              <span className="dr-muted">{t(params.sectionMode === 'angled' ? 'drawing.sectionAngledHint' : 'drawing.sectionBrokenHint')}</span>
+              <label className="dr-check">
+                <input type="checkbox" checked={params.sectionFlip} data-testid="section-flip" onChange={(e) => setParams({ sectionFlip: e.target.checked })} />
+                {t('drawing.sectionFlip')}
+              </label>
+              {params.sectionMode === 'broken' && (
+                <button data-testid="section-create" disabled={outline.points.length < 3} onClick={() => finishPath(ctx, outline)}>{t('drawing.sectionCreate')}</button>
+              )}
+            </>
+          )}
           {params.sectionMode === 'stepped' && (
             <>
               <span className="dr-muted">{t('drawing.sectionSteppedHint')}</span>
@@ -145,6 +195,7 @@ export const sectionTool: ToolDef = {
             </>
           )}
         </label>
+        {!pathMode(params) && (
         <label>
           {t('drawing.sectionSide')}
           <select value={params.sectionSide} data-testid="section-side" onChange={(e) => setParams({ sectionSide: e.target.value })}>
@@ -155,6 +206,7 @@ export const sectionTool: ToolDef = {
           </select>
           <span className="dr-muted">{t('drawing.sectionHint')}</span>
         </label>
+        )}
       </>
     );
   },
