@@ -879,3 +879,85 @@ describe('editSketch: merge-points (docs/modeling/SKETCH_EDIT_TOOLS.md)', () => 
     });
   });
 });
+
+describe('solveSketch options.paths: diagnostics for the sketch check (docs/modeling/SKETCH_EDIT_TOOLS.md, E4.4)', () => {
+  const lines = (pts, geo, extra = {}) => ({
+    points: pts.map(([x, y]) => ({ x: String(x), y: String(y), fixed: false })),
+    geometry: geo.map(([a, b]) => ({ type: 'line', start: a, end: b })),
+    constraints: [],
+    regions: [],
+    ...extra,
+  });
+  const solve = (doc, sketch, options = { paths: true }) => doc.solveSketch('S', sketch, options);
+  const open = (issues) => issues.filter((i) => i.kind === 'open contour');
+
+  test('without options.paths the profile has no path fields; with it, a closed rectangle is a valid closed path', () => {
+    withSketch(rectangle(), (doc) => {
+      const plain = solve(doc, rectangle(), {});
+      assert.equal(plain.profile.pathIssues, undefined);
+      assert.equal(plain.profile.pathError, undefined);
+      const sol = solve(doc, rectangle());
+      assert.deepEqual(sol.profile.issues, []);
+      assert.deepEqual(sol.profile.pathIssues, []);
+      assert.equal(sol.profile.pathError, null);
+      assert.equal(sol.profile.regions.length, 1);
+    });
+  });
+
+  test('the rectangle 60 x 40 without its top side: one open contour for a profile, no blocking issue for a path', () => {
+    const sketch = rectangle();
+    sketch.geometry.splice(2, 1);
+    withSketch(rectangle(), (doc) => {
+      const sol = solve(doc, sketch);
+      assert.equal(sol.profile.issues.length, 1, JSON.stringify(sol.profile.issues));
+      assert.equal(sol.profile.issues[0].kind, 'open contour');
+      assert.equal(sol.profile.issues[0].entities.length, 3);
+      // The free ends of the chain are the corners (60, 40) and (0, 40).
+      const [x, y] = sol.profile.issues[0].location;
+      assert.ok((Math.abs(x) < 1e-9 || Math.abs(x - 60) < 1e-9) && Math.abs(y - 40) < 1e-9, `location ${x}, ${y}`);
+      assert.deepEqual(sol.profile.regions, []);
+      assert.equal(open(sol.profile.pathIssues).length, sol.profile.pathIssues.length, 'only open ends');
+      assert.equal(sol.profile.pathError, null);
+    });
+  });
+
+  test('two crossing diagonals: the strict path check reports the crossing at (5, 5) and the builder refuses', () => {
+    const x = lines([[0, 0], [10, 10], [0, 10], [10, 0]], [[0, 1], [2, 3]]);
+    withSketch(x, (doc) => {
+      const sol = solve(doc, x);
+      const crossing = sol.profile.pathIssues.filter((i) => i.kind === 'intersection');
+      assert.equal(crossing.length, 1, JSON.stringify(sol.profile.pathIssues));
+      close(crossing[0].location[0], 5, 1e-9, 'x');
+      close(crossing[0].location[1], 5, 1e-9, 'y');
+      assert.deepEqual(crossing[0].entities.slice().sort(), [1, 2]);
+      assert.match(sol.profile.pathError, /intersect|cross/i);
+    });
+  });
+
+  test('two separate chains are a path error, one chain of two lines is not', () => {
+    const apart = lines([[0, 0], [10, 0], [20, 0], [30, 0]], [[0, 1], [2, 3]]);
+    const chain = lines([[0, 0], [10, 0], [10, 10]], [[0, 1], [1, 2]]);
+    withSketch(apart, (doc) => {
+      assert.match(solve(doc, apart).profile.pathError, /several separate chains/);
+      const ok = solve(doc, chain);
+      assert.equal(ok.profile.pathError, null);
+      assert.equal(open(ok.profile.issues).length, ok.profile.issues.length);
+    });
+  });
+
+  test('curves of the solution carry what the revolve check measures: a construction axis line and the sampled profile', () => {
+    const s = modeling.sketchTemplate({ profiles: [{ kind: 'rectangle', x: 5, y: 0, width: 10, height: 20 }] });
+    s.points.push({ x: '0', y: '-10', fixed: false }, { x: '0', y: '40', fixed: false });
+    s.geometry.push({ type: 'line', start: 4, end: 5, construction: true });
+    withSketch(s, (doc) => {
+      const sol = solve(doc, s);
+      const axis = sol.curves.find((c) => c.entity === 5);
+      assert.equal(axis.type, 'line');
+      assert.equal(axis.construction, true);
+      assert.deepEqual(Array.from(axis.polyline), [0, -10, 0, 40]);
+      assert.deepEqual(sol.profile.issues, []);
+      const xs = sol.curves.filter((c) => !c.construction).flatMap((c) => Array.from(c.polyline).filter((_, i) => i % 2 === 0));
+      assert.ok(Math.min(...xs) >= 5 - 1e-9 && Math.max(...xs) <= 15 + 1e-9, 'the profile stays at x in [5, 15], on one side of x = 0');
+    });
+  });
+});

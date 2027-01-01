@@ -314,6 +314,10 @@ export interface SketchSolution {
     issues: SketchProfileIssue[];
     regions: SketchSolvedRegion[];
     error: string | null;
+    /** only with options.paths: issues in the strict mode of a sweep path (crossings, branchings are errors; an open end is allowed) */
+    pathIssues?: SketchProfileIssue[];
+    /** only with options.paths: the error of the path builder (several chains, crossing, ...), null when the curves make a path */
+    pathError?: string | null;
   } | null;
   /** the input data with free points and initial radii at the solution */
   sketch: SketchData;
@@ -1319,7 +1323,7 @@ export class PartDocumentHandle {
   setMeasurementLabel(id: string, label: string): void;
   /** 3D sketch for the editor: references { vertices, edges, faces } resolved before node `beforeId` (null: final body). */
   solveSketch3D(sketch3d: Sketch3DData, references?: { vertices?: TopoReference[]; edges?: TopoReference[]; faces?: TopoReference[] }, beforeId?: string | null): Sketch3DSolution;
-  solveSketch(featureId: string, sketch: SketchData, options?: { drag?: { point: number; x: number; y: number }; lite?: boolean }): SketchSolution;
+  solveSketch(featureId: string, sketch: SketchData, options?: { drag?: { point: number; x: number; y: number }; lite?: boolean; paths?: boolean }): SketchSolution;
   editSketch(featureId: string, sketch: SketchData, tool: SketchTool): SketchEditOutcome;
   /** Adds curves derived from faces of the body the sketch is drawn on: silhouette (seen along the sketch normal),
    * section by the sketch plane, offset of the outer boundary of one face (distance expression). The curves appear

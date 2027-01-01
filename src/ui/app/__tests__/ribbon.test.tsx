@@ -464,7 +464,7 @@ describe('part ribbon', () => {
 describe('sketch ribbon', () => {
   test('tools in groups, the current tool pressed, undo unavailable without history', () => {
     const r = sketchRibbon(t, { tool: 'trim', canUndo: false, dxfOpen: false }, { setTool: noop, exit: noop, cancel: noop, undo: noop, fit: noop, openDxf: noop, autoConstrain: noop, autoDimension: noop, makeBlock: noop, explodeBlock: noop, setEditCommand: noop, toggleConstruction: noop, toggleDynamicMirror: noop, modes: () => null });
-    expect(layout(r)).toEqual([['Эскиз', ['Рисование', 'Правка', 'Копирование и смещение', 'Преобразования', 'Размеры и области', 'Взаимосвязи', 'Условия', 'Блоки', 'Вставка', 'Режимы', 'Вид']]]);
+    expect(layout(r)).toEqual([['Эскиз', ['Рисование', 'Правка', 'Копирование и смещение', 'Преобразования', 'Размеры и области', 'Взаимосвязи', 'Проверка', 'Условия', 'Блоки', 'Вставка', 'Режимы', 'Вид']]]);
     expect(ids(group(r, 'sketchEdit', 'draw'))).toEqual([
       'tool-select', 'tool-line', 'tool-centerline', 'tool-rectangle', 'tool-rectangle-center', 'tool-rectangle-3', 'tool-rectangle-3-center',
       'tool-parallelogram', 'tool-slot', 'tool-slot-ends', 'tool-slot-arc-3', 'tool-slot-arc', 'tool-circle', 'tool-circle-3', 'tool-arc', 'tool-arc-3',
@@ -476,6 +476,7 @@ describe('sketch ribbon', () => {
     expect(ids(group(r, 'sketchEdit', 'transform'))).toEqual(['sketch-cmd-move', 'sketch-cmd-copy', 'sketch-cmd-rotate', 'sketch-cmd-scale', 'sketch-cmd-stretch']);
     expect(ids(group(r, 'sketchEdit', 'dimensions'))).toEqual(['tool-dimension', 'tool-regions', 'sketch-auto-dimension']);
     expect(ids(group(r, 'sketchEdit', 'relations'))).toEqual(['sketch-relation-add', 'sketch-relation-list', 'sketch-relation-merge']);
+    expect(ids(group(r, 'sketchEdit', 'check'))).toEqual(['sketch-check']);
     expect(ids(group(r, 'sketchEdit', 'constrain'))).toEqual(['sketch-auto-constrain']);
     expect(ids(group(r, 'sketchEdit', 'blocks'))).toEqual(['sketch-make-block', 'tool-insert-block', 'sketch-explode-block']);
     expect(ids(group(r, 'sketchEdit', 'insert'))).toEqual(['tool-project', 'tool-derive-silhouette', 'tool-derive-section', 'tool-derive-offset', 'sketch-dxf-open']);
@@ -536,6 +537,17 @@ describe('sketch ribbon', () => {
     // An open "add" panel stays clickable (to close it) even when the selection is emptied.
     const open = allCommands(sketchRibbon(t, { tool: 'select', canUndo: false, dxfOpen: false, relationPanel: 'add' }, actions));
     expect(open.find((c) => c.testId === 'sketch-relation-add')).toMatchObject({ disabled: false, active: true });
+  });
+
+  test('check: the button is pressed while the panel is open and toggles it', () => {
+    const toggleCheck = jest.fn();
+    const actions = { setTool: noop, exit: noop, cancel: noop, undo: noop, fit: noop, openDxf: noop, autoConstrain: noop, autoDimension: noop, makeBlock: noop, explodeBlock: noop, setEditCommand: noop, toggleConstruction: noop, toggleDynamicMirror: noop, setRelationPanel: noop, mergePoints: noop, toggleCheck, modes: () => null };
+    const closed = allCommands(sketchRibbon(t, { tool: 'select', canUndo: false, dxfOpen: false }, actions)).find((c) => c.testId === 'sketch-check')!;
+    expect(closed).toMatchObject({ active: false, icon: 'sketch-check' });
+    const open = allCommands(sketchRibbon(t, { tool: 'select', canUndo: false, dxfOpen: false, checkOpen: true }, actions)).find((c) => c.testId === 'sketch-check')!;
+    expect(open).toMatchObject({ active: true, className: 'sk-active' });
+    open.onClick!();
+    expect(toggleCheck).toHaveBeenCalledTimes(1);
   });
 
   test('constraint icons', () => {
@@ -711,7 +723,7 @@ describe('every ribbon command has an icon of the registry', () => {
   test('part, sketch, assembly, drawing, viewer', () => {
     const ribbons = [
       partRibbon(t, partState(), partActions()),
-      sketchRibbon(t, { tool: 'select', canUndo: true, dxfOpen: false }, { setTool: noop, exit: noop, cancel: noop, undo: noop, fit: noop, openDxf: noop, setEditCommand: noop, toggleConstruction: noop, toggleDynamicMirror: noop, setRelationPanel: noop, mergePoints: noop, modes: () => null }),
+      sketchRibbon(t, { tool: 'select', canUndo: true, dxfOpen: false }, { setTool: noop, exit: noop, cancel: noop, undo: noop, fit: noop, openDxf: noop, setEditCommand: noop, toggleConstruction: noop, toggleDynamicMirror: noop, setRelationPanel: noop, mergePoints: noop, toggleCheck: noop, modes: () => null }),
       assemblyRibbon(
         t,
         { ready: true, hasParts: true, canUndo: true, canRedo: true, undoLabel: null, redoLabel: null, panel: 'bom', canOpenComponentPart: true, allowedMates: null, measuring: false, section: false, collision: { mode: 'off', physical: false, sound: true } },

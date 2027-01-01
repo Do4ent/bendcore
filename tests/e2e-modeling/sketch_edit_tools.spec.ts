@@ -8,7 +8,10 @@
 //   - Merge points (ribbon group "Взаимосвязи"): an open contour with a gap of 6 in the left side has no
 //     region; after the merge the region is 40 x 20 = 800, the extrusion is 800 * d and follows the width;
 //   - the relations panel: proposals for a selection (the same test ids as in the selection panel, shown
-//     once), the list of relations of a selected side, "Удалить выбранные" and "Удалить все".
+//     once), the list of relations of a selected side, "Удалить выбранные" and "Удалить все";
+//   - Check sketch for a feature (ribbon "Проверка"): a closed rectangle has no problems for an extrude; without a
+//     side the only problem is an open contour, "Показать" selects its curves; a revolve profile on one side of the
+//     construction axis is fine and a profile across the axis is reported; the path check accepts an open chain.
 // State is read through window.bendcoreSketchEditor / window.bendcorePartModeler; clicks go to sketch
 // coordinates.
 import { expect, test, Page } from '@playwright/test';
@@ -85,11 +88,14 @@ async function rectangle(page: Page, W: number, H: number) {
   await page.getByTestId('tool-rectangle').click();
   await click(page, 0.2, 0.1);
   await click(page, 50, 30);
+  // A click is handled after the commit queue: the dimension picks a curve of the solved sketch, so wait for the state first.
+  await until(page, (e) => e.curves.length === 4);
   await page.getByTestId('tool-dimension').click();
   await dimension(page, [[25, 0]], [25, -8], String(W));
+  await until(page, (e) => e.constraints.length === 5);
   await page.getByTestId('sketch-fit').click();
   await dimension(page, [[W, 15]], [W + 8, 15], String(H));
-  expect((await editor(page)).definition).toBe('fully-defined');
+  await until(page, (e) => e.definition === 'fully-defined');
   await page.getByTestId('sketch-fit').click();
 }
 
@@ -261,16 +267,20 @@ async function shiftClick(page: Page, x: number, y: number) {
 
 /** The three sides 0,0 -> 40,0 -> 40,20 -> 0,20 and the left side from (0,14) to (0,0): the corner (0,20) stays 6 away from (0,14). */
 async function gappedRectangle(page: Page) {
+  // Every click is handled after the commit queue: wait for each curve before the next pick (a fast click would race the chain).
   await page.getByTestId('tool-line').click();
   await click(page, 0, 0);
   await click(page, 40, 0.1);
+  await until(page, (e) => e.curves.length === 1);
   await click(page, 40, 20);
+  await until(page, (e) => e.curves.length === 2);
   await click(page, 0.1, 20);
+  await until(page, (e) => e.curves.length === 3);
   await page.keyboard.press('Escape');
   await click(page, 0, 14);
   await click(page, 0, 0);
-  await page.keyboard.press('Escape');
   await until(page, (e) => e.curves.length === 4);
+  await page.keyboard.press('Escape');
 }
 
 test('merge points: the gap closes, the region is 40 x 20, the extrusion is 800 d and follows the width', async ({ page }) => {
@@ -361,5 +371,65 @@ test('relations panel: proposals appear once, the list follows the selected side
   await expect(page.getByTestId('sketch-relation-hint')).toBeVisible();
   await page.getByTestId('sketch-relation-close').click();
   await expect(page.getByTestId('sketch-relation-panel')).toHaveCount(0);
+  await page.getByTestId('sketch-cancel').click();
+});
+
+test('check sketch for a feature: the rectangle is fine, without a side one open contour, "Показать" selects its curves, undo heals it', async ({ page }) => {
+  await rectangle(page, 40, 20);
+  await page.getByTestId('sketch-check').click();
+  await expect(page.getByTestId('sketch-check-panel')).toBeVisible();
+  await expect(page.getByTestId('sketch-check-ok')).toBeVisible();
+  await expect(page.getByTestId('sketch-check-issue-1')).toHaveCount(0);
+  // Remove the top side: the contour is open.
+  await page.getByTestId('tool-select').click();
+  await click(page, 20, 20);
+  await until(page, (e) => e.selection.length === 1);
+  await page.getByTestId('sketch-delete').click();
+  await until(page, (e) => e.curves.length === 3);
+  await expect(page.getByTestId('sketch-check-issue-1')).toBeVisible();
+  await expect(page.getByTestId('sketch-check-issue-1')).toHaveAttribute('data-code', 'open-contour');
+  await expect(page.getByTestId('sketch-check-issue-2')).toHaveCount(0);
+  await expect(page.getByTestId('sketch-check-ok')).toHaveCount(0);
+  // The thin-walled extrude needs the same closed profile (one operation "extrude" covers both).
+  await page.getByTestId('sketch-check-show-1').click();
+  const s = await until(page, (e) => e.selection.length === 3);
+  expect(s.selection.every((k) => k.startsWith('e'))).toBe(true);
+  // The open chain is a valid path.
+  await page.getByTestId('sketch-check-feature').selectOption('sweep-path');
+  await expect(page.getByTestId('sketch-check-ok')).toBeVisible();
+  await page.getByTestId('sketch-check-feature').selectOption('extrude');
+  await expect(page.getByTestId('sketch-check-issue-1')).toBeVisible();
+  // Undo the deletion: no problems again.
+  await page.getByTestId('sketch-undo').click();
+  await expect(page.getByTestId('sketch-check-ok')).toBeVisible();
+  await page.getByTestId('sketch-check-close').click();
+  await expect(page.getByTestId('sketch-check-panel')).toHaveCount(0);
+  await page.getByTestId('sketch-cancel').click();
+});
+
+test('check sketch for a revolve: the axis is the construction line, a profile across it is reported', async ({ page }) => {
+  await page.getByTestId('tool-centerline').click();
+  await click(page, 0, -10);
+  await click(page, 0, 40);
+  await until(page, (e) => e.curves.length === 1);
+  await page.keyboard.press('Escape');
+  await page.getByTestId('tool-rectangle').click();
+  await click(page, 5, 2);
+  await click(page, 15, 20);
+  await until(page, (e) => e.curves.length === 5);
+  await page.getByTestId('sketch-check').click();
+  await page.getByTestId('sketch-check-feature').selectOption('revolve');
+  await expect(page.getByTestId('sketch-check-axis')).toBeVisible();
+  await expect(page.getByTestId('sketch-check-ok')).toBeVisible();
+  // A second rectangle across the axis: the profile lies on both sides.
+  await page.getByTestId('tool-rectangle').click();
+  await click(page, -4, 25);
+  await click(page, 8, 35);
+  await until(page, (e) => e.curves.length === 9);
+  await expect(page.getByTestId('sketch-check-issue-1')).toBeVisible();
+  await expect(page.getByTestId('sketch-check-issue-1')).toHaveAttribute('data-code', 'axis-crossed');
+  // No axis chosen: the operation asks for one.
+  await page.getByTestId('sketch-check-axis').selectOption('');
+  await expect(page.getByTestId('sketch-check-issue-1')).toHaveAttribute('data-code', 'axis-missing');
   await page.getByTestId('sketch-cancel').click();
 });

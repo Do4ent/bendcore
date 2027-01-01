@@ -364,20 +364,33 @@ std::optional<std::size_t> regionOfEntity(const m::SketchProfile& profile, m::Sk
     return best;
 }
 
-val profileJs(const m::SketchData& data, const std::vector<m::SketchCurve>& curves, double tol) {
+val issueJs(const m::ProfileIssue& i) {
+    val o = val::object();
+    o.set("kind", std::string(m::toString(i.kind)));
+    val ents = val::array();
+    for (auto e : i.entities) ents.call<void>("push", static_cast<double>(e));
+    o.set("entities", ents);
+    o.set("location", xyArray(i.location.x, i.location.y));
+    o.set("detail", i.detail);
+    return o;
+}
+
+// `paths`: also the diagnostics of a sweep path (options.paths of solveSketch): the issues in the strict mode of
+// buildSketchPath (crossings and branchings are errors there, not split points) and the error that function gives.
+val profileJs(const m::SketchData& data, const std::vector<m::SketchCurve>& curves, double tol, bool paths = false) {
     val out = val::object();
     val issues = val::array();
-    for (const m::ProfileIssue& i : m::checkSketchCurves(curves, m::ProfileOptions{tol})) {
-        val o = val::object();
-        o.set("kind", std::string(m::toString(i.kind)));
-        val ents = val::array();
-        for (auto e : i.entities) ents.call<void>("push", static_cast<double>(e));
-        o.set("entities", ents);
-        o.set("location", xyArray(i.location.x, i.location.y));
-        o.set("detail", i.detail);
-        issues.call<void>("push", o);
-    }
+    for (const m::ProfileIssue& i : m::checkSketchCurves(curves, m::ProfileOptions{tol})) issues.call<void>("push", issueJs(i));
     out.set("issues", issues);
+    if (paths) {
+        val strictIssues = val::array();
+        m::ProfileOptions strict{tol};
+        strict.splitAtIntersections = false;
+        for (const m::ProfileIssue& i : m::checkSketchCurves(curves, strict)) strictIssues.call<void>("push", issueJs(i));
+        out.set("pathIssues", strictIssues);
+        auto path = m::buildSketchPath(m::SketchPlacement::fromPlane(gp_Pln()), curves, m::ProfileOptions{tol});
+        out.set("pathError", path ? val::null() : val(path.error().message));
+    }
     out.set("regions", val::array());
     out.set("error", val::null());
     const bool hasProfile =
@@ -638,7 +651,7 @@ val docSketchSolve(std::uint32_t handle, val featureId, val sketch, val options)
         o.set("intersections", inters);
 
         if (exact) {
-            o.set("profile", lite ? val::null() : profileJs(data, profileCurves, tol));
+            o.set("profile", lite ? val::null() : profileJs(data, profileCurves, tol, present(options) && optionalBool(options, "paths", false, "options")));
             o.set("sketch", toJs(solvedData(b, data)));
         } else {
             o.set("profile", val::null());

@@ -25,6 +25,8 @@ import type { Remote } from '../../worker/wasmClient';
 import { LatestRunner } from '../../worker/latestRunner';
 import SketchCanvas from './SketchCanvas';
 import ConstraintProposals from './ConstraintProposals';
+import { CHECK_FEATURES, checkSketchForFeature } from './sketchCheck';
+import type { CheckFeature, CheckIssue } from './sketchCheck';
 import DxfImportPanel from './DxfImportPanel';
 import type { SketchCanvasHandle, SketchPointerEvent } from './SketchCanvas';
 import { dimensionGraphic, formatValue, offsetFor, twoPointDimension } from './dimensionLayout';
@@ -254,6 +256,12 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
   // Relations panel of the ribbon group "Взаимосвязи": proposals for the selection or its relations (checked ones to delete).
   const [relationPanel, setRelationPanel] = useState<'add' | 'list' | null>(null);
   const [checkedRelations, setCheckedRelations] = useState<number[]>([]);
+  // Ribbon "Проверка эскиза": the panel, the operation to check for, the axis (revolve) and the issues found (null: not computed).
+  const [checkOpen, setCheckOpen] = useState(false);
+  const [checkFeature, setCheckFeature] = useState<CheckFeature>('extrude');
+  // undefined: the default axis (the last construction line); null: none chosen.
+  const [checkAxis, setCheckAxis] = useState<number | null | undefined>(undefined);
+  const [checkIssues, setCheckIssues] = useState<CheckIssue[] | null>(null);
   const [params, setParams] = useState({
     filletRadius: '5',
     xfDx: '10',
@@ -650,6 +658,42 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
       return;
     }
     void runTool({ name: 'merge-points', points: [pts[0], pts[1]] }, (out) => t('sketch.relation.merged', { k: out.constraints[0] ?? 0 }));
+  };
+
+  /** Straight lines of the sketch (the candidates of the revolve axis, construction ones first). */
+  const axisCandidates = (solution?.curves ?? [])
+    .filter((c) => c.type === 'line' && !isGroupId(c.entity))
+    .sort((a, b) => Number(b.construction) - Number(a.construction) || a.entity - b.entity)
+    .map((c) => c.entity);
+  const defaultAxis = (solution?.curves ?? []).filter((c) => c.type === 'line' && c.construction && !isGroupId(c.entity)).map((c) => c.entity).pop();
+  const axisEntity = checkAxis === undefined ? defaultAxis : checkAxis !== null && axisCandidates.includes(checkAxis) ? checkAxis : undefined;
+
+  // The check runs on every change of the data while the panel is open (a solve with the path diagnostics).
+  useEffect(() => {
+    if (!checkOpen) return undefined;
+    let cancelled = false;
+    doc
+      .solveSketch(featureId, dataRef.current, { paths: true })
+      .then((sol) => {
+        if (!cancelled) setCheckIssues(checkSketchForFeature(sol, checkFeature, { axisEntity }));
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setCheckIssues(null);
+        setMessage(errorText(e));
+      });
+    return () => {
+      cancelled = true;
+    };
+    // dataRef follows data; errorText and doc are stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [checkOpen, checkFeature, axisEntity, data]);
+
+  /** "Показать" of a check issue: selects its curves. */
+  const showIssue = (issue: CheckIssue) => {
+    setTool('select');
+    setSelection(issue.entities.filter((e) => !isGroupId(e)).map(entityRef));
+    if (issue.location) setMessage(t('sketch.check.at', { at: `(${formatValue(issue.location[0])}; ${formatValue(issue.location[1])})` }));
   };
 
   const toggleDriven = (k: number) => {
@@ -1208,6 +1252,7 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
       editCommand,
       canToggleConstruction: selEntities.some((id) => !isGroupId(id)),
       dynamicMirror: dynamicAxis !== null,
+      checkOpen,
       relationPanel,
       canAddRelation: applicableConstraints(data, selection, curveType).length > 0,
       canMergePoints: selection.length === 2 && selPoints.length === 2,
@@ -1220,6 +1265,10 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
         setRelationPanel(relationPanel === panel ? null : panel);
       },
       mergePoints: mergeSelectedPoints,
+      toggleCheck: () => {
+        setCheckIssues(null);
+        setCheckOpen(!checkOpen);
+      },
       toggleDynamicMirror: () => {
         if (dynamicAxis !== null) {
           setDynamicAxis(null);
@@ -1836,6 +1885,62 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
                 {t('sketch.cmd.close')}
               </button>
             </div>
+          </fieldset>
+        )}
+
+        {checkOpen && (
+          <fieldset className="pm-group sk-tools" data-testid="sketch-check-panel">
+            <legend>{t('sketch.check.title')}</legend>
+            <label className="sk-param">
+              <span>{t('sketch.check.feature')}</span>
+              <select value={checkFeature} data-testid="sketch-check-feature" onChange={(e) => setCheckFeature(e.target.value as CheckFeature)}>
+                {CHECK_FEATURES.map((f) => (
+                  <option key={f} value={f}>
+                    {t(`sketch.check.feature.${f}`)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {checkFeature === 'revolve' && (
+              <label className="sk-param">
+                <span>{t('sketch.check.axis')}</span>
+                <select
+                  value={axisEntity ?? ''}
+                  data-testid="sketch-check-axis"
+                  onChange={(e) => setCheckAxis(e.target.value === '' ? null : Number(e.target.value))}
+                >
+                  <option value="">{t('sketch.check.axisNone')}</option>
+                  {axisCandidates.map((id) => (
+                    <option key={id} value={id}>
+                      {t('sketch.check.axisLine', { n: id })}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {checkIssues === null && <p data-testid="sketch-check-pending">{t('sketch.check.pending')}</p>}
+            {checkIssues !== null && checkIssues.length === 0 && <p data-testid="sketch-check-ok">{t('sketch.check.ok')}</p>}
+            {checkIssues !== null && (
+              <ul className="sk-constraints" data-testid="sketch-check-issues">
+                {checkIssues.map((issue, k) => (
+                  <li key={`${issue.code}-${k}`} className="sk-c-conflict" data-testid={`sketch-check-issue-${k + 1}`} data-code={issue.code}>
+                    <span>
+                      {t(`sketch.check.issue.${issue.code}`, {
+                        entities: issue.entities.join(', '),
+                        detail: issue.detail,
+                        at: issue.location ? `(${formatValue(issue.location[0])}; ${formatValue(issue.location[1])})` : '',
+                      })}
+                    </span>
+                    <button type="button" data-testid={`sketch-check-show-${k + 1}`} onClick={() => showIssue(issue)}>
+                      {t('sketch.check.show')}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <button type="button" data-testid="sketch-check-close" onClick={() => setCheckOpen(false)}>
+              {t('sketch.check.close')}
+            </button>
           </fieldset>
         )}
 
