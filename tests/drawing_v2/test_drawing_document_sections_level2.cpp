@@ -737,7 +737,7 @@ TEST(SectionsLevel2DocBroken, TwoPointsCutTheDiagonalOfThePlate) {
 // The combinations: ribs left unhatched are not done for a path (a warning, ordinary hatching); a manual item that keeps the region
 // of a seed point unhatched takes the right region (the regions of a broken section are never compressed, so their indices hold).
 // The seed is anchored to a vertex of the model, whose projection is that of the first segment: a vertex anchor is right on the first
-// segment only (docs/drawing/SECTIONS_LEVEL2.md, item 8.6).
+// segment only (docs/drawing/SECTIONS_LEVEL2.md, item 8.7).
 TEST(SectionsLevel2DocBroken, RibsGiveAWarningAndManualHatchingKeepsItsRegion) {
     const TrueTypeFont* font = dv2test::systemFont();
     if (!font) GTEST_SKIP() << "no system TrueType font";

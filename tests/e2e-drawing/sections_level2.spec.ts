@@ -28,7 +28,7 @@ interface EditorState {
   error: { code: string; message: string } | null;
   description: {
     sheets: {
-      views: { id: string; kind: string; blackenBelow?: number | null; ribsUnhatched?: boolean; sectionAreaMm2?: number; hatchedAreaMm2?: number; bounds?: { minX: number; minY: number; maxX: number; maxY: number } }[];
+      views: { id: string; kind: string; sectionPath?: [number, number][]; sectionFlip?: boolean; blackenBelow?: number | null; ribsUnhatched?: boolean; sectionAreaMm2?: number; hatchedAreaMm2?: number; bounds?: { minX: number; minY: number; maxX: number; maxY: number } }[];
       sectionHatches: SectionHatch[];
       computedScale: { ratio: [number, number] };
     }[];
@@ -149,4 +149,64 @@ test('section hatching: a figure by a click, the whole view without hatching, re
   // Without the items the whole figure is hatched again (no operation "Rib" in the bracket).
   const last = (await sheet(page)).views[1];
   expect(last.hatchedAreaMm2).toBeCloseTo(last.sectionAreaMm2 ?? -1, 6);
+});
+
+// A1c: the section by a plane at an angle (two clicks) and the broken section (three clicks and "Create section") of the tool
+// "Разрез"; the flag of the direction of sight in the panel of the view; undo. The path runs through the base of the bracket
+// (z 0...8 at the height 2...6 of the front view), so that every plane cuts the material.
+test('broken section and section by a plane at an angle: created from the tool, flipped, undone', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByTestId('status')).toContainText('Откройте документ', { timeout: 120_000 });
+  await page.getByTestId('open-model').setInputFiles(bracket);
+  await expect(page.getByTestId('sheet-svg').locator('svg')).toHaveCount(1);
+  await page.getByTestId('add-base').click();
+  await expect(page.getByTestId('view-V1')).toHaveCount(1);
+  const front = (await sheet(page)).views[0].bounds!;
+  const ratio = (await state(page)).description!.sheets[0].computedScale.ratio;
+  const k = ratio[0] / ratio[1];
+  const at = async (dx: number, dy: number) => screenOf(page, [front.minX + dx * k, front.minY + dy * k]);
+
+  // A plane at an angle: two clicks, the second one makes the section.
+  await page.getByTestId('tool-section').click();
+  await page.getByTestId('section-mode').selectOption('angled');
+  const a = await at(1, 2);
+  const b = await at(59, 6);
+  await page.mouse.click(a.x, a.y);
+  await page.mouse.click(b.x, b.y);
+  await expect(page.getByTestId('status')).toContainText('Разрез наклонной плоскостью добавлен');
+  await expectNoError(page);
+  let views = (await sheet(page)).views;
+  expect(views).toHaveLength(2);
+  expect(views[1].kind).toBe('section');
+  expect(views[1].sectionPath).toHaveLength(2);
+  expect(views[1].sectionAreaMm2).toBeGreaterThan(0);
+
+  // A broken section: three clicks and the button.
+  await page.getByTestId('section-mode').selectOption('broken');
+  const p1 = await at(1, 2);
+  const p2 = await at(30, 4);
+  const p3 = await at(59, 6);
+  for (const p of [p1, p2, p3]) await page.mouse.click(p.x, p.y);
+  await page.getByTestId('section-create').click();
+  await expect(page.getByTestId('status')).toContainText('Ломаный разрез добавлен');
+  await expectNoError(page);
+  views = (await sheet(page)).views;
+  expect(views).toHaveLength(3);
+  expect(views[2].sectionPath).toHaveLength(3);
+  expect(views[2].sectionFlip ?? false).toBe(false);
+  expect(views[2].sectionAreaMm2).toBeGreaterThan(0);
+
+  // The direction of sight: the flag of the view, undone and redone.
+  await page.getByTestId('tool-select').click();
+  await page.getByTestId('view-list').locator('li').nth(2).click();
+  await expect(page.getByTestId('view-section-flip')).not.toBeChecked();
+  await page.getByTestId('view-section-flip').click();
+  await expect(page.getByTestId('status')).toContainText('Направление взгляда разреза изменено');
+  await expectNoError(page);
+  expect((await sheet(page)).views[2].sectionFlip).toBe(true);
+  await page.locator('body').press('Control+z');
+  await expect(page.getByTestId('status')).toContainText('Отменено');
+  expect((await sheet(page)).views[2].sectionFlip ?? false).toBe(false);
+  // The ribs flag is not offered for a view with a path.
+  await expect(page.getByTestId('view-ribs-unhatched')).toHaveCount(0);
 });
