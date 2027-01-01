@@ -36,6 +36,7 @@ if(GTest_FOUND)
     tests/drawing_v2/test_drawing_views_hlr.cpp
     tests/drawing_v2/test_drawing_views_sections.cpp
     tests/drawing_v2/test_drawing_views_local_sections.cpp
+    tests/drawing_v2/test_drawing_views_sections_level2.cpp
     tests/drawing_v2/test_drawing_views_sheet.cpp
     tests/drawing_v2/test_drawing_views_centers_hatch.cpp
     tests/drawing_v2/test_drawing_views_manual_centers.cpp
