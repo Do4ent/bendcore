@@ -1637,3 +1637,515 @@ TEST(SectionsLevel2DocCutaway, QuarterOfACylinderOnTheIsometryIsHatchedAlongTheD
     std::filesystem::create_directories(dir);
     ASSERT_TRUE(saveToFile(dir + "/cutaway_quarter.dxf", writeDxf(sheets.value()[0]).value()).ok());
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// W2-4 (docs/drawing/SECTIONS_LEVEL2.md, section 13): manual hatching of the figures of a half section, of a local section and of a
+// cutaway; the diameter with one arrow on a half section; export files read back; projection relation and automatic dimensioning of a
+// broken section; overlaid section on a section, an axonometric and a detail view. References are closed-form values: bushing
+// Ro = 20, Ri = 10, H = 30 (figure of the half section 300 mm2), cylinder R = 20, H = 30 (face 20 x 30 = 600, on the isometry
+// 600 / sqrt(3)), disc D = 100, H = 10 with two holes D = 10 (broken section 800 mm2, width 100, axes 55 apart), angle 40 x 40 x 4
+// (304 mm2).
+// ---------------------------------------------------------------------------------------------------------------------
+namespace {
+
+SectionHatchItem hatchItem(const std::string& id, const std::string& view, SectionHatchTarget target) {
+    SectionHatchItem h;
+    h.id = id;
+    h.view = view;
+    h.target = target;
+    return h;
+}
+
+std::vector<double> hatchAnglesOf(const Drawing& d) {
+    std::set<int> a;
+    for (const Entity& e : d.entities())
+        if (const auto* h = std::get_if<Hatch>(&e.geometry)) a.insert(int(std::lround(h->angleDeg)));
+    return {a.begin(), a.end()};
+}
+
+// Disc D = 100 x 10 with holes D = 10 at radius 20 (0 degrees) and radius 35 (120 degrees).
+std::unique_ptr<PartDocument> discPart() {
+    auto doc = std::make_unique<PartDocument>(partRegistry());
+    SketchBuilder disc;
+    disc.fixedCircle("0", "0", "50");
+    disc.fixedCircle("20", "0", "5");
+    disc.fixedCircle(std::to_string(35.0 * std::cos(2.0 * M_PI / 3.0)), std::to_string(35.0 * std::sin(2.0 * M_PI / 3.0)), "5");
+    FeatureSpec sk;
+    sk.type = "Sketch";
+    sk.id = "Disc";
+    sk.options = {{"plane", "XY"}};
+    sk.sketch = disc.build();
+    add(*doc, sk);
+    FeatureSpec ex;
+    ex.type = "Extrude";
+    ex.id = "Body";
+    ex.parameters = {{"distance", "10"}};
+    ex.links = {{"sketch", "Disc"}};
+    add(*doc, ex);
+    RebuildReport rep = doc->rebuild();
+    EXPECT_TRUE(rep.failed.empty()) << (rep.failed.empty() ? "" : rep.failed.front());
+    return doc;
+}
+
+std::vector<bendcore::drawing_v2::Point2> discPathPoints() {
+    return {{50, 0}, {0, 0}, {50.0 * std::cos(2.0 * M_PI / 3.0), 50.0 * std::sin(2.0 * M_PI / 3.0)}};
+}
+
+// Independent reading of the exported files by third-party libraries (ezdxf, pypdf, the XML parser of Python), when
+// BENDCORE_PYTHON_EZDXF is set. Returns the report of the script (JSON) or a null value when the check is skipped.
+nlohmann::json pythonRead(const std::string& stem) {
+    const char* py = std::getenv("BENDCORE_PYTHON_EZDXF");
+    if (!py || !*py) return nullptr;
+    const std::string script = R"PY(
+import sys, json, math, xml.etree.ElementTree as ET
+import ezdxf, pypdf
+stem = sys.argv[1]
+doc = ezdxf.readfile(stem + '.dxf')
+lines = {}
+for e in doc.modelspace().query('LINE'):
+    a, b = e.dxf.start, e.dxf.end
+    ang = int(round(math.degrees(math.atan2(b.y - a.y, b.x - a.x)))) % 180
+    lay = lines.setdefault(e.dxf.layer, {})
+    lay[str(ang)] = lay.get(str(ang), 0) + 1
+pdf = pypdf.PdfReader(stem + '.pdf')
+box = pdf.pages[0].mediabox
+svg = ET.parse(stem + '.svg').getroot()
+ns = '{http://www.w3.org/2000/svg}'
+vb = [float(v) for v in svg.get('viewBox').split()]
+sl = {}
+for g in svg.iter(ns + 'g'):
+    if g.get('class') != 'hatch':
+        continue
+    for l in g.iter(ns + 'line'):
+        x1, y1, x2, y2 = (float(l.get(k)) for k in ('x1', 'y1', 'x2', 'y2'))
+        ang = int(round(math.degrees(math.atan2(y1 - y2, x2 - x1)))) % 180
+        sl[str(ang)] = sl.get(str(ang), 0) + 1
+print(json.dumps({'errors': len(doc.audit().errors), 'dxf': lines, 'pages': len(pdf.pages),
+                  'mm': [float(box.width) * 25.4 / 72, float(box.height) * 25.4 / 72], 'text': pdf.pages[0].extract_text(),
+                  'viewBox': vb[2:], 'svg': sl}))
+)PY";
+    const std::string sp = dv2test::outPath("drawing_sections_w24_read.py");
+    EXPECT_TRUE(saveToFile(sp, script).ok());
+    int code = 0;
+    const std::string out = dv2test::runCommand(std::string(py) + " " + sp + " '" + stem + "'", &code);
+    EXPECT_EQ(code, 0) << out;
+    if (code != 0) return nullptr;
+    return nlohmann::json::parse(out);
+}
+
+// Writes PDF, DXF and SVG of the sheet; reads them back with the parsers of the tests and (optionally) with ezdxf and pypdf.
+struct Exported {
+    DxfContent dxf;
+    std::string svg;
+    nlohmann::json third;
+};
+Exported exportSheet(const Drawing& sheet, const std::string& name, const TrueTypeFont* font) {
+    const std::string dir = dv2test::outPath("sections_w24_doc");
+    std::filesystem::create_directories(dir);
+    const std::string stem = dir + "/" + name;
+    PdfOptions po;
+    po.font = font;
+    SvgOptions so;
+    so.font = font;
+    auto pdf = writePdf(sheet, po);
+    auto dxf = writeDxf(sheet);
+    auto svg = writeSvg(sheet, so);
+    EXPECT_TRUE(pdf.ok() && dxf.ok() && svg.ok());
+    EXPECT_TRUE(saveToFile(stem + ".pdf", pdf.value()).ok());
+    EXPECT_TRUE(saveToFile(stem + ".dxf", dxf.value()).ok());
+    EXPECT_TRUE(saveToFile(stem + ".svg", svg.value()).ok());
+    EXPECT_NO_THROW(dv2test::parsePdf(pdf.value()));
+    Exported x{readDxf(stem + ".dxf"), svg.value(), pythonRead(stem)};
+    if (!x.third.is_null()) {
+        EXPECT_EQ(x.third["errors"], 0) << name;
+        EXPECT_EQ(x.third["pages"], 1) << name;
+        EXPECT_NEAR(x.third["mm"][0].get<double>(), sheet.sheet().widthMm, 0.1) << name;
+        EXPECT_NEAR(x.third["mm"][1].get<double>(), sheet.sheet().heightMm, 0.1) << name;
+        EXPECT_NEAR(x.third["viewBox"][0].get<double>(), sheet.sheet().widthMm, 1e-6) << name;
+    }
+    return x;
+}
+
+// Number of DXF lines of a layer that run at `angle` degrees (modulo 180).
+int linesAt(const DxfContent& d, const std::string& layer, double angle) {
+    int n = 0;
+    for (const auto& l : d.lines) {
+        if (l.layer != layer) continue;
+        const double a = std::fmod(std::atan2(l.y1 - l.y0, l.x1 - l.x0) * 180.0 / M_PI + 360.0, 180.0);
+        if (std::fabs(a - angle) < 0.01) ++n;
+    }
+    return n;
+}
+
+std::string hatchLayerOf(const Drawing& d) {
+    for (const Entity& e : d.entities())
+        if (std::holds_alternative<Hatch>(e.geometry)) return e.layer;
+    return {};
+}
+
+}  // namespace
+
+// Case 3: a half section takes manual hatching; the item follows the model; a hatching that is off leaves no figure.
+TEST(SectionsLevel2DocW24, ManualHatchingOfAHalfSectionFollowsTheModel) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    auto part = bushingPart();
+    ModelSnapshot m = plateSnapshot(*part);
+    DrawingDocument d = halfSheet(font, views::HalfSection{{0, 0, 0}, false, false});
+    SectionHatchItem item = hatchItem("SH1", "F", SectionHatchTarget::View);
+    item.angleDeg = 30.0;
+    item.spacing = 3.0;
+    d.sheets()[0].sectionHatches.push_back(item);
+    ASSERT_TRUE(d.validate().ok()) << d.validate().error().message;
+    views::ViewCache cache;
+    ASSERT_TRUE(d.update(m, cache).ok());
+    auto sheets = d.render(font);
+    ASSERT_TRUE(sheets.ok()) << sheets.error().message;
+    EXPECT_EQ(hatchAnglesOf(sheets.value()[0]), std::vector<double>{30.0});
+    EXPECT_NEAR(hatchedSheetArea(sheets.value()), 300.0, 1e-2);
+    const std::string layer = hatchLayerOf(sheets.value()[0]);
+    const Exported x = exportSheet(sheets.value()[0], "half_hatch", font);
+    EXPECT_GT(linesAt(x.dxf, layer, 30.0), 0);
+    EXPECT_EQ(linesAt(x.dxf, layer, 45.0), 0);
+    // The file keeps the item; the model changes: 8 x 30 = 240, the angle stays.
+    auto back = DrawingDocument::fromJson(d.toJson().value());
+    ASSERT_TRUE(back.ok()) << back.error().message;
+    ASSERT_EQ(back.value().sheets()[0].sectionHatches.size(), 1u);
+    auto bigger = bushingPart(12.0);
+    ModelSnapshot m2 = plateSnapshot(*bigger);
+    ASSERT_TRUE(d.update(m2, cache).ok());
+    auto changed = d.render(font);
+    ASSERT_TRUE(changed.ok());
+    EXPECT_NEAR(hatchedSheetArea(changed.value()), 240.0, 1e-2);
+    EXPECT_EQ(hatchAnglesOf(changed.value()[0]), std::vector<double>{30.0});
+    // A seed on a face of the model: the figure x 10...20, z 0...30 holds the point 6 mm above the centre of the outer face.
+    SectionHatchItem off = hatchItem("SH2", "F", SectionHatchTarget::Seed);
+    const auto outer = cylinderFace(m, 20.0, {0, 0, 0}, {0, 0, 1});
+    ASSERT_TRUE(outer.has_value());
+    const ComputedView& cv = d.computedSheets().at(0).views.at(0);
+    ASSERT_TRUE(cv.section);
+    const annotations::Anchor centre = anchorOn(m, ElementKind::Face, outer, annotations::AnchorKind::Center);
+    auto binding = annotations::ModelBinding::fromNamedShape(*m.named);
+    ASSERT_TRUE(binding.ok());
+    auto at = annotations::anchorPoint(centre, binding.value(), cv.sheetView.view);
+    ASSERT_TRUE(at.ok()) << at.error().message;
+    off.seed = AreaHatchSeed{centre, {15.0 - at.value().x, 15.0 - at.value().y}};
+    off.hatched = false;
+    DrawingDocument seeded = halfSheet(font, views::HalfSection{{0, 0, 0}, false, false});
+    seeded.sheets()[0].sectionHatches.push_back(off);
+    auto upd = seeded.update(m, cache);
+    ASSERT_TRUE(upd.ok()) << upd.error().message;
+    EXPECT_TRUE(upd.value().dangling.empty()) << (upd.value().dangling.empty() ? "" : upd.value().dangling.front());
+    EXPECT_NEAR(seeded.computedSheets().at(0).views.at(0).hatchedAreaMm2(), 0.0, 1e-6);
+    auto none = seeded.render(font);
+    ASSERT_TRUE(none.ok());
+    EXPECT_NEAR(hatchedSheetArea(none.value()), 0.0, 1e-9);
+    // Switching the half section off leaves the item without a figure: it is refused, the cleanup removes it.
+    DrawingDocument gone = halfSheet(font, std::nullopt);
+    gone.sheets()[0].sectionHatches = {hatchItem("SH1", "F", SectionHatchTarget::View), hatchItem("SH2", "F", SectionHatchTarget::View)};
+    EXPECT_FALSE(gone.validate().ok());
+    EXPECT_EQ(eraseSectionHatchesWithoutFigure(gone.sheets()[0]), 2u);
+    EXPECT_TRUE(gone.validate().ok()) << gone.validate().error().message;
+    // Two items of one half section have different ids.
+    DrawingDocument two = halfSheet(font, views::HalfSection{{0, 0, 0}, false, false});
+    SheetDef& s = two.sheets()[0];
+    s.sectionHatches.push_back(hatchItem(freshItemId(two, "SH"), "F", SectionHatchTarget::View));
+    s.sectionHatches.push_back(hatchItem(freshItemId(two, "SH"), "F", SectionHatchTarget::View));
+    EXPECT_NE(s.sectionHatches[0].id, s.sectionHatches[1].id);
+    EXPECT_TRUE(two.validate().ok()) << two.validate().error().message;
+}
+
+// Case 3: local section (axonometric view) and cutaway.
+TEST(SectionsLevel2DocW24, ManualHatchingOfALocalSectionAndOfACutaway) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    auto part = cylinderPart();
+    ModelSnapshot m = plateSnapshot(*part);
+    views::ViewCache cache;
+    DrawingDocument d = cutawaySheet(font);
+    SectionHatchItem item = hatchItem("SH1", "A", SectionHatchTarget::View);
+    item.angleDeg = 75.0;
+    d.sheets()[0].sectionHatches.push_back(item);
+    ASSERT_TRUE(d.validate().ok()) << d.validate().error().message;
+    ASSERT_TRUE(d.update(m, cache).ok());
+    auto sheets = d.render(font);
+    ASSERT_TRUE(sheets.ok());
+    EXPECT_EQ(hatchAnglesOf(sheets.value()[0]), std::vector<double>{75.0}) << "the manual angle wins over the diagonals";
+    d.sheets()[0].sectionHatches[0].hatched = false;
+    ASSERT_TRUE(d.update(m, cache).ok());
+    EXPECT_NEAR(d.computedSheets().at(0).views.at(2).hatchedAreaMm2(), 0.0, 1e-6);
+
+    // A pocket 40 x 20 on the section y = 50 of the plate 100 x 100 x 40: the figure stays 4000.
+    auto plate = plateBox(40);
+    ModelSnapshot pm = plateSnapshot(*plate);
+    DrawingDocument p = pocketSheet(font, views::BreakStyle::Wavy);
+    p.sheets()[0].views[2].kind = ViewKind::Section;
+    SectionHatchItem pocket = hatchItem("SH1", "S", SectionHatchTarget::View);
+    pocket.angleDeg = 60.0;
+    p.sheets()[0].sectionHatches.push_back(pocket);
+    ASSERT_TRUE(p.update(pm, cache).ok());
+    auto ps = p.render(font);
+    ASSERT_TRUE(ps.ok());
+    EXPECT_EQ(hatchAnglesOf(ps.value()[0]), std::vector<double>{60.0});
+    EXPECT_NEAR(p.computedSheets().at(0).views.at(2).hatchedAreaMm2(), 4000.0, 1e-6);
+}
+
+// Case 2: the diameter with one arrow on the half section (GOST 2.307; not verified): from the axis to the contour, value 2 x 20.
+TEST(SectionsLevel2DocW24, HalfDiameterDimensionOnAHalfSection) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    auto make = [&](double inner) {
+        auto part = bushingPart(inner);
+        return plateSnapshot(*part);
+    };
+    ModelSnapshot m = make(10.0);
+    DrawingDocument d = halfSheet(font, views::HalfSection{{0, 0, 0}, false, false});
+    auto diameter = [&](const std::string& id, double r, double offset) {
+        // The axis point: the centre of the cylinder face seen from the side (its circles are seen edge-on).
+        const auto axis = cylinderFace(m, r, {0, 0, 0}, {0, 0, 1});
+        const auto rim = vertexAt(m, {r, 0, 0});
+        EXPECT_TRUE(axis && rim);
+        DimensionItem it = dimension(id, "F", annotations::DimensionType::Horizontal,
+                                     {anchorOn(m, ElementKind::Face, axis, annotations::AnchorKind::Center),
+                                      anchorOn(m, ElementKind::Vertex, rim, annotations::AnchorKind::Point)},
+                                     offset);
+        it.def.half = true;
+        it.def.prefix = "⌀";
+        return it;
+    };
+    d.sheets()[0].dimensions = {diameter("D1", 20.0, -12.0), diameter("D2", 10.0, -24.0)};
+    ASSERT_TRUE(d.validate().ok()) << d.validate().error().message;
+    views::ViewCache cache;
+    auto upd = d.update(m, cache);
+    ASSERT_TRUE(upd.ok()) << upd.error().message;
+    const ComputedView& cv = d.computedSheets().at(0).views.at(0);
+    const double axisX = cv.sheetView.toSheet({0, 0}).x;
+    const auto* outer = dimensionResult(d, "S1", "D1");
+    const auto* bore = dimensionResult(d, "S1", "D2");
+    ASSERT_TRUE(outer && bore);
+    EXPECT_EQ(outer->state, annotations::DimensionState::Ok) << outer->reason;
+    EXPECT_EQ(bore->state, annotations::DimensionState::Ok) << bore->reason;
+    EXPECT_NEAR(outer->value, 40.0, 1e-6);
+    EXPECT_EQ(outer->text, "⌀40");
+    EXPECT_NEAR(bore->value, 20.0, 1e-6);
+    EXPECT_EQ(bore->text, "⌀20");
+    ASSERT_EQ(outer->geometry.arrows.size(), 1u);
+    ASSERT_EQ(outer->geometry.extensionLines.size(), 1u);
+    EXPECT_NEAR(outer->geometry.extensionLines[0].a.x, axisX + 20.0, 1e-6);
+    EXPECT_NEAR(outer->geometry.extensionLines[0].b.x, axisX + 20.0, 1e-6);
+    // The dimension line runs from the contour past the axis (one arrow at the contour).
+    ASSERT_EQ(outer->geometry.dimensionLines.size(), 1u);
+    const auto& line = outer->geometry.dimensionLines[0];
+    EXPECT_NEAR(std::max(line.a.x, line.b.x), axisX + 20.0, 1e-6);
+    EXPECT_LT(std::min(line.a.x, line.b.x), axisX);
+    auto sheets = d.render(font);
+    ASSERT_TRUE(sheets.ok());
+    const Exported x = exportSheet(sheets.value()[0], "half_diameter", font);
+    EXPECT_TRUE(hasText(x.dxf, "⌀40"));
+    EXPECT_TRUE(hasText(x.dxf, "⌀20"));
+    // The model changes: bore 24.
+    ModelSnapshot m2 = make(12.0);
+    ASSERT_TRUE(d.update(m2, cache).ok());
+    EXPECT_NEAR(dimensionResult(d, "S1", "D2")->value, 24.0, 1e-6);
+    EXPECT_NEAR(dimensionResult(d, "S1", "D1")->value, 40.0, 1e-6);
+}
+
+// Case 4: files of the broken section of the disc, of the overlaid section of the angle and of the quarter cutaway.
+TEST(SectionsLevel2DocW24, ExportedFilesOfBrokenOverlaidAndCutawayViewsAreReadBack) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    views::ViewCache cache;
+    {
+        auto part = discPart();
+        ModelSnapshot m = plateSnapshot(*part);
+        DrawingDocument d = brokenSheet(font, discPathPoints());
+        auto upd = d.update(m, cache);
+        ASSERT_TRUE(upd.ok()) << upd.error().message;
+        const ComputedView& cv = d.computedSheets().at(0).views.at(2);
+        EXPECT_NEAR(cv.hatchedAreaMm2(), 800.0, 1e-6);
+        const Figure f = figureOf(*cv.section);
+        EXPECT_NEAR(f.maxX - f.minX, 100.0, 1e-6);
+        auto sheets = d.render(font);
+        ASSERT_TRUE(sheets.ok()) << sheets.error().message;
+        const Drawing& sheet = sheets.value()[0];
+        EXPECT_NEAR(hatchedSheetArea(sheets.value()), 800.0, 1e-2);
+        const std::string layer = hatchLayerOf(sheet);
+        const Exported x = exportSheet(sheet, "broken_disc", font);
+        // All hatching lines run at 45 degrees and there are as many as the writer of the SVG drew.
+        const int n45 = linesAt(x.dxf, layer, 45.0);
+        EXPECT_GT(n45, 20);
+        // The visible outline of the unrolled figure spans 100 mm on the sheet.
+        double lo = 1e9, hi = -1e9;
+        const double y = cv.sheetView.toSheet({0, f.minY}).y;
+        for (const auto& l : x.dxf.lines)
+            if (l.layer == "VISIBLE" && std::fabs(l.y0 - y) < 1e-3 && std::fabs(l.y1 - y) < 1e-3) {
+                lo = std::min({lo, l.x0, l.x1});
+                hi = std::max({hi, l.x0, l.x1});
+            }
+        EXPECT_NEAR(hi - lo, 100.0, 1e-3);
+        if (!x.third.is_null()) {
+            EXPECT_EQ(x.third["dxf"][layer]["45"].get<int>(), n45);
+            EXPECT_EQ(x.third["svg"]["45"].get<int>(), n45);
+            EXPECT_NE(x.third["text"].get<std::string>().find("А–А"), std::string::npos);
+        }
+    }
+    {
+        auto part = angleBar(40, 40);
+        ModelSnapshot m = plateSnapshot(*part);
+        DrawingDocument d = sliceSheet(font, true, 0.0);
+        ASSERT_TRUE(d.update(m, cache).ok());
+        const ComputedView& cv = d.computedSheets().at(0).views.at(2);
+        const ComputedView& mark = d.computedSheets().at(0).views.at(1);
+        // The middle of the bounds of the figure lies at the projection of the point of the plane on the marking view.
+        const Figure f = figureOf(*cv.section);
+        const auto at = cv.sheetView.toSheet({0.5 * (f.minX + f.maxX), 0.5 * (f.minY + f.maxY)});
+        const auto trace = mark.sheetView.toSheet(mark.sheetView.view.frame.project({20, 50, 0}));
+        EXPECT_NEAR(at.x, trace.x, 1e-6);
+        EXPECT_NEAR(at.y, trace.y, 1e-6);
+        auto sheets = d.render(font);
+        ASSERT_TRUE(sheets.ok());
+        const Drawing& sheet = sheets.value()[0];
+        EXPECT_NEAR(hatchedSheetArea(sheets.value()), 304.0, 1e-2);
+        const std::string layer = hatchLayerOf(sheet);
+        const Exported x = exportSheet(sheet, "overlay_angle", font);
+        const int n45 = linesAt(x.dxf, layer, 45.0);
+        EXPECT_GT(n45, 10);
+        if (!x.third.is_null()) EXPECT_EQ(x.third["svg"]["45"].get<int>(), n45);
+    }
+    {
+        auto part = cylinderPart();
+        ModelSnapshot m = plateSnapshot(*part);
+        DrawingDocument d = cutawaySheet(font);
+        ASSERT_TRUE(d.update(m, cache).ok());
+        const ComputedView& cv = d.computedSheets().at(0).views.at(2);
+        const double s = cv.sheetView.scale;
+        auto sheets = d.render(font);
+        ASSERT_TRUE(sheets.ok());
+        const Drawing& sheet = sheets.value()[0];
+        EXPECT_NEAR(hatchedSheetArea(sheets.value()), 2.0 * 600.0 / std::sqrt(3.0) * s * s, 1e-1);
+        const std::string layer = hatchLayerOf(sheet);
+        const Exported x = exportSheet(sheet, "cutaway_cylinder", font);
+        const int n30 = linesAt(x.dxf, layer, 30.0), n60 = linesAt(x.dxf, layer, 60.0);
+        EXPECT_GT(n30, 5);
+        EXPECT_GT(n60, 5);
+        EXPECT_EQ(linesAt(x.dxf, layer, 45.0), 0);
+        if (!x.third.is_null()) {
+            EXPECT_EQ(x.third["svg"]["30"].get<int>(), n30);
+            EXPECT_EQ(x.third["svg"]["60"].get<int>(), n60);
+        }
+    }
+}
+
+// Case 5: dimensions on a broken section are measured on the unrolled picture; the view is not in the projection relation; the
+// automatic dimensioning does not work on section views.
+TEST(SectionsLevel2DocW24, DimensionsAndProjectionRelationOfABrokenSection) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    auto part = discPart();
+    ModelSnapshot m = plateSnapshot(*part);
+    DrawingDocument d = brokenSheet(font, discPathPoints());
+    const double a2 = 2.0 * M_PI / 3.0;
+    const auto h1 = cylinderFace(m, 5.0, {20, 0, 0}, {0, 0, 1});
+    const auto h2 = cylinderFace(m, 5.0, {35 * std::cos(a2), 35 * std::sin(a2), 0}, {0, 0, 1});
+    ASSERT_TRUE(h1 && h2);
+    d.sheets()[0].dimensions = {dimension("D1", "S", annotations::DimensionType::Horizontal,
+                                          {anchorOn(m, ElementKind::Face, h1, annotations::AnchorKind::Center),
+                                           anchorOn(m, ElementKind::Face, h2, annotations::AnchorKind::Center)},
+                                          -12.0)};
+    views::ViewCache cache;
+    auto upd = d.update(m, cache);
+    ASSERT_TRUE(upd.ok()) << upd.error().message;
+    ASSERT_TRUE(upd.value().dangling.empty()) << upd.value().dangling.front();
+    const auto* r = dimensionResult(d, "S1", "D1");
+    ASSERT_TRUE(r);
+    EXPECT_NEAR(r->value, 55.0, 1e-6) << "20 + 35 on the unrolled picture (48.218 between the axes in the model)";
+    // The marking view moves: the broken section (no projection relation, own scale and place) keeps its place.
+    const auto before = d.computedSheets().at(0).views.at(2).sheetView.anchor;
+    d.sheets()[0].views[0].position = bendcore::drawing_v2::Point2{150, 220};
+    ASSERT_TRUE(d.update(m, cache).ok());
+    DrawingDocument fixed = brokenSheet(font, discPathPoints());
+    fixed.sheets()[0].views[2].position = bendcore::drawing_v2::Point2{300, 120};
+    ASSERT_TRUE(fixed.update(m, cache).ok());
+    const auto a = fixed.computedSheets().at(0).views.at(2).sheetView.anchor;
+    fixed.sheets()[0].views[0].position = bendcore::drawing_v2::Point2{150, 220};
+    ASSERT_TRUE(fixed.update(m, cache).ok());
+    const auto b = fixed.computedSheets().at(0).views.at(2).sheetView.anchor;
+    EXPECT_NEAR(a.x, b.x, 1e-9);
+    EXPECT_NEAR(a.y, b.y, 1e-9);
+    (void)before;
+    AutoDimensionRequest rq;
+    rq.sheet = "S1";
+    rq.view = "S";
+    auto refused = d.autoDimension(m, rq);
+    ASSERT_FALSE(refused.ok());
+    EXPECT_EQ(refused.error().code, ErrorCode::Unsupported);
+}
+
+// Case 6: an overlaid section marked on a section view; a detail view and an axonometric view are refused as marking views.
+TEST(SectionsLevel2DocW24, OverlaidSectionOnASectionDetailAndAxonometricView) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    auto part = angleBar(40, 40);
+    ModelSnapshot m = plateSnapshot(*part);
+    views::ViewCache cache;
+    auto check = [&](DrawingDocument d, const std::string& markId) {
+        ASSERT_TRUE(d.validate().ok()) << markId << ": " << d.validate().error().message;
+        auto upd = d.update(m, cache);
+        ASSERT_TRUE(upd.ok()) << markId << ": " << upd.error().message;
+        const ComputedSheet& cs = d.computedSheets().at(0);
+        const ComputedView* cv = nullptr;
+        const ComputedView* mark = nullptr;
+        for (const ComputedView& v : cs.views) {
+            if (v.id == "S") cv = &v;
+            if (v.id == markId) mark = &v;
+        }
+        ASSERT_TRUE(cv && mark && cv->section) << markId;
+        const Figure f = figureOf(*cv->section);
+        EXPECT_NEAR(f.area, 304.0, 1e-6);
+        const auto at = cv->sheetView.toSheet({0.5 * (f.minX + f.maxX), 0.5 * (f.minY + f.maxY)});
+        const auto trace = mark->sheetView.toSheet(mark->sheetView.view.frame.project({20, 50, 0}));
+        EXPECT_NEAR(at.x, trace.x, 1e-6) << markId;
+        EXPECT_NEAR(at.y, trace.y, 1e-6) << markId;
+        EXPECT_NEAR(cv->sheetView.scale, mark->sheetView.scale, 1e-9) << markId;
+        auto sheets = d.render(font);
+        ASSERT_TRUE(sheets.ok()) << sheets.error().message;
+        EXPECT_NEAR(hatchedSheetArea(sheets.value()) - (markId == "S0" ? mark->hatchedAreaMm2() * mark->sheetView.scale * mark->sheetView.scale : 0.0),
+                    304.0 * cv->sheetView.scale * cv->sheetView.scale, 1e-1)
+            << markId;
+    };
+    // On a section view (the plane x = 20 seen from the side).
+    DrawingDocument onSection = sliceSheet(font, true, 0.0);
+    ViewDef s0 = view("S0", ViewKind::Section);
+    s0.parent = "T";
+    s0.markView = "T";
+    s0.planePoint = {20, 0, 0};
+    s0.toward = {1, 0, 0};
+    s0.right = {0, 1, 0};
+    s0.centerLines = false;
+    s0.scale = views::ScaleRatio{1, 1};
+    onSection.sheets()[0].views.insert(onSection.sheets()[0].views.begin() + 2, s0);
+    onSection.sheets()[0].views[3].markView = "S0";
+    check(onSection, "S0");
+    // On a detail view and on an axonometric view the plane cannot be marked: the validation refuses both (the text of
+    // section 9.7 that called them "technically allowed" was wrong).
+    DrawingDocument onDetail = sliceSheet(font, true, 0.0);
+    ViewDef det = view("K", ViewKind::Detail);
+    det.parent = "T";
+    det.detailCenter = {20, 50};
+    det.detailRadius = 30.0;
+    det.scale = views::ScaleRatio{2, 1};
+    onDetail.sheets()[0].views.insert(onDetail.sheets()[0].views.begin() + 2, det);
+    onDetail.sheets()[0].views[3].markView = "K";
+    auto noDetail = onDetail.validate();
+    ASSERT_FALSE(noDetail.ok());
+    EXPECT_NE(noDetail.error().message.find("orthogonal view"), std::string::npos) << noDetail.error().message;
+    DrawingDocument onAxo = sliceSheet(font, true, 0.0);
+    ViewDef ax = view("A", ViewKind::Axonometric);
+    ax.parent = "F";
+    ax.scale = views::ScaleRatio{1, 1};
+    onAxo.sheets()[0].views.insert(onAxo.sheets()[0].views.begin() + 2, ax);
+    onAxo.sheets()[0].views[3].markView = "A";
+    auto noAxo = onAxo.validate();
+    ASSERT_FALSE(noAxo.ok());
+    EXPECT_NE(noAxo.error().message.find("orthogonal view"), std::string::npos) << noAxo.error().message;
+}
