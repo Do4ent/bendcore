@@ -240,6 +240,10 @@ Result<CenterGeometry> findCenterGeometry(const kernel::Shape& shape, const View
 Status renderCenterLines(Drawing& drawing, const SheetView& view, const CenterGeometry& g,
                          const RenderOptions& options = {});
 
+// A1e: the axis of a half section - the boundary between the half view and the half section (GOST 2.305, sect. 6; not verified):
+// a thin chain line along the segment [a, b] (coordinates of the view) that reaches past the picture by the overshoot of centre lines.
+Status renderHalfSectionAxis(Drawing& drawing, const SheetView& view, Point2 a, Point2 b, const RenderOptions& options = {});
+
 // --- Manual centre lines (views/center_manual.cpp; GOST 2.303, table 1; GOST 2.305) ---
 // Axis midway between two straight view edges (view coordinates, mm of the model). Parallel edges: the middle line
 // over the common part of the edges, `radius` = half of the distance between them. Edges that meet: the bisector of the angle

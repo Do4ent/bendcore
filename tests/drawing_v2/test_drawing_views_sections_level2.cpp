@@ -7,6 +7,8 @@
 
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <gp_Ax2.hxx>
@@ -823,4 +825,175 @@ TEST(SectionsLevel2Broken, CentreLinesFollowTheShiftOfTheSegments) {
     }
     EXPECT_TRUE(a1);
     EXPECT_TRUE(a2);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A1e: half view and half section (docs/drawing/SECTIONS_LEVEL2.md, section 10). References are closed-form values of a
+// bushing with outer radius 20, bore radius 10, length 30 (axis Z, z in [0, 30], front view: right = +X, up = +Z).
+namespace {
+
+Shape bushing(const gp_Dir& axis = gp_Dir(0, 0, 1), double bore = 10.0) {
+    // The seams of the cylinders are turned away from the plane of the section y = 0 (recorded in docs/drawing/SECTIONS_LEVEL2.md).
+    const gp_Dir seam = axis.X() == 0 && axis.Y() == 0 ? gp_Dir(1, 1, 0) : gp_Dir(0, 1, 1);
+    const gp_Ax2 ax(gp_Pnt(0, 0, 0), axis, seam);
+    TopoDS_Shape outer = BRepPrimAPI_MakeCylinder(ax, 20.0, 30.0).Shape();
+    if (bore <= 0) return Shape(outer);
+    return Shape(BRepAlgoAPI_Cut(outer, BRepPrimAPI_MakeCylinder(ax, bore, 30.0).Shape()).Shape());
+}
+
+double volumeOf(const Shape& s) {
+    GProp_GProps g;
+    BRepGProp::VolumeProperties(s.occt(), g);
+    return g.Mass();
+}
+
+// Vertical visible line segments of the view at x (both ends within tol).
+int verticalLinesAt(const ProjectedView& v, double x, Visibility vis = Visibility::Visible, double tol = 1e-6) {
+    int n = 0;
+    for (const ViewEdge& e : v.edges) {
+        const auto* l = std::get_if<LineSeg>(&e.curve);
+        if (e.visibility == vis && l && std::abs(l->a.x - x) < tol && std::abs(l->b.x - x) < tol && std::abs(l->a.y - l->b.y) > 1.0) ++n;
+    }
+    return n;
+}
+
+int horizontalLinesAt(const ProjectedView& v, double y, double tol = 1e-6) {
+    int n = 0;
+    for (const ViewEdge& e : v.edges) {
+        const auto* l = std::get_if<LineSeg>(&e.curve);
+        if (e.visibility == Visibility::Visible && l && std::abs(l->a.y - y) < tol && std::abs(l->b.y - y) < tol && std::abs(l->a.x - l->b.x) > 1.0) ++n;
+    }
+    return n;
+}
+
+Box2 regionBox(const SectionView& s) {
+    Box2 b;
+    for (const auto& region : s.regions)
+        for (const auto& loop : region)
+            for (const Point2& p : loop) b.add(p);
+    return b;
+}
+
+}  // namespace
+
+// Right half of a vertical axis: the wall 10 x 30 = 300 (the full section is 600), the outline lies at x = +-20, the bore line
+// x = +10 is on the section half only (x = -10 is not drawn), no hidden lines, the picture is symmetric about the axis.
+TEST(SectionsLevel2Half, BushingRightHalfMatchesTheClosedForm) {
+    const Shape b = bushing();
+    const ViewFrame front = defaultFrontFrame();
+    auto full = sectionShape(b, front, CuttingPlane{{0, 0, 0}, {0, 1, 0}});
+    ASSERT_TRUE(full.ok()) << full.error().message;
+    EXPECT_NEAR(full.value().sectionArea, 600.0, 1e-6);
+    auto half = halfSectionShape(b, front, HalfSection{{0, 0, 0}, false, false});
+    ASSERT_TRUE(half.ok()) << half.error().message;
+    const SectionView& s = half.value();
+    EXPECT_NEAR(s.sectionArea, 300.0, 1e-6);
+    ASSERT_EQ(s.regions.size(), 1u);
+    const Box2 rb = regionBox(s);
+    EXPECT_NEAR(rb.minX, 10.0, 1e-6);
+    EXPECT_NEAR(rb.maxX, 20.0, 1e-6);
+    EXPECT_NEAR(rb.minY, 0.0, 1e-6);
+    EXPECT_NEAR(rb.maxY, 30.0, 1e-6);
+    EXPECT_NEAR(s.view.bounds.minX, -20.0, 1e-6);
+    EXPECT_NEAR(s.view.bounds.maxX, 20.0, 1e-6);
+    EXPECT_NEAR(s.view.bounds.minX + s.view.bounds.maxX, 0.0, 1e-6);  // the axis is in the middle
+    EXPECT_GE(verticalLinesAt(s.view, 20.0), 1);
+    EXPECT_GE(verticalLinesAt(s.view, -20.0), 1);
+    EXPECT_GE(verticalLinesAt(s.view, 10.0), 1);
+    EXPECT_EQ(verticalLinesAt(s.view, -10.0), 0);
+    EXPECT_EQ(verticalLinesAt(s.view, -10.0, Visibility::Hidden), 0);
+    for (const ViewEdge& e : s.view.edges) EXPECT_EQ(e.visibility, Visibility::Visible) << "a hidden line in a half section";
+    // The ends of the body are drawn over the whole width on both halves.
+    EXPECT_GE(horizontalLinesAt(s.view, 0.0), 1);
+    EXPECT_GE(horizontalLinesAt(s.view, 30.0), 1);
+    // Three quarters of the body are left: pi (20^2 - 10^2) 30 * 3/4.
+    EXPECT_NEAR(volumeOf(s.remaining), 0.75 * std::numbers::pi * 300.0 * 30.0, 1e-3);
+    const auto axis = halfSectionAxis(front, HalfSection{{0, 0, 0}, false, false}, s.view.bounds);
+    EXPECT_NEAR(axis.first.x, 0.0, 1e-9);
+    EXPECT_NEAR(axis.second.x, 0.0, 1e-9);
+    EXPECT_NEAR(axis.first.y, s.view.bounds.minY, 1e-9);
+    EXPECT_NEAR(axis.second.y, s.view.bounds.maxY, 1e-9);
+}
+
+// The other side of the axis mirrors everything: the figure at x in [-20, -10], the line x = -10 drawn and x = +10 not.
+TEST(SectionsLevel2Half, FlipTakesTheOtherSide) {
+    auto half = halfSectionShape(bushing(), defaultFrontFrame(), HalfSection{{0, 0, 0}, false, true});
+    ASSERT_TRUE(half.ok()) << half.error().message;
+    const SectionView& s = half.value();
+    EXPECT_NEAR(s.sectionArea, 300.0, 1e-6);
+    const Box2 rb = regionBox(s);
+    EXPECT_NEAR(rb.minX, -20.0, 1e-6);
+    EXPECT_NEAR(rb.maxX, -10.0, 1e-6);
+    EXPECT_GE(verticalLinesAt(s.view, -10.0), 1);
+    EXPECT_EQ(verticalLinesAt(s.view, 10.0), 0);
+}
+
+// A solid cylinder: the figure is the half of the diametral section 20 x 30 = 600; its volume left is 3/4 pi 20^2 30.
+TEST(SectionsLevel2Half, SolidCylinderGivesTheHalfOfTheDiametralSection) {
+    const Shape b = bushing(gp_Dir(0, 0, 1), 0.0);
+    auto half = halfSectionShape(b, defaultFrontFrame(), HalfSection{{0, 0, 0}, false, false});
+    ASSERT_TRUE(half.ok()) << half.error().message;
+    EXPECT_NEAR(half.value().sectionArea, 600.0, 1e-6);
+    const Box2 rb = regionBox(half.value());
+    EXPECT_NEAR(rb.minX, 0.0, 1e-6);
+    EXPECT_NEAR(rb.maxX, 20.0, 1e-6);
+    EXPECT_NEAR(volumeOf(half.value().remaining), 0.75 * std::numbers::pi * 400.0 * 30.0, 1e-3);
+}
+
+// A horizontal axis: the bushing lies along X (x in [0, 30]); the section is below the axis, y = z in [-20, -10].
+TEST(SectionsLevel2Half, HorizontalAxisTakesTheLowerHalf) {
+    const Shape b = bushing(gp_Dir(1, 0, 0));
+    const ViewFrame front = defaultFrontFrame();
+    auto low = halfSectionShape(b, front, HalfSection{{0, 0, 0}, true, false});
+    ASSERT_TRUE(low.ok()) << low.error().message;
+    EXPECT_NEAR(low.value().sectionArea, 300.0, 1e-6);
+    const Box2 rb = regionBox(low.value());
+    EXPECT_NEAR(rb.minY, -20.0, 1e-6);
+    EXPECT_NEAR(rb.maxY, -10.0, 1e-6);
+    EXPECT_NEAR(rb.minX, 0.0, 1e-6);
+    EXPECT_NEAR(rb.maxX, 30.0, 1e-6);
+    EXPECT_GE(horizontalLinesAt(low.value().view, -10.0), 1);
+    EXPECT_EQ(horizontalLinesAt(low.value().view, 10.0), 0);
+    auto up = halfSectionShape(b, front, HalfSection{{0, 0, 0}, true, true});
+    ASSERT_TRUE(up.ok()) << up.error().message;
+    const Box2 ub = regionBox(up.value());
+    EXPECT_NEAR(ub.minY, 10.0, 1e-6);
+    EXPECT_NEAR(ub.maxY, 20.0, 1e-6);
+    const auto axis = halfSectionAxis(front, HalfSection{{0, 0, 0}, true, false}, low.value().view.bounds);
+    EXPECT_NEAR(axis.first.y, 0.0, 1e-9);
+    EXPECT_NEAR(axis.second.y, 0.0, 1e-9);
+    EXPECT_NEAR(axis.first.x, low.value().view.bounds.minX, 1e-9);
+}
+
+// The plane through the axis that misses the model on the chosen side gives no figure; a null shape and a bad point are refused.
+TEST(SectionsLevel2Half, InvalidInputIsRefused) {
+    const Shape b = bushing();
+    const ViewFrame front = defaultFrontFrame();
+    auto far = halfSectionShape(b, front, HalfSection{{100, 0, 0}, false, false});
+    ASSERT_FALSE(far.ok());
+    EXPECT_EQ(far.error().code, ErrorCode::InvalidInput);
+    EXPECT_NE(far.error().message.find("half section"), std::string::npos) << far.error().message;
+    EXPECT_FALSE(halfSectionShape(Shape(), front, HalfSection{{0, 0, 0}, false, false}).ok());
+    EXPECT_FALSE(halfSectionShape(b, front, HalfSection{{std::numeric_limits<double>::infinity(), 0, 0}, false, false}).ok());
+}
+
+// The tool "quarter" is shared with the cutaway (A1f): with the wall also a section, both cut faces of the quarter are figures and
+// count in the area - 300 + 300 = 600 of the bushing; the wall is seen edge on in this view, so it has no contour to hatch here
+// (one region); in an oblique view (the cutaway of A1f) it has.
+TEST(SectionsLevel2Half, QuarterToolWithTwoSectionFacesGivesBothFigures) {
+    const Shape b = bushing();
+    const ViewFrame front = defaultFrontFrame();
+    QuarterCut q{{0, 0, 0}, {1, 0, 0}, front.toward, true};
+    auto sv = quarterSection(b, front, q, SectionKind::Cut, {}, {});
+    ASSERT_TRUE(sv.ok()) << sv.error().message;
+    EXPECT_NEAR(sv.value().sectionArea, 600.0, 1e-6);
+    EXPECT_EQ(sv.value().regions.size(), 1u);
+    EXPECT_NEAR(regionsArea(sv.value()), 300.0, 1e-6);
+    // Seen from the top-right-front the two faces are figures of 300 each.
+    auto iso = makeFrame({1, -1, 1}, {1, 1, 0});
+    ASSERT_TRUE(iso.ok());
+    auto oblique = quarterSection(b, iso.value(), q, SectionKind::Cut, {}, {});
+    ASSERT_TRUE(oblique.ok()) << oblique.error().message;
+    EXPECT_EQ(oblique.value().regions.size(), 2u);
+    EXPECT_NEAR(oblique.value().sectionArea, 600.0, 1e-6);
 }

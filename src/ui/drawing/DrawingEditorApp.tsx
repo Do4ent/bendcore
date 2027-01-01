@@ -68,6 +68,8 @@ import {
   emptyOutline,
   downloadName,
   emptyPicks,
+  sheetToViewPoint,
+  viewPointToModel,
 } from './sheetGeometry';
 import type { Remote, WasmClient } from '../worker/wasmClient';
 import { isCancelled, isModuleFault } from '../worker/wasmClient';
@@ -1321,6 +1323,68 @@ export default function DrawingEditorApp({
                         ))}
                       </select>
                     </label>
+                  )}
+                  {(selected.kind === 'base' || selected.kind === 'projected') && selected.localSections.length === 0 && (
+                    <>
+                      <label className="dr-check" title={t('drawing.halfSectionHint')}>
+                        <input
+                          type="checkbox"
+                          data-testid="view-half-section"
+                          checked={selected.halfSection != null}
+                          onChange={(e) => {
+                            if (!e.target.checked) {
+                              run(t('drawing.done.halfSectionOff'), (d) => d.setView(sheet.id, selected.id, { halfSection: null }));
+                              return;
+                            }
+                            // The vertical axis through the middle of the picture, in the plane through the model origin (as the section tools).
+                            const pv = picture?.views.find((v) => v.id === selected.id);
+                            if (!pv) return;
+                            const mid: Point = [(pv.bounds.minX + pv.bounds.maxX) / 2, (pv.bounds.minY + pv.bounds.maxY) / 2];
+                            const point = viewPointToModel(pv, sheetToViewPoint(pv, mid));
+                            run(t('drawing.done.halfSection'), (d) => d.setView(sheet.id, selected.id, { halfSection: { point } }));
+                          }}
+                        />{' '}
+                        {t('drawing.halfSection')}
+                      </label>
+                      {selected.halfSection != null && (
+                        <>
+                          <label className="dr-check">
+                            {t('drawing.halfAxis')}{' '}
+                            <select
+                              value={selected.halfSection.horizontal ? 'horizontal' : 'vertical'}
+                              data-testid="view-half-axis"
+                              onChange={(e) => {
+                                const horizontal = e.target.value === 'horizontal';
+                                const cur = selected.halfSection;
+                                if (!cur) return;
+                                run(t('drawing.done.halfSection'), (d) =>
+                                  d.setView(sheet.id, selected.id, { halfSection: { point: cur.point, horizontal, flip: cur.flip === true } }),
+                                );
+                              }}
+                            >
+                              <option value="vertical">{t('drawing.halfAxisVertical')}</option>
+                              <option value="horizontal">{t('drawing.halfAxisHorizontal')}</option>
+                            </select>
+                          </label>
+                          <label className="dr-check">
+                            <input
+                              type="checkbox"
+                              data-testid="view-half-flip"
+                              checked={selected.halfSection.flip === true}
+                              onChange={(e) => {
+                                const flip = e.target.checked;
+                                const cur = selected.halfSection;
+                                if (!cur) return;
+                                run(t('drawing.done.halfSection'), (d) =>
+                                  d.setView(sheet.id, selected.id, { halfSection: { point: cur.point, horizontal: cur.horizontal === true, flip } }),
+                                );
+                              }}
+                            />{' '}
+                            {t(selected.halfSection.horizontal ? 'drawing.halfFlipHorizontal' : 'drawing.halfFlipVertical')}
+                          </label>
+                        </>
+                      )}
+                    </>
                   )}
                   {selected.kind === 'section' && (
                     <label className="dr-check" title={t('drawing.blackenBelowHint')}>

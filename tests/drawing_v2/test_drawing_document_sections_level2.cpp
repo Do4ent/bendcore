@@ -1205,3 +1205,161 @@ TEST(SectionsLevel2DocBroken, AnAnchorOnTheSecondSegmentIsProjectedThroughItsOwn
     EXPECT_TRUE(upd1.value().dangling.empty()) << (upd1.value().dangling.empty() ? "" : upd1.value().dangling.front());
     EXPECT_NEAR(first.computedSheets().at(0).views.at(2).hatchedAreaMm2(), 870.0 - 110.0, 1e-6);
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A1e: half view and half section (ViewDef::halfSection). Reference (closed form): a bushing with outer radius Ro = 20, bore radius
+// Ri = 10, length 30 (axis Z, the front view looks along +Y: x to the right, z up): the figure of the half section is
+// (Ro - Ri) * 30 = 300 mm2 (the full section is 600); at Ri = 12 it is 8 * 30 = 240; the outline lies at x = +-20, the bore line of the
+// section half at x = +10 (on the sheet at the axis + 10 mm at 1:1), x = -10 is not drawn.
+// ---------------------------------------------------------------------------------------------------------------------
+namespace {
+
+std::unique_ptr<PartDocument> bushingPart(double inner = 10.0) {
+    auto doc = std::make_unique<PartDocument>(partRegistry());
+    setVar(*doc, "Ro", 20);
+    setVar(*doc, "Ri", inner);
+    SketchBuilder ring;
+    ring.fixedCircle("0", "0", "Ro");
+    ring.fixedCircle("0", "0", "Ri");
+    FeatureSpec sk;
+    sk.type = "Sketch";
+    sk.id = "Ring";
+    sk.options = {{"plane", "XY"}};
+    sk.sketch = ring.build();
+    add(*doc, sk);
+    FeatureSpec ex;
+    ex.type = "Extrude";
+    ex.id = "Body";
+    ex.parameters = {{"distance", "30"}};
+    ex.links = {{"sketch", "Ring"}};
+    add(*doc, ex);
+    RebuildReport rep = doc->rebuild();
+    EXPECT_TRUE(rep.failed.empty()) << (rep.failed.empty() ? "" : rep.failed.front());
+    return doc;
+}
+
+// One sheet 1:1 with the front view of the part alone (hidden lines switched on, as by default).
+DrawingDocument halfSheet(const TrueTypeFont* font, std::optional<views::HalfSection> half) {
+    DrawingDocument d = modelitems::frontAndTop();
+    d.setFont(font);
+    SheetDef& sd = d.sheets()[0];
+    sd.scale = views::ScaleRatio{1, 1};
+    sd.views.resize(1);
+    sd.views[0].halfSection = half;
+    return d;
+}
+
+}  // namespace
+
+TEST(SectionsLevel2DocHalf, TheBushingIsHalfViewHalfSectionAtTheScaleOfTheSheet) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    auto part = bushingPart();
+    ModelSnapshot m = plateSnapshot(*part);
+    views::ViewCache cache;
+    DrawingDocument whole = halfSheet(font, std::nullopt);
+    ASSERT_TRUE(whole.update(m, cache).ok());
+    auto wholeSheets = whole.render(font);
+    ASSERT_TRUE(wholeSheets.ok());
+    EXPECT_GT(countLines(wholeSheets.value()[0], LineType::Dashed), 0u) << "the whole view shows the bore with hidden lines";
+
+    DrawingDocument d = halfSheet(font, views::HalfSection{{0, 0, 0}, false, false});
+    ASSERT_TRUE(d.validate().ok()) << d.validate().error().message;
+    auto upd = d.update(m, cache);
+    ASSERT_TRUE(upd.ok()) << upd.error().message;
+    const ComputedView& cv = d.computedSheets().at(0).views.at(0);
+    ASSERT_TRUE(cv.section);
+    EXPECT_NEAR(cv.section->sectionArea, 300.0, 1e-6);
+    EXPECT_NEAR(cv.hatchedAreaMm2(), 300.0, 1e-6);
+    ASSERT_TRUE(cv.halfSectionAxis.has_value());
+    const bendcore::drawing_v2::Point2 axisAt = cv.sheetView.toSheet({0, 0});
+    auto sheets = d.render(font);
+    ASSERT_TRUE(sheets.ok()) << sheets.error().message;
+    const Drawing& sheet = sheets.value()[0];
+    EXPECT_NEAR(hatchedSheetArea(sheets.value()), 300.0, 1e-2);
+    EXPECT_EQ(countLines(sheet, LineType::Dashed), 0u) << "no hidden lines on either half";
+    // The boundary of the halves: one chain line (two halves drawn from the middle) on the axis, the automatic axis of the cylinder is
+    // not drawn over it.
+    int chainOnAxis = 0;
+    for (const Entity& e : sheet.entities())
+        if (const auto* l = std::get_if<LineSeg>(&e.geometry))
+            if (e.lineType == LineType::DashDotThin && std::abs(l->a.x - axisAt.x) < 1e-6 && std::abs(l->b.x - axisAt.x) < 1e-6) ++chainOnAxis;
+    EXPECT_EQ(chainOnAxis, 2);
+    // Export: the vertical outline in the DXF at the axis +-20 mm (1:1), the bore line at +10 only.
+    const std::string dir = dv2test::outPath("sections_level2_doc");
+    std::filesystem::create_directories(dir);
+    ASSERT_TRUE(saveToFile(dir + "/half_section.dxf", writeDxf(sheet).value()).ok());
+    const DxfContent dxf = readDxf(dir + "/half_section.dxf");
+    auto verticalAt = [&](double dx) {
+        int n = 0;
+        for (const auto& l : dxf.lines)
+            if (l.layer == "VISIBLE" && std::abs(l.x0 - (axisAt.x + dx)) < 1e-3 && std::abs(l.x1 - (axisAt.x + dx)) < 1e-3 && std::abs(l.y1 - l.y0) > 1.0) ++n;
+        return n;
+    };
+    EXPECT_GE(verticalAt(20.0), 1);
+    EXPECT_GE(verticalAt(-20.0), 1);
+    EXPECT_GE(verticalAt(10.0), 1);
+    EXPECT_EQ(verticalAt(-10.0), 0);
+    auto pdf = writePdf(sheet, PdfOptions{});
+    ASSERT_TRUE(pdf.ok());
+    EXPECT_EQ(pdf.value().rfind("%PDF-", 0), 0u);
+    EXPECT_NE(writeSvg(sheet, SvgOptions{}).value(), writeSvg(wholeSheets.value()[0], SvgOptions{}).value());
+    // The cache of the sections: the same document is not computed twice.
+    ASSERT_TRUE(d.update(m, cache).ok());
+    EXPECT_TRUE(d.computedSheets().at(0).views.at(0).fromCache);
+    // The view follows the model: the bore 10 -> 12 gives (20 - 12) * 30 = 240.
+    auto bigger = bushingPart(12.0);
+    ModelSnapshot m2 = plateSnapshot(*bigger);
+    ASSERT_TRUE(d.update(m2, cache).ok());
+    EXPECT_NEAR(d.computedSheets().at(0).views.at(0).section->sectionArea, 240.0, 1e-6);
+    // The other side and a horizontal axis change the figure, not its area.
+    DrawingDocument left = halfSheet(font, views::HalfSection{{0, 0, 0}, false, true});
+    ASSERT_TRUE(left.update(m, cache).ok());
+    const Figure lf = figureOf(*left.computedSheets().at(0).views.at(0).section);
+    EXPECT_NEAR(lf.minX, -20.0, 1e-6);
+    EXPECT_NEAR(lf.maxX, -10.0, 1e-6);
+    EXPECT_NEAR(lf.area, 300.0, 1e-6);
+}
+
+TEST(SectionsLevel2DocHalf, TheKeyIsWrittenWhenSetRefusedInOlderFilesAndValidated) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    EXPECT_EQ(halfSheet(font, std::nullopt).toJson().value().find("halfSection"), std::string::npos) << "the default is not written";
+    DrawingDocument d = halfSheet(font, views::HalfSection{{1, 2, 3}, true, true});
+    const std::string text = d.toJson().value();
+    EXPECT_NE(text.find("halfSection"), std::string::npos);
+    auto back = DrawingDocument::fromJson(text);
+    ASSERT_TRUE(back.ok()) << back.error().message;
+    const auto& h = back.value().sheets()[0].views[0].halfSection;
+    ASSERT_TRUE(h.has_value());
+    EXPECT_DOUBLE_EQ(h->point.x, 1.0);
+    EXPECT_DOUBLE_EQ(h->point.y, 2.0);
+    EXPECT_DOUBLE_EQ(h->point.z, 3.0);
+    EXPECT_TRUE(h->horizontal);
+    EXPECT_TRUE(h->flip);
+    EXPECT_EQ(back.value().toJson().value(), text);
+    // Defaults of the two flags are not written.
+    const std::string plain = halfSheet(font, views::HalfSection{{0, 0, 0}, false, false}).toJson().value();
+    EXPECT_EQ(plain.find("horizontal"), std::string::npos);
+    EXPECT_EQ(plain.find("flip"), std::string::npos);
+    auto old = nlohmann::json::parse(text);
+    old["version"] = DrawingDocument::kFmtSectionsStage - 1;
+    auto refused = DrawingDocument::fromJson(old.dump());
+    ASSERT_FALSE(refused.ok());
+    EXPECT_NE(refused.error().message.find("format version " + std::to_string(DrawingDocument::kFmtSectionsStage)), std::string::npos);
+    // Validation: a base or a projected view, a finite point, no local sections on the same view.
+    DrawingDocument onSection = sliceSheet(font, false, 0.0);
+    onSection.sheets()[0].views[2].halfSection = views::HalfSection{{0, 0, 0}, false, false};
+    EXPECT_FALSE(onSection.validate().ok());
+    DrawingDocument nan = halfSheet(font, views::HalfSection{{std::nan(""), 0, 0}, false, false});
+    EXPECT_FALSE(nan.validate().ok());
+    DrawingDocument local = halfSheet(font, views::HalfSection{{0, 0, 0}, false, false});
+    views::LocalSection ls;
+    ls.boundary.points = {{0, 0}, {10, 0}, {10, 10}};
+    ls.depth = 5;
+    local.sheets()[0].views[0].localSections.push_back(ls);
+    EXPECT_FALSE(local.validate().ok());
+    DrawingDocument projected = modelitems::frontAndTop();
+    projected.sheets()[0].views[1].halfSection = views::HalfSection{{0, 0, 0}, true, false};
+    EXPECT_TRUE(projected.validate().ok()) << projected.validate().error().message;
+}

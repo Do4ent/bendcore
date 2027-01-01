@@ -46,6 +46,11 @@ json viewDefJson(const dd::ViewDef& v) {
         j["sectionOverlay"] = v.sectionOverlay;
         j["sectionRotation"] = v.sectionRotation;
     }
+    // A1e (format v9): half view and half section; null when the view is whole.
+    if (v.halfSection)
+        j["halfSection"] = {{"point", vec3Json(v.halfSection->point)}, {"horizontal", v.halfSection->horizontal}, {"flip", v.halfSection->flip}};
+    else
+        j["halfSection"] = nullptr;
     json ls = json::array();
     for (const vw::LocalSection& c : v.localSections) {
         json pts = json::array();
@@ -133,8 +138,9 @@ json describe(Session& s) {
                     v["sectionAreaMm2"] = cv.section->sectionArea;
                     v["hatchedAreaMm2"] = cv.hatchedAreaMm2();
                 }
+                // Designation letter of a section, a detail and an auxiliary view (an overlaid section has none).
+                if (!cv.letter.empty()) v["letter"] = cv.letter;
                 if (cv.kind == dd::ViewKind::Auxiliary) {
-                    v["letter"] = cv.letter;
                     v["rotationDeg"] = cv.rotationDeg;
                     if (cv.arrow)
                         v["arrow"] = {{"tip", pointJson(cv.arrow->tip)}, {"tail", pointJson(cv.arrow->shaft.a)},

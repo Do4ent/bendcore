@@ -46,7 +46,7 @@ Result<std::vector<Drawing>> DrawingDocument::render(const TrueTypeFont* font) c
         if (auto st = ensureViewLayers(d); !st) return st.error();
         for (const ComputedView& cv : cs.views) {
             RenderOptions ro;
-            ro.hidden = cv.def.hidden && cv.kind != ViewKind::Flat;
+            ro.hidden = cv.def.hidden && cv.kind != ViewKind::Flat && !cv.def.halfSection;  // A1e: no hidden lines in a half section
             ro.thinOutline = isOverlay(cv.def);  // A1d: the outline of an overlaid section is solid thin
             auto fail = [&](const Error& e) { return Error{e.code, "sheet '" + cs.id + "', view '" + cv.id + "': " + e.message}; };
             if (auto st = renderView(d, cv.sheetView, ro); !st) return fail(st.error());
@@ -63,6 +63,10 @@ Result<std::vector<Drawing>> DrawingDocument::render(const TrueTypeFont* font) c
             }
             if (!cv.centers.marks.empty() || !cv.centers.axes.empty()) {
                 if (auto st = renderCenterLines(d, cv.sheetView, cv.centers, ro); !st) return fail(st.error());
+            }
+            if (cv.halfSectionAxis) {
+                if (auto st = renderHalfSectionAxis(d, cv.sheetView, cv.halfSectionAxis->first, cv.halfSectionAxis->second, ro); !st)
+                    return fail(st.error());
             }
             if (!cv.threads.empty()) {
                 if (auto st = annotations::renderThreads(d, cv.sheetView, cv.threads, ro); !st) return fail(st.error());

@@ -33,6 +33,24 @@ void sectionSliceApply(dd::ViewDef& v, const json& j) {
     if (j.contains("sectionRotation")) v.sectionRotation = numOr(j, "sectionRotation", 0.0);
 }
 
+// A1e: half view and half section of a base or a projected view: {point: [x, y, z], horizontal?, flip?} or null (off); the point is
+// a point of the axis of symmetry in mm of the model, the plane through it parallel to the view is the cutting plane.
+void halfSectionApply(dd::ViewDef& v, const json& j) {
+    if (v.kind != dd::ViewKind::Base && v.kind != dd::ViewKind::Projected)
+        throw InputError("a half section belongs to a base or a projected view");
+    const json& h = j.at("halfSection");
+    if (h.is_null()) {
+        v.halfSection.reset();
+        return;
+    }
+    if (!h.is_object()) throw InputError("halfSection must be an object {point, horizontal, flip} or null");
+    vw::HalfSection half;
+    half.point = vec3From(need(h, "point"), "halfSection.point");
+    half.horizontal = boolOr(h, "horizontal", false);
+    half.flip = boolOr(h, "flip", false);
+    v.halfSection = half;
+}
+
 // Orientation of a base view from a standard view name relative to the default front view.
 void orientBase(dd::ViewDef& v, const json& j) {
     if (j.contains("toward") || j.contains("right")) {
@@ -71,6 +89,7 @@ std::string addView(std::uint32_t handle, std::string sheetId, std::string text)
                     if (o.kind == dd::ViewKind::Base) v.parent = o.id;
                 if (v.parent.empty()) throw InputError("add a base view first");
             }
+            if (j.contains("halfSection")) halfSectionApply(v, j);
             switch (v.kind) {
                 case dd::ViewKind::Base:
                     for (const auto& o : sd.views)
@@ -288,6 +307,7 @@ std::string setView(std::uint32_t handle, std::string sheetId, std::string viewI
                 if (v->kind != dd::ViewKind::Section) throw InputError("an overlaid or turned section belongs to a section view");
                 sectionSliceApply(*v, j);
             }
+            if (j.contains("halfSection")) halfSectionApply(*v, j);
             if (j.contains("ribsUnhatched")) {
                 if (v->kind != dd::ViewKind::Section) throw InputError("ribs left unhatched belong to a section view");
                 v->ribsUnhatched = boolOr(j, "ribsUnhatched", false);

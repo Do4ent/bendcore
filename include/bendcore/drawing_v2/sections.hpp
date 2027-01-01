@@ -151,6 +151,42 @@ Result<SectionView> brokenSectionShape(const kernel::Shape& shape, const ViewFra
                                        SectionKind kind = SectionKind::Cut, const HlrOptions& options = {},
                                        const std::vector<SectionParts>& parts = {});
 
+// A1e: the tool "quarter" - the wedge {p : (p - edgePoint).a >= 0 and (p - edgePoint).b >= 0} (a and b are unit and orthogonal) is
+// cut out of the model. The face of the wedge in the plane (p - edgePoint).b = 0 is always a section (its image is hatched); the
+// face in the plane (p - edgePoint).a = 0 is a wall (its edges are not drawn) unless `wallIsSection` (A1f, cutaway: both faces are
+// hatched). The shared code of the half section (A1e) and the cutaway (A1f).
+struct QuarterCut {
+    Vec3 edgePoint;
+    Vec3 a, b;
+    bool wallIsSection = false;
+};
+Result<SectionView> quarterSection(const kernel::Shape& shape, const ViewFrame& frame, const QuarterCut& quarter, SectionKind kind,
+                                   const HlrOptions& options, const SectionParts& parts);
+
+// Half view and half section of a symmetric part (A1e, format v9; GOST 2.305-2008, sect. 6 - the clause is not verified, see
+// docs/STANDARDS_VERIFICATION.md; docs/drawing/SECTIONS_LEVEL2.md, section 10). The axis of symmetry is a vertical or a
+// horizontal line of the view through `point`; the section is on one side of it: to the right of a vertical axis, below a horizontal one
+// (`flip` - to the left, above). The quarter of the body that lies on that side and in front of the plane through the axis parallel
+// to the view is removed (quarterSection, the tool that the cutaway of A1f shares): the figure of the section is the
+// cut of that plane (the wall of the tool at the axis is not drawn), the other half of the view shows the outside of the body. Hidden
+// lines are not drawn on either half (the result has none).
+struct HalfSection {
+    Vec3 point;               // a point of the axis, mm of the model; the cutting plane passes through it parallel to the view
+    bool horizontal = false;  // the axis is horizontal in the view (along `right`) instead of vertical (along `up`)
+    bool flip = false;        // the section is on the other side of the axis
+};
+
+// The side of the axis (unit vector in the view plane) on which the section lies.
+Vec3 halfSectionSide(const ViewFrame& frame, const HalfSection& half);
+
+// The axis as a segment in the coordinates of the view that covers `bounds` (the bounds of the picture).
+std::pair<Point2, Point2> halfSectionAxis(const ViewFrame& frame, const HalfSection& half, const Box2& bounds);
+
+// Half section of the model. Errors (InvalidInput): null shape, a point that is not finite, an axis plane that does not
+// cut the model on that side (no figure of the section).
+Result<SectionView> halfSectionShape(const kernel::Shape& shape, const ViewFrame& frame, const HalfSection& half,
+                                     const HlrOptions& options = {}, const SectionParts& parts = {});
+
 // Граница местного разреза — замкнутый контур в координатах вида (мм модели): ломаная по
 // вершинам или замкнутый интерполяционный кубический сплайн через точки (spline = true,
 // GeomAPI_Interpolate, периодический). Не менее 3 точек, контур без самопересечений.

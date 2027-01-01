@@ -383,6 +383,17 @@ Status renderCenterLines(Drawing& drawing, const SheetView& view, const CenterGe
     return okStatus();
 }
 
+Status renderHalfSectionAxis(Drawing& drawing, const SheetView& view, Point2 a, Point2 b, const RenderOptions& o) {
+    Status st = ensureViewLayers(drawing, o);
+    if (!st) return st;
+    const Point2 p = view.toSheet(a), q = view.toSheet(b);
+    const double len = std::hypot(q.x - p.x, q.y - p.y);
+    if (len < 1e-6) return okStatus();
+    const Point2 u{(q.x - p.x) / len, (q.y - p.y) / len};
+    // A chain line, never the solid line of a short centre line: it divides the two halves whatever the size of the view.
+    return centerLine(drawing, {0.5 * (p.x + q.x), 0.5 * (p.y + q.y)}, u, 0.5 * len, false, o);
+}
+
 Status renderViewLabel(Drawing& drawing, const SheetView& view, const std::string& text,
                        const RenderOptions& o) {
     Status st = ensureViewLayers(drawing, o);

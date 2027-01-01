@@ -68,6 +68,12 @@ json viewToJson(const ViewDef& v) {
     if (v.sectionFlip) jv["sectionFlip"] = true;  // v9 (kFmtSectionsStage)
     if (v.sectionOverlay) jv["sectionOverlay"] = true;               // v9 (kFmtSectionsStage)
     if (v.sectionRotation != 0.0) jv["sectionRotation"] = v.sectionRotation;  // v9 (kFmtSectionsStage)
+    if (v.halfSection) {  // v9 (kFmtSectionsStage)
+        json hs = {{"point", vec(v.halfSection->point)}};
+        if (v.halfSection->horizontal) hs["horizontal"] = true;
+        if (v.halfSection->flip) hs["flip"] = true;
+        jv["halfSection"] = std::move(hs);
+    }
     if (!v.stepPoints.empty()) {
         json sp = json::array();
         for (const Vec3& p : v.stepPoints) sp.push_back(vec(p));
@@ -204,6 +210,16 @@ ViewDef viewFromJson(const json& jv, int version) {
         if (jv.contains("sectionRotation")) {
             if (version < kFmtSectionsStage) fail("a turned section needs format version " + std::to_string(kFmtSectionsStage));
             v.sectionRotation = num(jv, "sectionRotation", 0.0);
+        }
+        if (jv.contains("halfSection")) {
+            if (version < kFmtSectionsStage) fail("a half section needs format version " + std::to_string(kFmtSectionsStage));
+            const json& jh = jv.at("halfSection");
+            if (!jh.is_object()) fail("halfSection must be an object");
+            views::HalfSection h;
+            h.point = vecFrom(field(jh, "point"));
+            h.horizontal = flag(jh, "horizontal", false);
+            h.flip = flag(jh, "flip", false);
+            v.halfSection = h;
         }
         if (jv.contains("stepPoints")) {
             if (!jv.at("stepPoints").is_array()) fail("stepPoints must be an array");

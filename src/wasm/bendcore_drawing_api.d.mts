@@ -89,6 +89,16 @@ export interface RoughnessSpec {
   process?: string;
 }
 
+/**
+ * Half view and half section of a symmetric part (format v9): the plane through `point` parallel to the view cuts the part; the part
+ * on one side of the axis of symmetry is shown cut, the other half shows the outside. The axis is vertical (the section is to the
+ * right of it) or horizontal (below it); `flip` takes the other side.
+ */
+export interface HalfSectionSpec {
+  point: [number, number, number];
+  horizontal?: boolean;
+  flip?: boolean;
+}
 export interface ViewInfo {
   id: string;
   kind: ViewKind;
@@ -153,12 +163,15 @@ export interface ViewInfo {
   sectionOverlay?: boolean;
   /** Section (slice): the picture turned counter-clockwise by this angle, degrees (format v9). */
   sectionRotation?: number;
+  /** Half view and half section (format v9): the axis of symmetry point (mm of the model), its direction and the side; null - whole view. */
+  halfSection: HalfSectionSpec | null;
   /** Local sections of the view: boundary in view coordinates (model mm), depth from the front. */
   localSections: LocalSectionInfo[];
   /** Auxiliary view (GOST 2.305, 5.4-5.6): turned so that the parent's up is up on the sheet. */
   rotated?: boolean;
-  /** Auxiliary view: designation letter, rotation from the arrow orientation (0 - not rotated). */
+  /** Designation letter of a section, a detail or an auxiliary view (absent when the view has none, e.g. an overlaid section). */
   letter?: string;
+  /** Auxiliary view: rotation from the arrow orientation (0 - not rotated). */
   rotationDeg?: number;
   /** Auxiliary view: arrow on the parent view, sheet mm. */
   arrow?: { tip: Point; tail: Point; direction: Point; letterPosition: Point };
@@ -705,6 +718,8 @@ export interface ViewSpec {
   sectionOverlay?: boolean;
   /** section with sectionKind 'slice': turn the picture counter-clockwise by this angle, degrees, -360...360 (not with a path or a side). */
   sectionRotation?: number;
+  /** base or projected view: half view and half section (format v9); null switches it off. */
+  halfSection?: HalfSectionSpec | null;
   /** auxiliary: arrow direction on the parent view, degrees from its x axis (or toward). */
   arrowAngle?: number;
   rotated?: boolean;
@@ -819,7 +834,7 @@ export class DrawingHandle {
   addView(sheet: string, spec: ViewSpec): string;
   removeView(sheet: string, view: string): string[];
   moveView(sheet: string, view: string, x: number, y: number): EditResult & { moved: string; group: boolean };
-  setView(sheet: string, view: string, changes: Partial<Pick<ViewSpec, 'scale' | 'position' | 'hidden' | 'centerLines' | 'autoBalloons' | 'detailRadius' | 'balloonLine' | 'bearings' | 'bearingSymbol' | 'fasteners' | 'springs' | 'rotated' | 'hatchMaterial' | 'blackenBelow' | 'ribsUnhatched' | 'sectionPath' | 'sectionFlip' | 'sectionOverlay' | 'sectionRotation' | 'flatRotation' | 'flatFlip' | 'bendLines' | 'welds'>>): EditResult;
+  setView(sheet: string, view: string, changes: Partial<Pick<ViewSpec, 'scale' | 'position' | 'hidden' | 'centerLines' | 'autoBalloons' | 'detailRadius' | 'balloonLine' | 'bearings' | 'bearingSymbol' | 'fasteners' | 'springs' | 'rotated' | 'hatchMaterial' | 'blackenBelow' | 'ribsUnhatched' | 'sectionPath' | 'sectionFlip' | 'sectionOverlay' | 'sectionRotation' | 'halfSection' | 'flatRotation' | 'flatFlip' | 'bendLines' | 'welds'>>): EditResult;
   addDimension(
     sheet: string,
     view: string,

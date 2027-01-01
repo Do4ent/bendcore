@@ -97,7 +97,8 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_DRAWING_ROOT}/tests/wasm/drawing_centers.test.mjs"
             --module "${BENDCORE_WASM_DRAWING_OUT}")
   set_tests_properties(wasm_drawing_centers PROPERTIES TIMEOUT 600)
-  # Manual hatching of the figures of a section, filling of narrow sections (format v9, docs/drawing/SECTIONS_LEVEL2.md).
+  # Manual hatching of the figures of a section, filling of narrow sections, broken, extracted and overlaid sections, half view and half
+  # section (format v9, docs/drawing/SECTIONS_LEVEL2.md).
   add_test(NAME wasm_drawing_sections
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_DRAWING_ROOT}/tests/wasm/drawing_sections.test.mjs"
             --module "${BENDCORE_WASM_DRAWING_OUT}")

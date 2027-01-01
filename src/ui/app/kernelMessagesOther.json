@@ -675,6 +675,13 @@
   "InvalidInput\tbroken section: shape is null": "null-input",
   "InvalidInput\tsectionPath excludes stepPoints": "js-api-contract",
   "InvalidInput\tsectionPath needs at least two points": "js-api-contract",
-  "forwarded\tbroken section: segment {}: {}": "generic-wrapper"
+  "forwarded\tbroken section: segment {}: {}": "generic-wrapper",
+  "InvalidInput\ta half section belongs to a base or a projected view": "js-api-contract",
+  "InvalidInput\thalfSection must be an object {point, horizontal, flip} or null": "js-api-contract",
+  "InvalidInput\thalf section: shape is null": "null-input",
+  "InvalidInput\thalf section: the axis point is not finite": "api-contract",
+  "InvalidInput\tquarter: invalid tool": "api-contract",
+  "InvalidInput\tquarter: shape is null": "null-input",
+  "InvalidInput\tquarter: the two directions must be perpendicular": "api-contract"
  }
 }
