@@ -148,8 +148,21 @@ struct HlrStats {
     std::size_t rawPieces = 0;  // участков от OCCT до удаления совпадающих линий
 };
 
+// A1d: how a point of the model reaches the picture of a segment of a broken section: the frame of the segment, the shift of its
+// picture along the horizontal (x_picture = frame.project(p).x + shiftX) and the strip of the segment - the half-spaces
+// {p : (p - point) . outward <= 0} that bound it (the bisector planes of the neighbouring bends; the first and the last strip are open).
+struct ProjectionAlternative {
+    ViewFrame frame;
+    double shiftX = 0.0;
+    std::vector<std::pair<Vec3, Vec3>> strip;  // (point, outward normal)
+};
+
 struct ProjectedView {
     ViewFrame frame;
+    // Broken section (A1c): one entry per segment, in the order of the path; annotations::anchorPoint projects the anchors that hold a
+    // point of the model (start, end, point, centre of a cylinder) through the segment whose strip contains the point. Empty for every
+    // other view (the anchors use `frame`).
+    std::vector<ProjectionAlternative> alternatives;
     std::vector<ViewEdge> edges;
     Box2 bounds;  // по всем рёбрам (видимым и невидимым)
     HlrStats stats;

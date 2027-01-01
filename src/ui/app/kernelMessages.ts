@@ -2384,6 +2384,8 @@ export const KERNEL_TEMPLATES: readonly (readonly [string, string])[] = [
   ['a1s30', 'broken section: OCCT failure: {what}'],
   ['a1s31', '{tag}: ribs and thin walls of a broken section are hatched like the rest (not supported for a path)'],
   ['a1s32', '{tag}: the conventional images of gears, bearings, fasteners and springs are not made in a broken section'],
+  ['a1s33', 'an overlaid section needs format version {n:num}'],
+  ['a1s34', 'a turned section needs format version {n:num}'],
   ['b1l200', 'a distance between circles needs two circles, arcs or cylinder silhouettes'],
   ['b1l201', 'a taper is dimensioned on the silhouette of a conical face'],
   ['b1l202', 'an arc length needs an arc edge'],

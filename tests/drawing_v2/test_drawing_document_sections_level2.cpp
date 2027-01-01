@@ -807,3 +807,401 @@ TEST(SectionsLevel2DocBroken, TheFileKeepsThePathAndOlderFilesRefuseIt) {
     DrawingDocument same = brokenSheet(font, {{0, 0}, {0, 0}, {5, 5}});
     EXPECT_FALSE(same.validate().ok());
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A1d: extracted, overlaid and turned sections (sectionKind = slice, ViewDef::sectionOverlay, ViewDef::sectionRotation).
+// Reference (closed form): an angle with legs a x b and thickness t = 4 cut across its length (plane y = 50): the figure is
+// a*t + (b - t)*t; 40 x 40: 40*4 + 36*4 = 304 mm2, the centroid from the outer corner (160*20 + 144*2)/304 = 3488/304 = 11.4737 mm
+// along each axis; 60 x 40: 60*4 + 36*4 = 384 mm2. At the scale 2:1 the figure on the sheet is 304 * 4 = 1216 mm2.
+// ---------------------------------------------------------------------------------------------------------------------
+namespace {
+
+std::unique_ptr<PartDocument> angleBar(int legX, int legZ) {
+    auto doc = std::make_unique<PartDocument>(partRegistry());
+    add(*doc, {"Box", "LegA", "", {{"length", std::to_string(legX)}, {"width", "100"}, {"height", "4"}}, {}, {}, false});
+    add(*doc, {"Box", "LegB", "", {{"length", "4"}, {"width", "100"}, {"height", std::to_string(legZ)}}, {}, {}, false});
+    return doc;
+}
+
+// F (front), T (top) and the section S: the plane y = 50 seen from the front (toward -Y), marked on the top view.
+DrawingDocument sliceSheet(const TrueTypeFont* font, bool overlay, double rotation, double planeX = 20.0) {
+    DrawingDocument d = modelitems::frontAndTop();
+    d.setFont(font);
+    SheetDef& sd = d.sheets()[0];
+    sd.scale = views::ScaleRatio{1, 1};
+    ViewDef sec = view("S", ViewKind::Section);
+    sec.parent = "T";
+    sec.markView = "T";
+    sec.sectionKind = views::SectionKind::Slice;
+    sec.planePoint = {planeX, 50, 0};
+    sec.sectionOverlay = overlay;
+    sec.sectionRotation = rotation;
+    sec.centerLines = false;
+    if (!overlay) sec.scale = views::ScaleRatio{1, 1};
+    sd.views.push_back(sec);
+    return d;
+}
+
+struct Figure {
+    double area = 0, cx = 0, cy = 0, minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+};
+
+// Area, centroid and bounds of the regions of a section in view coordinates (regions without holes: the outer loop).
+Figure figureOf(const views::SectionView& s) {
+    Figure f;
+    for (const auto& region : s.regions)
+        for (const auto& loop : region) {
+            double a = 0, mx = 0, my = 0;
+            for (std::size_t i = 0; i < loop.size(); ++i) {
+                const auto& p = loop[i];
+                const auto& q = loop[(i + 1) % loop.size()];
+                const double c = p.x * q.y - q.x * p.y;
+                a += c;
+                mx += (p.x + q.x) * c;
+                my += (p.y + q.y) * c;
+                f.minX = std::min(f.minX, p.x);
+                f.maxX = std::max(f.maxX, p.x);
+                f.minY = std::min(f.minY, p.y);
+                f.maxY = std::max(f.maxY, p.y);
+            }
+            a *= 0.5;
+            f.area += std::abs(a);
+            const double sgn = a < 0 ? -1.0 : 1.0;
+            f.cx += sgn * mx / 6.0;
+            f.cy += sgn * my / 6.0;
+        }
+    f.cx /= f.area;
+    f.cy /= f.area;
+    return f;
+}
+
+std::size_t countLines(const Drawing& d, LineType t) {
+    return std::size_t(std::count_if(d.entities().begin(), d.entities().end(), [&](const Entity& e) { return e.lineType == t; }));
+}
+
+std::size_t countSignArcs(const Drawing& d) {
+    std::size_t n = 0;
+    for (const Entity& e : d.entities())
+        if (const auto* a = std::get_if<Arc>(&e.geometry))
+            if (std::abs(a->radius - 3.5) < 1e-9 && e.layer == "SYMBOLS") ++n;
+    return n;
+}
+
+}  // namespace
+
+// The extracted section (slice) of the angle: the area and the centroid are those of the closed form, at the scale 2:1 the figure on the
+// sheet is 4 times larger; the plane is marked on the top view with strokes, arrows and the letter; the label over the view is "A-A".
+TEST(SectionsLevel2DocSlice, ExtractedSectionOfAnAngleMatchesTheClosedForm) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    auto part = angleBar(40, 40);
+    ModelSnapshot m = plateSnapshot(*part);
+    DrawingDocument d = sliceSheet(font, false, 0.0);
+    ASSERT_TRUE(d.validate().ok()) << d.validate().error().message;
+    views::ViewCache cache;
+    auto upd = d.update(m, cache);
+    ASSERT_TRUE(upd.ok()) << upd.error().message;
+    const ComputedView& cv = d.computedSheets().at(0).views.at(2);
+    ASSERT_TRUE(cv.section);
+    EXPECT_NEAR(cv.section->sectionArea, 304.0, 1e-6);
+    const Figure f = figureOf(*cv.section);
+    EXPECT_NEAR(f.area, 304.0, 1e-6);
+    EXPECT_NEAR(f.cx, 3488.0 / 304.0, 1e-6);
+    EXPECT_NEAR(f.cy, 3488.0 / 304.0, 1e-6);
+    EXPECT_EQ(cv.letter, "А");
+    EXPECT_EQ(cv.label, "А–А");
+    auto sheets = d.render(font);
+    ASSERT_TRUE(sheets.ok()) << sheets.error().message;
+    EXPECT_NEAR(hatchedSheetArea(sheets.value()), 304.0, 1e-2);
+    int letters = 0, labels = 0;
+    for (const Entity& e : sheets.value()[0].entities())
+        if (const auto* t = std::get_if<Text>(&e.geometry)) {
+            if (t->utf8 == "А") ++letters;
+            if (t->utf8 == "А–А") ++labels;
+        }
+    EXPECT_EQ(letters, 2) << "the letter at both arrows of the cutting line";
+    EXPECT_EQ(labels, 1);
+    EXPECT_GE(countLines(sheets.value()[0], LineType::Open), 2u) << "strokes of the cutting line";
+    EXPECT_EQ(countSignArcs(sheets.value()[0]), 0u) << "not turned: no rotation sign";
+    // Scale 2:1: 304 * 4 = 1216 mm2 on the sheet (the label gets the scale).
+    DrawingDocument twice = sliceSheet(font, false, 0.0);
+    twice.sheets()[0].views[2].scale = views::ScaleRatio{2, 1};
+    ASSERT_TRUE(twice.update(m, cache).ok());
+    auto sheets2 = twice.render(font);
+    ASSERT_TRUE(sheets2.ok());
+    EXPECT_NEAR(hatchedSheetArea(sheets2.value()), 1216.0, 1e-1);
+    EXPECT_EQ(twice.computedSheets().at(0).views.at(2).label, "А–А (2:1)");
+    // A parameter of the model: the leg 40 -> 50 changes the figure: 50*4 + 36*4 = 344.
+    auto part2 = angleBar(50, 40);
+    ModelSnapshot m2 = plateSnapshot(*part2);
+    ASSERT_TRUE(d.update(m2, cache).ok());
+    EXPECT_NEAR(d.computedSheets().at(0).views.at(2).section->sectionArea, 344.0, 1e-6);
+}
+
+// Turned by 90 degrees: the area stays, the bounds swap (60 x 40 -> 40 x 60), the centroid turns with the figure (the picture is rolled
+// round the origin of the view; the layout places it by its bounds), the label gets the rotation sign, 90 and -90 are mirror images.
+TEST(SectionsLevel2DocSlice, TurnedSectionKeepsTheAreaAndSwapsTheBounds) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    auto part = angleBar(60, 40);
+    ModelSnapshot m = plateSnapshot(*part);
+    views::ViewCache cache;
+    DrawingDocument plain = sliceSheet(font, false, 0.0);
+    ASSERT_TRUE(plain.update(m, cache).ok());
+    const Figure f0 = figureOf(*plain.computedSheets().at(0).views.at(2).section);
+    EXPECT_NEAR(f0.area, 384.0, 1e-6);
+    EXPECT_NEAR(f0.maxX - f0.minX, 60.0, 1e-6);
+    EXPECT_NEAR(f0.maxY - f0.minY, 40.0, 1e-6);
+    // Centroid from the outer corner: (240*30 + 144*2)/384 = 19.5 along the long leg, (240*2 + 144*22)/384 = 9.5 across it.
+    const double cxRef = (240.0 * 30 + 144.0 * 2) / 384.0, czRef = (240.0 * 2 + 144.0 * 22) / 384.0;
+    EXPECT_NEAR(f0.cx - f0.minX, cxRef, 1e-6);
+    EXPECT_NEAR(f0.cy - f0.minY, czRef, 1e-6);
+    for (const double angle : {90.0, -90.0, 180.0, 30.0}) {
+        DrawingDocument d = sliceSheet(font, false, angle);
+        ASSERT_TRUE(d.validate().ok()) << d.validate().error().message;
+        auto upd = d.update(m, cache);
+        ASSERT_TRUE(upd.ok()) << upd.error().message;
+        const ComputedView& cv = d.computedSheets().at(0).views.at(2);
+        const Figure f = figureOf(*cv.section);
+        EXPECT_NEAR(f.area, 384.0, 1e-6) << angle;
+        const double a = angle * 3.14159265358979323846 / 180.0;
+        // Closed form of the bounds of the turned figure: the bounds of the turned vertices of the angle (legs 60 and 40, thickness 4).
+        double minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+        const double ox = f0.minX, oy = f0.minY;
+        for (const auto& c : std::vector<std::pair<double, double>>{{ox, oy}, {ox + 60, oy}, {ox + 60, oy + 4}, {ox + 4, oy + 4}, {ox + 4, oy + 40}, {ox, oy + 40}}) {
+            const double x = c.first * std::cos(a) - c.second * std::sin(a), y = c.first * std::sin(a) + c.second * std::cos(a);
+            minX = std::min(minX, x); maxX = std::max(maxX, x); minY = std::min(minY, y); maxY = std::max(maxY, y);
+        }
+        EXPECT_NEAR(f.maxX - f.minX, maxX - minX, 1e-6) << angle;
+        EXPECT_NEAR(f.maxY - f.minY, maxY - minY, 1e-6) << angle;
+        // The centroid turned with the figure: (cx, cy) -> R(angle)(cx, cy).
+        EXPECT_NEAR(f.cx, f0.cx * std::cos(a) - f0.cy * std::sin(a), 1e-6) << angle;
+        EXPECT_NEAR(f.cy, f0.cx * std::sin(a) + f0.cy * std::cos(a), 1e-6) << angle;
+        auto sheets = d.render(font);
+        ASSERT_TRUE(sheets.ok()) << sheets.error().message;
+        EXPECT_NEAR(hatchedSheetArea(sheets.value()), 384.0, 1e-2) << angle;
+        EXPECT_EQ(countSignArcs(sheets.value()[0]), 1u) << "the rotation sign stands beside the label";
+    }
+    // The rotation at the scale 2:1: the same area factor 4.
+    DrawingDocument d = sliceSheet(font, false, 90.0);
+    d.sheets()[0].views[2].scale = views::ScaleRatio{2, 1};
+    ASSERT_TRUE(d.update(m, cache).ok());
+    auto sheets = d.render(font);
+    ASSERT_TRUE(sheets.ok());
+    EXPECT_NEAR(hatchedSheetArea(sheets.value()), 384.0 * 4.0, 1e-1);
+}
+
+// The overlaid section: the centre of the figure (the middle of its bounds) lies at the trace of the plane (the projection of the plane
+// point onto the marking view, 1e-6 on the sheet), the scale is that of the marking view, the outline is solid thin, there is no letter,
+// no label and no cutting line mark; the extracted section of the same sheet still takes the first letter.
+TEST(SectionsLevel2DocSlice, OverlaidSectionLiesAtTheTraceWithAThinOutline) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    auto part = angleBar(40, 40);
+    ModelSnapshot m = plateSnapshot(*part);
+    views::ViewCache cache;
+    // The same sheet without the section is the reference of the line types.
+    DrawingDocument base = modelitems::frontAndTop();
+    base.setFont(font);
+    base.sheets()[0].scale = views::ScaleRatio{1, 1};
+    ASSERT_TRUE(base.update(m, cache).ok());
+    auto baseSheets = base.render(font);
+    ASSERT_TRUE(baseSheets.ok());
+    DrawingDocument d = sliceSheet(font, true, 0.0, 20.0);
+    ASSERT_TRUE(d.validate().ok()) << d.validate().error().message;
+    auto upd = d.update(m, cache);
+    ASSERT_TRUE(upd.ok()) << upd.error().message;
+    const ComputedSheet& cs = d.computedSheets().at(0);
+    const ComputedView& top = cs.views.at(1);
+    const ComputedView& cv = cs.views.at(2);
+    EXPECT_TRUE(cv.letter.empty());
+    EXPECT_TRUE(cv.label.empty());
+    EXPECT_DOUBLE_EQ(cv.sheetView.scale, top.sheetView.scale);
+    EXPECT_EQ(cv.scale.label(), top.scale.label());
+    // The centre of the bounds of the figure on the sheet = the trace point of the plane x = 20, y = 50 on the top view.
+    views::Box2 b;
+    for (const auto& region : cv.section->regions)
+        for (const auto& loop : region)
+            for (const bendcore::drawing_v2::Point2& p : loop) b.add(cv.sheetView.toSheet(p));
+    const bendcore::drawing_v2::Point2 trace = top.sheetView.toSheet(top.sheetView.view.frame.project({20, 50, 0}));
+    EXPECT_NEAR(0.5 * (b.minX + b.maxX), trace.x, 1e-6);
+    EXPECT_NEAR(0.5 * (b.minY + b.maxY), trace.y, 1e-6);
+    EXPECT_NEAR(b.maxX - b.minX, 40.0, 1e-6) << "at the scale of the top view (1:1) the figure keeps its size";
+    EXPECT_TRUE(upd.value().warnings.empty()) << "an overlaid section on its view is not an overlap";
+    auto sheets = d.render(font);
+    ASSERT_TRUE(sheets.ok()) << sheets.error().message;
+    const Drawing& with = sheets.value()[0];
+    const Drawing& without = baseSheets.value()[0];
+    EXPECT_EQ(countLines(with, LineType::SolidThick), countLines(without, LineType::SolidThick)) << "the outline is not thick";
+    EXPECT_GE(countLines(with, LineType::SolidThin), countLines(without, LineType::SolidThin) + 6) << "the six sides of the figure";
+    EXPECT_EQ(countLines(with, LineType::Open), countLines(without, LineType::Open)) << "no cutting line mark";
+    const auto texts = [](const Drawing& dr) {
+        return std::count_if(dr.entities().begin(), dr.entities().end(), [](const Entity& e) { return std::holds_alternative<Text>(e.geometry); });
+    };
+    EXPECT_EQ(texts(with), texts(without)) << "no texts are added";
+    for (const Entity& e : with.entities())
+        if (const auto* t = std::get_if<Text>(&e.geometry)) EXPECT_EQ(t->utf8.find("–"), std::string::npos) << "no label";
+    EXPECT_NEAR(hatchedSheetArea(sheets.value()), 304.0, 1e-2);
+    // Export: the outline in the DXF is thin (layer THIN) - the six sides of the angle 40, 4, 36, 36, 4, 40 - and nothing else is added
+    // to the thick layer; the SVG and the PDF are written and differ from the sheet without the section.
+    const std::string dir = dv2test::outPath("sections_level2_doc");
+    std::filesystem::create_directories(dir);
+    ASSERT_TRUE(saveToFile(dir + "/overlay.dxf", writeDxf(with).value()).ok());
+    ASSERT_TRUE(saveToFile(dir + "/overlay_base.dxf", writeDxf(without).value()).ok());
+    const DxfContent dxfWith = readDxf(dir + "/overlay.dxf"), dxfWithout = readDxf(dir + "/overlay_base.dxf");
+    auto lengthsOn = [](const DxfContent& c, const std::string& layer) {
+        std::vector<double> out;
+        for (const auto& l : c.lines)
+            if (l.layer == layer) out.push_back(std::hypot(l.x1 - l.x0, l.y1 - l.y0));
+        return out;
+    };
+    EXPECT_EQ(lengthsOn(dxfWith, "VISIBLE").size(), lengthsOn(dxfWithout, "VISIBLE").size());
+    std::vector<double> added = lengthsOn(dxfWith, "THIN");
+    for (const double l : lengthsOn(dxfWithout, "THIN")) added.erase(std::find_if(added.begin(), added.end(), [&](double x) { return std::abs(x - l) < 1e-6; }));
+    std::sort(added.begin(), added.end());
+    ASSERT_EQ(added.size(), 6u);
+    const double expectedSides[6] = {4, 4, 36, 36, 40, 40};
+    for (int i = 0; i < 6; ++i) EXPECT_NEAR(added[std::size_t(i)], expectedSides[i], 1e-3);
+    EXPECT_NE(writeSvg(with, SvgOptions{}).value(), writeSvg(without, SvgOptions{}).value());
+    auto pdfWith = writePdf(with, PdfOptions{});
+    ASSERT_TRUE(pdfWith.ok());
+    EXPECT_EQ(pdfWith.value().rfind("%PDF-", 0), 0u);
+    EXPECT_NE(pdfWith.value(), writePdf(without, PdfOptions{}).value());
+    // The overlaid section takes no letter: the extracted section added afterwards is "А".
+    DrawingDocument two = sliceSheet(font, true, 0.0, 20.0);
+    ViewDef ext = view("E", ViewKind::Section);
+    ext.parent = "T";
+    ext.markView = "T";
+    ext.sectionKind = views::SectionKind::Slice;
+    ext.planePoint = {20, 70, 0};
+    ext.centerLines = false;
+    ext.scale = views::ScaleRatio{1, 1};
+    ext.position = bendcore::drawing_v2::Point2{330, 120};
+    two.sheets()[0].views.push_back(ext);
+    ASSERT_TRUE(two.update(m, cache).ok());
+    EXPECT_EQ(two.computedSheets().at(0).views.at(3).letter, "А");
+    // Turned and overlaid: the centre of the bounds stays at the trace.
+    DrawingDocument turned = sliceSheet(font, true, 90.0, 20.0);
+    ASSERT_TRUE(turned.update(m, cache).ok());
+    const ComputedView& tv = turned.computedSheets().at(0).views.at(2);
+    views::Box2 tb;
+    for (const auto& region : tv.section->regions)
+        for (const auto& loop : region)
+            for (const bendcore::drawing_v2::Point2& p : loop) tb.add(tv.sheetView.toSheet(p));
+    EXPECT_NEAR(0.5 * (tb.minX + tb.maxX), trace.x, 1e-6);
+    EXPECT_NEAR(0.5 * (tb.minY + tb.maxY), trace.y, 1e-6);
+    // The overlay follows the parent view at the scale 2:1 (the sheet scale is set): the figure is twice as large on the sheet.
+    DrawingDocument big = sliceSheet(font, true, 0.0, 20.0);
+    big.sheets()[0].scale = views::ScaleRatio{2, 1};
+    ASSERT_TRUE(big.update(m, cache).ok());
+    const ComputedView& bv = big.computedSheets().at(0).views.at(2);
+    EXPECT_NEAR(bv.sheetView.scale, 2.0, 1e-12);
+    auto bigSheets = big.render(font);
+    ASSERT_TRUE(bigSheets.ok());
+    EXPECT_NEAR(hatchedSheetArea(bigSheets.value()), 1216.0, 1e-1);
+}
+
+// Format: the keys are written only when set and are refused in older files; validation.
+TEST(SectionsLevel2DocSlice, KeysAreWrittenWhenSetRefusedInOlderFilesAndValidated) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    const std::string plainText = sliceSheet(font, false, 0.0).toJson().value();
+    EXPECT_EQ(plainText.find("sectionOverlay"), std::string::npos) << "the default is not written";
+    EXPECT_EQ(plainText.find("sectionRotation"), std::string::npos);
+    EXPECT_NE(plainText.find("\"slice\""), std::string::npos);
+    DrawingDocument d = sliceSheet(font, true, 90.0);
+    const std::string text = d.toJson().value();
+    EXPECT_NE(text.find("sectionOverlay"), std::string::npos);
+    EXPECT_NE(text.find("sectionRotation"), std::string::npos);
+    auto back = DrawingDocument::fromJson(text);
+    ASSERT_TRUE(back.ok()) << back.error().message;
+    const ViewDef& v = back.value().sheets()[0].views[2];
+    EXPECT_TRUE(v.sectionOverlay);
+    EXPECT_DOUBLE_EQ(v.sectionRotation, 90.0);
+    EXPECT_EQ(back.value().toJson().value(), text);
+    for (const char* key : {"sectionOverlay", "sectionRotation"}) {
+        auto old = nlohmann::json::parse(text);
+        old["version"] = DrawingDocument::kFmtSectionsStage - 1;
+        // Only one of the keys stays in the older file: the other one is removed.
+        for (auto& sheet : old["sheets"])
+            for (auto& jv : sheet["views"]) {
+                if (std::string(key) == "sectionOverlay") jv.erase("sectionRotation");
+                else jv.erase("sectionOverlay");
+            }
+        auto refused = DrawingDocument::fromJson(old.dump());
+        ASSERT_FALSE(refused.ok()) << key;
+        EXPECT_NE(refused.error().message.find("format version " + std::to_string(DrawingDocument::kFmtSectionsStage)), std::string::npos) << key;
+    }
+    // Validation: an overlaid or turned section is a slice; not by a path, not in the projection relation; an overlay has no own position
+    // or scale; the angle is within 360 degrees; the keys belong to a section view.
+    DrawingDocument cut = sliceSheet(font, true, 0.0);
+    cut.sheets()[0].views[2].sectionKind = views::SectionKind::Cut;
+    EXPECT_FALSE(cut.validate().ok());
+    DrawingDocument path = sliceSheet(font, false, 90.0);
+    path.sheets()[0].views[2].sectionPath = kPlatePath;
+    EXPECT_FALSE(path.validate().ok());
+    DrawingDocument side = sliceSheet(font, false, 90.0);
+    side.sheets()[0].views[2].side = views::SheetSide::Below;
+    EXPECT_FALSE(side.validate().ok());
+    DrawingDocument placed = sliceSheet(font, true, 0.0);
+    placed.sheets()[0].views[2].position = bendcore::drawing_v2::Point2{100, 100};
+    EXPECT_FALSE(placed.validate().ok());
+    DrawingDocument scaled = sliceSheet(font, true, 0.0);
+    scaled.sheets()[0].views[2].scale = views::ScaleRatio{2, 1};
+    EXPECT_FALSE(scaled.validate().ok());
+    DrawingDocument huge = sliceSheet(font, false, 400.0);
+    EXPECT_FALSE(huge.validate().ok());
+    DrawingDocument notSection = sliceSheet(font, false, 0.0);
+    notSection.sheets()[0].views[1].sectionOverlay = true;
+    EXPECT_FALSE(notSection.validate().ok());
+    DrawingDocument onOverlay = sliceSheet(font, true, 0.0);
+    ViewDef second = view("S2", ViewKind::Section);
+    second.parent = "S";
+    second.markView = "S";
+    second.sectionKind = views::SectionKind::Slice;
+    second.sectionOverlay = true;
+    second.centerLines = false;
+    onOverlay.sheets()[0].views.push_back(second);
+    EXPECT_FALSE(onOverlay.validate().ok());
+}
+
+// A1d (the finding of A1c): an anchor that holds a point of the model is projected through the segment of a broken section whose strip
+// contains the point, not through the frame of the first segment. Plate 100 x 60 x 10, holes 8 at (15, 15), (85, 15), (15, 45), (85, 45);
+// path (-5, 30) -> (85, 30) -> (85, 65). Segment 1: plane y = 30 (strip x + y - 115 <= 0, figure 85 x 10 = 850); segment 2: plane x = 85
+// through the axes of the holes x = 85, strip y >= 30 in the figure: 30 x 10 - 8 x 10 = 220, the picture starts at x = 85 and the
+// axis of the hole (85, 45) stands at 45 + 55 = 100 (shift 55 = -5 + 90 - 30). A seed 8 mm left of the axis of that hole lies in the piece
+// x 85...96 (11 x 10 = 110 mm2); the wrong projection (frame of segment 1) would put it to x = 77 of the first figure.
+TEST(SectionsLevel2DocBroken, AnAnchorOnTheSecondSegmentIsProjectedThroughItsOwnFrame) {
+    const TrueTypeFont* font = dv2test::systemFont();
+    if (!font) GTEST_SKIP() << "no system TrueType font";
+    auto part = modelitems::plate();
+    ModelSnapshot m = plateSnapshot(*part);
+    DrawingDocument d = brokenSheet(font, {{-5, 30}, {85, 30}, {85, 65}});
+    SectionHatchItem none;
+    none.id = "SH1";
+    none.view = "S";
+    none.target = SectionHatchTarget::Seed;
+    const auto hole = cylinderFace(m, 4.0, {85, 45, 0}, {0, 0, 1});
+    ASSERT_TRUE(hole.has_value());
+    none.seed = AreaHatchSeed{anchorOn(m, bendcore::modeling::ElementKind::Face, hole, annotations::AnchorKind::Center), {-8, 0}};
+    none.hatched = false;
+    d.sheets()[0].sectionHatches.push_back(none);
+    views::ViewCache cache;
+    auto upd = d.update(m, cache);
+    ASSERT_TRUE(upd.ok()) << upd.error().message;
+    EXPECT_TRUE(upd.value().dangling.empty()) << (upd.value().dangling.empty() ? "" : upd.value().dangling.front());
+    const ComputedView& cv = d.computedSheets().at(0).views.at(2);
+    EXPECT_NEAR(cv.section->sectionArea, 850.0 + 220.0, 1e-6);
+    EXPECT_EQ(cv.section->view.alternatives.size(), 2u);
+    EXPECT_NEAR(cv.hatchedAreaMm2(), 1070.0 - 110.0, 1e-6);
+    // The first segment is unchanged: path (-5, 15) -> (50, 15) -> (50, 45) cuts the hole (15, 15) through its axis (figure 0...11 and
+    // 19...50 of 10 mm, 870 mm2 with the second plane); the seed 8 mm left of the axis is in the piece 11 x 10 = 110 mm2.
+    DrawingDocument first = brokenSheet(font, kPlatePath);
+    SectionHatchItem other = none;
+    other.seed = AreaHatchSeed{anchorOn(m, bendcore::modeling::ElementKind::Face, cylinderFace(m, 4.0, {15, 15, 0}, {0, 0, 1}), annotations::AnchorKind::Center), {-8, 0}};
+    first.sheets()[0].sectionHatches.push_back(other);
+    auto upd1 = first.update(m, cache);
+    ASSERT_TRUE(upd1.ok()) << upd1.error().message;
+    EXPECT_TRUE(upd1.value().dangling.empty()) << (upd1.value().dangling.empty() ? "" : upd1.value().dangling.front());
+    EXPECT_NEAR(first.computedSheets().at(0).views.at(2).hatchedAreaMm2(), 870.0 - 110.0, 1e-6);
+}

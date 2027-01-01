@@ -50,8 +50,8 @@ Status renderView(Drawing& drawing, const SheetView& view, const RenderOptions& 
         return Status::failure(ErrorCode::InvalidInput, "render view: scale must be positive");
     const double minLen = 1e-6;
     for (const ViewEdge& e : view.view.edges) {
-        LineType type = LineType::SolidThick;
-        std::string layer = o.visibleLayer;
+        LineType type = o.thinOutline ? LineType::SolidThin : LineType::SolidThick;
+        std::string layer = o.thinOutline ? o.thinLayer : o.visibleLayer;
         if (e.visibility == Visibility::Hidden) {
             if (!o.hidden) continue;
             type = LineType::Dashed;

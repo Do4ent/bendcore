@@ -100,6 +100,21 @@ Status DrawingDocument::validate() const {
                     if (std::hypot(v.sectionPath[i + 1].x - v.sectionPath[i].x, v.sectionPath[i + 1].y - v.sectionPath[i].y) < 1e-6)
                         return invalid("drawing: " + where + ": neighbouring section path points coincide");
             }
+            if (v.sectionOverlay || v.sectionRotation != 0.0) {
+                if (v.kind != ViewKind::Section) return invalid("drawing: " + where + ": an overlaid or turned section belongs to a section view");
+                if (v.sectionKind != SectionKind::Slice) return invalid("drawing: " + where + ": an overlaid or turned section is a slice (section kind 'slice')");
+                if (!std::isfinite(v.sectionRotation) || std::abs(v.sectionRotation) > 360.0)
+                    return invalid("drawing: " + where + ": the section rotation must be within -360...360 degrees");
+                if (!v.sectionPath.empty() || v.side)
+                    return invalid("drawing: " + where + ": an overlaid or turned section is not made by a path and stands outside the projection relation");
+                if (v.sectionOverlay) {
+                    if (!v.stepPoints.empty()) return invalid("drawing: " + where + ": an overlaid section is made by one plane");
+                    if (v.position || v.scale)
+                        return invalid("drawing: " + where + ": an overlaid section is placed at the trace of the plane, at the scale of the marking view");
+                    if (seen.count(v.markView) && seen[v.markView]->sectionOverlay)
+                        return invalid("drawing: " + where + ": an overlaid section cannot lie on an overlaid section");
+                }
+            }
             if (!v.stepPoints.empty()) {
                 if (v.kind != ViewKind::Section) return invalid("drawing: " + where + ": step points belong to a section");
                 for (const Vec3& p : v.stepPoints)

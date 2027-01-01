@@ -1338,6 +1338,39 @@ export default function DrawingEditorApp({
                       {t('drawing.blackenBelow')}
                     </label>
                   )}
+                  {selected.kind === 'section' && selected.sectionKind === 'slice' && (selected.sectionPath ?? []).length === 0 && (
+                    <>
+                      <label className="dr-check" title={t('drawing.sectionOverlayHint')}>
+                        <input
+                          type="checkbox"
+                          data-testid="view-section-overlay"
+                          checked={selected.sectionOverlay === true}
+                          onChange={(e) => {
+                            const sectionOverlay = e.target.checked;
+                            run(t('drawing.done.sectionOverlay'), (d) => d.setView(sheet.id, selected.id, { sectionOverlay }));
+                          }}
+                        />{' '}
+                        {t('drawing.sectionOverlay')}
+                      </label>
+                      <label className="dr-check">
+                        {t('drawing.sectionRotation')}{' '}
+                        <input
+                          type="number"
+                          size={4}
+                          min={-360}
+                          max={360}
+                          step={15}
+                          data-testid="view-section-rotation"
+                          value={selected.sectionRotation ?? 0}
+                          onChange={(e) => {
+                            const sectionRotation = Number(e.target.value);
+                            if (!Number.isFinite(sectionRotation)) return;
+                            run(t('drawing.done.sectionRotation'), (d) => d.setView(sheet.id, selected.id, { sectionRotation }));
+                          }}
+                        />
+                      </label>
+                    </>
+                  )}
                   {selected.kind === 'section' && (selected.sectionPath ?? []).length > 0 && (
                     <label className="dr-check" title={t('drawing.sectionFlipHint')}>
                       <input

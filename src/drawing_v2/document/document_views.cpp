@@ -90,6 +90,12 @@ Status DrawingDocument::updateOrientations(UpdateCtx& u, SheetCtx& c) {
                 break;
             }
         }
+        if (v.kind == ViewKind::Section && v.sectionRotation != 0.0) {
+            // A1d: the picture is turned counter-clockwise by the angle: the axes of the view roll round the sight the other way.
+            const double a = v.sectionRotation * 3.14159265358979323846 / 180.0;
+            const Vec3 up = f.up();
+            f.right = std::cos(a) * f.right - std::sin(a) * up;
+        }
         frames[v.id] = f;
     }
     return std::monostate{};
@@ -342,7 +348,9 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
             cv.label = annotations::flatViewLabel(cv.scale.label(), std::abs(cv.scale.value() - pg.scale.value()) > 1e-12);
             if (v.bendLines) cv.bendLines = annotations::flatBendLines(model.flat->pattern, frames[v.id], v.flatFlip);
         }
-        if (v.kind == ViewKind::Section || v.kind == ViewKind::Detail) {
+        if (isOverlay(v)) {
+            // A1d: an overlaid section has neither a letter nor a label (GOST 2.305, sect. 7; not verified).
+        } else if (v.kind == ViewKind::Section || v.kind == ViewKind::Detail) {
             cv.letter = letters.at({si, v.id});
             // ГОСТ 2.305: «А–А»; масштаб — в скобках, если отличается от масштаба листа;
             // выносной элемент — буква и масштаб всегда.
@@ -353,7 +361,7 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
                 cv.label = cv.letter + " (" + cv.scale.label() + ")";
             }
         }
-        if (v.centerLines && v.kind != ViewKind::Axonometric && v.kind != ViewKind::Detail) {
+        if (v.centerLines && v.kind != ViewKind::Axonometric && v.kind != ViewKind::Detail && !isOverlay(v)) {
             const kernel::Shape flatShape = v.kind == ViewKind::Flat ? kernel::Shape(model.flat->pattern.shape) : kernel::Shape();
             const kernel::Shape& src = v.kind == ViewKind::Section ? cv.section->remaining : v.kind == ViewKind::Flat ? flatShape : model.shape;
             // A1c: the centre lines of a broken section come from the strip of every segment, moved into the joined picture.
@@ -543,7 +551,7 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
         std::vector<Rect2> boxes;
         for (const ComputedView& cv : cs.views) {
             Box2 b = cv.sheetView.sheetBounds();
-            if (cv.kind == ViewKind::Section || cv.kind == ViewKind::Detail || cv.kind == ViewKind::Auxiliary || cv.kind == ViewKind::Flat)
+            if (!isOverlay(cv.def) && (cv.kind == ViewKind::Section || cv.kind == ViewKind::Detail || cv.kind == ViewKind::Auxiliary || cv.kind == ViewKind::Flat))
                 b = inflate(b, kLabelRoom);
             boxes.push_back({b.minX, b.minY, b.maxX, b.maxY});
         }
@@ -552,7 +560,7 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
         };
         for (std::size_t i = 0; i < boxes.size(); ++i) {
             for (std::size_t j = i + 1; j < boxes.size(); ++j)
-                if (overlap(boxes[i], boxes[j]))
+                if (overlap(boxes[i], boxes[j]) && !isOverlay(cs.views[i].def) && !isOverlay(cs.views[j].def))  // an overlaid section lies on its view by design
                     report.warnings.push_back("sheet '" + sd.id + "': views '" + cs.views[i].id + "' and '" +
                                               cs.views[j].id + "' overlap");
             if (overlap(boxes[i], reg.title))

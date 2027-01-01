@@ -51,6 +51,9 @@ inline bool isGroupView(const ViewDef& v) {
     return v.kind == ViewKind::Base || v.kind == ViewKind::Projected || (v.kind == ViewKind::Section && v.side);
 }
 
+// A1d: an overlaid section is drawn on its marking view (placed at the trace of the plane), it has no cell of its own.
+inline bool isOverlay(const ViewDef& v) { return v.kind == ViewKind::Section && v.sectionOverlay; }
+
 inline int rank(modeling::ResolveMethod m) {
     switch (m) {
         case modeling::ResolveMethod::Exact: return 0;
@@ -218,8 +221,14 @@ inline Status renderViewMarks(Drawing& d, const ComputedView& cv, const std::map
         if (!lb) return lb.error();
         return okStatus();
     }
-    if (!cv.label.empty())
+    if (isOverlay(cv.def)) return okStatus();  // A1d: no label, no letter, no mark of the plane
+    if (cv.kind == ViewKind::Section && cv.def.sectionRotation != 0.0 && !cv.label.empty()) {
+        // A1d: a turned extracted section - the label with the sign "turned" (GOST 2.305, rotation sign; not verified).
+        auto lb = renderAuxiliaryLabel(d, cv.sheetView, cv.label, cv.def.sectionRotation, font, ro);
+        if (!lb) return lb.error();
+    } else if (!cv.label.empty()) {
         if (auto st = renderViewLabel(d, cv.sheetView, cv.label, ro); !st) return st;
+    }
     if (cv.kind == ViewKind::Section && byId.count(cv.def.markView)) {
         const SheetView& parent = byId.at(cv.def.markView)->sheetView;
         if (!cv.def.sectionPath.empty()) {

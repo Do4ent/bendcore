@@ -76,6 +76,28 @@ export const localSectionTool: ToolDef = {
   },
 };
 
+
+/**
+ * A1d: the figure of a section made from the tool: a section (cut) keeps the projection side; an extracted section (slice) keeps it
+ * too unless it is turned; an overlaid section and a turned one stand outside the projection relation (no side, own orientation).
+ */
+function applyFigure(spec: ViewSpec, view: Parameters<typeof freeSectionFrame>[0], params: ToolParams) {
+  const figure = params.sectionFigure;
+  const angle = Number(params.sectionAngle.replace(',', '.'));
+  const turned = figure !== 'cut' && Number.isFinite(angle) && angle !== 0;
+  if (figure !== 'cut') spec.sectionKind = 'slice';
+  if (figure === 'overlay') spec.sectionOverlay = true;
+  if (turned) spec.sectionRotation = angle;
+  if (figure === 'overlay' || turned || params.sectionSide === 'none') Object.assign(spec, freeSectionFrame(view));
+  else spec.side = params.sectionSide as ViewSpec['side'];
+}
+
+function sectionDoneKey(params: ToolParams, stepped: boolean): 'drawing.done.overlay' | 'drawing.done.slice' | 'drawing.done.stepped' | 'drawing.done.section' {
+  if (params.sectionFigure === 'overlay') return 'drawing.done.overlay';
+  if (params.sectionFigure === 'slice') return 'drawing.done.slice';
+  return stepped ? 'drawing.done.stepped' : 'drawing.done.section';
+}
+
 /** Stepped section from the picked plane points. */
 function finishStepped(ctx: ToolContext, o: { points: Point[] }) {
   const { t, run, sheetId, picture, params, setMessage, setOutline } = ctx;
@@ -91,10 +113,9 @@ function finishStepped(ctx: ToolContext, o: { points: Point[] }) {
   }
   const planes = o.points.map((q) => viewPointToModel(view, sheetToViewPoint(view, q)));
   const spec: ViewSpec = { kind: 'section', parent: view.id, planePoint: planes[0], stepPoints: planes.slice(1), markView: view.id, ribsUnhatched: true };
-  if (params.sectionSide !== 'none') spec.side = params.sectionSide as ViewSpec['side'];
-  else Object.assign(spec, freeSectionFrame(view));
+  applyFigure(spec, view, params);
   setOutline(emptyOutline);
-  run(t('drawing.done.stepped'), (d) => d.addView(sheetId, spec));
+  run(t(sectionDoneKey(params, true)), (d) => d.addView(sheetId, spec));
 }
 
 /**
@@ -153,9 +174,8 @@ export const sectionTool: ToolDef = {
     }
     const vp = sheetToViewPoint(view, p);
     const spec: ViewSpec = { kind: 'section', parent: view.id, planePoint: viewPointToModel(view, vp), markView: view.id, ribsUnhatched: true };
-    if (params.sectionSide !== 'none') spec.side = params.sectionSide as ViewSpec['side'];
-    else Object.assign(spec, freeSectionFrame(view));
-    run(t('drawing.done.section'), (d) => d.addView(sheetId, spec));
+    applyFigure(spec, view, params);
+    run(t(sectionDoneKey(params, false)), (d) => d.addView(sheetId, spec));
   },
   options: (ctx) => {
     const { t, params, setParams, outline, setOutline } = ctx;
@@ -195,6 +215,33 @@ export const sectionTool: ToolDef = {
             </>
           )}
         </label>
+        {!pathMode(params) && (
+          <label>
+            {t('drawing.sectionFigure')}
+            <select
+              value={params.sectionFigure}
+              data-testid="section-figure"
+              onChange={(e) => setParams({ sectionFigure: e.target.value as ToolParams['sectionFigure'] })}
+            >
+              <option value="cut">{t('drawing.sectionFigureCut')}</option>
+              <option value="slice">{t('drawing.sectionFigureSlice')}</option>
+              <option value="overlay">{t('drawing.sectionFigureOverlay')}</option>
+            </select>
+            {params.sectionFigure !== 'cut' && (
+              <>
+                <span className="dr-muted">{t(params.sectionFigure === 'overlay' ? 'drawing.sectionFigureOverlayHint' : 'drawing.sectionFigureSliceHint')}</span>
+                {t('drawing.sectionAngle')}{' '}
+                <input
+                  value={params.sectionAngle}
+                  size={4}
+                  data-testid="section-angle"
+                  title={t('drawing.sectionAngleHint')}
+                  onChange={(e) => setParams({ sectionAngle: e.target.value })}
+                />
+              </>
+            )}
+          </label>
+        )}
         {!pathMode(params) && (
         <label>
           {t('drawing.sectionSide')}

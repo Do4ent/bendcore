@@ -765,7 +765,7 @@ STEP и IGES доходят до модуля сборки байтами, а н
 | Вариант | Сборка | URL на странице | Когда берётся |
 |---|---|---|---|
 | однопоточный | `BENDCORE_WASM_THREADS=OFF` (значение CMake по умолчанию), OCCT `occt-install-wasm-checked` | `/kernel/`, `/modeling/`, `/assembly-wasm/`, `/drawing-wasm/` | всегда доступен; запасной вариант |
-| с pthreads (выбор страницы по умолчанию) | `BENDCORE_WASM_THREADS=ON`, OCCT `occt-install-wasm-mt`, `-sMALLOC=mimalloc` | те же с суффиксом `-mt` (`/kernel-mt/`, …) | воркер изолирован (`crossOriginIsolated === true`) и glue `-mt` отвечает как JavaScript |
+| с pthreads (выбор страницы по умолчанию) | `BENDCORE_WASM_THREADS=ON`, OCCT `occt-install-wasm-checked-mt`, `-sMALLOC=mimalloc` | те же с суффиксом `-mt` (`/kernel-mt/`, …) | воркер изолирован (`crossOriginIsolated === true`) и glue `-mt` отвечает как JavaScript |
 
 **Решение о варианте по умолчанию (2026-12-06).** Страница берёт `-mt` всегда, когда он раздаётся
 и страница изолирована, и откатывается на однопоточный при любом отказе (`ModuleVariant.kind`).
@@ -776,16 +776,17 @@ STEP и IGES доходят до модуля сборки байтами, а н
 однопоточный остаётся запасным: страницы без изоляции (`not-isolated`), `?wasm-threads=off` и
 файлы, которым не хватает памяти `-mt` (mimalloc держит в 2,5–4 раза больше памяти модуля; STEP
 122 МиБ — 2,0–2,2 ГиБ против 0,6). Значение CMake `BENDCORE_WASM_THREADS` остаётся `OFF`: вариант
-с потоками требует своей установки OCCT (`occt-install-wasm-mt`) и своего каталога сборки.
+с потоками требует своей установки OCCT (`occt-install-wasm-checked-mt`) и своего каталога сборки.
 
 ### Сборка
 
 ```bash
 # OCCT с -pthread (один раз; около 1,5 ч на -j2, установка 241 МБ):
-OCCT_WASM_THREADS=1 OCCT_JOBS=2 third_party/build_occt_wasm.sh   # → third_party/occt-install-wasm-mt
+OCCT_WASM_THREADS=1 OCCT_JOBS=2 OCCT_WASM_BUILD=$PWD/third_party/occt-build-wasm-checked-mt \
+  OCCT_WASM_INSTALL=$PWD/third_party/occt-install-wasm-checked-mt third_party/build_occt_wasm.sh   # → third_party/occt-install-wasm-checked-mt
 source /root/emsdk/emsdk_env.sh
 emcmake cmake -S . -B build-wasm-mt -G Ninja -DCMAKE_BUILD_TYPE=Release -DBENDCORE_WITH_OCCT=ON \
-  -DBENDCORE_WASM_THREADS=ON -DBENDCORE_OCCT_DIR=$PWD/third_party/occt-install-wasm-mt \
+  -DBENDCORE_WASM_THREADS=ON -DBENDCORE_OCCT_DIR=$PWD/third_party/occt-install-wasm-checked-mt \
   -DBENDCORE_EIGEN_DIR=/usr/include/eigen3
 cmake --build build-wasm-mt --target bendcore_kernel_wasm bendcore_modeling_wasm \
   bendcore_assembly_wasm bendcore_drawing_wasm

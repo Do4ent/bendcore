@@ -2,6 +2,25 @@
 
 Новые записи — сверху. Формат: дата, фаза, что сделано, решения, следующий шаг.
 
+## 2027-01-01 — Чертёж: разрезы и сечения уровня 2, шаг A1d (вынесенные и наложенные сечения, повёрнутые)
+
+- Формат — тот же v9 (`kFmtSectionsStage`), новой версии нет: у вида-разреза `sectionOverlay` и `sectionRotation`, по умолчанию не пишутся;
+  файл ниже v9 с ними отвергается (`a1s33`, `a1s34`). Если понадобится отдельная константа (v10), меняются две строки `serialization_views.cpp`.
+- Ядро: наложенное сечение (`sectionKind = slice`) рисуется на виде обозначения: центр габарита в проекции `planePoint`, масштаб вида обозначения,
+  контур сплошной тонкий (`RenderOptions::thinOutline`), без буквы, надписи и обозначения плоскости, вне ячеек раскладки (`isOverlay`).
+  Поворот — поворот системы вида вокруг взгляда (`updateOrientations`), знак «повёрнуто» у вынесенного (`renderAuxiliaryLabel`). Проверка ядра
+  отвергает сочетания (не `slice`, путь, `side`, `position`, `scale`, угол больше 360).
+- Привязки по точке модели на втором и следующих отрезках ломаного разреза (находка A1c): `ProjectedView::alternatives` (система, сдвиг и
+  полоса каждого отрезка), `annotations::anchorPoint` проецирует через отрезок, в полосу которого попала точка.
+- Интерфейс: поле «Изображение» и «Поворот, °» инструмента «Разрез», флажок и поле на панели вида-сечения; JS `sectionOverlay`, `sectionRotation`.
+- `tests/drawing_v2/baseline/full.md5` обновлён (131 файл; `bracket.drawing.json` — только `version`, новые файлы тестов); комплекты — побайтно.
+  В `docs/ui/APP_SHELL.md` исправлено имя установки OCCT для mt: `occt-install-wasm-checked-mt`.
+- Документы: `docs/drawing/SECTIONS_LEVEL2.md` (п. 9), `VIEWS.md`, `DRAWING_DOCUMENT.md`, `docs/ui/DRAWING_UI.md`, `USER_GUIDE/08_DRAWING.md`,
+  `STANDARDS_VERIFICATION.md`, `qa/HUMAN_VERIFICATION.md` (4-56), `COMMANDS_READINESS.md`, `V1_READINESS.md`.
+- Проверено: `SectionsLevel2DocSlice.*` (4), `SectionsLevel2DocBroken.*` (5), `test_drawing_views` 79/80 (1 пропущен без шрифта/окружения),
+  `test_drawing_annotations` 91/92, `test_drawing_document` без известного отказа `DrawingDocumentManualCenters.AreaHatchBySeed…` (нет `ezdxf`);
+  остальное — в отчёте шага.
+
 ## 2027-01-01 — Чертёж: разрезы и сечения уровня 2, шаг A1c (ломаный разрез, секущая плоскость под углом)
 
 - Формат — тот же v9 (`kFmtSectionsStage`), новой версии нет: у вида-разреза `sectionPath` (точки в координатах вида обозначения) и

@@ -152,6 +152,11 @@ Result<SectionView> brokenSectionShape(const kernel::Shape& shape, const ViewFra
         seg.frame = s.frame;
         seg.shiftX = dx;
         out.segments.push_back(std::move(seg));
+        {
+            ProjectionAlternative alt{s.frame, dx, {}};
+            for (const detail::StripBound& b : bounds) alt.strip.emplace_back(b.point, b.outward);
+            out.view.alternatives.push_back(std::move(alt));
+        }
         for (ViewEdge e : sv.value().view.edges) {
             e.curve = shiftCurve(e.curve, dx);
             out.view.edges.push_back(std::move(e));

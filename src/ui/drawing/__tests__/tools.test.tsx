@@ -64,7 +64,7 @@ const view = {
   id: 'V1',
   anchor: [100, 100],
   factor: 1,
-  frame: { right: [1, 0, 0], up: [0, 0, 1] },
+  frame: { toward: [0, -1, 0], right: [1, 0, 0], up: [0, 0, 1] },
   bounds: { minX: 0, minY: 0, maxX: 200, maxY: 200 },
 } as unknown as PictureView;
 
@@ -274,6 +274,41 @@ describe('tools of the sheet clicks', () => {
     expect(second.calls[0].method).toBe('addView');
     expect((second.calls[0].args[1] as { sectionPath: number[][] }).sectionPath).toHaveLength(2);
     expect(TOOLS.section.usesOutline?.(second.ctx.params)).toBe(true);
+  });
+
+  test('section: the figure of the tool - extracted, overlaid and turned cross-sections (A1d)', () => {
+    const run = (params: Record<string, unknown>) => {
+      const c = context({ params: { ...defaultToolParams('A'), ...params } });
+      TOOLS.section.onSheetClick?.(c.ctx, [110, 120], view);
+      expect(c.calls[0].method).toBe('addView');
+      return c.calls[0].args[1] as Record<string, unknown>;
+    };
+    const cut = run({});
+    expect(cut.sectionKind).toBeUndefined();
+    expect(cut.sectionOverlay).toBeUndefined();
+    expect(cut.sectionRotation).toBeUndefined();
+    const slice = run({ sectionFigure: 'slice' });
+    expect(slice).toMatchObject({ kind: 'section', sectionKind: 'slice', side: 'leftOf' });
+    expect(slice.sectionOverlay).toBeUndefined();
+    const overlay = run({ sectionFigure: 'overlay' });
+    expect(overlay).toMatchObject({ sectionKind: 'slice', sectionOverlay: true });
+    expect(overlay.side).toBeUndefined();
+    expect(overlay.toward).toBeDefined();
+    const turned = run({ sectionFigure: 'slice', sectionAngle: '90' });
+    expect(turned).toMatchObject({ sectionKind: 'slice', sectionRotation: 90 });
+    expect(turned.side).toBeUndefined();
+    expect(turned.toward).toBeDefined();
+    // A comma as the decimal sign; an empty or zero angle turns nothing; a cut takes no angle.
+    expect(run({ sectionFigure: 'overlay', sectionAngle: '22,5' }).sectionRotation).toBe(22.5);
+    expect(run({ sectionFigure: 'slice', sectionAngle: '0' }).sectionRotation).toBeUndefined();
+    expect(run({ sectionFigure: 'slice', sectionAngle: 'x' }).sectionRotation).toBeUndefined();
+    expect(run({ sectionFigure: 'cut', sectionAngle: '45' }).sectionRotation).toBeUndefined();
+    // The stepped mode takes the figure too.
+    const picture = { views: [view] } as unknown as SheetPicture;
+    const stepped = context({ picture, params: { ...defaultToolParams('A'), sectionMode: 'stepped', sectionFigure: 'slice' }, outline: { points: [[110, 120], [112, 130]], closed: false } });
+    TOOLS.section.onEnter?.(stepped.ctx);
+    expect(stepped.calls[0].args[1]).toMatchObject({ sectionKind: 'slice' });
+    expect(stepped.messages).toEqual([]);
   });
 
   test('local section: fewer than three points are refused with the help text', () => {

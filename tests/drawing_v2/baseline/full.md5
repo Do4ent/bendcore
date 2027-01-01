@@ -25,7 +25,7 @@ c19167da6e52228f56102c098a730756  ./group_spec/frame_S1.svg
 859b7400531164c416495b159255ad07  ./group_spec/frame_SP1.dxf
 a56e6a327599a15153e5e656ca3b047f  ./group_spec/frame_SP1.svg
 e1528564e4d631932e402b748f083325  ./holes/holes.dxf
-fb3cf45b46bfa1300c9d9a10a5c9fc5a  ./io/bracket.drawing.json
+95b9351e172b008cacb051b36684f68c  ./io/bracket.drawing.json
 146deb4a35a04bd69f1ff3dba30d0048  ./io/bracket_part.json
 e5d80c11af4b1d30cc1bb1634cf98a26  ./io/tolerances.dxf
 4fd2f2d219d7e6165a755c466462c9ac  ./iso_sheet.pdf
@@ -114,6 +114,9 @@ ab34d75f29adf0ae6de453e9702e3268  ./reference_dims_iso/gap.pdf
 e6dc113f35e4a7cb59cf12343537fac5  ./reference_dims_iso/gap_S1.dxf
 643e2fc91177a25c7f1d95309c219e00  ./reference_dims_iso/gap_S1.svg
 af2bb51f0cd88a0914f5b41eadbd7cba  ./section_balloons_dimensions.dxf
+a88da93d66c25c0ee133f75c5bc92dc8  ./sections_level2_doc/manual_hatch.dxf
+1bbc427906b06575cc730d6b3db65d0d  ./sections_level2_doc/overlay.dxf
+b0c448eddc3deadd3a88c85ab24617b9  ./sections_level2_doc/overlay_base.dxf
 c2aeadb716fc8e62179ff88818f30718  ./shaft/shaft.pdf
 4317f5ac9a18420bfc20f21d4464718b  ./shaft/shaft_S1.dxf
 39962e9b25d36e83997f9d09dee1d702  ./shaft/shaft_S1.svg

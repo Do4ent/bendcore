@@ -696,6 +696,24 @@ Result<ModelRef> ModelBinding::ref(RefKind kind, std::uint32_t index) const {
 
 // --- Точки привязки ---
 
+// A1d: the places a point of the model takes in the picture of the view. An ordinary view: the projection of its frame. A broken
+// section: the picture of the segment whose strip contains the point (frame and shift of that segment); a point on no strip keeps
+// all the segments as candidates.
+std::vector<Point2> projectionCandidates(const ProjectedView& v, Vec3 p) {
+    if (v.alternatives.empty()) return {v.frame.project(p)};
+    std::vector<Point2> inStrip, all;
+    for (const ProjectionAlternative& alt : v.alternatives) {
+        Point2 q = alt.frame.project(p);
+        q.x += alt.shiftX;
+        all.push_back(q);
+        bool inside = true;
+        for (const auto& [point, outward] : alt.strip)
+            if (dot(p - point, outward) > 1e-6) inside = false;
+        if (inside) inStrip.push_back(q);
+    }
+    return inStrip.empty() ? all : inStrip;
+}
+
 Result<Point2> anchorPoint(const Anchor& a, const ModelBinding& m, const ProjectedView& v) {
     if (auto s = checkAnchorKind(a); !s) return s.error();
     if (auto c = checkIndex(a.ref, m); !c) return c.error();
@@ -708,20 +726,21 @@ Result<Point2> anchorPoint(const Anchor& a, const ModelBinding& m, const Project
                 const TopoDS_Vertex vx = a.kind == AnchorKind::Start ? TopExp::FirstVertex(edge, false)
                                                                      : TopExp::LastVertex(edge, false);
                 if (vx.IsNull()) return dangling(refLabel(a.ref) + " has no end vertex");
-                const Point2 p = v.frame.project(toVec(BRep_Tool::Pnt(vx)));
                 const auto pieces = piecesOfEdge(v, a.ref.index);
                 if (pieces.empty()) return dangling(refLabel(a.ref) + " is not shown in the view");
                 double best = 1e300;
                 Point2 snap{};
-                for (const ViewEdge* e : pieces) {
-                    for (Point2 q : endpoints(e->curve)) {
-                        const double d = norm(sub(q, p));
-                        if (d < best) {
-                            best = d;
-                            snap = q;
+                // The end of the edge in the picture of every segment of a broken section: the nearest end of a piece wins.
+                for (const Point2& p : projectionCandidates(v, toVec(BRep_Tool::Pnt(vx))))
+                    for (const ViewEdge* e : pieces) {
+                        for (Point2 q : endpoints(e->curve)) {
+                            const double d = norm(sub(q, p));
+                            if (d < best) {
+                                best = d;
+                                snap = q;
+                            }
                         }
                     }
-                }
                 if (best > tol) {
                     return dangling(std::string(a.kind == AnchorKind::Start ? "start" : "end") + " of " +
                                     refLabel(a.ref) + " is not shown in the view");
@@ -741,7 +760,21 @@ Result<Point2> anchorPoint(const Anchor& a, const ModelBinding& m, const Project
                 double u0, u1, v0, v1;
                 BRepTools::UVBounds(m.topology().faces()[a.ref.index].face, u0, u1, v0, v1);
                 const gp_Pnt mid = cyl.Location().Translated(gp_Vec(cyl.Axis().Direction()) * (0.5 * (v0 + v1)));
-                return v.frame.project(toVec(mid));
+                const auto cands = projectionCandidates(v, toVec(mid));
+                if (cands.size() == 1) return cands.front();
+                // Broken section: the picture of the segment where the face is drawn - the candidate nearest to the lines of the face.
+                const auto face = piecesOfFace(v, a.ref.index);
+                Point2 chosen = cands.front();
+                double bestD = 1e300;
+                for (const Point2& c : cands)
+                    for (const ViewEdge* e : face) {
+                        const double d = norm(sub(nearestOnCurve(e->curve, c), c));
+                        if (d < bestD) {
+                            bestD = d;
+                            chosen = c;
+                        }
+                    }
+                return chosen;
             }
             case AnchorKind::Section: {
                 // Линии сечения грани: порождённые ею (faceIndex) и рёбра её контура, через которые
@@ -769,12 +802,12 @@ Result<Point2> anchorPoint(const Anchor& a, const ModelBinding& m, const Project
             }
             case AnchorKind::Point: {
                 const TopoDS_Vertex& vx = m.topology().vertices()[a.ref.index].vertex;
-                const Point2 p = v.frame.project(toVec(BRep_Tool::Pnt(vx)));
-                for (const ViewEdge& e : v.edges) {
-                    for (Point2 q : endpoints(e.curve)) {
-                        if (norm(sub(q, p)) <= tol) return q;
+                for (const Point2& p : projectionCandidates(v, toVec(BRep_Tool::Pnt(vx))))
+                    for (const ViewEdge& e : v.edges) {
+                        for (Point2 q : endpoints(e.curve)) {
+                            if (norm(sub(q, p)) <= tol) return q;
+                        }
                     }
-                }
                 return dangling(refLabel(a.ref) + " is not shown in the view");
             }
         }
