@@ -130,8 +130,10 @@ test('half section, its hatching and the diameter with one arrow: built, undone,
   const [download] = await Promise.all([page.waitForEvent('download'), page.getByTestId('drawing-save').click()]);
   const saved = path.join(out, download.suggestedFilename());
   await download.saveAs(saved);
-  await page.getByTestId('open-model').setInputFiles(bracket);
-  await expect.poll(async () => (await sheet(page)).views.length).toBe(0);
+  // The drawing is changed (the half section off, the hatching goes), then the saved file is opened again.
+  await page.getByTestId('view-list').locator('li').nth(0).click();
+  await page.getByTestId('view-half-section').click();
+  await expect.poll(async () => (await sheet(page)).sectionHatches.length).toBe(0);
   await page.getByTestId('open-drawing').setInputFiles(saved);
   await expect.poll(async () => (await sheet(page)).sectionHatches.length).toBe(1);
   await expectNoError(page);
