@@ -97,6 +97,12 @@ async function redimension(page: Page, k: number, value: string) {
   await expect(page.getByTestId('dim-input')).toHaveCount(0);
 }
 
+/** The editor state once `ready` holds (a click is handled after the commit queue: the state may lag a moment). */
+async function until(page: Page, ready: (s: EditorState) => boolean): Promise<EditorState> {
+  await expect.poll(async () => ready(await editor(page))).toBe(true);
+  return editor(page);
+}
+
 const areas = (s: EditorState) => (s.regions ?? []).map((r) => r.area).sort((a, b) => a - b);
 const dimKey = (s: EditorState, type: string, value: number) => s.constraints.findIndex((c) => c.type === type && !c.driven && Math.abs(c.measured - value) < 1e-6) + 1;
 
@@ -140,7 +146,7 @@ test('split a side of the rectangle: five curves, area 800, volume 800 d; with t
   await expect(page.getByTestId('sketch-split-params')).toBeVisible();
   await page.getByTestId('sketch-split-dimension').check();
   await click(page, 15, 20); // the top side
-  let s = await editor(page);
+  let s = await until(page, (e) => e.curves.length === 5);
   expect(s.message).toMatch(/Кривая разделена/);
   expect(s.curves).toHaveLength(5);
   expect(areas(s)).toHaveLength(1);
@@ -168,7 +174,7 @@ test('split without the dimension leaves the division point free', async ({ page
   await rectangle(page, 40, 20);
   await page.getByTestId('tool-split').click();
   await click(page, 15, 20);
-  const s = await editor(page);
+  const s = await until(page, (e) => e.curves.length === 5);
   expect(s.curves).toHaveLength(5);
   expect(s.dof).toBe(1);
   expect(Math.abs(areas(s)[0] - 800)).toBeLessThan(1e-6);
@@ -181,11 +187,11 @@ test('split a circle at two clicks: two arcs, the region stays pi R^2', async ({
   await click(page, 10, 0);
   await page.getByTestId('tool-split').click();
   await click(page, 0, 10);
-  let s = await editor(page);
+  let s = await until(page, (e) => /вторую точку/.test(e.message ?? ''));
   expect(s.message).toMatch(/вторую точку/);
   expect(s.curves.filter((c) => c.type === 'circle')).toHaveLength(1);
   await click(page, -10, 0);
-  s = await editor(page);
+  s = await until(page, (e) => /Кривая разделена/.test(e.message ?? ''));
   expect(s.message).toMatch(/Кривая разделена/);
   expect(s.curves.filter((c) => c.type === 'arc')).toHaveLength(2);
   expect(s.curves.filter((c) => c.type === 'circle')).toHaveLength(0);
@@ -198,14 +204,14 @@ test('stretch: a selection rectangle takes the right vertices, the width follows
   await rectangle(page, 40, 20);
   await page.getByTestId('tool-select').click();
   await drag(page, [30, -6], [46, 26]);
-  let s = await editor(page);
+  let s = await until(page, (e) => e.selection.length === 2);
   expect(s.selection).toHaveLength(2);
   await page.getByTestId('sketch-cmd-stretch').click();
   await expect(page.getByTestId('sketch-edit-command')).toBeVisible();
   await page.getByTestId('sketch-param-xfDx').fill('10');
   await page.getByTestId('sketch-param-xfDy').fill('0');
   await page.getByTestId('sketch-cmd-apply').click();
-  s = await editor(page);
+  s = await until(page, (e) => e.message === 'Преобразование выполнено');
   expect(s.message).toBe('Преобразование выполнено');
   expect(s.definition).toBe('fully-defined');
   expect(Math.abs(areas(s)[0] - 1000)).toBeLessThan(1e-6);
@@ -231,12 +237,12 @@ test('stretch refuses a relation that would break and says so; without relations
   await page.getByTestId('sketch-param-xfDx').fill('0');
   await page.getByTestId('sketch-param-xfDy').fill('5');
   await page.getByTestId('sketch-cmd-apply').click();
-  let s = await editor(page);
-  expect(s.message).toMatch(/horizontal|vertical|взаимосвяз|relation/i);
+  let s = await until(page, (e) => /horizontal|vertical/i.test(e.message ?? ''));
+  expect(s.message).toMatch(/horizontal|vertical/i);
   expect(Math.abs(areas(s)[0] - 800)).toBeLessThan(1e-6);
   await page.getByTestId('sketch-xf-keep').uncheck();
   await page.getByTestId('sketch-cmd-apply').click();
-  s = await editor(page);
+  s = await until(page, (e) => /снято связей/.test(e.message ?? ''));
   expect(s.message).toMatch(/снято связей/);
   expect(Math.abs(areas(s)[0] - 800)).toBeGreaterThan(1e-3);
   await page.getByTestId('sketch-cancel').click();

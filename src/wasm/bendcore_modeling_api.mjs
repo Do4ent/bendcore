@@ -687,7 +687,7 @@ export class PartDocumentHandle {
 
   /**
    * Applies a sketch editing tool (trim, extend, offset, mirror, linear-pattern,
-   * circular-pattern, fillet, chamfer, polygon, move, copy, rotate, scale, auto-constrain, auto-dimension, make-block,
+   * circular-pattern, fillet, chamfer, polygon, move, copy, rotate, scale, split, stretch, auto-constrain, auto-dimension, make-block,
    * insert-block, explode-block) to sketch data; returns { sketch, created, modified,
    * removed, points, constraints } (and dof, definition, kinds for the automatic tools). The document is not changed.
    */
