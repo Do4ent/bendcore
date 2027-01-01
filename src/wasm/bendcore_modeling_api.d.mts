@@ -371,10 +371,14 @@ export type SketchTool =
   | { name: 'repair-sketch'; tolerance?: number; dropDegenerate?: boolean; mergeDuplicates?: boolean; closeGaps?: boolean }
   /** Curve by an equation: y = f(x) over [t0, t1] ('cartesian', parameter `x`), x(t) and y(t) ('parametric') or r(t) with t the angle in
    * degrees ('polar'), written as fixed points and one spline through them. The expressions use the formula language (trigonometry in
-   * degrees, `pi`, variables of the document whose values are taken once); `t0`, `t1` are numbers or expressions. `tolerance` (mm,
+   * degrees, `pi`, variables of the document); `t0`, `t1` are numbers or expressions whose values are taken once.
+   * `link` (default true): when the equation uses document variables, the coordinates of the points and the end tangents are
+   * written as expressions (the parameter replaced by its value in parentheses, the variables kept as names), so changing a
+   * variable moves the curve at the rebuild; the number of segments stays and the deviation is not checked again.
+   * `link: false`: numbers (the values of the variables are used once). `tolerance` (mm,
    * at least 1e-6, default 0.01) bounds the distance between the curve and the spline; the number of segments doubles from
    * `segments` (4...256, default 32) up to 256. `closed`: an open curve is closed by a line, a curve whose ends meet becomes one closed
-   * spline. The equation is not stored: only the points and the spline are. Errors: unparsable or unsafe expression (length, nesting,
+   * spline. The equation is not stored: only the points (numbers or expressions) and the spline are. Errors: unparsable or unsafe expression (length, nesting,
    * characters, names), t1 <= t0, a value that is not finite, a curve that stands still, the tolerance that 256 segments cannot reach. */
   | {
       name: 'equation-curve';
@@ -387,6 +391,7 @@ export type SketchTool =
       tolerance?: number;
       segments?: number;
       closed?: boolean;
+      link?: boolean;
     }
   | { name: 'fillet'; a: number; b: number; radius: number }
   | { name: 'chamfer'; a: number; b: number; d1: number; d2: number }
@@ -440,6 +445,10 @@ export interface SketchEquationReport {
   length: number;
   /** 'curve': the ends met and the spline is closed on itself; 'line': a line closes the open curve; 'none': left open */
   closed: 'curve' | 'line' | 'none';
+  /** the points and the end tangents are expressions of the document variables `variables` (E5b) */
+  linked: boolean;
+  /** document variables the equation uses, sorted (the parameter is not one); filled also when `link` is false */
+  variables: string[];
 }
 
 export interface SketchRepairReport {

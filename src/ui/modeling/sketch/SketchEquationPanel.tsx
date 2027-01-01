@@ -1,4 +1,4 @@
-// Panel of the command "Кривая по уравнению" (docs/modeling/SKETCH_EQUATION_CURVE.md, E5a). It only collects the fields; SketchEditor
+// Panel of the command "Кривая по уравнению" (docs/modeling/SKETCH_EQUATION_CURVE.md, E5a, E5b). It only collects the fields; SketchEditor
 // runs the kernel tool equation-curve and shows what it wrote.
 
 import React, { useState } from 'react';
@@ -17,7 +17,8 @@ interface EquationPanelProps {
 }
 
 export function reportText(t: Translate, r: SketchEquationReport): string {
-  return t(equationReportKey(r), { n: r.segments, dev: formatValue(r.deviation), len: formatValue(r.length) });
+  const base = t(equationReportKey(r), { n: r.segments, dev: formatValue(r.deviation), len: formatValue(r.length) });
+  return r.linked ? `${base}. ${t('sketch.equation.done.linked', { vars: r.variables.join(', ') })}` : base;
 }
 
 export function EquationPanel({ t, report, onRun, onClose }: EquationPanelProps) {
@@ -60,6 +61,10 @@ export function EquationPanel({ t, report, onRun, onClose }: EquationPanelProps)
         <input type="checkbox" checked={input.closed} data-testid="sketch-equation-closed" onChange={(e) => set({ closed: e.target.checked })} />
         {t('sketch.equation.closed')}
       </label>
+      <label className="sk-check">
+        <input type="checkbox" checked={input.link} data-testid="sketch-equation-link" onChange={(e) => set({ link: e.target.checked })} />
+        {t('sketch.equation.link')}
+      </label>
       <button type="button" data-testid="sketch-equation-run" onClick={() => onRun(input)}>
         {t('sketch.equation.run')}
       </button>
@@ -70,6 +75,8 @@ export function EquationPanel({ t, report, onRun, onClose }: EquationPanelProps)
           data-deviation={report.deviation}
           data-length={report.length}
           data-closed={report.closed}
+          data-linked={report.linked}
+          data-variables={report.variables.join(',')}
         >
           {reportText(t, report)}
         </p>

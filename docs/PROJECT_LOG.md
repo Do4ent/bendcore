@@ -21,6 +21,26 @@
   `test_drawing_annotations` 91/92, `test_drawing_document` без известного отказа `DrawingDocumentManualCenters.AreaHatchBySeed…` (нет `ezdxf`);
   остальное — в отчёте шага.
 
+## 2027-01-01 — Эскиз: кривая по уравнению, связь с переменными документа, шаг E5b
+
+- Ядро (`src/modeling/document/sketch_equation.cpp`, `include/bendcore/modeling/sketch_equation.hpp`): если уравнение использует переменные документа и `linkVariables`
+  (инструмент `link`, по умолчанию true), точки сплайна пишутся **выражениями** (`SketchPointDef.x`, `.y`): параметр заменён значением в скобках
+  (`R*cos((37.5))`, полярная — `(R)*cos((37.5))`), переменные остались именами; касательные на концах — выражения `atan2(…)` над теми же выражениями
+  (разность пятого порядка). Подстановка — `substituteParameter`, по токенам (`tan`, `max`, `tt`, `t2`, имена функций и части чисел не трогаются). Параметр
+  побеждает переменную с тем же именем (такая переменная связи не создаёт). Без использованных переменных — числа, как в E5a.
+- Результат инструмента: `equation.linked`, `equation.variables`. Панель: флажок `sketch-equation-link`, атрибуты `data-linked`, `data-variables`, фраза в сообщении.
+- **Формат не менялся** (v31; v32 — F6d): выражения лежат в существующих строковых полях. Граница (записана в `SKETCH_EQUATION_CURVE.md`, п. 5а): число отрезков
+  фиксировано при создании, допуск после смены переменной не перепроверяется; пределы `t0`, `t1` и само уравнение не хранятся. Пункты «автоперепроверка допуска» и
+  «пределы выражениями» из E4.md выполнить без нового формата нельзя, они не делались.
+- Сверка с кодом (неточности плана): в E4.md `x`, `y` «подставляется значение параметра»; для `y(x)` координата `x` — само число параметра, подстановка нужна в `y`;
+  в полярном виде выражение точки строится как `(r)*cos(t)`; направление на концах в плане не упомянуто, но без выражения оно устаревает при смене `k` — сделано выражением.
+- Эталоны (формулы в тестах): окружность `R cos t`, `R sin t`, `R` = 10 → 15 → 5: `π R²`, `314,16 → 706,86`, объём на 10 — `3141,6 → 7068,6`; парабола `y = x²/k`
+  с хордой, `k` = 20 → 40 → 50: сегмент Архимеда `(2/3)·20·(100/k)`, длина `2·(k/4)(u√(1+u²) + asinh u)`, `u = 20/k`; направление концов `∓atan(20/k)`.
+- Тесты: C++ `SketchEquationVariables` (7), узел `editSketch: equation-curve` (E5b: 4 новых), Jest `sketchEquation.test.ts`, Playwright `sketch_equation_variables.spec.ts` (3, st и mt).
+  Не сверено с SolidWorks: `HUMAN_VERIFICATION.md`, 6-24. Документы: `SKETCH_EQUATION_CURVE.md` (п. 1, 5а, 6–9), `FEATURES.md`, `USER_GUIDE/04_FEATURES.md`,
+  `PART_DOCUMENT.md`, `SKETCH.md`, `docs/ui/SKETCH_EDITOR.md`, `SOLIDWORKS_COMPARISON.md`, `COMMANDS_READINESS.md`. Новых сообщений ядра нет (отказы прежние);
+  интерфейсные `sketch.equation.link`, `sketch.equation.done.linked` — RU и EN.
+
 ## 2027-01-01 — Эскиз: кривая по уравнению, шаг E5a
 
 - Ядро `sampleEquationCurve`, `addEquationCurve` (`src/modeling/document/sketch_equation.cpp`, `include/bendcore/modeling/sketch_equation.hpp`) и инструмент
