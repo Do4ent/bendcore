@@ -16,8 +16,9 @@ dd::ViewDef& viewDefOf(dd::SheetDef& sd, const std::string& id) {
     throw InputError("unknown view '" + id + "' on sheet '" + sd.id + "'");
 }
 
-// Local section (GOST 2.305) on a base or projected view: {points: [[x, y], ...] in sheet mm,
-// spline?: bool, depth: mm from the nearest point of the model}. The points are converted to
+// Local section (GOST 2.305) on a base, a projected or an axonometric view or on a section by one plane:
+// {points: [[x, y], ...] in sheet mm, spline?: bool, depth: mm from the nearest point of the model (on a section view: from the
+// cutting plane), breakStyle?: "wavy" | "zigzag" (the line of the boundary; A1f, format v9)}. The points are converted to
 // the coordinates of the view (model mm).
 std::string addLocalSection(std::uint32_t handle, std::string sheetId, std::string viewId, std::string text) {
     return guarded([&]() -> json {
@@ -27,8 +28,10 @@ std::string addLocalSection(std::uint32_t handle, std::string sheetId, std::stri
             dd::SheetDef& sd = sheetOf(s, sheetId);
             const dd::ComputedView& cv = computedViewOf(computedSheetOf(s, sheetId), viewId);
             dd::ViewDef& v = viewDefOf(sd, viewId);
-            if (v.kind != dd::ViewKind::Base && v.kind != dd::ViewKind::Projected)
-                throw InputError("a local section is made on the base view or a projected view");
+            const bool onSection = v.kind == dd::ViewKind::Section && v.stepPoints.empty() && v.sectionPath.empty() &&
+                                   v.sectionKind == vw::SectionKind::Cut;
+            if (v.kind != dd::ViewKind::Base && v.kind != dd::ViewKind::Projected && v.kind != dd::ViewKind::Axonometric && !onSection)
+                throw InputError("a local section is made on the base, a projected or an axonometric view or on a section by one plane");
             const json& pts = need(j, "points");
             if (!pts.is_array() || pts.size() < 3) throw InputError("a local section needs at least 3 boundary points");
             vw::LocalSection c;
@@ -38,6 +41,12 @@ std::string addLocalSection(std::uint32_t handle, std::string sheetId, std::stri
                                              (q.y - cv.sheetView.anchor.y) / cv.sheetView.scale});
             }
             c.boundary.spline = boolOr(j, "spline", false);
+            if (j.contains("breakStyle")) {
+                const std::string style = strOr(j, "breakStyle");
+                if (style == "zigzag") c.breakStyle = vw::BreakStyle::Zigzag;
+                else if (style == "wavy") c.breakStyle = vw::BreakStyle::Wavy;
+                else throw InputError("breakStyle must be 'wavy' or 'zigzag'");
+            }
             c.depth = numOr(j, "depth", 0.0);
             if (!(c.depth > 0)) throw InputError("depth must be > 0 (mm from the nearest point of the model)");
             take(vw::localBoundaryLoop(c.boundary));  // self-intersection and degenerate outlines

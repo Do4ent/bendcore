@@ -98,7 +98,7 @@ describe('registry', () => {
       'mate-parallel', 'mate-perpendicular', 'mate-tangent', 'mate-limit-distance', 'mate-limit-angle', 'mate-symmetric', 'mate-width', 'mate-rigid', 'mate-cam', 'mate-slot', 'mate-path', 'mate-screw', 'mate-rack-pinion', 'mate-hinge', 'mate-universal', 'mate-linear-coupling', 'mate-gear', 'fastener', 'interference', 'bom',
       'explode', 'pattern-component', 'configurations',
       // drawing
-      'view-base', 'view-projected', 'view-section', 'view-local-section', 'view-cross-section', 'view-detail',
+      'view-base', 'view-projected', 'view-section', 'view-local-section', 'view-cutaway', 'view-cross-section', 'view-detail',
       'view-auxiliary', 'dimension-linear', 'dimension-chain', 'dimension-baseline', 'dimension-chamfer', 'dimension-arc', 'dimension-circles', 'dimension-ordinate', 'dimension-taper', 'dimension-slope', 'dimension-arrange', 'roughness',
       'form-tolerance', 'datum', 'balloon', 'balloon-arrange', 'thread-symbol', 'center-mark', 'center-axis', 'center-pitch', 'center-hide', 'area-hatch', 'section-hatch', 'update-from-model', 'export-pdf', 'export-dxf',
     ];

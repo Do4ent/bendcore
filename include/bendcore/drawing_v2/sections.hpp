@@ -22,6 +22,13 @@ enum class SectionKind {
     Slice,  // сечение: только фигура в секущей плоскости (ГОСТ 2.305, разд. 7)
 };
 
+// The line that bounds a local section (A1f, format v9): a solid thin wavy line (GOST 2.303, table 1) or a solid thin line with
+// breaks (zigzag; the clause is not verified, docs/drawing/SECTIONS_LEVEL2.md, section 11).
+enum class BreakStyle {
+    Wavy,
+    Zigzag,
+};
+
 // A region of a section split into the hatched part and the unhatched parts (ribs, thin walls): contours in view coordinates,
 // one contour list (even-odd) per piece.
 struct RegionSplit {
@@ -53,6 +60,10 @@ struct SectionView {
     // пересекает модель), — ломаные в координатах вида; выводятся сплошной волнистой линией
     // (ГОСТ 2.303, табл. 1, п. 3). Замкнутый участок — первая точка повторена в конце.
     std::vector<std::vector<Point2>> breakLines;
+    // A1f: the style of every line of breakLines (empty or shorter - wavy).
+    std::vector<BreakStyle> breakStyles;
+    // A1f (cutaway in an axonometric view): the angle of the hatching of region i on the view, degrees (empty or nullopt - automatic).
+    std::vector<std::optional<double>> regionAngleDeg;
     // A1b (format v9): parts of the regions that are not hatched - ribs and thin walls in a longitudinal section (see
     // splitRibRegions). Set by the document after the conventions of assemblies have changed `regions`; indices refer to it.
     std::vector<RegionSplit> splits;
@@ -159,6 +170,9 @@ struct QuarterCut {
     Vec3 edgePoint;
     Vec3 a, b;
     bool wallIsSection = false;
+    // A1f: the hatching of the two faces follows the diagonals of the coordinate planes (SectionView::regionAngleDeg; an assumption
+    // of docs/drawing/SECTIONS_LEVEL2.md, section 11.3). Set for axonometric views.
+    bool diagonalHatch = false;
 };
 Result<SectionView> quarterSection(const kernel::Shape& shape, const ViewFrame& frame, const QuarterCut& quarter, SectionKind kind,
                                    const HlrOptions& options, const SectionParts& parts);
@@ -187,6 +201,22 @@ std::pair<Point2, Point2> halfSectionAxis(const ViewFrame& frame, const HalfSect
 Result<SectionView> halfSectionShape(const kernel::Shape& shape, const ViewFrame& frame, const HalfSection& half,
                                      const HlrOptions& options = {}, const SectionParts& parts = {});
 
+// Cutaway of a quarter (A1f, format v9; GOST 2.305-2008, sect. 6 and 2.317 - the clauses are not verified, see
+// docs/STANDARDS_VERIFICATION.md; docs/drawing/SECTIONS_LEVEL2.md, section 12). The wedge {p : (p - point).a >= 0 and (p - point).b >= 0}
+// is cut out of the body (the tool of the half section, quarterSection); both faces of the wedge are sections and are hatched. `a`
+// and `b` are perpendicular directions of the model (unit after normalisation); both must point toward the viewer or lie in the plane
+// of the view (a.toward >= 0 and b.toward >= 0, not both zero), otherwise a face would be turned away from the viewer. On an
+// axonometric view (diagonalHatch) the faces are hatched along the diagonals of the coordinate planes (an assumption).
+struct Cutaway {
+    Vec3 point;  // a point of the edge of the wedge, mm of the model
+    Vec3 a, b;   // the two directions that bound the wedge
+};
+
+// The cutaway of the model. Errors (InvalidInput): null shape, a point or a direction that is not finite, a zero or not perpendicular
+// pair, a wedge turned away from the viewer, a wedge that does not meet the model.
+Result<SectionView> cutawayShape(const kernel::Shape& shape, const ViewFrame& frame, const Cutaway& cutaway,
+                                 bool diagonalHatch = false, const HlrOptions& options = {}, const SectionParts& parts = {});
+
 // Граница местного разреза — замкнутый контур в координатах вида (мм модели): ломаная по
 // вершинам или замкнутый интерполяционный кубический сплайн через точки (spline = true,
 // GeomAPI_Interpolate, периодический). Не менее 3 точек, контур без самопересечений.
@@ -202,6 +232,7 @@ struct LocalBoundary {
 struct LocalSection {
     LocalBoundary boundary;
     double depth = 0.0;
+    BreakStyle breakStyle = BreakStyle::Wavy;  // A1f (format v9): the line of the boundary
 };
 
 // Контур границы в координатах вида: вершины ломаной или точки сплайна с прогибом deflection.
@@ -212,10 +243,16 @@ Result<std::vector<Point2>> localBoundaryLoop(const LocalBoundary& boundary, dou
 // Вид с местными разрезами (один или несколько на виде). Рёбра, лежащие на стенках выреза
 // (проекция — граница области), не выводятся; вместо них — breakLines. Ошибки InvalidInput:
 // неверная граница, depth ≤ 0 или за моделью, разрез не задевает модель.
+//
+// A1f (format v9): with `base` the local sections are made on a section view - the view of the model cut by the plane `base`
+// (sight = -frame.toward); the depth is then measured from that plane (mm of the model, behind it), not from the nearest point of
+// the model, and the figure of the plane is hatched with the floors of the pockets. Also on an axonometric view: the floor of a
+// pocket is parallel to the plane of the view (an assumption, docs/drawing/SECTIONS_LEVEL2.md, section 11.1).
 Result<SectionView> localSectionShape(const kernel::Shape& shape, const ViewFrame& frame,
                                       const std::vector<LocalSection>& cuts,
                                       const HlrOptions& options = {},
-                                      const SectionParts& parts = {});
+                                      const SectionParts& parts = {},
+                                      const CuttingPlane* base = nullptr);
 
 // Расстояние вдоль frame.toward от начала координат до самой близкой к наблюдателю точки
 // модели (max x·toward по точному габариту BRepBndLib::AddOptimal в системе вида).

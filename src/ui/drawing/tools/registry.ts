@@ -23,6 +23,7 @@ import {
 import { datumTool, roughnessTool, toleranceTool } from './markTools';
 import { modelItemsTool } from './modelItems';
 import { selectTool } from './selectTool';
+import { cutawayTool } from './cutaway';
 import { detailTool, localSectionTool, sectionTool } from './viewTools';
 import type { DrawingTool, ToolDef } from './toolTypes';
 
@@ -48,6 +49,7 @@ export const TOOLS: Record<DrawingTool, ToolDef> = {
   thread: threadTool,
   section: sectionTool,
   localSection: localSectionTool,
+  cutaway: cutawayTool,
   detail: detailTool,
   centerMark: centerMarkTool,
   centerAxis: centerAxisTool,

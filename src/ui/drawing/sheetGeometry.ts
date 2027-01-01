@@ -92,6 +92,32 @@ export function viewPointToModel(view: Pick<PictureView, 'frame'>, p: Point): [n
 }
 
 /**
+ * Cutaway of a quarter (A1f): the wedge whose edge runs along the model axis `axis` through `point`; its two faces are perpendicular to the
+ * other two axes, each taken on the side that faces the viewer (a direction that lies in the plane of the view takes the side by `flip`).
+ * Null when the edge axis is the direction of the view (both faces would be seen edge on).
+ */
+export function cutawayFor(
+  view: Pick<PictureView, 'frame'>,
+  axis: 'x' | 'y' | 'z',
+  flip: boolean,
+  point: [number, number, number],
+): { point: [number, number, number]; a: [number, number, number]; b: [number, number, number] } | null {
+  const k = { x: 0, y: 1, z: 2 }[axis];
+  const unit = (i: number): [number, number, number] => [i === 0 ? 1 : 0, i === 1 ? 1 : 0, i === 2 ? 1 : 0];
+  const toward = view.frame.toward;
+  const side = (i: number) => {
+    const d = toward[i];
+    return Math.abs(d) > 1e-6 ? Math.sign(d) : flip ? -1 : 1;
+  };
+  const u = (k + 1) % 3;
+  const v = (k + 2) % 3;
+  if (Math.abs(toward[u]) <= 1e-6 && Math.abs(toward[v]) <= 1e-6) return null;
+  const a = unit(u).map((c) => c * side(u) || 0) as [number, number, number];
+  const b = unit(v).map((c) => c * side(v) || 0) as [number, number, number];
+  return { point, a, b };
+}
+
+/**
  * Orientation of a section outside the projection link made on a view: the cutting plane is
  * perpendicular to the view and to its x axis (its trace on the view is vertical, so it can be
  * marked there, ГОСТ 2.305, section 6) and the section is seen like the view from the left of it
@@ -142,6 +168,7 @@ export type Tool =
   | 'thread'
   | 'section'
   | 'localSection'
+  | 'cutaway'
   | 'detail'
   | 'centerMark'
   | 'centerAxis'

@@ -101,6 +101,25 @@ Status DrawingDocument::updateOrientations(UpdateCtx& u, SheetCtx& c) {
     return std::monostate{};
 }
 
+namespace {
+
+// Cache key part of the local sections of a view (their geometry, depth and the line of the boundary).
+std::uint64_t hashLocalSections(std::uint64_t key, const std::vector<LocalSection>& cuts) {
+    for (const LocalSection& c : cuts) {
+        key = fnvDouble(key, c.depth);
+        const int sp = c.boundary.spline ? 1 : 0;
+        key = fnv(key, &sp, sizeof sp);
+        const int style = int(c.breakStyle);
+        key = fnv(key, &style, sizeof style);
+        for (const Point2& p : c.boundary.points) key = fnvDouble(fnvDouble(key, p.x), p.y);
+        const std::size_t count = c.boundary.points.size();
+        key = fnv(key, &count, sizeof count);
+    }
+    return key;
+}
+
+}  // namespace
+
 Status DrawingDocument::updateViewRequests(UpdateCtx& u, SheetCtx& c) {
     SheetDef& sd = c.sd;
     auto& frames = c.frames;
@@ -150,8 +169,39 @@ Status DrawingDocument::updateViewRequests(UpdateCtx& u, SheetCtx& c) {
                 cachedFlag[v.id] = false;
                 ++sectionsComputed;
             }
-        } else if ((v.kind == ViewKind::Base || v.kind == ViewKind::Projected) && !v.localSections.empty()) {
-            // Вид с местными разрезами (ГОСТ 2.305, разд. 6) — кэш документа.
+        } else if ((v.kind == ViewKind::Base || v.kind == ViewKind::Projected || v.kind == ViewKind::Axonometric) && v.cutaway) {
+            // A1f: cutaway of a quarter; an axonometric view hatches the two faces along the diagonals of the coordinate planes.
+            const ViewFrame& f = frames[v.id];
+            const SectionParts parts = sectionParts(model, -1.0 * f.toward);
+            const bool diagonal = v.kind == ViewKind::Axonometric;
+            std::uint64_t key = 1469598103934665603ull;
+            key = fnv(key, &model.contentHash, sizeof model.contentHash);
+            const std::uint64_t ph = viewParametersHash(f, ho);
+            key = fnv(key, &ph, sizeof ph);
+            const int tag = 0x51;  // 'Q': cutaway of a quarter
+            key = fnv(key, &tag, sizeof tag);
+            for (const Vec3& q : {v.cutaway->point, v.cutaway->a, v.cutaway->b})
+                for (const double d : {q.x, q.y, q.z}) key = fnvDouble(key, d);
+            const int dg = diagonal ? 1 : 0;
+            key = fnv(key, &dg, sizeof dg);
+            for (bool k : parts.keepWhole) key = fnv(key, &k, sizeof k);
+            auto it = sectionCache_.find(key);
+            if (it != sectionCache_.end()) {
+                sections[v.id] = it->second;
+                cachedFlag[v.id] = true;
+                ++sectionsCached;
+            } else {
+                auto sec = cutawayShape(model.shape, f, *v.cutaway, diagonal, ho, parts);
+                if (!sec) return Error{sec.error().code, "sheet '" + sd.id + "', view '" + v.id + "': " + sec.error().message};
+                auto ptr = std::make_shared<const SectionView>(std::move(sec).value());
+                if (sectionCache_.size() >= 64) sectionCache_.erase(sectionCache_.begin());
+                sectionCache_[key] = ptr;
+                sections[v.id] = ptr;
+                cachedFlag[v.id] = false;
+                ++sectionsComputed;
+            }
+        } else if ((v.kind == ViewKind::Base || v.kind == ViewKind::Projected || v.kind == ViewKind::Axonometric) && !v.localSections.empty()) {
+            // Вид с местными разрезами (ГОСТ 2.305, разд. 6) — кэш документа. A1f: also an axonometric view.
             const ViewFrame& f = frames[v.id];
             const SectionParts parts = sectionParts(model, -1.0 * f.toward);
             std::uint64_t key = 1469598103934665603ull;
@@ -160,14 +210,7 @@ Status DrawingDocument::updateViewRequests(UpdateCtx& u, SheetCtx& c) {
             key = fnv(key, &ph, sizeof ph);
             const int tag = 0x4c;
             key = fnv(key, &tag, sizeof tag);
-            for (const LocalSection& c : v.localSections) {
-                key = fnvDouble(key, c.depth);
-                const int sp = c.boundary.spline ? 1 : 0;
-                key = fnv(key, &sp, sizeof sp);
-                for (const Point2& p : c.boundary.points) key = fnvDouble(fnvDouble(key, p.x), p.y);
-                const std::size_t count = c.boundary.points.size();
-                key = fnv(key, &count, sizeof count);
-            }
+            key = hashLocalSections(key, v.localSections);
             for (bool k : parts.keepWhole) key = fnv(key, &k, sizeof k);
             auto it = sectionCache_.find(key);
             if (it != sectionCache_.end()) {
@@ -221,6 +264,35 @@ Status DrawingDocument::updateViewRequests(UpdateCtx& u, SheetCtx& c) {
                 ++sectionsCached;
             } else {
                 auto sec = brokenSectionShape(model.shape, mark, v.sectionPath, v.sectionFlip, v.sectionKind, ho, parts);
+                if (!sec) return Error{sec.error().code, "sheet '" + sd.id + "', section '" + v.id + "': " + sec.error().message};
+                auto ptr = std::make_shared<const SectionView>(std::move(sec).value());
+                if (sectionCache_.size() >= 64) sectionCache_.erase(sectionCache_.begin());
+                sectionCache_[key] = ptr;
+                sections[v.id] = ptr;
+                cachedFlag[v.id] = false;
+                ++sectionsComputed;
+            }
+        } else if (v.kind == ViewKind::Section && !v.localSections.empty()) {
+            // A1f: local sections on a section by one plane - the depth is counted from the cutting plane.
+            const ViewFrame& f = frames[v.id];
+            const CuttingPlane plane{v.planePoint, -1.0 * f.toward};
+            const SectionParts parts = sectionParts(model, plane.sight);
+            std::uint64_t key = 1469598103934665603ull;
+            key = fnv(key, &model.contentHash, sizeof model.contentHash);
+            const std::uint64_t ph = viewParametersHash(f, ho);
+            key = fnv(key, &ph, sizeof ph);
+            const int tag = 0x53;  // 'S': local sections on a section
+            key = fnv(key, &tag, sizeof tag);
+            for (double d : {plane.point.x, plane.point.y, plane.point.z}) key = fnvDouble(key, d);
+            key = hashLocalSections(key, v.localSections);
+            for (bool k : parts.keepWhole) key = fnv(key, &k, sizeof k);
+            auto it = sectionCache_.find(key);
+            if (it != sectionCache_.end()) {
+                sections[v.id] = it->second;
+                cachedFlag[v.id] = true;
+                ++sectionsCached;
+            } else {
+                auto sec = localSectionShape(model.shape, f, v.localSections, ho, parts, &plane);
                 if (!sec) return Error{sec.error().code, "sheet '" + sd.id + "', section '" + v.id + "': " + sec.error().message};
                 auto ptr = std::make_shared<const SectionView>(std::move(sec).value());
                 if (sectionCache_.size() >= 64) sectionCache_.erase(sectionCache_.begin());
@@ -442,7 +514,7 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
         };
         if (v.gears && !model.gears.empty() && v.kind != ViewKind::Axonometric && v.kind != ViewKind::Detail && v.kind != ViewKind::Flat) {
             std::optional<CuttingPlane> plane;
-            if (v.kind == ViewKind::Section && v.stepPoints.empty() && v.sectionPath.empty())
+            if (v.kind == ViewKind::Section && v.stepPoints.empty() && v.sectionPath.empty() && v.localSections.empty())
                 plane = CuttingPlane{v.planePoint, -1.0 * cv.sheetView.view.frame.toward};
             auto gi = annotations::gearImages(model.gears, cv.sheetView.view.frame, plane, {}, model.gearChild);
             if (!gi) return Error{gi.error().code, "sheet '" + sd.id + "', view '" + v.id + "': " + gi.error().message};
@@ -463,7 +535,7 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
             }
         }
         // Подшипники качения в разрезе через ось — условно по ГОСТ 2.420 (не штрихуются).
-        if (v.bearings && !model.bearings.empty() && v.kind == ViewKind::Section && v.stepPoints.empty() && v.sectionPath.empty() && cv.section) {
+        if (v.bearings && !model.bearings.empty() && v.kind == ViewKind::Section && v.stepPoints.empty() && v.sectionPath.empty() && v.localSections.empty() && cv.section) {
             const CuttingPlane plane{v.planePoint, -1.0 * cv.sheetView.view.frame.toward};
             cv.bearings = annotations::bearingImages(model.bearings, cv.sheetView.view.frame, plane);
             if (!cv.bearings.empty()) {
@@ -480,7 +552,7 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
         // model lines of those parts. A part is drawn when it has a visible edge on the view (in an axial section: when
         // its axis lies in the cutting plane), so a part hidden behind others does not appear.
         const bool outlineKind = v.kind == ViewKind::Base || v.kind == ViewKind::Projected || v.kind == ViewKind::Auxiliary ||
-                                 (v.kind == ViewKind::Section && v.stepPoints.empty() && v.sectionPath.empty() && cv.section);
+                                 (v.kind == ViewKind::Section && v.stepPoints.empty() && v.sectionPath.empty() && v.localSections.empty() && cv.section);
         if ((v.fasteners || v.springs) && outlineKind) {
             for (const std::string& w : model.fastenerWarnings)
                 report.warnings.push_back("sheet '" + sd.id + "', view '" + v.id + "': " + w);
@@ -526,6 +598,16 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
         // are made for one plane; a broken section or a plane at an angle gets the ordinary hatching and a warning. The regions of such a
         // section are never compressed, so the data kept by the index of a region (manual hatching, blackening) stays in place.
         const bool brokenSection = v.kind == ViewKind::Section && !v.sectionPath.empty();
+        // A1f: the same for a section with local sections - the regions are those of the plane and of the floors of the pockets.
+        const bool localOnSection = v.kind == ViewKind::Section && !v.localSections.empty();
+        if (localOnSection) {
+            const std::string tag = "sheet '" + sd.id + "', section '" + v.id + "': ";
+            if (v.ribsUnhatched || !v.ribFaces.empty())
+                report.warnings.push_back(tag + "ribs and thin walls of a section with local sections are hatched like the rest (not supported)");
+            if ((v.gears && !model.gears.empty()) || (v.bearings && !model.bearings.empty()) || (v.fasteners && !model.fasteners.empty()) ||
+                (v.springs && !model.springs.empty()))
+                report.warnings.push_back(tag + "the conventional images of gears, bearings, fasteners and springs are not made in a section with local sections");
+        }
         if (brokenSection) {
             const std::string tag = "sheet '" + sd.id + "', section '" + v.id + "': ";
             if (v.ribsUnhatched || !v.ribFaces.empty())
@@ -534,7 +616,7 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
                 (v.springs && !model.springs.empty()))
                 report.warnings.push_back(tag + "the conventional images of gears, bearings, fasteners and springs are not made in a broken section");
         }
-        if (cv.section && v.kind == ViewKind::Section && !brokenSection && (v.ribsUnhatched || !v.ribFaces.empty())) {
+        if (cv.section && v.kind == ViewKind::Section && !brokenSection && !localOnSection && (v.ribsUnhatched || !v.ribFaces.empty())) {
             std::vector<std::uint32_t> faces = v.ribsUnhatched ? ribSideFaces(model) : std::vector<std::uint32_t>{};
             for (const modeling::TopoReference& r : v.ribFaces) {
                 ModelRef mr;

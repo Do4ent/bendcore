@@ -51,11 +51,17 @@ json viewDefJson(const dd::ViewDef& v) {
         j["halfSection"] = {{"point", vec3Json(v.halfSection->point)}, {"horizontal", v.halfSection->horizontal}, {"flip", v.halfSection->flip}};
     else
         j["halfSection"] = nullptr;
+    // A1f (format v9): cutaway of a quarter; null when there is none.
+    if (v.cutaway)
+        j["cutaway"] = {{"point", vec3Json(v.cutaway->point)}, {"a", vec3Json(v.cutaway->a)}, {"b", vec3Json(v.cutaway->b)}};
+    else
+        j["cutaway"] = nullptr;
     json ls = json::array();
     for (const vw::LocalSection& c : v.localSections) {
         json pts = json::array();
         for (const dv::Point2& p : c.boundary.points) pts.push_back(pointJson(p));
-        ls.push_back({{"points", pts}, {"spline", c.boundary.spline}, {"depth", c.depth}});
+        ls.push_back({{"points", pts}, {"spline", c.boundary.spline}, {"depth", c.depth},
+                      {"breakStyle", c.breakStyle == vw::BreakStyle::Zigzag ? "zigzag" : "wavy"}});
     }
     j["localSections"] = ls;
     if (v.kind == dd::ViewKind::Detail) {

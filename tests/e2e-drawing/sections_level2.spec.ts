@@ -324,3 +324,67 @@ test('half view and half section: switched on in the panel of the view, axis and
   await expect(page.getByTestId('status')).toContainText('Отменено');
   expect((await sheet(page)).views[0].halfSection).not.toBeNull();
 });
+
+// A1f: the line of the boundary of a local section (with breaks) and the cutaway of a quarter on the isometric view. The local section is drawn
+// on the front view as in drawing_tools.spec.ts; the cutaway tool is applied by a click on the isometric view (the edge along z through the point
+// of the plane of the view under the click), shows in the panel of the view with a remove button and is undone. The areas and the lines that
+// reach the files are checked in tests/wasm/drawing_sections.test.mjs and the native tests SectionsLevel2DocLocal.*, SectionsLevel2DocCutaway.*.
+test('local section with a zigzag boundary and the cutaway of a quarter on the isometric view', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByTestId('status')).toContainText('Откройте документ', { timeout: 120_000 });
+  await page.getByTestId('open-model').setInputFiles(bracket);
+  await expect(page.getByTestId('sheet-svg').locator('svg')).toHaveCount(1);
+  await page.getByTestId('add-base').click();
+  await expect(page.getByTestId('view-V1')).toHaveCount(1);
+  await page.getByTestId('add-isometric').click();
+  await expect(page.getByTestId('view-V2')).toHaveCount(1);
+  await expectNoError(page);
+
+  // Local section on the front view with the boundary with breaks (bounds = the profile 60 x 50 at the scale of the sheet).
+  const b = (await sheet(page)).views[0].bounds!;
+  const k = (b.maxX - b.minX) / 60;
+  await page.getByTestId('tool-localSection').click();
+  await page.getByTestId('local-depth').fill('15');
+  await page.getByTestId('local-break').selectOption('zigzag');
+  for (const [x, z] of [[33, 1], [47, 1], [47, 7], [33, 7]] as [number, number][]) {
+    const p = await screenOf(page, [b.minX + k * x, b.minY + k * z]);
+    await page.mouse.click(p.x, p.y);
+  }
+  await page.getByTestId('local-done').click();
+  await expect(page.getByTestId('status')).toContainText('Местный разрез добавлен');
+  await expectNoError(page);
+  const ls = ((await sheet(page)).views[0] as unknown as { localSections: { breakStyle: string }[] }).localSections;
+  expect(ls).toHaveLength(1);
+  expect(ls[0].breakStyle).toBe('zigzag');
+  await page.getByTestId('tool-select').click();
+  await page.getByTestId('view-list').locator('li').nth(0).click();
+  await expect(page.getByTestId('local-section-V1-0')).toContainText('с изломами');
+
+  // Cutaway on the isometric view: the tool, a click in the middle of the view.
+  const iso = (await sheet(page)).views[1].bounds!;
+  await page.getByTestId('tool-cutaway').click();
+  await page.getByTestId('cutaway-axis').selectOption('z');
+  const mid = await screenOf(page, [(iso.minX + iso.maxX) / 2, (iso.minY + iso.maxY) / 2]);
+  await page.mouse.click(mid.x, mid.y);
+  await expect(page.getByTestId('status')).toContainText('Вырез четверти добавлен');
+  await expectNoError(page);
+  let v = (await sheet(page)).views[1] as unknown as { cutaway: { a: number[]; b: number[] } | null; sectionAreaMm2?: number; hatchedAreaMm2?: number };
+  expect(v.cutaway).not.toBeNull();
+  expect(v.cutaway!.a).toEqual([1, 0, 0]);
+  expect(v.cutaway!.b).toEqual([0, -1, 0]);
+  expect(v.sectionAreaMm2 as number).toBeGreaterThan(0);
+  expect(v.hatchedAreaMm2 as number).toBeCloseTo(v.sectionAreaMm2 as number, 6);
+
+  // The panel of the view lists it; removal and undo.
+  await page.getByTestId('tool-select').click();
+  await page.getByTestId('view-list').locator('li').nth(1).click();
+  await expect(page.getByTestId('cutaway-V2')).toContainText('вырез четверти');
+  await page.getByTestId('cutaway-V2').getByRole('button').click();
+  await expect(page.getByTestId('status')).toContainText('Вырез четверти удалён');
+  expect(((await sheet(page)).views[1] as unknown as { cutaway: unknown }).cutaway).toBeNull();
+  await page.getByTestId('tool-select').click();
+  await page.locator('body').press('Control+z');
+  await expect(page.getByTestId('status')).toContainText('Отменено');
+  v = (await sheet(page)).views[1] as unknown as typeof v;
+  expect(v.cutaway).not.toBeNull();
+});

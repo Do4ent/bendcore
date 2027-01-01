@@ -525,3 +525,153 @@ describe('half view and half section', () => {
     }
   });
 });
+
+// A1f: local sections on a section and on an axonometric view, the line of the boundary with breaks, the cutaway of a quarter. The part is
+// the bracket (L profile 60 x 50, thickness 8, extruded symmetrically by 30 along y, hole d = 8 at x = 40). References are closed-form values:
+// a pocket that stays over the material keeps the figure of the plane (the plane with the hole plus the floor); in the isometric view
+// (toward = (1, -1, 1) / sqrt(3), the nearest point of the model (60, -15, 8) at x - y + z = 83) a square pocket 3 x 3 at the point
+// (25, 0, 4) (x - y + z = 29, depth (83 - 29) / sqrt(3) = 31.177) has a floor parallel to the view: 9 mm2, not 9 / sqrt(3); the cutaway
+// x >= 20, y <= 0 (the edge along z) leaves the figures 40 * 8 - 8 * 8 = 256 (plane y = 0) and 15 * 8 = 120 (plane x = 20): 376.
+describe('local sections on a section and an axonometric view, cutaway of a quarter', () => {
+  const viewOf = (d, id) => sheetOf(d).views.find((v) => v.id === id);
+  const frontFrame = { toward: [0, -1, 0], right: [1, 0, 0] };
+  const near = (a, b, tol = 1e-6) => Math.abs(a - b) < tol * Math.max(1, Math.abs(b));
+  function withSectionOfTheBracket() {
+    const d = kernel.createFromPart(partJson, { properties: PROPS });
+    const F = d.addView('S1', { kind: 'base', standard: 'front' });
+    const T = d.addView('S1', { kind: 'projected', standard: 'top' });
+    const S = d.addView('S1', { kind: 'section', parent: T, markView: T, planePoint: [0, 0, 0], ...frontFrame });
+    return { d, F, T, S };
+  }
+  // A view point (model mm, x to the right of the view, z up for the front frame) to a sheet point.
+  const sheetPoint = (pv, x, y) => [pv.anchor[0] + pv.factor * x, pv.anchor[1] + pv.factor * y];
+  const linesOn = (dxfText, layer) => {
+    const dxf = dxfText.split(/\r?\n/);
+    let n = 0;
+    for (let i = 0; i + 1 < dxf.length; i++) {
+      if (dxf[i].trim() !== '0' || dxf[i + 1].trim() !== 'LINE') continue;
+      for (let j = i + 2; j + 1 < dxf.length && dxf[j].trim() !== '0'; j += 2) if (dxf[j].trim() === '8' && dxf[j + 1].trim() === layer) n += 1;
+    }
+    return n;
+  };
+  const polylinesOn = (dxfText, layer) => {
+    const dxf = dxfText.split(/\r?\n/);
+    let n = 0;
+    for (let i = 0; i + 1 < dxf.length; i++) {
+      if (dxf[i].trim() !== '0' || dxf[i + 1].trim() !== 'LWPOLYLINE') continue;
+      for (let j = i + 2; j + 1 < dxf.length && dxf[j].trim() !== '0'; j += 2) if (dxf[j].trim() === '8' && dxf[j + 1].trim() === layer) n += 1;
+    }
+    return n;
+  };
+
+  test('a pocket on a section keeps the figure of the plane, its line of the boundary is wavy or with breaks, saved and read back', () => {
+    const { d, S } = withSectionOfTheBracket();
+    try {
+      const full = viewOf(d, S).sectionAreaMm2;
+      assert.ok(full > 0);
+      const pv = () => d.sheetPicture('S1').views.find((v) => v.id === S);
+      // The pocket x in [2, 6], z in [15, 40] in the wall, 5 mm behind the plane y = 0: the wall is 8 thick, 15 deep behind the plane.
+      const points = [sheetPoint(pv(), 2, 15), sheetPoint(pv(), 6, 15), sheetPoint(pv(), 6, 40), sheetPoint(pv(), 2, 40)];
+      const wavyDxf = (() => {
+        d.addLocalSection('S1', S, { points, depth: 5 });
+        assert.ok(near(viewOf(d, S).sectionAreaMm2, full), `${viewOf(d, S).sectionAreaMm2} vs ${full}`);
+        assert.equal(viewOf(d, S).localSections.length, 1);
+        assert.equal(viewOf(d, S).localSections[0].breakStyle, 'wavy');
+        return Buffer.from(d.exportSheet('S1', 'dxf')).toString('utf8');
+      })();
+      d.undo();
+      assert.equal(viewOf(d, S).localSections.length, 0, 'undo');
+      d.addLocalSection('S1', S, { points, depth: 5, breakStyle: 'zigzag' });
+      assert.equal(viewOf(d, S).localSections[0].breakStyle, 'zigzag');
+      assert.ok(near(viewOf(d, S).sectionAreaMm2, full));
+      const zigDxf = Buffer.from(d.exportSheet('S1', 'dxf')).toString('utf8');
+      assert.notEqual(zigDxf, wavyDxf, 'the boundary line differs');
+      assert.equal(polylinesOn(zigDxf, 'THIN'), polylinesOn(wavyDxf, 'THIN'), 'one polyline per run in both styles');
+      assert.ok(polylinesOn(zigDxf, 'THIN') >= 1);
+      const saved = JSON.parse(Buffer.from(d.save()).toString('utf8'));
+      assert.equal(saved.sheets[0].views.find((v) => v.id === S).localSections[0].breakStyle, 'zigzag');
+      const back = kernel.load(d.save(), partJson).drawing;
+      try {
+        assert.equal(sheetOf(back).views.find((v) => v.id === S).localSections[0].breakStyle, 'zigzag');
+        assert.ok(near(sheetOf(back).views.find((v) => v.id === S).sectionAreaMm2, full));
+      } finally {
+        back.dispose();
+      }
+      // A depth beyond the material behind the plane (15 mm) and a bad style are refused; the view stays as it was.
+      kernelError(() => d.addLocalSection('S1', S, { points, depth: 20 }), 'InvalidInput');
+      kernelError(() => d.addLocalSection('S1', S, { points, depth: 5, breakStyle: 'curly' }), 'InvalidInput');
+      assert.equal(viewOf(d, S).localSections.length, 1);
+      d.removeLocalSection('S1', S, 0);
+      assert.equal(viewOf(d, S).localSections.length, 0);
+    } finally {
+      d.dispose();
+    }
+  });
+
+  test('a pocket on an isometric view has a floor parallel to the view: 3 x 3 = 9 mm2', () => {
+    const d = kernel.createFromPart(partJson, { properties: PROPS });
+    try {
+      d.addView('S1', { kind: 'base', standard: 'front' });
+      const A = d.addView('S1', { kind: 'axonometric' });
+      const pv = d.sheetPicture('S1').views.find((v) => v.id === A);
+      assert.ok(near(pv.frame.toward[0], 1 / Math.sqrt(3)) && near(pv.frame.toward[1], -1 / Math.sqrt(3)) && near(pv.frame.toward[2], 1 / Math.sqrt(3)));
+      // The point Q = (25, 0, 4) in the view: (Q . right, Q . up); a square of 3 mm of the model around it.
+      const q = [25, 0, 4];
+      const vx = q[0] * pv.frame.right[0] + q[1] * pv.frame.right[1] + q[2] * pv.frame.right[2];
+      const vy = q[0] * pv.frame.up[0] + q[1] * pv.frame.up[1] + q[2] * pv.frame.up[2];
+      const h = 1.5;
+      const points = [[vx - h, vy - h], [vx + h, vy - h], [vx + h, vy + h], [vx - h, vy + h]].map(([x, y]) => sheetPoint(pv, x, y));
+      d.addLocalSection('S1', A, { points, depth: (83 - 29) / Math.sqrt(3), breakStyle: 'zigzag' });
+      assert.ok(near(viewOf(d, A).sectionAreaMm2, 9), `${viewOf(d, A).sectionAreaMm2}`);
+      assert.ok(Math.abs(viewOf(d, A).sectionAreaMm2 - 9 / Math.sqrt(3)) > 1, 'not the 9 / sqrt(3) of a face of a coordinate plane');
+      assert.equal(viewOf(d, A).localSections[0].breakStyle, 'zigzag');
+      assert.ok(Buffer.from(d.exportSheet('S1', 'dxf')).toString('utf8').includes('LWPOLYLINE'));
+      d.undo();
+      assert.equal(viewOf(d, A).localSections.length, 0);
+    } finally {
+      d.dispose();
+    }
+  });
+
+  test('the cutaway of a quarter on the isometric view: the two faces 256 + 120, saved, read back, undone, refused when turned away', () => {
+    const d = kernel.createFromPart(partJson, { properties: PROPS });
+    try {
+      const F = d.addView('S1', { kind: 'base', standard: 'front' });
+      const A = d.addView('S1', { kind: 'axonometric' });
+      assert.equal(viewOf(d, A).cutaway, null);
+      const whole = Buffer.from(d.exportSheet('S1', 'dxf')).toString('utf8');
+      d.setView('S1', A, { cutaway: { point: [20, 0, 0], a: [1, 0, 0], b: [0, -1, 0] } });
+      assert.deepEqual(viewOf(d, A).cutaway, { point: [20, 0, 0], a: [1, 0, 0], b: [0, -1, 0] });
+      assert.ok(near(viewOf(d, A).sectionAreaMm2, 256 + 120), `${viewOf(d, A).sectionAreaMm2}`);
+      assert.ok(near(viewOf(d, A).hatchedAreaMm2, 256 + 120));
+      const cut = Buffer.from(d.exportSheet('S1', 'dxf')).toString('utf8');
+      assert.equal(linesOn(whole, 'HATCH'), 0);
+      assert.ok(linesOn(cut, 'HATCH') > 0, 'the faces are hatched');
+      assert.equal(Buffer.from(d.exportSheet('S1', 'pdf')).subarray(0, 5).toString('latin1'), '%PDF-');
+      const saved = JSON.parse(Buffer.from(d.save()).toString('utf8'));
+      assert.deepEqual(saved.sheets[0].views.find((v) => v.id === A).cutaway, { point: [20, 0, 0], a: [1, 0, 0], b: [0, -1, 0] });
+      const back = kernel.load(d.save(), partJson).drawing;
+      try {
+        assert.ok(near(sheetOf(back).views.find((v) => v.id === A).sectionAreaMm2, 376));
+      } finally {
+        back.dispose();
+      }
+      // Turned away from the viewer, not perpendicular, a zero direction, on a view that takes none, a bad object: refused, the view stays.
+      kernelError(() => d.setView('S1', A, { cutaway: { point: [20, 0, 0], a: [-1, 0, 0], b: [0, -1, 0] } }), 'InvalidInput');
+      kernelError(() => d.setView('S1', A, { cutaway: { point: [20, 0, 0], a: [1, 0, 0], b: [1, -1, 0] } }), 'InvalidInput');
+      kernelError(() => d.setView('S1', A, { cutaway: { point: [20, 0, 0], a: [0, 0, 0], b: [0, -1, 0] } }), 'InvalidInput');
+      kernelError(() => d.setView('S1', A, { cutaway: { point: [500, 0, 0], a: [1, 0, 0], b: [0, -1, 0] } }), 'InvalidInput');
+      kernelError(() => d.setView('S1', A, { cutaway: 5 }), 'InvalidInput');
+      assert.ok(near(viewOf(d, A).sectionAreaMm2, 376));
+      // It excludes local sections and a half section on the same view.
+      kernelError(() => d.setView('S1', F, { cutaway: { point: [20, 0, 0], a: [1, 0, 0], b: [0, -1, 0] }, halfSection: { point: [0, 0, 0] } }), 'InvalidInput');
+      d.setView('S1', A, { cutaway: null });
+      assert.equal(viewOf(d, A).cutaway, null);
+      d.undo();
+      assert.ok(near(viewOf(d, A).sectionAreaMm2, 376), 'undo restores the cutaway');
+      assert.equal('cutaway' in JSON.parse(Buffer.from(d.save()).toString('utf8')).sheets[0].views[0], false, 'not written when absent');
+    } finally {
+      d.dispose();
+    }
+  });
+});

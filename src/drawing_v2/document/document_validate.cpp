@@ -80,14 +80,29 @@ Status DrawingDocument::validate() const {
             for (const modeling::TopoReference& r : v.ribFaces)
                 if (r.kind != modeling::ElementKind::Face) return invalid("drawing: " + where + ": a rib reference must refer to a face");
             if (!v.localSections.empty()) {
-                if (v.kind != ViewKind::Base && v.kind != ViewKind::Projected)
-                    return invalid("drawing: " + where + ": local sections are made on the base or a projected view");
+                // A1f (format v9): also on an axonometric view and on a section by one plane (not stepped, not broken, not a slice).
+                const bool onSection = v.kind == ViewKind::Section && v.stepPoints.empty() && v.sectionPath.empty() && v.sectionKind == SectionKind::Cut;
+                if (v.kind != ViewKind::Base && v.kind != ViewKind::Projected && v.kind != ViewKind::Axonometric && !onSection)
+                    return invalid("drawing: " + where + ": local sections are made on the base, a projected or an axonometric view or on a section by one plane");
+                if (v.cutaway) return invalid("drawing: " + where + ": a cutaway excludes local sections on the same view");
                 for (const LocalSection& c : v.localSections) {
                     if (c.boundary.points.size() < 3) return invalid("drawing: " + where + ": a local section boundary needs at least 3 points");
                     for (const Point2& p : c.boundary.points)
                         if (!std::isfinite(p.x) || !std::isfinite(p.y)) return invalid("drawing: " + where + ": non-finite local section point");
                     if (!(c.depth > 0) || !std::isfinite(c.depth)) return invalid("drawing: " + where + ": local section depth must be positive");
                 }
+            }
+            if (v.cutaway) {
+                if (v.kind != ViewKind::Base && v.kind != ViewKind::Projected && v.kind != ViewKind::Axonometric)
+                    return invalid("drawing: " + where + ": a cutaway is made on the base, a projected or an axonometric view");
+                for (const Vec3& q : {v.cutaway->point, v.cutaway->a, v.cutaway->b})
+                    if (!std::isfinite(q.x) || !std::isfinite(q.y) || !std::isfinite(q.z))
+                        return invalid("drawing: " + where + ": non-finite cutaway point or direction");
+                if (!(length(v.cutaway->a) > 1e-9) || !(length(v.cutaway->b) > 1e-9))
+                    return invalid("drawing: " + where + ": a cutaway direction has zero length");
+                if (std::abs(dot(v.cutaway->a, v.cutaway->b)) > 1e-6 * length(v.cutaway->a) * length(v.cutaway->b))
+                    return invalid("drawing: " + where + ": the two directions of a cutaway must be perpendicular");
+                if (v.halfSection) return invalid("drawing: " + where + ": a cutaway excludes a half section on the same view");
             }
             if (v.halfSection) {
                 if (v.kind != ViewKind::Base && v.kind != ViewKind::Projected)
