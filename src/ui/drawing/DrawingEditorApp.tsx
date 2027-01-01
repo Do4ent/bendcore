@@ -1644,6 +1644,22 @@ export default function DrawingEditorApp({
                             {t('drawing.half')}
                           </label>
                         )}
+                        {d.type !== 'circleDistance' && d.half && (
+                          <label>
+                            <input
+                              type="checkbox"
+                              data-testid={`dimension-diameter-sign-${d.id}`}
+                              checked={(d.prefix ?? '').includes('⌀')}
+                              onChange={(e) => {
+                                // W2-4: the diameter with one arrow on a half section; the other text of the prefix stays.
+                                const rest = (d.prefix ?? '').replace('⌀', '');
+                                const prefix = e.target.checked ? `${rest}⌀` : rest;
+                                run(t('drawing.done.dimProperty'), (h) => h.setDimension(sheet.id, d.id, { prefix }));
+                              }}
+                            />
+                            {t('drawing.halfDiameter')}
+                          </label>
+                        )}
                         {d.type === 'circleDistance' && (
                           <select
                             className="dr-tol"

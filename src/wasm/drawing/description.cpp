@@ -177,6 +177,7 @@ json describe(Session& s) {
             if (!d.source.empty()) j["source"] = {{"kind", d.source.kind}, {"nodeId", d.source.nodeId}, {"key", d.source.key}};
             // Level-2 fields (format v5), listed only when set.
             if (d.def.half) j["half"] = true;
+            if (!d.def.prefix.empty()) j["prefix"] = d.def.prefix;  // W2-4: the diameter sign of a half dimension
             if (d.def.circleMode != an::CircleDistanceMode::Centers) j["circleMode"] = enumName(d.def.circleMode, kCircleModes);
             if (d.def.arrows != an::ArrowPlacement::Auto) j["arrows"] = enumName(d.def.arrows, kArrowPlacements);
             if (d.def.textPlacement != an::TextPlacement::Auto) j["textPlacement"] = enumName(d.def.textPlacement, kTextPlacements);

@@ -401,6 +401,8 @@ export interface DimensionInfo {
   source?: { kind: ModelItemKind; nodeId: string; key: string };
   /** Level 2 (format v5), present only when set. */
   half?: boolean;
+  /** Text before the number (W2-4: "⌀" of a diameter shown by a half dimension). */
+  prefix?: string;
   circleMode?: CircleDistanceMode;
   arrows?: ArrowPlacement;
   textPlacement?: TextPlacement;
