@@ -587,19 +587,59 @@ Result<FlatPattern> unfoldSheet(const TopoDS_Shape& body, const TopoDS_Face& fix
     }
 }
 
-Result<FeatureResult> foldFlat(const TopoDS_Shape& flat, const std::string& foldData) {
+Result<FeatureResult> foldFlat(const TopoDS_Shape& flat, const std::string& foldData, const std::vector<std::string>& bendIds) {
     using R = Result<FeatureResult>;
     auto data = readFoldData(foldData);
     if (!data) return data.error();
     const SheetAnalysis& an = data.value().an;
     const double t = an.thickness;
+    const std::size_t n = an.regions.size();
+    // Bends that were unfolded, numbered B1, B2, ... in the order of the regions (the numbering of the
+    // bend table of the flat pattern). Selected bends are folded, the others stay flat.
+    std::vector<std::string> ids(n);
+    std::vector<std::string> available;
+    {
+        int no = 0;
+        for (std::size_t i = 0; i < n; ++i)
+            if (an.regions[i].kind == SheetRegionKind::Bend && an.regions[i].unfolded) {
+                ids[i] = "B" + std::to_string(++no);
+                available.push_back(ids[i]);
+            }
+    }
+    std::vector<bool> fold(n, false);  // an unfolded bend folded by this operation
+    for (std::size_t i = 0; i < n; ++i) fold[i] = !ids[i].empty() && bendIds.empty();
+    for (const std::string& id : bendIds) {
+        const auto it = std::find(ids.begin(), ids.end(), id);
+        if (id.empty() || it == ids.end()) {
+            std::string list;
+            for (const auto& a : available) list += (list.empty() ? "" : ", ") + a;
+            return R::failure(ErrorCode::InvalidInput, "fold: bend '" + id + "' is not an unfolded bend of the linked unfold (unfolded bends: " +
+                                                           (list.empty() ? std::string("none") : list) + ")");
+        }
+        fold[std::size_t(it - ids.begin())] = true;
+    }
+    // Rigid motion of the fully folded frame of every region into the placement of this operation:
+    // an unfolded bend that is not folded keeps its child walls flat, so they follow the parent wall
+    // (T[child] = T[bend] * toFlat[bend]^-1 * toFlat[child]); in every other case a region moves as its
+    // parent does.
+    std::vector<gp_Trsf> place(n);
+    for (std::size_t i = 1; i < n; ++i) {
+        const SheetRegion& r = an.regions[i];
+        const std::size_t p = std::size_t(r.parent);
+        place[i] = place[p];
+        if (r.kind == SheetRegionKind::Wall) {
+            const SheetRegion& b = an.regions[p];
+            if (b.kind == SheetRegionKind::Bend && b.unfolded && !fold[p]) place[i] = place[p] * b.toFlat.Inverted() * r.toFlat;
+        }
+    }
+    auto rigid = [&](std::size_t i) { return an.regions[i].kind == SheetRegionKind::Wall || !an.regions[i].unfolded || !fold[i]; };
     FeatureResult out;
     try {
-        std::vector<TopoDS_Shape> flatZones(an.regions.size()), foldedPieces(an.regions.size());
+        std::vector<TopoDS_Shape> flatZones(n), foldedPieces(n);
         std::vector<TopoDS_Shape> all;
         double sumFlat = 0.0;
         const gp_Pln flatPlane(an.flatFrame);
-        for (std::size_t i = 0; i < an.regions.size(); ++i) {
+        for (std::size_t i = 0; i < n; ++i) {
             const SheetRegion& r = an.regions[i];
             auto zone = zoneSolid(data.value().zoneFaces[i], t);
             if (!zone) return R::failure(zone.error().code, "fold: zone " + std::to_string(i) + ": " + zone.error().message);
@@ -610,8 +650,8 @@ Result<FeatureResult> foldFlat(const TopoDS_Shape& flat, const std::string& fold
             if (detail::countSolids(p) == 0) continue;  // зона вырезана целиком
             sumFlat += volumeOf(p);
             std::vector<TopoDS_Shape> parts;
-            if (r.kind == SheetRegionKind::Wall || !r.unfolded) {
-                parts.push_back(BRepBuilderAPI_Transform(p, r.toFlat.Inverted(), true).Shape());
+            if (rigid(i)) {
+                parts.push_back(BRepBuilderAPI_Transform(p, place[i] * r.toFlat.Inverted(), true).Shape());
             } else {
                 double topArea = 0.0;
                 for (const TopoDS_Face& f : facesOf(p)) {
@@ -623,7 +663,7 @@ Result<FeatureResult> foldFlat(const TopoDS_Shape& flat, const std::string& fold
                     if (!w) return R::failure(w.error().code, "fold bend: " + w.error().message);
                     auto s = thickenFace(w.value(), -t);
                     if (!s) return s.error();
-                    parts.push_back(s.value());
+                    parts.push_back(BRepBuilderAPI_Transform(s.value(), place[i], true).Shape());
                 }
                 if (std::abs(topArea * t - volumeOf(p)) > 1e-6 * std::max(1.0, volumeOf(p)))
                     out.warnings.push_back("bend zone " + std::to_string(i) + ": cut not normal to the sheet, folded from side A");
@@ -641,8 +681,15 @@ Result<FeatureResult> foldFlat(const TopoDS_Shape& flat, const std::string& fold
         if (!fused) return R::failure(fused.error().code, "fold: " + fused.error().message);
         out.shape = fused.value().shape;
         out.history = detail::newHistory();
-        Mapper fwd{flatZones, [&](std::size_t z, const gp_Pnt& q) { return sheetFromFlat(an, an.regions[z], q); }};
-        Mapper bwd{foldedPieces, [&](std::size_t z, const gp_Pnt& p) { return sheetToFlat(an, an.regions[z], p); }};
+        // Point correspondence of the history: flat zone <-> placement of the zone in this operation.
+        Mapper fwd{flatZones, [&](std::size_t z, const gp_Pnt& q) {
+                       const gp_Pnt base = rigid(z) ? q.Transformed(an.regions[z].toFlat.Inverted()) : sheetFromFlat(an, an.regions[z], q);
+                       return base.Transformed(place[z]);
+                   }};
+        Mapper bwd{foldedPieces, [&](std::size_t z, const gp_Pnt& p) {
+                       const gp_Pnt base = p.Transformed(place[z].Inverted());
+                       return rigid(z) ? base.Transformed(an.regions[z].toFlat) : sheetToFlat(an, an.regions[z], base);
+                   }};
         matchHistory(out.history, flat, out.shape, fwd, bwd);
         if (std::string p = detail::checkSolidResult(out.shape); !p.empty()) return R::failure(ErrorCode::OperationFailed, "fold: " + p);
         return out;

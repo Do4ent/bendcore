@@ -564,7 +564,8 @@ public:
     std::string type() const override { return "SheetFold"; }
     std::vector<ParameterSpec> parameterSpecs() const override { return {}; }
     std::vector<ReferenceSlot> referenceSlots() const override { return {}; }
-    std::vector<OptionSpec> optionSpecs() const override { return {}; }
+    // Bends to fold: ids of the bend table of the linked unfold ("B1, B3"); empty - all unfolded bends.
+    std::vector<OptionSpec> optionSpecs() const override { return {{"bends", {""}, true}}; }
     std::vector<LinkSlot> linkSlots() const override { return {{"unfold", {"SheetUnfold"}, false}}; }
     Result<FeatureOutput> execute(const FeatureContext& ctx) const override {
         auto sheet = inputSheet(ctx);
@@ -579,7 +580,19 @@ public:
                     break;
                 }
         if (data.empty()) return fail(ErrorCode::InvalidInput, "the linked unfold carries no fold data");
-        auto res = foldFlat(ctx.input().shape(), data);
+        std::vector<std::string> ids;
+        {
+            std::string token;
+            for (char c : ctx.option("bends") + ",") {
+                if (c == ',' || c == ';' || c == ' ') {
+                    if (!token.empty()) ids.push_back(token);
+                    token.clear();
+                } else {
+                    token += c;
+                }
+            }
+        }
+        auto res = foldFlat(ctx.input().shape(), data, ids);
         if (!res) return fail(res.error().code, res.error().message);
         FeatureOutput out = outputOf(std::move(res).value());
         // sheet.unfolded и sheet.fold унаследованы от развёртки: перекрываются пустыми значениями.

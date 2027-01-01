@@ -201,7 +201,10 @@ Result<FlatPattern> unfoldSheet(const TopoDS_Shape& body, const TopoDS_Face& fix
 // обратно жёстко, полосы гибов наворачиваются на цилиндры, части утолщаются на s и
 // объединяются. Ошибки: часть развёртки вне зон (материал добавлен вне развёрнутых зон),
 // повреждённые данные.
-Result<FeatureResult> foldFlat(const TopoDS_Shape& flat, const std::string& foldData);
+// bendIds — какие из развёрнутых гибов сгибаются (B1, B2, … в порядке таблицы гибов развёртки);
+// пусто — все. Остальные остаются плоскими полосами, стенки за ними следуют за родительской
+// стенкой. Ошибка InvalidInput — идентификатор не среди развёрнутых гибов (перечень в сообщении).
+Result<FeatureResult> foldFlat(const TopoDS_Shape& flat, const std::string& foldData, const std::vector<std::string>& bendIds = {});
 
 // ---------------------------------------------------------------- операции
 
