@@ -3,7 +3,7 @@
 // figures of one part, and "no hatching" leaves the figure without hatching (the outline stays).
 
 import React from 'react';
-import type { HatchMaterial } from '../../../wasm/bendcore_drawing_api.mjs';
+import type { HatchMaterial, ViewInfo } from '../../../wasm/bendcore_drawing_api.mjs';
 import { HATCH_MATERIALS } from '../documentSettings';
 import type { ToolContext, ToolDef } from './toolTypes';
 import type { MessageKey } from '../../app/i18n';
@@ -24,6 +24,11 @@ function sectionHatchOptions(ctx: ToolContext) {
   return options;
 }
 
+// W2-4: a figure of a section belongs to a section view, a half section, a cutaway and a view with local sections.
+export function hasSectionFigure(view: Pick<ViewInfo, 'kind' | 'halfSection' | 'cutaway' | 'localSections'>): boolean {
+  return view.kind === 'section' || Boolean(view.halfSection) || Boolean(view.cutaway) || (view.localSections?.length ?? 0) > 0;
+}
+
 export const sectionHatchTool: ToolDef = {
   id: 'sectionHatch',
   icon: 'section-hatch',
@@ -33,7 +38,7 @@ export const sectionHatchTool: ToolDef = {
       setMessage(t('drawing.pick.clickView'));
       return;
     }
-    if (view.kind !== 'section') {
+    if (!hasSectionFigure(view)) {
       setMessage(t('drawing.sectionHatch.notSection'));
       return;
     }

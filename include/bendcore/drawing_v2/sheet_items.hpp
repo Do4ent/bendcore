@@ -21,6 +21,14 @@ std::size_t eraseSheetItemsOfViews(SheetDef& sheet, const std::set<std::string>&
 // Removes the element with the given id from the kind that has it. Returns the number removed.
 std::size_t eraseSheetItem(SheetDef& sheet, const std::string& id);
 
+// W2-4: true when the view has a figure of a section that may carry manual hatching: a section or slice view, a half section,
+// a cutaway or local sections (docs/drawing/SECTIONS_LEVEL2.md, section 13).
+bool hasSectionFigure(const ViewDef& view);
+
+// W2-4: removes the manual hatching of views that no longer have a figure of a section (the half section, the cutaway or the
+// last local section was switched off). Returns the number of elements removed.
+std::size_t eraseSectionHatchesWithoutFigure(SheetDef& sheet);
+
 // An identifier that no sheet, view or element of any kind of the document uses: prefix + the smallest free number. A kind
 // that does not list its ids (SheetItemKind::collectIds) would get an id that is already taken.
 std::string freshItemId(const DrawingDocument& doc, const std::string& prefix);
