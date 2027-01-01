@@ -547,7 +547,7 @@ describe('sheet metal', () => {
   test('catalog has the sheet metal features', () => {
     const types = modeling.catalog().map((c) => c.type);
     for (const t of [
-      'SheetBaseFlange', 'SheetEdgeFlange', 'SheetContourFlange', 'SheetHem', 'SheetSketchedBend', 'SheetJog',
+      'SheetBaseFlange', 'SheetTab', 'SheetEdgeFlange', 'SheetContourFlange', 'SheetHem', 'SheetSketchedBend', 'SheetJog',
       'SheetNormalCut', 'SheetCornerRelief', 'SheetCloseCorner', 'SheetForm', 'SheetConvert', 'SheetUnfold', 'SheetFold',
     ]) {
       assert.ok(types.includes(t), `catalog has ${t}`);

@@ -179,6 +179,7 @@ export const CAD_ICONS: Record<string, CadIcon> = {
   'sheet-base': { section: 'feature', body: p('M3 17l4 -4h14l-4 4z', 'M3 17v2h14v-2', 'M17 19l4 -4v-2') },
   'sheet-edge-flange': { section: 'feature', body: p('M3 19l4 -4h12', 'M3 19h12', 'M19 15v-11', 'M15 19a4 4 0 0 0 4 -4') },
   'sheet-contour-flange': { section: 'feature', body: p('M3 20h8', 'M11 20l5 -5v-6l5 -5', 'M3 18h8') },
+  'sheet-tab': { section: 'feature', body: p('M3 13h10v6h-10z', 'M13 13h8v-6h-8', 'M13 19h8v-6') },
   'sheet-hem': { section: 'feature', body: p('M3 8h14a4 4 0 0 1 0 8h-14', 'M3 12h12') },
   'sheet-bend': { section: 'feature', body: p('M3 19h8', 'M11 19a6 6 0 0 0 6 -6v-9', 'M3 17h8', 'M5 3v18') },
   'sheet-jog': { section: 'feature', body: p('M3 19h7l4 -8h7', 'M3 17h6') },

@@ -55,6 +55,7 @@ add_library(bendcore_modeling_features STATIC
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/sheet_metal/bends.cpp
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/sheet_metal/cuts.cpp
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/sheet_metal/forms.cpp
+  ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/sheet_metal/tab.cpp
   ${BENDCORE_MODELING_FEATURES_ROOT}/src/modeling/features/sheet_metal/export.cpp)
 target_compile_features(bendcore_modeling_features PUBLIC cxx_std_20)
 target_include_directories(bendcore_modeling_features PUBLIC "${BENDCORE_MODELING_FEATURES_ROOT}/include")

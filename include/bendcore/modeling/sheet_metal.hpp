@@ -327,6 +327,15 @@ Result<FeatureResult> cornerRelief(const TopoDS_Shape& body, const TopoDS_Face& 
                                    const TopoDS_Shape& bendA, const TopoDS_Shape& bendB, CornerReliefType type,
                                    double size, const SheetAnalysisOptions& options = {});
 
+// Tab: sheet material over the closed contour `profile`, flush with the flat side `face` of the
+// sheet (side A or B of a wall), `thickness` deep into the material (against the outward normal of
+// the face), fused with the body. The contour plane is parallel to the face; the contour may leave
+// the wall (this is how a sheet grows at an edge). InvalidInput errors: the face is not planar or
+// not a side of a sheet of this thickness (an end face); the contour is not parallel to the face;
+// the tab adds no material; the tab does not touch the sheet (a separate solid); the tab reaches
+// a bend zone (the area of the curved faces changed). Naming of the tab faces: by the sketch.
+Result<FeatureResult> sheetTab(const TopoDS_Shape& body, const TopoDS_Face& face, const Profile& profile, double thickness);
+
 enum class CornerClosure { Gap, Overlap, Butt };
 // Замыкание угла: торцы endA и endB двух фланцев продлеваются: Gap — оба до внутренней
 // плоскости соседа с зазором; Overlap — A до наружной плоскости B, B до внутренней плоскости A

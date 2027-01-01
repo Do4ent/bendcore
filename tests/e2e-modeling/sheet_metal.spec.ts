@@ -43,7 +43,7 @@ const sheetLength = (a: number, b: number, s: number, R: number, K: number) =>
   a - (R + s) + (b - (R + s)) + (Math.PI * (R + K * s) * 90) / 180;
 
 const SHEET_TYPES = [
-  'SheetBaseFlange', 'SheetConvert', 'SheetEdgeFlange', 'SheetContourFlange', 'SheetHem', 'SheetSketchedBend', 'SheetJog',
+  'SheetBaseFlange', 'SheetTab', 'SheetConvert', 'SheetEdgeFlange', 'SheetContourFlange', 'SheetHem', 'SheetSketchedBend', 'SheetJog',
   'SheetNormalCut', 'SheetCornerRelief', 'SheetCloseCorner', 'SheetForm', 'SheetUnfold', 'SheetFold',
 ];
 
