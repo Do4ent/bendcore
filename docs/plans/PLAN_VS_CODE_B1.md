@@ -54,7 +54,7 @@ Another Claude session sent a message:
      - Инструменты сгруппированы: `viewTools.tsx`, `level2Tools.tsx` и т. д., файлов `section.tsx`/`localSection.tsx` нет.
      - В планах пропущены обязательные для нового инструмента файлы: `sheetGeometry.ts`, `tools/registry.ts`, `toolTypes.ts`, иконки, `ribbon.ts` и тесты `tools.test.tsx`, `ribbon.test.tsx`, `icons.test.ts`.
      - В планах пропущены `kernelMessages.ts` и `kernelMessagesOther.json`: без шаблона ошибки падает Jest-тест покрытия.
-     - `registry_list.txt` — устаревший файл, его в планах упоминать не нужно.
+     - перечень видов элементов листа — `src/drawing_v2/document/items/registry.cpp`, функция `registry()`; отдельный файл-список `registry_list.txt` удалён, в планах не упоминать.
   4. **Влияние элементов B1 на W2.**
      - W2-3 (разрыв): список образов неполон. Нет `welds`, `gearMeshes`, `fasteners`, `springs` и элементов B1 (таблица координат, таблица отверстий, обозначение отверстий). Ординатный размер и размер между окружностями при разрыве тоже не описаны.
      - W2-5: `arrangeDimensions` раскладывает только Horizontal/Vertical/Radius/Diameter, остальные типы B1 не затрагивает. Эталон «нет наложений» надо сузить или дописать раскладку. Для автообразмеривания лучше брать `ordinateDimensions`, `HoleNotesItem` и `CoordinateTableItem`.
