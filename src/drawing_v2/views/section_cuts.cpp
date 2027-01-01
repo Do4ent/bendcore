@@ -8,6 +8,8 @@
 // не изображаются. Вид — HLR оставшейся части; ссылки 2D-рёбер переводятся на исходную модель
 // через историю (Modified / Generated).
 
+#include <BRepAdaptor_Surface.hxx>
+#include <gp_Pln.hxx>
 #include <bendcore/drawing_v2/sections.hpp>
 
 #include "views_internal.hpp"
@@ -370,10 +372,21 @@ Result<SectionView> cutAndProject(const kernel::Shape& shape, const ViewFrame& f
                 sv.regions.push_back(std::move(loops));
                 sv.regionOwner.push_back(sf.owner);
                 sv.regionAngleDeg.push_back(sf.angle);
+                // W2-4: the faces of a cutaway are planar; in an axonometric view they are foreshortened.
+                double seen = 1.0;
+                const BRepAdaptor_Surface surface(sf.face);
+                if (surface.GetType() == GeomAbs_Plane) {
+                    const gp_Dir n = surface.Plane().Axis().Direction();
+                    seen = std::fabs(n.X() * frame.toward.x + n.Y() * frame.toward.y + n.Z() * frame.toward.z);
+                }
+                sv.regionForeshortening.push_back(seen > 1e-9 ? seen : 1.0);
             }
         }
         if (std::none_of(sv.regionAngleDeg.begin(), sv.regionAngleDeg.end(), [](const std::optional<double>& a) { return a.has_value(); }))
             sv.regionAngleDeg.clear();  // automatic everywhere: the result stays as before A1f
+
+        if (std::all_of(sv.regionForeshortening.begin(), sv.regionForeshortening.end(), [](double f) { return f > 1.0 - 1e-9; }))
+            sv.regionForeshortening.clear();
 
         detail::SourceMapper mapper;
         mapper.edge = [edgeMap](const TopoDS_Shape& s) -> std::optional<std::uint32_t> {
