@@ -292,6 +292,26 @@ export interface CenterItemInfo {
   /** Free axis: its two end points on the sheet (mm); the editor drags them. */
   points?: Point[];
 }
+export type SheetShapeKind = 'line' | 'circle' | 'arc' | 'polyline';
+export type SheetShapeLineType = 'solidThick' | 'solidThin' | 'dashed' | 'dashDotThin' | 'dashDotThick' | 'dashDotDot';
+/** Free geometry of the sheet (format v10). */
+export interface SheetShapeInfo {
+  id: string;
+  /** Empty: fixed on the sheet; otherwise the view whose plane holds the points. */
+  view: string;
+  kind: SheetShapeKind;
+  lineType: SheetShapeLineType;
+  /** Layer name; empty - GEOMETRY. */
+  layer: string;
+  closed: boolean;
+  state: 'ok' | 'dangling' | null;
+  /** The points on the sheet (mm, resolved); empty while dangling. */
+  points: Point[];
+  /** Per point: true when it follows the model (only a free point is dragged). */
+  anchored: boolean[];
+}
+/** A point of a free shape: a point of the sheet, or a point of the model (picture edge index) plus an offset in mm of the model. */
+export type SheetShapePoint = { at: Point } | { edge: number; end: 'start' | 'end' | 'center'; offset?: Point };
 /** Hatching of an area of a view (format v8). */
 export interface AreaHatchInfo {
   id: string;
@@ -484,6 +504,8 @@ export interface SheetInfo {
   /** Format v7: manual centre lines and the hatching of an area of a view. */
   centerItems: CenterItemInfo[];
   areaHatches: AreaHatchInfo[];
+  /** Free geometry of the sheet (format v10). */
+  sheetShapes: SheetShapeInfo[];
   /** Manual hatching of the figures of sections (format v9). */
   sectionHatches: SectionHatchInfo[];
   generalTolerances: GeneralTolerancesInfo | null;
@@ -917,6 +939,8 @@ export class DrawingHandle {
   setCenterItem(sheet: string, id: string, changes: { radius?: number | null; layer?: string; points?: Point[]; point?: { index: 0 | 1; at: Point } }): EditResult;
   hideCenter(sheet: string, view: string, spec: { at: Point }): EditResult & { hidden: 'mark' | 'axis' };
   showCenters(sheet: string, view?: string): EditResult & { restored: number };
+  addSheetShape(sheet: string, spec: { id?: string; kind: SheetShapeKind; view?: string; points: SheetShapePoint[]; closed?: boolean; lineType?: SheetShapeLineType; layer?: string }): EditResult & { id: string };
+  setSheetShape(sheet: string, id: string, changes: { lineType?: SheetShapeLineType; layer?: string; closed?: boolean; point?: { index: number; at: Point } }): EditResult;
   addAreaHatch(sheet: string, view: string, spec: { id?: string; at?: Point; loop?: Point[]; angle?: number; spacing?: number | null; shift?: number | null; material?: HatchMaterial | null; layer?: string }): EditResult & { id: string };
   setAreaHatch(sheet: string, id: string, changes: { angle?: number; spacing?: number | null; shift?: number | null; material?: HatchMaterial | null; layer?: string; point?: { index: number; at: Point } }): EditResult;
   /** Manual hatching of the figure of a section (format v9); removal - removeAnnotation. */

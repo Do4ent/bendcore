@@ -64,6 +64,7 @@ import {
   EdgePick,
   Outline,
   PickState,
+  Snap,
   Tool,
   addPick,
   emptyOutline,
@@ -780,9 +781,9 @@ export default function DrawingEditorApp({
     return () => window.removeEventListener('keydown', onKey);
   }, [tool]);
 
-  const onSheetClick = (p: Point, view: PictureView | null) => {
+  const onSheetClick = (p: Point, view: PictureView | null, snap?: Snap | null) => {
     if (!sheetId) return;
-    TOOLS[tool].onSheetClick?.(toolCtx, p, view);
+    TOOLS[tool].onSheetClick?.(toolCtx, p, view, snap);
   };
 
   const switchTool = (next: Tool) => {
@@ -906,12 +907,17 @@ export default function DrawingEditorApp({
     // Free axes and free hatching contours are tied to the sheet by their points only: the points are dragged.
     ...(sheet?.centerItems ?? []).flatMap((c) => (c.state === 'ok' ? (c.points ?? []) : []).map((at, index) => ({ kind: 'centerEnd' as const, id: c.id, at, index }))),
     ...(sheet?.areaHatches ?? []).flatMap((a) => (a.state === 'ok' ? (a.points ?? []) : []).map((at, index) => ({ kind: 'hatchVertex' as const, id: a.id, at, index }))),
+    // Free geometry of the sheet: the points that do not follow the model are dragged (a bound point follows the model).
+    ...(sheet?.sheetShapes ?? []).flatMap((h) =>
+      (h.state === 'ok' ? h.points : []).flatMap((at, index) => (h.anchored[index] ? [] : [{ kind: 'shapePoint' as const, id: h.id, at, index }])),
+    ),
   ];
   const onMoveHandle = (h: Handle, x: number, y: number) => {
     const sid = sheetIdRef.current;
     if (!sid) return;
     if (h.kind === 'dimension') run(t('drawing.done.dimMoved'), (d) => d.moveDimension(sid, h.id, x, y));
     else if (h.kind === 'centerEnd') run(t('drawing.done.centerMoved'), (d) => d.setCenterItem(sid, h.id, { point: { index: h.index === 1 ? 1 : 0, at: [x, y] } }));
+    else if (h.kind === 'shapePoint') run(t('drawing.done.shapeMoved'), (d) => d.setSheetShape(sid, h.id, { point: { index: h.index ?? 0, at: [x, y] } }));
     else if (h.kind === 'hatchVertex') run(t('drawing.done.areaHatchMoved'), (d) => d.setAreaHatch(sid, h.id, { point: { index: h.index ?? 0, at: [x, y] } }));
     else if (h.kind === 'autoBalloon') run(t('drawing.done.balloonMoved'), (d) => d.setAutoBalloon(sid, h.view!, h.definition!, { at: [x, y] }));
     else run(t('drawing.done.balloonMoved'), (d) => d.setBalloon(sid, h.id, { at: [x, y] }));
@@ -1771,6 +1777,12 @@ export default function DrawingEditorApp({
                     <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.areaHatchRemoved'), (d) => d.removeAnnotation(sheet.id, a.id))}>×</button>
                   </li>
                 ))}
+                {(sheet.sheetShapes ?? []).map((h) => (
+                  <li key={h.id} className={h.state === 'dangling' ? 'dr-dangling' : ''} data-testid={`sheet-shape-${h.id}`} data-kind={h.kind} data-state={h.state ?? ''} data-points={JSON.stringify(h.points)} data-view={h.view}>
+                    <span>{h.id}</span> {h.state === 'dangling' ? t('drawing.shapeDangling', { id: h.id }) : t('drawing.shapeItem', { kind: t(`drawing.shape.kind.${h.kind}` as MessageKey), type: t(`drawing.shape.lineType.${h.lineType}` as MessageKey) })}
+                    <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.shapeRemoved'), (d) => d.removeAnnotation(sheet.id, h.id))}>×</button>
+                  </li>
+                ))}
                 {(sheet.sectionHatches ?? []).map((h) => (
                   <li key={h.id} className={h.state === 'dangling' ? 'dr-dangling' : ''} data-testid={`section-hatch-${h.id}`} data-state={h.state ?? ''} data-regions={(h.regions ?? []).join(',')}>
                     <span>{h.id}</span> {h.state === 'dangling' ? t('drawing.sectionHatchDangling', { id: h.id }) : t('drawing.sectionHatchItem', { view: h.view, count: (h.regions ?? []).length })}
@@ -1904,6 +1916,7 @@ export default function DrawingEditorApp({
               handles={handles}
               onMoveHandle={onMoveHandle}
               outline={TOOLS[tool].usesOutline?.(toolParams) ? outline : null}
+              snapEnabled={toolParams.shapeSnap}
             />
           )}
           {tab === 'sheet' && !picture && <div className="dr-empty">{status === 'loading' ? t('drawing.loadingShort') : t('drawing.noDrawing')}</div>}

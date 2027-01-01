@@ -14,7 +14,7 @@ import { translate } from '../../app/i18n';
 import type { MessageKey } from '../../app/i18n';
 import type { PictureView, Point, SheetPicture } from '../../../wasm/bendcore_drawing_api.mjs';
 
-const ALL = ['select', 'dimension', 'chain', 'baseline', 'chamfer', 'arcLength', 'circleDistance', 'ordinate', 'taper', 'slope', 'holeNotes', 'ordinateGroup', 'coordinateTable', 'holeTable', 'roughness', 'tolerance', 'datum', 'balloon', 'thread', 'section', 'localSection', 'cutaway', 'detail', 'modelItems', 'centerMark', 'centerAxis', 'centerPitch', 'centerHide', 'areaHatch', 'sectionHatch'];
+const ALL = ['select', 'dimension', 'chain', 'baseline', 'chamfer', 'arcLength', 'circleDistance', 'ordinate', 'taper', 'slope', 'holeNotes', 'ordinateGroup', 'coordinateTable', 'holeTable', 'roughness', 'tolerance', 'datum', 'balloon', 'thread', 'section', 'localSection', 'cutaway', 'detail', 'modelItems', 'centerMark', 'centerAxis', 'centerPitch', 'centerHide', 'areaHatch', 'sectionHatch', 'shapeLine', 'shapeCircle', 'shapeArc', 'shapePolyline'];
 
 interface Call {
   method: string;
@@ -446,5 +446,73 @@ describe('manual centre lines and area hatching (format v8)', () => {
     expect(other.messages).toHaveLength(2);
     render(<div>{TOOLS.sectionHatch.options(seed.ctx)}</div>);
     expect(screen.getByTestId('section-hatch-material')).toBeTruthy();
+  });
+
+  describe('free geometry of the sheet (W2-2)', () => {
+    const click = (tool: 'shapeLine' | 'shapeCircle' | 'shapeArc' | 'shapePolyline', points: Point[], over: Partial<ToolContext> = {}) => {
+      // The state of the editor is mimicked: every click adds a point to the outline held by the test.
+      let outline = emptyOutline;
+      const h = context({ ...over });
+      h.ctx.setOutline = (o) => {
+        outline = o;
+      };
+      for (const p of points) {
+        h.ctx.outline = outline;
+        TOOLS[tool].onSheetClick?.(h.ctx, p, null, null);
+      }
+      return h;
+    };
+    test('a line takes two clicks and sends the points with the chosen line type and layer', () => {
+      const params = { ...defaultToolParams('A'), shapeLineType: 'dashed' as const, shapeLayer: 'AXES' };
+      const h = click('shapeLine', [[20, 30], [80, 70]], { params });
+      expect(h.calls).toHaveLength(1);
+      expect(h.calls[0]).toEqual({
+        method: 'addSheetShape',
+        args: ['S1', { kind: 'line', points: [{ at: [20, 30] }, { at: [80, 70] }], lineType: 'dashed', layer: 'AXES' }],
+      });
+    });
+    test('one click makes no call', () => {
+      expect(click('shapeLine', [[1, 1]]).calls).toEqual([]);
+    });
+    test('a circle: the centre and a point, or the centre and the typed radius', () => {
+      const two = click('shapeCircle', [[50, 50], [60, 50]]);
+      expect(two.calls[0].args[1]).toMatchObject({ kind: 'circle', points: [{ at: [50, 50] }, { at: [60, 50] }] });
+      const typed = click('shapeCircle', [[50, 50]], { params: { ...defaultToolParams('A'), shapeRadius: '7,5' } });
+      expect(typed.calls[0].args[1]).toMatchObject({ kind: 'circle', points: [{ at: [50, 50] }, { at: [57.5, 50] }] });
+    });
+    test('an arc takes three clicks', () => {
+      const none = click('shapeArc', [[0, 0], [10, 0]]);
+      expect(none.calls).toEqual([]);
+      const h = click('shapeArc', [[0, 0], [10, 0], [0, 10]]);
+      expect(h.calls[0].args[1]).toMatchObject({ kind: 'arc', points: [{ at: [0, 0] }, { at: [10, 0] }, { at: [0, 10] }] });
+    });
+    test('a contour is finished by Enter (two points at least) or by a click on the first point', () => {
+      const few = context({ outline: { points: [[1, 1]], closed: false } });
+      TOOLS.shapePolyline.onEnter?.(few.ctx);
+      expect(few.calls).toEqual([]);
+      expect(few.messages).toHaveLength(1);
+      const ok = context({ outline: { points: [[0, 0], [10, 0], [10, 10]], snaps: [null, null, null], closed: false } });
+      TOOLS.shapePolyline.onEnter?.(ok.ctx);
+      expect(ok.calls[0].args[1]).toMatchObject({ kind: 'polyline', closed: false, points: [{ at: [0, 0] }, { at: [10, 0] }, { at: [10, 10] }] });
+      const closed = click('shapePolyline', [[0, 0], [10, 0], [10, 10], [0.5, 0.5]]);
+      expect(closed.calls[0].args[1]).toMatchObject({ kind: 'polyline', closed: true });
+      expect((closed.calls[0].args[1] as { points: unknown[] }).points).toHaveLength(3);
+    });
+    test('snaps to model edges of a view make bound points', () => {
+      const snap = { view: 'V1', edge: 4, end: 'center' as const };
+      const picture = { views: [{ id: 'V1', factor: 2 }] } as unknown as SheetPicture;
+      const h = context({ picture, params: { ...defaultToolParams('A'), shapeRadius: '5' } });
+      TOOLS.shapeCircle.onSheetClick?.(h.ctx, [10, 10], null, { point: [10, 10], kind: 'center', ref: snap });
+      // First click with a typed radius: the model offset is the sheet radius divided by the scale.
+      expect(h.calls[0].args[1]).toMatchObject({ kind: 'circle', view: 'V1', points: [{ edge: 4, end: 'center' }, { edge: 4, end: 'center', offset: [2.5, 0] }] });
+    });
+    test('options show the line type, the layer and the snap; the contour has its button', () => {
+      const h = context({});
+      render(<div>{TOOLS.shapePolyline.options(h.ctx)}</div>);
+      expect(screen.getByTestId('shape-line-type')).toBeTruthy();
+      expect(screen.getByTestId('shape-layer')).toBeTruthy();
+      expect(screen.getByTestId('shape-snap')).toBeTruthy();
+      expect(screen.getByTestId('shape-create')).toBeTruthy();
+    });
   });
 });

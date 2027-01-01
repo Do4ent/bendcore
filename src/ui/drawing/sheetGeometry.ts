@@ -4,7 +4,7 @@
 // clicked sheet point to view and model coordinates, and the pick state of the annotation tools.
 // No geometry is made here: every curve comes from the kernel's sheetPicture().
 
-import type { PictureCurve, PictureView, Point } from '../../wasm/bendcore_drawing_api.mjs';
+import type { PictureCurve, PictureView, Point, SheetPicture } from '../../wasm/bendcore_drawing_api.mjs';
 import type { MessageKey } from '../app/i18n';
 
 /** Screen = (panX + zoom·x, panY + zoom·(sheetHeight − y)); zoom in px per mm. */
@@ -176,7 +176,17 @@ export type Tool =
   | 'centerHide'
   | 'areaHatch'
   | 'sectionHatch'
+  | 'shapeLine'
+  | 'shapeCircle'
+  | 'shapeArc'
+  | 'shapePolyline'
   | 'modelItems';
+
+/** The tools of the free geometry of the sheet (W2-2): their clicks go to the sheet and snap to the drawing. */
+export const SHAPE_TOOLS = ['shapeLine', 'shapeCircle', 'shapeArc', 'shapePolyline'] as const;
+export function isShapeTool(tool: Tool): tool is (typeof SHAPE_TOOLS)[number] {
+  return (SHAPE_TOOLS as readonly string[]).includes(tool);
+}
 
 /** Level-2 dimension tools (format v5) and the number of edges each needs, all on one view. */
 export const LEVEL2_PICKS = {
@@ -336,6 +346,8 @@ export function canDimensionGroup(state: PickState): boolean {
 export interface Outline {
   points: Point[];
   closed: boolean;
+  /** Shape tools (W2-2): per point, the snap of the click (null - a free point); parallel to `points`. */
+  snaps?: (SnapRef | null)[];
 }
 export const emptyOutline: Outline = { points: [], closed: false };
 
@@ -379,4 +391,75 @@ export function downloadName(designation: string, suffix: string, ext: string): 
     .join('');
   const base = latin.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^[._]+|_+$/g, '') || 'drawing';
   return `${base}${suffix}.${ext}`;
+}
+
+// ---------------------------------------------------------------- snapping of the free geometry of the sheet (W2-2)
+
+/** A point of the model a snap is tied to: the picture edge of a view and which of its points (addSheetShape). */
+export interface SnapRef {
+  view: string;
+  edge: number;
+  end: 'start' | 'end' | 'center';
+}
+
+export interface Snap {
+  point: Point;
+  kind: 'end' | 'center' | 'quadrant' | 'middle';
+  /** Set when the point follows the model: the end of a model edge or the centre of a circle or an arc. */
+  ref: SnapRef | null;
+}
+
+interface SnapCandidate extends Snap {
+  rank: number;
+}
+
+/**
+ * Point of the drawing the cursor snaps to (sheet mm; `tol` is the catch radius, mm). The rank of the candidates: the ends of lines and
+ * polylines and the centres of circles and arcs first (they follow the model when the picture edge is a model edge), then the quadrants
+ * of circles, then the middles of lines; within a rank the nearest wins. Hidden lines are not snapped to.
+ */
+export function snapPoint(picture: Pick<SheetPicture, 'views'>, cursor: Point, tol: number): Snap | null {
+  let best: SnapCandidate | null = null;
+  let bestDist = Infinity;
+  const offer = (rank: number, point: Point, kind: Snap['kind'], ref: SnapRef | null) => {
+    const d = Math.hypot(point[0] - cursor[0], point[1] - cursor[1]);
+    if (d > tol) return;
+    if (!best || rank < best.rank || (rank === best.rank && d < bestDist)) {
+      best = { rank, point, kind, ref };
+      bestDist = d;
+    }
+  };
+  for (const v of picture.views) {
+    for (const e of v.edges) {
+      if (!e.visible) continue;
+      const bound = e.edgeIndex !== null && e.edgeIndex !== undefined;
+      const ref = (end: SnapRef['end']): SnapRef | null => (bound ? { view: v.id, edge: e.index, end } : null);
+      if (e.type === 'line' || e.type === 'polyline') {
+        offer(0, e.points[0], 'end', ref('start'));
+        offer(0, e.points[e.points.length - 1], 'end', ref('end'));
+        if (e.type === 'line') offer(2, [(e.points[0][0] + e.points[1][0]) / 2, (e.points[0][1] + e.points[1][1]) / 2], 'middle', null);
+      } else {
+        offer(0, e.center, 'center', ref('center'));
+        if (e.type === 'circle') {
+          const [cx, cy] = e.center;
+          offer(1, [cx + e.radius, cy], 'quadrant', null);
+          offer(1, [cx - e.radius, cy], 'quadrant', null);
+          offer(1, [cx, cy + e.radius], 'quadrant', null);
+          offer(1, [cx, cy - e.radius], 'quadrant', null);
+        }
+      }
+    }
+  }
+  if (!best) return null;
+  const { point, kind, ref } = best as SnapCandidate;
+  return { point, kind, ref };
+}
+
+/** Next outline of a shape tool after a click: the point and its snap are added (the outline closes at the first point as before). */
+export function addShapePoint(o: Outline, p: Point, snap: SnapRef | null, closeTol = 2): Outline {
+  const next = addOutlinePoint(o, p, closeTol);
+  if (next.closed) return { ...next, snaps: o.snaps };
+  if (next === o) return o;
+  if (o.closed) return { points: [p], closed: false, snaps: [snap] };
+  return { points: next.points, closed: false, snaps: [...(o.snaps ?? o.points.map(() => null)), snap] };
 }

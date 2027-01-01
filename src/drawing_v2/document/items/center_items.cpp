@@ -74,14 +74,6 @@ void fromJson(const json& js, SheetDef& s, int version) {
     }
 }
 
-// Layer names of the output: ASCII letters, digits, '_' and '-' (Layer::name).
-bool layerNameOk(const std::string& n) {
-    if (n.size() > 31) return false;
-    for (char ch : n)
-        if (!(std::isalnum(static_cast<unsigned char>(ch)) && static_cast<unsigned char>(ch) < 128) && ch != '_' && ch != '-') return false;
-    return true;
-}
-
 Status validate(const SheetDef& s, ValidateEnv& env) {
     for (const CenterItem& c : s.centerItems) {
         if (c.id.empty() || !env.annotationIds.insert(c.id).second)

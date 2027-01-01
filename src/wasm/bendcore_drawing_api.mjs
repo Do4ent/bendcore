@@ -396,6 +396,22 @@ export class DrawingHandle {
   }
 
   /**
+   * Free geometry of the sheet (format v10): spec { id?, kind: 'line' | 'circle' | 'arc' | 'polyline', view?, points: PointSpec[], closed?,
+   * lineType?, layer? }. A point is { at: [x, y] } (sheet mm; with a view the shape keeps it in the plane of the view) or { edge, end:
+   * 'start' | 'end' | 'center', offset?: [dx, dy] } (a picture edge index; bound to the model, offset in mm of the model; needs a view).
+   * circle: the centre and a point of the circle; arc: the centre, the start and a point on the ray of the end (counter-clockwise);
+   * polyline: two points or more (three when closed). Returns { id }.
+   */
+  addSheetShape(sheet, spec) {
+    return this.#call('addSheetShape', sheet, text(spec));
+  }
+
+  /** Changes a shape: { lineType?, layer?, closed?, point?: { index, at: [x, y] } } (only a free point moves; sheet mm). */
+  setSheetShape(sheet, id, changes) {
+    return this.#call('setSheetShape', sheet, id, text(changes));
+  }
+
+  /**
    * Manual hatching of the figure of a section (format v9): spec { id?, target?: 'view' | 'seed' | 'part', at?: [x, y] (seed: a sheet
    * point inside a figure), part?, angle?, spacing?, shift?, material?, hatched?, layer? }. Returns { id }.
    */
