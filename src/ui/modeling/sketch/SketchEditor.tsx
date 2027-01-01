@@ -32,6 +32,7 @@ import { DRAW_TOOLS, DrawError, DrawTool, KernelDrawTool, PICK_COUNT, PICK_HINTS
 import { pickBodyElement } from './projectPick';
 import { chainFrom, circularStep, ensureAxisLine, ensureOrigin, gridOffsets, orderChain } from './sketchEditCommands';
 import type { SketchEditCommand } from './sketchEditCommands';
+import { buildSplitTool, marqueeSelection, pointsInRect, splitPickCount } from './sketchEditCommands';
 import { buildTransformTool, defaultKeepRelations, isTransformCommand, transformableEntities, vectorBetween, type SketchTransformCommand } from './sketchTransform';
 import { constraintCaption, definitionCaption, describeConstraint } from './sketchLabels';
 import { useI18n } from '../../app/i18n';
@@ -79,6 +80,7 @@ export type EditorTool =
   | 'dimension'
   | 'trim'
   | 'extend'
+  | 'split'
   | 'fillet'
   | 'chamfer'
   | 'regions'
@@ -197,6 +199,12 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
     setPicksState(next);
   };
   const [hover, setHover] = useState<Snap | null>(null);
+  // Split tool: the first point of a closed curve (a circle or an ellipse is cut at two points) and the dimension option.
+  const [splitFirst, setSplitFirst] = useState<{ entity: number; at: [number, number] } | null>(null);
+  const [splitDimension, setSplitDimension] = useState(false);
+  // Selection rectangle (mode Select): the corner where the drag started and the current rectangle.
+  const marqueeStart = useRef<{ x: number; y: number } | null>(null);
+  const [marquee, setMarquee] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [preview, setPreview] = useState<SketchSolvedCurve[]>([]);
   const [selection, setSelection] = useState<SketchRef[]>([]);
   const [selectedConstraints, setSelectedConstraints] = useState<number[]>([]);
@@ -364,6 +372,7 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
 
   const setTool = (next: EditorTool) => {
     setToolState(next);
+    setSplitFirst(null);
     setEditCommand(null);
     setPicks([]);
     setPreview([]);
@@ -779,6 +788,8 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
       hit && hit.kind === 'point' && !solutionRef.current?.points[hit.index]?.fixed
         ? { point: hit.index, active: false, last: null }
         : null;
+    // A drag that starts on empty space is a selection rectangle.
+    marqueeStart.current = hit ? null : { x: e.x, y: e.y };
   };
 
   const onMove = (e: SketchPointerEvent) => {
@@ -797,6 +808,15 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
           setMessage(errorText(err));
         }
       });
+      return;
+    }
+    const start = marqueeStart.current;
+    if (start && tool === 'select') {
+      setMarquee({ x0: start.x, y0: start.y, x1: e.x, y1: e.y });
+      return;
+    }
+    if (tool === 'split') {
+      setHover(snapAt(e));
       return;
     }
     if (!isDrawTool(tool)) {
@@ -859,6 +879,17 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
   upHandler.current = (e: SketchPointerEvent, moved: boolean) => {
     const drag = dragRef.current;
     dragRef.current = null;
+    const rect = marqueeStart.current;
+    marqueeStart.current = null;
+    setMarquee(null);
+    if (rect && moved && tool === 'select' && !pending) {
+      const inside = pointsInRect(positions(), rect, e);
+      const add = e.shift || e.ctrl;
+      const points = marqueeSelection(add ? selPoints : [], inside, add);
+      setSelectedConstraints([]);
+      setSelection([...(add ? selection.filter((r) => r.kind !== 'point') : []), ...points.map(pointRef)]);
+      return;
+    }
     if (drag?.active) {
       // The last move is solved before the data is committed.
       void moveRunner.settled().then(() => drag.last && commit(drag.last.sketch));
@@ -917,6 +948,31 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
       case 'extend':
         if (hit?.kind === 'entity') void runTool({ name: tool, entity: hit.id, pick: [e.x, e.y] });
         return;
+      case 'split': {
+        // The division point is the snap (an end, the middle, ...) or the click itself; the kernel projects it onto the curve.
+        const at = snapAt(e);
+        const point: [number, number] = [at.x, at.y];
+        const entity = hit?.kind === 'entity' ? hit.id : splitFirst?.entity;
+        if (entity === undefined || (hit?.kind === 'point' && !splitFirst)) {
+          if (hit?.kind === 'point') setMessage(t('sketch.split.onCurve'));
+          return;
+        }
+        const need = splitPickCount(dataRef.current.geometry[entity - 1]?.type);
+        const picks: [number, number][] = splitFirst && splitFirst.entity === entity ? [splitFirst.at, point] : [point];
+        if (picks.length < need) {
+          setSplitFirst({ entity, at: point });
+          setMessage(t('sketch.split.second'));
+          return;
+        }
+        setSplitFirst(null);
+        const built = buildSplitTool(dataRef.current, entity, picks, splitDimension);
+        if ('error' in built) {
+          setMessage(t(built.error as MessageKey));
+          return;
+        }
+        void runTool(built.tool, (out) => t('sketch.split.done', { n: out.created.length }));
+        return;
+      }
       case 'fillet':
       case 'chamfer': {
         if (hit?.kind !== 'point') return;
@@ -1223,6 +1279,20 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
 
   /** Runs a transformation command (move, copy, rotate, scale) on the selected curves. */
   const runTransform = (command: SketchTransformCommand) => {
+    if (command === 'stretch') {
+      const [dx, dy] = [numberParam('xfDx', 'sketch.what.moveX'), numberParam('xfDy', 'sketch.what.moveY')];
+      if (dx === null || dy === null) return;
+      const built = buildTransformTool({ command, entities: [], points: selPoints, vector: [dx, dy], center: null, angle: null, factor: null, count: null, copy: false, keepRelations: xfKeep });
+      if ('error' in built) {
+        setMessage(t(built.error as MessageKey));
+        return;
+      }
+      void runTool(built.tool, (out) => {
+        const dropped = out.droppedConstraints ?? 0;
+        return dropped > 0 ? t('sketch.transform.dropped', { n: dropped }) : t('sketch.transform.done');
+      });
+      return;
+    }
     const cur = dataRef.current;
     const { ok, refused } = transformableEntities(cur, selEntities.filter((id) => !isGroupId(id)), command, xfCopy || command === 'copy');
     if (refused.length > 0) {
@@ -1283,6 +1353,10 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
     const cur = dataRef.current;
     const curves = selEntities.filter((id) => !isGroupId(id));
     if (editCommand === null) return;
+    if (editCommand === 'stretch') {
+      runTransform('stretch');
+      return;
+    }
     if (curves.length === 0) {
       setMessage(t('sketch.cmd.needCurves'));
       return;
@@ -1382,7 +1456,8 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
         selectedEntities={selectedEntities}
         selectedPoints={selectedPoints}
         selectedConstraints={new Set(selectedConstraints)}
-        snap={isDrawTool(tool) ? hover : null}
+        snap={isDrawTool(tool) || tool === 'split' ? hover : null}
+        marquee={marquee}
         showRegions={tool === 'regions' || tool === 'select'}
         cursor={tool === 'select' ? 'default' : 'crosshair'}
         onDown={onDown}
@@ -1492,6 +1567,16 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
             </>
           )}
         </fieldset>
+        )}
+
+        {tool === 'split' && (
+          <fieldset className="pm-group sk-tools" data-testid="sketch-split-params">
+            <legend>{t('sketch.tool.split')}</legend>
+            <label className="sk-check">
+              <input type="checkbox" checked={splitDimension} data-testid="sketch-split-dimension" onChange={(e) => setSplitDimension(e.target.checked)} />
+              {t('sketch.split.dimension')}
+            </label>
+          </fieldset>
         )}
 
         {tool === 'text' && (
@@ -1647,6 +1732,12 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
               )}
               {isTransformCommand(editCommand) && (
                 <>
+                  {editCommand === 'stretch' && (
+                    <>
+                      {paramField('xfDx', t('sketch.transform.dx'))}
+                      {paramField('xfDy', t('sketch.transform.dy'))}
+                    </>
+                  )}
                   {(editCommand === 'move' || editCommand === 'copy') && (
                     <>
                       <label className="sk-param">

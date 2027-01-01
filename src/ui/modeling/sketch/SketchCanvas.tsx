@@ -49,6 +49,8 @@ export interface SketchCanvasProps {
   selectedPoints: ReadonlySet<number>;
   selectedConstraints: ReadonlySet<number>;
   snap: Snap | null;
+  /** selection rectangle being dragged (sketch coordinates) */
+  marquee?: { x0: number; y0: number; x1: number; y1: number } | null;
   showRegions: boolean;
   cursor: string;
   onDown: (e: SketchPointerEvent) => void;
@@ -450,6 +452,11 @@ const SketchCanvas = React.forwardRef<SketchCanvasHandle, SketchCanvasProps>((pr
             </g>
           );
         })}
+        {props.marquee && (() => {
+          const a = c(props.marquee.x0, props.marquee.y0);
+          const b = c(props.marquee.x1, props.marquee.y1);
+          return <rect className="sk-marquee" data-testid="sketch-marquee" x={Math.min(a.x, b.x)} y={Math.min(a.y, b.y)} width={Math.abs(b.x - a.x)} height={Math.abs(b.y - a.y)} />;
+        })()}
         {snapAt && (
           <g className="sk-snap" data-testid="sketch-snap" data-kind={snap!.kind}>
             <rect x={snapAt.x - 5} y={snapAt.y - 5} width={10} height={10} />

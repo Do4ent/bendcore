@@ -42,6 +42,7 @@
 .sk-dim.sk-c-conflict text { fill: var(--sk-conflict); }
 .sk-dim.sk-c-redundant text { fill: var(--sk-redundant); }
 .sk-dim.sk-selected text { fill: var(--sk-selected); }
+.sk-marquee { fill: #2f7de1; fill-opacity: 0.08; stroke: #2f7de1; stroke-width: 1; stroke-dasharray: 4 3; pointer-events: none; }
 .sk-snap rect { fill: none; stroke: #ff8c1a; stroke-width: 1.5; }
 .sk-snap text { font: 11px system-ui, sans-serif; fill: #b25f00; }
 .sk-hint {

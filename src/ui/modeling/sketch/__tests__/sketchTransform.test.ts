@@ -93,3 +93,26 @@ describe('helpers', () => {
     expect(transformableEntities(d, [line, 99], 'rotate', false)).toEqual({ ok: [line], refused: [99] });
   });
 });
+
+describe('stretch (buildTransformTool)', () => {
+  it('builds the stretch tool from the selected points and the typed vector; the entities are not needed', () => {
+    expect(buildTransformTool(input({ command: 'stretch', entities: [], points: [1, 2, 2], vector: [10, 0] }))).toEqual({
+      tool: { name: 'stretch', points: [1, 2], vector: [10, 0], keepRelations: true },
+    });
+    expect(buildTransformTool(input({ command: 'stretch', entities: [], points: [3], vector: [0, -4], keepRelations: false }))).toEqual({
+      tool: { name: 'stretch', points: [3], vector: [0, -4], keepRelations: false },
+    });
+  });
+
+  it('refuses no points, no vector and a zero vector', () => {
+    expect(buildTransformTool(input({ command: 'stretch', entities: [], points: [] }))).toEqual({ error: 'sketch.cmd.needPoints' });
+    expect(buildTransformTool(input({ command: 'stretch', entities: [], vector: [10, 0] }))).toEqual({ error: 'sketch.cmd.needPoints' });
+    expect(buildTransformTool(input({ command: 'stretch', entities: [], points: [1], vector: null }))).toEqual({ error: 'sketch.transform.err.vector' });
+    expect(buildTransformTool(input({ command: 'stretch', entities: [], points: [1], vector: [0, 0] }))).toEqual({ error: 'sketch.transform.err.zeroVector' });
+  });
+
+  it('is a transformation command with the default "keep relations"', () => {
+    expect(isTransformCommand('stretch')).toBe(true);
+    expect(defaultKeepRelations('stretch')).toBe(true);
+  });
+});

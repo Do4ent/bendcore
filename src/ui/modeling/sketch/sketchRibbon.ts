@@ -11,7 +11,7 @@ import { EDIT_COMMANDS } from './sketchEditCommands';
 import type { SketchEditCommand } from './sketchEditCommands';
 import { TRANSFORM_COMMANDS, type SketchTransformCommand } from './sketchTransform';
 
-export const EDIT_TOOLS = ['trim', 'extend', 'fillet', 'chamfer'] as const;
+export const EDIT_TOOLS = ['trim', 'extend', 'split', 'fillet', 'chamfer'] as const;
 export const DIMENSION_TOOLS = ['dimension', 'regions'] as const;
 /** Curves derived from the faces of the body (silhouette, section by the plane, offset of the face boundary). */
 export const DERIVE_TOOLS = ['derive-silhouette', 'derive-section', 'derive-offset'] as const;
@@ -54,6 +54,7 @@ export const SKETCH_TOOL_ICONS: Record<SketchRibbonTool, string> = {
   text: 'sketch-text',
   trim: 'sketch-trim',
   extend: 'sketch-extend',
+  split: 'sketch-split',
   fillet: 'sketch-fillet',
   chamfer: 'sketch-chamfer',
   dimension: 'sketch-dimension',
@@ -71,6 +72,7 @@ export const EDIT_COMMAND_ICONS: Record<SketchEditCommand | SketchTransformComma
   copy: 'sketch-copy',
   rotate: 'sketch-rotate',
   scale: 'sketch-scale',
+  stretch: 'sketch-stretch',
   offset: 'sketch-offset',
   mirror: 'sketch-mirror',
   linear: 'sketch-pattern',

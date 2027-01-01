@@ -1,10 +1,10 @@
 // Pure helpers of the ribbon transformation commands of the sketch editor: move, copy, rotate,
-// scale (docs/modeling/SKETCH_TRANSFORM.md). The panel collects the numbers and points; these
-// functions check them and build the kernel tool (SketchTool), so the editor only wires them up.
+// scale (docs/modeling/SKETCH_TRANSFORM.md) and stretch (docs/modeling/SKETCH_EDIT_TOOLS.md). The
+// panel collects the numbers and points; these functions check them and build the kernel tool (SketchTool), so the editor only wires them up.
 
 import type { SketchData, SketchTool } from '../../../wasm/bendcore_modeling_api.mjs';
 
-export const TRANSFORM_COMMANDS = ['move', 'copy', 'rotate', 'scale'] as const;
+export const TRANSFORM_COMMANDS = ['move', 'copy', 'rotate', 'scale', 'stretch'] as const;
 export type SketchTransformCommand = (typeof TRANSFORM_COMMANDS)[number];
 
 export function isTransformCommand(k: string | null): k is SketchTransformCommand {
@@ -17,7 +17,9 @@ export type TransformSource = 'values' | 'points' | 'origin';
 export interface TransformInput {
   command: SketchTransformCommand;
   entities: number[];
-  /** move, copy: the vector (typed), or the vector from the first selected point to the second */
+  /** stretch: the selected points (indices of the sketch data) */
+  points?: number[];
+  /** move, copy, stretch: the vector (typed), or the vector from the first selected point to the second */
   vector: [number, number] | null;
   /** rotate, scale: the centre */
   center: [number, number] | null;
@@ -33,6 +35,12 @@ export interface TransformInput {
 export type TransformBuild = { tool: SketchTool } | { error: string; values?: Record<string, string> };
 
 export function buildTransformTool(input: TransformInput): TransformBuild {
+  if (input.command === 'stretch') {
+    if (!input.points || input.points.length === 0) return { error: 'sketch.cmd.needPoints' };
+    if (!input.vector) return { error: 'sketch.transform.err.vector' };
+    if (Math.hypot(input.vector[0], input.vector[1]) < 1e-9) return { error: 'sketch.transform.err.zeroVector' };
+    return { tool: { name: 'stretch', points: [...new Set(input.points)], vector: input.vector, keepRelations: input.keepRelations } };
+  }
   if (input.entities.length === 0) return { error: 'sketch.cmd.needCurves' };
   const count = input.command === 'copy' || input.copy ? input.count : 1;
   if (input.command === 'copy' || input.copy) {

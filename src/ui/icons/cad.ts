@@ -64,6 +64,8 @@ export const CAD_ICONS: Record<string, CadIcon> = {
   'sketch-regions': { section: 'sketch', body: p('M4 4h16v16h-16z', 'M4 10l6 -6', 'M4 16l12 -12', 'M8 20l12 -12', 'M14 20l6 -6') },
   'sketch-trim': { section: 'sketch', body: p('M9 3v18', 'M3 12h6', 'M13 12h2', 'M18 12h3', 'M14 5l4 4', 'M18 5l-4 4') },
   'sketch-extend': { section: 'sketch', body: p('M20 3v18', 'M3 12h7', 'M13 12h1', 'M14 9l3 3l-3 3') },
+  'sketch-split': { section: 'sketch', body: p('M3 17h18', 'M12 4v9', 'M8 9l4 4l4-4') },
+  'sketch-stretch': { section: 'sketch', body: p('M4 7h9v10H4z', 'M16 12h5', 'M18 9l3 3l-3 3') },
   'sketch-offset': { section: 'sketch', body: p('M4 21v-9a7 7 0 0 1 7 -7h10', 'M9 21v-9a2 2 0 0 1 2 -2h10') },
   'sketch-dynamic-mirror': { section: 'sketch', body: p('M12 3v2', 'M12 8v2', 'M12 13v2', 'M12 18v2', 'M9 9l-6 9h6z', 'M15 9l6 9h-6z', 'M18 2v4', 'M16 4h4') },
   'sketch-mirror': { section: 'sketch', body: p('M12 3v2', 'M12 8v2', 'M12 13v2', 'M12 18v2', 'M9 7l-6 11h6z', 'M15 7l6 11h-6z') },
