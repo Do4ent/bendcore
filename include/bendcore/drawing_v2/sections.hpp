@@ -64,6 +64,9 @@ struct SectionView {
     std::vector<BreakStyle> breakStyles;
     // A1f (cutaway in an axonometric view): the angle of the hatching of region i on the view, degrees (empty or nullopt - automatic).
     std::vector<std::optional<double>> regionAngleDeg;
+    // W2-4 (cutaway): |normal . toward| of the face of region i where the face is foreshortened on the view (empty - every region
+    // is seen in its true size). The area of a contour in `regions` divided by it is the area of the face in the model.
+    std::vector<double> regionForeshortening;
     // A1b (format v9): parts of the regions that are not hatched - ribs and thin walls in a longitudinal section (see
     // splitRibRegions). Set by the document after the conventions of assemblies have changed `regions`; indices refer to it.
     std::vector<RegionSplit> splits;

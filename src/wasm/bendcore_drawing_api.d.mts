@@ -421,6 +421,8 @@ export interface DimensionInfo {
   source?: { kind: ModelItemKind; nodeId: string; key: string };
   /** Level 2 (format v5), present only when set. */
   half?: boolean;
+  /** Text before the number (W2-4: "⌀" of a diameter shown by a half dimension). */
+  prefix?: string;
   circleMode?: CircleDistanceMode;
   arrows?: ArrowPlacement;
   textPlacement?: TextPlacement;
@@ -710,6 +712,8 @@ export interface PictureView {
   id: string;
   kind: ViewKind;
   inGroup: boolean;
+  /** The view has a figure of a section: section, half section, local section or cutaway (W2-4). */
+  sectionFigure?: boolean;
   label: string;
   scale: string;
   bounds: Bounds;

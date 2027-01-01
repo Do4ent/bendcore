@@ -744,6 +744,8 @@ double ComputedView::hatchedAreaMm2() const {
         double rib = 0.0;
         for (const RegionSplit& sp : section->splits)
             if (sp.region == i) rib = sp.unhatchedArea;
+        // W2-4: a foreshortened face of a cutaway counts with its area in the model.
+        if (i < section->regionForeshortening.size()) whole /= section->regionForeshortening[i];
         area -= std::max(0.0, whole - rib);
     }
     return std::max(0.0, area);

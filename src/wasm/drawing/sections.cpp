@@ -64,6 +64,8 @@ std::string removeLocalSection(std::uint32_t handle, std::string sheetId, std::s
             if (index < 0 || std::size_t(index) >= v.localSections.size())
                 throw InputError("view '" + viewId + "' has no local section " + std::to_string(index));
             v.localSections.erase(v.localSections.begin() + index);
+            // W2-4: manual hatching of a view that has no figure of a section any more goes with the figure (one undo step).
+            dd::eraseSectionHatchesWithoutFigure(sheetOf(s, sheetId));
             return nullptr;
         });
     });

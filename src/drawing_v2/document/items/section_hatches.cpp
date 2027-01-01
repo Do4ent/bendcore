@@ -1,9 +1,11 @@
-// Manual hatching of the figure of a section (format v9; docs/drawing/SECTIONS_LEVEL2.md; GOST 2.306): the angle, the pitch, the
+// Manual hatching of the figure of a section (format v9; section, half section, cutaway and local sections - docs/drawing/SECTIONS_LEVEL2.md; GOST 2.306): the angle, the pitch, the
 // shift of the lines and the material of the whole view, of the region that a seed point lies in or of the regions of one part;
 // a region may also be left without hatching. The element has no drawing slot: the resolve step writes the overrides into the
 // computed view (ComputedView::hatchOverrides) and the view draws its own hatching with them.
 
 #include "item_kind.hpp"
+
+#include <bendcore/drawing_v2/sheet_items.hpp>
 
 #include <cmath>
 
@@ -81,7 +83,7 @@ Status validate(const SheetDef& s, ValidateEnv& env) {
             return invalid("drawing: empty or duplicate annotation id '" + h.id + "'");
         auto it = env.views.find(h.view);
         if (it == env.views.end()) return invalid(tag + " refers to unknown view '" + h.view + "'");
-        if (it->second->kind != ViewKind::Section) return invalid(tag + ": the view '" + h.view + "' is not a section");
+        if (!hasSectionFigure(*it->second)) return invalid(tag + ": the view '" + h.view + "' is not a section");
         if (h.target == SectionHatchTarget::Seed) {
             if (!h.seed) return invalid(tag + " needs a seed point");
             if (!std::isfinite(h.seed->offset.x) || !std::isfinite(h.seed->offset.y)) return invalid(tag + ": the seed offset is not finite");
@@ -197,3 +199,19 @@ const SheetItemKind sectionHatchKind = {
     eraseById};
 
 }  // namespace bendcore::drawing_v2::document::items
+
+namespace bendcore::drawing_v2::document {
+
+bool hasSectionFigure(const ViewDef& view) {
+    return view.kind == ViewKind::Section || view.halfSection || view.cutaway || !view.localSections.empty();
+}
+
+std::size_t eraseSectionHatchesWithoutFigure(SheetDef& sheet) {
+    return std::erase_if(sheet.sectionHatches, [&](const SectionHatchItem& h) {
+        for (const ViewDef& v : sheet.views)
+            if (v.id == h.view) return !hasSectionFigure(v);
+        return false;
+    });
+}
+
+}  // namespace bendcore::drawing_v2::document

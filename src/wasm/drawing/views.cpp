@@ -328,6 +328,8 @@ std::string setView(std::uint32_t handle, std::string sheetId, std::string viewI
             }
             if (j.contains("halfSection")) halfSectionApply(*v, j);
             if (j.contains("cutaway")) cutawayApply(*v, j);
+            // W2-4: manual hatching goes with the half section or the cutaway that is switched off (one undo step).
+            if (j.contains("halfSection") || j.contains("cutaway")) dd::eraseSectionHatchesWithoutFigure(sd);
             if (j.contains("ribsUnhatched")) {
                 if (v->kind != dd::ViewKind::Section) throw InputError("ribs left unhatched belong to a section view");
                 v->ribsUnhatched = boolOr(j, "ribsUnhatched", false);

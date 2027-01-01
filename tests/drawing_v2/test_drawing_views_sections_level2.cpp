@@ -463,6 +463,8 @@ TEST(SectionsLevel2, ManualOverridesReachTheDrawing) {
 // section y = 30 (across the rib): 100 x 10 + 6 x 30 = 1180 mm2, all hatched; the line where the rib meets the plate is 50 mm.
 // ---------------------------------------------------------------------------------------------------------------------
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRep_Builder.hxx>
+#include <TopoDS_Compound.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
 
@@ -1215,4 +1217,32 @@ TEST(SectionsLevel2Cutaway, InvalidWedgesAreRefused) {
     refuse(Cutaway{{500, 0, 0}, {1, 0, 0}, {0, -1, 0}}, iso.value(), "does not meet the model");
     EXPECT_FALSE(cutawayShape(Shape(), iso.value(), Cutaway{{0, 0, 0}, {1, 0, 0}, {0, -1, 0}}).ok());
     EXPECT_FALSE(cutawayShape(b, iso.value(), Cutaway{{std::nan(""), 0, 0}, {1, 0, 0}, {0, -1, 0}}).ok());
+}
+
+// W2-4: keepWhole on the segments of a broken section. Plate 100 x 60 x 10 plus a separate cube 10 x 10 x 10 above it (x 20...30,
+// y 10...20, z 20...30) that crosses the plane y = 15 of the first segment; path (-5, 15) -> (50, 15) -> (50, 45). The figure of the
+// plate is 50 x 10 + 45 x 10 = 950 (the plate has no holes here); the cube adds 10 x 10 = 100 when it is cut and nothing when kept whole.
+TEST(SectionsLevel2Broken, APartKeptWholeIsNotCutOnItsSegment) {
+    TopoDS_Compound c;
+    BRep_Builder b;
+    b.MakeCompound(c);
+    b.Add(c, BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(100, 60, 10)).Shape());
+    b.Add(c, BRepPrimAPI_MakeBox(gp_Pnt(20, 10, 20), gp_Pnt(30, 20, 30)).Shape());
+    const Shape both(c);
+    const std::vector<Point2> path{{-5, 15}, {50, 15}, {50, 45}};
+    const std::vector<SectionParts> whole(2, SectionParts{true, {false, true}});
+    const std::vector<SectionParts> cut(2, SectionParts{true, {false, false}});
+    auto w = brokenSectionShape(both, topFrame(), path, false, SectionKind::Cut, {}, whole);
+    auto k = brokenSectionShape(both, topFrame(), path, false, SectionKind::Cut, {}, cut);
+    ASSERT_TRUE(w.ok()) << w.error().message;
+    ASSERT_TRUE(k.ok()) << k.error().message;
+    EXPECT_NEAR(w.value().sectionArea, 950.0, 1e-6);
+    EXPECT_NEAR(k.value().sectionArea, 1050.0, 1e-6);
+    for (int owner : w.value().regionOwner) EXPECT_EQ(owner, 0);
+    // The whole cube is still drawn: visible lines above the figure of the plate (z 20...30).
+    int above = 0;
+    for (const ViewEdge& e : w.value().view.edges)
+        if (const auto* l = std::get_if<LineSeg>(&e.curve))
+            if (e.visibility == Visibility::Visible && l->a.y > 15.0 && l->b.y > 15.0) ++above;
+    EXPECT_GE(above, 4);
 }

@@ -33,7 +33,8 @@ export const sectionHatchTool: ToolDef = {
       setMessage(t('drawing.pick.clickView'));
       return;
     }
-    if (view.kind !== 'section') {
+    // W2-4: a section view, a half section, a cutaway or a view with local sections has a figure of a section.
+    if (view.kind !== 'section' && !view.sectionFigure) {
       setMessage(t('drawing.sectionHatch.notSection'));
       return;
     }
