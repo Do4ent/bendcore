@@ -89,6 +89,14 @@ Status DrawingDocument::validate() const {
                     if (!(c.depth > 0) || !std::isfinite(c.depth)) return invalid("drawing: " + where + ": local section depth must be positive");
                 }
             }
+            if (v.halfSection) {
+                if (v.kind != ViewKind::Base && v.kind != ViewKind::Projected)
+                    return invalid("drawing: " + where + ": a half section is made on the base or a projected view");
+                if (!std::isfinite(v.halfSection->point.x) || !std::isfinite(v.halfSection->point.y) || !std::isfinite(v.halfSection->point.z))
+                    return invalid("drawing: " + where + ": non-finite half section point");
+                if (!v.localSections.empty())
+                    return invalid("drawing: " + where + ": a half section excludes local sections on the same view");
+            }
             if (!v.sectionPath.empty() || v.sectionFlip) {
                 if (v.kind != ViewKind::Section) return invalid("drawing: " + where + ": a section path belongs to a section view");
                 if (v.sectionPath.size() < 2) return invalid("drawing: " + where + ": a section path needs at least two points");

@@ -28,7 +28,7 @@ interface EditorState {
   error: { code: string; message: string } | null;
   description: {
     sheets: {
-      views: { id: string; kind: string; sectionKind?: string; sectionOverlay?: boolean; sectionRotation?: number; sectionPath?: [number, number][]; sectionFlip?: boolean; blackenBelow?: number | null; ribsUnhatched?: boolean; sectionAreaMm2?: number; hatchedAreaMm2?: number; bounds?: { minX: number; minY: number; maxX: number; maxY: number } }[];
+      views: { id: string; kind: string; sectionKind?: string; sectionOverlay?: boolean; sectionRotation?: number; halfSection?: { point: [number, number, number]; horizontal?: boolean; flip?: boolean } | null; sectionPath?: [number, number][]; sectionFlip?: boolean; blackenBelow?: number | null; ribsUnhatched?: boolean; sectionAreaMm2?: number; hatchedAreaMm2?: number; bounds?: { minX: number; minY: number; maxX: number; maxY: number } }[];
       sectionHatches: SectionHatch[];
       computedScale: { ratio: [number, number] };
     }[];
@@ -274,4 +274,53 @@ test('extracted, overlaid and turned cross-sections: created from the tool, chan
   await page.locator('body').press('Control+z');
   await expect(page.getByTestId('status')).toContainText('Отменено');
   expect(((await sheet(page)).views as Array<Record<string, unknown>>)[3].sectionRotation).toBe(90);
+});
+
+// A1e: half view and half section from the panel of the front view: the switch, the axis direction and the side; the axis passes through
+// the middle of the picture, the cutting plane through the model origin (the bracket is symmetric about y = 0). Undo brings the view back.
+test('half view and half section: switched on in the panel of the view, axis and side changed, undone', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByTestId('status')).toContainText('Откройте документ', { timeout: 120_000 });
+  await page.getByTestId('open-model').setInputFiles(bracket);
+  await expect(page.getByTestId('sheet-svg').locator('svg')).toHaveCount(1);
+  await page.getByTestId('add-base').click();
+  await expect(page.getByTestId('view-V1')).toHaveCount(1);
+  await page.getByTestId('tool-select').click();
+  await page.getByTestId('view-list').locator('li').nth(0).click();
+  await expect(page.getByTestId('view-half-section')).not.toBeChecked();
+  await expect(page.getByTestId('view-half-axis')).toHaveCount(0);
+
+  await page.getByTestId('view-half-section').click();
+  await expect(page.getByTestId('status')).toContainText('Половина разреза изменена');
+  await expectNoError(page);
+  let v = (await sheet(page)).views[0];
+  expect(v.halfSection).not.toBeNull();
+  expect(v.halfSection!.horizontal ?? false).toBe(false);
+  expect(v.sectionAreaMm2 as number).toBeGreaterThan(0);
+  expect(v.hatchedAreaMm2 as number).toBeCloseTo(v.sectionAreaMm2 as number, 6);
+  const rightArea = v.sectionAreaMm2 as number;
+
+  // The other side of the axis: the two halves of the figure add up to the figure of the plane.
+  await page.getByTestId('view-half-flip').click();
+  await expect(page.getByTestId('status')).toContainText('Половина разреза изменена');
+  await expectNoError(page);
+  v = (await sheet(page)).views[0];
+  expect(v.halfSection!.flip).toBe(true);
+  const leftArea = v.sectionAreaMm2 as number;
+  expect(leftArea).toBeGreaterThan(0);
+  expect(leftArea + rightArea).toBeGreaterThan(Math.max(leftArea, rightArea));
+
+  // A horizontal axis.
+  await page.getByTestId('view-half-axis').selectOption('horizontal');
+  await expectNoError(page);
+  expect((await sheet(page)).views[0].halfSection!.horizontal).toBe(true);
+
+  // Switched off and undone.
+  await page.getByTestId('view-half-section').click();
+  await expect(page.getByTestId('status')).toContainText('Половина разреза выключена');
+  expect((await sheet(page)).views[0].halfSection).toBeNull();
+  await page.getByTestId('tool-select').click();
+  await page.locator('body').press('Control+z');
+  await expect(page.getByTestId('status')).toContainText('Отменено');
+  expect((await sheet(page)).views[0].halfSection).not.toBeNull();
 });

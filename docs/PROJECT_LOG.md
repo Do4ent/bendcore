@@ -2,6 +2,24 @@
 
 Новые записи — сверху. Формат: дата, фаза, что сделано, решения, следующий шаг.
 
+## 2027-01-01 — Чертёж: разрезы и сечения уровня 2, шаг A1e (половина вида и половина разреза)
+
+- Формат — тот же v9 (`kFmtSectionsStage`), новой версии нет: у основного и проекционного вида `halfSection` (`{point, horizontal?, flip?}`),
+  по умолчанию не пишется; файл ниже v9 с ним отвергается (`a1s35`).
+- Ядро: общий инструмент «четверть» `views::quarterSection` (клин `{(p − e)·a ≥ 0, (p − e)·b ≥ 0}` вычитается из модели; грань в плоскости
+  `b = 0` — фигура, грань в плоскости `a = 0` — стенка без рёбер или тоже фигура: для выреза четверти A1f) и `views::halfSectionShape`
+  (сторона — вправо от вертикальной оси, вниз от горизонтальной; `flip` — наоборот; невидимых линий нет). Граница половин —
+  штрихпунктирная тонкая (`ComputedView::halfSectionAxis`, `renderHalfSectionAxis`); автоматическая осевая на той же линии не дублируется.
+  Проверка ядра: только `Base`/`Projected`, конечная точка, без `localSections` на том же виде. Ключ кэша разрезов — тег `H`.
+- Интерфейс: на панели вида флажок, ось и сторона; JS `halfSection` в `addView`/`setView`/`describe`. Попутно `describe().views[].letter` теперь у
+  каждого вида с буквой (разрез, выносной элемент, дополнительный вид). В `SECTIONS_LEVEL2.md` п. 7.6 исправлена устаревшая строка про ломаный разрез.
+- `tests/drawing_v2/baseline/full.md5` — одна новая строка (`sections_level2_doc/half_section.dxf`), остальное и комплекты — побайтно.
+- Документы: `docs/drawing/SECTIONS_LEVEL2.md` (п. 10), `VIEWS.md`, `DRAWING_DOCUMENT.md`, `docs/ui/DRAWING_UI.md`, `USER_GUIDE/08_DRAWING.md`,
+  `STANDARDS_VERIFICATION.md`, `qa/HUMAN_VERIFICATION.md` (4-57), `COMMANDS_READINESS.md`, `V1_READINESS.md`.
+- Проверено: `SectionsLevel2Half.*` (6), `SectionsLevel2DocHalf.*` (2), `test_drawing_views` 85/86 (1 пропущен без окружения), `test_drawing_annotations` 91/92,
+  `test_drawing_document` 185 (отказ — `DrawingDocumentManualCenters.AreaHatchBySeed…`, нет `ezdxf`), `test_drawing_v2` (отказ `DrawingV2BlocksDxf.Ezdxf…`, нет
+  `ezdxf`); остальное — в отчёте шага.
+
 ## 2027-01-01 — Чертёж: разрезы и сечения уровня 2, шаг A1d (вынесенные и наложенные сечения, повёрнутые)
 
 - Формат — тот же v9 (`kFmtSectionsStage`), новой версии нет: у вида-разреза `sectionOverlay` и `sectionRotation`, по умолчанию не пишутся;

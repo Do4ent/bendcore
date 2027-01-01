@@ -118,7 +118,39 @@ Status DrawingDocument::updateViewRequests(UpdateCtx& u, SheetCtx& c) {
         ho.method = v.method;
         // Развёртка — плоская пластина: невидимых линий нет (нижняя кромка совпадает с верхней).
         ho.hidden = v.kind == ViewKind::Flat ? false : v.hidden;
-        if ((v.kind == ViewKind::Base || v.kind == ViewKind::Projected) && !v.localSections.empty()) {
+        if ((v.kind == ViewKind::Base || v.kind == ViewKind::Projected) && v.halfSection) {
+            // A1e: half view and half section - a quarter of the body is cut out; hidden lines are not drawn. Cache key: the axis
+            // point, its direction and the side (they change the shape of the result), the conventions of the assembly.
+            ho.hidden = false;
+            const ViewFrame& f = frames[v.id];
+            const SectionParts parts = sectionParts(model, -1.0 * f.toward);
+            std::uint64_t key = 1469598103934665603ull;
+            key = fnv(key, &model.contentHash, sizeof model.contentHash);
+            const std::uint64_t ph = viewParametersHash(f, ho);
+            key = fnv(key, &ph, sizeof ph);
+            const int tag = 0x48;  // 'H': half section
+            key = fnv(key, &tag, sizeof tag);
+            for (const double c : {v.halfSection->point.x, v.halfSection->point.y, v.halfSection->point.z}) key = fnvDouble(key, c);
+            const int hz = v.halfSection->horizontal ? 1 : 0, fl = v.halfSection->flip ? 1 : 0;
+            key = fnv(key, &hz, sizeof hz);
+            key = fnv(key, &fl, sizeof fl);
+            for (bool k : parts.keepWhole) key = fnv(key, &k, sizeof k);
+            auto it = sectionCache_.find(key);
+            if (it != sectionCache_.end()) {
+                sections[v.id] = it->second;
+                cachedFlag[v.id] = true;
+                ++sectionsCached;
+            } else {
+                auto sec = halfSectionShape(model.shape, f, *v.halfSection, ho, parts);
+                if (!sec) return Error{sec.error().code, "sheet '" + sd.id + "', view '" + v.id + "': " + sec.error().message};
+                auto ptr = std::make_shared<const SectionView>(std::move(sec).value());
+                if (sectionCache_.size() >= 64) sectionCache_.erase(sectionCache_.begin());
+                sectionCache_[key] = ptr;
+                sections[v.id] = ptr;
+                cachedFlag[v.id] = false;
+                ++sectionsComputed;
+            }
+        } else if ((v.kind == ViewKind::Base || v.kind == ViewKind::Projected) && !v.localSections.empty()) {
             // Вид с местными разрезами (ГОСТ 2.305, разд. 6) — кэш документа.
             const ViewFrame& f = frames[v.id];
             const SectionParts parts = sectionParts(model, -1.0 * f.toward);
@@ -385,6 +417,17 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
                 }
                 suppressCenters(cv.centers, hiddenFaces, hiddenEdges);
             }
+        }
+        if (v.halfSection) {
+            // A1e: the boundary of the two halves is the axis of symmetry; an automatic axis on the same line is not drawn twice.
+            const auto axis = halfSectionAxis(frames[v.id], *v.halfSection, projected[v.id].bounds);
+            cv.halfSectionAxis = axis;
+            const double tol = 1e-3;
+            const bool vertical = !v.halfSection->horizontal;
+            std::erase_if(cv.centers.axes, [&](const AxisLine& a) {
+                return vertical ? (std::abs(a.a.x - axis.first.x) < tol && std::abs(a.b.x - axis.first.x) < tol)
+                                : (std::abs(a.a.y - axis.first.y) < tol && std::abs(a.b.y - axis.first.y) < tol);
+            });
         }
         // Условная резьба модели (ГОСТ 2.311): ортогональные виды и разрезы; аксонометрия
         // (ГОСТ 2.317) — эллипс наружного диаметра; выносной элемент — изображение резьбы

@@ -425,3 +425,103 @@ describe('extracted, overlaid and turned sections', () => {
     }
   });
 });
+
+// Half view and half section (A1e, format v9: ViewSpec.halfSection). The front view of the bracket looks along +Y; the plane y = 0 through
+// the axis of symmetry of the part (y -15...15) is the cutting plane. References are identities that do not depend on the fixture's details:
+// an axis at the left edge of the part (x = 0) cuts away the quarter x > 0, y < 0 - the whole figure of the plane y = 0 lies in it, so the
+// half section is the full section; the two halves of an axis in the middle of the base (x = hx = 40) add up to the full section.
+describe('half view and half section', () => {
+  const viewOf = (d, id) => sheetOf(d).views.find((v) => v.id === id);
+  const frontFrame = { toward: [0, -1, 0], right: [1, 0, 0] };
+  // The front view F (the half section is made on it) and the top view T that marks the plane y = 0 of the reference sections.
+  function withFront() {
+    const d = kernel.createFromPart(partJson, { properties: PROPS });
+    const F = d.addView('S1', { kind: 'base', standard: 'front' });
+    const T = d.addView('S1', { kind: 'projected', standard: 'top' });
+    return { d, F, T };
+  }
+  const near = (a, b, tol = 1e-6) => Math.abs(a - b) < tol * Math.max(1, Math.abs(b));
+
+  test('the section at the edge is the full section, the two halves add up to it, and the description and the letter', () => {
+    const { d, F, T } = withFront();
+    try {
+      assert.equal(viewOf(d, F).halfSection, null);
+      assert.equal(viewOf(d, F).letter, undefined, 'a base view has no letter');
+      const full = d.addView('S1', { kind: 'section', parent: T, markView: T, planePoint: [0, 0, 0], ...frontFrame });
+      const fullArea = viewOf(d, full).sectionAreaMm2;
+      assert.equal(viewOf(d, full).letter, 'А', 'the designation letter of a section is in the description');
+      d.setView('S1', F, { halfSection: { point: [0, 0, 0] } });
+      assert.deepEqual(viewOf(d, F).halfSection, { point: [0, 0, 0], horizontal: false, flip: false });
+      assert.ok(near(viewOf(d, F).sectionAreaMm2, fullArea), `${viewOf(d, F).sectionAreaMm2} vs ${fullArea}`);
+      assert.ok(near(viewOf(d, F).hatchedAreaMm2, fullArea));
+      d.setView('S1', F, { halfSection: { point: [40, 0, 0] } });
+      const right = viewOf(d, F).sectionAreaMm2;
+      assert.ok(right > 0 && right < fullArea);
+      d.setView('S1', F, { halfSection: { point: [40, 0, 0], flip: true } });
+      const left = viewOf(d, F).sectionAreaMm2;
+      assert.ok(near(left + right, fullArea), `${left} + ${right} vs ${fullArea}`);
+      d.setView('S1', F, { halfSection: { point: [40, 0, 0], flip: true, horizontal: true } });
+      assert.equal(viewOf(d, F).halfSection.horizontal, true);
+      d.undo();
+      assert.equal(viewOf(d, F).halfSection.horizontal, false, 'undo');
+      // Saved only when set; the flags at their defaults are not written; read back; null switches it off.
+      const saved = JSON.parse(Buffer.from(d.save()).toString('utf8'));
+      const sv = saved.sheets[0].views.find((v) => v.id === F);
+      assert.deepEqual(sv.halfSection, { point: [40, 0, 0], flip: true });
+      const back = kernel.load(d.save(), partJson).drawing;
+      try {
+        assert.deepEqual(sheetOf(back).views.find((v) => v.id === F).halfSection, { point: [40, 0, 0], horizontal: false, flip: true });
+      } finally {
+        back.dispose();
+      }
+      d.setView('S1', F, { halfSection: null });
+      assert.equal(viewOf(d, F).halfSection, null);
+      assert.equal('halfSection' in JSON.parse(Buffer.from(d.save()).toString('utf8')).sheets[0].views[0], false);
+    } finally {
+      d.dispose();
+    }
+  });
+
+  // Number of LINE entities of a DXF text on a layer.
+  const linesOn = (dxfText, layer) => {
+    const dxf = dxfText.split(/\r?\n/);
+    let n = 0;
+    for (let i = 0; i + 1 < dxf.length; i++) {
+      if (dxf[i].trim() !== '0' || dxf[i + 1].trim() !== 'LINE') continue;
+      for (let j = i + 2; j + 1 < dxf.length && dxf[j].trim() !== '0'; j += 2) if (dxf[j].trim() === '8' && dxf[j + 1].trim() === layer) n += 1;
+    }
+    return n;
+  };
+
+  test('exported sheets carry the halves: no hidden lines, the hatching only on the section half', () => {
+    const { d, F } = withFront();
+    try {
+      const whole = Buffer.from(d.exportSheet('S1', 'dxf')).toString('utf8');
+      d.setView('S1', F, { halfSection: { point: [40, 0, 0] } });
+      const half = Buffer.from(d.exportSheet('S1', 'dxf')).toString('utf8');
+      assert.ok(linesOn(whole, 'HIDDEN') > 0, 'the whole view has hidden lines (the hole)');
+      assert.equal(linesOn(half, 'HIDDEN'), 0, 'no hidden lines in a half section');
+      assert.equal(linesOn(whole, 'HATCH'), 0);
+      assert.ok(linesOn(half, 'HATCH') > 0, 'the section half is hatched');
+      assert.match(Buffer.from(d.exportSheet('S1', 'svg')).toString('utf8'), /<svg/);
+      assert.equal(Buffer.from(d.exportSheet('S1', 'pdf')).subarray(0, 5).toString('latin1'), '%PDF-');
+    } finally {
+      d.dispose();
+    }
+  });
+
+  test('the errors are refused: a section view, a bad object, an axis that misses the model on that side', () => {
+    const { d, F, T } = withFront();
+    try {
+      const S = d.addView('S1', { kind: 'section', parent: T, markView: T, planePoint: [0, 0, 0], ...frontFrame });
+      kernelError(() => d.setView('S1', S, { halfSection: { point: [10, 0, 0] } }), 'InvalidInput');
+      kernelError(() => d.setView('S1', F, { halfSection: 5 }), 'InvalidInput');
+      kernelError(() => d.setView('S1', F, { halfSection: { horizontal: true } }), 'InvalidInput');
+      kernelError(() => d.setView('S1', F, { halfSection: { point: [0, 0, 0], flip: true } }), 'InvalidInput');
+      assert.equal(viewOf(d, F).halfSection, null, 'a refused change leaves the view whole');
+      kernelError(() => d.addView('S1', { kind: 'axonometric', halfSection: { point: [0, 0, 0] } }), 'InvalidInput');
+    } finally {
+      d.dispose();
+    }
+  });
+});

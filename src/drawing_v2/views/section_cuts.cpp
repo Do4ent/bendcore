@@ -599,6 +599,35 @@ Result<SectionView> stripSection(const kernel::Shape& shape, const ViewFrame& fr
 
 }  // namespace detail
 
+// A1e: a quarter of the body is cut out (see QuarterCut). The box spans a in [0, L], b in [0, L] and the edge direction
+// b x a in [-L, L] around the edge point; its ZMin face lies in the plane b = 0 (the section), its XMin face in the plane a = 0.
+Result<SectionView> quarterSection(const kernel::Shape& shape, const ViewFrame& frame, const QuarterCut& quarter, SectionKind kind,
+                                   const HlrOptions& options, const SectionParts& parts) {
+    using R = Result<SectionView>;
+    if (shape.isNull()) return R::failure(ErrorCode::InvalidInput, "quarter: shape is null");
+    if (!(length(quarter.a) > 1e-12) || !(length(quarter.b) > 1e-12) || !std::isfinite(length(quarter.edgePoint)))
+        return R::failure(ErrorCode::InvalidInput, "quarter: invalid tool");
+    const Vec3 a = unit3(quarter.a), b = unit3(quarter.b);
+    if (std::abs(dot(a, b)) > 1e-9) return R::failure(ErrorCode::InvalidInput, "quarter: the two directions must be perpendicular");
+    auto ext = extentOf(shape, quarter.edgePoint);
+    if (!ext) return ext.error();
+    const double L = ext.value().L;
+    try {
+        const Vec3 e = cross(b, a);
+        const gp_Ax2 ax(pnt(quarter.edgePoint - L * e), dir(b), dir(a));
+        BRepPrimAPI_MakeBox mb(ax, L, 2 * L, L);
+        mb.Build();
+        CutSpec spec;
+        CutTool tool{mb.Shape(), {mb.BottomFace()}, {}};
+        if (quarter.wallIsSection) tool.sectionFaces.push_back(mb.BackFace());
+        else tool.wallFaces.push_back(mb.BackFace());
+        spec.tools.push_back(std::move(tool));
+        return cutAndProject(shape, frame, spec, kind, options, parts);
+    } catch (const Standard_Failure& f) {
+        return R::failure(ErrorCode::OperationFailed, std::string("quarter: OCCT failure: ") + f.what());
+    }
+}
+
 Result<double> frontExtent(const kernel::Shape& shape, const ViewFrame& frame) {
     using R = Result<double>;
     if (shape.isNull()) return R::failure(ErrorCode::InvalidInput, "front extent: shape is null");

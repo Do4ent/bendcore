@@ -82,7 +82,7 @@ Status DrawingDocument::updateAutoPositions(UpdateCtx& u, SheetCtx& c) {
             double bestDist = 1e300;
             for (std::size_t vi = 0; vi < cs.views.size(); ++vi) {
                 const ComputedView& v = cs.views[vi];
-                const bool isSection = v.kind == ViewKind::Section || !v.def.localSections.empty();
+                const bool isSection = v.kind == ViewKind::Section || !v.def.localSections.empty() || v.def.halfSection.has_value();
                 if (!isSection || !shown[vi].count(def)) continue;
                 const Box2 b = v.sheetView.sheetBounds();
                 const double d = std::hypot(0.5 * (b.minX + b.maxX) - fc.x, 0.5 * (b.minY + b.maxY) - fc.y);

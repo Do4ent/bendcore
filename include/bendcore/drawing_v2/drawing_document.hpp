@@ -377,6 +377,10 @@ struct ViewDef {
     // frame round the sight; the figure keeps its area, the sign "turned" (GOST 2.305, rotation sign) stands beside the label of an
     // extracted section. Excludes sectionPath and side (a turned picture is not in projection relation).
     double sectionRotation = 0.0;
+    // Base/Projected (A1e, format v9; docs/drawing/SECTIONS_LEVEL2.md, section 10): half view and half section - the part on one side
+    // of the axis of symmetry is shown cut (the quarter of the body in front of the plane through the axis is removed), the other
+    // half shows the outside; hidden lines are not drawn, the axis is a thin chain line. Excludes localSections and hidden lines.
+    std::optional<views::HalfSection> halfSection;
     // Base/Projected: местные разрезы (ГОСТ 2.305, разд. 6) — замкнутые области в координатах
     // этого вида (мм модели) и глубина от ближайшей к наблюдателю точки модели.
     std::vector<views::LocalSection> localSections;
@@ -730,6 +734,9 @@ struct ComputedView {
     std::string label;  // «А–А», «Б (4:1)»; пусто — без надписи
     std::string letter;
     views::CenterGeometry centers;
+    // A1e: the axis of a half section as a segment in the coordinates of the view (the boundary of the two halves), drawn as a thin
+    // chain line; the automatic axis that lies on it is dropped from `centers`.
+    std::optional<std::pair<Point2, Point2>> halfSectionAxis;
     std::vector<annotations::ThreadImage> threads;  // резьбы ГОСТ 2.311 на виде
     std::vector<modeling::WeldSeam> welds;          // швы на виде: выноски строятся при выводе (проекция точки шва)
     std::vector<annotations::GearImage> gears;      // зубчатые венцы ГОСТ 2.402 на виде

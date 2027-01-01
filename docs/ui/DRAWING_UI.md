@@ -568,6 +568,15 @@ Enter) и «плоскость под углом» (два щелчка, вто�
 сообщения ядра `kernel.msg.a1s23…a1s32`. Проверки: Jest `tools.test.tsx`, узловой `tests/wasm/drawing_sections.test.mjs` («broken section»),
 Playwright `tests/e2e-drawing/sections_level2.spec.ts`.
 
+### Половина вида и половина разреза (формат v9, A1e)
+
+Панель выбранного основного или проекционного вида без местных разрезов: флажок `view-half-section` (`setView(..., {halfSection: {point}})`
+или `{halfSection: null}`; точка — середина изображения вида в плоскости через начало координат модели, как у инструментов разреза),
+выбор оси `view-half-axis` (`vertical`/`horizontal`) и флажок `view-half-flip` (сторона разреза). Отдельного инструмента на ленте нет.
+Тексты: `drawing.halfSection*`, `drawing.halfAxis*`, `drawing.halfFlip*`, `drawing.done.halfSection|halfSectionOff`; сообщения ядра
+`kernel.msg.a1s35`…`a1s38`. Проверки: узловой `tests/wasm/drawing_sections.test.mjs` («half view and half section»), Playwright
+`tests/e2e-drawing/sections_level2.spec.ts` («half view and half section»).
+
 ### Вынесенное, наложенное и повёрнутое сечение (формат v9, A1d)
 
 Инструмент «Разрез»: поле «Изображение» (`section-figure`: «разрез», «сечение вынесенное», «сечение наложенное») и «Поворот, °»
