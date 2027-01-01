@@ -469,7 +469,7 @@ describe('sketch ribbon', () => {
       'tool-select', 'tool-line', 'tool-centerline', 'tool-rectangle', 'tool-rectangle-center', 'tool-rectangle-3', 'tool-rectangle-3-center',
       'tool-parallelogram', 'tool-slot', 'tool-slot-ends', 'tool-slot-arc-3', 'tool-slot-arc', 'tool-circle', 'tool-circle-3', 'tool-arc', 'tool-arc-3',
       'tool-arc-tangent', 'tool-ellipse', 'tool-elliptical-arc', 'tool-spline', 'tool-spline-fit', 'tool-conic', 'tool-parabola', 'tool-polygon',
-      'tool-point', 'tool-text',
+      'tool-point', 'tool-text', 'tool-equation-curve',
     ]);
     expect(ids(group(r, 'sketchEdit', 'edit'))).toEqual(['tool-trim', 'tool-extend', 'tool-split', 'tool-fillet', 'tool-chamfer', 'sketch-cmd-construction']);
     expect(ids(group(r, 'sketchEdit', 'copy'))).toEqual(['sketch-cmd-offset', 'sketch-cmd-mirror', 'sketch-cmd-linear', 'sketch-cmd-circular', 'sketch-cmd-dynamic-mirror']);
@@ -564,6 +564,18 @@ describe('sketch ribbon', () => {
     idle.find((c) => c.testId === 'sketch-repair')!.onClick!();
     open.find((c) => c.testId === 'sketch-modify')!.onClick!();
     expect(setWholePanel.mock.calls).toEqual([['repair'], ['modify']]);
+  });
+
+  test('equation curve: the button of the group "Рисование" is pressed while its panel is open and opens the panel', () => {
+    const setWholePanel = jest.fn();
+    const actions = { setTool: noop, exit: noop, cancel: noop, undo: noop, fit: noop, openDxf: noop, autoConstrain: noop, autoDimension: noop, makeBlock: noop, explodeBlock: noop, setEditCommand: noop, toggleConstruction: noop, toggleDynamicMirror: noop, setRelationPanel: noop, mergePoints: noop, toggleCheck: noop, setWholePanel, modes: () => null };
+    const state = { tool: 'select' as const, canUndo: false, dxfOpen: false };
+    const idle = allCommands(sketchRibbon(t, state, actions)).find((c) => c.testId === 'tool-equation-curve')!;
+    expect(idle).toMatchObject({ active: false, icon: 'sketch-equation', label: 'Кривая по уравнению' });
+    const open = allCommands(sketchRibbon(t, { ...state, wholePanel: 'equation' }, actions)).find((c) => c.testId === 'tool-equation-curve')!;
+    expect(open).toMatchObject({ active: true, className: 'sk-active' });
+    idle.onClick!();
+    expect(setWholePanel.mock.calls).toEqual([['equation']]);
   });
 
   test('constraint icons', () => {

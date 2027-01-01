@@ -34,6 +34,7 @@
 #include <bendcore/modeling/sketch_auto.hpp>
 #include <bendcore/modeling/sketch_blocks.hpp>
 #include <bendcore/modeling/sketch_derived.hpp>
+#include <bendcore/modeling/sketch_equation.hpp>
 #include <bendcore/modeling/naming.hpp>
 #include <bendcore/modeling/sketch_system.hpp>
 #include <bendcore/modeling/sketch_tools.hpp>
@@ -1139,6 +1140,62 @@ val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
             return success(o);
         }
 
+        // Curve by an equation: samples the curve into fixed points and one spline through them (data-level tool).
+        if (name == "equation-curve") {
+            m::EquationCurveInput in;
+            const std::string mode = requireString(tool["mode"], "tool.mode");
+            if (mode == "cartesian") {
+                in.mode = m::EquationMode::Cartesian;
+                in.y = requireString(tool["y"], "tool.y");
+            } else if (mode == "parametric") {
+                in.mode = m::EquationMode::Parametric;
+                in.x = requireString(tool["x"], "tool.x");
+                in.y = requireString(tool["y"], "tool.y");
+            } else if (mode == "polar") {
+                in.mode = m::EquationMode::Polar;
+                in.r = requireString(tool["r"], "tool.r");
+            } else {
+                throw InputError("tool.mode must be 'cartesian', 'parametric' or 'polar'");
+            }
+            // The limits are numbers or expressions of the document variables (evaluated once).
+            auto limit = [&](const char* field) {
+                const val v = tool[field];
+                if (v.isString()) return evaluate(doc, v.as<std::string>(), std::string("tool.") + field);
+                return numberArg(tool, field);
+            };
+            in.t0 = limit("t0");
+            in.t1 = limit("t1");
+            if (present(tool["tolerance"])) in.tolerance = numberArg(tool, "tolerance");
+            if (present(tool["segments"])) in.segments = requireInt(tool["segments"], "tool.segments");
+            in.closed = optionalBool(tool, "closed", false, "tool");
+            for (const auto& [vname, expr] : doc.variables()) {
+                auto v = doc.variableValue(vname);
+                if (v) in.variables[vname] = v.value();
+            }
+            auto er = m::addEquationCurve(data, in);
+            if (!er) return failure(er.error());
+            const m::SketchEquationResult& res = er.value();
+            val o = val::object();
+            o.set("sketch", toJs(res.data));
+            val created = val::array(), points = val::array();
+            created.call<void>("push", static_cast<double>(res.curve));
+            if (res.closingLine != 0) created.call<void>("push", static_cast<double>(res.closingLine));
+            for (int p : res.points) points.call<void>("push", p);
+            o.set("created", created);
+            o.set("modified", val::array());
+            o.set("removed", val::array());
+            o.set("points", points);
+            o.set("constraints", val::array());
+            val eq = val::object();
+            eq.set("mode", std::string(m::toString(in.mode)));
+            eq.set("segments", res.sample.segments);
+            eq.set("deviation", res.sample.deviation);
+            eq.set("length", res.sample.length);
+            eq.set("closed", res.sample.closedByCurve ? std::string("curve") : res.closingLine != 0 ? std::string("line") : std::string("none"));
+            o.set("equation", eq);
+            return success(o);
+        }
+
         m::BoundSketch& bs = b.bs;
         // Points and entities the automatic tools leave alone: poles of splines through points,
         // points and curves of blocks and derived curves.
@@ -1376,7 +1433,7 @@ val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
         } else {
             throw InputError("unknown tool '" + name +
                              "' (trim, extend, split, offset, mirror, linear-pattern, circular-pattern, fillet, chamfer, polygon, "
-                             "move, copy, rotate, scale, stretch, merge-points, repair-sketch, auto-constrain, auto-dimension, make-block, insert-block, explode-block)");
+                             "move, copy, rotate, scale, stretch, merge-points, repair-sketch, equation-curve, auto-constrain, auto-dimension, make-block, insert-block, explode-block)");
         }
         if (!r) return failure(r.error());
         Converted c;

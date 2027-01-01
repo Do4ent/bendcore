@@ -369,6 +369,25 @@ export type SketchTool =
    * `tolerance` (mm, 1e-6 ... 1): default 1e-3 of the sketch size, at most 0.1. Errors: tolerance out of range, remaining
    * constraints that disagree after the gaps are closed (the sketch is not changed). */
   | { name: 'repair-sketch'; tolerance?: number; dropDegenerate?: boolean; mergeDuplicates?: boolean; closeGaps?: boolean }
+  /** Curve by an equation: y = f(x) over [t0, t1] ('cartesian', parameter `x`), x(t) and y(t) ('parametric') or r(t) with t the angle in
+   * degrees ('polar'), written as fixed points and one spline through them. The expressions use the formula language (trigonometry in
+   * degrees, `pi`, variables of the document whose values are taken once); `t0`, `t1` are numbers or expressions. `tolerance` (mm,
+   * at least 1e-6, default 0.01) bounds the distance between the curve and the spline; the number of segments doubles from
+   * `segments` (4...256, default 32) up to 256. `closed`: an open curve is closed by a line, a curve whose ends meet becomes one closed
+   * spline. The equation is not stored: only the points and the spline are. Errors: unparsable or unsafe expression (length, nesting,
+   * characters, names), t1 <= t0, a value that is not finite, a curve that stands still, the tolerance that 256 segments cannot reach. */
+  | {
+      name: 'equation-curve';
+      mode: 'cartesian' | 'parametric' | 'polar';
+      x?: string;
+      y?: string;
+      r?: string;
+      t0: number | string;
+      t1: number | string;
+      tolerance?: number;
+      segments?: number;
+      closed?: boolean;
+    }
   | { name: 'fillet'; a: number; b: number; radius: number }
   | { name: 'chamfer'; a: number; b: number; d1: number; d2: number }
   /** regular polygon about a construction circle; inscribed: radius = circumradius, rotation = angle of the first vertex;
@@ -407,6 +426,20 @@ export interface SketchEditOutcome {
   droppedConstraints?: number;
   /** repair-sketch: what was repaired and what is left */
   repair?: SketchRepairReport;
+  /** equation-curve: the sampling that was written */
+  equation?: SketchEquationReport;
+}
+
+export interface SketchEquationReport {
+  mode: 'cartesian' | 'parametric' | 'polar';
+  /** segments of the final sampling (the spline passes through segments + 1 points, one less when it closes on itself) */
+  segments: number;
+  /** largest checked distance between the analytic curve and the spline, mm */
+  deviation: number;
+  /** length of the spline, mm */
+  length: number;
+  /** 'curve': the ends met and the spline is closed on itself; 'line': a line closes the open curve; 'none': left open */
+  closed: 'curve' | 'line' | 'none';
 }
 
 export interface SketchRepairReport {

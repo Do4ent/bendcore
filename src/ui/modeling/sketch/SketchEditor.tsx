@@ -18,6 +18,7 @@ import type {
   SketchData,
   SketchSolution,
   SketchEditOutcome,
+  SketchEquationReport,
   SketchRepairReport,
   SketchSolvedCurve,
   SketchTool,
@@ -27,6 +28,9 @@ import { LatestRunner } from '../../worker/latestRunner';
 import SketchCanvas from './SketchCanvas';
 import ConstraintProposals from './ConstraintProposals';
 import { CHECK_FEATURES, checkSketchForFeature } from './sketchCheck';
+import { EquationPanel, reportText as equationReportText } from './SketchEquationPanel';
+import { buildEquationTool } from './sketchEquation';
+import type { EquationInput } from './sketchEquation';
 import { ModifyPanel, RepairPanel } from './SketchWholePanels';
 import { applyTools, buildModifyTools, buildRepairTool, modifyInputOf } from './sketchWhole';
 import type { ModifyFields, RepairInput } from './sketchWhole';
@@ -104,7 +108,7 @@ const isDrawTool = (t: EditorTool): t is DrawTool => (DRAW_TOOLS as string[]).in
 const SLOT_TOOLS: EditorTool[] = ['slot', 'slot-ends', 'slot-arc-3', 'slot-arc'];
 const isKernelDrawTool = (t: EditorTool): t is KernelDrawTool => t === 'polygon';
 /** Tools that add constraints or dimensions to the same data (numbers of the old ones do not change). */
-const isAutomatic = (spec: SketchTool): boolean => spec.name === 'auto-constrain' || spec.name === 'auto-dimension' || spec.name === 'merge-points';
+const isAutomatic = (spec: SketchTool): boolean => spec.name === 'auto-constrain' || spec.name === 'auto-dimension' || spec.name === 'merge-points' || spec.name === 'equation-curve';
 
 /** Captions sketch.tool.<tool> and hints sketch.hint.<tool> of the tools other than drawing. */
 
@@ -267,8 +271,10 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
   const [checkAxis, setCheckAxis] = useState<number | null | undefined>(undefined);
   const [checkIssues, setCheckIssues] = useState<CheckIssue[] | null>(null);
   // Ribbon group "Эскиз целиком": the open panel (repair, modify) and the report of the last repair.
-  const [wholePanel, setWholePanel] = useState<'repair' | 'modify' | null>(null);
+  // The command "Кривая по уравнению" (group "Рисование") opens its panel in the same slot ('equation').
+  const [wholePanel, setWholePanel] = useState<'repair' | 'modify' | 'equation' | null>(null);
   const [repairReport, setRepairReport] = useState<SketchRepairReport | null>(null);
+  const [equationReport, setEquationReport] = useState<SketchEquationReport | null>(null);
   const [params, setParams] = useState({
     filletRadius: '5',
     xfDx: '10',
@@ -717,6 +723,20 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
         setMessage(errorText(e));
         return false;
       }
+    });
+  };
+
+  /** Panel "Кривая по уравнению": the kernel tool equation-curve writes the points and the spline; the report goes to the message and the panel. */
+  const runEquation = (input: EquationInput) => {
+    const built = buildEquationTool(input);
+    if ('error' in built) {
+      setMessage(t(built.error as MessageKey, built.values));
+      return;
+    }
+    void runTool(built.tool, (out) => {
+      const rep = out.equation ?? null;
+      setEquationReport(rep);
+      return rep ? equationReportText(t, rep) : null;
     });
   };
 
@@ -1329,6 +1349,7 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
       setWholePanel: (panel) => {
         setTool('select');
         setRepairReport(null);
+        setEquationReport(null);
         setWholePanel(wholePanel === panel ? null : panel);
       },
       toggleCheck: () => {
@@ -2024,6 +2045,8 @@ const SketchEditor: React.FC<SketchEditorProps> = ({ doc, kernel, featureId, bod
           />
         )}
         {wholePanel === 'modify' && <ModifyPanel t={t} onApply={applyModify} onClose={() => setWholePanel(null)} />}
+
+        {wholePanel === 'equation' && <EquationPanel t={t} report={equationReport} onRun={runEquation} onClose={() => setWholePanel(null)} />}
 
         {relationPanel !== null && tool === 'select' && (
           <fieldset className="pm-group sk-tools" data-testid="sketch-relation-panel" data-mode={relationPanel}>

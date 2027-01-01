@@ -326,3 +326,21 @@ describe('conflict of the remaining sketch constraints (one template, the hint i
     expect(localizeKernelMessage(tRu, 'InvalidInput', unknown).text).toBeNull();
   });
 });
+
+describe('curve by an equation in a sketch (E5a)', () => {
+  const cases: [string, string, string][] = [
+    ['equation y(x) cannot be parsed: Unexpected tokens at end of formula', 'Уравнение y(x) не разобрано: Unexpected tokens at end of formula', 'eqParse'],
+    ["equation y(x): unknown name 'k' (the parameter is x)", 'Уравнение y(x): неизвестное имя «k» (параметр — x; допустимы pi и переменные документа)', 'eqUnknown'],
+    ['equation y(x) at x = -1 is not finite', 'Уравнение y(x) при x = -1 не даёт конечного значения', 'eqNotFinite'],
+    ['equation y(x) at x = 0: Division by zero', 'Уравнение y(x) при x = 0 не вычисляется: Division by zero', 'eqFails'],
+    ['the curve cannot be approximated within 1e-06 mm by 256 segments: the best deviation is 0.0123 mm', 'Кривую нельзя приблизить с допуском 1e-06 мм отрезками числом до 256: лучшее отклонение 0.0123 мм; увеличьте допуск или сузьте диапазон', 'eqApprox'],
+    ['the parameter range must satisfy t0 < t1, got [5, 1]', 'Диапазон параметра должен удовлетворять t0 < t1, задано [5, 1]', 'eqOrder'],
+    ['equation y(x) is longer than 512 characters', 'Уравнение y(x) длиннее 512 символов', 'eqLong'],
+  ];
+  test.each(cases)('%s', (original, russian, template) => {
+    const ruText = localizeKernelMessage(tRu, 'InvalidInput', original);
+    expect(ruText.template).toBe(template);
+    expect(ruText.text).toBe(russian);
+    expect(localizeKernelMessage(tEn, 'InvalidInput', original).text).toBe(original);
+  });
+});
