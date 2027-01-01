@@ -90,6 +90,11 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/modeling_document.test.mjs"
             --module "${BENDCORE_WASM_MODELING_OUT}")
   set_tests_properties(wasm_modeling_document PROPERTIES TIMEOUT 600)
+  # Sheet metal SM-1: tab, unfold and fold with a choice of bends, no bends (docs/modeling/SHEET_METAL_SM1.md).
+  add_test(NAME wasm_modeling_sheet_sm1
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/modeling_sheet_sm1.test.mjs"
+            --module "${BENDCORE_WASM_MODELING_OUT}")
+  set_tests_properties(wasm_modeling_sheet_sm1 PROPERTIES TIMEOUT 600)
   # Materials of the user and project levels (F5a, docs/kernel/ANALYSIS.md, section 1).
   add_test(NAME wasm_modeling_material_library
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_MODELING_ROOT}/tests/wasm/material_library.test.mjs"

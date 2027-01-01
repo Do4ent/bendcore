@@ -15,6 +15,7 @@ declare global {
         properties: { volume: number | null } | null;
       };
       idle(): Promise<void>;
+      worldToClient(x: number, y: number, z: number): { x: number; y: number };
     };
   }
 }
@@ -137,4 +138,83 @@ test('angle bracket: settings, base flange, flat pattern, bend table, DXF', asyn
   await expect
     .poll(async () => ((await state(page)).properties?.volume ?? 0) / (L5 * depth * s))
     .toBeCloseTo(1, 6);
+});
+
+async function sheetSettings(page: Page, s: number, R: number, K: number) {
+  await page.getByTestId('sheet-enable').click();
+  await page.getByTestId('sheet-thickness').fill(String(s));
+  await page.getByTestId('sheet-thickness').press('Enter');
+  await page.getByTestId('sheet-radius').fill(String(R));
+  await page.getByTestId('sheet-radius').press('Enter');
+  await page.getByTestId('sheet-kFactor').fill(String(K));
+  await page.getByTestId('sheet-kFactor').press('Enter');
+  await expect(page.getByTestId('var-KFactor')).toBeVisible();
+}
+
+async function expectVolume(page: Page, volume: number) {
+  await expect.poll(async () => ((await state(page)).properties?.volume ?? 0) / volume).toBeCloseTo(1, 6);
+}
+
+// SM-1: unfold of all the bends of a U channel, fold of the listed bend only. The volume is a hand
+// formula: straight parts s * depth * (25 + 40 + 25) + the neutral strip of the flat bend + the sector
+// of the bend that is folded.
+test('channel: fold of the listed bend (the bends option of the Fold panel)', async ({ page }) => {
+  const s = 2;
+  const R = 3;
+  const K = 0.44;
+  const depth = 30;
+  await sheetSettings(page, s, R, K);
+  await openPanel(page, 'Sketch');
+  await page.getByTestId('sketch-kind').selectOption('path');
+  await page.getByTestId('sketch-path').fill('0; 30\n0; 0\n50; 0\n50; 30');
+  const sketch = await previewAndOk(page);
+  await page.getByTestId('ribbon-tab-features').click();
+  await openPanel(page, 'SheetBaseFlange');
+  await page.getByTestId('link-sketch').selectOption(sketch);
+  await page.getByTestId('param-depth').fill(String(depth));
+  await page.getByTestId('option-side').selectOption('left');
+  await previewAndOk(page);
+  const BA = (Math.PI * (R + K * s) * 90) / 180;
+  const straight = 2 * (30 - (R + s)) + (50 - 2 * (R + s));
+  const sector = depth * (Math.PI / 4) * ((R + s) ** 2 - R ** 2);
+  await expectVolume(page, depth * s * straight + 2 * sector);
+  await openPanel(page, 'SheetUnfold');
+  const unfold = await previewAndOk(page);
+  await expectVolume(page, depth * s * (straight + 2 * BA));
+  await openPanel(page, 'SheetFold');
+  await page.getByTestId('link-unfold').selectOption(unfold);
+  await page.getByTestId('option-bends').fill('B1');
+  await previewAndOk(page);
+  await expectVolume(page, depth * s * (straight + BA) + sector);
+  expect((await state(page)).features.map((f) => f.state)).toEqual(['ok', 'ok', 'ok', 'ok']);
+});
+
+// SM-1: tab on a plate, picked by a click on the face; the volume is plate + tab.
+test('plate: tab flush with the top face, picked in the viewport', async ({ page }) => {
+  const s = 2;
+  await sheetSettings(page, s, 3, 0.44);
+  await openPanel(page, 'Sketch');
+  for (const [id, v] of Object.entries({ 'sketch-x': 0, 'sketch-y': 0, 'sketch-width': 100, 'sketch-height': 60 })) {
+    await page.getByTestId(id).fill(String(v));
+  }
+  const plate = await previewAndOk(page);
+  await openPanel(page, 'Sketch');
+  for (const [id, v] of Object.entries({ 'sketch-x': 100, 'sketch-y': 10, 'sketch-width': 20, 'sketch-height': 20 })) {
+    await page.getByTestId(id).fill(String(v));
+  }
+  const tabSketch = await previewAndOk(page);
+  await page.getByTestId('ribbon-tab-features').click();
+  await openPanel(page, 'SheetBaseFlange');
+  await page.getByTestId('link-sketch').selectOption(plate);
+  await previewAndOk(page);
+  await expectVolume(page, 100 * 60 * s);
+  await openPanel(page, 'SheetTab');
+  await page.getByTestId('link-sketch').selectOption(tabSketch);
+  await expect(page.getByTestId('kernel-viewport')).toHaveAttribute('data-pick-mode', 'face');
+  await expect(page.getByTestId('kernel-viewport')).toHaveAttribute('data-frames', /[1-9]/);
+  const p = await page.evaluate(([a, b, c]) => window.bendcorePartModeler!.worldToClient(a, b, c), [50, 30, s]);
+  await page.mouse.click(p.x, p.y);
+  await expect.poll(async () => ((await state(page)) as { panel?: { picks: Record<string, string[]> } }).panel?.picks.face?.length ?? 0).toBeGreaterThan(0);
+  await previewAndOk(page);
+  await expectVolume(page, 100 * 60 * s + 20 * 20 * s);
 });
