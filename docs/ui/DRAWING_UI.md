@@ -249,6 +249,12 @@ JS-интерфейс: `addSectionHatch(sheet, view, spec)`, `setSectionHatch(sh
 `sheetFormats.test.ts`, `icons.test.ts`, узловой `tests/wasm/drawing_sections.test.mjs`, Playwright
 `tests/e2e-drawing/sections_level2.spec.ts`.
 
+**Свободная геометрия листа (W2-2, формат `kFmtSheetShapes`; `docs/drawing/SHEET_GEOMETRY.md`).** JS-интерфейс: `addSheetShape(sheet, {id?, kind:
+'line' | 'circle' | 'arc' | 'polyline', view?, points, closed?, lineType?, layer?})` (точка — `{at: [x, y]}` в мм листа или `{edge, end: 'start' | 'end' | 'center',
+offset?}` с привязкой к модели, нужен `view`), `setSheetShape(sheet, id, {lineType?, layer?, closed?, point?: {index, at}})` (переносится только свободная точка),
+удаление — `removeAnnotation`, `describe().sheets[].sheetShapes[]` (`state`, разрешённые `points` в мм листа, `anchored[]`). Ядро — `src/wasm/drawing/sheet_shapes.cpp`;
+проверка — `tests/wasm/drawing_sheet_shapes.test.mjs`. Сообщения ядра — `kernel.msg.w22s*`.
+
 **Таблицы, обозначения отверстий, общие допуски, координатные размеры от начала.** Группа «Таблицы» ленты: «Таблица
 отверстий» (весь вид), «Таблица отверстий по грани» (`tool-holeTable`: первое ребро — грань входа, второе
 необязательное — база координат; кнопка или Enter), «Таблица координат» (`tool-coordinateTable`: первое ребро — начало,
@@ -642,6 +648,26 @@ TEXT × 1; не взято: layer off × 1, paper space × 1)» и предуп�
 (`tool('имя')` в нужной группе) и ключи `drawing.tool.<имя>`, `ribbon.tip.tool.<имя>`, `drawing.help.<имя>`
 в `messages/` (RU и EN); (4) если инструменту нужны параметры — поля в `ToolParams` и `defaultToolParams`;
 (5) тест в `__tests__/tools.test.tsx`. Код страницы не меняется.
+
+### Геометрия листа (W2-2, формат v10)
+
+Вкладка «Обозначения», группа «Геометрия листа»: «Отрезок» (`tool-shapeLine`), «Окружность» (`tool-shapeCircle`), «Дуга» (`tool-shapeArc`),
+«Контур» (`tool-shapePolyline`). Описание фигур и правил ядра — `docs/drawing/SHEET_GEOMETRY.md`.
+
+- Ввод: отрезок — два щелчка; окружность — центр и точка, либо радиус в поле `shape-radius` (мм листа) и один щелчок в центр; дуга — три щелчка
+  (центр, начало, точка на луче конца; дуга идёт против часовой стрелки); контур — вершины щелчками, Enter или кнопка `shape-create` завершают
+  разомкнутый контур (нужно не менее двух точек, иначе подсказка без вызова ядра), щелчок в первую точку при трёх и более вершинах замыкает.
+  Один ввод — один вызов `addSheetShape`, то есть один шаг отмены. Панель: тип линии (`shape-line-type`), слой (`shape-layer`, пусто — `GEOMETRY`),
+  флажок «Привязка к чертежу» (`shape-snap`), «Отменить набор» (`shape-cancel`).
+- Привязка (`snapPoint` в `sheetGeometry.ts`, радиус захвата 8 px экрана): в порядке приоритета — концы отрезков и ломаных и центры окружностей и
+  дуг видимых рёбер; затем квадранты окружностей; затем середины отрезков. Точка у ребра модели (`edgeIndex` не пуст) получает привязку
+  `{edge, end}` и следует за моделью; квадранты и середины — свободные точки. Привязанные и свободные точки одной фигуры допустимы; если
+  привязаны точки разных видов, привязка берётся только для первого найденного вида, остальные точки остаются свободными. Маркер привязки —
+  `data-testid="snap-marker"` (`data-associative="1"` у привязки к модели); набираемый контур показывается с резиновой линией (`shape-rubber`).
+- Правка: в режиме «Выбор» свободные точки имеют ручки `handle-shapePoint-<id>-<индекс>` и переносятся мышью (`setSheetShape`, «Точка фигуры
+  перенесена»); у привязанной точки ручки нет. Список листа: строка `sheet-shape-<id>` (`data-kind`, `data-state`, `data-points`) с кнопкой удаления;
+  потерянная привязка помечается «привязка к модели потеряна».
+- Проверки: `tests/e2e-drawing/sheet_shapes.spec.ts`, `src/ui/drawing/__tests__/tools.test.tsx`, `sheetGeometry.test.ts` (привязка).
 
 ## Изменения модулей чертежа (C++)
 

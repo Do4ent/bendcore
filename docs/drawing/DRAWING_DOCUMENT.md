@@ -26,7 +26,7 @@
 отверстий и зубчатого венца, подложки — описаны реестром `SheetItemKind`
 (`src/drawing_v2/document/items/item_kind.hpp`): по файлу на вид в `items/` (`dimensions.cpp`,
 `roughness.cpp`, `tolerances.cpp`, `datums.cpp`, `balloons.cpp`, `thread_notes.cpp`, `gear_table.cpp`,
-`bend_table.cpp`, `hole_tables.cpp`, `coordinate_tables.cpp`, `hole_notes.cpp`, `underlays.cpp`, `center_items.cpp`, `area_hatch.cpp`) и единственный общий файл `items/registry.cpp` —
+`bend_table.cpp`, `hole_tables.cpp`, `coordinate_tables.cpp`, `hole_notes.cpp`, `underlays.cpp`, `center_items.cpp`, `area_hatch.cpp`, `section_hatches.cpp`, `sheet_shapes.cpp`) и единственный общий файл `items/registry.cpp` —
 список видов и обходы. Запись вида: ключ в объекте листа файла, `toJson`/`fromJson`, `validate`
 (общее пространство id аннотаций листа — `ValidateEnv::annotationIds`), `resolve` (этап обновления:
 `Tables` — до компоновки, `Dimensions`, `Marks`, `Positions`; порядок внутри этапа — `resolveOrder`),
@@ -394,7 +394,8 @@ redo with the model» в `tests/wasm/drawing_document.test.mjs`). Сам док�
 
 ## Формат файла
 
-JSON, `"format": "bendcore-drawing"`, `"version": 9` (`DrawingDocument::kFormatVersion = kFmtSectionsStage`).
+JSON, `"format": "bendcore-drawing"`, `"version"` — `DrawingDocument::kFormatVersion` (наибольшее из `kFmtSectionsStage` и `kFmtSheetShapes`).
+Версия `kFmtSheetShapes` (W2-2, `SHEET_GEOMETRY.md`, разд. «Формат файла») — у листа `sheetShapes` (свободная геометрия листа: отрезок, окружность, дуга, контур; `id`, `view`, `kind`, `points`, `closed`, `lineType`, `layer`); ключ не пишется, если фигур нет; читатель отвечает «sheet shapes need format version N» на ключ в файле старше. Номер присваивается при слиянии; в коде и тестах — только константа.
 Версия 9 — этап A1 «Разрезы и сечения уровня 2» (константа `ser::kFmtSectionsStage`, общий номер этапа; подробности — `SECTIONS_LEVEL2.md`, п. 6): у листа `sectionHatches` (`id`, `view`, `target` `view`/`seed`/`part`, `seed`, `part`, `angle`, `spacing`, `shift`, `material`, `hatched`, `layer`), у вида-разреза `blackenBelow`, `ribsUnhatched` (рёбра и тонкие стенки в продольном разрезе не штрихуются; шаг A1b), `sectionPath` (ломаная секущей линии в координатах вида обозначения, `[[x, y], …]`, две точки — плоскость под углом, три и больше — ломаный разрез) и `sectionFlip` (шаг A1c; исключают `stepPoints` и `side`), `sectionOverlay` (наложенное сечение: `sectionKind` `slice`, без `sectionPath`, `stepPoints`, `side`, `position`, `scale`) и `sectionRotation` (поворот сечения, градусы, |угол| ≤ 360, только `slice`, без `sectionPath` и `side`; шаг A1d) и `ribFaces` (ссылки на боковые грани тонких стенок, выбранные вручную), у основного и проекционного вида `halfSection` (половина вида и половина разреза: `{point: [x, y, z], horizontal?, flip?}`, без `localSections` на том же виде; шаг A1e; ключ не пишется, если половины нет), у основного, проекционного и аксонометрического вида `cutaway` (вырез четверти: `{point: [x, y, z], a: [x, y, z], b: [x, y, z]}`, перпендикулярные направления, обращённые к наблюдателю или лежащие в плоскости вида; без `localSections` и `halfSection` на том же виде; шаг A1f), у элемента `localSections[]` поле `breakStyle` (`"zigzag"` — граница с изломами, `"wavy"` читается, но не пишется; шаг A1f; `localSections` допустимы теперь и у аксонометрического вида и у вида-разреза одной плоскостью), у `areaHatches[]` поле `shift`, материалы `stone`/`ceramic`/`soil`. Писатель не пишет ключи со значениями по умолчанию; читатель отвечает «… needs format version 9» на ключи v9 в файле старше. С этапа W2-4 `sectionHatches[].view` может называть также вид с половиной разреза, вырезом или местным разрезом; номер формата не менялся, сборка до W2-4 отвергает такой файл проверкой «the view … is not a section».
 Версия 8 — ручные осевые линии и штриховка области (константа `ser::kFmtManualCenters`, номер при слиянии назначает проверяющий): у листа `centerItems` (`id`, `view`, `kind`: `mark`/`axisEdges`/`axisPoints`/`pitchCircle`/`free`, `refs`, `free`, `radius`, `layer`) и `areaHatches` (`id`, `view`, `angleDeg`, `seed` `{anchor, dx, dy}` или `loop`, `spacing`, `material`, `layer`), у вида `centerSuppressed` (ссылки на грани и рёбра). Читатель отвечает «… need format version 8» на ключи v7 в файле старше; файл новее `kFormatVersion` отклоняется.
 Версия 5 — размеры уровня 2: типы `chamfer`, `arcLength`, `circleDistance`, `ordinate`, `taper`, `slope` и
@@ -546,6 +547,7 @@ ctest --test-dir build-occt -R drawing_document --output-on-failure
 
 Файлы — `build-occt/drawing_document_out/`. Тесты `tests/drawing_v2/test_drawing_document_*.cpp`:
 
+- `sheet_shapes` — свободная геометрия листа (W2-2, `SHEET_GEOMETRY.md`): эталоны отрезка, окружности, дуг и контура по формулам, привязки к фланцу и следование за `BC`, висячие фигуры, формат и отказ в файле старше, вывод в DXF (свой разбор групповых кодов и ezdxf), PDF, SVG; невидимый слой; проверки отказов `validate`.
 - `parts` — эталонные детали 1–3 `docs/modeling/REFERENCE_PARTS.md` (кронштейн, вал со
   шпоночным пазом, фланец; построение — как в `test_modeling_document_reference_parts`):
   вид спереди, сверху, слева, изометрия, разрез/сечение А–А, 4–6 размеров, шероховатость (у

@@ -16,13 +16,16 @@ import {
   EdgePick,
   Outline,
   SheetTransform,
+  Snap,
   Tool,
   curvePath,
   fitTransform,
   isLevel2PickTool,
+  isShapeTool,
   outlinePath,
   panBy,
   screenToSheet,
+  snapPoint,
   viewAt,
   zoomAt,
 } from './sheetGeometry';
@@ -40,7 +43,9 @@ interface Props {
   onSelectView(view: string | null): void;
   onEdgeClick(pick: EdgePick): void;
   /** Click on the sheet in the detail and section tools: the sheet point and the view under it. */
-  onSheetClick(point: Point, view: PictureView | null): void;
+  onSheetClick(point: Point, view: PictureView | null, snap?: Snap | null): void;
+  /** Shape tools: the clicks snap to the drawing (ends, centres, quadrants, middles). */
+  snapEnabled?: boolean;
   /** Drag of a view: the new centre of the dragged view's bounds, sheet mm. */
   onMoveView(view: string, x: number, y: number): void;
   /** Draggable annotation points (dimension texts, position shelves), sheet mm. */
@@ -52,14 +57,14 @@ interface Props {
 }
 
 export interface Handle {
-  kind: 'dimension' | 'balloon' | 'autoBalloon' | 'centerEnd' | 'hatchVertex';
+  kind: 'dimension' | 'balloon' | 'autoBalloon' | 'centerEnd' | 'hatchVertex' | 'shapePoint';
   /** Dimension or manual position id; automatic position — "<view>-<definition>". */
   id: string;
   at: Point;
   /** Automatic position: its view and part definition (setAutoBalloon). */
   view?: string;
   definition?: number;
-  /** Free axis end (0 or 1) or free hatching vertex: the index of the point. */
+  /** Free axis end (0 or 1), free hatching vertex or free point of a shape: the index of the point. */
   index?: number;
 }
 
@@ -80,6 +85,9 @@ function kernelSvgInner(svg: string): string {
     .replace(/<svg([^>]*?)\swidth="[^"]*"\sheight="[^"]*"/, '<svg$1 width="100%" height="100%" preserveAspectRatio="none"');
 }
 
+/** Catch radius of the snapping of the shape tools, screen px. */
+const SNAP_PX = 8;
+
 const SheetCanvas = React.forwardRef<SheetCanvasHandle, Props>(function SheetCanvas(props, ref) {
   const { picture, tool, picks, selectedView } = props;
   const box = useRef<HTMLDivElement>(null);
@@ -87,6 +95,8 @@ const SheetCanvas = React.forwardRef<SheetCanvasHandle, Props>(function SheetCan
   const [drag, setDrag] = useState<Drag | null>(null);
   const [ghost, setGhost] = useState<{ views: string[]; dx: number; dy: number } | null>(null);
   const [handleGhost, setHandleGhost] = useState<Point | null>(null);
+  // Shape tools: the cursor on the sheet (mm) and the drawing point it snaps to.
+  const [hover, setHover] = useState<Point | null>(null);
   const W = picture.width;
   const H = picture.height;
 
@@ -161,11 +171,17 @@ const SheetCanvas = React.forwardRef<SheetCanvasHandle, Props>(function SheetCan
       setDrag({ kind: 'view', view: viewId, start: s, startSheet: p, moved: false, pointerId: e.pointerId });
       return;
     }
+    if (isShapeTool(tool)) {
+      const snap = props.snapEnabled === false ? null : snapPoint(picture, p, SNAP_PX / t.zoom);
+      props.onSheetClick(snap ? snap.point : p, viewAt(picture.views, p), snap);
+      return;
+    }
     if (tool === 'detail' || tool === 'section' || tool === 'balloon' || tool === 'localSection' || tool === 'cutaway' || tool === 'thread' || tool === 'centerHide' || tool === 'areaHatch' || tool === 'sectionHatch' || (tool === 'centerAxis' && props.outline !== undefined && props.outline !== null))
       props.onSheetClick(p, viewAt(picture.views, p));
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
+    if (!drag && t && isShapeTool(tool)) setHover(screenToSheet(t, H, local(e)));
     if (!drag || !t || e.pointerId !== drag.pointerId) return;
     const s = local(e);
     const moved = drag.moved || Math.hypot(s[0] - drag.start[0], s[1] - drag.start[1]) > 3;
@@ -207,6 +223,7 @@ const SheetCanvas = React.forwardRef<SheetCanvasHandle, Props>(function SheetCan
     setDrag(null);
   };
 
+  const shapeSnap: Snap | null = t && hover && isShapeTool(tool) && props.snapEnabled !== false ? snapPoint(picture, hover, SNAP_PX / t.zoom) : null;
   const pickTool = isLevel2PickTool(tool) || tool === 'dimension' || tool === 'chain' || tool === 'baseline' || tool === 'roughness' || tool === 'tolerance' || tool === 'datum' || tool === 'balloon';
   const isPicked = (view: string, index: number) => picks.some((p) => p.view === view && p.index === index);
 
@@ -218,6 +235,7 @@ const SheetCanvas = React.forwardRef<SheetCanvasHandle, Props>(function SheetCan
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
+      onPointerLeave={() => setHover(null)}
       onAuxClick={(e) => e.preventDefault()}
     >
       {t && (
@@ -259,6 +277,26 @@ const SheetCanvas = React.forwardRef<SheetCanvasHandle, Props>(function SheetCan
                     <circle key={i} cx={q[0]} cy={q[1]} r={1} />
                   ))}
                 </g>
+              )}
+              {shapeSnap && (
+                <circle
+                  className="dr-snap-marker"
+                  data-testid="snap-marker"
+                  data-kind={shapeSnap.kind}
+                  data-associative={shapeSnap.ref ? '1' : '0'}
+                  data-x={shapeSnap.point[0]}
+                  data-y={shapeSnap.point[1]}
+                  cx={shapeSnap.point[0]}
+                  cy={shapeSnap.point[1]}
+                  r={shapeSnap.ref ? 1.6 : 1.2}
+                />
+              )}
+              {isShapeTool(tool) && props.outline && props.outline.points.length > 0 && hover && (
+                <path
+                  className="dr-outline dr-rubber"
+                  data-testid="shape-rubber"
+                  d={`M${props.outline.points[props.outline.points.length - 1][0]} ${props.outline.points[props.outline.points.length - 1][1]}L${(shapeSnap ? shapeSnap.point : hover)[0]} ${(shapeSnap ? shapeSnap.point : hover)[1]}`}
+                />
               )}
               {picture.views.map((v) => (
                 <g key={`edges-${v.id}`} className={pickTool ? 'dr-edges dr-pickable' : 'dr-edges'}>

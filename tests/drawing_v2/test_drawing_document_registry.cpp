@@ -115,6 +115,17 @@ DrawingDocument allKinds() {
     sectionHatch.id = "SH1";
     sectionHatch.view = "S";
     s.sectionHatches.push_back(sectionHatch);
+    // Free geometry of the sheet (W2-2): one shape on the view F (free points in mm of the model) and one fixed on the sheet.
+    SheetShapeItem onView;
+    onView.id = "SG1";
+    onView.view = "F";
+    onView.kind = SheetShapeKind::Line;
+    onView.points = {ShapePoint{std::nullopt, {0, 0}}, ShapePoint{std::nullopt, {20, 10}}};
+    s.sheetShapes.push_back(onView);
+    SheetShapeItem onSheet = onView;
+    onSheet.id = "SG2";
+    onSheet.view = "";
+    s.sheetShapes.push_back(onSheet);
     d.sheets().push_back(s);
     return d;
 }
@@ -144,6 +155,8 @@ TEST(DrawingDocumentRegistry, EveryKindIsWrittenAndRead) {
     EXPECT_EQ(j["sheets"][0]["centerItems"][0]["id"], "C1");
     EXPECT_EQ(j["sheets"][0]["areaHatches"][0]["id"], "A1");
     EXPECT_EQ(j["sheets"][0]["sectionHatches"][0]["id"], "SH1");
+    EXPECT_EQ(j["sheets"][0]["sheetShapes"][0]["id"], "SG1");
+    EXPECT_EQ(j["sheets"][0]["sheetShapes"][1]["view"], "");
     auto back = DrawingDocument::fromJson(text);
     ASSERT_TRUE(back.ok()) << back.error().message;
     EXPECT_EQ(back.value().toJson().value(), text);
@@ -163,6 +176,7 @@ TEST(DrawingDocumentRegistry, EveryKindIsWrittenAndRead) {
     EXPECT_EQ(s.centerItems.size(), 1u);
     EXPECT_EQ(s.areaHatches.size(), 1u);
     EXPECT_EQ(s.sectionHatches.size(), 1u);
+    EXPECT_EQ(s.sheetShapes.size(), 2u);
 }
 
 TEST(DrawingDocumentRegistry, IdsAreSharedByTheKindsOfASheet) {
@@ -171,7 +185,7 @@ TEST(DrawingDocumentRegistry, IdsAreSharedByTheKindsOfASheet) {
     std::sort(ids.begin(), ids.end());
     // Annotation kinds, the coordinate tables, hole notes, hole tables and the underlays; the bend table and gear
     // table are single per sheet and are not in the editor's id list.
-    EXPECT_EQ(ids, (std::vector<std::string>{"A1", "B1", "C1", "CT1", "D1", "H1", "HN1", "HT1", "P1", "R1", "SH1", "T1", "U1"}));
+    EXPECT_EQ(ids, (std::vector<std::string>{"A1", "B1", "C1", "CT1", "D1", "H1", "HN1", "HT1", "P1", "R1", "SG1", "SG2", "SH1", "T1", "U1"}));
     // An id used by two kinds of the same sheet is rejected.
     d.sheets()[0].roughness[0].id = "D1";
     auto st = d.validate();
@@ -186,13 +200,16 @@ TEST(DrawingDocumentRegistry, ElementsGoWithTheirView) {
     EXPECT_FALSE(d.sheets()[0].bendTable.has_value());
     EXPECT_EQ(d.sheets()[0].dimensions.size(), 1u);
     // The base view takes every element that depends on a view; the underlays and the gear table stay.
-    EXPECT_EQ(document::eraseSheetItemsOfViews(d.sheets()[0], {"F"}), 11u);
+    EXPECT_EQ(document::eraseSheetItemsOfViews(d.sheets()[0], {"F"}), 12u);
     const SheetDef& s = d.sheets()[0];
     EXPECT_TRUE(s.dimensions.empty() && s.roughness.empty() && s.tolerances.empty() && s.datums.empty());
     EXPECT_TRUE(s.balloons.empty() && s.threadNotes.empty() && s.holeTables.empty());
     EXPECT_TRUE(s.coordinateTables.empty() && s.holeNotes.empty());
     EXPECT_TRUE(s.centerItems.empty() && s.areaHatches.empty());
     EXPECT_EQ(s.sectionHatches.size(), 1u);  // on the section view S, not on F
+    // A shape of the view F goes with it; the shape fixed on the sheet (empty view) stays.
+    ASSERT_EQ(s.sheetShapes.size(), 1u);
+    EXPECT_EQ(s.sheetShapes[0].id, "SG2");
     EXPECT_EQ(document::eraseSheetItemsOfViews(d.sheets()[0], {"S"}), 1u);
     EXPECT_TRUE(d.sheets()[0].sectionHatches.empty());
     EXPECT_EQ(s.underlays.size(), 1u);
@@ -202,7 +219,7 @@ TEST(DrawingDocumentRegistry, ElementsGoWithTheirView) {
 TEST(DrawingDocumentRegistry, RemoveByIdAndUndo) {
     DrawingDocument d = allKinds();
     const std::string before = d.toJson().value();
-    for (const std::string& id : {"D1", "R1", "T1", "B1", "P1", "H1", "HT1", "CT1", "HN1", "C1", "A1", "SH1"}) {
+    for (const std::string& id : {"D1", "R1", "T1", "B1", "P1", "H1", "HT1", "CT1", "HN1", "C1", "A1", "SH1", "SG1", "SG2"}) {
         DrawingDocument e = allKinds();
         EXPECT_EQ(document::eraseSheetItem(e.sheets()[0], id), 1u) << id;
         EXPECT_NE(e.toJson().value(), before) << id;
@@ -245,6 +262,7 @@ TEST(DrawingDocumentRegistry, TwoElementsOfOneKindGetDifferentIds) {
         {"C", [&](const std::string& id) { CenterItem x = s.centerItems[0]; x.id = id; s.centerItems.push_back(x); }},
         {"A", [&](const std::string& id) { AreaHatchItem x = s.areaHatches[0]; x.id = id; s.areaHatches.push_back(x); }},
         {"SH", [&](const std::string& id) { SectionHatchItem x = s.sectionHatches[0]; x.id = id; s.sectionHatches.push_back(x); }},
+        {"SG", [&](const std::string& id) { SheetShapeItem x = s.sheetShapes[0]; x.id = id; s.sheetShapes.push_back(x); }},
     };
     for (const Kind& k : kinds) {
         const std::string first = next(k.prefix);

@@ -103,6 +103,11 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_DRAWING_ROOT}/tests/wasm/drawing_sections.test.mjs"
             --module "${BENDCORE_WASM_DRAWING_OUT}")
   set_tests_properties(wasm_drawing_sections PROPERTIES TIMEOUT 600)
+  # Free geometry of the sheet: line, circle, arc and contour, bound to the model or free (format v10, docs/drawing/SHEET_GEOMETRY.md).
+  add_test(NAME wasm_drawing_sheet_shapes
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_DRAWING_ROOT}/tests/wasm/drawing_sheet_shapes.test.mjs"
+            --module "${BENDCORE_WASM_DRAWING_OUT}")
+  set_tests_properties(wasm_drawing_sheet_shapes PROPERTIES TIMEOUT 600)
   # Model items: list, transfer, value editing, automatic dimensioning, completeness (docs/drawing/ANNOTATIONS.md).
   add_test(NAME wasm_drawing_model_items
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_DRAWING_ROOT}/tests/wasm/drawing_model_items.test.mjs"

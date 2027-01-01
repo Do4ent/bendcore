@@ -21,6 +21,7 @@ extern const SheetItemKind underlaysKind;
 extern const SheetItemKind centerItemsKind;
 extern const SheetItemKind areaHatchKind;
 extern const SheetItemKind sectionHatchKind;
+extern const SheetItemKind sheetShapesKind;
 
 namespace {
 
@@ -52,7 +53,8 @@ const std::vector<const SheetItemKind*>& registry() {
         &underlaysKind,
         &centerItemsKind,
         &areaHatchKind,
-        &sectionHatchKind
+        &sectionHatchKind,
+        &sheetShapesKind
     };
     return kinds;
 }

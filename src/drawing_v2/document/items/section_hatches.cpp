@@ -76,13 +76,6 @@ void fromJson(const json& js, SheetDef& s, int version) {
     }
 }
 
-bool layerNameOk(const std::string& n) {
-    if (n.size() > 31) return false;
-    for (char ch : n)
-        if (!(std::isalnum(static_cast<unsigned char>(ch)) && static_cast<unsigned char>(ch) < 128) && ch != '_' && ch != '-') return false;
-    return true;
-}
-
 Status validate(const SheetDef& s, ValidateEnv& env) {
     for (const SectionHatchItem& h : s.sectionHatches) {
         const std::string tag = "drawing: section hatching '" + h.id + "'";

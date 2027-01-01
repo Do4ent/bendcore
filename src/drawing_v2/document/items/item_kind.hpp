@@ -7,6 +7,8 @@
 #include "../document_internal.hpp"
 #include "../serialization_common.hpp"
 
+#include <cctype>
+
 namespace bendcore::drawing_v2::document::items {
 
 // Checks shared by the kinds: views of the sheet by id (declared before the element) and the ids
@@ -41,6 +43,14 @@ struct RenderEnv {
     Rect cornerFrame;  // free frame of the corner sign, narrowed by the tables
     double tableTop;   // top of the next table in the top right corner
 };
+
+// Layer names of the output: ASCII letters, digits, '_' and '-', 31 characters at most (Layer::name). Empty: the default layer of the kind.
+inline bool layerNameOk(const std::string& n) {
+    if (n.size() > 31) return false;
+    for (char ch : n)
+        if (!(std::isalnum(static_cast<unsigned char>(ch)) && static_cast<unsigned char>(ch) < 128) && ch != '_' && ch != '-') return false;
+    return true;
+}
 
 struct SheetItemKind {
     const char* key;  // key in the sheet object of the file; name of the kind

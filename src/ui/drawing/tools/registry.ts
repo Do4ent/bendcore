@@ -23,6 +23,7 @@ import {
 import { datumTool, roughnessTool, toleranceTool } from './markTools';
 import { modelItemsTool } from './modelItems';
 import { selectTool } from './selectTool';
+import { shapeArcTool, shapeCircleTool, shapeLineTool, shapePolylineTool } from './shapes';
 import { cutawayTool } from './cutaway';
 import { detailTool, localSectionTool, sectionTool } from './viewTools';
 import type { DrawingTool, ToolDef } from './toolTypes';
@@ -57,6 +58,10 @@ export const TOOLS: Record<DrawingTool, ToolDef> = {
   centerHide: centerHideTool,
   areaHatch: areaHatchTool,
   sectionHatch: sectionHatchTool,
+  shapeLine: shapeLineTool,
+  shapeCircle: shapeCircleTool,
+  shapeArc: shapeArcTool,
+  shapePolyline: shapePolylineTool,
   modelItems: modelItemsTool,
 };
 

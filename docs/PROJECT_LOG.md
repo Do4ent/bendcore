@@ -21,6 +21,37 @@
 - Шаг 3 «Сварной угол» (`SheetWeldCorner`): шов треугольного сечения в вогнутом угле двух плоских граней полок, в том числе в зазоре «Закрыть угол»; эталон объёма leg²/2·L (угол 1,5²/2·15 = 16,875), отказы: катет не достаёт через зазор, катет 0, выпуклый угол. Проверен только прямой угол; знак шва на чертеже не связан. Допущение о форме шва — `HUMAN_VERIFICATION.md` 3-4.3 (verified=false).
 - Документы: `docs/modeling/SHEET_METAL_SM2.md`, `SHEET_METAL.md`, `FEATURES.md`, `USER_GUIDE/04_FEATURES.md`, `PART_DOCUMENT.md`, `COMMANDS_READINESS.md` (итоги заголовка не пересчитаны), `SOLIDWORKS_COMPARISON.md`, `V1_READINESS.md`, `qa/HUMAN_VERIFICATION.md` (3-4.x).
 
+## 2027-01-01 — Чертёж: свободная геометрия листа, W2-2 шаг 3 (интерфейс)
+
+- Инструменты `shapeLine`, `shapeCircle`, `shapeArc`, `shapePolyline` (`src/ui/drawing/tools/shapes.tsx`), группа ленты «Геометрия листа», значки `shape-*`,
+  тексты RU и EN. Один ввод — один вызов `addSheetShape` (один шаг отмены).
+- Привязка `snapPoint` (`sheetGeometry.ts`): концы и центры (привязаны к модели, если у ребра есть `edgeIndex`) > квадранты > середины (свободные); радиус захвата
+  8 px, маркер `snap-marker`. Если у фигуры точки привязаны к разным видам, привязка остаётся у первого вида (остальные точки свободные) — допущение.
+- Ручки свободных точек `shapePoint` (`setSheetShape`), строка списка листа `sheet-shape-<id>`.
+- Тесты: Jest (`tools.test.tsx`, `sheetGeometry.test.ts`, `ribbon.test.tsx`, значки, i18n), Playwright `tests/e2e-drawing/sheet_shapes.spec.ts` (запуск — в конце этапа после сборки WASM).
+- Документы: `docs/ui/DRAWING_UI.md`, `docs/USER_GUIDE/08_DRAWING.md` (8.3в).
+
+## 2027-01-01 — Чертёж: свободная геометрия листа, W2-2 шаг 2 (привязки WASM, JS API, описание листа)
+
+- `addSheetShape`, `setSheetShape` (`src/wasm/drawing/sheet_shapes.cpp`), удаление — существующий `removeAnnotation`; `describe().sheets[].sheetShapes[]`.
+  Точка модели — `{edge: <индекс ребра картинки>, end: start | end | center, offset?}`: конец картинки сопоставляется концу ребра модели по положению
+  (`anchorPoint` обоих концов), потому что образ ребра может идти против направления ребра.
+- Шаг 0, п. 3 плана: привязка на аксонометрии — окружность «не видна в истинном виде» (`anchorPoint`), фигура висячая с причиной, неверной точки нет; запрет не вводился.
+- Сообщения ядра: шаблон `w22s03` (перенос привязанной точки), внутренние (`js-api-contract`) — семь записей в `kernelMessagesOther.json`.
+- Тест `tests/wasm/drawing_sheet_shapes.test.mjs` (`wasm_drawing_sheet_shapes`): в WASM нет фикстуры фланца, привязки проверены на кронштейне (отверстие ⌀8 на `hx`,
+  угол основания), а не на фланце плана.
+
+## 2027-01-01 — Чертёж: свободная геометрия листа, W2-2 шаг 1 (ядро, формат, вывод)
+
+- Допущение Д1 (утверждено проверяющим): W2-2 — свободная геометрия на листе: отрезок, окружность, дуга, контур; слой `GEOMETRY` (ACI 5), префикс `id` `SG`.
+- Формат: именованная константа `DrawingDocument::kFmtSheetShapes` (значение — наибольшее занятое плюс один), `kFormatVersion` — наибольшее из номеров этапов; ключ листа
+  `sheetShapes` не пишется без фигур; файл ниже версии с ключом отвергается (`w22s00`). Номер сводит проверяющий при слиянии.
+- Ядро: вид реестра `items/sheet_shapes.cpp` (`resolveOrder` 6, `renderOrder` 7; `collectIds`, `eraseByView`, `eraseById`); точки свободные или привязанные
+  (`anchorPoint` + смещение), висячие с причиной. `layerNameOk` вынесена одна в `items/item_kind.hpp`: удалены **три** копии (`center_items.cpp`, `area_hatch.cpp`,
+  `section_hatches.cpp`; в плане названы две).
+- Тесты: `test_drawing_document_sheet_shapes.cpp`, реестр (`SG` в `allKinds`, «два элемента — разные id», `eraseByView`); документы: `docs/drawing/SHEET_GEOMETRY.md`,
+  `DRAWING_DOCUMENT.md`.
+
 ## 2027-01-01 — Чертёж: разрезы и сечения уровня 2, шаг A1f (местный разрез на разрезе и аксонометрии, граница с изломами, вырез четверти)
 
 - Формат — тот же v9 (`kFmtSectionsStage`), новой версии нет: у `localSections[]` поле `breakStyle` (`"zigzag"`), у основного, проекционного и

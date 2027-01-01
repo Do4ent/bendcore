@@ -25,7 +25,7 @@ c19167da6e52228f56102c098a730756  ./group_spec/frame_S1.svg
 859b7400531164c416495b159255ad07  ./group_spec/frame_SP1.dxf
 a56e6a327599a15153e5e656ca3b047f  ./group_spec/frame_SP1.svg
 e1528564e4d631932e402b748f083325  ./holes/holes.dxf
-95b9351e172b008cacb051b36684f68c  ./io/bracket.drawing.json
+5e8101ac0943dda67d902fb323c65a45  ./io/bracket.drawing.json
 146deb4a35a04bd69f1ff3dba30d0048  ./io/bracket_part.json
 e5d80c11af4b1d30cc1bb1634cf98a26  ./io/tolerances.dxf
 4fd2f2d219d7e6165a755c466462c9ac  ./iso_sheet.pdf
@@ -142,6 +142,9 @@ c2aeadb716fc8e62179ff88818f30718  ./shaft/shaft.pdf
 0da736ea5f8899cbe17aaf6f9a6acc51  ./sheet_metal/flat.dxf
 acfa272018819b9d298ae4e3ff162fac  ./sheet_metal/flat.pdf
 34795da6fa73924c994215347efe1cb0  ./sheet_metal/flat.svg
+e6ca52070add7c119a4d7627a474ffae  ./sheet_shapes.dxf
+2ab0e5546cef4436fce371b3134d4763  ./sheet_shapes.pdf
+4f14f5bc25e1bf51533416f90b5d0670  ./sheet_shapes.svg
 2d78510c5ec0b508011b9f68c1741661  ./threads_a3.dxf
 c02125610fabbf239274aa81a60316ab  ./threads_a3.pdf
 9e23a100b5eaa41013e17cec87500461  ./underlay/underlay.pdf
