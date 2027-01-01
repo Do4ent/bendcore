@@ -1168,6 +1168,7 @@ val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
             if (present(tool["tolerance"])) in.tolerance = numberArg(tool, "tolerance");
             if (present(tool["segments"])) in.segments = requireInt(tool["segments"], "tool.segments");
             in.closed = optionalBool(tool, "closed", false, "tool");
+            in.linkVariables = optionalBool(tool, "link", true, "tool");
             for (const auto& [vname, expr] : doc.variables()) {
                 auto v = doc.variableValue(vname);
                 if (v) in.variables[vname] = v.value();
@@ -1192,6 +1193,10 @@ val docSketchEdit(std::uint32_t handle, val featureId, val sketch, val tool) {
             eq.set("deviation", res.sample.deviation);
             eq.set("length", res.sample.length);
             eq.set("closed", res.sample.closedByCurve ? std::string("curve") : res.closingLine != 0 ? std::string("line") : std::string("none"));
+            eq.set("linked", res.sample.linked);
+            val used = val::array();
+            for (const std::string& v : res.sample.variablesUsed) used.call<void>("push", v);
+            eq.set("variables", used);
             o.set("equation", eq);
             return success(o);
         }

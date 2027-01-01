@@ -48,6 +48,15 @@ describe('buildEquationTool', () => {
     expect(buildEquationTool(input({ mode: 'polar', r: '1', t0: '0', t1: '3601' }))).toEqual({ error: 'sketch.equation.err.angle' });
   });
 
+  it('the link to the document variables is on by default and is sent to the kernel only when it is switched off', () => {
+    expect(defaultEquationInput().link).toBe(true);
+    const on = buildEquationTool(input({ y: 'x^2/k' }));
+    expect('tool' in on && 'link' in on.tool).toBe(false);
+    expect(buildEquationTool(input({ y: 'x^2/k', link: false, closed: true, tolerance: '', segments: '' }))).toEqual({
+      tool: { name: 'equation-curve', mode: 'cartesian', y: 'x^2/k', t0: -10, t1: 10, closed: true, link: false },
+    });
+  });
+
   it('refuses a tolerance under 1e-6 and a number of segments that is not a whole number from 4 to 256', () => {
     expect(buildEquationTool(input({ tolerance: '0' }))).toEqual({ error: 'sketch.equation.err.tolerance' });
     expect(buildEquationTool(input({ tolerance: '1e-7' }))).toEqual({ error: 'sketch.equation.err.tolerance' });
@@ -76,7 +85,7 @@ describe('labels and examples', () => {
   });
 
   it('the message of the report follows the way the curve was closed', () => {
-    const base: SketchEquationReport = { mode: 'cartesian', segments: 32, deviation: 0.001, length: 22.9, closed: 'none' };
+    const base: SketchEquationReport = { mode: 'cartesian', segments: 32, deviation: 0.001, length: 22.9, closed: 'none', linked: false, variables: [] };
     expect(equationReportKey(base)).toBe('sketch.equation.done.open');
     expect(equationReportKey({ ...base, closed: 'line' })).toBe('sketch.equation.done.line');
     expect(equationReportKey({ ...base, closed: 'curve' })).toBe('sketch.equation.done.curve');
