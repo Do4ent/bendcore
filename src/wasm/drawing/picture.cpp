@@ -54,6 +54,8 @@ std::string sheetPicture(std::uint32_t handle, std::string sheetId) {
             views.push_back({{"id", cv.id},
                              {"kind", enumName(cv.kind, kViewKinds)},
                              {"inGroup", inGroup(cv.def)},
+                             // W2-4: the view has a figure of a section (manual hatching is possible).
+                             {"sectionFigure", bool(cv.section)},
                              {"label", cv.label},
                              {"scale", cv.scale.label()},
                              {"bounds", {{"minX", b.minX}, {"minY", b.minY}, {"maxX", b.maxX}, {"maxY", b.maxY}}},

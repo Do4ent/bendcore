@@ -444,6 +444,10 @@ describe('manual centre lines and area hatching (format v8)', () => {
     expect(other.messages).toHaveLength(1);
     TOOLS.sectionHatch.onSheetClick?.(other.ctx, [1, 2], null);
     expect(other.messages).toHaveLength(2);
+    // W2-4: a base view with a figure of a section (half section, local section, cutaway) takes the hatching too.
+    const half = context({});
+    TOOLS.sectionHatch.onSheetClick?.(half.ctx, [1, 2], { ...view, kind: 'base', sectionFigure: true } as unknown as PictureView);
+    expect(half.calls).toHaveLength(1);
     render(<div>{TOOLS.sectionHatch.options(seed.ctx)}</div>);
     expect(screen.getByTestId('section-hatch-material')).toBeTruthy();
   });

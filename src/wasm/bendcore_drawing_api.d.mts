@@ -712,6 +712,8 @@ export interface PictureView {
   id: string;
   kind: ViewKind;
   inGroup: boolean;
+  /** The view has a figure of a section: section, half section, local section or cutaway (W2-4). */
+  sectionFigure?: boolean;
   label: string;
   scale: string;
   bounds: Bounds;
