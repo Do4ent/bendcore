@@ -122,7 +122,8 @@ void addBodyLevel2Features(std::vector<std::pair<std::string, FeatureRegistry::F
 void addHoleFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
 // Sheet metal: SheetBaseFlange, SheetEdgeFlange, SheetContourFlange, SheetHem, SheetSketchedBend,
 // SheetJog, SheetNormalCut, SheetCornerRelief, SheetCloseCorner, SheetForm, SheetConvert,
-// SheetUnfold, SheetFold (sheet_metal_features.cpp).
+// SheetUnfold, SheetFold, SheetNoBends (sheet_metal_features.cpp); SheetTab (sheet_metal_tab.cpp).
 void addSheetMetalFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);
+void addSheetTabFeatures(std::vector<std::pair<std::string, FeatureRegistry::Factory>>& all);  // sheet_metal_tab.cpp
 
 }  // namespace bendcore::modeling::features

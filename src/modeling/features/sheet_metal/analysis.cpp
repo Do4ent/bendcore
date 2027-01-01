@@ -279,11 +279,45 @@ Result<SheetAnalysis> analyzeSheet(const TopoDS_Shape& shape, const TopoDS_Face&
             if (sameShape(g.faces, face)) return k;
         return options.kFactor;
     };
+    // Selected bends (options.bendsToUnfold): a face of side A of a bend group, or a face of side B
+    // coaxial with the group at the thickness distance and lying over one of its faces. Every
+    // selected face must be a face of a bend, otherwise the selection names no bend at all.
+    std::vector<bool> groupSelected(groups.size(), false);
+    for (const auto& s : options.bendsToUnfold) {
+        bool matched = false;
+        for (std::size_t g = 0; g < groups.size() && !matched; ++g) {
+            if (groups[g].kind != SheetRegionKind::Bend) continue;
+            if (sameShape(groups[g].faces, s)) {
+                matched = true;
+            } else if (s.ShapeType() == TopAbs_FACE && sameShape(sideB.value(), s)) {
+                BRepAdaptor_Surface bs(TopoDS::Face(s), false);
+                if (bs.GetType() != GeomAbs_Cylinder) continue;
+                const gp_Cylinder c = bs.Cylinder();
+                const gp_Cylinder& gc = groups[g].cyl;
+                if (!c.Axis().Direction().IsParallel(gc.Axis().Direction(), 1e-7)) continue;
+                if (gp_Lin(gc.Axis()).Distance(c.Location()) > kTol) continue;
+                if (std::abs(std::abs(c.Radius() - gc.Radius()) - t) > 1e-5 * std::max(1.0, t)) continue;
+                auto bp = interiorPoint(TopoDS::Face(s));
+                if (!bp) continue;
+                double u, v;
+                ElSLib::CylinderParameters(gc.Position(), gc.Radius(), bp->point, u, v);
+                for (const auto& af : groups[g].faces) {
+                    BRepClass_FaceClassifier cls(af, gp_Pnt2d(u, v), 1e-6);
+                    if (cls.State() != TopAbs_OUT) {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if (matched) groupSelected[g] = true;
+        }
+        if (!matched)
+            return R::failure(ErrorCode::InvalidInput, "the selected face is not a bend of the sheet: choose a cylindrical bend face (" +
+                                                           (s.ShapeType() == TopAbs_FACE ? describe(TopoDS::Face(s)) : std::string("not a face")) + ")");
+    }
     auto unfoldBend = [&](const Group& g) {
         if (options.bendsToUnfold.empty()) return true;
-        for (const auto& s : options.bendsToUnfold)
-            if (sameShape(g.faces, s)) return true;
-        return false;
+        return bool(groupSelected[std::size_t(&g - groups.data())]);
     };
 
     while (!queue.empty()) {
