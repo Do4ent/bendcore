@@ -1,0 +1,220 @@
+// Corners of walls of constant thickness (docs/modeling/SHEET_METAL_SM2.md): rip (a slit along a
+// corner), insert bends (sharp corners become bends), weld corner (a fillet weld in a concave corner).
+
+#include "sheet_common.hpp"
+
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
+#include <BRepFilletAPI_MakeFillet.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <BRep_Tool.hxx>
+#include <Bnd_Box.hxx>
+#include <IntCurvesFace_ShapeIntersector.hxx>
+#include <Standard_Failure.hxx>
+#include <TopExp.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Vertex.hxx>
+#include <gp_Lin.hxx>
+#include <gp_Pln.hxx>
+
+#include <algorithm>
+#include <cmath>
+
+namespace bendcore::modeling {
+
+using namespace sheet;
+
+namespace {
+
+double extentOf(const TopoDS_Shape& s) {
+    Bnd_Box b;
+    BRepBndLib::Add(s, b);
+    return std::sqrt(b.SquareExtent());
+}
+
+bool insideSolid(const TopoDS_Shape& body, const gp_Pnt& p) {
+    BRepClass3d_SolidClassifier c(body, p, 1e-7);
+    return c.State() == TopAbs_IN;
+}
+
+// Thickness of the wall under a planar face: the distance to the first hit of the ray that leaves
+// the interior point of the face against its outward normal, if the ray runs in the material.
+std::optional<double> wallBelow(const TopoDS_Shape& body, const FacePoint& fp, double scale) {
+    const gp_Dir down = fp.normal.Reversed();
+    IntCurvesFace_ShapeIntersector hit;
+    hit.Load(body, 1e-7);
+    hit.PerformNearest(gp_Lin(fp.point, down), 1e-6 * scale, 2.0 * scale);
+    if (hit.NbPnt() < 1) return std::nullopt;
+    const double d = hit.WParameter(1);
+    if (!(d > 1e-6 * scale)) return std::nullopt;
+    if (!insideSolid(body, fp.point.Translated(gp_Vec(down) * (0.5 * d)))) return std::nullopt;
+    return d;
+}
+
+struct Side {
+    TopoDS_Face face;
+    FacePoint at;
+};
+
+// Interval of the edge along `dir` from `origin`.
+std::pair<double, double> span(const TopoDS_Edge& e, const gp_Pnt& origin, const gp_Dir& dir) {
+    TopoDS_Vertex v1, v2;
+    TopExp::Vertices(e, v1, v2);
+    const double a = gp_Vec(origin, BRep_Tool::Pnt(v1)).Dot(gp_Vec(dir));
+    const double b = gp_Vec(origin, BRep_Tool::Pnt(v2)).Dot(gp_Vec(dir));
+    return {std::min(a, b), std::max(a, b)};
+}
+
+bool sameLine(const TopoDS_Edge& e, const gp_Pnt& q, const gp_Dir& dir, double tol) {
+    BRepAdaptor_Curve c(e);
+    if (c.GetType() != GeomAbs_Line) return false;
+    if (gp_Vec(c.Line().Direction()).Crossed(gp_Vec(dir)).Magnitude() > 1e-6) return false;
+    return gp_Lin(q, dir).Distance(c.Value(0.5 * (c.FirstParameter() + c.LastParameter()))) < tol;
+}
+
+// The plane of a face holds the point q and the outward normal of the face is n.
+bool planeOf(const TopoDS_Face& f, const gp_Pnt& q, const gp_Dir& n, double tol) {
+    BRepAdaptor_Surface s(f, false);
+    if (s.GetType() != GeomAbs_Plane) return false;
+    auto fp = interiorPoint(f);
+    if (!fp) return false;
+    if (gp_Vec(fp->normal).Dot(gp_Vec(n)) < 1.0 - 1e-6) return false;
+    return std::abs(gp_Vec(s.Plane().Location(), q).Dot(gp_Vec(n))) < tol;
+}
+
+}  // namespace
+
+Result<WallCorner> wallCorner(const TopoDS_Shape& body, const TopoDS_Shape& edge) {
+    using RW = Result<WallCorner>;
+    try {
+        if (edge.IsNull() || edge.ShapeType() != TopAbs_EDGE) return RW::failure(ErrorCode::InvalidInput, "the reference must be an edge");
+        const TopoDS_Edge e = TopoDS::Edge(edge);
+        BRepAdaptor_Curve curve(e);
+        if (curve.GetType() != GeomAbs_Line) return RW::failure(ErrorCode::InvalidInput, "the edge must be straight");
+        const double scale = std::max(1.0, extentOf(body));
+        const double tol = 1e-6 * scale;
+        TopTools_IndexedDataMapOfShapeListOfShape ef;
+        TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, ef);
+        const int idx = ef.FindIndex(e);
+        if (idx == 0 || ef(idx).Extent() != 2) return RW::failure(ErrorCode::InvalidInput, "the edge must border two faces of the body");
+        std::vector<Side> sides;
+        for (const auto& f : ef(idx)) {
+            const TopoDS_Face face = TopoDS::Face(f);
+            if (BRepAdaptor_Surface(face, false).GetType() != GeomAbs_Plane)
+                return RW::failure(ErrorCode::InvalidInput, "both faces at the edge must be planar");
+            auto fp = interiorPoint(face);
+            if (!fp) return RW::failure(ErrorCode::InvalidInput, "a face at the edge has no interior point");
+            sides.push_back({face, *fp});
+        }
+        const gp_Vec n1(sides[0].at.normal), n2(sides[1].at.normal);
+        const double c = n1.Dot(n2);
+        if (c > 1.0 - 1e-9 || c < -1.0 + 1e-9)
+            return RW::failure(ErrorCode::InvalidInput, "the faces at the edge are tangent or parallel: not a corner");
+        // Thickness of the walls behind both faces: they must agree.
+        auto t1 = wallBelow(body, sides[0].at, scale), t2 = wallBelow(body, sides[1].at, scale);
+        if (!t1 || !t2)
+            return RW::failure(ErrorCode::InvalidInput, "the wall behind a face at the edge was not found: the body is not a sheet of constant thickness");
+        if (std::abs(*t1 - *t2) > 1e-6 * std::max(1.0, *t1))
+            return RW::failure(ErrorCode::InvalidInput, "the walls at the edge differ in thickness (" + num(*t1) + " and " + num(*t2) +
+                                                            " mm): not a sheet of constant thickness");
+        const double t = *t1;
+        WallCorner w;
+        w.thickness = t;
+        w.separation = t * std::sqrt(2.0 / (1.0 + c));
+        w.along = curve.Line().Direction();
+        const gp_Pnt mid = curve.Value(0.5 * (curve.FirstParameter() + curve.LastParameter()));
+        // The line where the planes of both faces, shifted into the material by t, meet.
+        const gp_Vec sum = n1 + n2;
+        const gp_Pnt q = mid.Translated(sum * (-t / (1.0 + c)));
+        w.inward = gp_Dir(sum.Reversed());
+        // Candidates: straight edges on that line bordering two faces of the opposite walls.
+        std::vector<TopoDS_Edge> found;
+        for (int i = 1; i <= ef.Extent(); ++i) {
+            const TopoDS_Edge cand = TopoDS::Edge(ef.FindKey(i));
+            if (cand.IsSame(e) || ef(i).Extent() != 2 || !sameLine(cand, q, w.along, tol)) continue;
+            const TopoDS_Face g1 = TopoDS::Face(ef(i).First()), g2 = TopoDS::Face(ef(i).Last());
+            const gp_Dir m1 = sides[0].at.normal.Reversed(), m2 = sides[1].at.normal.Reversed();
+            if (!((planeOf(g1, q, m1, tol) && planeOf(g2, q, m2, tol)) || (planeOf(g2, q, m1, tol) && planeOf(g1, q, m2, tol)))) continue;
+            const auto sp = span(cand, mid, w.along), own = span(e, mid, w.along);
+            if (std::min(sp.second, own.second) - std::max(sp.first, own.first) <= tol) continue;
+            found.push_back(cand);
+        }
+        if (found.empty())
+            return RW::failure(ErrorCode::InvalidInput, "no edge of the opposite walls of thickness " + num(t) +
+                                                            " mm matches the edge: not a corner of a wall of constant thickness");
+        if (found.size() > 1)
+            return RW::failure(ErrorCode::InvalidInput,
+                               "several edges match the opposite corner of the wall of thickness " + num(t) + " mm: the corner is ambiguous");
+        // The outer edge has material inside the dihedral angle only: a point a little aside of the edge (along n1 - n2)
+        // lies in the air for a convex edge and in the wall for a concave one.
+        const gp_Pnt probe = mid.Translated((n1 - n2).Normalized() * (1e-3 * t));
+        const bool selectedOuter = !insideSolid(body, probe);
+        const TopoDS_Edge partner = found.front();
+        w.outer = selectedOuter ? e : partner;
+        w.inner = selectedOuter ? partner : e;
+        if (selectedOuter) {
+            w.outerOrigin = mid;
+        } else {
+            w.inward = gp_Dir(sum);
+            w.outerOrigin = mid.Translated(gp_Vec(gp_Dir(sum.Reversed())) * w.separation);
+        }
+        std::tie(w.outerLo, w.outerHi) = span(w.outer, w.outerOrigin, w.along);
+        std::tie(w.innerLo, w.innerHi) = span(w.inner, w.outerOrigin, w.along);
+        return w;
+    } catch (const Standard_Failure& ex) {
+        return RW::failure(ErrorCode::OperationFailed, detail::occtMessage("wall corner", ex.GetMessageString()));
+    }
+}
+
+Result<FeatureResult> ripCorners(const TopoDS_Shape& body, const std::vector<TopoDS_Shape>& edges, double gap) {
+    using R = Result<FeatureResult>;
+    if (edges.empty()) return R::failure(ErrorCode::InvalidInput, "select at least one edge");
+    if (!(gap > 0) || !std::isfinite(gap)) return R::failure(ErrorCode::InvalidInput, "rip gap must be > 0");
+    try {
+        std::vector<TopoDS_Shape> tools;
+        std::vector<TopoDS_Edge> used;
+        for (const auto& e : edges) {
+            auto wc = wallCorner(body, e);
+            if (!wc) return R::failure(wc.error().code, "sheet rip: " + wc.error().message);
+            const WallCorner& w = wc.value();
+            if (std::any_of(used.begin(), used.end(), [&](const TopoDS_Edge& u) { return u.IsSame(w.outer); })) continue;
+            used.push_back(w.outer);
+            const double t = w.thickness;
+            const double ext = 0.25 * t;
+            // The slit runs where both edges exist; at an end where they stop together it sticks out a little
+            // into the air, at an end where the inner edge stops short (a floor) it stops at that end.
+            const double tol = 1e-6 * std::max(1.0, extentOf(body));
+            double lo = std::max(w.outerLo, w.innerLo), hi = std::min(w.outerHi, w.innerHi);
+            if (std::abs(w.outerLo - w.innerLo) < tol) lo -= ext;
+            if (std::abs(w.outerHi - w.innerHi) < tol) hi += ext;
+            const gp_Dir side(gp_Vec(w.along).Crossed(gp_Vec(w.inward)));
+            const double depth = w.separation + gap + ext;
+            const gp_Pnt base = w.outerOrigin.Translated(gp_Vec(w.along) * lo);
+            auto at = [&](double s, double d) { return base.Translated(gp_Vec(side) * s + gp_Vec(w.inward) * d); };
+            BRepBuilderAPI_MakePolygon poly(at(-gap / 2, -ext), at(gap / 2, -ext), at(gap / 2, depth), at(-gap / 2, depth), Standard_True);
+            const TopoDS_Face f = BRepBuilderAPI_MakeFace(poly.Wire(), Standard_True).Face();
+            tools.push_back(BRepPrimAPI_MakePrism(f, gp_Vec(w.along) * (hi - lo)).Shape());
+        }
+        auto cut = detail::booleanWithHistory(kernel::BooleanType::Cut, {body}, tools, true, true);
+        if (!cut) return R::failure(cut.error().code, "sheet rip: " + cut.error().message);
+        const double v0 = volumeOf(body), v1 = volumeOf(cut.value().shape);
+        if (!(v1 < v0 - 1e-9 * std::max(1.0, v0))) return R::failure(ErrorCode::InvalidInput, "sheet rip: the slit removes no material");
+        FeatureResult out;
+        out.shape = cut.value().shape;
+        out.history = cut.value().history;
+        out.warnings = cut.value().warnings;
+        out.tool = makeCompound(tools);
+        return out;
+    } catch (const Standard_Failure& ex) {
+        return R::failure(ErrorCode::OperationFailed, detail::occtMessage("sheet rip", ex.GetMessageString()));
+    }
+}
+
+}  // namespace bendcore::modeling

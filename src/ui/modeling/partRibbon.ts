@@ -61,6 +61,7 @@ export const FEATURE_PLACES: Record<string, FeaturePlace> = {
   Rib: { tab: 'features', group: 'modify', icon: 'rib', size: 'small' },
   GearTeeth: { tab: 'features', group: 'special', icon: 'gear-rim', size: 'large' },
   SheetBaseFlange: { tab: 'features', group: 'sheetMetal', icon: 'sheet-base', size: 'large' },
+  SheetRip: { tab: 'features', group: 'sheetMetal', icon: 'sheet-rip', size: 'small' },
   SheetTab: { tab: 'features', group: 'sheetMetal', icon: 'sheet-tab', size: 'small' },
   SheetConvert: { tab: 'features', group: 'sheetMetal', icon: 'sheet-convert', size: 'large' },
   SheetEdgeFlange: { tab: 'features', group: 'sheetMetal', icon: 'sheet-edge-flange', size: 'large' },

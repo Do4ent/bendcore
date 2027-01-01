@@ -12,9 +12,11 @@
 
 #include <bendcore/modeling/features.hpp>
 
+#include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 #include <gp_Ax3.hxx>
+#include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
@@ -345,6 +347,29 @@ enum class CornerClosure { Gap, Overlap, Butt };
 // с зазором; Butt — оба до биссекторной плоскости с зазором gap/2 с каждой стороны.
 Result<FeatureResult> closeCorner(const TopoDS_Shape& body, const TopoDS_Shape& endA, const TopoDS_Shape& endB,
                                   CornerClosure type, double gap, double thickness);
+
+// SM-2: corners of walls of constant thickness (docs/modeling/SHEET_METAL_SM2.md).
+// A corner of two planar walls: the edge of a face pair and the edge of the opposite faces (the
+// sheet thickness away). `outer` is the convex edge (material inside the dihedral angle), `inner`
+// the concave one; the selected edge is either of them.
+struct WallCorner {
+    TopoDS_Edge outer, inner;
+    double thickness = 0.0;   // distance between the opposite faces of the wall
+    double separation = 0.0;  // distance between the outer and the inner edge: thickness / cos(alpha / 2)
+    gp_Dir along;             // direction of the edges
+    gp_Dir inward;            // unit vector from the outer edge to the inner edge, normal to `along`
+    gp_Pnt outerOrigin;       // a point of the outer edge; the interval bounds below are measured from it along `along`
+    double outerLo = 0.0, outerHi = 0.0, innerLo = 0.0, innerHi = 0.0;
+};
+// Finds the partner edge of `edge` and the thickness of the walls. InvalidInput when the edge is
+// not a straight corner of two planar walls of equal constant thickness, when no edge of the
+// body matches the opposite corner, or when several do.
+Result<WallCorner> wallCorner(const TopoDS_Shape& body, const TopoDS_Shape& edge);
+
+// Rip: a slit of width `gap` along every corner in `edges`, through the wall thickness and only
+// over the length where the outer and the inner edge both exist (a floor under the corner stays).
+// Result: body with slits; `tool` - the slit prisms.
+Result<FeatureResult> ripCorners(const TopoDS_Shape& body, const std::vector<TopoDS_Shape>& edges, double gap);
 
 enum class FormType { Louver, Dimple, ExtrudedHole, Bead };
 

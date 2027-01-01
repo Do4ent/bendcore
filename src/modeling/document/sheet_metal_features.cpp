@@ -651,6 +651,7 @@ void addSheetMetalFeatures(std::vector<std::pair<std::string, FeatureRegistry::F
     all.emplace_back("SheetFold", [] { return std::make_unique<SheetFoldFeature>(); });
     all.emplace_back("SheetNoBends", [] { return std::make_unique<SheetNoBendsFeature>(); });
     addSheetTabFeatures(all);
+    addSheetCornerFeatures(all);
 }
 
 }  // namespace features
