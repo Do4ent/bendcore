@@ -195,6 +195,7 @@ describe('sheet metal SM-2', () => {
   test('a square bar is not a sheet: insert bends refuses it (SM-FIX)', () => {
     const doc = modeling.createDocument();
     try {
+      doc.setSheetMetal({ thickness: '2', radius: '3', kFactor: '0.44' });
       doc.addFeature({ type: 'Sketch', id: 'Square', options: { plane: 'XY' }, sketch: polygon([[0, 0], [10, 0], [10, 10], [0, 10]]) });
       doc.addFeature({ type: 'Extrude', id: 'Bar', parameters: { distance: '100' }, links: { sketch: 'Square' } });
       rebuildOk(doc);
