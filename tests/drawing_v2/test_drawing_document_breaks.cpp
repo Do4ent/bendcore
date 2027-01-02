@@ -273,6 +273,17 @@ TEST(DrawingDocumentBreaks, ValidationOfTheKindOfView) {
     EXPECT_FALSE(d.validate().ok());
 }
 
+// A break line through a hole (x = 18 cuts the circle at x = 20) is refused by the update, not later by a writer.
+TEST(DrawingDocumentBreaks, ArcAcrossTheBreakIsRefusedByUpdate) {
+    auto part = plate();
+    const ModelSnapshot m = snap(*part);
+    DrawingDocument d = front({cutX(18, 70)});
+    views::ViewCache cache;
+    auto rep = d.update(m, cache);
+    ASSERT_FALSE(rep.ok());
+    EXPECT_NE(rep.error().message.find("an arc or circle crosses the break"), std::string::npos) << rep.error().message;
+}
+
 TEST(DrawingDocumentBreaks, FileKeysAndVersion) {
     EXPECT_GE(DrawingDocument::kFormatVersion, DrawingDocument::kFmtBrokenViews);
     DrawingDocument d = front({});

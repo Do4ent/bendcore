@@ -42,7 +42,7 @@ const width = (b) => b.maxX - b.minX;
 
 function topView() {
   const d = kernel.createFromPart(partJson, { properties: PROPS });
-  d.setSheet('S1', { scale: '1:1' });
+  d.setSheet('S1', { scale: [1, 1] });
   const T = d.addView('S1', { kind: 'base', standard: 'top' });
   return { d, T };
 }

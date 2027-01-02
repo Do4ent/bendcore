@@ -660,7 +660,7 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
             (v.kind == ViewKind::Base || v.kind == ViewKind::Projected || v.kind == ViewKind::Auxiliary))
             cv.welds = model.welds;
         if (cv.sheetView.cut()) {
-            if (auto st = checkViewCuts(cv.sheetView); !st)
+            if (auto st = checkViewCuts(cv.sheetView, v.hidden && !v.halfSection); !st)
                 return Error{st.error().code, "sheet '" + sd.id + "', view '" + v.id + "': " + st.error().message};
         }
         cs.views.push_back(std::move(cv));

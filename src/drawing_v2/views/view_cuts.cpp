@@ -468,6 +468,17 @@ Loops clipLoops(const Loops& loops, const std::vector<Point2>& clip) {
     return out;
 }
 
+namespace {
+
+// The parts of a curve inside the crop contour (the whole curve of a view without one), view coordinates.
+std::vector<Curve2> shownCurvesCropped(const SheetView& view, const Curve2& curve) {
+    SheetView cropOnly = view;
+    cropOnly.breaks.clear();
+    return shownCurves(cropOnly, curve);
+}
+
+}  // namespace
+
 std::vector<Curve2> shownCurves(const SheetView& view, const Curve2& curve) {
     if (!view.cut()) return {curve};
     Geometry g = std::visit([](const auto& c) -> Geometry { return c; }, curve);
@@ -585,7 +596,7 @@ Status renderViewBreakLines(Drawing& drawing, const SheetView& view, const Rende
     return okStatus();
 }
 
-Status checkViewCuts(const SheetView& view) {
+Status checkViewCuts(const SheetView& view, bool hidden) {
     if (!view.cut()) return okStatus();
     const Box2& bounds = view.view.bounds;
     if (!view.crop.empty()) {
@@ -636,6 +647,27 @@ Status checkViewCuts(const SheetView& view) {
         if (!bounds.empty && (b.from < lo - 1e-6 || b.to > hi + 1e-6)) return invalid("a break goes beyond the view");
         if (!((b.to - b.from) * view.scale > b.gapMm())) return invalid("a break removes less than its gap");
         if (!span(segments, b.axis, b.from) || !span(segments, b.axis, b.to)) return invalid("a break does not cross the outline of the view");
+    }
+    if (view.breaks.empty()) return okStatus();
+    SheetView flat = view;
+    flat.breaks.clear();
+    flat.crop.clear();
+    const std::vector<Band> xs = bands(view, BreakAxis::X), ys = bands(view, BreakAxis::Y);
+    for (const ViewEdge& e : view.view.edges) {
+        if (e.visibility != Visibility::Visible && !hidden) continue;
+        if (!std::holds_alternative<Circle>(e.curve) && !std::holds_alternative<Arc>(e.curve)) continue;
+        // The parts that stay after the crop, in sheet coordinates as the bands are.
+        for (const Curve2& part : shownCurvesCropped(view, e.curve)) {
+            Geometry g = std::visit([](const auto& c) -> Geometry { return c; }, part);
+            if (auto* ci = std::get_if<Circle>(&g)) {
+                ci->center = flat.toSheet(ci->center);
+                ci->radius *= view.scale;
+            } else if (auto* ar = std::get_if<Arc>(&g)) {
+                ar->center = flat.toSheet(ar->center);
+                ar->radius *= view.scale;
+            }
+            if (auto placed = breakGeometry(g, xs, ys); !placed) return Status::failure(placed.error().code, placed.error().message);
+        }
     }
     return okStatus();
 }

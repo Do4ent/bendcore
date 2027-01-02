@@ -251,8 +251,9 @@ Status renderViewBreakLines(Drawing& drawing, const SheetView& view, const Rende
 
 // Checks the breaks and the crop contour against the view: at most kMaxViewBreaks, from < to, no overlap of the breaks of one
 // axis, inside the bounds, every break removes more than its gap and crosses the outline; the contour has at least 3 points,
-// no self-intersection and holds a part of the view. The message has no prefix of a sheet or a view.
-Status checkViewCuts(const SheetView& view);
+// no self-intersection and holds a part of the view. No drawn circle or arc of the view (hidden ones count if `hidden`) may cross
+// a removed strip, so that a view which passes can be drawn. The message has no prefix of a sheet or a view.
+Status checkViewCuts(const SheetView& view, bool hidden = true);
 
 // The parts of a view edge that a broken or cropped view draws, in view coordinates (the edge itself for other views).
 std::vector<Curve2> shownCurves(const SheetView& view, const Curve2& curve);

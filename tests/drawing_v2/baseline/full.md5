@@ -9,6 +9,7 @@ d4f904bff4c11bd9ecaf2791494fe511  ./bracket/bracket.pdf
 14882e212fea8244edd8bb48285acae1  ./bracket/bracket_S1.dxf
 b81383a6ff1a52d03c855649835b7750  ./bracket/bracket_S1.svg
 7b644c70ba708d016378f86a89209d49  ./bracket_arranged.pdf
+54e7933c900401d487732ceb68a04d8c  ./breaks/broken.dxf
 ac21efab4613379b1e196af87c9a14e0  ./dimensions_level2_doc/level2.dxf
 468eba5756893f29ee54ac6b3bb0c8f2  ./flange/flange.pdf
 f1b4f795ef2a4edd1ab18c0caa4143ed  ./flange/flange_S1.dxf
@@ -25,7 +26,7 @@ c19167da6e52228f56102c098a730756  ./group_spec/frame_S1.svg
 859b7400531164c416495b159255ad07  ./group_spec/frame_SP1.dxf
 a56e6a327599a15153e5e656ca3b047f  ./group_spec/frame_SP1.svg
 e1528564e4d631932e402b748f083325  ./holes/holes.dxf
-5e8101ac0943dda67d902fb323c65a45  ./io/bracket.drawing.json
+37dfd45710a5a4ec9bb5222de34592f8  ./io/bracket.drawing.json
 146deb4a35a04bd69f1ff3dba30d0048  ./io/bracket_part.json
 e5d80c11af4b1d30cc1bb1634cf98a26  ./io/tolerances.dxf
 4fd2f2d219d7e6165a755c466462c9ac  ./iso_sheet.pdf
