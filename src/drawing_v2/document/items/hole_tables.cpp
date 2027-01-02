@@ -1,6 +1,6 @@
 // Hole tables (GOST 2.109).
 
-#include "item_kind.hpp"
+#include "table_placement.hpp"
 
 namespace bendcore::drawing_v2::document::items {
 using namespace ser;
@@ -72,7 +72,6 @@ Status resolve(UpdateCtx& u, SheetCtx& c) {
     auto& frames = c.frames;
     auto& indexOf = c.indexOf;
     auto& projected = c.projected;
-    auto& tablesHeight = c.tablesHeight;
     const ModelSnapshot& model = u.model;
     UpdateReport& report = u.report;
     const ModelBinding& binding = u.binding;
@@ -129,7 +128,7 @@ Status resolve(UpdateCtx& u, SheetCtx& c) {
         origin = {origin.x + ht.originShift.x, origin.y + ht.originShift.y};
         auto table = annotations::buildHoleTable(rec.value(), ht.marking, origin, ht.decimals);
         if (!table) return Error{table.error().code, "sheet '" + sd.id + "', hole table '" + ht.id + "': " + table.error().message};
-        tablesHeight += annotations::tableHeight(table.value().spec) + 3.0;
+        placeStackTable(u, c, "hole:" + std::to_string(cs.holeTables.size()), table.value().spec);
         cs.holeTables.emplace_back(std::move(table).value());
     }
     return std::monostate{};
@@ -141,8 +140,6 @@ Status render(RenderEnv& e) {
     const SheetDef& sd = e.sd;
     const TextMetrics* metrics = e.metrics;
     const auto& byId = e.byId;
-    Rect& cornerFrame = e.cornerFrame;
-    double& tableTop = e.tableTop;
     for (std::size_t hi = 0; hi < cs.holeTables.size(); ++hi) {
         if (!cs.holeTables[hi]) continue;
         const annotations::HoleTable& ht = *cs.holeTables[hi];
@@ -152,10 +149,8 @@ Status render(RenderEnv& e) {
             auto marks = annotations::renderHoleMarks(d, byId.at(def.view)->sheetView, ht, ro, metrics);
             if (!marks) return Error{marks.error().code, "sheet '" + cs.id + "', hole table '" + def.id + "': " + marks.error().message};
         }
-        auto table = annotations::addTable(d, e.layout.frame, tableTop, ht.spec, metrics);
-        if (!table) return Error{table.error().code, "sheet '" + cs.id + "', hole table '" + def.id + "': " + table.error().message};
-        cornerFrame.x1 = std::min(cornerFrame.x1, table.value().box.x0);
-        tableTop = table.value().box.y0 - 3.0;
+        if (auto st = renderStackTable(e, "hole:" + std::to_string(hi), ht.spec); !st)
+            return Error{st.error().code, "sheet '" + cs.id + "', hole table '" + def.id + "': " + st.error().message};
     }
     return std::monostate{};
 }

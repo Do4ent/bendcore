@@ -435,6 +435,7 @@ json describe(Session& s) {
         json underlays = json::array();
         for (const dd::UnderlayItem& u : sd.underlays) underlays.push_back(underlayJson(u));
         sheet["underlays"] = std::move(underlays);
+        sheet["freeTables"] = freeTablesJson(s, sd);
         if (cs) {
             sheet["name"] = cs->sheet.name;
             sheet["width"] = cs->sheet.widthMm;
@@ -489,6 +490,7 @@ json describe(Session& s) {
                                                   {"columnHeaders", s.spec->settings().group.columnHeaders}})
                                           : json(nullptr)},
             {"sheets", sheets},
+            {"tableSheetsNeeded", s.lastReport.tableSheetsNeeded},
             {"history", historyJson(s)}};
 }
 

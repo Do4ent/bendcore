@@ -510,6 +510,8 @@ export interface SheetInfo {
   sheetShapes: SheetShapeInfo[];
   /** Manual hatching of the figures of sections (format v9). */
   sectionHatches: SectionHatchInfo[];
+  /** Free tables (format v11). */
+  freeTables: FreeTableInfo[];
   generalTolerances: GeneralTolerancesInfo | null;
   underlays: UnderlayInfo[];
   name?: string;
@@ -579,7 +581,66 @@ export interface ConfigurationTableInfo {
   active: string;
 }
 
+export type TablePlacement = 'corner' | 'at';
+export type TableOverflow = 'none' | 'columns' | 'sheets';
+export interface TableArea {
+  row: number;
+  col: number;
+  rows?: number;
+  cols?: number;
+}
+export interface FreeTableSpec {
+  id?: string;
+  caption?: string;
+  cells?: string[][];
+  csv?: string;
+  delimiter?: string;
+  headerRows?: number;
+  columnWidths?: number[];
+  rowHeights?: number[];
+  rowHeight?: number;
+  textHeight?: number;
+  merges?: TableArea[];
+  align?: ('left' | 'center' | 'right')[];
+  placement?: TablePlacement;
+  at?: Point;
+  overflow?: TableOverflow;
+  layer?: string;
+}
+export interface FreeTableChunk {
+  sheet: string;
+  /** Column from the right edge of the frame; -1: placed at a point. */
+  column: number;
+  firstRow: number;
+  lastRow: number;
+  /** x0, y0, x1, y1 on the sheet, mm (the caption included). */
+  box: [number, number, number, number];
+}
+export interface FreeTableInfo {
+  id: string;
+  caption: string;
+  cells: string[][];
+  headerRows: number;
+  columnWidths: number[];
+  rowHeights: number[];
+  rowHeight: number;
+  textHeight: number;
+  merges: Required<TableArea>[];
+  align: ('left' | 'center' | 'right')[];
+  placement: TablePlacement;
+  at: Point;
+  overflow: TableOverflow;
+  layer: string;
+  state: 'ok' | null;
+  width?: number;
+  columnSizes?: number[];
+  rowSizes?: number[];
+  chunks: FreeTableChunk[];
+}
+
 export interface DrawingDescription {
+  /** Sheets to add for the rows of tables that are not drawn (0: none). */
+  tableSheetsNeeded: number;
   model: { kind: 'part' | 'assembly'; path: string; resultHash: string; revision: number; properties: ModelProperties };
   projection: ProjectionMethod;
   sheetStyle: SheetStyle;
@@ -694,6 +755,8 @@ export interface CompletenessReport {
 export interface EditResult {
   warnings: string[];
   dangling: string[];
+  /** Sheets to add for the rows of tables that are not drawn. */
+  tableSheetsNeeded?: number;
 }
 
 export type PictureCurve =
@@ -949,6 +1012,15 @@ export class DrawingHandle {
   setAreaHatch(sheet: string, id: string, changes: { angle?: number; spacing?: number | null; shift?: number | null; material?: HatchMaterial | null; layer?: string; point?: { index: number; at: Point } }): EditResult;
   /** Manual hatching of the figure of a section (format v9); removal - removeAnnotation. */
   addSectionHatch(sheet: string, view: string, spec: SectionHatchSpec): EditResult & { id: string };
+  addFreeTable(sheet: string, spec: FreeTableSpec): EditResult & { id: string; csvPadded?: boolean };
+  setFreeTable(sheet: string, id: string, changes: Omit<FreeTableSpec, 'id'>): EditResult & { csvPadded?: boolean };
+  setFreeTableCell(sheet: string, id: string, row: number, col: number, value: string): EditResult;
+  mergeFreeTableCells(sheet: string, id: string, area: TableArea): EditResult;
+  unmergeFreeTableCells(sheet: string, id: string, row: number, col: number): EditResult;
+  insertFreeTableRows(sheet: string, id: string, at: number, count?: number): EditResult;
+  insertFreeTableColumns(sheet: string, id: string, at: number, count?: number): EditResult;
+  removeFreeTableRows(sheet: string, id: string, at: number, count?: number): EditResult;
+  removeFreeTableColumns(sheet: string, id: string, at: number, count?: number): EditResult;
   /**
    * Side faces of thin walls (format v9; an API only: faces are not picked with the mouse in this step): the figure of the wall is
    * not hatched in a longitudinal section. faces are indices of the faces of the model (TopologyIndex); an empty list clears them.

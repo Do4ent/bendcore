@@ -29,6 +29,8 @@ inline constexpr int kFmtManualCenters = 8;
 inline constexpr int kFmtSectionsStage = DrawingDocument::kFmtSectionsStage;
 // Format version of the free geometry of the sheet (W2-2, DrawingDocument::kFmtSheetShapes).
 inline constexpr int kFmtSheetShapes = DrawingDocument::kFmtSheetShapes;
+// Format version of the free tables (W2-6, DrawingDocument::kFmtFreeTables).
+inline constexpr int kFmtFreeTables = DrawingDocument::kFmtFreeTables;
 
 
 struct ParseFailure {

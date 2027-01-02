@@ -669,3 +669,7 @@ ctest --test-dir build-occt -R drawing_document --output-on-failure
   миграция v1 (строки формата и модели, масштаб числом, ссылки только именами → разрешение и
   сигнатуры после обновления); ошибки разбора и проверки; висячий размер при подавлении
   отверстия и его восстановление; спецификация — сохранение/загрузка.
+
+## Свободные таблицы (W2-6)
+
+Вид `freeTables` (`items/free_tables.cpp`), префикс `TB`, этап `Tables` (resolve 4), слот `Tables` (render 5). Формат `DrawingDocument::kFmtFreeTables`: ключ листа `freeTables` — `{id, cells, caption?, headerRows?, columnWidths?, rowHeights?, rowHeight?, merges?, align?, textHeight?, placement? + at, overflow?, layer?}`; значения по умолчанию не пишутся, ключ в файле меньшей версии отвергается. У элемента нет вида, `eraseByView` его не трогает. Подробнее — `SHEET_TABLES.md`.

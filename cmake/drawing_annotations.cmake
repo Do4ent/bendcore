@@ -18,6 +18,9 @@ add_library(bendcore_drawing_annotations STATIC
   src/drawing_v2/annotations/symbols.cpp
   src/drawing_v2/annotations/threads.cpp
   src/drawing_v2/annotations/sheet_tables.cpp
+  src/drawing_v2/annotations/free_table.cpp
+  src/drawing_v2/annotations/table_csv.cpp
+  src/drawing_v2/annotations/table_flow.cpp
   src/drawing_v2/annotations/sheet_metal_drawing.cpp
   src/drawing_v2/annotations/holes.cpp
   src/drawing_v2/annotations/gears.cpp
@@ -64,6 +67,7 @@ add_executable(test_drawing_annotations
   tests/drawing_v2/test_drawing_bearings_table.cpp
   tests/drawing_v2/test_drawing_gear_rim_visibility.cpp
   tests/drawing_v2/test_annotations_dimensions_level2.cpp
+  tests/drawing_v2/test_drawing_free_tables.cpp
 )
 target_include_directories(test_drawing_annotations PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/drawing_v2)
 target_link_libraries(test_drawing_annotations PRIVATE bendcore_drawing_annotations GTest::gtest GTest::gtest_main)

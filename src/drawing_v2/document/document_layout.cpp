@@ -3,6 +3,7 @@
 
 #include "document_internal.hpp"
 #include "items/item_kind.hpp"
+#include "items/table_placement.hpp"
 
 namespace bendcore::drawing_v2::document {
 
@@ -15,8 +16,19 @@ Status DrawingDocument::updateTables(UpdateCtx& u, SheetCtx& c) {
     cs.holeTables.clear();
     cs.coordinateTables.clear();
     cs.holeNotes.clear();
+    cs.tableColumnWidths.clear();
+    cs.tableFlows.clear();
+    cs.freeTables.clear();
+    cs.carriedTables.clear();
+    cs.carriedTableHeight = 0.0;
     tablesHeight = 0.0;
-    return items::resolveStage(items::ResolveStage::Tables, u, c);
+    c.tableColumns = TableColumns{};
+    c.groupTableRoom = c.si == 0 && group_ ? annotations::groupTableHeight(group_->table, groupTableOptions(u.style.font)) : 0.0;
+    if (auto st = items::beginTableColumns(u, c); !st) return st;
+    if (auto st = items::resolveStage(items::ResolveStage::Tables, u, c); !st) return st;
+    cs.tableColumnWidths = c.tableColumns.width;
+    items::locateFreeTables(u, c);
+    return std::monostate{};
 }
 
 Status DrawingDocument::updateLayout(UpdateCtx& u, SheetCtx& c) {
@@ -40,8 +52,9 @@ Status DrawingDocument::updateLayout(UpdateCtx& u, SheetCtx& c) {
     anyGroup = std::any_of(sd.views.begin(), sd.views.end(), [](const ViewDef& v) { return isGroupView(v); });
     hasSecondary = false;
     for (const ViewDef& v : sd.views) hasSecondary = hasSecondary || (!isGroupView(v) && !isOverlay(v) && anyGroup);
-    const double groupTableRoom = si == 0 && group_ ? annotations::groupTableHeight(group_->table, groupTableOptions(style.font)) : 0.0;
-    reg = computeRegions(cs.sheet, sd, settings_, hasSecondary, style, groupTableRoom, tablesHeight);
+    const double groupTableRoom = c.groupTableRoom;
+    reg = computeRegions(cs.sheet, sd, settings_, hasSecondary, style, groupTableRoom, tablesHeight,
+                         items::tablesBandHeight(c.tableColumns));
     if (!reg.group.valid()) return invalid("sheet '" + sd.id + "': no room for views on the sheet");
 
     for (const ViewDef& v : sd.views)
@@ -170,26 +183,22 @@ Status DrawingDocument::updateLayout(UpdateCtx& u, SheetCtx& c) {
     return std::monostate{};
 }
 
-Status DrawingDocument::updateTitleBlock(UpdateCtx& u, SheetCtx& c) {
-    SheetDef& sd = c.sd;
-    ComputedSheet& cs = c.cs;
-    const ModelSnapshot& model = u.model;
-    // 8. Основная надпись.
-    TitleBlockData& td = cs.title;
+TitleValues DrawingDocument::titleValuesOf(const SheetDef& sd, const ModelSnapshot& model) const {
+    TitleValues v;
     // Деталь: свойства документа детали поверх записанных в чертеже; графы листа — поверх всего.
     const ModelProperties mp =
         model.kind == ModelKind::Part ? titleProperties(models_.front().properties, model.documentProperties) : model.properties;
-    td.designation = !sd.title.designation.empty() ? sd.title.designation
+    v.designation = !sd.title.designation.empty() ? sd.title.designation
                                                    : (mp.designation + (model.kind == ModelKind::Assembly && !mp.designation.empty() ? " СБ" : ""));
-    td.name = !sd.title.name.empty() ? sd.title.name : mp.name;
-    td.material = !sd.title.material.empty() ? sd.title.material : (model.kind == ModelKind::Part ? mp.material : "");
-    td.mass = !sd.title.mass.empty() ? sd.title.mass : (model.massKg ? formatMass(*model.massKg) : "");
+    v.name = !sd.title.name.empty() ? sd.title.name : mp.name;
+    v.material = !sd.title.material.empty() ? sd.title.material : (model.kind == ModelKind::Part ? mp.material : "");
+    v.mass = !sd.title.mass.empty() ? sd.title.mass : (model.massKg ? formatMass(*model.massKg) : "");
     if (group_) {
         // Групповой чертёж: обозначение и наименование базового исполнения; масса и материал,
         // различающиеся у исполнений, — «См. табл.» (значения — в таблице исполнений).
         const ConfigurationSnapshot& base = model.configurations.front();
-        if (sd.title.designation.empty() && !group_->baseDesignation.empty()) td.designation = group_->baseDesignation;
-        if (sd.title.name.empty() && !base.name.empty()) td.name = base.name;
+        if (sd.title.designation.empty() && !group_->baseDesignation.empty()) v.designation = group_->baseDesignation;
+        if (sd.title.name.empty() && !base.name.empty()) v.name = base.name;
         auto inTable = [&](const char* key) {
             return std::any_of(group_->columns.begin(), group_->columns.end(), [&](const GroupColumn& c) { return c.key == key; });
         };
@@ -199,13 +208,29 @@ Status DrawingDocument::updateTitleBlock(UpdateCtx& u, SheetCtx& c) {
                                                                   : c.massKg.has_value() != base.massKg.has_value());
             materialDiffers = materialDiffers || c.material != base.material;
         }
-        if (sd.title.mass.empty() && massDiffers) td.mass = inTable("mass") ? "См. табл." : "";
-        if (sd.title.material.empty()) td.material = materialDiffers ? "См. табл." : base.material;
+        if (sd.title.mass.empty() && massDiffers) v.mass = inTable("mass") ? "См. табл." : "";
+        if (sd.title.material.empty()) v.material = materialDiffers ? "См. табл." : base.material;
     }
+    v.organization = !sd.title.organization.empty() ? sd.title.organization : mp.organization;
+    v.developer = !sd.title.developer.surname.empty() ? sd.title.developer.surname : mp.developer;
+    return v;
+}
+
+Status DrawingDocument::updateTitleBlock(UpdateCtx& u, SheetCtx& c) {
+    SheetDef& sd = c.sd;
+    ComputedSheet& cs = c.cs;
+    const ModelSnapshot& model = u.model;
+    // 8. Основная надпись.
+    TitleBlockData& td = cs.title;
+    const TitleValues values = titleValuesOf(sd, model);
+    td.designation = values.designation;
+    td.name = values.name;
+    td.material = values.material;
+    td.mass = values.mass;
     td.litera = sd.title.litera;
-    td.organization = !sd.title.organization.empty() ? sd.title.organization : mp.organization;
+    td.organization = values.organization;
     td.developer = sd.title.developer;
-    if (td.developer.surname.empty()) td.developer.surname = mp.developer;
+    td.developer.surname = values.developer;
     td.checker = sd.title.checker;
     td.techControl = sd.title.techControl;
     td.normControl = sd.title.normControl;

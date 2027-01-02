@@ -6,6 +6,7 @@
 import { balloonTool, threadTool } from './annotationTools';
 import { areaHatchTool } from './areaHatch';
 import { sectionHatchTool } from './sectionHatch';
+import { freeTableTool } from './freeTable';
 import { centerAxisTool, centerHideTool, centerMarkTool, centerPitchTool } from './center';
 import { baselineTool, chainTool, dimensionTool } from './dimensionTools';
 import {
@@ -58,6 +59,7 @@ export const TOOLS: Record<DrawingTool, ToolDef> = {
   centerHide: centerHideTool,
   areaHatch: areaHatchTool,
   sectionHatch: sectionHatchTool,
+  freeTable: freeTableTool,
   shapeLine: shapeLineTool,
   shapeCircle: shapeCircleTool,
   shapeArc: shapeArcTool,

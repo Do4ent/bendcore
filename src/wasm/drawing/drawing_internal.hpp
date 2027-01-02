@@ -300,6 +300,7 @@ json transaction(Session& s, const char* label, Edit&& edit) {
         if (result.is_null()) result = json::object();
         result["warnings"] = rep.warnings;
         result["dangling"] = rep.dangling;
+        if (rep.tableSheetsNeeded > 0) result["tableSheetsNeeded"] = rep.tableSheetsNeeded;
         s.history.record(std::move(before), label);
     } catch (...) {
         s.doc.sheets() = backup;
@@ -331,6 +332,9 @@ void register_sections();
 void register_underlay();
 void register_dimensions_edit();
 void register_tables();
+void register_free_tables();
+// The free tables of a sheet for describe() (free_tables.cpp).
+json freeTablesJson(const Session& s, const dd::SheetDef& sd);
 void register_center_items();
 void register_section_hatches();
 void register_sheet_shapes();
