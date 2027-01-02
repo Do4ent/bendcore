@@ -8,6 +8,8 @@
 # Usage: scripts/drawing_baseline.sh <build-dir> <kits|full> <manifest-out> [compare-with-manifest]
 # Exit code 0 when the manifest was written (and equals the compared one, if given), 1 otherwise.
 set -euo pipefail
+# Эталон — только файлы вывода: с BENDCORE_PYTHON_EZDXF тесты пишут ещё *.ezdxf_spec, и список файлов расходится.
+unset BENDCORE_PYTHON_EZDXF
 B=$(cd "${1:?build directory}" && pwd)
 MODE=${2:?kits|full}
 OUT=$(realpath -m "${3:?manifest file}")
