@@ -15,7 +15,7 @@
 | 7 | Тесты DXF в ctest падают без `BENDCORE_PYTHON_EZDXF` | `GTEST_SKIP()` с причиной, если переменная не задана или ezdxf не импортируется (`DrawingV2BlocksDxf.*`, `DrawingDocumentManualCenters.AreaHatchBySeedFollowsTheModelAndFreeContour`, `FreeTables*`, `Ezdxf*`) | ctest без переменной — skipped, с переменной — passed |
 | 8 | Спеки `tests/e2e-drawing/*.spec.ts` без модулей сборки/детали падают `ERR_MODULE_NOT_FOUND` | `test.skip(!exists(module), 'нет модуля …')` в общем помощнике загрузки модулей | прогон только с `bendcore_drawing_wasm` — skipped, а не failed; полный — passed |
 
-Вопрос В3 W2-3 (таблица отверстий на разорванном виде считает отверстия убранной части) — не в этом этапе: решает пользователь.
+Вопрос В3 W2-3 закрыт решением пользователя (2027-01-02): таблица отверстий на виде с разрывом перечисляет все отверстия детали по модели, включая убранную разрывом часть; координаты — истинные. Поведение кода не меняется; в W2-FIX — записать решение в `docs/drawing/VIEWS.md` (раздел о разрывах) и снять В3 в `W2-3.md`.
 
 ## Проверки
 
