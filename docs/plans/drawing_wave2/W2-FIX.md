@@ -31,3 +31,7 @@
 ## Проверки
 
 `drawing_baseline.sh` (kits IDENTICAL; full — без изменений, кроме новых эталонов тестов), ctest целей чертежа с `BENDCORE_PYTHON_EZDXF` и без, node drawing st/mt, Jest, `tsc`, Playwright drawing st/mt, `check_no_stubs`. Документы: `VIEWS.md` (сообщения разрыва), `SHEET_TABLES.md` (снять ограничение), `PROJECT_LOG.md`.
+
+## Наблюдение приёмки W2-3/W2-6 (не пункт работ)
+
+- `tests/e2e-assembly/skeleton.spec.ts:133` однажды превысил 180 с в общем прогоне st, отдельно проходит за 7 с. Если повторится — разобрать ожидания в редакторе эскиза (нагрузка, а не код).
