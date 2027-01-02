@@ -1,0 +1,31 @@
+{
+  "$schema": "schema/standard_table.schema.json",
+  "format": "bendcore-standard-table",
+  "formatVersion": 1,
+  "tableId": "woodruff-key",
+  "family": "woodruff-key",
+  "kind": "standardPart",
+  "standards": [{"designation": "ГОСТ 24071-97", "edition": "1997"}],
+  "units": {"length": "mm"},
+  "tableVersion": 1,
+  "source": "по памяти, без доступа к тексту стандарта",
+  "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null},
+  "rows": [
+    {"designation": "1x1.4x4", "values": {"b": 1, "h": 1.4, "D": 4}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "1.5x2.6x7", "values": {"b": 1.5, "h": 2.6, "D": 7}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "2x2.6x7", "values": {"b": 2, "h": 2.6, "D": 7}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "2x3.7x10", "values": {"b": 2, "h": 3.7, "D": 10}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "2.5x3.7x10", "values": {"b": 2.5, "h": 3.7, "D": 10}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "3x5x13", "values": {"b": 3, "h": 5, "D": 13}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "3x6.5x16", "values": {"b": 3, "h": 6.5, "D": 16}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "4x6.5x16", "values": {"b": 4, "h": 6.5, "D": 16}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "4x7.5x19", "values": {"b": 4, "h": 7.5, "D": 19}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "5x6.5x16", "values": {"b": 5, "h": 6.5, "D": 16}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "5x7.5x19", "values": {"b": 5, "h": 7.5, "D": 19}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "5x9x22", "values": {"b": 5, "h": 9, "D": 22}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "6x9x22", "values": {"b": 6, "h": 9, "D": 22}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "6x10x25", "values": {"b": 6, "h": 10, "D": 25}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8x11x28", "values": {"b": 8, "h": 11, "D": 28}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "10x13x32", "values": {"b": 10, "h": 13, "D": 32}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}}
+  ]
+}

@@ -1,6 +1,9 @@
 // Параметрические размеры с поддержкой формул (Q3 2027, Task 1)
 // Система параметрических размеров для чертежей труб с поддержкой:
 // - Арифметических выражений: +, -, *, /, ^, sqrt(), abs(), min(), max()
+// - Уровень 2 (docs/modeling/EXPRESSIONS.md): сравнения < <= > >= == !=, логика and/or/not
+//   (&&, ||, !), условие if(c, a, b) с ленивым вычислением ветвей, функции round/floor/ceil/
+//   mod/sign/clamp/pow/exp/ln/log10/asin/acos/atan/atan2
 // - Переменных трубы: $OD, $Wall, $Length, $BendAngle, $BendRadius
 // - Ссылок на спецификации: =BOM.B5, =Spec.C3
 // - Автоматического пересчёта при изменении пути
@@ -21,8 +24,10 @@ namespace bendcore::formula {
 
 // ---------- AST (Abstract Syntax Tree) ----------
 
-enum class UnaryOp { Neg, Abs, Sqrt, Sin, Cos, Tan, Floor, Ceil };
-enum class BinaryOp { Add, Sub, Mul, Div, Pow, Min, Max };
+enum class UnaryOp { Neg, Abs, Sqrt, Sin, Cos, Tan, Floor, Ceil, Not };
+// Сравнения и логика дают 1 (истина) или 0 (ложь); And/Or вычисляют правый операнд только при
+// необходимости (короткое вычисление).
+enum class BinaryOp { Add, Sub, Mul, Div, Pow, Min, Max, Lt, Le, Gt, Ge, Eq, Ne, And, Or };
 
 // Узел AST может быть: число, переменная, унарная операция, бинарная операция,
 // вызов функции или ссылка на ячейку спецификации
@@ -138,6 +143,15 @@ public:
             Dollar,
             Equal,
             Dot,
+            Lt,
+            Le,
+            Gt,
+            Ge,
+            EqEq,
+            NotEq,
+            Bang,
+            AndAnd,
+            OrOr,
             Eof
         };
 
@@ -170,6 +184,10 @@ private:
 
     void advance();
     ASTNodePtr parse_expression();
+    ASTNodePtr parse_or();
+    ASTNodePtr parse_and();
+    ASTNodePtr parse_not();
+    ASTNodePtr parse_comparison();
     ASTNodePtr parse_additive();
     ASTNodePtr parse_multiplicative();
     ASTNodePtr parse_power();
@@ -186,6 +204,17 @@ private:
     Tokenizer tokenizer_;
     Tokenizer::Token current_token_;
 };
+
+// Допуск сравнений ==, !=, <=, >=, <, >: числа равны, если |a-b| <= kComparisonTolerance *
+// max(1, |a|, |b|) (результаты вычислений с плавающей точкой не должны ломать условие
+// `0.1 + 0.2 == 0.3`).
+constexpr double kComparisonTolerance = 1e-9;
+
+// Проверка выражения без вычисления: имена функций и число аргументов (if — 3; round — 1 или 2;
+// min, max — не менее 2; ...). Возвращает текст ошибки или пустую строку.
+std::string validate(const ASTNodePtr& node);
+// Имена и число аргументов функций выражений (для подсказок интерфейса): "if/3", "round/1-2".
+const std::vector<std::string>& function_signatures();
 
 // ---------- Ссылка на ячейку спецификации ----------
 
@@ -227,6 +256,7 @@ public:
 
 private:
     static double eval_node(const ASTNodePtr& node, EvaluationContext& context);
+    static double eval_function(const std::string& name, const std::vector<double>& args);
     static double eval_unary(UnaryOp op, double operand);
     static double eval_binary(BinaryOp op, double left, double right);
 };

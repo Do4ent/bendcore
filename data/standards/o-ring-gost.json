@@ -1,0 +1,33 @@
+{
+  "$schema": "schema/standard_table.schema.json",
+  "format": "bendcore-standard-table",
+  "formatVersion": 1,
+  "tableId": "o-ring-gost",
+  "family": "o-ring-gost",
+  "kind": "standardPart",
+  "standards": [{"designation": "ГОСТ 9833-73", "edition": "1973"}],
+  "units": {"length": "mm"},
+  "tableVersion": 1,
+  "source": "по памяти, без доступа к тексту стандарта; выборка ряда d×D, диаметры сечения по обозначениям 19…58",
+  "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null},
+  "rows": [
+    {"designation": "010-013-19", "values": {"d": 10, "D": 13, "d1": 9.8, "d2": 1.9}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "012-015-19", "values": {"d": 12, "D": 15, "d1": 11.8, "d2": 1.9}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "014-017-19", "values": {"d": 14, "D": 17, "d1": 13.8, "d2": 1.9}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "015-019-25", "values": {"d": 15, "D": 19, "d1": 14.5, "d2": 2.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "018-022-25", "values": {"d": 18, "D": 22, "d1": 17.5, "d2": 2.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "020-024-25", "values": {"d": 20, "D": 24, "d1": 19.5, "d2": 2.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "020-025-30", "values": {"d": 20, "D": 25, "d1": 19.5, "d2": 3.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "025-030-30", "values": {"d": 25, "D": 30, "d1": 24.5, "d2": 3.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "030-035-30", "values": {"d": 30, "D": 35, "d1": 29.5, "d2": 3.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "030-036-36", "values": {"d": 30, "D": 36, "d1": 29.2, "d2": 3.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "035-041-36", "values": {"d": 35, "D": 41, "d1": 34.2, "d2": 3.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "040-046-36", "values": {"d": 40, "D": 46, "d1": 38.5, "d2": 3.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "045-051-36", "values": {"d": 45, "D": 51, "d1": 43.5, "d2": 3.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "050-058-46", "values": {"d": 50, "D": 58, "d1": 49, "d2": 4.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "055-063-46", "values": {"d": 55, "D": 63, "d1": 53.5, "d2": 4.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "060-070-58", "values": {"d": 60, "D": 70, "d1": 58.5, "d2": 5.8}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "070-080-58", "values": {"d": 70, "D": 80, "d1": 68, "d2": 5.8}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "080-090-58", "values": {"d": 80, "D": 90, "d1": 78, "d2": 5.8}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}}
+  ]
+}

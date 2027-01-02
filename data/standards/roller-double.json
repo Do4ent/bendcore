@@ -1,0 +1,23 @@
+{
+  "$schema": "schema/standard_table.schema.json",
+  "format": "bendcore-standard-table",
+  "formatVersion": 1,
+  "tableId": "roller-double",
+  "family": "roller-double",
+  "kind": "standardPart",
+  "standards": [{"designation": "ISO 15", "edition": null}],
+  "units": {"length": "mm"},
+  "tableVersion": 1,
+  "source": "по памяти, без доступа к тексту стандарта",
+  "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null},
+  "rows": [
+    {"designation": "NN3005", "values": {"d": 25, "D": 47, "B": 16, "r": 0.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "NN3006", "values": {"d": 30, "D": 55, "B": 19, "r": 1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "NN3007", "values": {"d": 35, "D": 62, "B": 20, "r": 1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "NN3008", "values": {"d": 40, "D": 68, "B": 21, "r": 1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "NN3009", "values": {"d": 45, "D": 75, "B": 23, "r": 1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "NN3010", "values": {"d": 50, "D": 80, "B": 23, "r": 1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "NN3011", "values": {"d": 55, "D": 90, "B": 26, "r": 1.1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "NN3012", "values": {"d": 60, "D": 95, "B": 26, "r": 1.1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}}
+  ]
+}

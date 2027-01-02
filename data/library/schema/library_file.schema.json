@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bendcore/schema/library_file.schema.json",
+  "title": "bendcore user library file",
+  "description": "The user library as a file (docs/assembly/FASTENERS.md, 18.1): part documents by source name, optionally with a size table (library_table.schema.json, checked item by item by scripts/check_standard_data.py).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "formatVersion",
+    "items"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "format": {
+      "const": "bendcore-library"
+    },
+    "formatVersion": {
+      "const": 1
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/item"
+      },
+      "x-uniqueKeys": [
+        "source"
+      ]
+    }
+  },
+  "$defs": {
+    "item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "text"
+      ],
+      "properties": {
+        "source": {
+          "type": "string",
+          "pattern": "^library/[^#]+\\.part\\.json$"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 2,
+          "description": "The part document JSON"
+        },
+        "table": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}

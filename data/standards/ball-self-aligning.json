@@ -1,0 +1,33 @@
+{
+  "$schema": "schema/standard_table.schema.json",
+  "format": "bendcore-standard-table",
+  "formatVersion": 1,
+  "tableId": "ball-self-aligning",
+  "family": "ball-self-aligning",
+  "kind": "standardPart",
+  "standards": [{"designation": "ГОСТ 5720-75", "edition": "1975"}, {"designation": "ISO 15", "edition": null}],
+  "units": {"length": "mm"},
+  "tableVersion": 1,
+  "source": "по памяти, без доступа к тексту стандарта; d, D, B, r — как у серий 02 и 03",
+  "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null},
+  "rows": [
+    {"designation": "1204", "values": {"d": 20, "D": 47, "B": 14, "r": 1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "1205", "values": {"d": 25, "D": 52, "B": 15, "r": 1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "1206", "values": {"d": 30, "D": 62, "B": 16, "r": 1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "1207", "values": {"d": 35, "D": 72, "B": 17, "r": 1.1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "1208", "values": {"d": 40, "D": 80, "B": 18, "r": 1.1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "1209", "values": {"d": 45, "D": 85, "B": 19, "r": 1.1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "1210", "values": {"d": 50, "D": 90, "B": 20, "r": 1.1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "1211", "values": {"d": 55, "D": 100, "B": 21, "r": 1.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "1212", "values": {"d": 60, "D": 110, "B": 22, "r": 1.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "1304", "values": {"d": 20, "D": 52, "B": 15, "r": 1.1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "1305", "values": {"d": 25, "D": 62, "B": 17, "r": 1.1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "1306", "values": {"d": 30, "D": 72, "B": 19, "r": 1.1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "1307", "values": {"d": 35, "D": 80, "B": 21, "r": 1.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "1308", "values": {"d": 40, "D": 90, "B": 23, "r": 1.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "1309", "values": {"d": 45, "D": 100, "B": 25, "r": 1.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "1310", "values": {"d": 50, "D": 110, "B": 27, "r": 2}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "1311", "values": {"d": 55, "D": 120, "B": 29, "r": 2}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "1312", "values": {"d": 60, "D": 130, "B": 31, "r": 2.1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}}
+  ]
+}

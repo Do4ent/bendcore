@@ -1,0 +1,15 @@
+{
+  "$schema": "schema/standard_table.schema.json",
+  "format": "bendcore-standard-table",
+  "formatVersion": 1,
+  "tableId": "belt-power-gost1284",
+  "family": "belt-power",
+  "kind": "beltPower",
+  "standards": [{"designation": "ГОСТ 1284.3-96", "edition": null}],
+  "units": {"length": "mm"},
+  "tableVersion": 1,
+  "source": "таблица пустая: значения P0 вносит человек по тексту ГОСТ 1284.3",
+  "note": "Строка: series — сечение (Z, A, B, C, D, E); values: d1 — расчётный диаметр малого шкива, мм; n — частота вращения малого шкива, мин^-1; p0 — мощность на один ремень, кВт",
+  "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null},
+  "rows": []
+}

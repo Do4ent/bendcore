@@ -1,0 +1,31 @@
+{
+  "$schema": "schema/standard_table.schema.json",
+  "format": "bendcore-standard-table",
+  "formatVersion": 1,
+  "tableId": "spherical-roller",
+  "family": "spherical-roller",
+  "kind": "standardPart",
+  "standards": [{"designation": "ГОСТ 5721-75", "edition": "1975"}, {"designation": "ISO 15", "edition": null}],
+  "units": {"length": "mm"},
+  "tableVersion": 1,
+  "source": "по памяти, без доступа к тексту стандарта; серии 22 и 23 (ISO 222xx, 223xx; ГОСТ 3500 и 3600), d = 25...60, обозначения ГОСТ без суффиксов К и исполнений",
+  "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null},
+  "rows": [
+    {"designation": "3505", "aliases": ["22205"], "values": {"d": 25, "D": 52, "B": 18, "r": 1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "3506", "aliases": ["22206"], "values": {"d": 30, "D": 62, "B": 20, "r": 1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "3507", "aliases": ["22207"], "values": {"d": 35, "D": 72, "B": 23, "r": 1.1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "3508", "aliases": ["22208"], "values": {"d": 40, "D": 80, "B": 23, "r": 1.1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "3509", "aliases": ["22209"], "values": {"d": 45, "D": 85, "B": 23, "r": 1.1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "3510", "aliases": ["22210"], "values": {"d": 50, "D": 90, "B": 23, "r": 1.1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "3511", "aliases": ["22211"], "values": {"d": 55, "D": 100, "B": 25, "r": 1.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "3512", "aliases": ["22212"], "values": {"d": 60, "D": 110, "B": 28, "r": 1.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "3605", "aliases": ["22305"], "values": {"d": 25, "D": 62, "B": 24, "r": 1.1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "3606", "aliases": ["22306"], "values": {"d": 30, "D": 72, "B": 27, "r": 1.1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "3607", "aliases": ["22307"], "values": {"d": 35, "D": 80, "B": 31, "r": 1.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "3608", "aliases": ["22308"], "values": {"d": 40, "D": 90, "B": 33, "r": 1.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "3609", "aliases": ["22309"], "values": {"d": 45, "D": 100, "B": 36, "r": 1.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "3610", "aliases": ["22310"], "values": {"d": 50, "D": 110, "B": 40, "r": 2}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "3611", "aliases": ["22311"], "values": {"d": 55, "D": 120, "B": 43, "r": 2}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "3612", "aliases": ["22312"], "values": {"d": 60, "D": 130, "B": 46, "r": 2.1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}}
+  ]
+}

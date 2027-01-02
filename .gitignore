@@ -15,7 +15,7 @@ __pycache__/
 # (completed by DevOps agent)
 
 # Node modules
-node_modules/
+node_modules
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
@@ -100,3 +100,9 @@ release/
 # Test reports
 playwright-report/
 test-results/
+
+# OCCT build artifacts (third_party/build_occt.sh)
+third_party/occt-*
+
+# Рабочие копии параллельных агентов (git worktree)
+.claude/worktrees/

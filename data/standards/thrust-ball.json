@@ -1,0 +1,33 @@
+{
+  "$schema": "schema/standard_table.schema.json",
+  "format": "bendcore-standard-table",
+  "formatVersion": 1,
+  "tableId": "thrust-ball",
+  "family": "thrust-ball",
+  "kind": "standardPart",
+  "standards": [{"designation": "ГОСТ 7872-89", "edition": "1989"}, {"designation": "ISO 104", "edition": null}],
+  "units": {"length": "mm"},
+  "tableVersion": 1,
+  "source": "по памяти, без доступа к тексту стандарта",
+  "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null},
+  "rows": [
+    {"designation": "8104", "aliases": ["51104"], "values": {"d": 20, "D": 35, "T": 10, "r": 0.3}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8105", "aliases": ["51105"], "values": {"d": 25, "D": 42, "T": 11, "r": 0.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8106", "aliases": ["51106"], "values": {"d": 30, "D": 47, "T": 11, "r": 0.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8107", "aliases": ["51107"], "values": {"d": 35, "D": 52, "T": 12, "r": 0.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8108", "aliases": ["51108"], "values": {"d": 40, "D": 60, "T": 13, "r": 0.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8109", "aliases": ["51109"], "values": {"d": 45, "D": 65, "T": 14, "r": 0.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8110", "aliases": ["51110"], "values": {"d": 50, "D": 70, "T": 14, "r": 0.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8111", "aliases": ["51111"], "values": {"d": 55, "D": 78, "T": 16, "r": 0.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8112", "aliases": ["51112"], "values": {"d": 60, "D": 85, "T": 17, "r": 1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8204", "aliases": ["51204"], "values": {"d": 20, "D": 40, "T": 14, "r": 0.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8205", "aliases": ["51205"], "values": {"d": 25, "D": 47, "T": 15, "r": 0.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8206", "aliases": ["51206"], "values": {"d": 30, "D": 52, "T": 16, "r": 0.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8207", "aliases": ["51207"], "values": {"d": 35, "D": 62, "T": 18, "r": 1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8208", "aliases": ["51208"], "values": {"d": 40, "D": 68, "T": 19, "r": 1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8209", "aliases": ["51209"], "values": {"d": 45, "D": 73, "T": 20, "r": 1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8210", "aliases": ["51210"], "values": {"d": 50, "D": 78, "T": 22, "r": 1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8211", "aliases": ["51211"], "values": {"d": 55, "D": 90, "T": 25, "r": 1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8212", "aliases": ["51212"], "values": {"d": 60, "D": 95, "T": 26, "r": 1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}}
+  ]
+}

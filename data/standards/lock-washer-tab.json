@@ -1,0 +1,23 @@
+{
+  "$schema": "schema/standard_table.schema.json",
+  "format": "bendcore-standard-table",
+  "formatVersion": 1,
+  "tableId": "lock-washer-tab",
+  "family": "lock-washer-tab",
+  "kind": "standardPart",
+  "standards": [{"designation": "ГОСТ 13463-77", "edition": "1977"}],
+  "units": {"length": "mm"},
+  "tableVersion": 1,
+  "source": "по памяти, без доступа к тексту стандарта",
+  "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null},
+  "rows": [
+    {"designation": "5", "values": {"d1": 5.3, "D": 17, "B": 6, "L": 16, "s": 0.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "6", "values": {"d1": 6.4, "D": 19, "B": 7, "L": 18, "s": 0.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8", "values": {"d1": 8.4, "D": 22, "B": 8, "L": 20, "s": 0.8}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "10", "values": {"d1": 10.5, "D": 26, "B": 10, "L": 22, "s": 0.8}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "12", "values": {"d1": 13, "D": 32, "B": 12, "L": 28, "s": 1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "16", "values": {"d1": 17, "D": 40, "B": 15, "L": 32, "s": 1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "20", "values": {"d1": 21, "D": 45, "B": 18, "L": 36, "s": 1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "24", "values": {"d1": 25, "D": 50, "B": 20, "L": 42, "s": 1}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}}
+  ]
+}

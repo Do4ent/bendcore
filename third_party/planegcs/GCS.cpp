@@ -4946,7 +4946,14 @@ int System::diagnose(Algorithm alg)
         //
         // identifyDependentParametersDenseQR(J, jacobianconstraintmap, pdiagnoselist, true)
         //
+        // bendcore: in WebAssembly the second QR runs in the calling thread (deferred, done at
+        // fut.wait()). With Emscripten pthreads an async thread is a worker of the module's fixed
+        // pool (docs/ui/APP_SHELL.md, «Многопоточность»): one per diagnosed sketch took a pool
+        // worker and a thread stack outside the budget of src/wasm/wasm_threads_pre.js.
         auto fut = std::async(
+#if defined(__EMSCRIPTEN__)
+            std::launch::deferred,
+#endif
             &System::identifyDependentParametersDenseQR,
             this,
             J,

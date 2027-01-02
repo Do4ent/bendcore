@@ -1,0 +1,26 @@
+{
+  "$schema": "schema/standard_table.schema.json",
+  "format": "bendcore-standard-table",
+  "formatVersion": 1,
+  "tableId": "spline-involute-shaft",
+  "family": "spline-involute-shaft",
+  "kind": "standardPart",
+  "standards": [{"designation": "ГОСТ 6033-80", "edition": "1980"}],
+  "units": {"length": "mm"},
+  "tableVersion": 1,
+  "source": "по памяти, без доступа к тексту стандарта; выборка D×m",
+  "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null},
+  "rows": [
+    {"designation": "20x1", "lengths": [10, 12, 16, 20, 25, 32, 40, 50, 63, 80, 100], "values": {"D": 20, "m": 1, "z": 18}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "25x1.25", "lengths": [10, 12, 16, 20, 25, 32, 40, 50, 63, 80, 100, 125], "values": {"D": 25, "m": 1.25, "z": 18}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "30x1.25", "lengths": [12, 16, 20, 25, 32, 40, 50, 63, 80, 100, 125], "values": {"D": 30, "m": 1.25, "z": 22}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "35x2", "lengths": [16, 20, 25, 32, 40, 50, 63, 80, 100, 125, 160], "values": {"D": 35, "m": 2, "z": 16}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "40x2", "lengths": [16, 20, 25, 32, 40, 50, 63, 80, 100, 125, 160, 200], "values": {"D": 40, "m": 2, "z": 18}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "45x2", "lengths": [20, 25, 32, 40, 50, 63, 80, 100, 125, 160, 200], "values": {"D": 45, "m": 2, "z": 21}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "50x2", "lengths": [20, 25, 32, 40, 50, 63, 80, 100, 125, 160, 200, 250], "values": {"D": 50, "m": 2, "z": 23}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "55x3", "lengths": [25, 32, 40, 50, 63, 80, 100, 125, 160, 200, 250], "values": {"D": 55, "m": 3, "z": 17}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "60x3", "lengths": [25, 32, 40, 50, 63, 80, 100, 125, 160, 200, 250], "values": {"D": 60, "m": 3, "z": 18}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "70x3", "lengths": [32, 40, 50, 63, 80, 100, 125, 160, 200, 250], "values": {"D": 70, "m": 3, "z": 22}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "80x3", "lengths": [32, 40, 50, 63, 80, 100, 125, 160, 200, 250], "values": {"D": 80, "m": 3, "z": 25}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}}
+  ]
+}

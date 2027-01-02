@@ -1,0 +1,103 @@
+{
+ "features": [
+  {
+   "id": "S3",
+   "label": "S3",
+   "links": {},
+   "options": {},
+   "parameters": {},
+   "references": {
+    "edges": [],
+    "faces": [],
+    "vertices": []
+   },
+   "sketch3d": {
+    "constraints": [],
+    "geometry": [
+     {
+      "points": [
+       0,
+       1
+      ],
+      "type": "line"
+     },
+     {
+      "points": [
+       1,
+       2
+      ],
+      "type": "line"
+     },
+     {
+      "points": [
+       2,
+       3
+      ],
+      "type": "line"
+     },
+     {
+      "points": [
+       3,
+       0
+      ],
+      "type": "line"
+     }
+    ],
+    "points": [
+     {
+      "x": "0.000000",
+      "y": "0.000000",
+      "z": "0"
+     },
+     {
+      "x": "1500.000000",
+      "y": "0.000000",
+      "z": "0"
+     },
+     {
+      "x": "1500.000000",
+      "y": "600.000000",
+      "z": "0"
+     },
+     {
+      "x": "0.000000",
+      "y": "600.000000",
+      "z": "0"
+     }
+    ]
+   },
+   "suppressed": false,
+   "type": "Sketch3D"
+  },
+  {
+   "id": "F",
+   "label": "F",
+   "links": {
+    "path": "S3"
+   },
+   "options": {
+    "anchor": "centroid",
+    "designation": "40x40x3",
+    "groups": "",
+    "joint": "miter",
+    "joints": "",
+    "mirror": "false",
+    "source": "curve",
+    "standard": "GOST 30245"
+   },
+   "parameters": {
+    "gap": "0",
+    "rotation": "0"
+   },
+   "references": {
+    "edges": []
+   },
+   "suppressed": false,
+   "type": "Frame"
+  }
+ ],
+ "format": "bendcore-part",
+ "rollback": null,
+ "variables": [],
+ "version": 23
+}

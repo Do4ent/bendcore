@@ -1,0 +1,268 @@
+{
+ "features": [
+  {
+   "id": "Profile",
+   "label": "Profile",
+   "links": {},
+   "options": {
+    "contour": "closed",
+    "plane": "XY"
+   },
+   "parameters": {
+    "offset": "0",
+    "originX": "0",
+    "originY": "0",
+    "originZ": "0"
+   },
+   "references": {
+    "derived": [],
+    "face": [],
+    "projected": []
+   },
+   "sketch": {
+    "constraints": [
+     {
+      "a": 0,
+      "b": 1,
+      "c": -1,
+      "type": "horizontal",
+      "value": "0"
+     },
+     {
+      "a": 1,
+      "b": 2,
+      "c": -1,
+      "type": "vertical",
+      "value": "0"
+     },
+     {
+      "a": 2,
+      "b": 3,
+      "c": -1,
+      "type": "horizontal",
+      "value": "0"
+     },
+     {
+      "a": 3,
+      "b": 0,
+      "c": -1,
+      "type": "vertical",
+      "value": "0"
+     },
+     {
+      "a": 0,
+      "b": 1,
+      "c": -1,
+      "type": "distance",
+      "value": "80"
+     },
+     {
+      "a": 1,
+      "b": 2,
+      "c": -1,
+      "type": "distance",
+      "value": "60"
+     },
+     {
+      "a": 5,
+      "b": -1,
+      "c": -1,
+      "type": "radius",
+      "value": "10"
+     },
+     {
+      "a": 6,
+      "b": -1,
+      "c": -1,
+      "type": "radius",
+      "value": "5.5"
+     },
+     {
+      "a": 7,
+      "b": -1,
+      "c": -1,
+      "type": "radius",
+      "value": "5.5"
+     }
+    ],
+    "geometry": [
+     {
+      "center": -1,
+      "construction": false,
+      "counterClockwise": true,
+      "end": 1,
+      "projection": -1,
+      "radius": "1",
+      "start": 0,
+      "type": "line"
+     },
+     {
+      "center": -1,
+      "construction": false,
+      "counterClockwise": true,
+      "end": 2,
+      "projection": -1,
+      "radius": "1",
+      "start": 1,
+      "type": "line"
+     },
+     {
+      "center": -1,
+      "construction": false,
+      "counterClockwise": true,
+      "end": 3,
+      "projection": -1,
+      "radius": "1",
+      "start": 2,
+      "type": "line"
+     },
+     {
+      "center": -1,
+      "construction": false,
+      "counterClockwise": true,
+      "end": 0,
+      "projection": -1,
+      "radius": "1",
+      "start": 3,
+      "type": "line"
+     },
+     {
+      "center": 4,
+      "construction": false,
+      "counterClockwise": true,
+      "end": -1,
+      "projection": -1,
+      "radius": "1",
+      "start": -1,
+      "type": "circle"
+     },
+     {
+      "center": 5,
+      "construction": false,
+      "counterClockwise": true,
+      "end": -1,
+      "projection": -1,
+      "radius": "1",
+      "start": -1,
+      "type": "circle"
+     },
+     {
+      "center": 6,
+      "construction": false,
+      "counterClockwise": true,
+      "end": -1,
+      "projection": -1,
+      "radius": "1",
+      "start": -1,
+      "type": "circle"
+     }
+    ],
+    "points": [
+     {
+      "fixed": true,
+      "x": "0",
+      "y": "0"
+     },
+     {
+      "fixed": false,
+      "x": "(0) + 1",
+      "y": "0"
+     },
+     {
+      "fixed": false,
+      "x": "(0) + 1",
+      "y": "(0) + 1"
+     },
+     {
+      "fixed": false,
+      "x": "0",
+      "y": "(0) + 1"
+     },
+     {
+      "fixed": true,
+      "x": "40",
+      "y": "30"
+     },
+     {
+      "fixed": true,
+      "x": "15",
+      "y": "30"
+     },
+     {
+      "fixed": true,
+      "x": "65",
+      "y": "30"
+     }
+    ],
+    "regions": []
+   },
+   "suppressed": false,
+   "type": "Sketch"
+  },
+  {
+   "id": "Body",
+   "label": "Body",
+   "links": {
+    "sketch": "Profile"
+   },
+   "options": {
+    "caps": "false",
+    "draftDirection": "inward",
+    "draftDirection2": "inward",
+    "extent": "blind",
+    "mode": "boss",
+    "result": "solid",
+    "reversed": "false",
+    "start": "sketchPlane",
+    "thin": "none"
+   },
+   "parameters": {
+    "distance": "20",
+    "distance2": "0",
+    "draftAngle": "0",
+    "draftAngle2": "0",
+    "endOffset": "0",
+    "startOffset": "0",
+    "thickness": "1"
+   },
+   "references": {
+    "endVertex": [],
+    "limit": [],
+    "startFace": [],
+    "startVertex": []
+   },
+   "suppressed": false,
+   "type": "Extrude"
+  }
+ ],
+ "format": "bendcore-part",
+ "mateReferences": [
+  {
+   "element": {
+    "kind": "face",
+    "name": "G[Body](Profile:E5)",
+    "signature": {
+     "center": [
+      40.0,
+      29.999999999999996,
+      10.0
+     ],
+     "direction": [
+      0.0,
+      -0.0,
+      1.0
+     ],
+     "geometry": "Cylinder",
+     "radius": 10.0,
+     "size": 1256.6370614359173
+    }
+   },
+   "id": "MateRef001",
+   "name": "axis",
+   "use": "auto"
+  }
+ ],
+ "rollback": null,
+ "variables": [],
+ "version": 27
+}

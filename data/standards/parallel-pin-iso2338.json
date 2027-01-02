@@ -1,0 +1,24 @@
+{
+  "$schema": "schema/standard_table.schema.json",
+  "format": "bendcore-standard-table",
+  "formatVersion": 1,
+  "tableId": "parallel-pin-iso2338",
+  "family": "parallel-pin",
+  "kind": "fastener",
+  "standards": [{"designation": "ISO 2338", "edition": null}],
+  "units": {"length": "mm"},
+  "tableVersion": 1,
+  "source": "ISO 2338 (d, фаска c ≈); для ГОСТ 3128-70 принята та же таблица фасок",
+  "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null},
+  "rows": [
+    {"designation": "3", "values": {"d": 3, "c": 0.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "4", "values": {"d": 4, "c": 0.63}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "5", "values": {"d": 5, "c": 0.8}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "6", "values": {"d": 6, "c": 1.2}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8", "values": {"d": 8, "c": 1.6}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "10", "values": {"d": 10, "c": 2.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "12", "values": {"d": 12, "c": 2.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "16", "values": {"d": 16, "c": 3.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "20", "values": {"d": 20, "c": 3.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}}
+  ]
+}

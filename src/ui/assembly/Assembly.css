@@ -1,0 +1,135 @@
+/* Assembly page (docs/ui/ASSEMBLY_UI.md); base layout from KernelViewer.css and PartModeler.css. */
+.as-root {
+  --as-interference: #e53935;
+  --as-touching: #b8860b;
+}
+
+.as-modes { display: inline-flex; gap: 8px; }
+.as-modes label { display: inline-flex; align-items: center; gap: 3px; }
+.as-ok { color: var(--pm-ok); }
+.as-bad { color: var(--pm-error); font-weight: 600; }
+.as-muted { color: var(--kv-muted); }
+.as-hint { color: var(--kv-muted); font-size: 12px; margin: 4px 0; }
+.as-warn { color: var(--pm-warning); margin: 4px 0; }
+
+.as-tree ul, .as-list { list-style: none; margin: 0 0 6px; padding: 0; }
+.as-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.as-row:hover { background: #eef2f7; }
+.as-row.as-selected { background: #e3ecf8; }
+.as-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.as-actions { display: inline-flex; gap: 2px; }
+.as-actions button { padding: 0 4px; font-size: 11px; }
+.as-suppressed .as-name { text-decoration: line-through; color: var(--kv-muted); }
+.as-dof {
+  font-size: 11px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: #e8eef6;
+  color: #2b4f7e;
+  white-space: nowrap;
+}
+.as-dof-fixed { background: #ececec; color: var(--kv-muted); }
+.as-dof-zero { background: #e5f3e6; color: var(--pm-ok); }
+.as-status { font-size: 11px; color: var(--kv-muted); white-space: nowrap; }
+.as-mate-redundant .as-status, .as-mate-unsolved .as-status { color: var(--pm-warning); }
+.as-mate-conflicting .as-status, .as-mate-broken .as-status { color: var(--pm-error); font-weight: 600; }
+.as-mate-suppressed .as-name { text-decoration: line-through; color: var(--kv-muted); }
+.as-interference .as-status { color: var(--as-interference); font-weight: 600; }
+.as-touching .as-status { color: var(--as-touching); }
+
+.as-right { width: 340px; }
+.as-right-wide { width: 560px; }
+.as-tabs { display: flex; flex-wrap: wrap; gap: 3px; margin-bottom: 6px; }
+.as-tabs button { padding: 2px 6px; font-size: 12px; }
+.as-tabs .as-tab-active { background: #dfe9f6; border-color: #7fa3cf; }
+
+.as-panel { display: flex; flex-direction: column; gap: 6px; }
+.as-field { display: flex; flex-direction: column; gap: 2px; color: var(--kv-muted); }
+.as-field input[type='checkbox'] { align-self: flex-start; }
+.as-field:has(input[type='checkbox']) { flex-direction: row; align-items: center; gap: 6px; color: var(--kv-fg); }
+.as-types { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 8px; }
+.as-types label { display: flex; align-items: center; gap: 4px; }
+.as-disabled { color: #a6afba; }
+.as-primary { align-self: flex-start; padding: 4px 12px; font-weight: 600; }
+
+.as-slot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 1px dashed var(--kv-border);
+  border-radius: 4px;
+}
+.as-slot-filled { border-style: solid; border-color: var(--pm-accent); }
+.as-slot-title { font-weight: 700; width: 18px; }
+.as-slot-label { flex: 1; min-width: 0; word-break: break-word; }
+
+.as-bom { border-collapse: collapse; width: 100%; font-size: 12px; }
+.as-bom th, .as-bom td { border: 1px solid var(--kv-border); padding: 2px 4px; text-align: left; }
+.as-bom th { background: #f3f5f8; }
+.as-bom td:nth-child(5), .as-bom td:nth-child(6), .as-bom td:nth-child(7) { text-align: right; }
+.as-bom-assembly td { font-weight: 600; }
+.as-bom tfoot td { font-weight: 600; }
+
+/* Row actions appear on hover, focus or selection so that names stay readable. */
+.as-tree .as-row .as-actions { display: none; }
+.as-tree .as-row:hover .as-actions,
+.as-tree .as-row:focus-within .as-actions,
+.as-tree .as-row.as-selected .as-actions { display: inline-flex; }
+
+/* Level-2 analysis: sensors and the comparison legend (docs/ui/ASSEMBLY_UI.md). */
+.as-sensor-alert { background: #fdecea; color: #8c1d18; }
+.as-sensor-alert .as-status { font-weight: 600; }
+.as-sensor-dangling .as-status, .as-sensor-error .as-status { color: #8a5a00; }
+.as-sensor-disabled { opacity: 0.6; }
+.as-sensor .as-actions { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.as-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; }
+.as-legend-item { display: inline-flex; align-items: center; gap: 4px; }
+
+.as-note { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 5; padding: 4px 10px; border-radius: 4px; background: var(--pm-panel, #333); border: 1px solid var(--pm-border, #555); cursor: pointer; }
+.as-suggest { margin: 6px 0; padding: 6px; border: 1px solid var(--pm-border, #555); border-radius: 4px; }
+.as-mate-tools { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 4px 0; }
+.as-mate-tools input[type='search'] { flex: 1 1 100px; min-width: 0; }
+.as-folder > .as-row { font-weight: 600; }
+.as-folder-name { flex: 1 1 auto; min-width: 0; background: transparent; border: 1px solid transparent; color: inherit; }
+.as-folder-name:focus { border-color: var(--pm-border, #555); }
+
+/* External links of a part (docs/assembly/IN_CONTEXT.md): the state icon in the tree and in the panel. */
+.as-link { display: inline-block; min-width: 1.2em; text-align: center; font-size: 12px; color: #4a7fd6; }
+.as-link-stale { color: #e0902a; font-weight: 600; }
+.as-link-lost { color: #d62828; font-weight: 600; }
+.as-link-broken { color: #7a8594; }
+.as-link-frozen { color: #3a8fb7; }
+.as-link-adaptive { color: #7b4fd6; font-weight: 600; }
+
+/* Component operations (docs/ui/ASSEMBLY_UI.md, "Операции с компонентами") */
+.as-tree .as-drop { outline: 2px dashed #3b6fb6; outline-offset: -2px; }
+.as-panel section { border-top: 1px solid #d0d7e2; padding-top: 6px; margin-top: 8px; }
+.as-panel section h3 { margin: 0 0 4px; font-size: 13px; }
+.as-point-row { display: flex; gap: 4px; align-items: end; }
+.as-point-row label { flex: 1; }
+.as-pending { margin-top: 6px; padding: 6px; border: 1px solid #3b6fb6; background: #eef4fc; }
+
+/* Motion page (docs/assembly/MOTION.md) */
+.as-graph { width: 100%; max-width: 360px; height: auto; color: var(--kv-fg); background: #fff; border: 1px solid #d0d7e2; border-radius: 4px; }
+.as-panel textarea { font-family: monospace; font-size: 12px; resize: vertical; }
+.as-table tbody tr[data-start] { cursor: pointer; }
+.as-table tbody tr[data-start]:hover { background: #eef2f7; }
+.as-file-button { display: inline-flex; gap: 6px; align-items: center; }
+.as-bom-stock td { color: #5a6577; font-size: 12px; }
+.as-bom caption { text-align: left; font-weight: 600; padding-top: 6px; }
+
+/* The sketch editor of the layout and of the contour of a cut (SketchHost): the editor takes the place of the viewport. */
+.as-sketch-main { flex-direction: column; }
+.as-sketch-host { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.as-sketch-hint { margin: 4px 12px; color: var(--kv-muted); }
+.as-sketch-body { display: flex; flex: 1; min-height: 0; }
+.as-layout-canvas { width: 100%; }
+.as-layout-svg { display: block; cursor: grab; }

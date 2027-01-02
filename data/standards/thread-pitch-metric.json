@@ -1,0 +1,26 @@
+{
+  "$schema": "schema/standard_table.schema.json",
+  "format": "bendcore-standard-table",
+  "formatVersion": 1,
+  "tableId": "thread-pitch-metric",
+  "family": "thread-pitch",
+  "kind": "threadPitch",
+  "standards": [{"designation": "ISO 261", "edition": null}, {"designation": "ГОСТ 8724-2002", "edition": "2002"}],
+  "units": {"length": "mm"},
+  "tableVersion": 1,
+  "source": "по памяти, без доступа к тексту стандарта (src/assembly_v2/fasteners/tables.cpp)",
+  "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null},
+  "rows": [
+    {"designation": "3", "values": {"d": 3, "P": 0.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "4", "values": {"d": 4, "P": 0.7}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "5", "values": {"d": 5, "P": 0.8}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "6", "values": {"d": 6, "P": 1.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "8", "finePitches": [1.0], "values": {"d": 8, "P": 1.25}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "10", "finePitches": [1.25, 1.0], "values": {"d": 10, "P": 1.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "12", "finePitches": [1.5, 1.25], "values": {"d": 12, "P": 1.75}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "14", "finePitches": [1.5], "values": {"d": 14, "P": 2.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "16", "finePitches": [1.5], "values": {"d": 16, "P": 2.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "20", "finePitches": [2.0, 1.5], "values": {"d": 20, "P": 2.5}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}},
+    {"designation": "24", "finePitches": [2.0], "values": {"d": 24, "P": 3.0}, "verification": {"verified": false, "verifiedBy": null, "verifiedAt": null, "clause": null}}
+  ]
+}
