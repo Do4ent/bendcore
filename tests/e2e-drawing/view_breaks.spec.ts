@@ -1,7 +1,7 @@
 // W2-3 (docs/drawing/VIEWS.md) in the drawing editor end to end: a break of the front view of the bracket by two clicks, undo and redo as
 // one step, editing and removing it in the panel of the view, a crop by a contour, save and open.
-// Bracket (tests/wasm/fixtures/bracket.part.json): the front view is 60 mm wide; the strip x 10...30 of it crosses no arcs. At the scale of
-// the view (factor = width of the picture / 60) a broken view is (60 - 20) * factor + 5 mm of the sheet wide (the default gap is 5 mm).
+// Bracket (tests/wasm/fixtures/bracket.part.json): the front view is 60 mm wide; the strip x 15...35 of it crosses no arcs (the fillet of the wall is at x 8...12). At the scale f of
+// the view a broken view is (60 - 20) * f + 5 mm of the sheet wide (the default gap is 5 mm).
 import { expect, test, Page } from '@playwright/test';
 import fs from 'fs';
 import path from 'path';
@@ -14,6 +14,7 @@ interface ViewInfo {
   bounds: { minX: number; minY: number; maxX: number; maxY: number };
   breaks: { axis: string; from: number; to: number; style: string; gap: number }[];
   crop: number[][];
+  computedScale: { ratio: [number, number] };
 }
 interface EditorState {
   error: { code: string; message: string } | null;
@@ -32,6 +33,8 @@ async function expectNoError(page: Page) {
 }
 const view = async (page: Page) => (await state(page)).description!.sheets[0].views[0];
 const width = (v: ViewInfo) => v.bounds.maxX - v.bounds.minX;
+// The automatic scale of the sheet may grow when a break shortens the view, so the expected width takes the scale of the view.
+const scaleOf = (v: ViewInfo) => v.computedScale.ratio[0] / v.computedScale.ratio[1];
 
 /** Click at a point of the sheet (mm, origin at the lower left corner). */
 async function clickAt(page: Page, p: [number, number]) {
@@ -58,8 +61,8 @@ test('break and crop of a view: by clicks, one undo step each, edited in the pan
   await page.getByTestId('ribbon-tab-sections').click();
   await page.getByTestId('tool-viewBreak').click();
   await page.getByTestId('break-style').selectOption('zigzag');
-  await clickAt(page, [b.minX + 10 * factor, midY]);
-  await clickAt(page, [b.minX + 30 * factor, midY]);
+  await clickAt(page, [b.minX + 15 * factor, midY]);
+  await clickAt(page, [b.minX + 35 * factor, midY]);
   await expect(page.getByTestId('status')).toContainText('Разрыв вида добавлен');
   await expectNoError(page);
   let v = await view(page);
@@ -67,7 +70,7 @@ test('break and crop of a view: by clicks, one undo step each, edited in the pan
   expect(v.breaks[0]).toMatchObject({ axis: 'x', style: 'zigzag', gap: 5 });
   // A click is a whole screen pixel: 1.5 mm of the model is more than one pixel at the zoom of the page.
   expect(Math.abs(v.breaks[0].to - v.breaks[0].from - 20)).toBeLessThan(1.5);
-  const expected = (60 - (v.breaks[0].to - v.breaks[0].from)) * factor + 5;
+  const expected = (60 - (v.breaks[0].to - v.breaks[0].from)) * scaleOf(v) + 5;
   expect(width(v)).toBeCloseTo(expected, 3);
 
   await page.locator('body').press('Control+z');
@@ -81,14 +84,15 @@ test('break and crop of a view: by clicks, one undo step each, edited in the pan
   // The panel of the view: the typed limits give the analytic width; a wrong value is refused and nothing changes.
   await page.getByTestId('tool-select').click();
   await page.getByTestId('view-list').locator('li').first().click();
-  await page.getByTestId('view-break-V1-0-from').fill('10');
+  await page.getByTestId('view-break-V1-0-from').fill('15');
   await page.getByTestId('view-break-V1-0-from').press('Enter');
-  await expect.poll(async () => (await view(page)).breaks[0].from).toBe(10);
-  await page.getByTestId('view-break-V1-0-to').fill('30');
+  await expect.poll(async () => (await view(page)).breaks[0].from).toBe(15);
+  await page.getByTestId('view-break-V1-0-to').fill('35');
   await page.getByTestId('view-break-V1-0-to').press('Enter');
-  await expect.poll(async () => (await view(page)).breaks[0].to).toBe(30);
+  await expect.poll(async () => (await view(page)).breaks[0].to).toBe(35);
   v = await view(page);
-  expect(width(v)).toBeCloseTo(40 * factor + 5, 6);
+  expect(width(v)).toBeCloseTo(40 * scaleOf(v) + 5, 6);
+  const broken = width(v);
   await page.screenshot({ path: path.join(out, 'view_breaks.png') });
 
   const [download] = await Promise.all([page.waitForEvent('download'), page.getByTestId('drawing-save').click()]);
@@ -100,7 +104,7 @@ test('break and crop of a view: by clicks, one undo step each, edited in the pan
   await expect.poll(async () => (await view(page)).breaks.length).toBe(0);
   await page.getByTestId('open-drawing').setInputFiles(saved);
   await expect.poll(async () => (await view(page)).breaks.length).toBe(1);
-  expect(width(await view(page))).toBeCloseTo(40 * factor + 5, 6);
+  expect(width(await view(page))).toBeCloseTo(broken, 6);
   await expectNoError(page);
 
   // Crop: a rectangle over the left part of the picture of the plain view.
@@ -119,7 +123,8 @@ test('break and crop of a view: by clicks, one undo step each, edited in the pan
   await expectNoError(page);
   v = await view(page);
   expect(v.crop).toHaveLength(4);
-  expect(width(v)).toBeLessThan(30 * factor + 2);
+  // The contour was 1 mm inside the left edge and 30 mm of the model from it (a click is a whole screen pixel).
+  expect(Math.abs(width(v) / scaleOf(v) - (30 - 1 / factor))).toBeLessThan(1.5);
   await page.locator('body').press('Control+z');
   await expect.poll(async () => (await view(page)).crop.length).toBe(0);
 });
