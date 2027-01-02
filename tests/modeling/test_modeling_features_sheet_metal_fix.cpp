@@ -207,3 +207,42 @@ TEST(SheetMetalFixBendSelection, SideBFaceWithAnyParameterRange) {
         }
     }
 }
+
+// ---------------------------------------------------------------- 3. constant thickness
+
+TEST(SheetMetalFixThickness, PlainSharpCornerIsAccepted) {
+    const TopoDS_Shape body = sharpL();
+    auto r = insertBends(body, {outerCorner(body)}, kR);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_NEAR(r.value().thickness, kS, 1e-9);
+}
+
+TEST(SheetMetalFixThickness, LocalBossAwayFromTheEdgeIsRefused) {
+    // Boss 10 x 10 x 3 in the far corner of the base: on the inner side, on the outer side, and on the wall.
+    const TopoDS_Shape bossed[] = {fuse(sharpL(), boxAt(90, 40, kS, 10, 10, 3)), fuse(sharpL(), boxAt(90, 40, -3, 10, 10, 3)),
+                                   fuse(sharpL(), boxAt(kS, 40, 30, 3, 10, 10))};
+    for (const TopoDS_Shape& body : bossed) {
+        ASSERT_TRUE(valid(body));
+        const TopoDS_Edge e = outerCorner(body);
+        ASSERT_FALSE(e.IsNull());
+        auto r = insertBends(body, {e}, kR);
+        ASSERT_FALSE(r.ok());
+        EXPECT_TRUE(has(r.error().message, "differ in thickness")) << r.error().message;
+        auto rip = ripCorners(body, {e}, 1.0);
+        ASSERT_FALSE(rip.ok());
+        EXPECT_TRUE(has(rip.error().message, "differ in thickness")) << rip.error().message;
+    }
+}
+
+TEST(SheetMetalFixThickness, HolesCountersinksAndChamfersAreNotAThickening) {
+    // A through hole and a countersunk hole in the base.
+    TopoDS_Shape body = sharpL();
+    body = BRepAlgoAPI_Cut(body, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(50, 25, -1), gp::DZ()), 4, 5).Shape()).Shape();
+    body = BRepAlgoAPI_Cut(body, BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(75, 25, 0.5), gp::DZ()), 2.0, 5.0, 1.5).Shape()).Shape();
+    body = BRepAlgoAPI_Cut(body, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(75, 25, -1), gp::DZ()), 2, 4).Shape()).Shape();
+    ASSERT_TRUE(valid(body));
+    const TopoDS_Edge e = outerCorner(body);
+    ASSERT_FALSE(e.IsNull());
+    auto r = ripCorners(body, {e}, 1.0);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+}
