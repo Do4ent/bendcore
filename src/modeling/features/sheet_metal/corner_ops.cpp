@@ -63,6 +63,10 @@ std::optional<double> wallBelow(const TopoDS_Shape& body, const FacePoint& fp, d
     return d;
 }
 
+// A wall of a sheet is at least this many thicknesses wide in its plane; a narrower "wall" is a bar or a
+// block (assumption, SM-FIX; the reference sheets of SM-1 and SM-2 have walls of ten thicknesses and more).
+constexpr double kMinWallWidths = 3.0;
+
 double distanceToBoundary(const TopoDS_Face& face, const gp_Pnt& p) {
     const TopoDS_Shape v = BRepBuilderAPI_MakeVertex(p).Shape();
     double best = 1e300;
@@ -133,6 +137,24 @@ std::optional<double> otherThickness(const TopoDS_Shape& body, const TopoDS_Face
         return d;
     }
     return std::nullopt;
+}
+
+// The smaller size of a planar face: along the direction of the edge and across it.
+double smallestWidth(const TopoDS_Face& face, const gp_Dir& along) {
+    const gp_Dir across = BRepAdaptor_Surface(face, false).Plane().Axis().Direction().Crossed(along);
+    double lo[2] = {1e300, 1e300}, hi[2] = {-1e300, -1e300};
+    for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+        BRepAdaptor_Curve c(TopoDS::Edge(ex.Current()));
+        for (int i = 0; i <= 16; ++i) {
+            const gp_Vec p(c.Value(c.FirstParameter() + (c.LastParameter() - c.FirstParameter()) * i / 16.0).XYZ());
+            const double x[2] = {p.Dot(gp_Vec(along)), p.Dot(gp_Vec(across))};
+            for (int k = 0; k < 2; ++k) {
+                lo[k] = std::min(lo[k], x[k]);
+                hi[k] = std::max(hi[k], x[k]);
+            }
+        }
+    }
+    return std::min(hi[0] - lo[0], hi[1] - lo[1]);
 }
 
 struct Side {
@@ -243,6 +265,13 @@ Result<WallCorner> wallCorner(const TopoDS_Shape& body, const TopoDS_Shape& edge
             if (auto other = otherThickness(body, f, t, scale))
                 return RW::failure(ErrorCode::InvalidInput, "the walls at the edge differ in thickness (" + num(t) + " and " + num(*other) +
                                                                 " mm): not a sheet of constant thickness");
+        // The outer faces (the larger pair) must be wide compared with the thickness.
+        for (std::size_t i = selectedOuter ? 0 : 2; i < (selectedOuter ? 2u : 4u); ++i) {
+            const double width = smallestWidth(walls[i], w.along);
+            if (width < kMinWallWidths * t - tol)
+                return RW::failure(ErrorCode::InvalidInput, "too thick for a sheet: a wall " + num(width) + " mm wide has thickness " + num(t) +
+                                                                " mm (a sheet wall is at least 3 thicknesses wide)");
+        }
         w.outer = selectedOuter ? e : partner;
         w.inner = selectedOuter ? partner : e;
         if (selectedOuter) {

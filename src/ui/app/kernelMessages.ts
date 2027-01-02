@@ -2903,6 +2903,7 @@ export const KERNEL_TEMPLATES: readonly (readonly [string, string])[] = [
   ['sheetWallNoWall', 'the wall behind a face at the edge was not found: the body is not a sheet of constant thickness'],
   ['sheetWallThicknessDiffers', 'the walls at the edge differ in thickness ({t1} and {t2} mm): not a sheet of constant thickness'],
   ['sheetWallNoPartner', 'no edge of the opposite walls of thickness {t} mm matches the edge: not a corner of a wall of constant thickness'],
+  ['sheetWallTooThick', 'too thick for a sheet: a wall {w} mm wide has thickness {t} mm (a sheet wall is at least 3 thicknesses wide)'],
   ['sheetWallAmbiguous', 'several edges match the opposite corner of the wall of thickness {t} mm: the corner is ambiguous'],
   ['sheetRipFail', 'sheet rip: {inner:msg}'],
   ['sheetRipNoMaterial', 'sheet rip: the slit removes no material'],

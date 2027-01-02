@@ -246,3 +246,28 @@ TEST(SheetMetalFixThickness, HolesCountersinksAndChamfersAreNotAThickening) {
     auto r = ripCorners(body, {e}, 1.0);
     ASSERT_TRUE(r.ok()) << r.error().message;
 }
+
+// ---------------------------------------------------------------- 4. a bar is not a sheet
+
+TEST(SheetMetalFixThickness, SquareBarIsRefused) {
+    const TopoDS_Shape bar = box(10, 10, 100);
+    const TopoDS_Edge e = edgeThrough(bar, gp_Pnt(0, 0, 0), gp_Pnt(0, 0, 100));
+    ASSERT_FALSE(e.IsNull());
+    auto rip = ripCorners(bar, {e}, 1.0);
+    ASSERT_FALSE(rip.ok());
+    EXPECT_TRUE(has(rip.error().message, "too thick for a sheet")) << rip.error().message;
+    auto ins = insertBends(bar, {e}, 1.0);
+    ASSERT_FALSE(ins.ok());
+    EXPECT_TRUE(has(ins.error().message, "too thick for a sheet")) << ins.error().message;
+}
+
+TEST(SheetMetalFixThickness, WallOfThreeThicknessesIsTheLimit) {
+    // Base 100 x W, thickness 3: W = 9 (= 3 s) is a sheet, W = 8.9 is not.
+    for (const double w : {9.0, 8.9}) {
+        const TopoDS_Shape body = fuse(boxAt(0, 0, 0, 100, w, 3), boxAt(0, 0, 0, 3, w, 40));
+        const TopoDS_Edge e = outerCorner(body, w);
+        ASSERT_FALSE(e.IsNull());
+        auto r = ripCorners(body, {e}, 1.0);
+        EXPECT_EQ(r.ok(), w >= 9.0) << w << (r.ok() ? "" : r.error().message);
+    }
+}
