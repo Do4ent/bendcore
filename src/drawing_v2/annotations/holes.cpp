@@ -474,6 +474,8 @@ Result<std::vector<Point2>> renderHoleMarks(Drawing& drawing, const views::Sheet
     const double c45 = std::cos(std::numbers::pi / 4);
     for (std::size_t i = 0; i < table.holes.size(); ++i) {
         const HoleInfo& h = table.holes[i];
+        // A hole in a removed part of a broken or cropped view has no mark on the view (the table lists every hole of the model).
+        if (view.cut() && view.hidden(h.position)) continue;
         const Point2 c = view.toSheet(h.position);
         const double r = std::max(h.head != HoleHead::None ? h.headDiameter : h.diameter, h.diameter) / 2.0 * view.scale;
         // Выноска от окружности под 45° вправо-вверх, надпись над горизонтальной полкой.
@@ -535,7 +537,10 @@ Result<std::vector<Point2>> renderSimplifiedHoleNotes(Drawing& drawing, const vi
     std::vector<Point2> out;
     const double c45 = std::cos(std::numbers::pi / 4);
     for (const SimplifiedHoleNote& note : simplifiedHoleNotes(rec)) {
-        const HoleInfo& h = rec.holes[note.holes.front()];
+        // The count is that of the model; the leader goes to a hole of the group that is drawn (no note when none is).
+        const auto shown = std::find_if(note.holes.begin(), note.holes.end(), [&](std::size_t i) { return !view.cut() || !view.hidden(rec.holes[i].position); });
+        if (shown == note.holes.end()) continue;
+        const HoleInfo& h = rec.holes[*shown];
         const Point2 c = view.toSheet(h.position);
         const double r = std::max(h.head != HoleHead::None ? h.headDiameter : h.diameter, h.diameter) / 2.0 * view.scale;
         const Point2 p{c.x + c45 * r, c.y + c45 * r};

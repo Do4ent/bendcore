@@ -254,6 +254,9 @@ Status renderViewBreakLines(Drawing& drawing, const SheetView& view, const Rende
 // no self-intersection and holds a part of the view. The message has no prefix of a sheet or a view.
 Status checkViewCuts(const SheetView& view);
 
+// The parts of a view edge that a broken or cropped view draws, in view coordinates (the edge itself for other views).
+std::vector<Curve2> shownCurves(const SheetView& view, const Curve2& curve);
+
 // Parts of the region given by the loops (even-odd) that lie inside the simple polygon `clip`, as loops (even-odd).
 std::vector<std::vector<Point2>> clipLoops(const std::vector<std::vector<Point2>>& loops, const std::vector<Point2>& clip);
 

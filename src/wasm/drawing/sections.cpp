@@ -37,8 +37,7 @@ std::string addLocalSection(std::uint32_t handle, std::string sheetId, std::stri
             vw::LocalSection c;
             for (const json& p : pts) {
                 const dv::Point2 q = point2From(p, "points[]");
-                c.boundary.points.push_back({(q.x - cv.sheetView.anchor.x) / cv.sheetView.scale,
-                                             (q.y - cv.sheetView.anchor.y) / cv.sheetView.scale});
+                c.boundary.points.push_back(cv.sheetView.fromSheet(q));
             }
             c.boundary.spline = boolOr(j, "spline", false);
             if (j.contains("breakStyle")) {

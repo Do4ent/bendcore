@@ -42,14 +42,20 @@ std::string sheetPicture(std::uint32_t handle, std::string sheetId) {
             json edges = json::array();
             for (std::size_t i = 0; i < cv.sheetView.view.edges.size(); ++i) {
                 const vw::ViewEdge& e = cv.sheetView.view.edges[i];
-                json je = curveJson(e.curve, cv.sheetView);
-                je["index"] = i;
-                je["visible"] = e.visibility == vw::Visibility::Visible;
-                je["class"] = enumName(e.cls, kEdgeClasses);
-                je["edgeIndex"] = e.edgeIndex ? json(*e.edgeIndex) : json(nullptr);
-                je["faceIndex"] = e.faceIndex ? json(*e.faceIndex) : json(nullptr);
-                edges.push_back(std::move(je));
+                // A broken or cropped view: only the drawn pieces can be picked (an edge divided by a break has several).
+                for (const vw::Curve2& piece : vw::shownCurves(cv.sheetView, e.curve)) {
+                    json je = curveJson(piece, cv.sheetView);
+                    je["index"] = i;
+                    je["visible"] = e.visibility == vw::Visibility::Visible;
+                    je["class"] = enumName(e.cls, kEdgeClasses);
+                    je["edgeIndex"] = e.edgeIndex ? json(*e.edgeIndex) : json(nullptr);
+                    je["faceIndex"] = e.faceIndex ? json(*e.faceIndex) : json(nullptr);
+                    edges.push_back(std::move(je));
+                }
             }
+            json breaks = json::array();
+            for (const vw::ViewBreak& br : cv.sheetView.breaks)
+                breaks.push_back({{"axis", br.axis == vw::BreakAxis::X ? "x" : "y"}, {"from", br.from}, {"to", br.to}, {"gap", br.gapMm()}});
             const vw::Box2 b = cv.sheetView.sheetBounds();
             views.push_back({{"id", cv.id},
                              {"kind", enumName(cv.kind, kViewKinds)},
@@ -62,6 +68,7 @@ std::string sheetPicture(std::uint32_t handle, std::string sheetId) {
                              // Sheet point = anchor + factor · (view point); view point = (P·right, P·up).
                              {"anchor", pointJson(cv.sheetView.anchor)},
                              {"factor", cv.sheetView.scale},
+                             {"breaks", breaks},
                              {"frame", {{"toward", vec3Json(cv.sheetView.view.frame.toward)},
                                         {"right", vec3Json(cv.sheetView.view.frame.right)},
                                         {"up", vec3Json(cv.sheetView.view.frame.up())}}},

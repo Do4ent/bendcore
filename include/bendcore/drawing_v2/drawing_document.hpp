@@ -10,6 +10,7 @@
 // и висячих элементах), формат JSON с версией и миграцией, экспорт комплекта PDF/DXF/SVG.
 // Документация — docs/drawing/DRAWING_DOCUMENT.md.
 
+#include <algorithm>
 #include <bendcore/assembly_v2/assembly_document.hpp>
 #include <bendcore/drawing_v2/model_dimensions.hpp>
 #include <bendcore/drawing_v2/annotations.hpp>
@@ -458,6 +459,11 @@ struct ViewDef {
     // Index into DrawingDocument::models(): the model this view shows (format v4; always 0 while
     // a document holds a single model).
     std::size_t model = 0;
+    // W2-3 (format v11, kFmtBrokenViews; docs/drawing/VIEWS.md, "Breaks" and "Cropped view"). Breaks cut strips out of the picture
+    // of a base, projected or section view (one plane); the crop contour (a simple polygon, view coordinates, mm of the model)
+    // leaves only the part inside it. Both are applied to the finished picture: values of dimensions stay those of the model.
+    std::vector<views::ViewBreak> breaks;
+    std::vector<Point2> crop;
 };
 
 // Размер на виде. Ссылки — ModelRef::persistent (имя + сигнатура); индекс вычисляется при
@@ -957,7 +963,9 @@ public:
     static constexpr int kFmtSectionsStage = 9;
     // W2-2 - free geometry of the sheet (SheetDef::sheetShapes, docs/drawing/SHEET_GEOMETRY.md). A merge takes the next free number.
     static constexpr int kFmtSheetShapes = 10;
-    static constexpr int kFormatVersion = kFmtSheetShapes > kFmtSectionsStage ? kFmtSheetShapes : kFmtSectionsStage;
+    // W2-3 - broken and cropped views (ViewDef::breaks, crop). A merge takes the next free number.
+    static constexpr int kFmtBrokenViews = 11;
+    static constexpr int kFormatVersion = std::max({kFmtSectionsStage, kFmtSheetShapes, kFmtBrokenViews});
 
     // The main model, models()[0].
     ModelLink& model() { return models_.front(); }

@@ -78,7 +78,7 @@ Status resolve(UpdateCtx& u, SheetCtx& c) {
         if (rb.ok) {
             for (const ViewEdge& e : cv.sheetView.view.edges) {
                 if (e.visibility != Visibility::Visible || !e.edgeIndex || *e.edgeIndex != ref.index) continue;
-                auto p = pickPoint(e.curve);
+                auto p = pickShown(cv.sheetView, e.curve);
                 if (p && (!best || p->second > best->second)) best = p;
             }
         }

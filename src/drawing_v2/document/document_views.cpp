@@ -397,10 +397,10 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
         cv.kind = v.kind;
         cv.fromCache = cachedFlag[v.id];
         if (isGroupView(v)) {
-            cv.sheetView = SheetView{projected[v.id], pg.scale.value(), pg.anchors.at(v.id)};
+            cv.sheetView = sheetViewOf(v, projected[v.id], pg.scale.value(), pg.anchors.at(v.id));
             cv.scale = pg.scale;
         } else {
-            cv.sheetView = SheetView{projected[v.id], secScale[v.id].first, secAnchor[v.id]};
+            cv.sheetView = sheetViewOf(v, projected[v.id], secScale[v.id].first, secAnchor[v.id]);
             cv.scale = secScale[v.id].second;
         }
         if (sections.count(v.id)) cv.section = sections[v.id];
@@ -659,6 +659,10 @@ Status DrawingDocument::updateComputedViews(UpdateCtx& u, SheetCtx& c) {
         if (v.welds && !model.welds.empty() &&
             (v.kind == ViewKind::Base || v.kind == ViewKind::Projected || v.kind == ViewKind::Auxiliary))
             cv.welds = model.welds;
+        if (cv.sheetView.cut()) {
+            if (auto st = checkViewCuts(cv.sheetView); !st)
+                return Error{st.error().code, "sheet '" + sd.id + "', view '" + v.id + "': " + st.error().message};
+        }
         cs.views.push_back(std::move(cv));
     }
     // Стрелки дополнительных видов на родительских видах (ГОСТ 2.305, п. 5.4).

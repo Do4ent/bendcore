@@ -468,6 +468,51 @@ Loops clipLoops(const Loops& loops, const std::vector<Point2>& clip) {
     return out;
 }
 
+std::vector<Curve2> shownCurves(const SheetView& view, const Curve2& curve) {
+    if (!view.cut()) return {curve};
+    Geometry g = std::visit([](const auto& c) -> Geometry { return c; }, curve);
+    std::vector<Geometry> pieces{std::move(g)};
+    auto clip = [&](const std::vector<Point2>& poly, std::vector<Geometry>& out) {
+        for (const Geometry& piece : pieces)
+            if (auto parts = clipGeometry(piece, poly))
+                for (Geometry& p : parts.value()) out.push_back(std::move(p));
+    };
+    if (view.crop.size() >= 3) {
+        std::vector<Geometry> out;
+        clip(view.crop, out);
+        pieces = std::move(out);
+    }
+    if (!view.breaks.empty()) {
+        // The kept cells of the view plane (no shift: the points stay in view coordinates).
+        auto kept = [&](BreakAxis axis) {
+            std::vector<ViewBreak> sorted;
+            for (const ViewBreak& b : view.breaks)
+                if (b.axis == axis) sorted.push_back(b);
+            std::sort(sorted.begin(), sorted.end(), [](const ViewBreak& a, const ViewBreak& b) { return a.from < b.from; });
+            std::vector<std::pair<double, double>> out;
+            double lo = -kFar;
+            for (const ViewBreak& b : sorted) {
+                out.emplace_back(lo, b.from);
+                lo = b.to;
+            }
+            out.emplace_back(lo, kFar);
+            return out;
+        };
+        std::vector<Geometry> out;
+        for (const auto& [x0, x1] : kept(BreakAxis::X))
+            for (const auto& [y0, y1] : kept(BreakAxis::Y)) clip({{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}, out);
+        pieces = std::move(out);
+    }
+    std::vector<Curve2> out;
+    for (Geometry& piece : pieces) {
+        if (auto* l = std::get_if<LineSeg>(&piece)) out.emplace_back(*l);
+        else if (auto* a = std::get_if<Arc>(&piece)) out.emplace_back(*a);
+        else if (auto* c = std::get_if<Circle>(&piece)) out.emplace_back(*c);
+        else if (auto* p = std::get_if<Polyline>(&piece)) out.emplace_back(std::move(*p));
+    }
+    return out;
+}
+
 Status applyViewCuts(Drawing& drawing, std::size_t first, const SheetView& view, const RenderOptions& options) {
     if (!view.cut()) return okStatus();
     Status st = ensureViewLayers(drawing, options);

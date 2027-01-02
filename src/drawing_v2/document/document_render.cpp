@@ -49,7 +49,25 @@ Result<std::vector<Drawing>> DrawingDocument::render(const TrueTypeFont* font) c
             ro.hidden = cv.def.hidden && cv.kind != ViewKind::Flat && !cv.def.halfSection;  // A1e: no hidden lines in a half section
             ro.thinOutline = isOverlay(cv.def);  // A1d: the outline of an overlaid section is solid thin
             auto fail = [&](const Error& e) { return Error{e.code, "sheet '" + cs.id + "', view '" + cv.id + "': " + e.message}; };
-            if (auto st = renderView(d, cv.sheetView, ro); !st) return fail(st.error());
+            // A view with breaks or a crop contour: the picture is drawn with the linear transform and cut afterwards
+            // (views::applyViewCuts); weld marks have leaders and texts, so they are placed on the broken picture directly.
+            const bool cut = cv.sheetView.cut();
+            SheetView flat = cv.sheetView;
+            flat.breaks.clear();
+            flat.crop.clear();
+            const std::size_t first = d.entities().size();
+            auto renderWelds = [&]() -> Status {
+                if (cv.welds.empty()) return okStatus();
+                // Обозначения швов ГОСТ 2.312: точка привязки шва -> плоскость вида -> лист.
+                auto marks = annotations::weldMarks(cv.welds, [&](const gp_Pnt& p) {
+                    return cv.sheetView.toSheet(cv.sheetView.view.frame.project(views::Vec3{p.X(), p.Y(), p.Z()}));
+                });
+                if (!marks) return marks.error();
+                for (const annotations::SymbolGeometry& g : marks.value())
+                    if (auto st = annotations::renderSymbol(d, g); !st) return st;
+                return okStatus();
+            };
+            if (auto st = renderView(d, flat, ro); !st) return fail(st.error());
             if (cv.section) {
                 std::vector<HatchMaterial> materials;
                 for (std::size_t ri = 0; ri < cv.section->regions.size(); ++ri) {
@@ -57,53 +75,52 @@ Result<std::vector<Drawing>> DrawingDocument::render(const TrueTypeFont* font) c
                     materials.push_back(owner >= 0 && std::size_t(owner) < cv.ownerMaterials.size() ? cv.ownerMaterials[std::size_t(owner)]
                                                                                                  : HatchMaterial::Metal);
                 }
-                if (auto h = renderSectionHatch(d, cv.sheetView, *cv.section, 0.0, ro, materials, cv.hatchOverrides, cv.def.blackenBelow); !h) return fail(h.error());
+                if (auto h = renderSectionHatch(d, flat, *cv.section, 0.0, ro, materials, cv.hatchOverrides, cv.def.blackenBelow); !h) return fail(h.error());
                 if (!cv.section->breakLines.empty())
-                    if (auto st = renderBreakLines(d, cv.sheetView, *cv.section, ro); !st) return fail(st.error());
+                    if (auto st = renderBreakLines(d, flat, *cv.section, ro); !st) return fail(st.error());
             }
             if (!cv.centers.marks.empty() || !cv.centers.axes.empty()) {
-                if (auto st = renderCenterLines(d, cv.sheetView, cv.centers, ro); !st) return fail(st.error());
+                if (auto st = renderCenterLines(d, flat, cv.centers, ro); !st) return fail(st.error());
             }
             if (cv.halfSectionAxis) {
-                if (auto st = renderHalfSectionAxis(d, cv.sheetView, cv.halfSectionAxis->first, cv.halfSectionAxis->second, ro); !st)
+                if (auto st = renderHalfSectionAxis(d, flat, cv.halfSectionAxis->first, cv.halfSectionAxis->second, ro); !st)
                     return fail(st.error());
             }
             if (!cv.threads.empty()) {
-                if (auto st = annotations::renderThreads(d, cv.sheetView, cv.threads, ro); !st) return fail(st.error());
+                if (auto st = annotations::renderThreads(d, flat, cv.threads, ro); !st) return fail(st.error());
             }
-            if (!cv.welds.empty()) {
-                // Обозначения швов ГОСТ 2.312: точка привязки шва -> плоскость вида -> лист.
-                auto marks = annotations::weldMarks(cv.welds, [&](const gp_Pnt& p) {
-                    return cv.sheetView.toSheet(cv.sheetView.view.frame.project(views::Vec3{p.X(), p.Y(), p.Z()}));
-                });
-                if (!marks) return fail(marks.error());
-                for (const annotations::SymbolGeometry& g : marks.value())
-                    if (auto st = annotations::renderSymbol(d, g); !st) return fail(st.error());
+            if (!cut) {
+                if (auto st = renderWelds(); !st) return fail(st.error());
             }
             if (!cv.gears.empty()) {
-                if (auto st = annotations::renderGears(d, cv.sheetView, cv.gears, ro); !st) return fail(st.error());
+                if (auto st = annotations::renderGears(d, flat, cv.gears, ro); !st) return fail(st.error());
             }
             if (!cv.bearings.empty()) {
-                if (auto st = annotations::renderBearings(d, cv.sheetView, cv.bearings, ro, cv.def.bearingSymbol); !st)
+                if (auto st = annotations::renderBearings(d, flat, cv.bearings, ro, cv.def.bearingSymbol); !st)
                     return fail(st.error());
             }
             if (!cv.fasteners.empty()) {
-                if (auto st = annotations::renderFasteners(d, cv.sheetView, cv.fasteners, ro); !st) return fail(st.error());
+                if (auto st = annotations::renderFasteners(d, flat, cv.fasteners, ro); !st) return fail(st.error());
             }
             if (!cv.springs.empty()) {
-                if (auto st = annotations::renderSprings(d, cv.sheetView, cv.springs, ro); !st) return fail(st.error());
+                if (auto st = annotations::renderSprings(d, flat, cv.springs, ro); !st) return fail(st.error());
             }
             for (const std::vector<Point2>& line : cv.explodeLines) {
                 // ГОСТ 2.303: линии перемещения при разнесении — тонкая штрихпунктирная.
                 for (std::size_t k = 1; k < line.size(); ++k) {
-                    const Point2 a = cv.sheetView.toSheet(line[k - 1]), b = cv.sheetView.toSheet(line[k]);
+                    const Point2 a = flat.toSheet(line[k - 1]), b = flat.toSheet(line[k]);
                     if (std::hypot(b.x - a.x, b.y - a.y) < 1e-6) continue;
                     if (auto st = d.add(Entity{LineSeg{a, b}, ro.centerLayer, LineType::DashDotThin}); !st) return fail(st.error());
                 }
             }
             if (!cv.bendLines.empty()) {
-                auto leaders = annotations::renderBendLines(d, cv.sheetView, cv.bendLines, ro, metrics);
+                auto leaders = annotations::renderBendLines(d, flat, cv.bendLines, ro, metrics);
                 if (!leaders) return fail(leaders.error());
+            }
+            if (cut) {
+                if (auto st = applyViewCuts(d, first, cv.sheetView, ro); !st) return fail(st.error());
+                if (auto st = renderViewBreakLines(d, cv.sheetView, ro); !st) return fail(st.error());
+                if (auto st = renderWelds(); !st) return fail(st.error());
             }
             if (auto st = renderViewMarks(d, cv, byId, ro, metrics); !st) return fail(st.error());
             if (cv.kind == ViewKind::Detail) {

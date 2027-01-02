@@ -64,6 +64,18 @@ json viewDefJson(const dd::ViewDef& v) {
                       {"breakStyle", c.breakStyle == vw::BreakStyle::Zigzag ? "zigzag" : "wavy"}});
     }
     j["localSections"] = ls;
+    // W2-3 (kFmtBrokenViews): breaks and the crop contour; empty arrays when there are none.
+    json breaks = json::array();
+    for (const vw::ViewBreak& b : v.breaks)
+        breaks.push_back({{"axis", b.axis == vw::BreakAxis::X ? "x" : "y"},
+                          {"from", b.from},
+                          {"to", b.to},
+                          {"style", b.style == vw::ViewBreakStyle::Straight ? "straight" : b.style == vw::ViewBreakStyle::Zigzag ? "zigzag" : "wavy"},
+                          {"gap", b.gapMm()}});
+    j["breaks"] = std::move(breaks);
+    json crop = json::array();
+    for (const dv::Point2& p : v.crop) crop.push_back(pointJson(p));
+    j["crop"] = std::move(crop);
     if (v.kind == dd::ViewKind::Detail) {
         j["detailCenter"] = pointJson(v.detailCenter);
         j["detailRadius"] = v.detailRadius;

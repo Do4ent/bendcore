@@ -81,7 +81,7 @@ Status resolve(UpdateCtx& u, SheetCtx& c) {
         const double leftX = -(b.y - a.y), leftY = b.x - a.x;
         if (leftX * (mid.x - c.x) + leftY * (mid.y - c.y) < 0) std::swap(a, b);
         const double t = std::clamp(ri.at, 0.0, 1.0);
-        const Point2 tip{a.x + t * (b.x - a.x), a.y + t * (b.y - a.y)};
+        const Point2 tip = shownOnLine(cv.sheetView, a, b, t);
         const double ang = std::atan2(b.y - a.y, b.x - a.x) * 180.0 / 3.14159265358979323846;
         // Знак, параметр которого читался бы «вверх ногами» (линия, обращённая наружу вниз или
         // влево вниз), ставится на полке линии-выноски со стрелкой на линии поверхности

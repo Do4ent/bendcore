@@ -19,7 +19,7 @@ bool isCircular(const vw::ViewEdge& e) { return std::holds_alternative<dv::Circl
 
 // Point of the view (mm of the model in the view plane) of a point of the sheet (mm).
 dv::Point2 viewPointOf(const dd::ComputedView& cv, dv::Point2 p) {
-    return {(p.x - cv.sheetView.anchor.x) / cv.sheetView.scale, (p.y - cv.sheetView.anchor.y) / cv.sheetView.scale};
+    return cv.sheetView.fromSheet(p);
 }
 
 dv::Point2 representativePoint(const vw::ViewEdge& e) {

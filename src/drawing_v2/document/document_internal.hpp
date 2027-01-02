@@ -85,6 +85,19 @@ inline Box2 inflate(Box2 b, double top) {
 }
 
 // Положение вида: точка привязки так, чтобы центр габарита (с местом под надпись сверху) был в c.
+// The view on the sheet with the breaks and the crop contour of its definition.
+inline SheetView sheetViewOf(const ViewDef& def, const ProjectedView& v, double scale, Point2 anchor) {
+    return SheetView{v, scale, anchor, def.breaks, def.crop};
+}
+
+// The same for a view with breaks or a crop contour (what is drawn is centred at c).
+inline Point2 anchorForCenter(const SheetView& v, Point2 c, double labelRoom) {
+    SheetView at = v;
+    at.anchor = {0, 0};
+    const Box2 b = at.sheetBounds();
+    return {c.x - 0.5 * (b.minX + b.maxX), c.y - labelRoom / 2.0 - 0.5 * (b.minY + b.maxY)};
+}
+
 inline Point2 anchorForCenter(const ProjectedView& v, double scale, Point2 c, double labelRoom) {
     const double cx = 0.5 * (v.bounds.minX + v.bounds.maxX);
     const double cy = 0.5 * (v.bounds.minY + v.bounds.maxY);
@@ -155,6 +168,30 @@ inline std::optional<assembly_v2::DefinitionId> childPosition(const ModelSnapsho
     return std::nullopt;
 }
 
+// A point of a callout on a visible line of a broken or cropped view: the usual one, or, when it is not drawn, another point of the
+// same straight piece; nullopt when nothing of the line is drawn.
+inline std::optional<std::pair<Point2, double>> pickShown(const SheetView& sv, const Curve2& c) {
+    auto p = pickPoint(c);
+    if (!p || !sv.cut() || !sv.hidden(p->first)) return p;
+    if (auto sp = straightPiece(c))
+        for (const double f : {0.25, 0.75, 0.1, 0.9, 0.02, 0.98}) {
+            const Point2 q{sp->a.x + f * (sp->b.x - sp->a.x), sp->a.y + f * (sp->b.y - sp->a.y)};
+            if (!sv.hidden(q)) return std::pair<Point2, double>{q, p->second};
+        }
+    return std::nullopt;
+}
+
+// The point at parameter t of the drawn line a-b (sheet) of a broken or cropped view, moved to the nearest drawn parameter when it
+// falls into a gap or outside the crop contour.
+inline Point2 shownOnLine(const SheetView& sv, Point2 a, Point2 b, double t) {
+    auto at = [&](double u) { return Point2{a.x + u * (b.x - a.x), a.y + u * (b.y - a.y)}; };
+    if (!sv.cut()) return at(t);
+    for (int k = 0; k <= 100; ++k)
+        for (const double u : {t - 0.01 * k, t + 0.01 * k})
+            if (u >= 0.0 && u <= 1.0 && !sv.hidden(sv.fromSheet(at(u)))) return at(u);
+    return at(t);
+}
+
 // Составные части, видимые на виде, и точки выносок на их изображении (мм листа): середины самых
 // длинных видимых прямых участков линий и точки на 1/4 и 3/4 длинных участков (до 12 на деталь), точки внутри фигур сечения деталей,
 // точки внутри контура условного изображения подшипника (ГОСТ 2.420).
@@ -169,19 +206,23 @@ inline std::map<assembly_v2::DefinitionId, std::vector<Point2>> shownParts(const
         if (!c) continue;
         const auto owner = childPosition(model, *c, spec);
         if (!owner) continue;
-        if (auto p = pickPoint(e.curve)) lines[*owner].push_back({p->second, cv.sheetView.toSheet(p->first)});
+        if (auto p = pickShown(cv.sheetView, e.curve)) lines[*owner].push_back({p->second, cv.sheetView.toSheet(p->first)});
         // На длинном прямом участке (на листе > 16 мм) — ещё точки на 1/4 и 3/4 длины: выбор
         // точки выноски без пересечений (ГОСТ 2.109).
         if (auto sp = straightPiece(e.curve); sp && sp->length * cv.sheetView.scale > 16.0)
-            for (double f : {0.25, 0.75})
-                lines[*owner].push_back({0.99 * sp->length, cv.sheetView.toSheet({sp->a.x + f * (sp->b.x - sp->a.x), sp->a.y + f * (sp->b.y - sp->a.y)})});
+            for (double f : {0.25, 0.75}) {
+                const Point2 q{sp->a.x + f * (sp->b.x - sp->a.x), sp->a.y + f * (sp->b.y - sp->a.y)};
+                if (cv.sheetView.cut() && cv.sheetView.hidden(q)) continue;
+                lines[*owner].push_back({0.99 * sp->length, cv.sheetView.toSheet(q)});
+            }
     }
     if (cv.section && cv.section->regionOwner.size() == cv.section->regions.size() && !model.childOwner.empty()) {
         for (std::size_t i = 0; i < cv.section->regions.size(); ++i) {
             if (cv.section->regionOwner[i] < 0) continue;
             const auto owner = childPosition(model, std::size_t(cv.section->regionOwner[i]), spec);
             if (!owner) continue;
-            if (auto p = annotations::regionInteriorPoint(cv.section->regions[i])) out[*owner].push_back(cv.sheetView.toSheet(*p));
+            if (auto p = annotations::regionInteriorPoint(cv.section->regions[i]); p && !(cv.sheetView.cut() && cv.sheetView.hidden(*p)))
+                out[*owner].push_back(cv.sheetView.toSheet(*p));
         }
     }
     for (const annotations::BearingImage& b : cv.bearings) {
