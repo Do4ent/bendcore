@@ -193,4 +193,28 @@ describe('sheet metal SM-1', () => {
       doc.dispose();
     }
   });
+
+  test('tab with a rounded contour is accepted on a flat plate (SM-FIX)', () => {
+    const doc = modeling.createDocument();
+    try {
+      doc.setSheetMetal({ thickness: String(s), radius: String(R), kFactor: String(K) });
+      doc.addFeature({
+        type: 'Sketch', id: 'Outline', options: { plane: 'XY' },
+        sketch: modeling.sketchTemplate({ profiles: [{ kind: 'rectangle', x: 0, y: 0, width: '100', height: '60' }] }),
+      });
+      doc.addFeature({ type: 'SheetBaseFlange', id: 'Base', links: { sketch: 'Outline' } });
+      rebuildOk(doc);
+      const top = doc.makeReference('final', 'face', faceWhere(doc.tessellate('final', MESH), (x, y, z) => near(z, s), 'top'));
+      // A disc of radius 10 centred on the edge x = 100: half of it is new material.
+      doc.addFeature({
+        type: 'Sketch', id: 'EarSketch', options: { plane: 'XY' },
+        sketch: modeling.sketchTemplate({ profiles: [{ kind: 'circle', cx: 100, cy: 30, radius: 10 }] }),
+      });
+      doc.addFeature({ type: 'SheetTab', id: 'Tab', references: { face: [top] }, links: { sketch: 'EarSketch' } });
+      rebuildOk(doc);
+      relClose(volume(doc), (100 * 60 + (PI * 100) / 2) * s, 1e-6, 'plate + half disc');
+    } finally {
+      doc.dispose();
+    }
+  });
 });

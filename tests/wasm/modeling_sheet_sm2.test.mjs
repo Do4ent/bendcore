@@ -191,4 +191,21 @@ describe('sheet metal SM-2', () => {
       doc.dispose();
     }
   });
+
+  test('a square bar is not a sheet: insert bends refuses it (SM-FIX)', () => {
+    const doc = modeling.createDocument();
+    try {
+      doc.addFeature({ type: 'Sketch', id: 'Square', options: { plane: 'XY' }, sketch: polygon([[0, 0], [10, 0], [10, 10], [0, 10]]) });
+      doc.addFeature({ type: 'Extrude', id: 'Bar', parameters: { distance: '100' }, links: { sketch: 'Square' } });
+      rebuildOk(doc);
+      const edge = doc.makeReference('final', 'edge', edgeWhere(doc.tessellate('final', MESH), (x, y) => near(x, 0) && near(y, 0), 'long edge'));
+      doc.addFeature({ type: 'SheetInsertBends', id: 'Bend', parameters: { radius: '1' }, references: { edges: [edge] } });
+      doc.rebuild();
+      const bend = doc.features().find((f) => f.id === 'Bend');
+      assert.equal(bend.state, 'error');
+      assert.match(bend.messages.join('; '), /too thick for a sheet/);
+    } finally {
+      doc.dispose();
+    }
+  });
 });
