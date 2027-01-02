@@ -338,6 +338,46 @@ export class DrawingHandle {
     return this.#call('setThreadNote', sheet, id, text(changes));
   }
 
+  /**
+   * A free table of a sheet: arbitrary cells (or CSV text), merged areas, column widths, transfer to columns and
+   * following sheets. Returns { id }. removeAnnotation(sheet, id) removes it.
+   */
+  addFreeTable(sheet, spec) {
+    return this.#call('addFreeTable', sheet, text(spec));
+  }
+
+  setFreeTable(sheet, id, changes) {
+    return this.#call('setFreeTable', sheet, id, text(changes));
+  }
+
+  setFreeTableCell(sheet, id, row, col, value) {
+    return this.#call('setFreeTableCell', sheet, id, row, col, value);
+  }
+
+  mergeFreeTableCells(sheet, id, area) {
+    return this.#call('mergeFreeTableCells', sheet, id, text(area));
+  }
+
+  unmergeFreeTableCells(sheet, id, row, col) {
+    return this.#call('unmergeFreeTableCells', sheet, id, row, col);
+  }
+
+  insertFreeTableRows(sheet, id, at, count = 1) {
+    return this.#call('insertFreeTableRows', sheet, id, at, count);
+  }
+
+  insertFreeTableColumns(sheet, id, at, count = 1) {
+    return this.#call('insertFreeTableColumns', sheet, id, at, count);
+  }
+
+  removeFreeTableRows(sheet, id, at, count = 1) {
+    return this.#call('removeFreeTableRows', sheet, id, at, count);
+  }
+
+  removeFreeTableColumns(sheet, id, at, count = 1) {
+    return this.#call('removeFreeTableColumns', sheet, id, at, count);
+  }
+
   setBendTable(sheet, view) {
     return this.#call('setBendTable', sheet, view ?? '');
   }

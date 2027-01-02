@@ -108,6 +108,11 @@ if(BENDCORE_NODE)
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_DRAWING_ROOT}/tests/wasm/drawing_sheet_shapes.test.mjs"
             --module "${BENDCORE_WASM_DRAWING_OUT}")
   set_tests_properties(wasm_drawing_sheet_shapes PROPERTIES TIMEOUT 600)
+  # Free tables: CSV, merged cells, transfer to columns and sheets (format v11, docs/drawing/SHEET_TABLES.md).
+  add_test(NAME wasm_drawing_free_tables
+    COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_DRAWING_ROOT}/tests/wasm/drawing_free_tables.test.mjs"
+            --module "${BENDCORE_WASM_DRAWING_OUT}")
+  set_tests_properties(wasm_drawing_free_tables PROPERTIES TIMEOUT 600)
   # Model items: list, transfer, value editing, automatic dimensioning, completeness (docs/drawing/ANNOTATIONS.md).
   add_test(NAME wasm_drawing_model_items
     COMMAND ${BENDCORE_NODE} "${BENDCORE_WASM_DRAWING_ROOT}/tests/wasm/drawing_model_items.test.mjs"

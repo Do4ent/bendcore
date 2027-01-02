@@ -274,6 +274,20 @@ Result<ComputedFreeTable> placeFreeTable(UpdateCtx& u, SheetCtx& c, const std::s
     return out;
 }
 
+void locateFreeTables(UpdateCtx& u, SheetCtx& c) {
+    const Geometry g = geometryOf(u, c);
+    auto locate = [&](ComputedFreeTable& t) {
+        const double width = t.layout.width();
+        for (TablePart& p : t.parts) {
+            p.topLeft = t.def.at;
+            if (p.column >= 0)
+                p.topLeft = {columnRight(g.frame.x1, c.tableColumns.width, std::size_t(p.column)) - width, g.frame.y1 - p.offset};
+        }
+    };
+    for (ComputedFreeTable& t : c.cs.carriedTables) locate(t);
+    for (ComputedFreeTable& t : c.cs.freeTables) locate(t);
+}
+
 Status renderStackTable(RenderEnv& e, const std::string& key, const TableSpec& spec) {
     const auto it = e.cs.tableFlows.find(key);
     if (it == e.cs.tableFlows.end()) {
@@ -301,14 +315,8 @@ Status renderStackTable(RenderEnv& e, const std::string& key, const TableSpec& s
 }
 
 Status renderFreeTable(RenderEnv& e, const ComputedFreeTable& t) {
-    const double width = t.layout.width();
     for (const TablePart& p : t.parts) {
-        Point2 topLeft = t.def.at;
-        if (p.column >= 0) {
-            const double right = columnRight(e.layout.frame.x1, e.cs.tableColumnWidths, std::size_t(p.column));
-            topLeft = {right - width, e.layout.frame.y1 - p.offset};
-        }
-        auto box = annotations::addFreeTable(e.d, topLeft, t.def, t.layout, {p.firstRow, p.lastRow}, p.caption);
+        auto box = annotations::addFreeTable(e.d, p.topLeft, t.def, t.layout, {p.firstRow, p.lastRow}, p.caption);
         if (!box) return Error{box.error().code, "sheet '" + e.cs.id + "', table '" + t.id + "': " + box.error().message};
         if (p.column < 0) continue;
         e.cornerFrame.x1 = std::min(e.cornerFrame.x1, box.value().box.x0);

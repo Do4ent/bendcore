@@ -21,6 +21,9 @@ void placeStackTable(UpdateCtx& u, SheetCtx& c, const std::string& key, const an
 Result<ComputedFreeTable> placeFreeTable(UpdateCtx& u, SheetCtx& c, const std::string& id,
                                          const annotations::FreeTableDef& raw, int startRow, bool continued);
 
+// Sets the corner of every part of the free tables, once the widths of all columns are known.
+void locateFreeTables(UpdateCtx& u, SheetCtx& c);
+
 // Draw a table of the bend, hole or coordinate kind and advance the stack of the corner.
 Status renderStackTable(RenderEnv& e, const std::string& key, const annotations::TableSpec& spec);
 

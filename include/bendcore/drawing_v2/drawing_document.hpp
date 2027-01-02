@@ -816,6 +816,7 @@ struct TablePart {
     double offset = 0.0;
     double height = 0.0;
     std::string caption;
+    Point2 topLeft{0.0, 0.0};  // top left corner of the part with its caption, mm of the sheet
 };
 
 struct ComputedFreeTable {

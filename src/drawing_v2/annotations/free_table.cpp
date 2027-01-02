@@ -223,6 +223,109 @@ double freeTableChunkHeight(const FreeTableDef& def, const FreeTableLayout& lay,
     return sum;
 }
 
+namespace {
+
+// Positions of a merged area along one axis after inserting or removing; false: the area vanished.
+bool shiftInsert(int& start, int& span, int at, int count) {
+    if (at <= start) start += count;
+    else if (at < start + span) span += count;
+    return true;
+}
+
+bool shiftRemove(int& start, int& span, int at, int count) {
+    const int removedBefore = std::max(0, std::min(start, at + count) - at);
+    const int removedInside = std::max(0, std::min(start + span, at + count) - std::max(start, at));
+    start -= removedBefore;
+    span -= removedInside;
+    return span > 0;
+}
+
+Status editError(const std::string& m) { return Status::failure(ErrorCode::InvalidInput, m); }
+
+void pruneMerges(FreeTableDef& def) {
+    std::erase_if(def.merges, [](const CellMerge& m) { return m.rows < 1 || m.cols < 1 || (m.rows == 1 && m.cols == 1); });
+}
+
+}  // namespace
+
+Status insertTableRows(FreeTableDef& def, int at, int count) {
+    if (at < 0 || at > def.rowCount() || count < 1 || count > kMaxSide - def.rowCount()) return editError("table: the rows to insert are out of range");
+    const std::vector<std::string> empty(std::size_t(def.columnCount()));
+    def.cells.insert(def.cells.begin() + at, std::size_t(count), empty);
+    if (!def.rowHeights.empty()) def.rowHeights.insert(def.rowHeights.begin() + at, std::size_t(count), 0.0);
+    for (CellMerge& m : def.merges) shiftInsert(m.row, m.rows, at, count);
+    if (at < def.headerRows) def.headerRows += count;
+    return okStatus();
+}
+
+Status insertTableColumns(FreeTableDef& def, int at, int count) {
+    if (at < 0 || at > def.columnCount() || count < 1 || count > kMaxSide - def.columnCount())
+        return editError("table: the columns to insert are out of range");
+    for (auto& row : def.cells) row.insert(row.begin() + at, std::size_t(count), std::string());
+    if (!def.columnWidths.empty()) def.columnWidths.insert(def.columnWidths.begin() + at, std::size_t(count), 0.0);
+    if (!def.align.empty()) def.align.insert(def.align.begin() + at, std::size_t(count), HAlign::Center);
+    for (CellMerge& m : def.merges) shiftInsert(m.col, m.cols, at, count);
+    return okStatus();
+}
+
+Status removeTableRows(FreeTableDef& def, int at, int count) {
+    if (at < 0 || count < 1 || at > def.rowCount() - count || count >= def.rowCount())
+        return editError("table: the rows to remove are out of range");
+    def.cells.erase(def.cells.begin() + at, def.cells.begin() + at + count);
+    if (!def.rowHeights.empty()) def.rowHeights.erase(def.rowHeights.begin() + at, def.rowHeights.begin() + at + count);
+    for (CellMerge& m : def.merges) shiftRemove(m.row, m.rows, at, count);
+    pruneMerges(def);
+    def.headerRows -= std::max(0, std::min(def.headerRows, at + count) - at);
+    return okStatus();
+}
+
+Status removeTableColumns(FreeTableDef& def, int at, int count) {
+    if (at < 0 || count < 1 || at > def.columnCount() - count || count >= def.columnCount())
+        return editError("table: the columns to remove are out of range");
+    for (auto& row : def.cells) row.erase(row.begin() + at, row.begin() + at + count);
+    if (!def.columnWidths.empty()) def.columnWidths.erase(def.columnWidths.begin() + at, def.columnWidths.begin() + at + count);
+    if (!def.align.empty()) def.align.erase(def.align.begin() + at, def.align.begin() + at + count);
+    for (CellMerge& m : def.merges) shiftRemove(m.col, m.cols, at, count);
+    pruneMerges(def);
+    return okStatus();
+}
+
+Status mergeTableCells(FreeTableDef& def, const CellMerge& a) {
+    if (a.row < 0 || a.col < 0 || a.rows < 1 || a.cols < 1 || a.rows > def.rowCount() - a.row || a.cols > def.columnCount() - a.col)
+        return editError("table: a merged area is outside the table");
+    if (a.rows == 1 && a.cols == 1) return editError("table: select more than one cell to merge");
+    auto within = [&](const CellMerge& m) {
+        return m.row >= a.row && m.col >= a.col && m.row + m.rows <= a.row + a.rows && m.col + m.cols <= a.col + a.cols;
+    };
+    auto apart = [&](const CellMerge& m) {
+        return m.row >= a.row + a.rows || a.row >= m.row + m.rows || m.col >= a.col + a.cols || a.col >= m.col + m.cols;
+    };
+    for (const CellMerge& m : def.merges)
+        if (!within(m) && !apart(m)) return editError("table: merged areas overlap");
+    FreeTableDef out = def;
+    std::erase_if(out.merges, within);
+    std::string text;
+    for (int r = a.row; r < a.row + a.rows; ++r)
+        for (int c = a.col; c < a.col + a.cols; ++c) {
+            std::string& cell = out.cells[std::size_t(r)][std::size_t(c)];
+            if (!cell.empty()) text += (text.empty() ? "" : " ") + cell;
+            cell.clear();
+        }
+    out.cells[std::size_t(a.row)][std::size_t(a.col)] = text;
+    out.merges.push_back(a);
+    if (auto st = checkFreeTable(out); !st) return st;
+    def = std::move(out);
+    return okStatus();
+}
+
+Status unmergeTableCells(FreeTableDef& def, int row, int col) {
+    const std::size_t n = std::erase_if(def.merges, [&](const CellMerge& m) {
+        return row >= m.row && row < m.row + m.rows && col >= m.col && col < m.col + m.cols;
+    });
+    if (n == 0) return editError("table: the cell is not merged");
+    return okStatus();
+}
+
 Result<FreeTableBox> addFreeTable(Drawing& drawing, Point2 topLeft, const FreeTableDef& def, const FreeTableLayout& lay,
                                   const TableChunk& chunk, const std::string& caption) {
     const int nc = def.columnCount();

@@ -34,6 +34,7 @@ EMSCRIPTEN_BINDINGS(bendcore_drawing) {
     dw::register_underlay();
     dw::register_dimensions_edit();
     dw::register_tables();
+    dw::register_free_tables();
     dw::register_center_items();
     dw::register_section_hatches();
     dw::register_sheet_shapes();

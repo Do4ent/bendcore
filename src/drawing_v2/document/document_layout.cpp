@@ -27,6 +27,7 @@ Status DrawingDocument::updateTables(UpdateCtx& u, SheetCtx& c) {
     if (auto st = items::beginTableColumns(u, c); !st) return st;
     if (auto st = items::resolveStage(items::ResolveStage::Tables, u, c); !st) return st;
     cs.tableColumnWidths = c.tableColumns.width;
+    items::locateFreeTables(u, c);
     return std::monostate{};
 }
 

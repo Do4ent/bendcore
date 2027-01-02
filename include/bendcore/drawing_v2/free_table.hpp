@@ -96,6 +96,21 @@ struct CsvGrid {
 };
 Result<CsvGrid> parseCsv(std::string_view text, char delimiter = 0);
 
+// --- editing of the grid (free_table.cpp) ---
+
+// Inserts count empty rows (columns) before the index at (0 ... size). Merged areas move or grow; a row inserted in
+// the header is a header row. Errors: InvalidInput - the index or the count is out of range.
+Status insertTableRows(FreeTableDef& def, int at, int count);
+Status insertTableColumns(FreeTableDef& def, int at, int count);
+// Removes the rows (columns) [at, at + count); at least one row (column) remains. Merged areas shrink or vanish.
+Status removeTableRows(FreeTableDef& def, int at, int count);
+Status removeTableColumns(FreeTableDef& def, int at, int count);
+// Joins the area into one cell; the texts of its cells are gathered in the top left one. Areas inside it are
+// replaced. Errors: InvalidInput - outside the table, one cell, or it cuts another merged area or the header.
+Status mergeTableCells(FreeTableDef& def, const CellMerge& area);
+// Splits the merged area that holds the cell. Errors: InvalidInput - the cell is not in a merged area.
+Status unmergeTableCells(FreeTableDef& def, int row, int col);
+
 // --- transfer (table_flow.cpp) ---
 
 // The largest part that starts at firstRow (a data row) and fits in height mm (header rows and, with caption, the
