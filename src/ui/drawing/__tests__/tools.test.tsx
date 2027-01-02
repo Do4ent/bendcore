@@ -3,6 +3,8 @@
 // itself (dimensions, marks, views), react to the Enter key and to clicks on the sheet, and show
 // their options panel.
 
+import { breakOf, typedGap } from '../tools/viewCuts';
+import { sheetToViewPoint } from '../sheetGeometry';
 import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { TOOLS, TOOL_ICONS } from '../tools/registry';
@@ -14,7 +16,7 @@ import { translate } from '../../app/i18n';
 import type { MessageKey } from '../../app/i18n';
 import type { PictureView, Point, SheetPicture } from '../../../wasm/bendcore_drawing_api.mjs';
 
-const ALL = ['select', 'dimension', 'chain', 'baseline', 'chamfer', 'arcLength', 'circleDistance', 'ordinate', 'taper', 'slope', 'holeNotes', 'ordinateGroup', 'coordinateTable', 'holeTable', 'roughness', 'tolerance', 'datum', 'balloon', 'thread', 'section', 'localSection', 'cutaway', 'detail', 'modelItems', 'centerMark', 'centerAxis', 'centerPitch', 'centerHide', 'areaHatch', 'sectionHatch', 'shapeLine', 'shapeCircle', 'shapeArc', 'shapePolyline'];
+const ALL = ['select', 'dimension', 'chain', 'baseline', 'chamfer', 'arcLength', 'circleDistance', 'ordinate', 'taper', 'slope', 'holeNotes', 'ordinateGroup', 'coordinateTable', 'holeTable', 'roughness', 'tolerance', 'datum', 'balloon', 'thread', 'section', 'localSection', 'cutaway', 'detail', 'viewBreak', 'viewCrop', 'modelItems', 'centerMark', 'centerAxis', 'centerPitch', 'centerHide', 'areaHatch', 'sectionHatch', 'shapeLine', 'shapeCircle', 'shapeArc', 'shapePolyline'];
 
 interface Call {
   method: string;
@@ -518,5 +520,38 @@ describe('manual centre lines and area hatching (format v8)', () => {
       expect(screen.getByTestId('shape-snap')).toBeTruthy();
       expect(screen.getByTestId('shape-create')).toBeTruthy();
     });
+  });
+});
+
+describe('break and crop of a view', () => {
+  // A view with the origin at (100, 100), factor 1, a break 30..70 with the gap 5: the sheet point 45 mm right of the origin is x = 80.
+  const broken = { ...(view as unknown as PictureView), breaks: [{ axis: 'x' as const, from: 30, to: 70, gap: 5 }] };
+  const picture = { views: [{ ...view, id: 'V1', bounds: { minX: 100, minY: 90, maxX: 200, maxY: 110 } }] } as unknown as SheetPicture;
+
+  test('sheet points are mapped back through the breaks', () => {
+    expect(sheetToViewPoint(broken, [145, 100])[0]).toBeCloseTo(80, 9);
+    expect(sheetToViewPoint(broken, [120, 100])[0]).toBeCloseTo(20, 9);
+    expect(sheetToViewPoint(broken, [132.5, 100])[0]).toBeCloseTo(50, 9);
+  });
+
+  test('two clicks: the axis is the longer distance, the second click calls setView with the breaks', () => {
+    expect(breakOf([70, 3], [30, 0], 'zigzag', 4)).toEqual({ axis: 'x', from: 30, to: 70, style: 'zigzag', gap: 4 });
+    expect(breakOf([1, 2], [3, 40], 'wavy', null)).toEqual({ axis: 'y', from: 2, to: 40, style: 'wavy' });
+    expect(typedGap('')).toBeNull();
+    expect(typedGap('2,5')).toBe(2.5);
+    const outline = { points: [[110, 100] as [number, number]], closed: false };
+    const { ctx, calls } = context({ picture, outline, viewBreaks: () => [] });
+    TOOLS.viewBreak.onSheetClick?.(ctx, [150, 100], picture.views[0]);
+    expect(calls).toEqual([{ method: 'setView', args: ['S1', 'V1', { breaks: [{ axis: 'x', from: 10, to: 50, style: 'wavy' }] }] }]);
+  });
+
+  test('crop: Enter sends the sheet points of the contour, fewer than three are not sent', () => {
+    const points: [number, number][] = [[110, 95], [150, 95], [150, 105]];
+    const { ctx, calls } = context({ picture, outline: { points, closed: false } });
+    TOOLS.viewCrop.onEnter?.(ctx);
+    expect(calls).toEqual([{ method: 'setView', args: ['S1', 'V1', { cropSheet: points }] }]);
+    const short = context({ picture, outline: { points: points.slice(0, 2), closed: false } });
+    TOOLS.viewCrop.onEnter?.(short.ctx);
+    expect(short.calls).toEqual([]);
   });
 });

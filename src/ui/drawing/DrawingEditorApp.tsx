@@ -751,6 +751,7 @@ export default function DrawingEditorApp({
     pickState,
     outline,
     setOutline,
+    viewBreaks: (view) => sheet?.views.find((v) => v.id === view)?.breaks ?? [],
     setMessage,
     run,
   };
@@ -1508,6 +1509,58 @@ export default function DrawingEditorApp({
                     <div className="dr-row" data-testid={`cutaway-${selected.id}`}>
                       {t('drawing.cutawayItem', { axis: cutawayAxisOf(selected.cutaway) })}
                       <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.cutawayRemoved'), (d) => d.setView(sheet.id, selected.id, { cutaway: null }))}>×</button>
+                    </div>
+                  )}
+                  {(selected.breaks ?? []).map((b, i) => {
+                    // A changed field replaces the break with this number (one undo step); a wrong value is refused by the kernel.
+                    const apply = (patch: Partial<(typeof selected.breaks)[number]>) =>
+                      run(t('drawing.done.viewBreakChanged'), (d) =>
+                        d.setView(sheet.id, selected.id, { breaks: selected.breaks.map((o, k) => (k === i ? { ...o, ...patch } : o)) }),
+                      );
+                    const field = (name: 'from' | 'to' | 'gap') => (
+                      <input
+                        data-testid={`view-break-${selected.id}-${i}-${name}`}
+                        defaultValue={b[name] ?? ''}
+                        key={`${name}-${b[name]}`}
+                        size={5}
+                        onBlur={(e) => {
+                          const value = Number(e.target.value.replace(',', '.'));
+                          if (e.target.value.trim() !== '' && Number.isFinite(value) && value !== b[name]) apply({ [name]: value });
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                        }}
+                      />
+                    );
+                    return (
+                      <div key={i} className="dr-row" data-testid={`view-break-${selected.id}-${i}`}>
+                        {t(`drawing.break.axis.${b.axis}` as MessageKey)}: {t('drawing.break.from')} {field('from')} {t('drawing.break.to')} {field('to')}{' '}
+                        {t('drawing.break.gap')} {field('gap')}
+                        <select
+                          data-testid={`view-break-${selected.id}-${i}-style`}
+                          value={b.style}
+                          onChange={(e) => apply({ style: e.target.value as 'straight' | 'wavy' | 'zigzag' })}
+                        >
+                          {(['wavy', 'straight', 'zigzag'] as const).map((s) => (
+                            <option key={s} value={s}>
+                              {t(`drawing.break.style.${s}` as MessageKey)}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          title={t('drawing.remove')}
+                          data-testid={`view-break-${selected.id}-${i}-remove`}
+                          onClick={() => run(t('drawing.done.viewBreakRemoved'), (d) => d.setView(sheet.id, selected.id, { breaks: selected.breaks.filter((_, k) => k !== i) }))}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    );
+                  })}
+                  {(selected.crop ?? []).length > 0 && (
+                    <div className="dr-row" data-testid={`view-crop-${selected.id}`}>
+                      {t('drawing.cropItem', { count: selected.crop.length })}
+                      <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.viewCropRemoved'), (d) => d.setView(sheet.id, selected.id, { crop: null }))}>×</button>
                     </div>
                   )}
                   {(selected.localSections ?? []).map((ls, i) => (

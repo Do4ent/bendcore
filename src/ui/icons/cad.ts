@@ -281,6 +281,8 @@ export const CAD_ICONS: Record<string, CadIcon> = {
   'view-cutaway': { section: 'drawing', body: p('M4 8l8 -4l8 4v8l-8 4l-8 -4z', 'M12 12l8 -4', 'M12 12v8', 'M12 12l-8 -4', 'M12 12l4 2', 'M14 17l3 -1.5') },
   'view-local-section': { section: 'drawing', body: p('M4 4h16v16h-16z', 'M4 12c3 -2 5 2 8 0s5 -2 8 0', 'M4 17l3 -3.5', 'M8 20l5 -6', 'M14 20l6 -6.5') },
   'view-cross-section': { section: 'drawing', body: c(12, 12, 7) + p('M7.05 16.95l9.9 -9.9', 'M5.06 12.94l7.88 -7.88', 'M11.06 18.94l7.88 -7.88') },
+  'view-break': { section: 'drawing', body: p('M3 7h6', 'M3 17h6', 'M3 7v10', 'M15 7h6', 'M15 17h6', 'M21 7v10', 'M9 5l2 4l-2 3l2 3l-2 4', 'M15 5l-2 4l2 3l-2 3l2 4') },
+  'view-crop': { section: 'drawing', body: p('M4 8v-4h4', 'M16 4h4v4', 'M20 16v4h-4', 'M8 20h-4v-4', 'M8 12l4 -5l5 4l-2 6h-5z') },
   'view-detail': { section: 'drawing', body: c(7, 7, 4) + c(16, 16, 5) + p('M9.8 9.8l2.7 2.7') },
   'view-auxiliary': { section: 'drawing', body: p('M3 13l5 -5l5 5l-5 5z', 'M14 4h6v6', 'M20 4l-6 6') },
   'view-flat': { section: 'drawing', body: p('M3 8h18v8h-18z', 'M9 8v8', 'M15 8v8', 'M3 19h18', 'M5.5 17.5l-2.5 1.5l2.5 1.5', 'M18.5 17.5l2.5 1.5l-2.5 1.5') },

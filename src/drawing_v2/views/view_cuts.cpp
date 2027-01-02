@@ -21,7 +21,7 @@ constexpr double kFar = 1e6;  // mm of the sheet: "no limit" of a cell of the br
 
 using Loops = std::vector<std::vector<Point2>>;
 
-Status fail(std::string message) { return Status::failure(ErrorCode::InvalidInput, std::move(message)); }
+Error invalid(std::string m) { return Error{ErrorCode::InvalidInput, std::move(m)}; }
 
 double cross2(Point2 a, Point2 b) { return a.x * b.y - a.y * b.x; }
 Point2 sub(Point2 a, Point2 b) { return {a.x - b.x, a.y - b.y}; }
@@ -590,12 +590,12 @@ Status checkViewCuts(const SheetView& view) {
     const Box2& bounds = view.view.bounds;
     if (!view.crop.empty()) {
         const auto& c = view.crop;
-        if (c.size() < 3) return fail("the crop contour needs at least 3 points");
+        if (c.size() < 3) return invalid("the crop contour needs at least 3 points");
         for (const Point2& p : c)
-            if (!std::isfinite(p.x) || !std::isfinite(p.y)) return fail("the crop contour needs finite points");
+            if (!std::isfinite(p.x) || !std::isfinite(p.y)) return invalid("the crop contour needs finite points");
         for (std::size_t i = 0; i < c.size(); ++i) {
             const Point2 a = c[i], b = c[(i + 1) % c.size()];
-            if (dist(a, b) < 1e-6) return fail("the crop contour has coinciding points");
+            if (dist(a, b) < 1e-6) return invalid("the crop contour has coinciding points");
             for (std::size_t j = i + 1; j < c.size(); ++j) {
                 if (j == i || (j + 1) % c.size() == i || (i + 1) % c.size() == j) continue;
                 const Point2 p = c[j], q = c[(j + 1) % c.size()];
@@ -604,10 +604,10 @@ Status checkViewCuts(const SheetView& view) {
                 const bool crossing = d1 * d2 < 0 && d3 * d4 < 0;
                 const bool touching = segmentPointDistance(p, a, b) < 1e-6 || segmentPointDistance(q, a, b) < 1e-6 ||
                                       segmentPointDistance(a, p, q) < 1e-6 || segmentPointDistance(b, p, q) < 1e-6;
-                if (crossing || touching) return fail("the crop contour intersects itself");
+                if (crossing || touching) return invalid("the crop contour intersects itself");
             }
         }
-        if (std::abs(loopArea(c)) < 1e-6) return fail("the crop contour has no area");
+        if (std::abs(loopArea(c)) < 1e-6) return invalid("the crop contour has no area");
         bool holds = false;
         for (const ViewEdge& e : view.view.edges) {
             if (e.visibility != Visibility::Visible) continue;
@@ -620,22 +620,22 @@ Status checkViewCuts(const SheetView& view) {
             else
                 holds = holds || !clipPolyline(std::get<Polyline>(e.curve), c).empty();
         }
-        if (!holds) return fail("the crop contour holds nothing of the view");
+        if (!holds) return invalid("the crop contour holds nothing of the view");
     }
-    if (view.breaks.size() > kMaxViewBreaks) return fail("a view has at most 4 breaks");
+    if (view.breaks.size() > kMaxViewBreaks) return invalid("a view has at most 4 breaks");
     const Box2 visible = view.visibleBounds();
     const auto segments = outlineSegments(view);
     for (std::size_t i = 0; i < view.breaks.size(); ++i) {
         const ViewBreak& b = view.breaks[i];
-        if (!std::isfinite(b.from) || !std::isfinite(b.to) || !(b.to > b.from)) return fail("a break needs from less than to");
-        if (!std::isfinite(b.gapMm()) || !(b.gapMm() > 0)) return fail("the gap of a break must be positive");
+        if (!std::isfinite(b.from) || !std::isfinite(b.to) || !(b.to > b.from)) return invalid("a break needs from less than to");
+        if (!std::isfinite(b.gapMm()) || !(b.gapMm() > 0)) return invalid("the gap of a break must be positive");
         for (std::size_t j = 0; j < i; ++j)
             if (view.breaks[j].axis == b.axis && b.from <= view.breaks[j].to && view.breaks[j].from <= b.to)
-                return fail("the breaks of one direction overlap");
+                return invalid("the breaks of one direction overlap");
         const double lo = b.axis == BreakAxis::X ? visible.minX : visible.minY, hi = b.axis == BreakAxis::X ? visible.maxX : visible.maxY;
-        if (!bounds.empty && (b.from < lo - 1e-6 || b.to > hi + 1e-6)) return fail("a break goes beyond the view");
-        if (!((b.to - b.from) * view.scale > b.gapMm())) return fail("a break removes less than its gap");
-        if (!span(segments, b.axis, b.from) || !span(segments, b.axis, b.to)) return fail("a break does not cross the outline of the view");
+        if (!bounds.empty && (b.from < lo - 1e-6 || b.to > hi + 1e-6)) return invalid("a break goes beyond the view");
+        if (!((b.to - b.from) * view.scale > b.gapMm())) return invalid("a break removes less than its gap");
+        if (!span(segments, b.axis, b.from) || !span(segments, b.axis, b.to)) return invalid("a break does not cross the outline of the view");
     }
     return okStatus();
 }

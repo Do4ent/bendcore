@@ -25,6 +25,7 @@ import { modelItemsTool } from './modelItems';
 import { selectTool } from './selectTool';
 import { shapeArcTool, shapeCircleTool, shapeLineTool, shapePolylineTool } from './shapes';
 import { cutawayTool } from './cutaway';
+import { viewBreakTool, viewCropTool } from './viewCuts';
 import { detailTool, localSectionTool, sectionTool } from './viewTools';
 import type { DrawingTool, ToolDef } from './toolTypes';
 
@@ -52,6 +53,8 @@ export const TOOLS: Record<DrawingTool, ToolDef> = {
   localSection: localSectionTool,
   cutaway: cutawayTool,
   detail: detailTool,
+  viewBreak: viewBreakTool,
+  viewCrop: viewCropTool,
   centerMark: centerMarkTool,
   centerAxis: centerAxisTool,
   centerPitch: centerPitchTool,
