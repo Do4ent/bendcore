@@ -109,3 +109,7 @@ JS API: `addView({kind:'flat', flatRotation, flatFlip, bendLines})`, `setBendTab
 фланца, описания мастера отверстий, ассоциативность), `test_drawing_threads_external.cpp`
 (d1, граница, дуга, конус Rc 1/4), `tests/wasm/drawing_sheet_metal.test.mjs`,
 `tests/e2e-drawing/sheet_metal_views.spec.ts`.
+
+## Перенос длинных таблиц (W2-6)
+
+Таблица гибов или отверстий, которая не помещалась в рамку (раньше — ошибка обновления), теперь делится на колонки левее первой с повтором шапки (`SHEET_TABLES.md`, «Перенос»). Помещающиеся таблицы выводятся как раньше.

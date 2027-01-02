@@ -111,7 +111,7 @@ std::string editTable(std::uint32_t handle, const std::string& sheetId, const st
     });
 }
 
-void check(const k::Status& st) {
+void check(const bendcore::drawing_v2::Status& st) {
     if (!st) raise(st.error());
 }
 
