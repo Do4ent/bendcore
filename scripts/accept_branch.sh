@@ -8,6 +8,11 @@
 #
 #   bash scripts/accept_branch.sh            # всё
 #   BENDCORE_ACCEPT_SKIP_E2E=1 bash ...      # без Playwright
+#   BENDCORE_ACCEPT_PART=checks bash ...     # всё, кроме Playwright (то же, что SKIP_E2E=1)
+#   BENDCORE_ACCEPT_PART=e2e-st bash ...     # сборки (инкрементально) и Playwright st
+#   BENDCORE_ACCEPT_PART=e2e-mt bash ...     # сборки (инкрементально) и Playwright mt
+# Полный прогон длится 2–2,5 ч и не укладывается в предел одной фоновой задачи (2 ч): его делят
+# на три запуска checks, e2e-st, e2e-mt; итог — сумма их кодов возврата.
 #
 # Код возврата — число упавших шагов (0 — ветка принимается).
 set -u
@@ -22,9 +27,20 @@ for d in build-occt build-wasm-all; do
   fi
 done
 
+PART="${BENDCORE_ACCEPT_PART:-all}"
+case "$PART" in
+  all|checks|e2e-st|e2e-mt) ;;
+  *) echo "accept_branch: BENDCORE_ACCEPT_PART=$PART — ожидается all, checks, e2e-st или e2e-mt" >&2; exit 1 ;;
+esac
+[ "$PART" = checks ] && BENDCORE_ACCEPT_SKIP_E2E=1
+
 failures=0
 step() {
   local name="$1"; shift
+  # В частях e2e-* выполняются только сборки (нужны свежие модули) и шаги Playwright.
+  case "$PART" in
+    e2e-*) case "$name" in e2e*|*build*) ;; *) return 0 ;; esac ;;
+  esac
   echo "== $name"
   if "$@"; then echo "   ok"; else echo "   FAILED: $name"; failures=$((failures + 1)); fi
 }
@@ -108,6 +124,11 @@ if [ "${BENDCORE_ACCEPT_SKIP_E2E:-0}" != "1" ]; then
   # Первый проход — однопоточные модули; второй (если собран build-wasm-mt) — как страница
   # по умолчанию, с модулями -mt.
   modes="st"; [ -f $MT/build.ninja ] && modes="st mt"
+  [ "$PART" = e2e-st ] && modes="st"
+  if [ "$PART" = e2e-mt ]; then
+    [ -f $MT/build.ninja ] || { echo "accept_branch: нет $MT/build.ninja для e2e-mt" >&2; exit 1; }
+    modes="mt"
+  fi
   for mode in $modes; do
     if [ "$mode" = st ]; then export BENDCORE_WASM_MT=off; sfx=""; else unset BENDCORE_WASM_MT; sfx=" (-mt)"; fi
     for suite in app drawing assembly modeling kernel; do
