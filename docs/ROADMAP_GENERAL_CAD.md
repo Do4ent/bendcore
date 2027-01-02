@@ -128,7 +128,9 @@ FEA/CFD-интеграция в интерфейс, CAM, PDM/PLM, совмест
 ### Фаза 0. Фундамент ядра — 3 недели
 
 1. Пересобрать OCCT с явным набором модулей (раздел 3) для native и WASM; заменить
-   `file(GLOB …libTK*.a)` (CMakeLists.txt:150) явным списком; замерить размер `.wasm`.
+   `file(GLOB …libTK*.a)` явным списком; замерить размер `.wasm`. *Сделано:* библиотеки подключаются по
+   явному списку `BENDCORE_OCCT_TOOLKITS` из `third_party/occt_toolkits.txt` (`CMakeLists.txt`, раздел
+   «Труба из пути как тело», переменная `BENDCORE_OCCT_DIR`).
 2. Модуль `geometry_healing`: ShapeFix, UnifySameDomain, перевод NURBS в аналитику,
    булевы операции с повышением допуска и проверкой `BRepCheck_Analyzer`.
 3. Удалить заглушки: `src/geometry/brep_builder.cpp`, `feature_operations.cpp`,
