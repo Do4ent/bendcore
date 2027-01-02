@@ -293,6 +293,7 @@ export const CAD_ICONS: Record<string, CadIcon> = {
   'center-axis': { section: 'drawing', body: p('M3 12h4', 'M9 12h6', 'M17 12h4', 'M12 4v3', 'M12 9v6', 'M12 17v3') },
   'center-pitch': { section: 'drawing', body: c(12, 12, 8) + c(12, 4.5, 1.5) + c(18.5, 16, 1.5) + c(5.5, 16, 1.5) + p('M10 12h4') },
   'center-hide': { section: 'drawing', body: p('M3 12h5', 'M16 12h5', 'M12 3v5', 'M12 16v5', 'M4 4l16 16') },
+  'free-table': { section: 'drawing', body: p('M4 5h16v14h-16z', 'M4 10h16', 'M4 14h16', 'M10 10v9', 'M15 10v9') },
   'section-hatch': { section: 'drawing', body: p('M4 6h16v12h-16z', 'M8 6l-4 4', 'M12 6l-8 8', 'M16 6l-12 12', 'M20 6l-14 12', 'M20 10l-8 8') },
   'area-hatch': { section: 'drawing', body: p('M5 5h14v14h-14z', 'M5 12l7 -7', 'M5 19l14 -14', 'M12 19l7 -7') },
   'shape-line': { section: 'drawing', body: p('M4 19l16 -14') + c(4, 19, 1.2) + c(20, 5, 1.2) },

@@ -60,7 +60,7 @@ Status render(RenderEnv& e) {
         auto table = annotations::addGearTable(d, e.layout.frame, cs.gearTable, metrics);
         if (!table) return Error{table.error().code, "sheet '" + cs.id + "', gear table: " + table.error().message};
         cornerFrame.x1 = table.value().box.x0;  // знак «остальное» — левее таблицы
-        tableTop = table.value().box.y0 - 3.0;
+        tableTop = table.value().box.y0 - 3.0 - cs.carriedTableHeight;
     }
     return std::monostate{};
 }

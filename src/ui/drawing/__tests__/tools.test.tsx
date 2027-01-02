@@ -16,7 +16,7 @@ import { translate } from '../../app/i18n';
 import type { MessageKey } from '../../app/i18n';
 import type { PictureView, Point, SheetPicture } from '../../../wasm/bendcore_drawing_api.mjs';
 
-const ALL = ['select', 'dimension', 'chain', 'baseline', 'chamfer', 'arcLength', 'circleDistance', 'ordinate', 'taper', 'slope', 'holeNotes', 'ordinateGroup', 'coordinateTable', 'holeTable', 'roughness', 'tolerance', 'datum', 'balloon', 'thread', 'section', 'localSection', 'cutaway', 'detail', 'viewBreak', 'viewCrop', 'modelItems', 'centerMark', 'centerAxis', 'centerPitch', 'centerHide', 'areaHatch', 'sectionHatch', 'shapeLine', 'shapeCircle', 'shapeArc', 'shapePolyline'];
+const ALL = ['select', 'dimension', 'chain', 'baseline', 'chamfer', 'arcLength', 'circleDistance', 'ordinate', 'taper', 'slope', 'holeNotes', 'ordinateGroup', 'coordinateTable', 'holeTable', 'roughness', 'tolerance', 'datum', 'balloon', 'thread', 'section', 'localSection', 'cutaway', 'detail', 'viewBreak', 'viewCrop', 'modelItems', 'centerMark', 'centerAxis', 'centerPitch', 'centerHide', 'areaHatch', 'sectionHatch', 'freeTable', 'shapeLine', 'shapeCircle', 'shapeArc', 'shapePolyline'];
 
 interface Call {
   method: string;
@@ -520,6 +520,28 @@ describe('manual centre lines and area hatching (format v8)', () => {
       expect(screen.getByTestId('shape-snap')).toBeTruthy();
       expect(screen.getByTestId('shape-create')).toBeTruthy();
     });
+  });
+});
+
+describe('free table tool (W2-6)', () => {
+  test('a table from CSV goes to the kernel with the text, an empty grid with its size', () => {
+    const csv = context({ params: { ...defaultToolParams('A'), tableCsv: 'a;b\n1;2\n', tableCaption: 'Fasteners', tableOverflow: 'sheets' as const } });
+    render(<div>{TOOLS.freeTable.options(csv.ctx)}</div>);
+    fireEvent.click(screen.getByTestId('table-create'));
+    expect(csv.calls[0]).toEqual({ method: 'addFreeTable', args: ['S1', { caption: 'Fasteners', csv: 'a;b\n1;2\n', headerRows: 1, overflow: 'sheets' }] });
+  });
+
+  test('a click of the sheet makes a table at a point only for placement "at"; a bad size is a message', () => {
+    const at = context({ params: { ...defaultToolParams('A'), tablePlacement: 'at' as const, tableRows: '2', tableCols: '1' } });
+    TOOLS.freeTable.onSheetClick?.(at.ctx, [30, 200], null);
+    expect(at.calls[0].args[1]).toEqual({ cells: [[''], ['']], headerRows: 1, placement: 'at', at: [30, 200] });
+    const corner = context();
+    TOOLS.freeTable.onSheetClick?.(corner.ctx, [30, 200], null);
+    expect(corner.calls).toHaveLength(0);
+    const bad = context({ params: { ...defaultToolParams('A'), tablePlacement: 'at' as const, tableRows: '0' } });
+    TOOLS.freeTable.onSheetClick?.(bad.ctx, [1, 1], null);
+    expect(bad.calls).toHaveLength(0);
+    expect(bad.messages).toHaveLength(1);
   });
 });
 

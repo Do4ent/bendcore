@@ -197,6 +197,7 @@ export type Tool =
   | 'centerHide'
   | 'areaHatch'
   | 'sectionHatch'
+  | 'freeTable'
   | 'shapeLine'
   | 'shapeCircle'
   | 'shapeArc'

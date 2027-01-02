@@ -1,4 +1,4 @@
-// Broken and cropped views in the drawing document (format v11, W2-3; docs/drawing/VIEWS.md, "Breaks" and "Cropped view").
+// Broken and cropped views in the drawing document (format v12, W2-3; docs/drawing/VIEWS.md, "Breaks" and "Cropped view").
 // Reference values are construction formulas, for the break [30, 70] of a part 100 long at 1:1 with the gap 5 mm:
 //  - the picture is 100 - 40 + 5 = 65 long; a dimension over the break reads 100 and its extension lines are 65 apart;
 //  - a point at x = 80 is drawn at 80 - 40 + 5 = 45;

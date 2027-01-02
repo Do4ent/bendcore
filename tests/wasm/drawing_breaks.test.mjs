@@ -1,4 +1,4 @@
-// Node check of bendcore_drawing_wasm: broken and cropped views through the JS API (format v11, W2-3; docs/drawing/VIEWS.md).
+// Node check of bendcore_drawing_wasm: broken and cropped views through the JS API (format v12, W2-3; docs/drawing/VIEWS.md).
 // The part is the bracket of tests/wasm/fixtures/bracket.part.json seen from above: x 0...60, hole d = 8 at x = 40, y = 0.
 // Reference values: a break [10, 30] of 20 mm with the gap 5 mm of the sheet at 1:1 gives a picture 60 - 20 + 5 = 45 mm long,
 // a point at x = 40 is drawn at 40 - 20 + 5 = 25.
@@ -64,7 +64,7 @@ describe('broken views', () => {
       assert.ok(Math.abs(circle.center[0] - p.anchor[0] - 25) < 1e-6, `${circle.center[0] - p.anchor[0]}`);
       assert.deepEqual(p.breaks, [{ axis: 'x', from: 10, to: 30, gap: 5 }]);
       const after = d.save();
-      assert.equal(JSON.parse(after).version >= 11, true);
+      assert.equal(JSON.parse(after).version >= 12, true);
       d.undo();
       assert.equal(d.save(), plain);
       d.redo();

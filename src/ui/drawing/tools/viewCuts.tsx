@@ -1,4 +1,4 @@
-// Tools "Break a view" and "Crop a view" (W2-3, format v11; docs/drawing/VIEWS.md). A break: two clicks on a view give the two break
+// Tools "Break a view" and "Crop a view" (W2-3, format v12; docs/drawing/VIEWS.md). A break: two clicks on a view give the two break
 // lines; their direction is the longer of the horizontal and the vertical distance between the clicks. A crop: the vertices of a
 // closed contour, closed by a click on the first one, by Enter or by the button; the kernel turns the sheet points into view points.
 

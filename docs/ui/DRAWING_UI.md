@@ -968,3 +968,7 @@ D1 = 60, текст «60» на листе ядра; ставит базу ще�
 `flat-flip`, `flat-bend-lines`; в списке аннотаций — `bend-table` и `hole-table-<id>` с переключателями
 `hole-marking-<id>`, `hole-marks-<id>`. Инструмент «Размер резьбы»: флажок `thread-leader`.
 Playwright: `tests/e2e-drawing/sheet_metal_views.spec.ts`; описание — `docs/drawing/SHEET_METAL_VIEWS.md`.
+
+## Таблицы листа (W2-6)
+
+Инструмент «Таблица» (`tool-freeTable`, вкладка «Обозначения», группа фигур листа): надпись, текст CSV или файл (`table-new-csv`, `table-new-file`) либо размеры пустой таблицы, число строк шапки, размещение (`corner` — кнопка `table-create`; `at` — щелчок по листу) и перенос. В списке элементов листа таблица имеет кнопки «Изменить» и «×». Панель (`FreeTablePanel.tsx`, `free-table-panel`): ячейки (`free-table-cell-r-c`, правка по уходу из поля), Shift+щелчок — диапазон, объединить/разъединить, добавить/удалить строки и графы, ширины граф, строки шапки, перенос, слой, замена содержимого CSV, число листов, которые нужно добавить, с кнопкой «Добавить лист». Каждое действие — один шаг истории. JS: `addFreeTable`, `setFreeTable`, `setFreeTableCell`, `mergeFreeTableCells`, `unmergeFreeTableCells`, `insert/removeFreeTableRows/Columns`, `removeAnnotation`; `describe()` — `sheets[].freeTables[].chunks`, `tableSheetsNeeded`.

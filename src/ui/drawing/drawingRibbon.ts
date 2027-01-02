@@ -359,7 +359,7 @@ export function drawingRibbon(t: Translate, s: DrawingRibbonState, a: DrawingRib
         {
           id: 'shapes',
           label: t('ribbon.group.shapes'),
-          items: [tool('shapeLine'), tool('shapeCircle'), tool('shapeArc'), tool('shapePolyline')],
+          items: [tool('shapeLine'), tool('shapeCircle'), tool('shapeArc'), tool('shapePolyline'), tool('freeTable')],
         },
       ],
     },

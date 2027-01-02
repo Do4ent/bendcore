@@ -1,6 +1,6 @@
 // Bend table of a flat pattern view (GOST 2.109).
 
-#include "item_kind.hpp"
+#include "table_placement.hpp"
 
 namespace bendcore::drawing_v2::document::items {
 using namespace ser;
@@ -31,7 +31,6 @@ Status resolve(UpdateCtx& u, SheetCtx& c) {
     ComputedSheet& cs = c.cs;
     auto& frames = c.frames;
     auto& indexOf = c.indexOf;
-    auto& tablesHeight = c.tablesHeight;
     const ModelSnapshot& model = u.model;
     UpdateReport& report = u.report;
     if (sd.bendTable) {
@@ -41,23 +40,17 @@ Status resolve(UpdateCtx& u, SheetCtx& c) {
             report.warnings.push_back("sheet '" + sd.id + "': the flat pattern has no bends, the bend table is not drawn");
         } else {
             cs.bendTable = annotations::bendTableSpec(lines);
-            tablesHeight += annotations::tableHeight(*cs.bendTable) + 3.0;
+            placeStackTable(u, c, "bend", *cs.bendTable);
         }
     }
     return std::monostate{};
 }
 
 Status render(RenderEnv& e) {
-    Drawing& d = e.d;
     const ComputedSheet& cs = e.cs;
-    const TextMetrics* metrics = e.metrics;
-    Rect& cornerFrame = e.cornerFrame;
-    double& tableTop = e.tableTop;
     if (cs.bendTable) {
-        auto table = annotations::addTable(d, e.layout.frame, tableTop, *cs.bendTable, metrics);
-        if (!table) return Error{table.error().code, "sheet '" + cs.id + "', bend table: " + table.error().message};
-        cornerFrame.x1 = std::min(cornerFrame.x1, table.value().box.x0);
-        tableTop = table.value().box.y0 - 3.0;
+        if (auto st = renderStackTable(e, "bend", *cs.bendTable); !st)
+            return Error{st.error().code, "sheet '" + cs.id + "', bend table: " + st.error().message};
     }
     return std::monostate{};
 }

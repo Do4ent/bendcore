@@ -31,6 +31,8 @@ inline constexpr int kFmtSectionsStage = DrawingDocument::kFmtSectionsStage;
 inline constexpr int kFmtSheetShapes = DrawingDocument::kFmtSheetShapes;
 // Format version of the broken and cropped views (W2-3, DrawingDocument::kFmtBrokenViews).
 inline constexpr int kFmtBrokenViews = DrawingDocument::kFmtBrokenViews;
+// Format version of the free tables (W2-6, DrawingDocument::kFmtFreeTables).
+inline constexpr int kFmtFreeTables = DrawingDocument::kFmtFreeTables;
 
 
 struct ParseFailure {

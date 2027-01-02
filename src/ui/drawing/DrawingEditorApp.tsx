@@ -99,6 +99,7 @@ import { drawingRibbon } from './drawingRibbon';
 import { TOOLS } from './tools/registry';
 import { defaultToolParams } from './tools/toolTypes';
 import type { ToolContext, ToolParams } from './tools/toolTypes';
+import { FreeTablePanel } from './FreeTablePanel';
 import './DrawingEditor.css';
 
 type Variable = { name: string; expression: string; value: number | null; error: string | null };
@@ -287,6 +288,7 @@ export default function DrawingEditorApp({
   const [baseStandard, setBaseStandard] = useState<StandardView>('front');
   const [toolParams, setToolParams] = useState<ToolParams>(() => defaultToolParams(t('drawing.datumDefault')));
   const [outline, setOutline] = useState<Outline>(emptyOutline);
+  const [editedTable, setEditedTable] = useState<string | null>(null);
   const [auxAngle, setAuxAngle] = useState('-45');
   const [auxRotated, setAuxRotated] = useState(false);
   const [referenceOpen, setReferenceOpen] = useState(false);
@@ -1852,6 +1854,13 @@ export default function DrawingEditorApp({
                     <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.shapeRemoved'), (d) => d.removeAnnotation(sheet.id, h.id))}>×</button>
                   </li>
                 ))}
+                {(sheet.freeTables ?? []).map((f) => (
+                  <li key={f.id} data-testid={`free-table-${f.id}`} data-state={f.state ?? ''} data-chunks={JSON.stringify(f.chunks.map((c) => [c.sheet, c.column, c.lastRow - c.firstRow + 1]))}>
+                    <span>{f.id}</span> {t('drawing.freeTableItem', { rows: f.cells.length, cols: f.cells[0]?.length ?? 0 })}
+                    <button data-testid={`free-table-edit-${f.id}`} onClick={() => setEditedTable(f.id)}>{t('drawing.table.edit')}</button>
+                    <button title={t('drawing.remove')} onClick={() => run(t('drawing.done.freeTableRemoved'), (d) => d.removeAnnotation(sheet.id, f.id))}>×</button>
+                  </li>
+                ))}
                 {(sheet.sectionHatches ?? []).map((h) => (
                   <li key={h.id} className={h.state === 'dangling' ? 'dr-dangling' : ''} data-testid={`section-hatch-${h.id}`} data-state={h.state ?? ''} data-regions={(h.regions ?? []).join(',')}>
                     <span>{h.id}</span> {h.state === 'dangling' ? t('drawing.sectionHatchDangling', { id: h.id }) : t('drawing.sectionHatchItem', { view: h.view, count: (h.regions ?? []).length })}
@@ -1890,6 +1899,22 @@ export default function DrawingEditorApp({
                   </li>
                 ))}
               </ul>
+              {(() => {
+                const f = (sheet.freeTables ?? []).find((x) => x.id === editedTable);
+                return (
+                  f && (
+                    <FreeTablePanel
+                      key={`${sheet.id}/${f.id}`}
+                      t={t}
+                      sheetId={sheet.id}
+                      table={f}
+                      sheetsNeeded={desc?.tableSheetsNeeded ?? 0}
+                      run={run}
+                      onClose={() => setEditedTable(null)}
+                    />
+                  )
+                );
+              })()}
               {(sheet.underlays ?? []).length > 0 && (
                 <>
                   <h2>{t('drawing.underlay.title')}</h2>

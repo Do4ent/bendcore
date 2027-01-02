@@ -126,6 +126,10 @@ DrawingDocument allKinds() {
     onSheet.id = "SG2";
     onSheet.view = "";
     s.sheetShapes.push_back(onSheet);
+    FreeTableItem table;
+    table.id = "TB1";
+    table.def.cells = {{"a", "b"}, {"1", "2"}};
+    s.freeTables.push_back(table);
     d.sheets().push_back(s);
     return d;
 }
@@ -156,6 +160,7 @@ TEST(DrawingDocumentRegistry, EveryKindIsWrittenAndRead) {
     EXPECT_EQ(j["sheets"][0]["areaHatches"][0]["id"], "A1");
     EXPECT_EQ(j["sheets"][0]["sectionHatches"][0]["id"], "SH1");
     EXPECT_EQ(j["sheets"][0]["sheetShapes"][0]["id"], "SG1");
+    EXPECT_EQ(j["sheets"][0]["freeTables"][0]["id"], "TB1");
     EXPECT_EQ(j["sheets"][0]["sheetShapes"][1]["view"], "");
     auto back = DrawingDocument::fromJson(text);
     ASSERT_TRUE(back.ok()) << back.error().message;
@@ -185,7 +190,7 @@ TEST(DrawingDocumentRegistry, IdsAreSharedByTheKindsOfASheet) {
     std::sort(ids.begin(), ids.end());
     // Annotation kinds, the coordinate tables, hole notes, hole tables and the underlays; the bend table and gear
     // table are single per sheet and are not in the editor's id list.
-    EXPECT_EQ(ids, (std::vector<std::string>{"A1", "B1", "C1", "CT1", "D1", "H1", "HN1", "HT1", "P1", "R1", "SG1", "SG2", "SH1", "T1", "U1"}));
+    EXPECT_EQ(ids, (std::vector<std::string>{"A1", "B1", "C1", "CT1", "D1", "H1", "HN1", "HT1", "P1", "R1", "SG1", "SG2", "SH1", "T1", "TB1", "U1"}));
     // An id used by two kinds of the same sheet is rejected.
     d.sheets()[0].roughness[0].id = "D1";
     auto st = d.validate();
@@ -219,7 +224,7 @@ TEST(DrawingDocumentRegistry, ElementsGoWithTheirView) {
 TEST(DrawingDocumentRegistry, RemoveByIdAndUndo) {
     DrawingDocument d = allKinds();
     const std::string before = d.toJson().value();
-    for (const std::string& id : {"D1", "R1", "T1", "B1", "P1", "H1", "HT1", "CT1", "HN1", "C1", "A1", "SH1", "SG1", "SG2"}) {
+    for (const std::string& id : {"D1", "R1", "T1", "B1", "P1", "H1", "HT1", "CT1", "HN1", "C1", "A1", "SH1", "SG1", "SG2", "TB1"}) {
         DrawingDocument e = allKinds();
         EXPECT_EQ(document::eraseSheetItem(e.sheets()[0], id), 1u) << id;
         EXPECT_NE(e.toJson().value(), before) << id;
@@ -263,6 +268,7 @@ TEST(DrawingDocumentRegistry, TwoElementsOfOneKindGetDifferentIds) {
         {"A", [&](const std::string& id) { AreaHatchItem x = s.areaHatches[0]; x.id = id; s.areaHatches.push_back(x); }},
         {"SH", [&](const std::string& id) { SectionHatchItem x = s.sectionHatches[0]; x.id = id; s.sectionHatches.push_back(x); }},
         {"SG", [&](const std::string& id) { SheetShapeItem x = s.sheetShapes[0]; x.id = id; s.sheetShapes.push_back(x); }},
+        {"TB", [&](const std::string& id) { FreeTableItem x = s.freeTables[0]; x.id = id; s.freeTables.push_back(x); }},
     };
     for (const Kind& k : kinds) {
         const std::string first = next(k.prefix);

@@ -40,7 +40,7 @@ export interface ToolParams {
   /** Cutaway of a quarter (A1f): the axis of the edge of the wedge (model axis) and the side for a direction that lies in the plane of the view. */
   cutawayAxis: 'x' | 'y' | 'z';
   cutawayFlip: boolean;
-  /** Break of a view (W2-3, format v11): the lines and the gap, mm of the sheet (empty - 5). */
+  /** Break of a view (W2-3, format v12): the lines and the gap, mm of the sheet (empty - 5). */
   breakStyle: 'straight' | 'wavy' | 'zigzag';
   breakGap: string;
   threadTol: string;
@@ -60,6 +60,14 @@ export interface ToolParams {
   sectionHatchShift: string;
   sectionHatchMaterial: '' | HatchMaterial;
   sectionHatchOff: boolean;
+  /** Free table (W2-6): the options of a new table. */
+  tableCaption: string;
+  tableCsv: string;
+  tableRows: string;
+  tableCols: string;
+  tableHeaderRows: string;
+  tablePlacement: 'corner' | 'at';
+  tableOverflow: 'none' | 'columns' | 'sheets';
   /** Free geometry of the sheet (W2-2): line type, layer (empty - GEOMETRY), snapping to the drawing, typed radius of a circle (mm of the sheet; empty - by a click). */
   shapeLineType: SheetShapeLineType;
   shapeLayer: string;
@@ -110,6 +118,13 @@ export function defaultToolParams(datumDefault: string): ToolParams {
     sectionHatchShift: '',
     sectionHatchMaterial: '',
     sectionHatchOff: false,
+    tableCaption: '',
+    tableCsv: '',
+    tableRows: '3',
+    tableCols: '3',
+    tableHeaderRows: '1',
+    tablePlacement: 'corner',
+    tableOverflow: 'columns',
     shapeLineType: 'solidThin',
     shapeLayer: '',
     shapeSnap: true,

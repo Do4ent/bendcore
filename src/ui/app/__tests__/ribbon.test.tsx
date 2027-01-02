@@ -719,7 +719,7 @@ describe('drawing ribbon', () => {
       ['Вывод', ['Экспорт', 'Печать']],
     ]);
     expect(ids(group(r, 'dimensions', 'linear'))).toEqual(['tool-dimension', 'tool-chain', 'tool-baseline', 'tool-thread']);
-    expect(ids(group(r, 'annotations', 'shapes'))).toEqual(['tool-shapeLine', 'tool-shapeCircle', 'tool-shapeArc', 'tool-shapePolyline']);
+    expect(ids(group(r, 'annotations', 'shapes'))).toEqual(['tool-shapeLine', 'tool-shapeCircle', 'tool-shapeArc', 'tool-shapePolyline', 'tool-freeTable']);
     expect(ribbonProblems(r.tabs, r.quick)).toEqual([]);
   });
 
