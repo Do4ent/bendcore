@@ -1,5 +1,7 @@
 #include <bendcore/drawing_v2/model.hpp>
 
+#include <iterator>
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -301,6 +303,14 @@ Status Drawing::addInsert(Insert insert) {
     if (auto st = validateInsert(*this, insert, true); !st) return st;
     inserts_.push_back(std::move(insert));
     return okStatus();
+}
+
+std::vector<Entity> Drawing::takeEntities(std::size_t first) {
+    std::vector<Entity> out;
+    if (first >= entities_.size()) return out;
+    out.assign(std::make_move_iterator(entities_.begin() + static_cast<std::ptrdiff_t>(first)), std::make_move_iterator(entities_.end()));
+    entities_.erase(entities_.begin() + static_cast<std::ptrdiff_t>(first), entities_.end());
+    return out;
 }
 
 Status Drawing::add(Entity entity) {

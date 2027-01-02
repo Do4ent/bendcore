@@ -179,6 +179,8 @@ public:
     // шаг 1…10 мм, контуры ≥ 3 точек; разомкнутая линия — только отрезок длиной 8…20 мм.
     Status add(Entity entity);
     const std::vector<Entity>& entities() const { return entities_; }
+    // Removes the primitives from index `first` on and returns them (to be changed and added again with add()).
+    std::vector<Entity> takeEntities(std::size_t first);
 
     // Шрифт текста при экспорте: TrueType (по умолчанию у листа, созданного напрямую) или
     // однолинейный шрифт типа Б ГОСТ 2.304 (документ чертежа — по умолчанию,

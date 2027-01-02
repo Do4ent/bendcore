@@ -2,6 +2,7 @@
 
 #include <bendcore/drawing_v2/view_sheet.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
@@ -46,12 +47,98 @@ Result<ScaleRatio> chooseGostScale(double w, double h, double availW, double ava
                                        "scale: the view does not fit even at 1:1000");
 }
 
+double SheetView::mapAxis(BreakAxis axis, double t) const {
+    double shift = 0.0;
+    for (const ViewBreak& b : breaks) {
+        if (b.axis != axis || !(t > b.from)) continue;
+        const double removed = b.to - b.from, gap = b.gapMm() / scale;
+        if (t >= b.to)
+            shift += removed - gap;
+        else
+            shift += (t - b.from) * (1.0 - gap / removed);
+    }
+    return t - shift;
+}
+
+Point2 SheetView::fromSheet(Point2 q) const {
+    auto inverse = [this](BreakAxis axis, double s) {
+        std::vector<ViewBreak> sorted;
+        for (const ViewBreak& b : breaks)
+            if (b.axis == axis) sorted.push_back(b);
+        std::sort(sorted.begin(), sorted.end(), [](const ViewBreak& a, const ViewBreak& b) { return a.from < b.from; });
+        double shift = 0.0;  // model minus picture before the break at hand
+        for (const ViewBreak& b : sorted) {
+            const double gap = b.gapMm() / scale, start = b.from - shift;
+            if (s <= start) break;
+            if (s < start + gap) return b.from + (s - start) / gap * (b.to - b.from);
+            shift += (b.to - b.from) - gap;
+        }
+        return s + shift;
+    };
+    const Point2 p{(q.x - anchor.x) / scale, (q.y - anchor.y) / scale};
+    if (breaks.empty()) return p;
+    return {inverse(BreakAxis::X, p.x), inverse(BreakAxis::Y, p.y)};
+}
+
+bool SheetView::removedByBreak(Point2 p) const {
+    for (const ViewBreak& b : breaks) {
+        const double t = b.axis == BreakAxis::X ? p.x : p.y;
+        if (t > b.from + 1e-9 && t < b.to - 1e-9) return true;
+    }
+    return false;
+}
+
+bool SheetView::outsideCrop(Point2 p) const {
+    if (crop.size() < 3) return false;
+    bool in = false;
+    for (std::size_t i = 0, j = crop.size() - 1; i < crop.size(); j = i++) {
+        const Point2 a = crop[j], b = crop[i];
+        const double dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+        const double t = l2 > 0 ? std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / l2, 0.0, 1.0) : 0.0;
+        if (std::hypot(p.x - a.x - t * dx, p.y - a.y - t * dy) < 1e-6) return false;  // on the contour: drawn
+        if ((b.y > p.y) != (a.y > p.y) && p.x < (a.x - b.x) * (p.y - b.y) / (a.y - b.y) + b.x) in = !in;
+    }
+    return !in;
+}
+
+Box2 SheetView::visibleBounds() const {
+    Box2 b = view.bounds;
+    if (b.empty || crop.size() < 3) return b;
+    Box2 c;
+    for (const Point2& p : crop) c.add(p);
+    b.minX = std::max(b.minX, c.minX);
+    b.minY = std::max(b.minY, c.minY);
+    b.maxX = std::min(b.maxX, c.maxX);
+    b.maxY = std::min(b.maxY, c.maxY);
+    if (b.minX > b.maxX || b.minY > b.maxY) return c;
+    return b;
+}
+
 Box2 SheetView::sheetBounds() const {
     Box2 b;
     if (view.bounds.empty) return b;
-    b.add(toSheet({view.bounds.minX, view.bounds.minY}));
-    b.add(toSheet({view.bounds.maxX, view.bounds.maxY}));
+    const Box2 v = visibleBounds();
+    b.add(toSheet({v.minX, v.minY}));
+    b.add(toSheet({v.maxX, v.maxY}));
     return b;
+}
+
+Point2 alignedAnchor(const SheetView& parent, const SheetView& child, SheetSide side, double gap) {
+    if (!child.cut()) return alignedAnchor(parent, child.view, child.scale, side, gap);
+    SheetView at = child;
+    at.anchor = {0, 0};
+    const Box2 pb = parent.sheetBounds(), cb = at.sheetBounds();
+    switch (side) {
+        case SheetSide::Below:
+            return {parent.anchor.x, pb.minY - gap - cb.maxY};
+        case SheetSide::Above:
+            return {parent.anchor.x, pb.maxY + gap - cb.minY};
+        case SheetSide::RightOf:
+            return {pb.maxX + gap - cb.minX, parent.anchor.y};
+        case SheetSide::LeftOf:
+            return {pb.minX - gap - cb.maxX, parent.anchor.y};
+    }
+    return parent.anchor;
 }
 
 Point2 alignedAnchor(const SheetView& parent, const ProjectedView& child, double scale,
