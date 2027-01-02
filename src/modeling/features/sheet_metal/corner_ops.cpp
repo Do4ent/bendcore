@@ -6,6 +6,11 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
+#include <BRepClass_FaceClassifier.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepTools.hxx>
+#include <ElSLib.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepCheck_Analyzer.hxx>
@@ -56,6 +61,100 @@ std::optional<double> wallBelow(const TopoDS_Shape& body, const FacePoint& fp, d
     if (!(d > 1e-6 * scale)) return std::nullopt;
     if (!insideSolid(body, fp.point.Translated(gp_Vec(down) * (0.5 * d)))) return std::nullopt;
     return d;
+}
+
+// A wall of a sheet is at least this many thicknesses wide in its plane; a narrower "wall" is a bar or a
+// block (assumption, SM-FIX; the reference sheets of SM-1 and SM-2 have walls of ten thicknesses and more).
+constexpr double kMinWallWidths = 3.0;
+
+double distanceToBoundary(const TopoDS_Face& face, const gp_Pnt& p) {
+    const TopoDS_Shape v = BRepBuilderAPI_MakeVertex(p).Shape();
+    double best = 1e300;
+    for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+        BRepExtrema_DistShapeShape d(v, ex.Current());
+        if (d.IsDone()) best = std::min(best, d.Value());
+    }
+    return best;
+}
+
+bool onFace(const TopoDS_Face& face, const gp_Pln& plane, const gp_Pnt& p) {
+    double u, v;
+    ElSLib::Parameters(plane, p, u, v);
+    BRepClass_FaceClassifier c(face, gp_Pnt2d(u, v), 1e-7);
+    return c.State() == TopAbs_IN;
+}
+
+// Points of a planar face for the thickness check: a grid over the face and points beside its edges. Points
+// within 1.25 t of the boundary are left out: there the ray runs along the neighbouring wall.
+std::vector<gp_Pnt> thicknessSamples(const TopoDS_Face& face, double t) {
+    const gp_Pln plane = BRepAdaptor_Surface(face, false).Plane();
+    const double margin = 1.25 * t;
+    std::vector<gp_Pnt> out;
+    auto add = [&](const gp_Pnt& p) {
+        if (onFace(face, plane, p) && distanceToBoundary(face, p) >= margin) out.push_back(p);
+    };
+    double u0, u1, v0, v1;
+    BRepTools::UVBounds(face, u0, u1, v0, v1);
+    auto cells = [&](double length) { return std::clamp(int(std::ceil(length / (2.0 * t))) + 1, 5, 25); };
+    const int nu = cells(u1 - u0), nv = cells(v1 - v0);
+    for (int i = 0; i < nu; ++i)
+        for (int j = 0; j < nv; ++j)
+            add(ElSLib::Value(u0 + (u1 - u0) * (i + 0.5) / nu, v0 + (v1 - v0) * (j + 0.5) / nv, plane));
+    const gp_Dir normal = plane.Axis().Direction();
+    for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+        BRepAdaptor_Curve c(TopoDS::Edge(ex.Current()));
+        for (const double k : {0.1, 0.5, 0.9}) {
+            gp_Pnt p;
+            gp_Vec tangent;
+            c.D1(c.FirstParameter() + k * (c.LastParameter() - c.FirstParameter()), p, tangent);
+            if (tangent.Magnitude() < 1e-12) continue;
+            const gp_Vec side = gp_Vec(normal).Crossed(tangent).Normalized();
+            add(p.Translated(side * (1.5 * t)));
+            add(p.Translated(side * (-1.5 * t)));
+        }
+    }
+    return out;
+}
+
+// A thickness under the face that differs from t: the ray from a sample point reaches an opposite parallel
+// planar face at another depth. Slanted and curved faces (countersinks, chamfers, forms) are not walls.
+std::optional<double> otherThickness(const TopoDS_Shape& body, const TopoDS_Face& face, double t, double scale) {
+    auto fp = interiorPoint(face);
+    if (!fp) return std::nullopt;
+    const gp_Dir down = fp->normal.Reversed();
+    IntCurvesFace_ShapeIntersector hit;
+    hit.Load(body, 1e-7);
+    for (const gp_Pnt& p : thicknessSamples(face, t)) {
+        hit.PerformNearest(gp_Lin(p, down), 1e-6 * scale, 2.0 * scale);
+        if (hit.NbPnt() < 1) continue;
+        const double d = hit.WParameter(1);
+        if (std::abs(d - t) <= 1e-6 * std::max(1.0, t)) continue;
+        const TopoDS_Face back = hit.Face(1);
+        if (BRepAdaptor_Surface(back, false).GetType() != GeomAbs_Plane) continue;
+        auto bp = interiorPoint(back);
+        if (!bp || gp_Vec(bp->normal).Dot(gp_Vec(fp->normal)) > -1.0 + 1e-6) continue;
+        if (!insideSolid(body, p.Translated(gp_Vec(down) * (0.5 * d)))) continue;
+        return d;
+    }
+    return std::nullopt;
+}
+
+// The smaller size of a planar face: along the direction of the edge and across it.
+double smallestWidth(const TopoDS_Face& face, const gp_Dir& along) {
+    const gp_Dir across = BRepAdaptor_Surface(face, false).Plane().Axis().Direction().Crossed(along);
+    double lo[2] = {1e300, 1e300}, hi[2] = {-1e300, -1e300};
+    for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+        BRepAdaptor_Curve c(TopoDS::Edge(ex.Current()));
+        for (int i = 0; i <= 16; ++i) {
+            const gp_Vec p(c.Value(c.FirstParameter() + (c.LastParameter() - c.FirstParameter()) * i / 16.0).XYZ());
+            const double x[2] = {p.Dot(gp_Vec(along)), p.Dot(gp_Vec(across))};
+            for (int k = 0; k < 2; ++k) {
+                lo[k] = std::min(lo[k], x[k]);
+                hi[k] = std::max(hi[k], x[k]);
+            }
+        }
+    }
+    return std::min(hi[0] - lo[0], hi[1] - lo[1]);
 }
 
 struct Side {
@@ -157,6 +256,22 @@ Result<WallCorner> wallCorner(const TopoDS_Shape& body, const TopoDS_Shape& edge
         const gp_Pnt probe = mid.Translated((n1 - n2).Normalized() * (1e-3 * t));
         const bool selectedOuter = !insideSolid(body, probe);
         const TopoDS_Edge partner = found.front();
+        // The faces at the edge and at its partner: the thickness is the same all over them.
+        std::vector<TopoDS_Face> walls{sides[0].face, sides[1].face};
+        const int pi = ef.FindIndex(partner);
+        walls.push_back(TopoDS::Face(ef(pi).First()));
+        walls.push_back(TopoDS::Face(ef(pi).Last()));
+        for (const TopoDS_Face& f : walls)
+            if (auto other = otherThickness(body, f, t, scale))
+                return RW::failure(ErrorCode::InvalidInput, "the walls at the edge differ in thickness (" + num(t) + " and " + num(*other) +
+                                                                " mm): not a sheet of constant thickness");
+        // The outer faces (the larger pair) must be wide compared with the thickness.
+        for (std::size_t i = selectedOuter ? 0 : 2; i < (selectedOuter ? 2u : 4u); ++i) {
+            const double width = smallestWidth(walls[i], w.along);
+            if (width < kMinWallWidths * t - tol)
+                return RW::failure(ErrorCode::InvalidInput, "too thick for a sheet: a wall " + num(width) + " mm wide has thickness " + num(t) +
+                                                                " mm (a sheet wall is at least 3 thicknesses wide)");
+        }
         w.outer = selectedOuter ? e : partner;
         w.inner = selectedOuter ? partner : e;
         if (selectedOuter) {

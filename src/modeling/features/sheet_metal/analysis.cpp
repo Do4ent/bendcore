@@ -299,9 +299,14 @@ Result<SheetAnalysis> analyzeSheet(const TopoDS_Shape& shape, const TopoDS_Face&
                 if (std::abs(std::abs(c.Radius() - gc.Radius()) - t) > 1e-5 * std::max(1.0, t)) continue;
                 auto bp = interiorPoint(TopoDS::Face(s));
                 if (!bp) continue;
-                double u, v;
-                ElSLib::CylinderParameters(gc.Position(), gc.Radius(), bp->point, u, v);
                 for (const auto& af : groups[g].faces) {
+                    // Parameters in the frame of this face; u is periodic, and the classifier takes only
+                    // the values inside the range of the face, so u is shifted into that range.
+                    const gp_Cylinder ac = BRepAdaptor_Surface(af, false).Cylinder();
+                    double u, v, u0, u1, v0, v1;
+                    ElSLib::CylinderParameters(ac.Position(), ac.Radius(), bp->point, u, v);
+                    BRepTools::UVBounds(af, u0, u1, v0, v1);
+                    u = u0 - 1e-9 + std::fmod(std::fmod(u - u0 + 1e-9, 2 * M_PI) + 2 * M_PI, 2 * M_PI);
                     BRepClass_FaceClassifier cls(af, gp_Pnt2d(u, v), 1e-6);
                     if (cls.State() != TopAbs_OUT) {
                         matched = true;
