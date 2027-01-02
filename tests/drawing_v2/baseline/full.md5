@@ -14,6 +14,15 @@ ac21efab4613379b1e196af87c9a14e0  ./dimensions_level2_doc/level2.dxf
 f1b4f795ef2a4edd1ab18c0caa4143ed  ./flange/flange_S1.dxf
 6cae0f62963d4dbcbc8d848fa964c61f  ./flange/flange_S1.svg
 a1afcb1aa085c1ddcfda5a8dbe49167b  ./flange_arranged.pdf
+4692bcfcacf3f9e5c66a2488e577d4c9  ./free_tables_s1.dxf
+11b50760c0edb310ca11e8d1f3d5c2e7  ./free_tables_s1.pdf
+935152331a27eebca23717314aa6f064  ./free_tables_s1.svg
+ee62f82838deaa8c9fc98b9b29e6339c  ./free_tables_s2.dxf
+c9554d2a44353d05b96eac2e08506d18  ./free_tables_s2.pdf
+052b9747a5bbbe31db607488cb7a2811  ./free_tables_s2.svg
+a733ae7d11a8bb1ab1f790fd30a88547  ./free_tables_s3.dxf
+b3d403be2bcaf9a9de42babcb74a954b  ./free_tables_s3.pdf
+c377f08601552ebfb2b2a871ee4f5131  ./free_tables_s3.svg
 615df249cf26fe8b964fa833c0c6f32e  ./gear_mesh.dxf
 e6e5be49f8fd255ccfcb044b65536921  ./group/bracket_group.pdf
 1f8ff71838dc559b52626d6c8b3b51b4  ./group/bracket_group_S1.dxf
@@ -25,7 +34,7 @@ c19167da6e52228f56102c098a730756  ./group_spec/frame_S1.svg
 859b7400531164c416495b159255ad07  ./group_spec/frame_SP1.dxf
 a56e6a327599a15153e5e656ca3b047f  ./group_spec/frame_SP1.svg
 e1528564e4d631932e402b748f083325  ./holes/holes.dxf
-5e8101ac0943dda67d902fb323c65a45  ./io/bracket.drawing.json
+37dfd45710a5a4ec9bb5222de34592f8  ./io/bracket.drawing.json
 146deb4a35a04bd69f1ff3dba30d0048  ./io/bracket_part.json
 e5d80c11af4b1d30cc1bb1634cf98a26  ./io/tolerances.dxf
 4fd2f2d219d7e6165a755c466462c9ac  ./iso_sheet.pdf
