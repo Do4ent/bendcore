@@ -142,9 +142,6 @@ void collectIds(const SheetDef& s, std::vector<std::string>& ids) {
     for (const auto& item : s.freeTables) ids.push_back(item.id);
 }
 
-// A table is not bound to a view: removing views leaves it.
-std::size_t eraseByView(SheetDef&, const std::set<std::string>&) { return 0; }
-
 std::size_t eraseById(SheetDef& s, const std::string& id) {
     return std::erase_if(s.freeTables, [&](const auto& item) { return item.id == id; });
 }
@@ -157,7 +154,7 @@ const SheetItemKind freeTablesKind = {
     ResolveStage::Tables, 4, resolve,
     RenderSlot::Tables, 5, render,
     collectIds,
-    eraseByView,
+    nullptr,  // a table is not bound to a view: removing views leaves it
     eraseById};
 
 }  // namespace bendcore::drawing_v2::document::items
