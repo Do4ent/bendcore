@@ -40,7 +40,7 @@ Result<std::vector<Drawing>> DrawingDocument::render(const TrueTypeFont* font) c
         }
         std::map<std::string, const ComputedView*> byId;
         for (const ComputedView& cv : cs.views) byId[cv.id] = &cv;
-        items::RenderEnv env{d, cs, sd, metrics, style, lay.value(), byId, lay.value().frame, lay.value().frame.y1};
+        items::RenderEnv env{d, cs, sd, metrics, style, lay.value(), byId, lay.value().frame, lay.value().frame.y1 - cs.carriedTableHeight};
         // Подложки DXF — первыми после рамки: виды и аннотации ложатся поверх (underlay.hpp).
         if (auto st = items::renderSlot(items::RenderSlot::Underlays, env); !st) return st.error();
         if (auto st = ensureViewLayers(d); !st) return st.error();

@@ -342,10 +342,16 @@ inline std::vector<std::string> effectiveRequirements(const SheetDef& def) {
 // Области листа: рамка ГОСТ 2.104 (поля 20/5), основная надпись 185×55 в правом нижнем углу (ISO:
 // рамка ISO 5457 — поля 20/10, надпись ISO 7200 180×36), технические требования над ней, знак
 // «остальное» в правом верхнем углу.
-inline SheetRegions computeRegions(const Sheet& sheet, const SheetDef& def, const DrawingSettings& st,
-                            bool hasSecondary, const annotations::AnnotationStyle& style, double groupTable = 0.0,
-                            double tables = 0.0) {
-    SheetRegions r;
+// Frame, title block and the lower bound of the free right column above the technical requirements.
+struct FrameAndTitle {
+    Rect2 frame;
+    Rect2 title;
+    double trTop = 0.0;
+};
+
+inline FrameAndTitle computeFrameAndTitleTop(const Sheet& sheet, const SheetDef& def, const DrawingSettings& st,
+                                             const annotations::AnnotationStyle& style, double groupTable = 0.0) {
+    FrameAndTitle r;
     if (st.sheetStyle == SheetStyle::Iso7200) {
         r.frame = {kIso5457LeftMargin, kIso5457Margin, sheet.widthMm - kIso5457Margin, sheet.heightMm - kIso5457Margin};
         r.title = {r.frame.x1 - kIso7200Width, r.frame.y0, r.frame.x1, r.frame.y0 + kIso7200Height};
@@ -363,6 +369,27 @@ inline SheetRegions computeRegions(const Sheet& sheet, const SheetDef& def, cons
     }
     if (def.partsList) trTop += 8.0 * 9.0;  // перечень ISO 7573: заголовок + строки (оценка)
     trTop += groupTable;  // таблица исполнений группового чертежа ГОСТ 2.113
+    r.trTop = trTop;
+    return r;
+}
+
+// Minimum height of the views under a column of tables and minimum width of the views beside the columns (W2-6).
+constexpr double kMinViewRoom = 60.0;
+constexpr double kMinViewsWidth = 100.0;
+
+// Height a column of tables may take: the right column above the title block, less the views' room.
+inline double tableColumnCapacity(const FrameAndTitle& f, const DrawingSettings& st) {
+    return (f.frame.y1 - st.margin) - (f.trTop + st.margin) - kMinViewRoom;
+}
+
+inline SheetRegions computeRegions(const Sheet& sheet, const SheetDef& def, const DrawingSettings& st,
+                            bool hasSecondary, const annotations::AnnotationStyle& style, double groupTable = 0.0,
+                            double tables = 0.0, double tablesBandHeight = 0.0) {
+    SheetRegions r;
+    const FrameAndTitle ft = computeFrameAndTitleTop(sheet, def, st, style, groupTable);
+    r.frame = ft.frame;
+    r.title = ft.title;
+    const double trTop = ft.trTop;
     const double m = st.margin;
     double topReserve = def.roughnessRemainder ? 25.0 : 0.0;
     // Таблица параметров венца ГОСТ 2.403 в правом верхнем углу: строки по 8 мм (оценка — до 14).
@@ -384,6 +411,12 @@ inline SheetRegions computeRegions(const Sheet& sheet, const SheetDef& def, cons
             r.secondary = {r.group.x1 + m / 2.0, b.y0, b.x1, b.y1};
         }
     }
+    // Several columns of tables: a band of the height of the tallest one is kept free over both areas.
+    if (tablesBandHeight > 0.0) {
+        const double limit = r.frame.y1 - m - tablesBandHeight;
+        r.group.y1 = std::min(r.group.y1, limit);
+        if (r.secondary.x1 > r.secondary.x0) r.secondary.y1 = std::min(r.secondary.y1, limit);
+    }
     return r;
 }
 
@@ -398,6 +431,25 @@ struct PlacedGroup {
     std::map<std::string, Point2> anchors;
 };
 
+
+// Texts of the title block that free tables may refer to (W2-6).
+struct TitleValues {
+    std::string designation, name, material, mass, organization, developer;
+};
+
+// Rows of a free table transferred to a later sheet.
+struct TableCarry {
+    std::string id;
+    annotations::FreeTableDef def;  // as written in the document (before the properties)
+    int nextRow = 0;
+    bool continued = false;  // a part of it has been drawn already
+};
+
+// Use of the columns of the tables of a sheet while it is computed.
+struct TableColumns {
+    std::vector<double> used{0.0};
+    std::vector<double> width{0.0};
+};
 
 // Model-wide state of one DrawingDocument::update call, shared by the phases.
 struct UpdateCtx {
@@ -415,6 +467,8 @@ struct UpdateCtx {
     // What the sheet element kinds (items/) need from the document itself.
     const DrawingSettings& settings;
     std::function<std::string(const std::string& sheet, const std::string& id)> groupLetter;
+    std::function<TitleValues(const SheetDef&)> titleValues;
+    std::map<std::size_t, std::vector<TableCarry>> tableCarry{};  // by sheet index
 };
 
 // State of the sheet being computed: what one phase leaves for the next ones.
@@ -431,6 +485,8 @@ struct SheetCtx {
     std::map<std::string, bool> cachedFlag;
     std::map<std::string, ProjectedView> projected;
     double tablesHeight = 0.0;
+    TableColumns tableColumns;
+    double groupTableRoom = 0.0;  // the table of configurations of a group drawing (first sheet)
     bool anyGroup = false;
     bool hasSecondary = false;
     SheetRegions reg;

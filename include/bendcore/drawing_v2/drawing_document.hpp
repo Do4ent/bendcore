@@ -15,6 +15,7 @@
 #include <bendcore/drawing_v2/annotations.hpp>
 #include <bendcore/drawing_v2/coordinate_table.hpp>
 #include <bendcore/drawing_v2/dimensions.hpp>
+#include <bendcore/drawing_v2/free_table.hpp>
 #include <bendcore/drawing_v2/general_tolerances.hpp>
 #include <bendcore/drawing_v2/reference_dimensions.hpp>
 #include <bendcore/drawing_v2/specification.hpp>
@@ -668,6 +669,12 @@ struct SheetShapeItem {
     std::string layer;  // empty - the layer GEOMETRY
 };
 
+// Free table of the sheet (format kFmtFreeTables, docs/drawing/SHEET_TABLES.md): arbitrary content, not bound to a view.
+struct FreeTableItem {
+    std::string id;
+    annotations::FreeTableDef def;
+};
+
 struct SheetDef {
     std::string id;
     SheetFormat format;
@@ -694,6 +701,8 @@ struct SheetDef {
     std::vector<SectionHatchItem> sectionHatches;
     // v10 (kFmtSheetShapes): free geometry of the sheet.
     std::vector<SheetShapeItem> sheetShapes;
+    // v11 (kFmtFreeTables): free tables.
+    std::vector<FreeTableItem> freeTables;
     // v5: общие допуски (ГОСТ 30893.1/.2): строка выводится в технических требованиях листа после
     // пунктов technicalRequirements; пусто — без строки.
     std::optional<annotations::GeneralTolerances> generalTolerances;
@@ -796,6 +805,27 @@ struct ComputedView {
     double hatchedAreaMm2() const;
 };
 
+// A part of a table placed in a column of the sheet (computed by update). Column 0 is at the right edge of the
+// frame, the next ones to the left of it. offset: height used in the column above the part, mm; the top of the part is
+// frame.y1 - offset. column -1: a free table placed at a point of the sheet. rows: indexes in the rows of the table
+// (FreeTableDef::cells; TableSpec::rows for the other tables).
+struct TablePart {
+    int column = 0;
+    int firstRow = 0;
+    int lastRow = -1;
+    double offset = 0.0;
+    double height = 0.0;
+    std::string caption;
+};
+
+struct ComputedFreeTable {
+    std::string id;
+    annotations::FreeTableDef def;  // with the properties substituted
+    annotations::FreeTableLayout layout;
+    std::vector<TablePart> parts;
+    bool carried = false;  // continued from an earlier sheet
+};
+
 struct ComputedSheet {
     std::string id;
     Sheet sheet;
@@ -844,6 +874,13 @@ struct ComputedSheet {
     std::vector<std::optional<SectionHatchResult>> sectionHatches;
     // By SheetDef::sheetShapes: the points on the sheet (mm); nullopt - dangling (the reason is in UpdateReport::dangling).
     std::vector<std::optional<std::vector<Point2>>> sheetShapes;
+    // Tables of the top right corner. tableColumnWidths: widths of the columns of the tables, from the right edge.
+    // tableFlows: the other tables ("bend", "hole:<i>", "coordinate:<i>") that did not fit and were split into columns.
+    std::vector<double> tableColumnWidths;
+    std::map<std::string, std::vector<TablePart>> tableFlows;
+    std::vector<ComputedFreeTable> freeTables;     // the tables of SheetDef::freeTables, in their order
+    std::vector<ComputedFreeTable> carriedTables;  // rows transferred from earlier sheets
+    double carriedTableHeight = 0.0;               // height of the carried parts in column 0, gaps included
 };
 
 // Графа таблицы исполнений. Ключи: «designation» — обозначение исполнения; «dim:<лист>/<размер>»
@@ -914,6 +951,8 @@ struct UpdateReport {
     std::vector<std::string> dangling;  // «S1/D: причина» — размеры и знаки без элемента модели
     std::vector<BalloonReport> balloons;
     std::vector<std::string> warnings;
+    // Free tables with overflow "sheets" whose rows did not fit: the number of sheets to add (0: none).
+    int tableSheetsNeeded = 0;
 };
 
 // Проверка без обновления: изменилась ли модель с последнего обновления.
@@ -930,6 +969,7 @@ struct StalenessReport {
 // Working state of DrawingDocument::update (document/document_internal.hpp): the model-wide part and
 // the part of the sheet being computed. Private phases below share them.
 struct UpdateCtx;
+struct TitleValues;
 struct SheetCtx;
 
 class DrawingDocument {
@@ -957,7 +997,9 @@ public:
     static constexpr int kFmtSectionsStage = 9;
     // W2-2 - free geometry of the sheet (SheetDef::sheetShapes, docs/drawing/SHEET_GEOMETRY.md). A merge takes the next free number.
     static constexpr int kFmtSheetShapes = 10;
-    static constexpr int kFormatVersion = kFmtSheetShapes > kFmtSectionsStage ? kFmtSheetShapes : kFmtSectionsStage;
+    // W2-6 - free tables (SheetDef::freeTables, docs/drawing/SHEET_TABLES.md). A merge takes the next free number.
+    static constexpr int kFmtFreeTables = 11;
+    static constexpr int kFormatVersion = kFmtFreeTables > kFmtSheetShapes ? kFmtFreeTables : kFmtSheetShapes;
 
     // The main model, models()[0].
     ModelLink& model() { return models_.front(); }
@@ -1110,6 +1152,8 @@ private:
     Status updatePositions(UpdateCtx& u, SheetCtx& c);
     Status updateAutoPositions(UpdateCtx& u, SheetCtx& c);
     Status updateTitleBlock(UpdateCtx& u, SheetCtx& c);
+    // The texts of the title block of a sheet that come from the model (also the properties of free tables).
+    TitleValues titleValuesOf(const SheetDef& sd, const ModelSnapshot& model) const;
     // Вычисленное состояние (не сохраняется).
     std::vector<ComputedSheet> computed_;
     std::map<std::uint64_t, std::shared_ptr<const views::SectionView>> sectionCache_;

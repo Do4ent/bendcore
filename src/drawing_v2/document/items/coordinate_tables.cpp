@@ -1,6 +1,6 @@
 // Coordinate tables (ISO 129-1, clause 7): points of the model from an origin, numbered on the view.
 
-#include "item_kind.hpp"
+#include "table_placement.hpp"
 
 #include <bendcore/drawing_v2/coordinate_table.hpp>
 
@@ -76,7 +76,7 @@ Status resolve(UpdateCtx& u, SheetCtx& c) {
             c.cs.coordinateTables.emplace_back(std::nullopt);
             continue;
         }
-        c.tablesHeight += annotations::tableHeight(table.value().spec) + 3.0;
+        placeStackTable(u, c, "coordinate:" + std::to_string(c.cs.coordinateTables.size()), table.value().spec);
         c.cs.coordinateTables.emplace_back(std::move(table).value());
     }
     return std::monostate{};
@@ -90,10 +90,8 @@ Status render(RenderEnv& e) {
         const std::string tag = "sheet '" + e.cs.id + "', coordinate table '" + def.id + "': ";
         if (auto st = annotations::renderCoordinateMarks(e.d, e.byId.at(def.view)->sheetView, t, e.style); !st)
             return Error{st.error().code, tag + st.error().message};
-        auto table = annotations::addTable(e.d, e.layout.frame, e.tableTop, t.spec, e.metrics);
-        if (!table) return Error{table.error().code, tag + table.error().message};
-        e.cornerFrame.x1 = std::min(e.cornerFrame.x1, table.value().box.x0);
-        e.tableTop = table.value().box.y0 - 3.0;
+        if (auto st = renderStackTable(e, "coordinate:" + std::to_string(i), t.spec); !st)
+            return Error{st.error().code, tag + st.error().message};
     }
     return std::monostate{};
 }
