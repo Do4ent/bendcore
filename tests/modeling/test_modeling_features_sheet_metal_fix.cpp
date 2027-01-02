@@ -184,3 +184,26 @@ TEST(SheetMetalFixTab, TabOnBentSheetRefusesOnlyTheBendZone) {
     ASSERT_FALSE(overInner.ok());
     EXPECT_TRUE(has(overInner.error().message, "reaches a bend zone")) << overInner.error().message;
 }
+
+// ---------------------------------------------------------------- 2. side B face of a bend
+
+TEST(SheetMetalFixBendSelection, SideBFaceWithAnyParameterRange) {
+    const double ba = kPi / 2 * (kR + kK * kS);
+    // a0 = -30 deg: the face range is [5.76, 7.33] and the middle of the side B face is at u = 15 deg.
+    for (double a0 : {-kPi / 4, -kPi / 6, -0.1, -kPi / 3, -kPi / 2, kPi * 0.9}) {
+        const TopoDS_Shape body = bentStrip(a0);
+        ASSERT_TRUE(valid(body));
+        for (const auto& [fixedRad, otherRad] : {std::pair{kR + kS, kR}, std::pair{kR, kR + kS}}) {
+            const TopoDS_Face fixed = firstWall(body, a0, fixedRad);
+            const TopoDS_Face sideB = cylinderOfRadius(body, otherRad);
+            ASSERT_FALSE(fixed.IsNull());
+            ASSERT_FALSE(sideB.IsNull());
+            SheetAnalysisOptions options{0.0, kK};
+            options.bendsToUnfold = {sideB};
+            auto flat = unfoldSheet(body, fixed, options);
+            ASSERT_TRUE(flat.ok()) << "a0 = " << a0 << " r = " << otherRad << ": " << flat.error().message;
+            ASSERT_EQ(flat.value().bends.size(), 1u);
+            EXPECT_NEAR(flat.value().area, 30.0 * (40.0 + ba), 1e-4) << "a0 = " << a0;
+        }
+    }
+}
