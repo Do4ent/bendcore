@@ -6,7 +6,7 @@
 import type { ReactNode } from 'react';
 import type { Translate } from '../../app/i18n';
 import type { Remote } from '../../worker/wasmClient';
-import type { DrawingHandle, GeometricCharacteristic, HatchMaterial, PictureView, Point, SheetPicture, SheetShapeLineType } from '../../../wasm/bendcore_drawing_api.mjs';
+import type { DrawingHandle, GeometricCharacteristic, HatchMaterial, PictureView, Point, SheetPicture, SheetShapeLineType, ViewBreakSpec } from '../../../wasm/bendcore_drawing_api.mjs';
 import type { Outline, PickState, Snap, Tool } from '../sheetGeometry';
 
 export type DrawingTool = Tool;
@@ -40,6 +40,9 @@ export interface ToolParams {
   /** Cutaway of a quarter (A1f): the axis of the edge of the wedge (model axis) and the side for a direction that lies in the plane of the view. */
   cutawayAxis: 'x' | 'y' | 'z';
   cutawayFlip: boolean;
+  /** Break of a view (W2-3, format v12): the lines and the gap, mm of the sheet (empty - 5). */
+  breakStyle: 'straight' | 'wavy' | 'zigzag';
+  breakGap: string;
   threadTol: string;
   threadLeader: boolean;
   /** Manual centre lines (format v8): how the axis is made and the radius typed (empty - from the edge). */
@@ -99,6 +102,8 @@ export function defaultToolParams(datumDefault: string): ToolParams {
     localBreak: 'wavy',
     cutawayAxis: 'z',
     cutawayFlip: false,
+    breakStyle: 'wavy',
+    breakGap: '',
     threadTol: '6H',
     threadLeader: false,
     centerAxisMode: 'edges',
@@ -142,6 +147,8 @@ export interface ToolContext {
   pickState: PickState;
   outline: Outline;
   setOutline(o: Outline): void;
+  /** The breaks that a view of the current sheet has now. */
+  viewBreaks?(view: string): ViewBreakSpec[];
   /** Text of the status line. */
   setMessage(text: string): void;
   /** Runs a kernel action as one drawing transaction (see DrawingEditorApp.run). */

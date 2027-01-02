@@ -26,12 +26,52 @@ const std::vector<ScaleRatio>& gostScales();
 // Наибольший масштаб ряда, при котором габарит w×h (мм модели) помещается в W×H листа.
 Result<ScaleRatio> chooseGostScale(double w, double h, double availW, double availH);
 
+// --- Broken and cropped views (docs/drawing/VIEWS.md, "Breaks" and "Cropped view") ---
+
+// Coordinate of the view that a break cuts: X - the break removes the strip from < x < to.
+enum class BreakAxis { X, Y };
+// Lines drawn on the two edges of a break (an assumption, to be checked against the standard by a person).
+enum class ViewBreakStyle { Straight, Wavy, Zigzag };
+// Default gap of the picture in a break, mm of the sheet (an assumption).
+inline constexpr double kBreakGapDefault = 5.0;
+// Most breaks of one view (an assumption).
+inline constexpr std::size_t kMaxViewBreaks = 4;
+// Extension of the straight and zigzag break lines beyond the outline, mm of the sheet.
+inline constexpr double kBreakLineOvershoot = 3.0;
+
+struct ViewBreak {
+    BreakAxis axis = BreakAxis::X;
+    double from = 0.0, to = 0.0;  // the two break lines, mm of the model in view coordinates, from < to
+    ViewBreakStyle style = ViewBreakStyle::Wavy;
+    std::optional<double> gap;  // mm of the sheet; empty - kBreakGapDefault
+    double gapMm() const { return gap.value_or(kBreakGapDefault); }
+};
+
 // Вид на листе: точка вида p → anchor + scale·p (мм листа).
 struct SheetView {
     ProjectedView view;
     double scale = 1.0;
     Point2 anchor;
-    Point2 toSheet(Point2 p) const { return {anchor.x + scale * p.x, anchor.y + scale * p.y}; }
+    // Breaks and the crop contour (view coordinates); both empty - the picture is the plain linear one.
+    std::vector<ViewBreak> breaks{};
+    std::vector<Point2> crop{};
+
+    Point2 toSheet(Point2 p) const {
+        if (breaks.empty()) return {anchor.x + scale * p.x, anchor.y + scale * p.y};
+        return {anchor.x + scale * mapAxis(BreakAxis::X, p.x), anchor.y + scale * mapAxis(BreakAxis::Y, p.y)};
+    }
+    // Coordinate after the breaks, mm of the model: a value beyond a break moves towards the origin by (removed - gap / scale),
+    // a value inside a removed strip is squeezed into the gap (so that the map is continuous and monotonic).
+    double mapAxis(BreakAxis axis, double t) const;
+    // Inverse of toSheet (the points of a gap are mapped into the removed strip).
+    Point2 fromSheet(Point2 q) const;
+    // The point of the view is not drawn: strictly inside a removed strip, or outside the crop contour.
+    bool removedByBreak(Point2 p) const;
+    bool outsideCrop(Point2 p) const;
+    bool hidden(Point2 p) const { return removedByBreak(p) || outsideCrop(p); }
+    bool cut() const { return !breaks.empty() || !crop.empty(); }
+    // Bounds of what is drawn, view coordinates (the bounds of the view limited by the box of the crop contour).
+    Box2 visibleBounds() const;
     Box2 sheetBounds() const;
 };
 
@@ -40,6 +80,8 @@ struct SheetView {
 // оси (Above/Below — по x, LeftOf/RightOf — по y). Масштаб дочернего вида — scale.
 Point2 alignedAnchor(const SheetView& parent, const ProjectedView& child, double scale,
                      SheetSide side, double gap);
+// The same for a child that has breaks or a crop contour (its anchor is ignored).
+Point2 alignedAnchor(const SheetView& parent, const SheetView& child, SheetSide side, double gap);
 
 struct LayoutEntry {
     const ProjectedView* view = nullptr;
@@ -194,6 +236,30 @@ Result<Polyline> makeZigzagPath(const std::vector<Point2>& path, double pitch = 
 Status renderBreakLines(Drawing& drawing, const SheetView& view, const SectionView& section,
                         const RenderOptions& options = {}, double amplitude = 1.0,
                         double wavelength = 8.0);
+
+// --- Breaks and crop (views/view_cuts.cpp) ---
+
+// Cuts the entities that drawing holds from index `first` on (the picture of one view, drawn with the linear transform, that is
+// with view.breaks and view.crop cleared): first to the crop contour (the contour itself is added as thin solid lines), then to
+// the strips of the breaks, moving the parts beyond every break together. Lines, polylines, hatches and fills are divided; a
+// circle or an arc is divided by the crop contour, but must not cross a break ("an arc or circle crosses the break"). Texts of
+// a removed part are dropped.
+Status applyViewCuts(Drawing& drawing, std::size_t first, const SheetView& view, const RenderOptions& options = {});
+
+// The break lines of a view: two per break, across the outline of the visible edges (StraightLine, wavy or zigzag).
+Status renderViewBreakLines(Drawing& drawing, const SheetView& view, const RenderOptions& options = {});
+
+// Checks the breaks and the crop contour against the view: at most kMaxViewBreaks, from < to, no overlap of the breaks of one
+// axis, inside the bounds, every break removes more than its gap and crosses the outline; the contour has at least 3 points,
+// no self-intersection and holds a part of the view. No drawn circle or arc of the view (hidden ones count if `hidden`) may cross
+// a removed strip, so that a view which passes can be drawn. The message has no prefix of a sheet or a view.
+Status checkViewCuts(const SheetView& view, bool hidden = true);
+
+// The parts of a view edge that a broken or cropped view draws, in view coordinates (the edge itself for other views).
+std::vector<Curve2> shownCurves(const SheetView& view, const Curve2& curve);
+
+// Parts of the region given by the loops (even-odd) that lie inside the simple polygon `clip`, as loops (even-odd).
+std::vector<std::vector<Point2>> clipLoops(const std::vector<std::vector<Point2>>& loops, const std::vector<Point2>& clip);
 
 // --- Осевые линии и центровые метки ---
 struct CenterMark {

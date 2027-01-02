@@ -39,6 +39,7 @@ Status renderCoordinateMarks(Drawing& drawing, const SheetView& view, const Coor
     if (!(view.scale > 0) || !std::isfinite(view.scale)) return Error{ErrorCode::InvalidInput, "coordinate marks: scale must be positive"};
     if (auto s = ensureLayer(drawing, style.layer, style.layerColor); !s) return s;
     for (const CoordinateRow& row : table.rows) {
+        if (view.cut() && view.hidden(row.position)) continue;  // not drawn on a broken or cropped view
         const Point2 p = view.toSheet(row.position);
         Text t;
         t.utf8 = row.mark;

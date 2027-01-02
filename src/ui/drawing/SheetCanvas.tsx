@@ -176,7 +176,7 @@ const SheetCanvas = React.forwardRef<SheetCanvasHandle, Props>(function SheetCan
       props.onSheetClick(snap ? snap.point : p, viewAt(picture.views, p), snap);
       return;
     }
-    if (tool === 'detail' || tool === 'section' || tool === 'balloon' || tool === 'localSection' || tool === 'cutaway' || tool === 'thread' || tool === 'centerHide' || tool === 'areaHatch' || tool === 'sectionHatch' || tool === 'freeTable' || (tool === 'centerAxis' && props.outline !== undefined && props.outline !== null))
+    if (tool === 'detail' || tool === 'section' || tool === 'balloon' || tool === 'localSection' || tool === 'cutaway' || tool === 'thread' || tool === 'centerHide' || tool === 'areaHatch' || tool === 'sectionHatch' || tool === 'viewBreak' || tool === 'viewCrop' || tool === 'freeTable' || (tool === 'centerAxis' && props.outline !== undefined && props.outline !== null))
       props.onSheetClick(p, viewAt(picture.views, p));
   };
 

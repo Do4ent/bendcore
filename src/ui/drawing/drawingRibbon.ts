@@ -295,7 +295,7 @@ export function drawingRibbon(t: Translate, s: DrawingRibbonState, a: DrawingRib
       label: t('ribbon.tab.sections'),
       groups: [
         { id: 'sections', label: t('ribbon.group.sections'), items: [tool('section'), tool('localSection'), tool('cutaway')] },
-        { id: 'details', label: t('ribbon.group.details'), items: [tool('detail')] },
+        { id: 'details', label: t('ribbon.group.details'), items: [tool('detail'), tool('viewBreak'), tool('viewCrop')] },
       ],
     },
     {

@@ -144,6 +144,29 @@ Status DrawingDocument::validate() const {
                     if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
                         return invalid("drawing: " + where + ": non-finite step point");
             }
+            if (!v.breaks.empty() || !v.crop.empty()) {
+                const bool planeSection = v.kind == ViewKind::Section && v.sectionPath.empty() && v.stepPoints.empty() && !v.sectionOverlay;
+                if (!v.breaks.empty()) {
+                    if (v.kind != ViewKind::Base && v.kind != ViewKind::Projected && !planeSection)
+                        return invalid("drawing: " + where + ": breaks are made on the base or a projected view or on a section by one plane");
+                    if (v.halfSection || v.cutaway || !v.localSections.empty())
+                        return invalid("drawing: " + where + ": breaks exclude a half section, a cutaway and local sections");
+                    if (v.breaks.size() > views::kMaxViewBreaks) return invalid("drawing: " + where + ": a view has at most 4 breaks");
+                    for (const views::ViewBreak& b : v.breaks) {
+                        if (!std::isfinite(b.from) || !std::isfinite(b.to) || !(b.to > b.from))
+                            return invalid("drawing: " + where + ": a break needs from less than to");
+                        if (b.gap && !(std::isfinite(*b.gap) && *b.gap > 0)) return invalid("drawing: " + where + ": the gap of a break must be positive");
+                    }
+                }
+                if (!v.crop.empty()) {
+                    if (v.kind != ViewKind::Base && v.kind != ViewKind::Projected && v.kind != ViewKind::Auxiliary && v.kind != ViewKind::Section)
+                        return invalid("drawing: " + where + ": a crop is made on the base, a projected, an auxiliary or a section view");
+                    if (v.sectionOverlay) return invalid("drawing: " + where + ": an overlaid section cannot be cropped");
+                    if (v.crop.size() < 3) return invalid("drawing: " + where + ": the crop contour needs at least 3 points");
+                    for (const Point2& p : v.crop)
+                        if (!std::isfinite(p.x) || !std::isfinite(p.y)) return invalid("drawing: " + where + ": non-finite crop point");
+                }
+            }
             if (v.side && seen.count(v.parent) && !isGroupView(*seen[v.parent]))
                 return invalid("drawing: " + where + ": a view in projection relation needs a parent in the group");
             seen[v.id] = &v;

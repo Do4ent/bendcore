@@ -301,8 +301,15 @@ Status render(RenderEnv& e) {
         const CenterItem& item = e.sd.centerItems[i];
         RenderOptions ro;
         if (!item.layer.empty()) ro.centerLayer = item.layer;
-        if (auto st = renderCenterLines(e.d, e.byId.at(item.view)->sheetView, *e.cs.centerItems[i], ro); !st)
+        const SheetView& sv = e.byId.at(item.view)->sheetView;
+        SheetView flat = sv;
+        flat.breaks.clear();
+        flat.crop.clear();
+        const std::size_t first = e.d.entities().size();
+        if (auto st = renderCenterLines(e.d, flat, *e.cs.centerItems[i], ro); !st)
             return Error{st.error().code, "sheet '" + e.cs.id + "', centre line '" + item.id + "': " + st.error().message};
+        if (auto st = applyViewCuts(e.d, first, sv, ro); !st)
+            return Error{st.error().code, "sheet '" + e.cs.id + "', centre lines '" + item.id + "': " + st.error().message};
     }
     return std::monostate{};
 }

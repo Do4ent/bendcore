@@ -34,7 +34,7 @@ std::optional<EdgePlacement> placeOnEdge(const ModelBinding& binding, const Comp
         const Point2 mid{0.5 * (pl.a.x + pl.b.x), 0.5 * (pl.a.y + pl.b.y)};
         if (-(pl.b.y - pl.a.y) * (mid.x - c.x) + (pl.b.x - pl.a.x) * (mid.y - c.y) < 0) std::swap(pl.a, pl.b);
         const double t = std::clamp(at, 0.0, 1.0);
-        pl.tip = {pl.a.x + t * (pl.b.x - pl.a.x), pl.a.y + t * (pl.b.y - pl.a.y)};
+        pl.tip = shownOnLine(cv.sheetView, pl.a, pl.b, t);
         const double len = std::hypot(pl.b.x - pl.a.x, pl.b.y - pl.a.y);
         pl.outward = {-(pl.b.y - pl.a.y) / len, (pl.b.x - pl.a.x) / len};
         pl.angleDeg = std::atan2(pl.b.y - pl.a.y, pl.b.x - pl.a.x) * 180.0 / 3.14159265358979323846;

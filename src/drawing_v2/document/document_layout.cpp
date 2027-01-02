@@ -69,8 +69,8 @@ Status DrawingDocument::updateLayout(UpdateCtx& u, SheetCtx& c) {
             std::map<std::string, SheetView> placed;
             Box2 all;
             for (const ViewDef* v : group) {
-                SheetView sv{projected[v->id], s.value(), {0, 0}};
-                if (v->kind != ViewKind::Base) sv.anchor = alignedAnchor(placed.at(v->parent), projected[v->id], s.value(), *v->side, settings_.viewGap);
+                SheetView sv = sheetViewOf(*v, projected[v->id], s.value(), {0, 0});
+                if (v->kind != ViewKind::Base) sv.anchor = alignedAnchor(placed.at(v->parent), sv, *v->side, settings_.viewGap);
                 Box2 b = sv.sheetBounds();
                 if (v->kind == ViewKind::Section) b = inflate(b, kLabelRoom);
                 all.add({b.minX, b.minY});
@@ -133,7 +133,10 @@ Status DrawingDocument::updateLayout(UpdateCtx& u, SheetCtx& c) {
                 ++k;
                 auto fitsAt = [&](const ScaleRatio& s) {
                     const double sc = s.value() * factor;
-                    return pv.bounds.width() * sc <= slot.w() && pv.bounds.height() * sc + room <= slot.h();
+                    if (v.breaks.empty() && v.crop.empty())
+                        return pv.bounds.width() * sc <= slot.w() && pv.bounds.height() * sc + room <= slot.h();
+                    const Box2 b = sheetViewOf(v, pv, sc, {0, 0}).sheetBounds();
+                    return b.width() <= slot.w() && b.height() + room <= slot.h();
                 };
                 if (!fitsAt(want)) {
                     if (v.scale) {
@@ -155,7 +158,9 @@ Status DrawingDocument::updateLayout(UpdateCtx& u, SheetCtx& c) {
                 c = {0.5 * (slot.x0 + slot.x1), 0.5 * (slot.y0 + slot.y1)};
             }
             secScale[v.id] = {chosen.value() * factor, chosen};
-            secAnchor[v.id] = anchorForCenter(pv, chosen.value() * factor, c, room);
+            secAnchor[v.id] = v.breaks.empty() && v.crop.empty()
+                                  ? anchorForCenter(pv, chosen.value() * factor, c, room)
+                                  : anchorForCenter(sheetViewOf(v, pv, chosen.value() * factor, {0, 0}), c, room);
         }
     }
     // A1d: overlaid sections - the scale of the marking view, the centre of the figure (the middle of its bounding box) at the trace
@@ -176,7 +181,7 @@ Status DrawingDocument::updateLayout(UpdateCtx& u, SheetCtx& c) {
             ratio = secScale.at(v.markView).second;
             anchor = secAnchor.at(v.markView);
         }
-        const Point2 trace = SheetView{mark, scale, anchor}.toSheet(mark.frame.project(v.planePoint));
+        const Point2 trace = sheetViewOf(*markDef, mark, scale, anchor).toSheet(mark.frame.project(v.planePoint));
         secScale[v.id] = {scale, ratio};
         secAnchor[v.id] = anchorForCenter(pv, scale, trace, 0.0);
     }

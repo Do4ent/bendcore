@@ -80,8 +80,27 @@ export function curvePath(c: PictureCurve): string {
 }
 
 /** Point of the view plane (model mm, view axes) under a sheet point. */
-export function sheetToViewPoint(view: Pick<PictureView, 'anchor' | 'factor'>, p: Point): Point {
-  return [(p[0] - view.anchor[0]) / view.factor, (p[1] - view.anchor[1]) / view.factor];
+export function sheetToViewPoint(view: Pick<PictureView, 'anchor' | 'factor' | 'breaks'>, p: Point): Point {
+  const linear: Point = [(p[0] - view.anchor[0]) / view.factor, (p[1] - view.anchor[1]) / view.factor];
+  const breaks = view.breaks ?? [];
+  if (breaks.length === 0) return linear;
+  return [unbreak(breaks, 'x', view.factor, linear[0]), unbreak(breaks, 'y', view.factor, linear[1])];
+}
+
+/**
+ * Inverse of the map of a broken view along one axis (as SheetView::fromSheet of the kernel): the picture coordinate s (mm of the
+ * model, the gap is gap / factor) back to the coordinate of the view; a point of a gap falls into the removed strip.
+ */
+function unbreak(breaks: NonNullable<PictureView['breaks']>, axis: 'x' | 'y', factor: number, s: number): number {
+  let shift = 0;
+  for (const b of breaks.filter((x) => x.axis === axis).sort((a, c) => a.from - c.from)) {
+    const gap = b.gap / factor;
+    const start = b.from - shift;
+    if (s <= start) break;
+    if (s < start + gap) return b.from + ((s - start) / gap) * (b.to - b.from);
+    shift += b.to - b.from - gap;
+  }
+  return s + shift;
 }
 
 /** Model point on the view plane through the model origin: x·right + y·up. */
@@ -170,6 +189,8 @@ export type Tool =
   | 'localSection'
   | 'cutaway'
   | 'detail'
+  | 'viewBreak'
+  | 'viewCrop'
   | 'centerMark'
   | 'centerAxis'
   | 'centerPitch'

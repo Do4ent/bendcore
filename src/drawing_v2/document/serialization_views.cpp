@@ -93,6 +93,21 @@ json viewToJson(const ViewDef& v) {
         }
         jv["localSections"] = std::move(ls);
     }
+    if (!v.breaks.empty()) {  // kFmtBrokenViews
+        json bs = json::array();
+        for (const views::ViewBreak& b : v.breaks) {
+            json bj = {{"axis", b.axis == views::BreakAxis::X ? "x" : "y"}, {"from", b.from}, {"to", b.to},
+                       {"style", b.style == views::ViewBreakStyle::Straight ? "straight" : b.style == views::ViewBreakStyle::Zigzag ? "zigzag" : "wavy"}};
+            if (b.gap) bj["gap"] = *b.gap;
+            bs.push_back(std::move(bj));
+        }
+        jv["breaks"] = std::move(bs);
+    }
+    if (!v.crop.empty()) {  // kFmtBrokenViews
+        json cp = json::array();
+        for (const Point2& p : v.crop) cp.push_back(pt(p));
+        jv["crop"] = std::move(cp);
+    }
     return jv;
 }
 
@@ -264,6 +279,36 @@ ViewDef viewFromJson(const json& jv, int version) {
             q.a = vecFrom(field(jq, "a"));
             q.b = vecFrom(field(jq, "b"));
             v.cutaway = q;
+        }
+        if (jv.contains("breaks") || jv.contains("crop")) {
+            if (version < kFmtBrokenViews) fail("broken views need format version " + std::to_string(kFmtBrokenViews));
+        }
+        if (jv.contains("breaks")) {
+            if (!jv.at("breaks").is_array()) fail("breaks must be an array");
+            for (const json& jb : jv.at("breaks")) {
+                if (!jb.is_object()) fail("a break must be an object {axis, from, to, style, gap}");
+                views::ViewBreak b;
+                const json& axis = field(jb, "axis");
+                const std::string a = axis.is_string() ? axis.get<std::string>() : std::string();
+                if (a == "x") b.axis = views::BreakAxis::X;
+                else if (a == "y") b.axis = views::BreakAxis::Y;
+                else fail("the axis of a break must be 'x' or 'y'");
+                b.from = num(jb, "from", 0.0);
+                b.to = num(jb, "to", 0.0);
+                if (jb.contains("style")) {
+                    const std::string st = jb.at("style").is_string() ? jb.at("style").get<std::string>() : std::string();
+                    if (st == "straight") b.style = views::ViewBreakStyle::Straight;
+                    else if (st == "wavy") b.style = views::ViewBreakStyle::Wavy;
+                    else if (st == "zigzag") b.style = views::ViewBreakStyle::Zigzag;
+                    else fail("the style of a break must be 'straight', 'wavy' or 'zigzag'");
+                }
+                if (jb.contains("gap")) b.gap = num(jb, "gap", 0.0);
+                v.breaks.push_back(b);
+            }
+        }
+        if (jv.contains("crop")) {
+            if (!jv.at("crop").is_array()) fail("crop must be an array of [x, y] points");
+            for (const json& p : jv.at("crop")) v.crop.push_back(ptFrom(p));
         }
     return v;
 }

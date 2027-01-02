@@ -109,6 +109,16 @@ export interface CutawaySpec {
   b: [number, number, number];
 }
 export type BreakStyle = 'wavy' | 'zigzag';
+/** A break of a view (format v12): the strip from..to (mm of the model in view coordinates) along the axis is removed. */
+export interface ViewBreakSpec {
+  axis: 'x' | 'y';
+  from: number;
+  to: number;
+  style?: 'straight' | 'wavy' | 'zigzag';
+  /** Gap of the picture, mm of the sheet; default 5. */
+  gap?: number | null;
+}
+
 export interface ViewInfo {
   id: string;
   kind: ViewKind;
@@ -175,6 +185,9 @@ export interface ViewInfo {
   sectionRotation?: number;
   /** Half view and half section (format v9): the axis of symmetry point (mm of the model), its direction and the side; null - whole view. */
   halfSection: HalfSectionSpec | null;
+  /** Breaks of the view (format v12) and the crop contour, view coordinates; empty when there are none. */
+  breaks: Required<ViewBreakSpec>[];
+  crop: [number, number][];
   /** Cutaway of a quarter (format v9); null - none. */
   cutaway: CutawaySpec | null;
   /** Local sections of the view: boundary in view coordinates (model mm), depth from the front. */
@@ -772,6 +785,8 @@ export type PictureEdge = PictureCurve & {
   faceIndex: number | null;
 };
 export interface PictureView {
+  /** The breaks of the view (format v12), for the mapping between sheet and view points. */
+  breaks?: { axis: 'x' | 'y'; from: number; to: number; gap: number }[];
   id: string;
   kind: ViewKind;
   inGroup: boolean;
@@ -823,6 +838,12 @@ export interface ViewSpec {
   sectionRotation?: number;
   /** base or projected view: half view and half section (format v9); null switches it off. */
   halfSection?: HalfSectionSpec | null;
+  /** Format v12: breaks of a base, a projected or a plane section view; null or [] removes them. */
+  breaks?: ViewBreakSpec[] | null;
+  /** Format v12: crop contour in view coordinates (mm of the model); null removes it. */
+  crop?: [number, number][] | null;
+  /** setView only: the crop contour given by points of the sheet, mm. */
+  cropSheet?: [number, number][] | null;
   /** base, projected or axonometric view: cutaway of a quarter (format v9); null switches it off. */
   cutaway?: CutawaySpec | null;
   /** auxiliary: arrow direction on the parent view, degrees from its x axis (or toward). */
@@ -939,7 +960,7 @@ export class DrawingHandle {
   addView(sheet: string, spec: ViewSpec): string;
   removeView(sheet: string, view: string): string[];
   moveView(sheet: string, view: string, x: number, y: number): EditResult & { moved: string; group: boolean };
-  setView(sheet: string, view: string, changes: Partial<Pick<ViewSpec, 'scale' | 'position' | 'hidden' | 'centerLines' | 'autoBalloons' | 'detailRadius' | 'balloonLine' | 'bearings' | 'bearingSymbol' | 'fasteners' | 'springs' | 'rotated' | 'hatchMaterial' | 'blackenBelow' | 'ribsUnhatched' | 'sectionPath' | 'sectionFlip' | 'sectionOverlay' | 'sectionRotation' | 'halfSection' | 'cutaway' | 'flatRotation' | 'flatFlip' | 'bendLines' | 'welds'>>): EditResult;
+  setView(sheet: string, view: string, changes: Partial<Pick<ViewSpec, 'scale' | 'position' | 'hidden' | 'centerLines' | 'autoBalloons' | 'detailRadius' | 'balloonLine' | 'bearings' | 'bearingSymbol' | 'fasteners' | 'springs' | 'rotated' | 'hatchMaterial' | 'blackenBelow' | 'ribsUnhatched' | 'sectionPath' | 'sectionFlip' | 'sectionOverlay' | 'sectionRotation' | 'halfSection' | 'cutaway' | 'flatRotation' | 'flatFlip' | 'bendLines' | 'welds' | 'breaks' | 'crop' | 'cropSheet'>>): EditResult;
   addDimension(
     sheet: string,
     view: string,

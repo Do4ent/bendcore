@@ -151,7 +151,11 @@ Status render(RenderEnv& e) {
     for (std::size_t i = 0; i < e.cs.areaHatches.size(); ++i) {
         if (!e.cs.areaHatches[i]) continue;
         const AreaHatchItem& item = e.sd.areaHatches[i];
-        const SheetView& sv = e.byId.at(item.view)->sheetView;
+        const SheetView& placed = e.byId.at(item.view)->sheetView;
+        SheetView sv = placed;  // the linear transform; breaks and crop cut the finished hatching
+        sv.breaks.clear();
+        sv.crop.clear();
+        const std::size_t first = e.d.entities().size();
         std::vector<std::vector<Point2>> loops;
         for (const auto& loop : e.cs.areaHatches[i]->loops) {
             std::vector<Point2> sheet;
@@ -162,6 +166,8 @@ Status render(RenderEnv& e) {
                                         e.cs.areaHatches[i]->spacingMm, item.layer.empty() ? "HATCH" : item.layer,
                                         item.shift.value_or(0.0));
             !st)
+            return Error{st.error().code, "sheet '" + e.cs.id + "', area hatching '" + item.id + "': " + st.error().message};
+        if (auto st = applyViewCuts(e.d, first, placed); !st)
             return Error{st.error().code, "sheet '" + e.cs.id + "', area hatching '" + item.id + "': " + st.error().message};
     }
     return std::monostate{};

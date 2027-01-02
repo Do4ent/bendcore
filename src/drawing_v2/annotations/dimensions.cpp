@@ -885,14 +885,65 @@ Result<DimensionResult> evaluateDimension(const DimensionDef& def, const ModelBi
         return composeText(main, tol, def.suffix, st);
     };
 
+    // A broken or cropped view: what a dimension is put on must be drawn (the value is that of the model in any case).
+    auto notDrawn = [&](Point2 p) -> std::optional<Error> {
+        if (sv.removedByBreak(p)) return dangling("dimension point lies in a break");
+        if (sv.outsideCrop(p)) return dangling("dimension point lies outside the crop");
+        return std::nullopt;
+    };
+    auto anchorPointShown = [&](const Anchor& a, const ModelBinding& mb, const ProjectedView& pv) -> Result<Point2> {
+        auto p = anchorPoint(a, mb, pv);
+        if (p && sv.cut())
+            if (auto e = notDrawn(p.value())) return *e;
+        return p;
+    };
+    auto circleOfShown = [&](const ModelRef& r, const ModelBinding& mb, const ProjectedView& pv) -> Result<CircleOnView> {
+        auto c = circleOf(r, mb, pv);
+        if (c && sv.cut())
+            if (auto e = notDrawn(c.value().center)) return *e;
+        return c;
+    };
+    // Points of a straight line: none may be removed, and a slanted line must not cross a break (its two parts are moved apart).
+    auto lineShown = [&](Result<LineOnView> l) -> Result<LineOnView> {
+        if (!l || !sv.cut()) return l;
+        for (const Point2& p : l.value().points)
+            if (auto e = notDrawn(p)) return *e;
+        for (const ViewBreak& b : sv.breaks) {
+            const bool x = b.axis == BreakAxis::X;
+            if (std::abs(l.value().dir.x) < 1e-9 || std::abs(l.value().dir.y) < 1e-9) continue;
+            double lo = 1e300, hi = -1e300;
+            for (const Point2& p : l.value().points) {
+                lo = std::min(lo, x ? p.x : p.y);
+                hi = std::max(hi, x ? p.x : p.y);
+            }
+            if (lo < b.to && hi > b.from) return dangling("a slanted line of the dimension crosses a break");
+        }
+        return l;
+    };
+    auto lineOfShown = [&](const ModelRef& r, const ModelBinding& mb, const ProjectedView& pv) { return lineShown(lineOf(r, mb, pv)); };
+    auto lineOrSilhouetteShown = [&](const ModelRef& r, const ModelBinding& mb, const ProjectedView& pv, const Point2* hint) {
+        return lineShown(lineOrSilhouette(r, mb, pv, hint));
+    };
+    auto sideCylinderShown = [&](const ModelRef& r, const ModelBinding& mb, const ProjectedView& pv) -> Result<SideCylinder> {
+        auto sc = sideCylinder(r, mb, pv);
+        if (sc && sv.cut()) {
+            // The dimension stands on one end of the silhouette lines: that end must be drawn.
+            const LineSeg& l = sc.value().first;
+            const bool forward = dot2(l.a, sc.value().dir) >= dot2(l.b, sc.value().dir);
+            const Point2 end = (def.offset >= 0) == forward ? l.a : l.b;
+            if (auto e = notDrawn(end)) return *e;
+        }
+        return sc;
+    };
+
     const double s = sv.scale;
     switch (def.type) {
         case DimensionType::Horizontal:
         case DimensionType::Vertical:
         case DimensionType::Aligned: {
-            auto pa = anchorPoint(def.anchors[0], m, v);
+            auto pa = anchorPointShown(def.anchors[0], m, v);
             if (!pa) return fail(pa.error());
-            auto pb = anchorPoint(def.anchors[1], m, v);
+            auto pb = anchorPointShown(def.anchors[1], m, v);
             if (!pb) return fail(pb.error());
             Point2 u, n;
             if (def.type == DimensionType::Horizontal) {
@@ -911,9 +962,13 @@ Result<DimensionResult> evaluateDimension(const DimensionDef& def, const ModelBi
                 n = perp(u);
             }
             const Point2 a = sv.toSheet(pa.value()), b = sv.toSheet(pb.value());
+            if (def.type == DimensionType::Aligned && !sv.breaks.empty()) {
+                u = unit(sub(b, a));
+                n = perp(u);
+            }
             std::vector<Point2> ref{a, b};
             for (const Anchor& o : def.offsetFrom) {
-                auto p = anchorPoint(o, m, v);
+                auto p = anchorPointShown(o, m, v);
                 if (!p) return fail(p.error());
                 ref.push_back(sv.toSheet(p.value()));
             }
@@ -946,7 +1001,7 @@ Result<DimensionResult> evaluateDimension(const DimensionDef& def, const ModelBi
             }
             if (side) {
                 if (!dia) return fail(dangling(refLabel(r) + ": a radius of a cylinder seen from the side is not dimensioned (use a diameter)"));
-                auto sc = sideCylinder(r, m, v);
+                auto sc = sideCylinderShown(r, m, v);
                 if (!sc) return fail(sc.error());
                 res.value = sc.value().diameter;
                 auto text = makeText("⌀", res.value, false);
@@ -967,7 +1022,7 @@ Result<DimensionResult> evaluateDimension(const DimensionDef& def, const ModelBi
                 buildLinear(res.geometry, a, b, u, ldS, out + std::abs(def.offset), text.value(), def.textShift, st);
                 break;
             }
-            auto c = circleOf(r, m, v);
+            auto c = circleOfShown(r, m, v);
             if (!c) return fail(c.error());
             res.value = dia ? 2.0 * c.value().radius : c.value().radius;
             auto text = makeText(dia ? "⌀" : "R", res.value, false);
@@ -977,9 +1032,9 @@ Result<DimensionResult> evaluateDimension(const DimensionDef& def, const ModelBi
             break;
         }
         case DimensionType::Angle: {
-            auto l1 = lineOf(def.anchors[0].ref, m, v);
+            auto l1 = lineOfShown(def.anchors[0].ref, m, v);
             if (!l1) return fail(l1.error());
-            auto l2 = lineOf(def.anchors[1].ref, m, v);
+            auto l2 = lineOfShown(def.anchors[1].ref, m, v);
             if (!l2) return fail(l2.error());
             const Point2 d1 = l1.value().dir, d2 = l2.value().dir;
             const double cr = cross2(d1, d2);
@@ -1042,10 +1097,10 @@ Result<DimensionResult> evaluateDimension(const DimensionDef& def, const ModelBi
         }
         case DimensionType::Chamfer:
         case DimensionType::Slope: {
-            auto l1 = lineOrSilhouette(def.anchors[0].ref, m, v, nullptr);
+            auto l1 = lineOrSilhouetteShown(def.anchors[0].ref, m, v, nullptr);
             if (!l1) return fail(l1.error());
             const Point2 hint = lineMid(l1.value());
-            auto l2 = lineOrSilhouette(def.anchors[1].ref, m, v, &hint);
+            auto l2 = lineOrSilhouetteShown(def.anchors[1].ref, m, v, &hint);
             if (!l2) return fail(l2.error());
             const double cs = std::abs(dot2(l1.value().dir, l2.value().dir));
             const double sn = std::abs(cross2(l1.value().dir, l2.value().dir));
@@ -1116,7 +1171,7 @@ Result<DimensionResult> evaluateDimension(const DimensionDef& def, const ModelBi
         }
         case DimensionType::ArcLength: {
             const ModelRef& r = def.anchors[0].ref;
-            auto c = circleOf(r, m, v);
+            auto c = circleOfShown(r, m, v);
             if (!c) return fail(c.error());
             BRepAdaptor_Curve cu(m.topology().edges()[r.index].edge);
             if (cu.GetType() != GeomAbs_Circle) return fail(dangling(refLabel(r) + " is not an arc"));
@@ -1161,9 +1216,9 @@ Result<DimensionResult> evaluateDimension(const DimensionDef& def, const ModelBi
             break;
         }
         case DimensionType::CircleDistance: {
-            auto c1 = circleOf(def.anchors[0].ref, m, v);
+            auto c1 = circleOfShown(def.anchors[0].ref, m, v);
             if (!c1) return fail(c1.error());
-            auto c2 = circleOf(def.anchors[1].ref, m, v);
+            auto c2 = circleOfShown(def.anchors[1].ref, m, v);
             if (!c2) return fail(c2.error());
             const Point2 d = sub(c2.value().center, c1.value().center);
             const double dist = norm(d);
@@ -1192,7 +1247,7 @@ Result<DimensionResult> evaluateDimension(const DimensionDef& def, const ModelBi
             const Point2 a = sv.toSheet(pa), b = sv.toSheet(pb);
             std::vector<Point2> ref{a, b};
             for (const Anchor& o : def.offsetFrom) {
-                auto p = anchorPoint(o, m, v);
+                auto p = anchorPointShown(o, m, v);
                 if (!p) return fail(p.error());
                 ref.push_back(sv.toSheet(p.value()));
             }
@@ -1205,9 +1260,9 @@ Result<DimensionResult> evaluateDimension(const DimensionDef& def, const ModelBi
             break;
         }
         case DimensionType::Ordinate: {
-            auto po = anchorPoint(def.anchors[0], m, v);
+            auto po = anchorPointShown(def.anchors[0], m, v);
             if (!po) return fail(po.error());
-            auto pt = anchorPoint(def.anchors[1], m, v);
+            auto pt = anchorPointShown(def.anchors[1], m, v);
             if (!pt) return fail(pt.error());
             // Линия координаты — вдоль нормали к оси отсчёта: для x — вертикальная (n = +y), для y — влево.
             const Point2 n = def.ordinateY ? Point2{-1, 0} : Point2{0, 1};
@@ -1216,7 +1271,7 @@ Result<DimensionResult> evaluateDimension(const DimensionDef& def, const ModelBi
             const Point2 b = sv.toSheet(pt.value());
             std::vector<Point2> ref{b, sv.toSheet(po.value())};
             for (const Anchor& o : def.offsetFrom) {
-                auto p = anchorPoint(o, m, v);
+                auto p = anchorPointShown(o, m, v);
                 if (!p) return fail(p.error());
                 ref.push_back(sv.toSheet(p.value()));
             }

@@ -69,6 +69,52 @@ void cutawayApply(dd::ViewDef& v, const json& j) {
     v.cutaway = c;
 }
 
+// W2-3: breaks of a view - an array [{axis: "x"|"y", from, to, style?: "straight"|"wavy"|"zigzag", gap?}] (mm of the model in view
+// coordinates, gap in mm of the sheet); null or [] removes them. The crop contour - an array of [x, y] points in view coordinates
+// (mm of the model) or, with cropSheet, of points of the sheet; null removes it. The kinds of view and the bounds are checked by
+// the document.
+void viewCutsApply(dd::ViewDef& v, const json& j, const dd::ComputedView* cv) {
+    if (j.contains("breaks")) {
+        const json& bs = j.at("breaks");
+        std::vector<vw::ViewBreak> out;
+        if (!bs.is_null()) {
+            if (!bs.is_array()) throw InputError("breaks must be an array or null");
+            for (const json& jb : bs) {
+                if (!jb.is_object()) throw InputError("a break must be an object {axis, from, to, style, gap}");
+                vw::ViewBreak b;
+                const std::string axis = strOr(jb, "axis");
+                if (axis == "x") b.axis = vw::BreakAxis::X;
+                else if (axis == "y") b.axis = vw::BreakAxis::Y;
+                else throw InputError("the axis of a break must be 'x' or 'y'");
+                b.from = numOr(jb, "from", 0.0);
+                b.to = numOr(jb, "to", 0.0);
+                const std::string style = strOr(jb, "style");
+                if (style == "straight") b.style = vw::ViewBreakStyle::Straight;
+                else if (style == "zigzag") b.style = vw::ViewBreakStyle::Zigzag;
+                else if (style.empty() || style == "wavy") b.style = vw::ViewBreakStyle::Wavy;
+                else throw InputError("the style of a break must be 'straight', 'wavy' or 'zigzag'");
+                if (jb.contains("gap") && !jb.at("gap").is_null()) b.gap = numOr(jb, "gap", 0.0);
+                out.push_back(b);
+            }
+        }
+        v.breaks = std::move(out);
+    }
+    if (j.contains("crop") || j.contains("cropSheet")) {
+        const bool onSheet = j.contains("cropSheet");
+        const json& pts = j.at(onSheet ? "cropSheet" : "crop");
+        std::vector<dv::Point2> out;
+        if (!pts.is_null()) {
+            if (!pts.is_array() || pts.size() < 3) throw InputError("the crop contour needs at least 3 points");
+            for (const json& p : pts) {
+                const dv::Point2 q = point2From(p, "crop[]");
+                if (onSheet && !cv) throw InputError("cropSheet needs a computed view");
+                out.push_back(onSheet ? cv->sheetView.fromSheet(q) : q);
+            }
+        }
+        v.crop = std::move(out);
+    }
+}
+
 // Orientation of a base view from a standard view name relative to the default front view.
 void orientBase(dd::ViewDef& v, const json& j) {
     if (j.contains("toward") || j.contains("right")) {
@@ -109,6 +155,7 @@ std::string addView(std::uint32_t handle, std::string sheetId, std::string text)
             }
             if (j.contains("halfSection")) halfSectionApply(v, j);
             if (j.contains("cutaway")) cutawayApply(v, j);
+            viewCutsApply(v, j, nullptr);
             switch (v.kind) {
                 case dd::ViewKind::Base:
                     for (const auto& o : sd.views)
@@ -328,6 +375,14 @@ std::string setView(std::uint32_t handle, std::string sheetId, std::string viewI
             }
             if (j.contains("halfSection")) halfSectionApply(*v, j);
             if (j.contains("cutaway")) cutawayApply(*v, j);
+            if (j.contains("breaks") || j.contains("crop") || j.contains("cropSheet")) {
+                const dd::ComputedView* computed = nullptr;
+                if (j.contains("cropSheet"))
+                    for (const dd::ComputedSheet& cs : s.doc.computedSheets())
+                        for (const dd::ComputedView& c : cs.views)
+                            if (cs.id == sheetId && c.id == viewId) computed = &c;
+                viewCutsApply(*v, j, computed);
+            }
             // W2-4: manual hatching goes with the half section or the cutaway that is switched off (one undo step).
             if (j.contains("halfSection") || j.contains("cutaway")) dd::eraseSectionHatchesWithoutFigure(sd);
             if (j.contains("ribsUnhatched")) {
